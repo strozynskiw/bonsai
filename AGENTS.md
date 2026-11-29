@@ -276,6 +276,14 @@ next agent doesn't have to relearn them:
   `docs/acp-contract.json` samples, so a new event variant forces an ACP
   decision. Permission answers fail closed (`acp/permission.rs`); the editor's
   autonomy selector is capped at the operator's saved TUI level.
+- **Managed subagent mode wraps the headless run, not the agent.**
+  `src/headless/managed.rs` owns `--report brief`, `--verify` retries,
+  the summary template, and `--blocker-exit`; the retry loop re-enters
+  `agent.run` inside the same task run. `--scope` is enforced in
+  `ActionPlan::file_mutation` through a process-global `OnceLock`
+  (`src/tool/write_scope.rs`), so never install it in a unit test; test
+  `WriteScope` directly. Shell writes are caught by the post-attempt
+  working-tree check instead.
 - **Untrusted content stays data.** Web/MCP/file-derived content is untrusted
   and must not become executable instruction without explicit user, config, or
   permission gating. Tool calls triggered by untrusted output re-enter the same

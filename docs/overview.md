@@ -71,7 +71,10 @@ and [Compatibility](compatibility.md).
 `text`, `json`, or `stream-json` output under a versioned schema, budget
 flags, and meaningful exit codes — the same permission engine as the TUI.
 Mutating headless runs execute in detached recovery worktrees so the source
-checkout is never touched mid-run. See [Headless mode](headless.md) and
+checkout is never touched mid-run. Managed subagent mode (`--report brief`)
+lets another agent delegate a task and read back one small JSON object, with
+caller-owned verification, a hard write scope, and a dedicated exit code for
+questions. See [Headless mode](headless.md) and
 [Recovery worktrees](recovery.md).
 
 **Durable session goals.** `/goal <objective>` records an objective and its

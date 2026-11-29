@@ -1206,21 +1206,12 @@ Headless print mode:
     --append-system-prompt <text>
     --timeout <secs>
     --isolation auto|worktree|off
-
-  Managed subagent options:
-    --report full|brief        brief: stdout is one JSON object (status,
-                               session_id, recovery_id, worktree, base_commit,
-                               changed_files, verification, summary, blocker,
-                               cost_micros); everything else stays in the
-                               session store. stderr only carries fatal errors.
-    --verify <cmd>             run after the agent finishes (repeatable); only
-                               exit codes and failing output tails are reported
-    --verify-retries <n>       send failures back to the agent up to n times
-    --scope <glob>             hard write allow-list (repeatable); writes outside
-                               it are rejected and fail the run
-    --summary-max-chars <n>    cap the templated summary (brief default 1200)
-    --blocker-exit             stop with exit 4 and fill `blocker` instead of
-                               guessing; answer with bonsai -c <id> -p \"<answer>\"
+    --report full|brief
+    --verify <cmd>
+    --verify-retries <n>
+    --scope <glob>
+    --summary-max-chars <n>
+    --blocker-exit
 
   Recovery isolation:
     Mutating runs (balanced, auto-accept, or yolo) use an isolated Git worktree
@@ -1249,6 +1240,30 @@ Headless print mode:
     echo \"Say exactly: ok\" | bonsai -p
     BONSAI_AUTONOMY=balanced bonsai -p 'run `git status` via bash'
     bonsai -c -p \"What did we decide?\"
+
+For agents (managed subagent mode):
+  Delegate one task and read back a single JSON line instead of a transcript:
+    bonsai -p \"<brief>\" --yolo --report brief --scope 'src/feature/**' \\
+      --verify \"cargo check\" --verify-retries 2 --blocker-exit
+  --report brief     stdout is one object: status, exit_code, session_id,
+                     recovery_id, worktree, base_commit, changed_files,
+                     verification, summary, blocker, cost_micros. stderr only
+                     carries fatal errors; the transcript stays in the store.
+  --verify <cmd>     runs after the agent (repeatable); failures go back to the
+                     agent up to --verify-retries times. The report keeps exit
+                     codes, plus the last 20 lines of a failing check.
+  --scope <glob>     hard write allow-list (repeatable); out-of-scope writes
+                     are rejected, and survivors fail the run.
+  --summary-max-chars <n>
+                     caps the Done / Not done / Deviations from brief /
+                     Open questions summary (brief default 1200).
+  --blocker-exit     exit 4 with one question in `blocker` instead of a guess;
+                     answer with `bonsai -c <session_id> -p \"<answer>\"` and the
+                     same flags (the run reopens its own worktree).
+  status: succeeded | failed | blocked | budget_exhausted
+  Review: bonsai recovery diff <recovery_id> --stat | --path <file>
+  Land:   bonsai recovery merge|keep|discard <recovery_id>
+  Isolation needs a Git repository trusted once in the interactive TUI.
 
 Eval harness:
   bonsai eval runs the source-controlled eval suite. Mock mode is deterministic

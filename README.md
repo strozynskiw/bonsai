@@ -115,6 +115,14 @@ Resume the latest session:
 bonsai -c
 ```
 
+Delegate a task from another agent and get one small JSON object back
+(`bonsai --help` has a "For agents" section):
+
+```sh
+bonsai -p "delete the import code" --yolo --report brief \
+  --scope 'src/import/**' --verify "cargo check" --verify-retries 2 --blocker-exit
+```
+
 Use a specific model for one headless run:
 
 ```sh

@@ -179,6 +179,9 @@ nothing goes to stderr unless the run failed fatally:
   flags: a resumed isolated run reopens its own recovery worktree, so it
   continues on top of the earlier changes.
 
+`bonsai --help` carries the same contract in its "For agents" section, so a
+calling agent can learn it without these docs.
+
 Review risky files without dumping the whole change with
 `bonsai recovery diff <recovery_id> --stat` or `--path <file>`.
 

@@ -52,7 +52,7 @@ split by topic.
 
 | Document | What it covers |
 | --- | --- |
-| [Headless mode](headless.md) | `bonsai -p` print mode, output formats, event stream, exit codes, CI recipes |
+| [Headless mode](headless.md) | `bonsai -p` print mode, output formats, event stream, exit codes, CI recipes, managed subagent mode |
 | [Server preview](server.md) | `bonsai serve`: authenticated loopback HTTP + SSE, scopes, limits, artifacts, and the full event contract (experimental) |
 | [Agent Client Protocol](acp.md) | `bonsai acp`: run bonsai inside ACP editors such as Zed, the event and permission mapping, and what ACP cannot carry (experimental) |
 | [Server changelog](server-changelog.md) | Every breaking change in the `experimental-v0` server contract, with client migration notes |
@@ -75,6 +75,9 @@ split by topic.
 - **Operator wiring bonsai into CI:** [Headless mode](headless.md) →
   [Recovery worktrees](recovery.md) → [Configuration](configuration.md) →
   [Compatibility](compatibility.md).
+- **Agent delegating work to bonsai:** [Managed subagent
+  mode](headless.md#managed-subagent-mode) →
+  [Recovery worktrees](recovery.md) → [Compatibility](compatibility.md).
 - **Building a UI on the server preview:** [Server preview](server.md) →
   [Server changelog](server-changelog.md) →
   [`examples/server_client.py`](../examples/server_client.py).

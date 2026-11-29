@@ -14,10 +14,11 @@ are frozen under `tests/fixtures/upgrade/v0.1.0-alpha.1/` and tested on every bu
 | Skills and custom agents | implicit frontmatter format 1 | Existing documented frontmatter fields and Markdown bodies remain accepted. Unknown frontmatter keys remain ignorable; unsupported security capabilities still fail closed. |
 | Hooks and MCP server config | config schema 1 | Existing documented fields and defaults retain their meaning. New capabilities or action/transport kinds are additive and opt-in. |
 | MCP tool identity | `mcp__<server>__<tool>` | The wire-name mapping and dotted permission identity `mcp.<server>.<tool>` remain stable. A remote server changing its own tool name/schema is external to this promise and may trigger a new approval. |
+| Headless `--report brief` | `schema_version: 1` | One object per run. Existing fields, types, and `status` values (`succeeded`, `failed`, `blocked`, `budget_exhausted`) are retained; consumers must tolerate new optional fields. Exit code `4` keeps meaning "blocked on a caller decision". |
 | Headless `json` and `stream-json` | `schema_version: 1` | Every JSON object/event carries the version. Existing fields, types, status values, and event meanings are retained; consumers must tolerate new optional fields, enum values, and event types. Breaking output changes require schema 2. |
 
 The CLI's human-readable text and TUI layout are not machine-readable compatibility
-surfaces. Scripts should use `--output-format json` or `stream-json`.
+surfaces. Scripts should use `--output-format json`, `stream-json`, or `--report brief`.
 
 ## Public-alpha upgrade
 

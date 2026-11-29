@@ -760,6 +760,7 @@
     .bullet strong { color: var(--ink); }
 
     .feature:nth-child(12) { grid-column: span 8; }
+    .feature:nth-child(13) { grid-column: span 12; }
 
     .editor-grid {
       display: grid;
@@ -826,7 +827,7 @@
     .editor-code .copy { position: absolute; top: 10px; right: 10px; min-height: 31px; border: 1px solid var(--line); }
     @media (max-width: 1000px) {
       .editor-grid { grid-template-columns: 1fr; }
-      .feature:nth-child(12) { grid-column: span 4; }
+      .feature:nth-child(12) { grid-column: span 6; }
     }
 
     .example-tabs {
@@ -1341,6 +1342,13 @@
           <p><code>bonsai acp</code> speaks the Agent Client Protocol, so Zed and VS Code run real bonsai threads: streamed replies and reasoning, tool cards, diffs you can review, permission prompts, cancel, thread history, and model and autonomy pickers. Same engine, same sandbox—authority never leaves bonsai.</p>
           <div class="tags"><span>ACP v1</span><span>Zed</span><span>VS Code</span><span>thread history</span><span>capped autonomy</span></div>
         </article>
+        <article class="feature reveal">
+          <span class="feature-icon" aria-hidden="true">↳{}</span>
+          <span class="branch-no">BRANCH 13</span>
+          <h3>A subagent your agent can afford</h3>
+          <p>Delegate a task with <code>--report brief</code> and read back one JSON line: status, changed files, check results, a capped summary, and cost. Your own <code>--verify</code> commands are retried for you, <code>--scope</code> blocks writes outside an allow-list, and <code>--blocker-exit</code> returns one question with exit 4 instead of a guess.</p>
+          <div class="tags"><span>brief report</span><span>verify + retry</span><span>write scope</span><span>exit 4</span></div>
+        </article>
       </div>
     </section>
 
@@ -1505,6 +1513,7 @@ Updated the greeting in main.rs and listed the files.
         <button class="tab" role="tab" aria-selected="true" aria-controls="example-interactive" id="example-tab-interactive" data-example="example-interactive">interactive</button>
         <button class="tab" role="tab" aria-selected="false" aria-controls="example-headless" id="example-tab-headless" data-example="example-headless" tabindex="-1">headless + recovery</button>
         <button class="tab" role="tab" aria-selected="false" aria-controls="example-scripting" id="example-tab-scripting" data-example="example-scripting" tabindex="-1">scripting &amp; ci</button>
+        <button class="tab" role="tab" aria-selected="false" aria-controls="example-subagent" id="example-tab-subagent" data-example="example-subagent" tabindex="-1">delegate from an agent</button>
         <button class="tab" role="tab" aria-selected="false" aria-controls="example-resume" id="example-tab-resume" data-example="example-resume" tabindex="-1">resume anywhere</button>
       </div>
 
@@ -1541,7 +1550,26 @@ Updated the greeting in main.rs and listed the files.
 
 <span class="comment"># exit codes a script can branch on</span>
 <span class="good">0</span> completed   <span class="warn">1</span> tool/provider/runtime failure   <span class="warn">2</span> CLI usage
-<span class="warn">3</span> auth/config   <span class="warn">124</span> timeout   <span class="warn">130</span> SIGINT   <span class="warn">143</span> SIGTERM</pre>
+<span class="warn">3</span> auth/config   <span class="warn">4</span> blocked on a question   <span class="warn">124</span> timeout
+<span class="warn">130</span> SIGINT   <span class="warn">143</span> SIGTERM</pre>
+
+      <pre class="example-code reveal" id="example-subagent" role="tabpanel" aria-labelledby="example-tab-subagent" hidden><button class="copy" type="button" data-copy="bonsai -p &quot;delete the import code&quot; --yolo --report brief --scope 'src/import/**' --verify &quot;cargo check&quot; --verify-retries 2 --blocker-exit">copy</button><span class="comment"># another agent hands off a task and reads back one line, not a transcript</span>
+<span class="prompt">$</span> <span class="cmd">bonsai -p</span> <span class="str">"delete the import code"</span> <span class="flag">--yolo</span> <span class="flag">--report brief</span> \
+    <span class="flag">--scope</span> <span class="str">'src/import/**'</span> <span class="flag">--verify</span> <span class="str">"cargo check"</span> <span class="flag">--verify-retries 2</span> \
+    <span class="flag">--blocker-exit</span>
+
+<span class="good">{"status":"succeeded","session_id":510,"recovery_id":"1783857600123-4821-0-a1b2c3d4",
+ "changed_files":[{"path":"src/import/mod.rs","added":0,"removed":340,"kind":"deleted"}],
+ "verification":[{"cmd":"cargo check","exit":0}],
+ "summary":"Done: removed importer\nNot done: none\nDeviations from brief: none\nOpen questions: none",
+ "blocker":null,"cost_micros":1234}</span>
+
+<span class="comment"># exit 4 means it stopped on a question instead of guessing — answer it</span>
+<span class="prompt">$</span> <span class="cmd">bonsai -c 510 -p</span> <span class="str">"keep the v1 API"</span> <span class="flag">--yolo --report brief --blocker-exit</span>
+
+<span class="comment"># review only the risky file, then land it</span>
+<span class="prompt">$</span> <span class="cmd">bonsai recovery diff</span> 1783857600123-4821-0-a1b2c3d4 <span class="flag">--path</span> src/lib.rs
+<span class="prompt">$</span> <span class="cmd">bonsai recovery merge</span> 1783857600123-4821-0-a1b2c3d4</pre>
 
       <pre class="example-code reveal" id="example-resume" role="tabpanel" aria-labelledby="example-tab-resume" hidden><button class="copy" type="button" data-copy="bonsai -c">copy</button><span class="comment"># every session persists locally — pick up where you left off</span>
 <span class="prompt">$</span> <span class="cmd">bonsai -c</span>                <span class="comment"># resume the most recent session for this project</span>
