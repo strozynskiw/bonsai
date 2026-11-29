@@ -207,6 +207,49 @@ PATH="$race_bin:$PATH" RACE_LOCK="${race_state}.verifier-lock" RACE_MARKER="$rac
 [[ -f "$FIXTURE_ROOT/race-output" ]]
 [[ ! -d "${race_state}.verifier-lock" ]]
 
+# mkdir cannot arbitrate ownership: Ubuntu 26.04 ships uutils coreutils, whose
+# mkdir reports success to every contender racing an absent path. A lock that
+# trusted that exit status let two harnesses share one root and then delete each
+# other's lock, so exclusion is re-checked against a deliberately non-atomic
+# mkdir instead of relying on the filesystem to lose the race on its own.
+nonatomic_bin="$FIXTURE_ROOT/nonatomic-bin"
+mkdir -p "$nonatomic_bin"
+real_mkdir="$(command -v mkdir)"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf '%q -p "$@" 2>/dev/null\n' "$real_mkdir"
+  printf 'exit 0\n'
+} > "$nonatomic_bin/mkdir"
+chmod +x "$nonatomic_bin/mkdir"
+overlap_probe="$FIXTURE_ROOT/overlap-probe"
+cat > "$overlap_probe" <<'OVERLAP'
+#!/usr/bin/env bash
+set -uo pipefail
+output="$1"
+marker="$2"
+if ! ( set -o noclobber; : > "$marker" ) 2>/dev/null; then
+  printf 'overlap\n' > "$output"
+  exit 1
+fi
+printf 'serialized\n' > "$output"
+sleep 0.2
+rm -f "$marker"
+OVERLAP
+chmod +x "$overlap_probe"
+exclusive_state="$FIXTURE_ROOT/exclusive-state"
+exclusive_evidence="$FIXTURE_ROOT/exclusive-evidence"
+exclusive_pids=()
+for index in 1 2; do
+  PATH="$nonatomic_bin:$PATH" \
+    "$VERIFIER" --allow-reusable-roots --state-root "$exclusive_state" \
+      --evidence-dir "$exclusive_evidence" --binary "$overlap_probe" \
+      -- "$FIXTURE_ROOT/exclusive-$index" "$exclusive_state/overlap" >/dev/null 2>&1 &
+  exclusive_pids+=("$!")
+done
+for pid in "${exclusive_pids[@]}"; do wait "$pid"; done
+cat "$FIXTURE_ROOT/exclusive-1" "$FIXTURE_ROOT/exclusive-2" | sort -u | grep -qxF serialized
+[[ ! -d "${exclusive_state}.verifier-lock" && ! -d "${exclusive_evidence}.verifier-lock" ]]
+
 # Defaults require no opt-in and allocate fresh roots concurrently.
 runs_root="$FIXTURE_ROOT/concurrent-runs"
 first_output="$FIXTURE_ROOT/first-output"

@@ -5,6 +5,8 @@ set -euo pipefail
 
 VERIFIER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$VERIFIER_DIR/.." && pwd)"
+# shellcheck source=e2e/lock.sh
+. "$VERIFIER_DIR/lock.sh"
 DEFAULT_RUNS_ROOT="$REPO_ROOT/target/tui-verification/runs"
 MAX_RETAINED_RUNS=20
 
@@ -71,18 +73,16 @@ require_unlinked_tree() {
 }
 
 # Portable across macOS and Linux. Never steal a stale lock: an interrupted
-# harness must explicitly clean it up before reusing the root.
+# harness must explicitly clean it up before reusing the root. Ownership comes
+# from lock.sh, not from mkdir's exit status.
 acquire_root_lock() {
-  local root="$1" lock="${1}${2:-.verifier-lock}" attempts=0
-  while ! mkdir "$lock" 2>/dev/null; do
-    # A competing owner can release between mkdir and this check. An absent
-    # lock is a retry, while a symlink or non-directory must still fail closed.
-    [[ ! -L "$lock" && ( ! -e "$lock" || -d "$lock" ) ]] \
-      || die "cannot lock verifier root: $root"
-    attempts=$((attempts + 1))
-    (( attempts < 300 )) || die "verifier root is busy: $root"
-    sleep 0.1
-  done
+  local root="$1" lock="${1}${2:-.verifier-lock}" status=0
+  wait_lock "$lock" || status=$?
+  case "$status" in
+    0) ;;
+    2) die "cannot lock verifier root: $root" ;;
+    *) die "verifier root is busy: $root" ;;
+  esac
   root_locks+=("$lock")
 }
 
@@ -90,8 +90,9 @@ release_root_locks() {
   local index
   # Release retention protection last, after nested root locks are removed.
   for (( index=${#root_locks[@]}-1; index>=0; index-- )); do
-    rmdir "${root_locks[index]}"
+    release_lock "${root_locks[index]}"
   done
+  return 0
 }
 
 require_loopback_provider() {
@@ -122,14 +123,14 @@ prune_retained_runs() {
     [[ "$run" != *.verifier-retention-lock ]] || continue
     lock="${run}.verifier-retention-lock"
     # Reuse holds the same lifecycle lock through evidence finalization.
-    mkdir "$lock" 2>/dev/null || continue
+    claim_lock "$lock" || continue
     if [[ ! -e "$run/.active" && -f "$run/.completed" ]]; then
       retained=$((retained + 1))
       if (( retained > MAX_RETAINED_RUNS )); then
         rm -rf "$run"
       fi
     fi
-    rmdir "$lock"
+    release_lock "$lock"
   done < <(find "$runs_root" -mindepth 1 -maxdepth 1 -type d -print | sort -r)
 }
 

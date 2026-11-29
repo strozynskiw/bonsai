@@ -9,6 +9,8 @@
 set -uo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"   # the e2e/ directory
 ROOT="$(cd .. && pwd)"
+# shellcheck source=e2e/lock.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lock.sh"
 E2E_RUN_EVIDENCE_ROOT="$ROOT/target/tui-verification/e2e/$(date -u +%Y%m%dT%H%M%SZ)-$$"
 export E2E_RUN_EVIDENCE_ROOT
 mkdir -p "$E2E_RUN_EVIDENCE_ROOT"
@@ -21,12 +23,12 @@ finalize_evidence() {
   while IFS= read -r run; do
     [[ "$run" != *.verifier-retention-lock ]] || continue
     lock="${run}.verifier-retention-lock"
-    mkdir "$lock" 2>/dev/null || continue
+    claim_lock "$lock" || continue
     if [[ ! -e "$run/.active" && -f "$run/.completed" ]]; then
       retained=$((retained + 1))
       [[ "$retained" -le 20 ]] || rm -rf "$run"
     fi
-    rmdir "$lock"
+    release_lock "$lock"
   done < <(find "$(dirname "$E2E_RUN_EVIDENCE_ROOT")" -mindepth 1 -maxdepth 1 -type d -print | sort -r)
 }
 trap finalize_evidence EXIT
