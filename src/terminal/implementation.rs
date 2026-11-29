@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::{Duration, SystemTime};
@@ -25,6 +26,16 @@ const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_WAIT: Duration = Duration::from_secs(3);
 const DEFAULT_ROWS: u16 = 24;
 const DEFAULT_COLS: u16 = 80;
+
+/// Convert a terminal dimension to the non-zero size `vt100` requires.
+///
+/// `resize` validates its dimensions before they reach the parser, so the
+/// zero collapse here is defensive: constructing a parser from a zero row or
+/// column count yields a single cell instead of failing.
+fn non_zero_dimension(value: u16) -> NonZeroU16 {
+    NonZeroU16::new(value).unwrap_or(NonZeroU16::MIN)
+}
+
 /// Cap on completed sessions retained for `/tasks` history after their
 /// completion has reached the agent. Running and undelivered sessions are
 /// never reaped.
@@ -540,7 +551,11 @@ impl TerminalRegistry {
                     writer: Some(writer),
                     prompt_reported_to_agent: false,
                     completion_reported_to_agent: false,
-                    parser: vt100::Parser::new(DEFAULT_ROWS, DEFAULT_COLS, 0),
+                    parser: vt100::Parser::new(
+                        non_zero_dimension(DEFAULT_ROWS),
+                        non_zero_dimension(DEFAULT_COLS),
+                        0,
+                    ),
                 },
             );
         }
@@ -776,7 +791,10 @@ impl TerminalRegistry {
         record.snapshot.rows = rows;
         record.snapshot.cols = cols;
         record.snapshot.version = record.snapshot.version.saturating_add(1);
-        record.parser.screen_mut().set_size(rows, cols);
+        record
+            .parser
+            .screen_mut()
+            .set_size(non_zero_dimension(rows), non_zero_dimension(cols));
         record.snapshot.screen = record.parser.screen().contents();
         crate::redact::redact_in_place(&mut record.snapshot.screen);
         record.semantic_screen_digest = semantic_screen_digest(&record.snapshot.screen);
@@ -1462,6 +1480,13 @@ mod tests {
         assert!(truncated);
         assert_eq!(tail.chars().count(), TERMINAL_TAIL_CHARS);
         assert!(tail.ends_with("latest"));
+    }
+
+    #[test]
+    fn terminal_dimensions_are_clamped_to_the_parser_minimum() {
+        assert_eq!(non_zero_dimension(DEFAULT_ROWS).get(), DEFAULT_ROWS);
+        assert_eq!(non_zero_dimension(DEFAULT_COLS).get(), DEFAULT_COLS);
+        assert_eq!(non_zero_dimension(0).get(), 1);
     }
 
     #[test]

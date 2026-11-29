@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
+use std::num::NonZeroU16;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -455,7 +456,11 @@ fn wait_for_visible_tui_frame(output: &Mutex<Vec<u8>>, timeout: Duration) -> Res
             .lock()
             .map_err(|_| anyhow::anyhow!("PTY output lock was poisoned"))?
             .clone();
-        let mut parser = vt100::Parser::new(TUI_ROWS, TUI_COLS, 0);
+        let mut parser = vt100::Parser::new(
+            NonZeroU16::new(TUI_ROWS).expect("TUI_ROWS is non-zero"),
+            NonZeroU16::new(TUI_COLS).expect("TUI_COLS is non-zero"),
+            0,
+        );
         parser.process(&bytes);
         let visible = parser.screen().contents();
         if visible.to_ascii_lowercase().contains("bonsai") {

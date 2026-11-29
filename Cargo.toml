@@ -48,19 +48,19 @@ strip = "symbols"
 incremental = false
 
 [dependencies]
-async-openai = { version = "0.42.1", features = ["chat-completion", "model"] }
+async-openai = { version = "0.43.0", features = ["chat-completion", "model"] }
 reqwest = { version = "0.13.5", features = ["stream", "json", "gzip", "brotli"] }
 http = "1"
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "process", "signal", "net", "io-std"] }
 tokio-util = { version = "0.7", features = ["io", "compat"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-agent-client-protocol = { version = "5.3.0", default-features = false }
+agent-client-protocol = { version = "5.6.1", default-features = false }
 sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
-toml = "1.1.6"
+toml = "1.2.3"
 directories = "6.0.0"
 keyring = "4.2.0"
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 thiserror = "2.0.21"
 crossterm = "0.29.0"
 ratatui = "0.30.2"
@@ -73,7 +73,7 @@ base64 = "0.23.1"
 blake3 = "1"
 ring = "0.17.14"
 semver = "1.0.28"
-sha2 = "0.11.0"
+sha2 = "0.11.2"
 glob = "0.3.4"
 # Release-archive unpacking for native self-update (src/update.rs). flate2
 # defaults to its pure-Rust backend; no C zlib dependency.
@@ -81,16 +81,16 @@ flate2 = "1"
 tar = "0.4"
 # HTML → Markdown for the WebFetch tool (M5.5). html5ever-based, so it tolerates
 # the truncated HTML we may hand it after enforcing the response byte cap.
-htmd = "0.5"
+htmd = "0.7"
 # Charset decoding for fetched pages (M5.5). Also compiled transitively via
 # reqwest's default `charset` feature; declared directly so WebFetch owns it.
 encoding_rs = "0.8"
 walkdir = "2.5.0"
-ignore = "0.4.33"
-grep-searcher = "0.1.17"
-grep-regex = "0.1.14"
+ignore = "0.4.35"
+grep-searcher = "0.1.18"
+grep-regex = "0.1.15"
 regex = "1.13.1"
-nix = { version = "0.31.3", features = ["process", "signal", "time", "poll", "fs", "term", "user"] }
+nix = { version = "0.32.0", features = ["process", "signal", "time", "poll", "fs", "term", "user"] }
 portable-pty = "0.9.0"
 tree-sitter = "0.27.0"
 tree-sitter-go = "0.25.0"
@@ -103,7 +103,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-width = "0.2.2"
 unicode-segmentation = "1.13.3"
-vt100 = "0.16.2"
+vt100 = "0.18.1"
 arboard = "3.6.1"
 strsim = "0.11.1"
 # Static embeddings for memory retrieval (M4.8). default-features = false is
@@ -117,15 +117,14 @@ png = "0.18.1"
 # MCP client (M5.2). client + stdio child-process transport + Streamable HTTP
 # over the reqwest we already ship. rmcp has renamed transport features
 # between minor versions — re-verify these exact names at the next bump.
-rmcp = { version = "3.5.1", default-features = false, features = ["auth", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+rmcp = { version = "3.12.0", default-features = false, features = ["auth", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 tempfile = "3.27.0"
 uuid = { version = "1.27.0", features = ["v7"] }
 nucleo-matcher = "0.3.1"
-notify = "8.2.0"
+notify = "9.0.0"
 axum = { version = "0.8.9", features = ["json", "query", "tokio", "http1"] }
-axum-server = { version = "0.8.0", features = ["tls-rustls"] }
+axum-server = { version = "0.9.2", features = ["tls-rustls"] }
 tower = { version = "0.5.3", features = ["limit", "util"] }
-tower-http = { version = "0.7.1", features = ["limit"] }
 serde-saphyr = { version = "2.1.1", default-features = false, features = ["deserialize"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -136,5 +135,5 @@ wiremock = "0.6.5"
 # Paused-clock control (`start_paused`) for deterministic timeout tests.
 tokio = { version = "1", features = ["test-util"] }
 # In-process fake MCP server for src/mcp/tests.rs (M5.2).
-rmcp = { version = "3.5.1", default-features = false, features = ["server", "transport-io"] }
+rmcp = { version = "3.12.0", default-features = false, features = ["server", "transport-io"] }
 temp-env = { version = "0.3.6", features = ["async_closure"] }
