@@ -92,6 +92,9 @@ pub(crate) struct ActionPlan {
     subject: String,
     effects: Vec<ActionEffect>,
     risk_tier: Option<RiskTier>,
+    /// Set when a target is outside the run's `--scope`; such a plan is
+    /// rejected before any permission lookup, including under Yolo.
+    scope_violation: Option<String>,
 }
 
 /// A file-mutation target with separate operator-facing and authorization
@@ -136,6 +139,7 @@ impl ActionPlan {
             subject: subject.into(),
             effects,
             risk_tier: None,
+            scope_violation: None,
         }
     }
 
@@ -154,10 +158,15 @@ impl ActionPlan {
         let mut target_count = 0usize;
         let mut first_display_path = None;
         let mut has_protected_target = false;
+        let mut scope_violation = None;
         for target in targets {
             target_count = target_count.saturating_add(1);
             first_display_path.get_or_insert_with(|| target.display_path().to_string());
             has_protected_target |= is_protected_path(target.authorized_path());
+            if scope_violation.is_none() {
+                scope_violation =
+                    crate::tool::write_scope::active_violation(target.authorized_path());
+            }
         }
         if target_count > 1 {
             effects.push(ActionEffect::MultiFileWrite);
@@ -176,11 +185,13 @@ impl ActionPlan {
             .map(|effect| effect.label())
             .collect::<Vec<_>>()
             .join(", ");
-        Self::new(
+        let mut plan = Self::new(
             format!("mutation.{tool_name}"),
             format!("{tool_name}: {listed_paths} [{labels}]"),
             effects,
-        )
+        );
+        plan.scope_violation = scope_violation;
+        plan
     }
 
     pub(crate) fn tier(&self) -> RiskTier {
@@ -506,6 +517,9 @@ impl ActionPolicy {
 
     /// Authorize the whole plan before its caller mutates state.
     pub(crate) async fn authorize(&self, plan: &ActionPlan) -> Result<()> {
+        if let Some(violation) = plan.scope_violation.as_deref() {
+            anyhow::bail!("{violation}");
+        }
         let permission = self.permissions.check_one_detailed(plan.rule_key());
         let level = self.yolo_mode.level();
         if self.yolo_mode.is_enabled() {
@@ -761,6 +775,21 @@ mod tests {
                 matched_allow_rule: false,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn out_of_scope_plan_is_rejected_even_under_yolo() {
+        let mut plan = ActionPlan::file_mutation(
+            "write",
+            [mutation_target("README.md")].iter(),
+            [ActionEffect::WorkspaceWrite],
+        );
+        plan.scope_violation = Some("Write to 'README.md' is outside the run's --scope".into());
+        let error = ActionPolicy::testing()
+            .authorize(&plan)
+            .await
+            .expect_err("scope is a hard boundary");
+        assert!(error.to_string().contains("--scope"), "{error}");
     }
 
     #[test]

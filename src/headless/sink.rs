@@ -22,11 +22,27 @@ pub(crate) struct HeadlessSink {
     write_error: StdMutex<Option<String>>,
     recorder: TranscriptRecorder,
     completion_evidence: crate::completion_report::CompletionEvidenceCollector,
+    managed_capture: StdMutex<Option<managed::ManagedCapture>>,
 }
 
 impl HeadlessSink {
     pub(crate) fn stdio(format: OutputFormat) -> Self {
         Self::with_writers(format, Box::new(io::stdout()), Box::new(io::stderr()))
+    }
+
+    /// A sink that writes nothing, for `--report brief`: the final output is
+    /// only captured, and the caller prints its own single object.
+    pub(crate) fn silent() -> Self {
+        Self::with_writers(
+            OutputFormat::Json,
+            Box::new(io::sink()),
+            Box::new(io::sink()),
+        )
+    }
+
+    /// The managed verdict of the finished run, if one was recorded.
+    pub(crate) fn take_managed_capture(&self) -> Option<managed::ManagedCapture> {
+        self.managed_capture.lock().ok()?.take()
     }
 
     #[cfg(test)]
@@ -52,6 +68,7 @@ impl HeadlessSink {
             write_error: StdMutex::new(None),
             recorder: TranscriptRecorder::default(),
             completion_evidence: crate::completion_report::CompletionEvidenceCollector::default(),
+            managed_capture: StdMutex::new(None),
         }
     }
 
@@ -99,6 +116,15 @@ impl HeadlessSink {
     }
 
     pub(crate) fn finish(&self, output: &HeadlessFinalOutput) -> Result<()> {
+        if let Some(outcome) = output.managed.as_ref()
+            && let Ok(mut capture) = self.managed_capture.lock()
+        {
+            *capture = Some(managed::ManagedCapture {
+                session_id: output.session_id,
+                cost_micros: output.usage.cost_micros,
+                outcome: outcome.clone(),
+            });
+        }
         match self.format {
             OutputFormat::Text => {
                 let assistant_output = self
@@ -563,6 +589,7 @@ mod tests {
     fn sample_final() -> HeadlessFinalOutput {
         HeadlessFinalOutput {
             timing: None,
+            managed: None,
             status: HeadlessStatus::Completed,
             session_lifecycle: "completed".to_string(),
             task_outcome: crate::storage::TaskOutcome::Succeeded,

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::completions::CompletionShell;
 use crate::doctor::{DoctorNetworkMode, DoctorOutputFormat, DoctorRequest};
-use crate::headless::{HeadlessConfig, OutputFormat, PromptSource};
+use crate::headless::{HeadlessConfig, ManagedRunOptions, OutputFormat, PromptSource, ReportMode};
 use crate::recovery::{RecoveryCommand, RecoveryMode};
 use crate::storage::RecoveryId;
 use crate::tool::ApprovalLevel;
@@ -239,6 +239,13 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
     let mut reduced_motion = false;
     let mut screen_reader = false;
     let mut tui_only_seen: Option<&'static str> = None;
+    let mut output_format_seen = false;
+    let mut report: Option<ReportMode> = None;
+    let mut verify: Vec<String> = Vec::new();
+    let mut verify_retries: Option<usize> = None;
+    let mut scope: Vec<String> = Vec::new();
+    let mut summary_max_chars: Option<usize> = None;
+    let mut blocker_exit = false;
     let mut index = 1;
 
     while let Some(arg) = args.get(index) {
@@ -279,7 +286,55 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
                     anyhow::anyhow!("--output-format requires one of: text, json, stream-json.")
                 })?;
                 output_format = parse_output_format(value)?;
+                output_format_seen = true;
                 remember_headless_flag(&mut headless_only_seen, "--output-format");
+            }
+            "--report" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| anyhow::anyhow!("--report requires one of: full, brief."))?;
+                set_report(&mut report, value)?;
+                remember_headless_flag(&mut headless_only_seen, "--report");
+            }
+            "--verify" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| anyhow::anyhow!("--verify requires a shell command."))?;
+                push_non_empty(&mut verify, "--verify", value)?;
+                remember_headless_flag(&mut headless_only_seen, "--verify");
+            }
+            "--verify-retries" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| {
+                    anyhow::anyhow!("--verify-retries requires a non-negative integer.")
+                })?;
+                set_verify_retries(&mut verify_retries, value)?;
+                remember_headless_flag(&mut headless_only_seen, "--verify-retries");
+            }
+            "--scope" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| anyhow::anyhow!("--scope requires a path or glob."))?;
+                push_non_empty(&mut scope, "--scope", value)?;
+                remember_headless_flag(&mut headless_only_seen, "--scope");
+            }
+            "--summary-max-chars" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| {
+                    anyhow::anyhow!("--summary-max-chars requires a positive integer.")
+                })?;
+                set_positive_usize(&mut summary_max_chars, "--summary-max-chars", value)?;
+                remember_headless_flag(&mut headless_only_seen, "--summary-max-chars");
+            }
+            "--blocker-exit" => {
+                if blocker_exit {
+                    anyhow::bail!("--blocker-exit can only be provided once.");
+                }
+                blocker_exit = true;
+                remember_headless_flag(&mut headless_only_seen, "--blocker-exit");
             }
             "--autonomy" => {
                 index += 1;
@@ -414,7 +469,23 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
             _ => {
                 if let Some(value) = arg.strip_prefix("--output-format=") {
                     output_format = parse_output_format(value)?;
+                    output_format_seen = true;
                     remember_headless_flag(&mut headless_only_seen, "--output-format");
+                } else if let Some(value) = arg.strip_prefix("--report=") {
+                    set_report(&mut report, value)?;
+                    remember_headless_flag(&mut headless_only_seen, "--report");
+                } else if let Some(value) = arg.strip_prefix("--verify=") {
+                    push_non_empty(&mut verify, "--verify", value)?;
+                    remember_headless_flag(&mut headless_only_seen, "--verify");
+                } else if let Some(value) = arg.strip_prefix("--verify-retries=") {
+                    set_verify_retries(&mut verify_retries, value)?;
+                    remember_headless_flag(&mut headless_only_seen, "--verify-retries");
+                } else if let Some(value) = arg.strip_prefix("--scope=") {
+                    push_non_empty(&mut scope, "--scope", value)?;
+                    remember_headless_flag(&mut headless_only_seen, "--scope");
+                } else if let Some(value) = arg.strip_prefix("--summary-max-chars=") {
+                    set_positive_usize(&mut summary_max_chars, "--summary-max-chars", value)?;
+                    remember_headless_flag(&mut headless_only_seen, "--summary-max-chars");
                 } else if let Some(prompt) = arg.strip_prefix("--print=") {
                     set_print_prompt(&mut print_prompt, PromptSource::Inline(prompt.to_string()))?;
                 } else if let Some(value) = arg.strip_prefix("--autonomy=") {
@@ -484,6 +555,14 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
         if unlimited_time && timeout.is_some() {
             anyhow::bail!("--unlimited-time conflicts with --timeout.");
         }
+        let report = report.unwrap_or_default();
+        if report == ReportMode::Brief && output_format_seen {
+            anyhow::bail!("--report brief replaces --output-format; pass only one of them.");
+        }
+        if verify_retries.is_some() && verify.is_empty() {
+            anyhow::bail!("--verify-retries requires at least one --verify command.");
+        }
+        crate::tool::write_scope::WriteScope::new(std::path::Path::new("."), &scope)?;
         return Ok(CliMode::Print {
             config: HeadlessConfig {
                 prompt,
@@ -501,6 +580,14 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
                 append_system_prompt,
                 timeout,
                 isolation: isolation.unwrap_or_default(),
+                managed: ManagedRunOptions {
+                    report,
+                    verify,
+                    verify_retries: verify_retries.unwrap_or(0),
+                    scope,
+                    summary_max_chars,
+                    blocker_exit,
+                },
             },
         });
     }
@@ -516,8 +603,34 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
 }
 
 fn parse_recovery_args(args: &[String]) -> anyhow::Result<RecoveryCommand> {
-    let usage =
-        "Usage: bonsai recovery list|inspect <id>|merge <id>|keep <id> [branch]|discard <id>";
+    let usage = "Usage: bonsai recovery list|inspect <id>|diff <id> [--stat] [--path <file>]...|merge <id>|keep <id> [branch]|discard <id>";
+    if let [command, id, rest @ ..] = args
+        && command == "diff"
+    {
+        let id = RecoveryId::parse(id)?;
+        let mut stat = false;
+        let mut paths = Vec::new();
+        let mut index = 0;
+        while let Some(arg) = rest.get(index) {
+            match arg.as_str() {
+                "--stat" => stat = true,
+                "--path" => {
+                    index += 1;
+                    let path = rest
+                        .get(index)
+                        .filter(|path| !path.trim().is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("--path requires a file path."))?;
+                    paths.push(path.clone());
+                }
+                other => match other.strip_prefix("--path=") {
+                    Some(path) if !path.trim().is_empty() => paths.push(path.to_string()),
+                    _ => anyhow::bail!(usage),
+                },
+            }
+            index += 1;
+        }
+        return Ok(RecoveryCommand::Diff { id, stat, paths });
+    }
     match args {
         [command] if command == "list" => Ok(RecoveryCommand::List),
         [command, id] if command == "inspect" => Ok(RecoveryCommand::Inspect {
@@ -964,6 +1077,34 @@ fn set_isolation(slot: &mut Option<RecoveryMode>, value: &str) -> anyhow::Result
     Ok(())
 }
 
+fn set_report(slot: &mut Option<ReportMode>, value: &str) -> anyhow::Result<()> {
+    let mode = ReportMode::parse(value).ok_or_else(|| {
+        anyhow::anyhow!("Invalid --report value: {value}. Expected full or brief.")
+    })?;
+    if slot.replace(mode).is_some() {
+        anyhow::bail!("--report can only be provided once.");
+    }
+    Ok(())
+}
+
+fn push_non_empty(values: &mut Vec<String>, flag: &str, value: &str) -> anyhow::Result<()> {
+    if value.trim().is_empty() {
+        anyhow::bail!("{flag} requires a non-empty value.");
+    }
+    values.push(value.to_string());
+    Ok(())
+}
+
+fn set_verify_retries(slot: &mut Option<usize>, value: &str) -> anyhow::Result<()> {
+    let retries = value.parse::<usize>().map_err(|_| {
+        anyhow::anyhow!("Invalid --verify-retries value: {value}. Expected a non-negative integer.")
+    })?;
+    if slot.replace(retries).is_some() {
+        anyhow::bail!("--verify-retries can only be provided once.");
+    }
+    Ok(())
+}
+
 fn parse_output_format(value: &str) -> anyhow::Result<OutputFormat> {
     OutputFormat::parse(value).ok_or_else(|| {
         anyhow::anyhow!(
@@ -990,7 +1131,7 @@ Usage:
   bonsai doctor [--json] [--online]
   bonsai update [--check]
   bonsai bug --description <text> [--include-log]
-  bonsai recovery list|inspect <id>|merge <id>|keep <id> [branch]|discard <id>
+  bonsai recovery list|inspect <id>|diff <id> [--stat] [--path <file>]...|merge <id>|keep <id> [branch]|discard <id>
   bonsai completions bash|zsh|fish
   bonsai serve [--bind <addr>] [--tls-cert <pem> --tls-key <pem>] [--allow-host <host>] [--allow-origin <origin>] [--allow-remote]
   bonsai serve token mint --output <path> [--ttl <secs>] [--scope read|control|respond|artifacts] [--session <id>] | token revoke <id>
@@ -1066,6 +1207,21 @@ Headless print mode:
     --timeout <secs>
     --isolation auto|worktree|off
 
+  Managed subagent options:
+    --report full|brief        brief: stdout is one JSON object (status,
+                               session_id, recovery_id, worktree, base_commit,
+                               changed_files, verification, summary, blocker,
+                               cost_micros); everything else stays in the
+                               session store. stderr only carries fatal errors.
+    --verify <cmd>             run after the agent finishes (repeatable); only
+                               exit codes and failing output tails are reported
+    --verify-retries <n>       send failures back to the agent up to n times
+    --scope <glob>             hard write allow-list (repeatable); writes outside
+                               it are rejected and fail the run
+    --summary-max-chars <n>    cap the templated summary (brief default 1200)
+    --blocker-exit             stop with exit 4 and fill `blocker` instead of
+                               guessing; answer with bonsai -c <id> -p \"<answer>\"
+
   Recovery isolation:
     Mutating runs (balanced, auto-accept, or yolo) use an isolated Git worktree
     by default. The source checkout is never changed automatically. After the
@@ -1083,6 +1239,7 @@ Headless print mode:
     1 tool/provider/runtime failure
     2 CLI usage
     3 auth/config
+    4 blocked on a caller decision (--blocker-exit)
     124 timeout
     130 SIGINT
     143 SIGTERM
@@ -1144,6 +1301,7 @@ mod tests {
             append_system_prompt: None,
             timeout: None,
             isolation: RecoveryMode::Auto,
+            managed: crate::headless::ManagedRunOptions::default(),
         }
     }
 
@@ -1928,6 +2086,101 @@ mod tests {
                 },
             }
         );
+    }
+
+    fn cli(args: &[&str]) -> Vec<String> {
+        std::iter::once("bonsai")
+            .chain(args.iter().copied())
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn parse_cli_args_accepts_managed_subagent_options() {
+        let args = cli(&[
+            "-p",
+            "delete the import code",
+            "--report",
+            "brief",
+            "--verify",
+            "cargo check -p nuscore",
+            "--verify=cargo test -p nuscore",
+            "--verify-retries",
+            "2",
+            "--scope",
+            "src/import/**",
+            "--scope=Cargo.toml",
+            "--summary-max-chars=600",
+            "--blocker-exit",
+        ]);
+        match parse_cli_args(&args).unwrap() {
+            CliMode::Print { config } => {
+                let managed = config.managed;
+                assert_eq!(managed.report, crate::headless::ReportMode::Brief);
+                assert_eq!(
+                    managed.verify,
+                    vec!["cargo check -p nuscore", "cargo test -p nuscore"]
+                );
+                assert_eq!(managed.verify_retries, 2);
+                assert_eq!(managed.scope, vec!["src/import/**", "Cargo.toml"]);
+                assert_eq!(managed.summary_max_chars, Some(600));
+                assert!(managed.blocker_exit);
+            }
+            other => panic!("expected print mode, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_cli_args_rejects_inconsistent_managed_options() {
+        for args in [
+            cli(&["--verify", "true"]),
+            cli(&["-p", "x", "--report", "terse"]),
+            cli(&["-p", "x", "--report", "brief", "--output-format", "json"]),
+            cli(&["-p", "x", "--verify-retries", "1"]),
+            cli(&["-p", "x", "--verify", "true", "--verify-retries", "-1"]),
+            cli(&["-p", "x", "--scope", "../outside/**"]),
+            cli(&["-p", "x", "--scope", "/etc/*"]),
+            cli(&["-p", "x", "--summary-max-chars", "0"]),
+            cli(&["-p", "x", "--blocker-exit", "--blocker-exit"]),
+        ] {
+            assert!(parse_cli_args(&args).is_err(), "{args:?} should fail");
+        }
+    }
+
+    #[test]
+    fn parse_cli_args_accepts_recovery_diff() {
+        let id = crate::storage::RecoveryId::parse("123-test").unwrap();
+        assert_eq!(
+            parse_cli_args(&cli(&["recovery", "diff", "123-test"])).unwrap(),
+            CliMode::Recovery {
+                command: crate::recovery::RecoveryCommand::Diff {
+                    id: id.clone(),
+                    stat: false,
+                    paths: Vec::new(),
+                },
+            }
+        );
+        assert_eq!(
+            parse_cli_args(&cli(&[
+                "recovery",
+                "diff",
+                "123-test",
+                "--stat",
+                "--path",
+                "src/a.rs",
+                "--path=src/b.rs",
+            ]))
+            .unwrap(),
+            CliMode::Recovery {
+                command: crate::recovery::RecoveryCommand::Diff {
+                    id,
+                    stat: true,
+                    paths: vec!["src/a.rs".to_string(), "src/b.rs".to_string()],
+                },
+            }
+        );
+        assert!(parse_cli_args(&cli(&["recovery", "diff", "123-test", "--path"])).is_err());
+        assert!(parse_cli_args(&cli(&["recovery", "diff", "123-test", "--color"])).is_err());
     }
 
     #[test]

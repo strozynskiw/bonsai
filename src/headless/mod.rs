@@ -21,8 +21,10 @@ use crate::todo::TodoStore;
 use crate::tool::ApprovalLevel;
 use crate::tool::SharedActiveSessionId;
 
+mod managed;
 mod sink;
 use crate::runtime::transcript::TranscriptRecorder;
+pub(crate) use managed::{ManagedRunOptions, ReportMode};
 pub(crate) use sink::HeadlessSink;
 
 const BACKGROUND_TASK_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -73,6 +75,8 @@ pub(crate) struct HeadlessConfig {
     pub append_system_prompt: Option<String>,
     pub timeout: Option<Duration>,
     pub isolation: RecoveryMode,
+    /// Managed-subagent options (`--report`, `--verify`, `--scope`, …).
+    pub managed: ManagedRunOptions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +95,10 @@ impl HeadlessRunOutcome {
 
     pub(crate) const fn exit_code(self) -> i32 {
         self.exit_code
+    }
+
+    const fn with_exit_code(self, exit_code: i32) -> Self {
+        Self { exit_code, ..self }
     }
 }
 
@@ -358,8 +366,11 @@ pub(crate) struct ProviderSelection {
 }
 
 pub(crate) async fn run(config: HeadlessConfig) -> Result<HeadlessRunOutcome, HeadlessError> {
+    if config.managed.report == ReportMode::Brief {
+        return run_brief(config).await;
+    }
     let sink = Arc::new(HeadlessSink::stdio(config.output_format));
-    let result = run_with_recovery(config, sink.clone()).await;
+    let result = run_with_recovery(config, sink.clone(), None).await;
     match result {
         Ok(outcome) => Ok(outcome),
         Err(err) => {
@@ -370,9 +381,52 @@ pub(crate) async fn run(config: HeadlessConfig) -> Result<HeadlessRunOutcome, He
     }
 }
 
+/// `--report brief`: the run streams nowhere, and stdout receives exactly one
+/// JSON object. Only a fatal error is also written to stderr.
+async fn run_brief(config: HeadlessConfig) -> Result<HeadlessRunOutcome, HeadlessError> {
+    let summary_cap = config.managed.summary_cap();
+    let sink = Arc::new(HeadlessSink::silent());
+    let mut workspace = managed::BriefWorkspace::default();
+    let result = run_with_recovery(config, sink.clone(), Some(&mut workspace)).await;
+    let (report, result) = match (sink.take_managed_capture(), result) {
+        (Some(capture), Ok(outcome)) => (
+            managed::BriefReport::from_capture(capture, workspace),
+            Ok(outcome),
+        ),
+        (_, Err(error)) => {
+            let message = format!("{error:#}");
+            eprintln!("bonsai: {message}");
+            (
+                managed::BriefReport::fatal(&message, error.exit_code(), summary_cap, workspace),
+                Err(error),
+            )
+        }
+        (None, Ok(outcome)) => {
+            let message = "headless run finished without a final report";
+            eprintln!("bonsai: {message}");
+            (
+                managed::BriefReport::fatal(message, 1, summary_cap, workspace),
+                Ok(outcome.with_exit_code(1)),
+            )
+        }
+    };
+    let mut line = serde_json::to_string(&report).map_err(anyhow::Error::from)?;
+    line.push('\n');
+    {
+        use std::io::Write;
+        let mut stdout = io::stdout().lock();
+        stdout
+            .write_all(line.as_bytes())
+            .and_then(|()| stdout.flush())
+            .context("Failed to write brief report")?;
+    }
+    result
+}
+
 async fn run_with_recovery(
     config: HeadlessConfig,
     sink: Arc<HeadlessSink>,
+    brief_workspace: Option<&mut managed::BriefWorkspace>,
 ) -> Result<HeadlessRunOutcome, HeadlessError> {
     let autonomy = resolve_autonomy(
         config.autonomy,
@@ -383,9 +437,15 @@ async fn run_with_recovery(
     // init_headless_tracing; the persisted preference just opens the gate.
     crate::logging::set_support_log_enabled(storage.support_log_enabled().await.unwrap_or(false));
     let source_path = std::env::current_dir().context("Failed to determine current directory")?;
-    let mut recovery =
-        RecoveryWorkspace::prepare(storage.clone(), &source_path, config.isolation, autonomy)
-            .await?;
+    let mut recovery = match reopen_resumed_recovery(&storage, &source_path, &config, autonomy)
+        .await?
+    {
+        Some(workspace) => Some(workspace),
+        None => {
+            RecoveryWorkspace::prepare(storage.clone(), &source_path, config.isolation, autonomy)
+                .await?
+        }
+    };
     if let Some(workspace) = recovery.as_ref() {
         sink.status(&format!(
             "Recovery {}: running in isolated worktree {}",
@@ -402,6 +462,7 @@ async fn run_with_recovery(
         .map(|workspace| workspace.source_path().to_path_buf())
         .unwrap_or(source_path);
     let recovery_id = recovery.as_ref().map(|workspace| workspace.id().clone());
+    let brief_project_root = project_root.clone();
     let run_result = run_inner(
         config,
         sink.clone(),
@@ -426,7 +487,41 @@ async fn run_with_recovery(
             ));
         }
     }
+    if let Some(slot) = brief_workspace {
+        *slot = managed::BriefWorkspace::collect(recovery.as_ref(), &brief_project_root).await;
+    }
     run_result
+}
+
+/// A resumed isolated run continues in the session's own recovery worktree,
+/// so `bonsai -c <id> -p "<answer>"` builds on the work it is answering for.
+async fn reopen_resumed_recovery(
+    storage: &Storage,
+    source_path: &std::path::Path,
+    config: &HeadlessConfig,
+    autonomy: ApprovalLevel,
+) -> Result<Option<RecoveryWorkspace>, HeadlessError> {
+    let Some(target) = config.resume else {
+        return Ok(None);
+    };
+    if !config.isolation.should_isolate(autonomy) {
+        return Ok(None);
+    }
+    let session_id = match target {
+        crate::cli::ResumeTarget::Session(id) => SessionId::from_raw(id),
+        crate::cli::ResumeTarget::Latest => {
+            match storage
+                .recent_sessions_for_project(source_path, 1)
+                .await?
+                .into_iter()
+                .next()
+            {
+                Some(summary) => summary.id,
+                None => return Ok(None),
+            }
+        }
+    };
+    Ok(RecoveryWorkspace::reopen_for_session(storage.clone(), source_path, session_id).await?)
 }
 
 async fn run_inner(
@@ -473,6 +568,23 @@ async fn run_inner_with_provider_runtime(
     provider_runtime: Option<HeadlessProviderRuntime>,
 ) -> Result<HeadlessRunOutcome, HeadlessError> {
     let prompt = resolve_prompt(&config.prompt).await?;
+    let write_scope = if config.managed.scope.is_empty() {
+        None
+    } else {
+        let scope = crate::tool::write_scope::WriteScope::new(&project_root, &config.managed.scope)
+            .map_err(anyhow::Error::from)?;
+        if !crate::tool::write_scope::install(scope.clone()) {
+            tracing::warn!("write scope already installed for this process; keeping the first");
+        }
+        Some(scope)
+    };
+    let system_prompt_suffix = match (
+        config.append_system_prompt.clone(),
+        config.managed.system_prompt_contract(),
+    ) {
+        (Some(appended), Some(contract)) => Some(format!("{appended}\n\n{contract}")),
+        (appended, contract) => appended.or(contract),
+    };
     let mut run_budget = storage.run_budget().await?;
     if config.unlimited_time {
         run_budget.max_run_seconds = None;
@@ -690,7 +802,7 @@ async fn run_inner_with_provider_runtime(
         active_session_id,
         yolo_mode,
         current_session_id: Some(current_session_id),
-        system_prompt_suffix: config.append_system_prompt.clone(),
+        system_prompt_suffix: system_prompt_suffix.clone(),
         workspace_trust,
     })
     .build()
@@ -721,7 +833,7 @@ async fn run_inner_with_provider_runtime(
         resume_snapshot.as_ref(),
     )
     .await?;
-    if resume_snapshot.is_some() && config.append_system_prompt.is_some() {
+    if resume_snapshot.is_some() && system_prompt_suffix.is_some() {
         agent.refresh_system_context_message();
     }
 
@@ -856,18 +968,74 @@ async fn run_inner_with_provider_runtime(
             "failed to reconcile abandoned task timing"
         );
     }
-    let run_result = if let Some(exhaustion) = preflight_exhaustion {
+    let scope_baseline = if write_scope.is_some() {
+        managed::scope_baseline(&project_root).await
+    } else {
+        std::collections::HashSet::new()
+    };
+    let mut run_result = if let Some(exhaustion) = preflight_exhaustion {
         Err(anyhow::Error::new(exhaustion))
     } else if let Some(workflow) = verification {
         agent
             .begin_verification_run(workflow.kind, &workflow.checks, &workflow.prompt)
             .await;
         agent
-            .run_current_context(cancellation_token, shared_sink)
+            .run_current_context(cancellation_token.clone(), shared_sink.clone())
             .await
     } else {
-        agent.run(&prompt, cancellation_token, shared_sink).await
+        agent
+            .run(&prompt, cancellation_token.clone(), shared_sink.clone())
+            .await
     };
+    let mut managed_checks = managed::ManagedChecks::default();
+    let mut verify_retries_used = 0;
+    if config.managed.needs_checks() {
+        loop {
+            let finished_output = match &run_result {
+                Ok(AgentRunResult::Completed(output)) => Some(output.as_str()),
+                Ok(AgentRunResult::Incomplete { output, failure })
+                    if matches!(
+                        failure.outcome,
+                        crate::agent::CompletionFailureOutcome::Unverified
+                    ) =>
+                {
+                    Some(output.as_str())
+                }
+                _ => None,
+            };
+            let Some(finished_output) = finished_output else {
+                break;
+            };
+            if config.managed.blocker_exit && managed::split_blocker(finished_output).1.is_some() {
+                break;
+            }
+            managed_checks = managed::run_checks(
+                &project_root,
+                &config.managed.verify,
+                write_scope.as_ref(),
+                &scope_baseline,
+                config.max_tool_duration,
+                &cancellation_token,
+            )
+            .await;
+            if managed_checks.passed()
+                || verify_retries_used >= config.managed.verify_retries
+                || cancellation_token.is_cancelled()
+            {
+                break;
+            }
+            verify_retries_used += 1;
+            let retry_prompt =
+                managed_checks.retry_prompt(verify_retries_used, config.managed.verify_retries);
+            run_result = agent
+                .run(
+                    &retry_prompt,
+                    cancellation_token.clone(),
+                    shared_sink.clone(),
+                )
+                .await;
+        }
+    }
     cancellation_task.abort();
     let mut active_run_ms = activity
         .finish_main(subagents.has_running())
@@ -1090,6 +1258,34 @@ async fn run_inner_with_provider_runtime(
     let review = run_local_last(agent.self_review_runs(), evidence_baseline.self_review_runs);
     let completion_evidence = sink.completion_evidence();
     let status = classify_headless_status(run_status, &completion_evidence, verification.as_ref());
+    let managed_outcome = config.managed.is_active().then(|| {
+        let (body, blocker) = if config.managed.blocker_exit {
+            managed::split_blocker(&output)
+        } else {
+            (output.clone(), None)
+        };
+        let adjusted =
+            managed::adjust_status(status, &config.managed, &managed_checks, blocker.as_deref());
+        let (brief_status, exit_code) =
+            managed::brief_status(adjusted, &config.managed, blocker.as_deref());
+        (
+            adjusted,
+            managed::ManagedOutcome {
+                status: brief_status,
+                exit_code,
+                summary: managed::compact_summary(&body, config.managed.summary_cap()),
+                blocker,
+                verification: managed_checks.verification.clone(),
+                verify_retries_used,
+                scope_violations: managed_checks.scope_violations.clone(),
+            },
+        )
+    });
+    let (status, managed_outcome) = match managed_outcome {
+        Some((adjusted, outcome)) => (adjusted, Some(outcome)),
+        None => (status, None),
+    };
+    let managed_failure_detail = managed_checks.failure_detail();
     let authorization_decisions =
         if let Some(baseline_id) = evidence_baseline.authorization_decision_id {
             match storage
@@ -1134,9 +1330,9 @@ async fn run_inner_with_provider_runtime(
         status,
         budget_exhaustion,
         &completion_report,
-        completion_failure
+        managed_failure_detail.as_deref().or(completion_failure
             .as_ref()
-            .map(crate::agent::CompletionGuardFailure::compact_detail),
+            .map(crate::agent::CompletionGuardFailure::compact_detail)),
     )
     .await?;
     let task_outcome = finished_task.outcome.ok_or_else(|| {
@@ -1174,6 +1370,7 @@ async fn run_inner_with_provider_runtime(
         verification,
         completion_report,
         timing: run_timing.as_ref().map(HeadlessTiming::from),
+        managed: managed_outcome,
     };
     sink.record_completion_report(&final_output.completion_report);
     let persistence_started_at = Instant::now();
@@ -1201,7 +1398,10 @@ async fn run_inner_with_provider_runtime(
     }
     final_output.persistence_duration_ms =
         u64::try_from(persistence_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let outcome = HeadlessRunOutcome::from_status(status, current_session_id);
+    let mut outcome = HeadlessRunOutcome::from_status(status, current_session_id);
+    if let Some(managed) = final_output.managed.as_ref() {
+        outcome = outcome.with_exit_code(managed.exit_code);
+    }
     let storage_status = status.storage_status();
     fire_session_end_hooks(&hooks, current_session_id).await;
     fire_headless_wake_subscriptions(&peer_bus).await;
@@ -1720,6 +1920,9 @@ pub(crate) struct HeadlessFinalOutput {
     /// run spent its time on, and what it spent it waiting for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timing: Option<HeadlessTiming>,
+    /// Managed-subagent verdict, present when any managed option was used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<managed::ManagedOutcome>,
 }
 
 /// The persisted runtime breakdown of one task run.
@@ -1892,6 +2095,7 @@ mod tests {
         RemovedTarget,
         Success,
         DelayedSuccess,
+        Blocker,
     }
 
     struct ScenarioFactory {
@@ -1929,6 +2133,18 @@ mod tests {
                 }
                 ProviderScenario::RemovedTarget => {
                     Err(ProviderFailure::http(404, "selected model not found", None))
+                }
+                ProviderScenario::Blocker => {
+                    let content = "Done: none\nOpen questions: API\nBLOCKER: Keep the v1 API?";
+                    sink.assistant_delta(content);
+                    sink.assistant_done();
+                    Ok(StreamedResponse {
+                        content: content.to_string(),
+                        terminal: crate::provider::StreamTerminal::Completed(
+                            crate::provider::FinishReason::Stop,
+                        ),
+                        ..StreamedResponse::default()
+                    })
                 }
                 ProviderScenario::Success | ProviderScenario::DelayedSuccess => {
                     if scenario == ProviderScenario::DelayedSuccess {
@@ -2120,6 +2336,7 @@ mod tests {
             append_system_prompt: None,
             timeout: None,
             isolation: RecoveryMode::Off,
+            managed: ManagedRunOptions::default(),
         }
     }
 
@@ -2145,6 +2362,93 @@ mod tests {
             Some(runtime),
         )
         .await
+    }
+
+    async fn run_managed_scenario(
+        fixture: &TestStorage,
+        config: HeadlessConfig,
+        runtime: HeadlessProviderRuntime,
+    ) -> (HeadlessRunOutcome, managed::ManagedCapture) {
+        let sink = Arc::new(HeadlessSink::silent());
+        let project_root = fixture.project_path().to_path_buf();
+        let outcome = run_inner_with_provider_runtime(
+            config,
+            sink.clone(),
+            fixture.storage.clone(),
+            ApprovalLevel::Ask,
+            project_root.clone(),
+            project_root,
+            None,
+            Some(runtime),
+        )
+        .await
+        .expect("managed run should finish");
+        let capture = sink
+            .take_managed_capture()
+            .expect("managed run records its verdict");
+        (outcome, capture)
+    }
+
+    #[tokio::test]
+    async fn managed_verify_failure_sends_the_agent_back_until_checks_pass() {
+        let fixture = TestStorage::new().await;
+        let (factory, _scenario, attempts) = scenario_factory(ProviderScenario::Success);
+        let mut config = headless_test_config("do the task", None);
+        config.managed.report = ReportMode::Brief;
+        config.managed.verify =
+            vec!["test -f .verified || { touch .verified; echo not yet; exit 7; }".to_string()];
+        config.managed.verify_retries = 2;
+
+        let (outcome, capture) =
+            run_managed_scenario(&fixture, config, scenario_runtime(factory)).await;
+
+        assert_eq!(outcome.exit_code(), 0);
+        assert_eq!(attempts.load(Ordering::SeqCst), 2, "one retry turn");
+        assert_eq!(capture.outcome.status, managed::BriefStatus::Succeeded);
+        assert_eq!(capture.outcome.verify_retries_used, 1);
+        assert_eq!(capture.outcome.verification[0].exit, Some(0));
+        assert_eq!(capture.outcome.verification[0].tail, None);
+    }
+
+    #[tokio::test]
+    async fn managed_verify_failure_after_retries_fails_with_the_tail() {
+        let fixture = TestStorage::new().await;
+        let (factory, _scenario, attempts) = scenario_factory(ProviderScenario::Success);
+        let mut config = headless_test_config("do the task", None);
+        config.managed.verify = vec!["echo broken build; exit 2".to_string()];
+        config.managed.verify_retries = 1;
+
+        let (outcome, capture) =
+            run_managed_scenario(&fixture, config, scenario_runtime(factory)).await;
+
+        assert_eq!(outcome.exit_code(), 1);
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(capture.outcome.status, managed::BriefStatus::Failed);
+        assert_eq!(capture.outcome.verification[0].exit, Some(2));
+        assert_eq!(
+            capture.outcome.verification[0].tail.as_deref(),
+            Some("broken build")
+        );
+    }
+
+    #[tokio::test]
+    async fn managed_blocker_exits_four_without_running_checks() {
+        let fixture = TestStorage::new().await;
+        let (factory, _scenario, attempts) = scenario_factory(ProviderScenario::Blocker);
+        let mut config = headless_test_config("do the task", None);
+        config.managed.blocker_exit = true;
+        config.managed.verify = vec!["exit 1".to_string()];
+        config.managed.verify_retries = 3;
+
+        let (outcome, capture) =
+            run_managed_scenario(&fixture, config, scenario_runtime(factory)).await;
+
+        assert_eq!(outcome.exit_code(), managed::BLOCKER_EXIT_CODE);
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(capture.outcome.status, managed::BriefStatus::Blocked);
+        assert_eq!(capture.outcome.blocker.as_deref(), Some("Keep the v1 API?"));
+        assert!(capture.outcome.verification.is_empty());
+        assert_eq!(capture.outcome.summary, "Done: none\nOpen questions: API");
     }
 
     #[test]

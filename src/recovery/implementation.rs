@@ -61,6 +61,37 @@ pub(crate) enum RecoveryCommand {
     Discard {
         id: RecoveryId,
     },
+    /// Print the captured diff, optionally as `--stat` and/or limited to paths.
+    Diff {
+        id: RecoveryId,
+        stat: bool,
+        paths: Vec<String>,
+    },
+}
+
+/// How one file changed between a recovery baseline and its result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+}
+
+/// One changed file with its line counts (zero for binary files).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ChangedFile {
+    pub path: String,
+    pub added: u64,
+    pub removed: u64,
+    pub kind: ChangeKind,
+}
+
+/// The reviewable shape of a finished isolated run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecoveryDiffSummary {
+    pub base_commit: String,
+    pub changed_files: Vec<ChangedFile>,
 }
 
 #[derive(Debug)]
@@ -206,6 +237,89 @@ impl RecoveryWorkspace {
         &self.point.project_path
     }
 
+    /// Reopen the newest finished recovery worktree of `session_id`, so a
+    /// resumed run (`bonsai -c <id> -p ...`) continues on top of its own
+    /// earlier changes instead of a fresh copy of the source checkout.
+    ///
+    /// Returns `Ok(None)` when the session has no reusable worktree.
+    ///
+    /// # Errors
+    ///
+    /// Fails when storage cannot be read or the point cannot be reactivated.
+    pub(crate) async fn reopen_for_session(
+        storage: Storage,
+        project_path: &Path,
+        session_id: crate::storage::SessionId,
+    ) -> Result<Option<Self>> {
+        let project_path = canonical_path(project_path)?;
+        let points = storage.list_recovery_points(200).await?;
+        let Some(point) = points.into_iter().find(|point| {
+            point.session_id == Some(session_id)
+                && point.project_path == project_path
+                && matches!(point.state, RecoveryState::Ready | RecoveryState::Failed)
+                && point
+                    .worktree_path
+                    .as_deref()
+                    .is_some_and(std::path::Path::is_dir)
+        }) else {
+            return Ok(None);
+        };
+        let Some(worktree_path) = point.worktree_path.clone() else {
+            return Ok(None);
+        };
+        let relative = project_path
+            .strip_prefix(&point.repository_path)
+            .with_context(|| {
+                format!(
+                    "Project path {} is not inside repository {}",
+                    project_path.display(),
+                    point.repository_path.display()
+                )
+            })?;
+        storage
+            .mark_recovery_state(&point.id, RecoveryState::Active, None, None, false)
+            .await?;
+        let point = storage.recovery_point(&point.id).await?;
+        Ok(Some(Self {
+            storage,
+            point,
+            execution_path: worktree_path.join(relative),
+        }))
+    }
+
+    /// The managed worktree root (not the project subdirectory inside it).
+    pub(crate) fn worktree_path(&self) -> Option<&Path> {
+        self.point.worktree_path.as_deref()
+    }
+
+    /// Baseline commit and per-file changes of the captured result.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the result has not been captured or Git cannot diff it.
+    pub(crate) async fn diff_summary(&self) -> Result<RecoveryDiffSummary> {
+        let result_ref = self
+            .point
+            .result_ref
+            .as_deref()
+            .context("Recovery point has no captured result")?;
+        let repository = &self.point.repository_path;
+        let base_commit = run_git_stdout(
+            repository,
+            &[
+                "rev-parse",
+                &format!("{}^{{commit}}", self.point.baseline_ref),
+            ],
+        )
+        .await?;
+        let changed_files =
+            changed_files_between(repository, &self.point.baseline_ref, Some(result_ref)).await?;
+        Ok(RecoveryDiffSummary {
+            base_commit,
+            changed_files,
+        })
+    }
+
     pub(crate) async fn finalize(&mut self) -> Result<()> {
         match capture_result(&self.storage, &self.point).await {
             Ok(point) => {
@@ -241,6 +355,7 @@ pub(crate) async fn execute(command: RecoveryCommand) -> Result<()> {
         RecoveryCommand::Merge { id } => merge(&storage, &id).await,
         RecoveryCommand::Keep { id, branch } => keep(&storage, &id, branch.as_deref()).await,
         RecoveryCommand::Discard { id } => discard(&storage, &id).await,
+        RecoveryCommand::Diff { id, stat, paths } => diff(&storage, &id, stat, &paths).await,
     };
     storage.close().await;
     result
@@ -359,6 +474,139 @@ async fn inspect(storage: &Storage, id: &RecoveryId) -> Result<()> {
         println!("Error: {error}");
     }
     Ok(())
+}
+
+async fn diff(storage: &Storage, id: &RecoveryId, stat: bool, paths: &[String]) -> Result<()> {
+    let point = ensure_result(storage, id).await?;
+    let result_ref = point
+        .result_ref
+        .as_deref()
+        .context("Recovery point has no captured result")?;
+    let mut args = vec![OsString::from("diff")];
+    if stat {
+        args.push(OsString::from("--stat"));
+    }
+    args.push(OsString::from(&point.baseline_ref));
+    args.push(OsString::from(result_ref));
+    if !paths.is_empty() {
+        args.push(OsString::from("--"));
+        args.extend(paths.iter().map(OsString::from));
+    }
+    let output = run_git_bytes(&point.repository_path, args, &[]).await?;
+    use std::io::Write;
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(&output)
+        .and_then(|()| stdout.flush())
+        .context("Failed to write recovery diff")
+}
+
+/// Per-file line counts between `from` and `to` (the working tree when `None`),
+/// with paths relative to the repository root. Renames are reported as a
+/// deletion plus an addition so every path a caller may review is listed.
+///
+/// # Errors
+///
+/// Fails when Git cannot produce the diff.
+pub(crate) async fn changed_files_between(
+    repository: &Path,
+    from: &str,
+    to: Option<&str>,
+) -> Result<Vec<ChangedFile>> {
+    let mut range = vec![from];
+    range.extend(to);
+    let mut numstat_args = vec!["diff", "--no-renames", "--numstat", "-z"];
+    numstat_args.extend(&range);
+    let mut status_args = vec!["diff", "--no-renames", "--name-status", "-z"];
+    status_args.extend(&range);
+    let numstat = run_git_bytes(repository, numstat_args.iter().map(OsString::from), &[]).await?;
+    let status = run_git_bytes(repository, status_args.iter().map(OsString::from), &[]).await?;
+    Ok(parse_changed_files(&numstat, &status))
+}
+
+/// Paths changed in the working tree of the repository containing `path`
+/// (tracked edits, deletions, and untracked files), relative to that
+/// repository's root, plus the root itself.
+///
+/// # Errors
+///
+/// Fails when `path` is not inside a Git work tree.
+pub(crate) async fn working_tree_changes(path: &Path) -> Result<(PathBuf, Vec<WorkingTreeChange>)> {
+    let root = PathBuf::from(run_git_stdout(path, &["rev-parse", "--show-toplevel"]).await?);
+    let status = run_git_bytes(
+        &root,
+        [
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+        ]
+        .into_iter()
+        .map(OsString::from),
+        &[],
+    )
+    .await?;
+    Ok((root, parse_porcelain(&status)))
+}
+
+/// The commit `HEAD` points at, or `None` in a repository without commits.
+pub(crate) async fn head_commit(repository: &Path) -> Option<String> {
+    optional_git_stdout(repository, &["rev-parse", "--verify", "HEAD"])
+        .await
+        .ok()
+        .flatten()
+}
+
+/// One `git status --porcelain` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkingTreeChange {
+    pub path: String,
+    pub untracked: bool,
+}
+
+fn parse_porcelain(status: &[u8]) -> Vec<WorkingTreeChange> {
+    status
+        .split(|byte| *byte == 0)
+        .filter(|record| record.len() > 3)
+        .map(|record| WorkingTreeChange {
+            path: String::from_utf8_lossy(&record[3..]).into_owned(),
+            untracked: record.starts_with(b"??"),
+        })
+        .collect()
+}
+
+fn parse_changed_files(numstat: &[u8], name_status: &[u8]) -> Vec<ChangedFile> {
+    let mut kinds = std::collections::HashMap::new();
+    let mut fields = name_status
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty());
+    while let (Some(code), Some(path)) = (fields.next(), fields.next()) {
+        let kind = match code.first() {
+            Some(b'A') => ChangeKind::Added,
+            Some(b'D') => ChangeKind::Deleted,
+            _ => ChangeKind::Modified,
+        };
+        kinds.insert(String::from_utf8_lossy(path).into_owned(), kind);
+    }
+    numstat
+        .split(|byte| *byte == 0)
+        .filter(|record| !record.is_empty())
+        .filter_map(|record| {
+            let record = String::from_utf8_lossy(record);
+            let mut parts = record.splitn(3, '\t');
+            let added = parts.next()?.parse().unwrap_or(0);
+            let removed = parts.next()?.parse().unwrap_or(0);
+            let path = parts.next()?.to_string();
+            let kind = kinds.get(&path).copied().unwrap_or(ChangeKind::Modified);
+            Some(ChangedFile {
+                path,
+                added,
+                removed,
+                kind,
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -986,12 +1234,129 @@ mod tests {
     }
 
     #[test]
+    fn porcelain_entries_keep_paths_and_untracked_flag() {
+        let entries = parse_porcelain(b" M src/a.rs\0?? new file.rs\0D  gone.rs\0");
+        assert_eq!(
+            entries,
+            vec![
+                WorkingTreeChange {
+                    path: "src/a.rs".into(),
+                    untracked: false
+                },
+                WorkingTreeChange {
+                    path: "new file.rs".into(),
+                    untracked: true
+                },
+                WorkingTreeChange {
+                    path: "gone.rs".into(),
+                    untracked: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn changed_files_parse_numstat_and_kinds() {
+        let numstat = b"12\t340\tsrc/a.rs\0-\t-\tlogo.png\x003\t0\tnew.rs\0";
+        let status = b"M\0src/a.rs\0A\0logo.png\0D\0new.rs\0";
+        let files = parse_changed_files(numstat, status);
+        assert_eq!(
+            files,
+            vec![
+                ChangedFile {
+                    path: "src/a.rs".into(),
+                    added: 12,
+                    removed: 340,
+                    kind: ChangeKind::Modified
+                },
+                ChangedFile {
+                    path: "logo.png".into(),
+                    added: 0,
+                    removed: 0,
+                    kind: ChangeKind::Added
+                },
+                ChangedFile {
+                    path: "new.rs".into(),
+                    added: 3,
+                    removed: 0,
+                    kind: ChangeKind::Deleted
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn generated_ids_are_valid_and_distinct() {
         let first = generated_recovery_id(Path::new("/tmp/project"));
         let second = generated_recovery_id(Path::new("/tmp/project"));
         assert_ne!(first, second);
         assert!(RecoveryId::parse(first.as_str()).is_ok());
         assert!(RecoveryId::parse(second.as_str()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn resumed_session_reopens_its_recovery_worktree_with_prior_changes() {
+        let (_root, storage, repository) = recovery_fixture().await;
+        let mut first = RecoveryWorkspace::prepare(
+            storage.clone(),
+            &repository,
+            RecoveryMode::Worktree,
+            ApprovalLevel::Ask,
+        )
+        .await
+        .expect("recovery should prepare")
+        .expect("worktree should be enabled");
+        let session_id = storage
+            .start_session(
+                &repository,
+                "anthropic",
+                "test-model",
+                crate::provider::ReasoningSelection::default(),
+            )
+            .await
+            .expect("session should start");
+        storage
+            .attach_recovery_session(first.id(), session_id)
+            .await
+            .expect("session should attach");
+        std::fs::write(first.execution_path().join("created.txt"), "first run\n")
+            .expect("isolated file should be created");
+        first.finalize().await.expect("result should capture");
+        let summary = first.diff_summary().await.expect("diff should summarize");
+        assert!(
+            summary
+                .changed_files
+                .iter()
+                .any(|file| file.path == "created.txt" && file.kind == ChangeKind::Added)
+        );
+
+        let reopened =
+            RecoveryWorkspace::reopen_for_session(storage.clone(), &repository, session_id)
+                .await
+                .expect("lookup should succeed")
+                .expect("the session's worktree should be reused");
+        assert_eq!(reopened.id(), first.id());
+        assert_eq!(
+            std::fs::read_to_string(reopened.execution_path().join("created.txt"))
+                .expect("prior change should be present"),
+            "first run\n"
+        );
+        assert_eq!(
+            storage
+                .recovery_point(reopened.id())
+                .await
+                .expect("point should load")
+                .state,
+            RecoveryState::Active
+        );
+
+        let other_session = crate::storage::SessionId::from_raw(session_id.as_i64() + 1000);
+        assert!(
+            RecoveryWorkspace::reopen_for_session(storage, &repository, other_session)
+                .await
+                .expect("lookup should succeed")
+                .is_none()
+        );
     }
 
     #[tokio::test]

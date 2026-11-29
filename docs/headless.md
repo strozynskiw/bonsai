@@ -35,6 +35,12 @@ Flags (both `--flag value` and `--flag=value` forms):
 | `--timeout <s>` | cancel the whole run with exit 124 |
 | `--unlimited-time` | disable the saved per-run wall-clock ceiling for this invocation; conflicts with `--timeout`. Explicit session budgets, per-call limits and cancellation remain active |
 | `--isolation auto\|worktree\|off` | Git [recovery boundary](recovery.md); `auto` (default) isolates mutating runs at `balanced`+ |
+| `--report full\|brief` | `brief`: stdout is a single [brief object](#managed-subagent-mode); conflicts with `--output-format` |
+| `--verify <cmd>` | caller-owned check run after the agent finishes (repeatable) |
+| `--verify-retries <n>` | send failing checks back to the agent up to `n` times (default `0`) |
+| `--scope <glob>` | hard write allow-list, relative to the project (repeatable) |
+| `--summary-max-chars <n>` | cap the templated summary (`brief` default 1200) |
+| `--blocker-exit` | stop with exit `4` and fill `blocker` instead of guessing |
 
 Other subcommands share the binary: `bonsai eval` ([Eval](eval.md)),
 `bonsai recovery …` ([Recovery](recovery.md)), `bonsai doctor [--json]
@@ -50,6 +56,7 @@ Interactive-only flags: `--reduced-motion`, `--screen-reader`.
 | `1` | agent/provider/tool/runtime failure, or a `budget_exhausted` result |
 | `2` | CLI usage error |
 | `3` | auth/config error |
+| `4` | blocked on a caller decision (`--blocker-exit`) |
 | `124` | `--timeout` |
 | `130` / `143` | interrupted by Ctrl+C / SIGTERM |
 
@@ -122,6 +129,61 @@ typed object (`kind` ∈ `max_turns`, `session_turns`, `session_time`,
 
 Consumers must tolerate new optional fields, enum values, and event types
 within schema 1.
+
+## Managed subagent mode
+
+When another agent delegates work to bonsai, it usually wants a small, fixed
+answer rather than a transcript it has to read. The managed options give it
+one:
+
+```sh
+bonsai -p "delete the import code" --yolo --report brief \
+  --scope 'src/import/**' --scope Cargo.toml \
+  --verify "cargo check -p nuscore" --verify-retries 2 \
+  --blocker-exit
+```
+
+`--report brief` writes exactly one JSON line to stdout. Everything else —
+transcript, tool output, completion report — stays in the session store, and
+nothing goes to stderr unless the run failed fatally:
+
+```json
+{"schema_version":1,"status":"succeeded","exit_code":0,
+ "session_id":510,"recovery_id":"…","worktree":"/path","base_commit":"abc123",
+ "changed_files":[{"path":"src/import/mod.rs","added":0,"removed":340,"kind":"deleted"}],
+ "verification":[{"cmd":"cargo check -p nuscore","exit":0}],
+ "summary":"Done: …\nNot done: …\nDeviations from brief: …\nOpen questions: …",
+ "blocker":null,"cost_micros":1234}
+```
+
+- `status` is `succeeded`, `failed`, `blocked`, or `budget_exhausted`.
+  `scope_violations` is added when files changed outside `--scope`.
+- `changed_files` comes from the recovery point (baseline → result) for an
+  isolated run, or from the working tree against `HEAD` otherwise.
+- `verification` lists each `--verify` command with its exit code; `tail`
+  (the last 20 lines, redacted) appears only for a failing one. Commands run
+  with `sh -c` in the run's worktree, each capped by `--max-tool-seconds`
+  (default 15 minutes). When a check fails and retries remain, the agent gets
+  the failing tails as a follow-up prompt in the same task.
+- `--scope` rejects `write`/`edit`/`apply_patch` calls outside the allow-list
+  before authorization, even under `--yolo`. Shell commands cannot be
+  intercepted that way, so after every attempt the working tree is checked
+  too; an out-of-scope change is sent back like a failing check and fails the
+  run if it survives.
+- `summary` is the last `Done:` / `Not done:` / `Deviations from brief:` /
+  `Open questions:` template the agent wrote (the system prompt asks for it),
+  capped at `--summary-max-chars`.
+- With `--blocker-exit`, a final line `BLOCKER: <question>` ends the run with
+  exit `4`, `status: "blocked"`, and the question in `blocker`; checks are
+  skipped. Answer with `bonsai -c <session_id> -p "<answer>"` using the same
+  flags: a resumed isolated run reopens its own recovery worktree, so it
+  continues on top of the earlier changes.
+
+Review risky files without dumping the whole change with
+`bonsai recovery diff <recovery_id> --stat` or `--path <file>`.
+
+In `json`/`stream-json` output the same verdict appears as an optional
+`managed` object on the final payload whenever a managed option is used.
 
 ## The completion report
 

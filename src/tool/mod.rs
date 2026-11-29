@@ -45,6 +45,7 @@ mod webfetch;
 pub(crate) mod websearch;
 mod workspace_lock;
 mod write;
+pub(crate) mod write_scope;
 
 pub(crate) use action_policy::{
     ActionEffect, ActionPlan, ActionPolicy, AuthorizationCallContext, AuthorizationLedger,

@@ -12,6 +12,9 @@ back, keep it as a branch, or discard it.
   `auto` (the default) isolates mutating runs at `balanced`, `auto-accept`,
   and `yolo` autonomy. An automatic mutating run **outside Git refuses to
   start** unless `--isolation off` explicitly opts out of recovery.
+  A resumed isolated run (`bonsai -c <id> -p …`) reopens the newest
+  unmerged recovery worktree of that session instead of starting a fresh one,
+  so it continues on top of its own earlier changes.
 - **Interactive (TUI)** — opt-in per launch with `bonsai --isolation worktree`
   (also with `-c` resume). The TUI reads and edits the managed worktree, but
   session history, permissions, plans, peer identity, `/clear`, and `/resume`
@@ -35,6 +38,7 @@ When an isolated run finishes, bonsai prints a recovery id:
 ```sh
 bonsai recovery list            # every managed result
 bonsai recovery inspect <id>    # what changed, against what base
+bonsai recovery diff <id> [--stat] [--path <file>]...   # the patch, or part of it
 bonsai recovery merge <id>      # apply to the source working tree
 bonsai recovery keep <id> [branch]   # preserve as a branch
 bonsai recovery discard <id>    # drop it
