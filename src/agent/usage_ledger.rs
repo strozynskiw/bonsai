@@ -480,6 +480,22 @@ impl SessionUsage {
         }
         for turn in turns {
             let mut turn = turn.clone();
+            // Lane ordinals are session-scoped, not child-scoped. A nested run
+            // numbers its own lane from 1, but lane ids restart too (`sub-1` in
+            // every process), so a resumed session that runs self-review — or a
+            // subagent — again would replay lane_seq 1..n for a lane this
+            // session already recorded. `usage_turns` enforces
+            // UNIQUE(session_id, lane_kind, lane_id, lane_seq), so that replay
+            // used to abort the whole snapshot write at the end of the run.
+            // Continue this session's numbering for the lane instead.
+            turn.lane_seq = self
+                .usage_turns
+                .iter()
+                .filter(|existing| {
+                    existing.lane_kind == turn.lane_kind && existing.lane_id == turn.lane_id
+                })
+                .count()
+                + 1;
             turn.seq = self.usage_turns.len() + 1;
             if self
                 .cache_reporting_lanes
@@ -1218,6 +1234,56 @@ mod tests {
                 .all(|turn| turn.lane_seq == 1
                     && turn.prefix_hash.as_deref() == Some("shared-prefix"))
         );
+    }
+
+    #[test]
+    fn absorbed_child_turns_continue_a_restored_lane_ordinal() {
+        // Resuming a session replays its persisted turns, and every process
+        // restarts subtask ids at `sub-1`. A second self-review run therefore
+        // hands the session a child lane whose own numbering starts at 1 again;
+        // absorbing it verbatim replayed `(self_review, sub-1, 1..n)` and aborted
+        // the snapshot write on the usage_turns UNIQUE key.
+        let mut usage = SessionUsage::default();
+        let first_run = (1..=2)
+            .map(|lane_seq| {
+                let mut turn = usage_turn_without_cache(10);
+                turn.seq = lane_seq;
+                turn.lane_kind = ExecutionLaneKind::SelfReview;
+                turn.lane_id = "sub-1".to_string();
+                turn.lane_seq = lane_seq;
+                turn
+            })
+            .collect::<Vec<_>>();
+        usage.restore_turns(first_run);
+
+        let second_run = (1..=2)
+            .map(|lane_seq| {
+                let mut turn = usage_turn_without_cache(20);
+                turn.lane_kind = ExecutionLaneKind::SelfReview;
+                turn.lane_id = "sub-1".to_string();
+                turn.lane_seq = lane_seq;
+                turn
+            })
+            .collect::<Vec<_>>();
+        usage.absorb_turns(&second_run);
+
+        let ordinals = usage
+            .usage_turns
+            .iter()
+            .filter(|turn| {
+                turn.lane_kind == ExecutionLaneKind::SelfReview && turn.lane_id == "sub-1"
+            })
+            .map(|turn| turn.lane_seq)
+            .collect::<Vec<_>>();
+        assert_eq!(ordinals, vec![1, 2, 3, 4]);
+        // `seq` stays the session-wide ordinal, so the append-only snapshot
+        // writer still sees every absorbed turn as new.
+        let seqs = usage
+            .usage_turns
+            .iter()
+            .map(|turn| turn.seq)
+            .collect::<Vec<_>>();
+        assert_eq!(seqs, vec![1, 2, 3, 4]);
     }
 
     #[test]
