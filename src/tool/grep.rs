@@ -190,10 +190,7 @@ impl GrepTool {
         {
             return true;
         }
-        if !Self::matches_type(glob_path, type_) {
-            return true;
-        }
-        false
+        !Self::matches_type(glob_path, type_)
     }
 }
 

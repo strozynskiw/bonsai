@@ -1229,13 +1229,10 @@ async fn handle_toplevel_submit_command(
         );
         return true;
     }
-    if matches!(
+    matches!(
         app.task_state,
         TaskState::Command | TaskState::Cancelling | TaskState::Exiting
-    ) {
-        return true;
-    }
-    false
+    )
 }
 
 /// Dispatch an idle-state `/`-command parsed from a composer submit. Extracted
