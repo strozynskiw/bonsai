@@ -678,31 +678,117 @@ async fn merge(storage: &Storage, id: &RecoveryId) -> Result<()> {
         .context("Recovery point has no captured result")?;
     let source_match = verify_source_state(storage.home_dir(), &point, result_ref).await?;
 
-    let patch = run_git_bytes(
-        &point.repository_path,
-        [
-            OsString::from("diff"),
-            OsString::from("--binary"),
-            OsString::from("--full-index"),
-            OsString::from(&point.baseline_ref),
-            OsString::from(result_ref),
-        ],
-        &[],
-    )
-    .await?;
-    if source_match == SourceMatch::Baseline && !patch.is_empty() {
-        run_git_with_input(&point.repository_path, &["apply", "--check"], &patch).await?;
-        run_git_with_input(&point.repository_path, &["apply"], &patch).await?;
+    // Apply the change from what the source holds now: the run's baseline
+    // when nothing moved, or a three-way merge of the run's result onto a
+    // source that later merges or edits changed. Only the working tree is
+    // written; the index and HEAD stay as the user left them.
+    let (from, to) = match &source_match {
+        SourceMatch::Baseline => (point.baseline_ref.clone(), result_ref.to_string()),
+        SourceMatch::Result => (String::new(), String::new()),
+        SourceMatch::Moved { current_tree } => {
+            let merged = three_way_result(&point, current_tree, result_ref).await?;
+            (current_tree.clone(), merged)
+        }
+    };
+    if !from.is_empty() {
+        let patch = run_git_bytes(
+            &point.repository_path,
+            [
+                OsString::from("diff"),
+                OsString::from("--binary"),
+                OsString::from("--full-index"),
+                OsString::from(&from),
+                OsString::from(&to),
+            ],
+            &[],
+        )
+        .await?;
+        if !patch.is_empty() {
+            run_git_with_input(&point.repository_path, &["apply", "--check"], &patch)
+                .await
+                .with_context(|| {
+                    format!(
+                        "The source working tree changed while merging recovery {id}; nothing was applied. Retry the merge."
+                    )
+                })?;
+            run_git_with_input(&point.repository_path, &["apply"], &patch).await?;
+        }
     }
     cleanup_managed_recovery(&point).await?;
     storage
         .mark_recovery_state(id, RecoveryState::Merged, None, None, true)
         .await?;
-    println!(
-        "Merged recovery {id} into {}.",
-        point.project_path.display()
-    );
+    match source_match {
+        SourceMatch::Moved { .. } => println!(
+            "Merged recovery {id} into {} on top of changes made since it started.",
+            point.project_path.display()
+        ),
+        SourceMatch::Baseline | SourceMatch::Result => println!(
+            "Merged recovery {id} into {}.",
+            point.project_path.display()
+        ),
+    }
     Ok(())
+}
+
+/// Three-way merge of the run's result onto the source's current tree, with
+/// the run's baseline as the merge base. Returns the merged tree id, or fails
+/// naming every file both sides changed incompatibly.
+async fn three_way_result(
+    point: &RecoveryPoint,
+    current_tree: &str,
+    result_ref: &str,
+) -> Result<String> {
+    let repository = &point.repository_path;
+    let baseline_tree = run_git_stdout(
+        repository,
+        &["rev-parse", &format!("{}^{{tree}}", point.baseline_ref)],
+    )
+    .await?;
+    let result_tree = run_git_stdout(
+        repository,
+        &["rev-parse", &format!("{result_ref}^{{tree}}")],
+    )
+    .await?;
+    let output = git_output(
+        repository,
+        [
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            &format!("--merge-base={baseline_tree}"),
+            current_tree,
+            &result_tree,
+        ]
+        .into_iter()
+        .map(OsString::from),
+        &[],
+        None,
+    )
+    .await?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    let merged_tree = lines.next().unwrap_or_default().trim().to_string();
+    match output.status.code() {
+        Some(0) if !merged_tree.is_empty() => Ok(merged_tree),
+        Some(1) => {
+            let conflicts: Vec<&str> = lines.take_while(|line| !line.is_empty()).collect();
+            anyhow::bail!(
+                "Recovery {} conflicts with changes made to the source since it started ({}). Nothing was applied; use `bonsai recovery keep {}` and resolve the branch manually.",
+                point.id,
+                if conflicts.is_empty() {
+                    "conflicting changes".to_string()
+                } else {
+                    conflicts.join(", ")
+                },
+                point.id
+            )
+        }
+        _ => {
+            ensure_git_success(&output)?;
+            anyhow::bail!("git merge-tree returned no tree for recovery {}", point.id)
+        }
+    }
 }
 
 async fn keep(storage: &Storage, id: &RecoveryId, requested_branch: Option<&str>) -> Result<()> {
@@ -801,10 +887,14 @@ async fn capture_result(storage: &Storage, point: &RecoveryPoint) -> Result<Reco
     storage.recovery_point(&point.id).await
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum SourceMatch {
+    /// The source still holds the run's starting content.
     Baseline,
+    /// The source already holds the run's result.
     Result,
+    /// The source changed since the run started; merge three-way.
+    Moved { current_tree: String },
 }
 
 async fn verify_source_state(
@@ -812,15 +902,6 @@ async fn verify_source_state(
     point: &RecoveryPoint,
     result_ref: &str,
 ) -> Result<SourceMatch> {
-    let current_index_tree = run_git_stdout(&point.repository_path, &["write-tree"])
-        .await
-        .context("Cannot verify the source Git index")?;
-    anyhow::ensure!(
-        current_index_tree == point.source_index_tree,
-        "The source Git index changed after recovery {} started. Refusing to merge; use `bonsai recovery keep {}` and integrate the branch manually.",
-        point.id,
-        point.id
-    );
     let index_path = managed_index_path(home_dir, &point.id, "verify");
     let current_tree = snapshot_tree(&point.repository_path, &index_path).await?;
     let baseline_tree = run_git_stdout(
@@ -839,11 +920,7 @@ async fn verify_source_state(
     if current_tree == result_tree {
         return Ok(SourceMatch::Result);
     }
-    anyhow::bail!(
-        "The source working tree changed after recovery {} started. Refusing to merge; use `bonsai recovery keep {}` and integrate the branch manually.",
-        point.id,
-        point.id
-    )
+    Ok(SourceMatch::Moved { current_tree })
 }
 
 fn ensure_actionable(point: &RecoveryPoint) -> Result<()> {
@@ -1421,8 +1498,75 @@ mod tests {
         assert!(point.worktree_path.is_none());
     }
 
+    async fn isolated_run(
+        storage: &Storage,
+        repository: &Path,
+        edits: &[(&str, &str)],
+    ) -> RecoveryId {
+        let mut workspace = RecoveryWorkspace::prepare(
+            storage.clone(),
+            repository,
+            RecoveryMode::Worktree,
+            ApprovalLevel::Ask,
+        )
+        .await
+        .expect("recovery should prepare")
+        .expect("worktree should be enabled");
+        for (path, content) in edits {
+            std::fs::write(workspace.execution_path().join(path), content)
+                .expect("isolated file should be written");
+        }
+        workspace.finalize().await.expect("result should capture");
+        workspace.id().clone()
+    }
+
     #[tokio::test]
-    async fn merge_refuses_when_source_changes_after_recovery_starts() {
+    async fn parallel_results_on_different_files_merge_one_after_another() {
+        let (_root, storage, repository) = recovery_fixture().await;
+        std::fs::write(repository.join("other.txt"), "one\ntwo\nthree\n")
+            .expect("shared file should be written");
+        let first = isolated_run(
+            &storage,
+            &repository,
+            &[("tracked.txt", "first agent\n"), ("a.txt", "a\n")],
+        )
+        .await;
+        let second = isolated_run(
+            &storage,
+            &repository,
+            &[("other.txt", "one\ntwo\nTHREE\n"), ("b.txt", "b\n")],
+        )
+        .await;
+
+        merge(&storage, &first).await.expect("first merges cleanly");
+        // The user commits between merges; the index and HEAD both move.
+        git(&repository, &["add", "-A"]);
+        git(&repository, &["commit", "--quiet", "-m", "land first"]);
+        std::fs::write(repository.join("other.txt"), "ONE\ntwo\nthree\n")
+            .expect("source edit after start");
+        merge(&storage, &second)
+            .await
+            .expect("second merges onto the moved source");
+
+        let read = |path: &str| {
+            std::fs::read_to_string(repository.join(path)).expect("merged file should exist")
+        };
+        assert_eq!(read("tracked.txt"), "first agent\n");
+        assert_eq!(read("a.txt"), "a\n");
+        assert_eq!(read("b.txt"), "b\n");
+        assert_eq!(read("other.txt"), "ONE\ntwo\nTHREE\n");
+        assert_eq!(
+            storage
+                .recovery_point(&second)
+                .await
+                .expect("point should load")
+                .state,
+            RecoveryState::Merged
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_refuses_conflicting_source_edits_and_leaves_source_untouched() {
         let (_root, storage, repository) = recovery_fixture().await;
         let mut workspace = RecoveryWorkspace::prepare(
             storage.clone(),
@@ -1447,7 +1591,15 @@ mod tests {
             .await
             .expect_err("concurrent source edit must block merge");
 
-        assert!(error.to_string().contains("source working tree changed"));
+        let message = error.to_string();
+        assert!(message.contains("conflicts with changes"), "{message}");
+        assert!(message.contains("tracked.txt"), "{message}");
+        assert_eq!(
+            std::fs::read_to_string(repository.join("tracked.txt"))
+                .expect("source tracked file should exist"),
+            "concurrent edit\n",
+            "a refused merge leaves the source untouched"
+        );
         discard(&storage, &id)
             .await
             .expect("blocked recovery should still be discardable");

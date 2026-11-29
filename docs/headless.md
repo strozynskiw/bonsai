@@ -182,6 +182,11 @@ nothing goes to stderr unless the run failed fatally:
 `bonsai --help` carries the same contract in its "For agents" section, so a
 calling agent can learn it without these docs.
 
+Several managed runs can work at once: each has its own worktree, session,
+and scope. Give them non-overlapping `--scope` values and land them one
+after another with `bonsai recovery merge`; a later merge applies three-way
+on top of the earlier ones and refuses only on a real conflict.
+
 Review risky files without dumping the whole change with
 `bonsai recovery diff <recovery_id> --stat` or `--path <file>`.
 

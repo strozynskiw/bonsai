@@ -82,8 +82,9 @@ visibly — rename one side.
 
 **An isolated run's changes are "missing".** They're in the recovery
 worktree: `bonsai recovery list`, `inspect <id>`, then `merge` or `keep`.
-`merge` refuses if the source changed since the run started — use `keep` and
-integrate manually. See [Recovery](recovery.md).
+If the source changed since the run started, `merge` combines the two
+three-way and refuses only on a real conflict — then use `keep` and resolve
+the branch manually. See [Recovery](recovery.md).
 
 **Session won't resume.** A *live* session (another process heartbeating it)
 refuses resume; check `/peers`. Cross-project ids refuse too. Crash

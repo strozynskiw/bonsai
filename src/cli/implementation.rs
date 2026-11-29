@@ -1217,7 +1217,8 @@ Headless print mode:
     Mutating runs (balanced, auto-accept, or yolo) use an isolated Git worktree
     by default. The source checkout is never changed automatically. After the
     run, use `bonsai recovery inspect <id>`, then merge, keep, or discard it.
-    Merge refuses if the source working tree or Git index changed after start.
+    If the source moved on since start, merge applies the result three-way and
+    refuses only on a real conflict (then use keep).
     Use --isolation off to explicitly opt out (including outside Git).
 
   Environment:

@@ -47,10 +47,22 @@ bonsai recovery discard <id>    # drop it
 ### Merge semantics
 
 `merge` applies the reviewed result to the source **working tree** without
-changing its Git index. It refuses if either the source content or the index
-changed after the run started — a stale merge never silently overwrites
-concurrent work. When `merge` refuses, use `keep` to land the result on a
-branch and integrate it manually.
+changing its Git index or `HEAD`. When the source still holds the content the
+run started from, the result applies directly. When it has moved on — another
+recovery was merged, you edited files, or you committed — bonsai three-way
+merges the result onto the current source, with the run's starting snapshot as
+the merge base. Edits on both sides to different files or different parts of
+a file combine; a real conflict refuses the merge, names the files, and leaves
+the source untouched. Use `keep` to land a conflicting result on a branch and
+resolve it there.
+
+This is what lets several parallel runs land one after another:
+
+```sh
+bonsai recovery merge <first-id>
+git commit -am "land first"      # optional; merge never touches the index
+bonsai recovery merge <second-id>
+```
 
 ## Relationship to other safety layers
 
