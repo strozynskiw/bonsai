@@ -20,6 +20,7 @@ mod extension;
 mod goal;
 mod headless;
 mod hooks;
+mod image_input;
 mod interaction;
 mod logging;
 mod lsp;

@@ -68,12 +68,17 @@ pub(crate) const IMAGE_OMITTED_PLACEHOLDER: &str =
 
 /// Downgrade image content parts in user messages to text before they reach
 /// the wire. Wire-only: the persisted history keeps the image so switching
-/// back to a capable model restores it. Two independent failure modes would
+/// back to a capable model restores it. Three independent failure modes would
 /// otherwise 400 every later turn of the session and wedge it:
 /// - the active model rejects image input entirely — every image becomes
 ///   [`IMAGE_OMITTED_PLACEHOLDER`];
 /// - the image's media type is outside [`SUPPORTED_IMAGE_MEDIA_TYPES`] (e.g.
-///   `image/svg+xml` from reading an SVG) — even vision models reject those.
+///   `image/svg+xml` from reading an SVG) — even vision models reject those;
+/// - the image is larger than the providers' per-side pixel limit (see
+///   [`crate::image_input::MAX_WIRE_IMAGE_EDGE`]) — Anthropic answers "The
+///   image is too large to process: its width and height must each be at most
+///   8192 pixels" with a 400. Ingest already downscales new images; this gate
+///   rescues histories that already carry an oversized one.
 ///
 /// Remote http(s) image URLs pass through: the provider fetches and validates
 /// those itself. Returns `Borrowed` when nothing needs downgrading, keeping
@@ -83,7 +88,7 @@ pub(crate) fn sanitize_image_parts_for_wire(
     supports_vision: bool,
 ) -> Cow<'_, [ChatCompletionRequestMessage]> {
     if !messages.iter().any(user_message_has_image)
-        || (supports_vision && !messages.iter().any(user_message_has_unsupported_image))
+        || (supports_vision && !messages.iter().any(user_message_has_rejected_image))
     {
         return Cow::Borrowed(messages);
     }
@@ -144,7 +149,10 @@ fn is_image_part(part: &ChatCompletionRequestUserMessageContentPart) -> bool {
     )
 }
 
-fn user_message_has_unsupported_image(message: &ChatCompletionRequestMessage) -> bool {
+/// True when a vision-capable wire target would still reject one of this
+/// message's images — an unsupported media type or an image above the pixel
+/// limit.
+fn user_message_has_rejected_image(message: &ChatCompletionRequestMessage) -> bool {
     matches!(
         message,
         ChatCompletionRequestMessage::User(user)
@@ -154,7 +162,7 @@ fn user_message_has_unsupported_image(message: &ChatCompletionRequestMessage) ->
                     if parts.iter().any(|part| matches!(
                         part,
                         ChatCompletionRequestUserMessageContentPart::ImageUrl(image)
-                            if unsupported_media_type(&image.image_url.url).is_some()
+                            if image_part_replacement(&image.image_url.url, true).is_some()
                     ))
             )
     )
@@ -221,8 +229,10 @@ fn image_part_replacement(url: &str, supports_vision: bool) -> Option<String> {
     if !supports_vision {
         return Some(IMAGE_OMITTED_PLACEHOLDER.to_string());
     }
-    let media_type = unsupported_media_type(url)?;
-    Some(unsupported_image_text(media_type))
+    if let Some(media_type) = unsupported_media_type(url) {
+        return Some(unsupported_image_text(media_type));
+    }
+    crate::image_input::oversized_image_note(url)
 }
 
 /// Provider-wire placement for Bonsai's immutable project-state snapshots.
@@ -841,6 +851,7 @@ mod tests {
     use crate::provider::test_utils::{
         named_user_message, system_message, tool_call_message, tool_result_message, user_message,
     };
+    use base64::Engine;
 
     #[test]
     fn endpoint_url_trims_trailing_and_leading_slashes() {
@@ -1333,6 +1344,37 @@ mod tests {
                 if t.text.contains("unsupported image format")
                     && t.text.contains("image/svg+xml")),
             "svg must be downgraded to a text placeholder"
+        );
+    }
+
+    #[test]
+    fn sanitize_image_parts_replaces_oversized_image_for_vision_model() {
+        // Regression (observed live): a full-page browser screenshot exceeded
+        // the provider's per-side pixel limit ("The image is too large to
+        // process: its width and height must each be at most 8192 pixels");
+        // because the attachment stays in history, that 400 replayed on every
+        // later turn of the session.
+        let width = crate::image_input::MAX_WIRE_IMAGE_EDGE + 8;
+        let rgba = vec![0u8; width as usize * 4];
+        let png = crate::image_input::png_bytes(width as usize, 1, &rgba).expect("png encode");
+        let url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        );
+        let messages = vec![system_message("sys"), image_message_with_url(&url)];
+
+        let sanitized = sanitize_image_parts_for_wire(&messages, true);
+
+        let ChatCompletionRequestMessage::User(user) = &sanitized[1] else {
+            panic!("expected a user message");
+        };
+        let ChatCompletionRequestUserMessageContent::Array(parts) = &user.content else {
+            panic!("expected array content");
+        };
+        assert!(
+            matches!(&parts[1], ChatCompletionRequestUserMessageContentPart::Text(t)
+                if t.text.contains("image omitted") && t.text.contains(&format!("{width}x1"))),
+            "an image above the pixel limit must be downgraded to a text placeholder"
         );
     }
 

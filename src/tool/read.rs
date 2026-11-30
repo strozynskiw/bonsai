@@ -61,8 +61,11 @@ const MAX_TREE_ENTRIES: usize = 300;
 /// disk one line at a time via [`ReadTool::read_large_file_window`].
 const MAX_READ_BYTES: u64 = 10 * 1024 * 1024;
 
-/// Upper bound on image size before base64-encoding, to avoid token/cost blowup.
-const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
+/// Upper bound on image bytes read from disk. [`crate::image_input::MAX_IMAGE_BYTES`]
+/// is the *encoded* ceiling providers accept; a source file above it is still
+/// readable because the ingest downscaler shrinks it, so this is only a memory
+/// guard against slurping a multi-hundred-megabyte image.
+const MAX_SOURCE_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Map the `start_line`/`end_line` line-range convention onto `offset`/`limit`.
 /// That convention is canonical on the sibling `read_region` tool and on other
@@ -698,9 +701,9 @@ impl ReadTool {
         let metadata = fs::metadata(path)
             .await
             .with_context(|| format!("Failed to read image: {}", path.display()))?;
-        if metadata.len() > MAX_IMAGE_BYTES {
+        if metadata.len() > MAX_SOURCE_IMAGE_BYTES {
             anyhow::bail!(
-                "Image too large to read: {} ({} bytes, limit {MAX_IMAGE_BYTES} bytes).",
+                "Image too large to read: {} ({} bytes, limit {MAX_SOURCE_IMAGE_BYTES} bytes).",
                 path.display(),
                 metadata.len()
             );
@@ -712,22 +715,44 @@ impl ReadTool {
 
         let size = bytes.len();
         let mime_type = mime_for_path(path);
+        // A provider rejects an image whose width or height exceeds its
+        // per-side limit (Anthropic: "The image is too large to process: its
+        // width and height must each be at most 8192 pixels") with a 400 — and
+        // because the attachment stays in history, that 400 repeats on every
+        // later turn. Downscale here instead of handing back an image that
+        // permanently wedges the session.
+        let fitted = match crate::image_input::fit_for_wire(&mime_type, &bytes) {
+            Ok(fitted) => fitted,
+            Err(err) => {
+                return Ok(ToolOutput::Text(format!(
+                    "Image not attached: {} ({err})",
+                    path.display()
+                )));
+            }
+        };
         let base64_data =
-            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-
-        let description = format!(
-            "Image file: {} ({} bytes, {})",
-            path.file_name()
-                .map(|n| n.to_string_lossy())
-                .unwrap_or_default(),
-            size,
-            mime_type
-        );
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &fitted.bytes);
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
+        let description = match fitted.downscaled_from {
+            Some((width, height)) => format!(
+                "Image file: {file_name} ({} bytes, {}, downscaled from {width}x{height} to fit the {} px per-side limit)",
+                fitted.bytes.len(),
+                fitted.mime_type,
+                crate::image_input::MAX_WIRE_IMAGE_EDGE,
+            ),
+            None => format!(
+                "Image file: {file_name} ({size} bytes, {})",
+                fitted.mime_type
+            ),
+        };
 
         self.read_tracker.mark_read(path).await;
 
         Ok(ToolOutput::Image {
-            mime_type,
+            mime_type: fitted.mime_type,
             base64_data,
             description,
         })
@@ -927,6 +952,7 @@ mod tests {
     use super::*;
     use crate::tool::read_evidence::ReadFreshness;
     use crate::tool::test_utils::TestFixture;
+    use base64::Engine;
     use serde_json::json;
 
     fn read_output(output: ToolOutput) -> (String, ReadEvidence) {
@@ -1522,6 +1548,48 @@ mod tests {
             }
             _ => panic!("Expected Image output"),
         }
+    }
+
+    #[tokio::test]
+    async fn test_read_oversized_image_is_downscaled_to_the_wire_limit() {
+        // Regression (observed live): a full-page browser screenshot read as an
+        // image 400ed every turn of the session — "The image is too large to
+        // process: its width and height must each be at most 8192 pixels".
+        let fixture = TestFixture::new();
+        let width = crate::image_input::MAX_WIRE_IMAGE_EDGE + 24;
+        let rgba = vec![7u8; width as usize * 3 * 4];
+        let png = crate::image_input::png_bytes(width as usize, 3, &rgba).expect("png encode");
+        std::fs::write(fixture.project_root.join("screenshot.png"), &png).unwrap();
+
+        let tool = ReadTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+        let result = tool
+            .execute(json!({
+                "path": "screenshot.png"
+            }))
+            .await
+            .unwrap();
+
+        let ToolOutput::Image {
+            mime_type,
+            base64_data,
+            description,
+        } = result
+        else {
+            panic!("Expected Image output");
+        };
+        assert_eq!(mime_type, "image/png");
+        assert!(description.contains("downscaled from"), "{description}");
+        let fitted = base64::engine::general_purpose::STANDARD
+            .decode(&base64_data)
+            .unwrap();
+        let (fitted_width, fitted_height) =
+            crate::image_input::dimensions(&fitted).expect("fitted dimensions");
+        assert!(fitted_width <= crate::image_input::MAX_WIRE_IMAGE_EDGE);
+        assert_eq!(fitted_height, 3);
+        assert!(
+            fitted_width >= 3,
+            "aspect ratio is preserved: {fitted_width}"
+        );
     }
 
     #[tokio::test]

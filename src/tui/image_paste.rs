@@ -2,19 +2,21 @@
 //! can ride along on a user message as an image content part.
 //!
 //! The system clipboard hands us raw RGBA8 (see [`ClipboardImage`]); models
-//! want an encoded, size-bounded image. We PNG-encode with fast compression
-//! and, if the result exceeds the cap, box-filter downscale and retry a couple
-//! of times before rejecting — the same 5 MiB ceiling the read tool enforces
-//! on image files (`src/tool/read.rs`).
+//! want an encoded, size-bounded image. We first downscale to the provider's
+//! per-side pixel limit, then PNG-encode with fast compression and, if the
+//! result exceeds the byte cap, box-filter downscale and retry a couple of
+//! times before rejecting — the same limits the read tool enforces on image
+//! files (`src/image_input.rs`).
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use base64::Engine;
 
 use crate::copy::ClipboardImage;
+use crate::image_input::{downscale_half, fit_rgba_for_wire, png_bytes};
 
-/// Encoded-PNG byte ceiling before base64. Mirrors `MAX_IMAGE_BYTES` in
-/// `src/tool/read.rs` so pasted and file-read images share one limit.
-pub(crate) const MAX_ENCODED_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+/// Encoded-PNG byte ceiling before base64. Mirrors [`crate::image_input`] so
+/// pasted and file-read images share one limit.
+pub(crate) const MAX_ENCODED_IMAGE_BYTES: usize = crate::image_input::MAX_IMAGE_BYTES;
 
 /// MIME type of every image this module emits — it always re-encodes to PNG.
 pub(crate) const ENCODED_IMAGE_MIME: &str = "image/png";
@@ -61,8 +63,17 @@ pub(crate) fn encode_clipboard_image(
     let mut height = image.height;
     let mut rgba = image.rgba.clone();
 
+    // A paste above the wire's per-side pixel limit would 400 the turn and then
+    // every later turn of the session, so it is downscaled here rather than
+    // merely byte-capped.
+    if let Some((fitted_width, fitted_height, fitted)) = fit_rgba_for_wire(width, height, &rgba) {
+        width = fitted_width;
+        height = fitted_height;
+        rgba = fitted;
+    }
+
     for attempt in 0..=DOWNSCALE_ATTEMPTS {
-        let png = encode_png(width, height, &rgba)?;
+        let png = png_bytes(width, height, &rgba)?;
         if png.len() <= max_bytes {
             return Ok(EncodedImage {
                 base64: base64::engine::general_purpose::STANDARD.encode(&png),
@@ -85,54 +96,6 @@ pub(crate) fn encode_clipboard_image(
         "Pasted image is too large to attach (over {} KiB even after downscaling).",
         max_bytes / 1024
     )
-}
-
-fn encode_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut buf, width as u32, height as u32);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fast);
-        let mut writer = encoder
-            .write_header()
-            .context("Failed to write PNG header for pasted image")?;
-        writer
-            .write_image_data(rgba)
-            .context("Failed to encode pasted image to PNG")?;
-    }
-    Ok(buf)
-}
-
-/// Average each 2x2 block into one output pixel. Odd dimensions leave a
-/// partial edge block, which is averaged over however many source pixels it
-/// covers, so no bytes are read out of bounds.
-fn downscale_half(width: usize, height: usize, rgba: &[u8]) -> (usize, usize, Vec<u8>) {
-    let new_width = (width / 2).max(1);
-    let new_height = (height / 2).max(1);
-    let mut out = vec![0u8; new_width * new_height * 4];
-
-    for y in 0..new_height {
-        for x in 0..new_width {
-            for channel in 0..4 {
-                let mut sum = 0u32;
-                let mut count = 0u32;
-                for dy in 0..2 {
-                    for dx in 0..2 {
-                        let src_x = x * 2 + dx;
-                        let src_y = y * 2 + dy;
-                        if src_x < width && src_y < height {
-                            sum += u32::from(rgba[(src_y * width + src_x) * 4 + channel]);
-                            count += 1;
-                        }
-                    }
-                }
-                out[(y * new_width + x) * 4 + channel] = (sum / count.max(1)) as u8;
-            }
-        }
-    }
-
-    (new_width, new_height, out)
 }
 
 #[cfg(test)]
@@ -189,6 +152,30 @@ mod tests {
         assert!(encoded.byte_len <= 2048);
         // Downscaled at least once from the 64x64 original.
         assert!(encoded.width < 64 && encoded.width >= 16);
+    }
+
+    #[test]
+    fn paste_beyond_the_pixel_limit_is_downscaled() {
+        // A wide, short paste (a banner-sized screenshot) exceeds the wire's
+        // per-side limit on one axis only; it must be scaled proportionally so
+        // the short axis is not squashed.
+        let width = crate::image_input::MAX_WIRE_IMAGE_EDGE as usize + 200;
+        let height = 6;
+        let image = ClipboardImage {
+            width,
+            height,
+            rgba: vec![4u8; width * height * 4],
+        };
+
+        let encoded = encode_clipboard_image(&image, MAX_ENCODED_IMAGE_BYTES).unwrap();
+
+        assert!(encoded.width <= crate::image_input::MAX_WIRE_IMAGE_EDGE);
+        // Rounded down by at most a pixel, never squashed towards 1.
+        assert!(
+            encoded.height >= 5,
+            "short axis squashed: {}",
+            encoded.height
+        );
     }
 
     #[test]

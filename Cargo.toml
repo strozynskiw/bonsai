@@ -114,6 +114,11 @@ strsim = "0.11.1"
 # patch until https://github.com/MinishLab/model2vec-rs separates those features.
 model2vec-rs = { path = "vendor/model2vec-rs", default-features = false, features = ["fancy-regex"] }
 png = "0.18.1"
+# Image decode + resize for the ingest size gate (`src/image_input.rs`).
+# Formats are pinned to the four media types every wire target accepts
+# (`provider::transform::SUPPORTED_IMAGE_MEDIA_TYPES`); default-features = false
+# keeps the TIFF/ICO/DDS/HDR decoders out of the binary.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # MCP client (M5.2). client + stdio child-process transport + Streamable HTTP
 # over the reqwest we already ship. rmcp has renamed transport features
 # between minor versions — re-verify these exact names at the next bump.
