@@ -32,7 +32,8 @@ mod planning;
 use planning::classify_planning_command_in;
 
 mod output;
-pub(crate) use output::BashOutputBudget;
+pub(crate) use output::{BashOutputBudget, command_summary_footer_start};
+pub(crate) const COMMAND_SUMMARY_MARKER: &str = "[Command summary]";
 
 mod session;
 use session::{ConfinedFailures, EscapeApproval, SandboxEscapeGrants};

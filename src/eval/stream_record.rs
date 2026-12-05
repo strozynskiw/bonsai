@@ -534,9 +534,6 @@ impl Provider for RecordingProvider {
         self.capture(messages, tools, options, context, token, sink)
             .await
     }
-    async fn list_models(&self) -> Result<Vec<String>> {
-        self.inner.list_models().await
-    }
 }
 
 #[cfg(test)]

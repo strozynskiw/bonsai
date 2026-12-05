@@ -863,8 +863,21 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
                     &response.tool_calls,
                     &self.tool_registry,
                 ));
-        let precomputed_read = self.agent.preexecution_read_reuses(&response.tool_calls);
-        let precomputed_read_delta = self.agent.preexecution_read_deltas(&response.tool_calls);
+        let read_records = if response
+            .tool_calls
+            .iter()
+            .any(|call| matches!(call.name.as_str(), "read" | "read_region"))
+        {
+            self.agent.read_evidence_snapshot()
+        } else {
+            Vec::new()
+        };
+        let precomputed_read = self
+            .agent
+            .preexecution_read_reuses(&response.tool_calls, &read_records);
+        let precomputed_read_delta = self
+            .agent
+            .preexecution_read_deltas(&response.tool_calls, &read_records);
         let auto_background = self
             .agent
             .auto_background_verification_calls(&response.tool_calls);
@@ -1093,10 +1106,6 @@ mod tests {
                     ..StreamedResponse::default()
                 })
             }
-
-            async fn list_models(&self) -> Result<Vec<String>> {
-                Ok(Vec::new())
-            }
         }
 
         struct QueueSink {
@@ -1172,10 +1181,6 @@ mod tests {
                 _sink: SharedSink,
             ) -> crate::provider::ProviderResult<StreamedResponse> {
                 unreachable!("completion evidence must not call the model")
-            }
-
-            async fn list_models(&self) -> Result<Vec<String>> {
-                Ok(Vec::new())
             }
         }
 

@@ -161,17 +161,73 @@ fn disabled_names_with_project_resources(
 ) -> BTreeSet<String> {
     let mut disabled = BTreeSet::new();
     for (root, _) in resource_roots(project_root, bonsai_home, kind, include_project) {
-        let Ok(contents) = std::fs::read_to_string(root.join(".disabled")) else {
-            continue;
-        };
-        for line in contents.lines() {
-            let name = line.split('#').next().unwrap_or("").trim();
-            if !name.is_empty() {
-                disabled.insert(name.to_string());
-            }
-        }
+        disabled.extend(read_disabled_file(&root.join(".disabled")));
     }
     disabled
+}
+
+/// Remove a name from each disable list consulted by discovery in this workspace.
+pub(crate) fn enable_resource(
+    project_root: &Path,
+    bonsai_home: &Path,
+    kind: ResourceKind,
+    include_project: bool,
+    name: &str,
+) -> std::io::Result<bool> {
+    let mut changed = false;
+    for (root, _) in resource_roots(project_root, bonsai_home, kind, include_project) {
+        changed |= set_disabled_in_file(&root.join(".disabled"), name, false)?;
+    }
+    Ok(changed)
+}
+
+/// Parse one `.disabled` list: one name per line, `#` starting a comment, blank
+/// lines ignored.
+fn names_from_disabled_list(contents: &str) -> BTreeSet<String> {
+    contents
+        .lines()
+        .filter_map(|line| {
+            let name = line.split('#').next().unwrap_or("").trim();
+            (!name.is_empty()).then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// Read one `.disabled` list from disk. A missing or unreadable file reads as an
+/// empty list — disable lists are optional everywhere they are honored.
+///
+/// Resource discovery tolerates unreadable lists. MCP uses
+/// [`try_read_disabled_file`] to preserve its startup disable boundary.
+pub(crate) fn read_disabled_file(path: &Path) -> BTreeSet<String> {
+    try_read_disabled_file(path).unwrap_or_default()
+}
+
+/// Read an optional disable list, preserving errors other than a missing file.
+///
+/// # Errors
+///
+/// Returns filesystem or UTF-8 errors unless the file is absent.
+pub(crate) fn try_read_disabled_file(path: &Path) -> std::io::Result<BTreeSet<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => Ok(names_from_disabled_list(&contents)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// The project-scoped `.disabled` list file for `kind`
+/// (`<project_root>/.bonsai/<kind>/.disabled`).
+pub(crate) fn project_disabled_path(project_root: &Path, kind: ResourceKind) -> PathBuf {
+    project_root
+        .join(".bonsai")
+        .join(kind.dir_name())
+        .join(".disabled")
+}
+
+/// The global `.disabled` list file for `kind`
+/// (`<bonsai_home>/<kind>/.disabled`).
+pub(crate) fn global_disabled_path(bonsai_home: &Path, kind: ResourceKind) -> PathBuf {
+    bonsai_home.join(kind.dir_name()).join(".disabled")
 }
 
 /// Add or remove `name` from the project-scoped `.disabled` list
@@ -191,11 +247,24 @@ pub(crate) fn set_disabled(
     disable: bool,
     kind: ResourceKind,
 ) -> std::io::Result<bool> {
-    let path = project_root
-        .join(".bonsai")
-        .join(kind.dir_name())
-        .join(".disabled");
-    super::repository::update_text(&path, |existing| {
+    set_disabled_in_file(&project_disabled_path(project_root, kind), name, disable)
+}
+
+/// Add or remove `name` from one `.disabled` list file, whichever scope it
+/// belongs to (project or global), leaving every other line — including `#`
+/// comments — verbatim. Returns whether the file actually changed: disabling an
+/// already-listed name, or enabling an absent one, is a no-op.
+///
+/// # Errors
+///
+/// Propagates filesystem and UTF-8 errors while reading or atomically replacing
+/// the file. Only a missing file is treated as an empty list.
+pub(crate) fn set_disabled_in_file(
+    path: &Path,
+    name: &str,
+    disable: bool,
+) -> std::io::Result<bool> {
+    super::repository::update_text(path, |existing| {
         let already = existing
             .lines()
             .any(|line| line.split('#').next().unwrap_or("").trim() == name);

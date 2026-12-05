@@ -439,45 +439,14 @@ impl Storage {
             .await
             .context("Failed to begin session switch transaction")?;
         let now = now_ms();
-        let live_floor = now.saturating_sub(super::peers::PEER_LIVENESS_THRESHOLD_MS);
-        let claimed: Option<i64> = sqlx::query_scalar(
-            r#"
-            UPDATE sessions
-            SET status = ?, terminal_reason = NULL, updated_at_ms = ?, ended_at_ms = NULL,
-                provider_id = COALESCE(?, provider_id),
-                model = COALESCE(?, model),
-                reasoning_json = COALESCE(?, reasoning_json),
-                active_run_ms = active_run_ms + CASE
-                  WHEN active_run_started_at_ms IS NOT NULL
-                       AND last_heartbeat_ms IS NOT NULL
-                       AND last_heartbeat_ms > active_run_started_at_ms
-                    THEN last_heartbeat_ms - active_run_started_at_ms
-                  ELSE 0
-                END,
-                active_run_started_at_ms = NULL,
-                last_heartbeat_ms = ?,
-                busy = 0
-            WHERE id = ?
-              AND project_id = (SELECT id FROM projects WHERE path = ?)
-              AND NOT (
-                status = ?
-                AND last_heartbeat_ms IS NOT NULL
-                AND last_heartbeat_ms >= ?
-              )
-            RETURNING id
-            "#,
-        )
-        .bind(SessionStatus::Active.as_db_str())
-        .bind(now)
-        .bind(next_selection.map(|selection| selection.provider_id.as_str()))
-        .bind(next_selection.map(|selection| selection.model.as_str()))
-        .bind(reasoning_json.as_deref())
-        .bind(now)
-        .bind(next_session_id.as_i64())
-        .bind(&project_path)
-        .bind(SessionStatus::Active.as_db_str())
-        .bind(live_floor)
-        .fetch_optional(&mut *tx)
+        let claimed = SessionClaim {
+            session_id: next_session_id,
+            project_path: &project_path,
+            selection: next_selection,
+            reasoning_json: reasoning_json.as_deref(),
+            now,
+        }
+        .execute(&mut *tx)
         .await
         .with_context(|| format!("Failed to claim session {next_session_id} for resume"))?;
         if claimed.is_none() {
@@ -576,45 +545,14 @@ impl Storage {
             .transpose()
             .context("Failed to serialize resumed session reasoning")?;
         let now = now_ms();
-        let live_floor = now.saturating_sub(super::peers::PEER_LIVENESS_THRESHOLD_MS);
-        let claimed: Option<i64> = sqlx::query_scalar(
-            r#"
-            UPDATE sessions
-            SET status = ?, terminal_reason = NULL, updated_at_ms = ?, ended_at_ms = NULL,
-                provider_id = COALESCE(?, provider_id),
-                model = COALESCE(?, model),
-                reasoning_json = COALESCE(?, reasoning_json),
-                active_run_ms = active_run_ms + CASE
-                  WHEN active_run_started_at_ms IS NOT NULL
-                       AND last_heartbeat_ms IS NOT NULL
-                       AND last_heartbeat_ms > active_run_started_at_ms
-                    THEN last_heartbeat_ms - active_run_started_at_ms
-                  ELSE 0
-                  END,
-                active_run_started_at_ms = NULL,
-                last_heartbeat_ms = ?,
-                busy = 0
-            WHERE id = ?
-              AND project_id = (SELECT id FROM projects WHERE path = ?)
-              AND NOT (
-                status = ?
-                AND last_heartbeat_ms IS NOT NULL
-                AND last_heartbeat_ms >= ?
-              )
-            RETURNING id
-            "#,
-        )
-        .bind(SessionStatus::Active.as_db_str())
-        .bind(now)
-        .bind(selection.map(|selection| selection.provider_id.as_str()))
-        .bind(selection.map(|selection| selection.model.as_str()))
-        .bind(reasoning_json.as_deref())
-        .bind(now)
-        .bind(session_id.as_i64())
-        .bind(&project_path)
-        .bind(SessionStatus::Active.as_db_str())
-        .bind(live_floor)
-        .fetch_optional(&self.pool)
+        let claimed = SessionClaim {
+            session_id,
+            project_path: &project_path,
+            selection,
+            reasoning_json: reasoning_json.as_deref(),
+            now,
+        }
+        .execute(&self.pool)
         .await
         .with_context(|| format!("Failed to claim session {session_id} for resume"))?;
         if claimed.is_some() {
@@ -1282,4 +1220,66 @@ fn session_summary_from_row(row: sqlx::sqlite::SqliteRow) -> Result<SessionSumma
 fn fts_literal_query(query: &str) -> String {
     let escaped = query.trim().replace('"', "\"\"");
     format!("\"{escaped}\"")
+}
+
+#[derive(Debug)]
+struct SessionClaim<'a> {
+    session_id: SessionId,
+    project_path: &'a str,
+    selection: Option<&'a SessionRunSelection>,
+    reasoning_json: Option<&'a str>,
+    now: i64,
+}
+
+impl SessionClaim<'_> {
+    async fn execute<'e>(
+        self,
+        executor: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+    ) -> Result<Option<i64>> {
+        Ok(sqlx::query_scalar(
+            r#"
+            UPDATE sessions
+            SET status = ?, terminal_reason = NULL, updated_at_ms = ?, ended_at_ms = NULL,
+                provider_id = COALESCE(?, provider_id),
+                model = COALESCE(?, model),
+                reasoning_json = COALESCE(?, reasoning_json),
+                active_run_ms = active_run_ms + CASE
+                  WHEN active_run_started_at_ms IS NOT NULL
+                       AND last_heartbeat_ms IS NOT NULL
+                       AND last_heartbeat_ms > active_run_started_at_ms
+                    THEN last_heartbeat_ms - active_run_started_at_ms
+                  ELSE 0
+                END,
+                active_run_started_at_ms = NULL,
+                last_heartbeat_ms = ?,
+                busy = 0
+            WHERE id = ?
+              AND project_id = (SELECT id FROM projects WHERE path = ?)
+              AND NOT (
+                status = ?
+                AND last_heartbeat_ms IS NOT NULL
+                AND last_heartbeat_ms >= ?
+              )
+            RETURNING id
+            "#,
+        )
+        .bind(SessionStatus::Active.as_db_str())
+        .bind(self.now)
+        .bind(
+            self.selection
+                .map(|selection| selection.provider_id.as_str()),
+        )
+        .bind(self.selection.map(|selection| selection.model.as_str()))
+        .bind(self.reasoning_json)
+        .bind(self.now)
+        .bind(self.session_id.as_i64())
+        .bind(self.project_path)
+        .bind(SessionStatus::Active.as_db_str())
+        .bind(
+            self.now
+                .saturating_sub(super::peers::PEER_LIVENESS_THRESHOLD_MS),
+        )
+        .fetch_optional(executor)
+        .await?)
+    }
 }

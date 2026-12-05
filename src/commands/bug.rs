@@ -407,6 +407,7 @@ pub(crate) async fn run_bug_flow(
             registry: Some(registry),
             sandbox: &sandbox,
             network_mode: crate::doctor::DoctorNetworkMode::Offline,
+            disabled_mcp_servers: agent.extensions().disabled_mcp_servers(),
             mcp_reachability: None,
             release_status: None,
         })

@@ -81,13 +81,6 @@ impl ProviderFactory for AnthropicFactory {
         &ANTHROPIC_METADATA
     }
 
-    async fn list_models(&self, session: &ProviderSession) -> Result<Vec<String>> {
-        Ok(self
-            .list_available_models(session)
-            .await?
-            .remote_model_ids())
-    }
-
     async fn list_available_models(
         &self,
         session: &ProviderSession,
@@ -1107,10 +1100,6 @@ impl Provider for AnthropicCompatibleProvider {
                 })?;
         }
         Ok(parsed.response)
-    }
-
-    async fn list_models(&self) -> Result<Vec<String>> {
-        Ok(Vec::new())
     }
 }
 
@@ -3605,7 +3594,11 @@ mod tests {
         let mut session = make_session();
         session.api_key.clear();
         assert_eq!(factory.metadata().context_window, Some(200_000));
-        let models = factory.list_models(&session).await.unwrap();
+        let models = factory
+            .list_available_models(&session)
+            .await
+            .unwrap()
+            .remote_model_ids();
         assert!(models.contains(&"claude-sonnet-4-5".to_string()));
         assert!(models.contains(&"claude-sonnet-5".to_string()));
         assert!(models.contains(&"claude-opus-5".to_string()));
@@ -3798,7 +3791,11 @@ mod tests {
         let factory = AnthropicFactory;
         let mut session = make_session();
         session.base_url = server.uri();
-        let models = factory.list_models(&session).await.unwrap();
+        let models = factory
+            .list_available_models(&session)
+            .await
+            .unwrap()
+            .remote_model_ids();
         assert!(models.contains(&"claude-sonnet-4-5".to_string()));
     }
 

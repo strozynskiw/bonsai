@@ -345,12 +345,14 @@ impl RuntimeBuilder {
         ));
         let (mcp_hub, mcp_tools) = crate::mcp::McpHub::connect_and_discover(
             &config,
-            extension_gate,
-            extensions.clone(),
-            sandbox.clone(),
-            project_root.clone(),
-            crate::session::CredentialStore::with_home(storage.home_dir()),
-            storage.credential_persistence().await?.unwrap_or_default(),
+            crate::mcp::McpRuntime::new(
+                extension_gate,
+                extensions.clone(),
+                sandbox.clone(),
+                project_root.clone(),
+                crate::session::CredentialStore::with_home(storage.home_dir()),
+                storage.credential_persistence().await?.unwrap_or_default(),
+            ),
         )
         .await;
 

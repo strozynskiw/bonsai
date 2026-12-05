@@ -166,10 +166,6 @@ impl Provider for BlockingProvider {
         cancellation_token.cancelled().await;
         Ok(StreamedResponse::interrupted())
     }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(vec![])
-    }
 }
 
 struct CompleteProvider;
@@ -192,10 +188,6 @@ impl Provider for CompleteProvider {
             usage: None,
             ..StreamedResponse::default()
         })
-    }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(vec![])
     }
 }
 
@@ -248,11 +240,11 @@ impl ProviderFactory for RecordingProviderFactory {
         true
     }
 
-    async fn list_models(
+    async fn list_available_models(
         &self,
         _session: &crate::session::ProviderSession,
-    ) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
+    ) -> anyhow::Result<crate::model_catalog::LiveModelAvailability> {
+        Ok(crate::model_catalog::LiveModelAvailability::from_remote_ids(Vec::new()))
     }
 }
 
@@ -290,10 +282,6 @@ impl Provider for RecordingProvider {
         })
     }
 
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
-    }
-
     fn set_conversation_cache_key(&mut self, key: &str) {
         self.conversation_cache_key = key.to_string();
     }
@@ -322,12 +310,16 @@ impl ProviderFactory for ModelListingCodexFactory {
         session.account_id.clear();
     }
 
-    async fn list_models(
+    async fn list_available_models(
         &self,
         _session: &crate::session::ProviderSession,
-    ) -> anyhow::Result<Vec<String>> {
+    ) -> anyhow::Result<crate::model_catalog::LiveModelAvailability> {
         self.list_models_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(vec!["gpt-new".to_string()])
+        Ok(
+            crate::model_catalog::LiveModelAvailability::from_remote_ids(vec![
+                "gpt-new".to_string(),
+            ]),
+        )
     }
 }
 
@@ -371,10 +363,6 @@ impl Provider for CapturingProvider {
             usage: None,
             ..StreamedResponse::default()
         })
-    }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(vec![])
     }
 }
 
@@ -2167,9 +2155,6 @@ async fn normal_follow_up_reaches_the_active_run() {
             assert!(!cancellation.is_cancelled());
             Ok(response)
         }
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
-        }
     }
     let (runtime_tx, _runtime_rx) = mpsc::unbounded_channel();
     let mut tasks = TaskController::new(runtime_tx);
@@ -2263,9 +2248,6 @@ async fn goal_follow_up_reaches_the_same_run_without_interrupting_or_replacing_o
             } else {
                 Ok(response)
             }
-        }
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
         }
     }
     let (runtime_tx, _runtime_rx) = mpsc::unbounded_channel();
@@ -10401,4 +10383,62 @@ async fn shutdown_drain_stays_bounded_when_a_spawn_ignores_cancellation() {
         "the drain must stop at its deadline instead of waiting for a spawn that ignores cancellation"
     );
     drain_task.abort();
+}
+
+#[test]
+fn background_output_is_sanitized_before_transcript_capture() {
+    let mut app = app();
+    app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        id: "attached".to_string(),
+        name: "bash".to_string(),
+        arguments: r#"{"command":"echo output","run_in_background":true}"#.to_string(),
+        started_at: Instant::now(),
+        started_at_ms: crate::util::time::now_ms(),
+    }));
+    let token = format!("ghp_{}", "a".repeat(40));
+    let raw = format!("{}\x1b[31m{}", &token[..12], &token[12..]);
+    for tail in [&raw[..8], raw.as_str()] {
+        apply_background_task_event(
+            &mut app,
+            BackgroundTaskEvent::Output {
+                task_id: "bg-redact".to_string(),
+                tool_call_id: Some("orphan".to_string()),
+                tail: tail.to_string(),
+                version: 1,
+            },
+        );
+    }
+    apply_background_task_event(
+        &mut app,
+        BackgroundTaskEvent::Finished {
+            task_id: "bg-redact".to_string(),
+            tool_call_id: Some("orphan".to_string()),
+            status: BackgroundTaskStatus::Succeeded,
+            summary: raw.clone(),
+            success: true,
+            version: 2,
+            finished_at_ms: None,
+        },
+    );
+    apply_background_task_snapshot(
+        &mut app,
+        &background_task_snapshot(
+            "bg-redact",
+            BackgroundTaskStatus::Stopped,
+            Some("attached"),
+            &raw,
+        ),
+    );
+    let activity = app.tool_activity("attached").expect("attached tool");
+    assert!(
+        activity
+            .result
+            .as_deref()
+            .expect("result")
+            .contains("[REDACTED:GitHub token]")
+    );
+    let captured = format!("{:?}", app.transcript.shared_items());
+    assert!(!captured.contains(&token));
+    assert!(!captured.contains(&token[12..]));
+    assert!(captured.contains("[REDACTED:GitHub token]"));
 }

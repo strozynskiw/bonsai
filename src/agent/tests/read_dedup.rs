@@ -1578,10 +1578,6 @@ impl Provider for MutateBetweenReadsProvider {
             .chat_stream(messages, tools, cancellation_token, sink)
             .await
     }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        self.inner.list_models().await
-    }
 }
 
 /// (b) A re-read after the file changed returns full fresh content (no pointer),
@@ -1713,10 +1709,6 @@ impl Provider for MutateBeforeEachRereadProvider {
         self.inner
             .chat_stream(messages, tools, cancellation_token, sink)
             .await
-    }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        self.inner.list_models().await
     }
 }
 

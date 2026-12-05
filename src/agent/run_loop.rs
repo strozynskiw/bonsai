@@ -4273,10 +4273,6 @@ mod tests {
                 }),
             }
         }
-
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
-        }
     }
 
     #[tokio::test]

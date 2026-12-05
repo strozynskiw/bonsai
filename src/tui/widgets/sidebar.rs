@@ -1,3 +1,4 @@
+use super::text::wrap_text;
 use std::borrow::Cow;
 
 use ratatui::Frame;
@@ -14,8 +15,7 @@ use crate::tui::theme;
 pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
     // The sidebar is now todo-only — the context readout lives in the header
     // chip (see `view::header_line`), so the todo card owns the whole column.
-    let content_width = area.width.saturating_sub(6).max(12) as usize;
-    render_todo(f, area, app, content_width);
+    render_todo(f, area, app);
 }
 
 pub(crate) fn optional_cost_micros(cost_micros: Option<u64>) -> String {
@@ -38,12 +38,12 @@ pub(crate) fn format_cost_micros(cost_micros: u64) -> String {
     }
 }
 
-fn render_todo(f: &mut Frame, area: Rect, app: &AppState, width: usize) {
+fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
     if sidebar_bonsai_active(app) {
         render_bonsai_todo(f, area, app);
         return;
     }
-    let lines = todo_lines(app, width);
+    let lines = todo_lines(app, area.width.saturating_sub(4) as usize);
     let line_count = lines.len();
     let scroll = app.scroll.sidebar_scroll.min(max_scroll(line_count, area));
     let paragraph = Paragraph::new(lines)
@@ -77,7 +77,7 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState, width: usize) {
 }
 
 pub(crate) fn max_todo_scroll(app: &AppState, area: Rect) -> u16 {
-    let content_width = area.width.saturating_sub(6).max(12) as usize;
+    let content_width = area.width.saturating_sub(4) as usize;
     max_scroll(todo_lines(app, content_width).len(), area)
 }
 
@@ -145,7 +145,7 @@ fn todo_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
 /// progress. Counts rendered lines exactly as [`todo_lines`] does (same content
 /// width and viewport), so the offset lines up with the paragraph scroll.
 pub(crate) fn todo_in_progress_scroll(app: &AppState, area: Rect, max_scroll: u16) -> u16 {
-    let content_width = area.width.saturating_sub(6).max(12) as usize;
+    let content_width = area.width.saturating_sub(4) as usize;
     let viewport = todo_viewport_height(area);
     let items = viewed_todo_items(app);
 
@@ -167,7 +167,7 @@ pub(crate) fn todo_in_progress_scroll(app: &AppState, area: Rect, max_scroll: u1
 
 fn todo_item(todo: &TodoItem, width: usize) -> Vec<Line<'static>> {
     let (glyph, color, text_style) = todo_status_style(todo.status);
-    let text_width = width.saturating_sub(4).max(8);
+    let text_width = width.saturating_sub(4).max(1);
     let mut lines = Vec::new();
 
     for (idx, line) in todo
@@ -367,31 +367,6 @@ fn todo_status_style(status: TodoStatus) -> (&'static str, Color, Style) {
             Style::default().fg(theme::palette().dim),
         ),
     }
-}
-
-fn wrap_text(text: &str, width: usize) -> Vec<String> {
-    if text.is_empty() {
-        return vec![String::new()];
-    }
-
-    let mut lines = Vec::new();
-    let mut current = String::new();
-    for word in text.split_whitespace() {
-        let next_len =
-            current.chars().count() + usize::from(!current.is_empty()) + word.chars().count();
-        if next_len > width && !current.is_empty() {
-            lines.push(current);
-            current = String::new();
-        }
-        if !current.is_empty() {
-            current.push(' ');
-        }
-        current.push_str(word);
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    lines
 }
 
 #[cfg(test)]
@@ -645,6 +620,44 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn wrapped_wide_and_long_todos_leave_the_last_item_reachable() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        for content in ["界".repeat(26), "unbroken_path/".repeat(15)] {
+            let mut app = AppState::new("codex", "test".to_string(), "workspace".to_string(), None);
+            app.sidebar_bonsai = crate::tui::widgets::bonsai::BonsaiGrowth::grown();
+            app.todo = vec![
+                TodoItem {
+                    content,
+                    status: TodoStatus::Pending,
+                },
+                TodoItem {
+                    content: "ACTIVE".to_string(),
+                    status: TodoStatus::InProgress,
+                },
+            ];
+            let area = Rect::new(0, 0, 24, 4);
+            let max = max_todo_scroll(&app, area);
+            assert!(max > 0);
+            app.scroll.sidebar_scroll = todo_in_progress_scroll(&app, area, max);
+            let mut terminal =
+                Terminal::new(TestBackend::new(area.width, area.height)).expect("terminal");
+            terminal
+                .draw(|frame| render(frame, area, &app))
+                .expect("draw");
+            let screen = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(screen.contains("ACTIVE"), "{screen}");
+        }
     }
 
     #[test]

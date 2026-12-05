@@ -65,10 +65,6 @@ impl Provider for OneShotProvider {
             ..StreamedResponse::default()
         })
     }
-
-    async fn list_models(&self) -> Result<Vec<String>> {
-        Ok(Vec::new())
-    }
 }
 
 #[async_trait]
@@ -88,10 +84,6 @@ impl Provider for SpawnedCancellationProvider {
         self.started.notify_one();
         std::future::pending::<crate::provider::ProviderResult<StreamedResponse>>().await
     }
-
-    async fn list_models(&self) -> Result<Vec<String>> {
-        Ok(Vec::new())
-    }
 }
 
 #[async_trait]
@@ -107,10 +99,6 @@ impl Provider for CancellableProvider {
         cancellation_token.cancelled().await;
         self.cancelled.notify_one();
         Ok(StreamedResponse::interrupted())
-    }
-
-    async fn list_models(&self) -> Result<Vec<String>> {
-        Ok(Vec::new())
     }
 }
 
@@ -147,10 +135,6 @@ impl Provider for ConcludeAfterBudgetProvider {
             ..StreamedResponse::default()
         })
     }
-
-    async fn list_models(&self) -> Result<Vec<String>> {
-        Ok(Vec::new())
-    }
 }
 
 #[async_trait]
@@ -172,10 +156,6 @@ impl Provider for ConcludeAfterTimeoutProvider {
             content: "The changes look correct.".to_string(),
             ..StreamedResponse::default()
         })
-    }
-
-    async fn list_models(&self) -> Result<Vec<String>> {
-        Ok(Vec::new())
     }
 }
 
@@ -200,10 +180,6 @@ impl Provider for NeverConcludeProvider {
             });
         }
         std::future::pending().await
-    }
-
-    async fn list_models(&self) -> Result<Vec<String>> {
-        Ok(Vec::new())
     }
 }
 

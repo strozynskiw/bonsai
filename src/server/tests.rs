@@ -112,10 +112,6 @@ impl Provider for MockProvider {
             ..StreamedResponse::default()
         })
     }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
-    }
 }
 
 struct MockFactory(Arc<Mock>);
@@ -134,11 +130,11 @@ impl ProviderFactory for MockFactory {
     fn is_authorized(&self, _: &crate::session::ProviderSession) -> bool {
         true
     }
-    async fn list_models(
+    async fn list_available_models(
         &self,
         _: &crate::session::ProviderSession,
-    ) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
+    ) -> anyhow::Result<crate::model_catalog::LiveModelAvailability> {
+        Ok(crate::model_catalog::LiveModelAvailability::from_remote_ids(Vec::new()))
     }
 }
 

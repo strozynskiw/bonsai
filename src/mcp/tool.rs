@@ -123,6 +123,8 @@ impl Tool for McpTool {
         let Some(connection) = connection else {
             anyhow::bail!("MCP server '{}' is unavailable", self.server);
         };
+        // A user can disable the server while an approval prompt is open.
+        self.handle.ensure_active()?;
         let result = connection
             .call_tool(
                 &self.remote_name,

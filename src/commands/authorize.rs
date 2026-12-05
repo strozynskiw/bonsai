@@ -466,13 +466,6 @@ mod tests {
             session.api_key.clear();
         }
 
-        async fn list_models(
-            &self,
-            _session: &crate::session::ProviderSession,
-        ) -> anyhow::Result<Vec<String>> {
-            Ok(vec![])
-        }
-
         async fn list_available_models(
             &self,
             _session: &crate::session::ProviderSession,

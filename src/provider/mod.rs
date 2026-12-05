@@ -1303,8 +1303,6 @@ pub trait Provider: Send + Sync {
         self.chat_stream_with_options(messages, tools, options, cancellation_token, sink)
             .await
     }
-
-    async fn list_models(&self) -> Result<Vec<String>>;
 }
 
 /// Construct the concrete [`Provider`] for a resolved run target. This is the
@@ -1436,15 +1434,15 @@ pub trait ProviderFactory: Send + Sync {
         auth::clear_api_key(session);
     }
 
-    async fn list_models(&self, session: &ProviderSession) -> Result<Vec<String>>;
-
+    /// Discover model availability, including the provider's offline fallbacks.
+    ///
+    /// # Errors
+    ///
+    /// Returns discovery errors according to the provider's fallback policy.
     async fn list_available_models(
         &self,
         session: &ProviderSession,
-    ) -> Result<LiveModelAvailability> {
-        let models = self.list_models(session).await?;
-        Ok(LiveModelAvailability::from_remote_ids(models))
-    }
+    ) -> Result<LiveModelAvailability>;
 
     /// Perform a real, read-only provider request for release diagnostics.
     /// Implementations with offline model-list fallbacks override this so a

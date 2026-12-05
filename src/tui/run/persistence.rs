@@ -1968,10 +1968,6 @@ mod tests {
                 "capture frame-budget stub must not be invoked",
             ))
         }
-
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
-        }
     }
 
     /// Explicit interactive frame budget for the periodic snapshot capture

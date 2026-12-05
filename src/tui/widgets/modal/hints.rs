@@ -178,7 +178,7 @@ pub(super) const EPISODE_HINTS: &[(&str, &str)] =
 pub(super) const SKILL_HINTS: &[(&str, &str)] = &[
     ("Up/Down", "move"),
     ("PgUp/PgDn", "page"),
-    ("Space", "enable/disable"),
+    ("Space", "enable/disable for good"),
     ("Enter/l", "load/unload"),
     ("Esc", "close"),
 ];

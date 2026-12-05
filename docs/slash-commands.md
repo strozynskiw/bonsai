@@ -131,7 +131,7 @@ their explicit approval requirements.
 | Command | Arguments | Does | Headless |
 | --- | --- | --- | --- |
 | `/config` | `[validate \| edit [project\|global]]` | merged [config](configuration.md) view / re-validate / file paths | yes |
-| `/mcp` | `[tools\|enable\|disable\|reload\|revoke <s> \| auth <s> [store] \| callback <s> <url>]` | [MCP servers](mcp.md) | yes |
+| `/mcp` | `[tools\|enable\|disable [--session]\|reload\|revoke <s> \| auth <s> [store] \| callback <s> <url>]` | [MCP servers](mcp.md) | yes |
 | `/hooks` | `[enable\|disable\|test <name>]` | [hooks](hooks.md) | yes |
 | `/skills` | `[disable\|enable <name>]` | [skill](skills.md) manager | yes |
 | `/skill` | `<name>` | load one skill into context | yes |

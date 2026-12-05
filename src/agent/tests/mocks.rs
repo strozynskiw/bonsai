@@ -82,10 +82,6 @@ impl Provider for MockProvider {
         let mut responses = self.responses.lock().await;
         responses.remove(0)
     }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(vec![])
-    }
 }
 
 #[derive(Default)]

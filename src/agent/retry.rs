@@ -875,10 +875,6 @@ mod tests {
                 ..StreamedResponse::default()
             })
         }
-
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
-        }
     }
 
     #[async_trait::async_trait]
@@ -901,10 +897,6 @@ mod tests {
                 ..StreamedResponse::default()
             })
         }
-
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
-        }
     }
 
     #[async_trait::async_trait]
@@ -918,10 +910,6 @@ mod tests {
         ) -> crate::provider::ProviderResult<StreamedResponse> {
             self.attempts.fetch_add(1, Ordering::Relaxed);
             Err(ProviderFailure::configuration("missing credentials"))
-        }
-
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
         }
     }
 
@@ -949,10 +937,6 @@ mod tests {
                 ..StreamedResponse::default()
             })
         }
-
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
-        }
     }
 
     #[async_trait::async_trait]
@@ -968,10 +952,6 @@ mod tests {
             sink.assistant_delta("discarded-primary");
             Err(self.failure.clone())
         }
-
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
-        }
     }
 
     #[async_trait::async_trait]
@@ -986,10 +966,6 @@ mod tests {
             self.attempts.fetch_add(1, Ordering::Relaxed);
             cancellation_token.cancelled().await;
             Ok(StreamedResponse::interrupted())
-        }
-
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
         }
     }
 
@@ -1026,10 +1002,6 @@ mod tests {
                 ..StreamedResponse::default()
             })
         }
-
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
-        }
     }
 
     /// Produces no output and never returns on its own — the inactivity
@@ -1047,10 +1019,6 @@ mod tests {
         ) -> crate::provider::ProviderResult<StreamedResponse> {
             sleep(Duration::from_secs(3_600)).await;
             Ok(StreamedResponse::interrupted())
-        }
-
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
         }
     }
 
@@ -1341,9 +1309,6 @@ mod tests {
                         ..StreamedResponse::default()
                     })
                 }
-            }
-            async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-                Ok(Vec::new())
             }
         }
         let fixture = crate::tool::test_utils::TestFixture::new();

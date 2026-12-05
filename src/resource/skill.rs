@@ -16,7 +16,8 @@ use crate::resource::activation::{ActivationProbe, ActivationRule};
 use crate::resource::builtin::builtin_skill_defs;
 use crate::resource::discovery::{
     DiscoveredResource, Provenance, ResourceKind, disabled_names, disabled_names_global_only,
-    discover, discover_global_only,
+    discover, discover_global_only, enable_resource, global_disabled_path, set_disabled,
+    set_disabled_in_file,
 };
 use crate::resource::frontmatter::{Parsed, SkillFrontmatter, parse_frontmatter};
 use crate::resource::{cap_body, render_index_section};
@@ -127,11 +128,16 @@ pub(crate) struct BuiltinSkillStatus {
 }
 
 /// All skills discovered for a project, keyed by name (sorted, byte-stable),
-/// plus the disposition of every built-in for the `/skills` listing.
+/// plus the disposition of every built-in for the `/skills` listing and every
+/// user skill the user turned off for good through a `.disabled` list.
 #[derive(Debug, Default)]
 pub(crate) struct SkillRegistry {
     skills: BTreeMap<String, SkillDef>,
     builtin_status: Vec<BuiltinSkillStatus>,
+    /// User (project/global) skills suppressed by a `.disabled` list. They are
+    /// not advertised and not loadable, and are retained only so `/skills` can
+    /// list them and turn them back on.
+    disabled_user: Vec<SkillDef>,
 }
 
 impl SkillRegistry {
@@ -163,7 +169,9 @@ impl SkillRegistry {
     /// Precedence on a name collision: project > global > built-in. A skill
     /// whose `activation:` rule doesn't match `project_root` is skipped
     /// entirely — not advertised, not loadable — regardless of provenance. A
-    /// built-in named in a `.disabled` list is suppressed even when active.
+    /// skill (built-in or user-provided) named in a `.disabled` list is
+    /// suppressed for good: not advertised, not loadable, and — for user skills
+    /// — still listed by `/skills` so it can be turned back on.
     pub(crate) fn load_from(project_root: &Path, bonsai_home: &Path) -> Self {
         Self::load_from_with_project_resources(project_root, bonsai_home, true)
     }
@@ -180,6 +188,7 @@ impl SkillRegistry {
             disabled_names_global_only(project_root, bonsai_home, ResourceKind::Skills)
         };
         let mut skills = BTreeMap::new();
+        let mut disabled_user: Vec<SkillDef> = Vec::new();
         let resources = if include_project_resources {
             discover(project_root, bonsai_home, ResourceKind::Skills)
         } else {
@@ -188,6 +197,14 @@ impl SkillRegistry {
         for resource in resources {
             match parse_skill(&resource) {
                 Ok((def, activation)) => {
+                    // A disable is checked before activation: a disabled skill
+                    // stays reviewable and re-enablable even when its rule no
+                    // longer matches this project.
+                    if disabled.contains(&def.name) {
+                        tracing::debug!(skill = %def.name, "skill disabled by a .disabled list");
+                        disabled_user.push(def);
+                        continue;
+                    }
                     if !is_active(activation.as_ref(), &mut probe) {
                         tracing::debug!(skill = %def.name, "skill inactive for this project");
                         continue;
@@ -208,7 +225,11 @@ impl SkillRegistry {
         // `/skills` can show the full set — active, inactive, disabled, shadowed.
         let mut builtin_status = Vec::new();
         for (def, activation) in builtin_skill_defs() {
-            let state = if skills.contains_key(&def.name) {
+            // A disabled user skill still owns its name: re-enabling it must
+            // restore it rather than let a same-named built-in take over.
+            let shadowed = skills.contains_key(&def.name)
+                || disabled_user.iter().any(|skill| skill.name == def.name);
+            let state = if shadowed {
                 BuiltinSkillState::Shadowed
             } else if disabled.contains(&def.name) {
                 BuiltinSkillState::Disabled
@@ -231,9 +252,11 @@ impl SkillRegistry {
             });
         }
         builtin_status.sort_by(|a, b| a.name.cmp(&b.name));
+        disabled_user.sort_by(|a, b| a.name.cmp(&b.name));
         Self {
             skills,
             builtin_status,
+            disabled_user,
         }
     }
 
@@ -264,6 +287,42 @@ impl SkillRegistry {
     /// separately via [`builtin_status`](Self::builtin_status).
     pub(crate) fn user_skills(&self) -> impl Iterator<Item = &SkillDef> {
         self.skills.values().filter(|skill| !skill.is_builtin())
+    }
+
+    /// User-provided skills the user turned off for good via a `.disabled`
+    /// list: suppressed from the prompt index and refused by the `skill` tool,
+    /// but still listed by `/skills` so they can be re-enabled.
+    pub(crate) fn disabled_user_skills(&self) -> impl Iterator<Item = &SkillDef> {
+        self.disabled_user.iter()
+    }
+
+    /// The `.disabled` scope a persistent toggle of `name` writes to: a global
+    /// user skill is turned off for every project (its list lives in
+    /// `$BONSAI_HOME`), while a project skill — and any built-in, whose disable
+    /// is inherently per-project — writes to the project's own list. `None` for
+    /// a name the registry does not know at all.
+    ///
+    /// Provenance wins over the built-in set: a *global* skill that shadows a
+    /// built-in name is still global, so its disable belongs in the global list.
+    pub(crate) fn scope_for(&self, name: &str) -> Option<SkillScope> {
+        if let Some(known) = self
+            .skills
+            .get(name)
+            .or_else(|| self.disabled_user.iter().find(|skill| skill.name == name))
+        {
+            return Some(if known.is_global() {
+                SkillScope::Global
+            } else {
+                SkillScope::Project
+            });
+        }
+        // An *active* built-in is already in `skills` above; a disabled or
+        // shadowed one lives only here — and that is exactly the state
+        // `/skills enable <built-in>` must accept.
+        self.builtin_status
+            .iter()
+            .any(|status| status.name == name)
+            .then_some(SkillScope::Project)
     }
 
     /// The disposition of every built-in skill for this project (active,
@@ -298,6 +357,86 @@ impl SkillRegistry {
     }
 }
 
+/// Which `.disabled` list a persistent skill toggle writes to. Mirrors the two
+/// scopes [`disabled_names`](crate::resource::discovery::disabled_names) unions
+/// when it loads the registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SkillScope {
+    /// `<project_root>/.bonsai/skills/.disabled` — project skills, plus every
+    /// built-in (a built-in can only be turned off for this project).
+    Project,
+    /// `<bonsai_home>/skills/.disabled` — global skills, shared by every project.
+    Global,
+}
+
+/// Persistently turn `name` on or off, editing the `.disabled` lists the next
+/// launch (and the live reload the callers trigger) reads. Returns whether any
+/// list actually changed.
+///
+/// A **disable** writes only the scope that owns the skill, so a global skill is
+/// turned off once rather than per project. An **enable** checks the same roots as discovery:
+/// [`disabled_names`](crate::resource::discovery::disabled_names) unions them,
+/// so one stale entry in the other scope would silently keep the skill off and
+/// make `/skills enable` look like a no-op.
+///
+/// # Errors
+///
+/// Propagates filesystem and UTF-8 errors from the list rewrite.
+pub(crate) fn set_skill_disabled(
+    project_root: &Path,
+    bonsai_home: &Path,
+    name: &str,
+    disable: bool,
+    scope: SkillScope,
+    include_project: bool,
+) -> std::io::Result<bool> {
+    if scope == SkillScope::Global && bonsai_home.as_os_str().is_empty() {
+        return Err(std::io::Error::other(
+            "cannot resolve the global skills directory",
+        ));
+    }
+    if !disable {
+        if scope == SkillScope::Project {
+            // A project toggle must not lift a global opt-out in other workspaces.
+            if !bonsai_home.as_os_str().is_empty() {
+                let global = global_disabled_path(bonsai_home, ResourceKind::Skills);
+                if crate::resource::discovery::read_disabled_file(&global).contains(name) {
+                    return Err(std::io::Error::other(format!(
+                        "'{name}' is disabled globally in {}; remove that entry to enable it for every project",
+                        global.display()
+                    )));
+                }
+            }
+            if !include_project {
+                // Undo an explicitly saved built-in toggle before the next trusted launch.
+                return set_disabled(project_root, name, false, ResourceKind::Skills);
+            }
+            return enable_resource(
+                project_root,
+                Path::new(""),
+                ResourceKind::Skills,
+                true,
+                name,
+            );
+        }
+        return enable_resource(
+            project_root,
+            bonsai_home,
+            ResourceKind::Skills,
+            include_project,
+            name,
+        );
+    }
+    match scope {
+        SkillScope::Project => set_disabled(project_root, name, true, ResourceKind::Skills),
+        SkillScope::Global => set_disabled_in_file(
+            &global_disabled_path(bonsai_home, ResourceKind::Skills),
+            name,
+            true,
+        ),
+    }
+}
+
 /// A hot-swappable handle to the skill registry, mirroring
 /// [`crate::resource::agent::SharedAgentRegistry`]. The agent and the `skill`
 /// tool share one handle, so enabling/disabling a skill mid-session (which
@@ -329,6 +468,16 @@ fn shared_registry_with_project_resources(
     SharedSkillRegistry {
         registry: Arc::new(RwLock::new(Arc::new(registry))),
         include_project_resources,
+    }
+}
+
+impl SharedSkillRegistry {
+    /// Whether project-owned skills are in scope at all. False while the
+    /// workspace is untrusted: project skill files (and the project's
+    /// `.disabled` list) are then inert, so a toggle of a project skill is saved
+    /// for a later trusted launch but has no visible effect yet.
+    pub(crate) fn include_project_resources(&self) -> bool {
+        self.include_project_resources
     }
 }
 
@@ -460,6 +609,158 @@ mod tests {
         for name in ["tool-scoped", "model-scoped", "effort-scoped"] {
             assert!(registry.get(name).is_none(), "{name} must be rejected");
         }
+    }
+
+    #[test]
+    fn disabled_user_skill_is_suppressed_and_still_listed() {
+        let root = tempfile::TempDir::new().unwrap();
+        let home = tempfile::TempDir::new().unwrap();
+        write(
+            &root.path().join(".bonsai/skills/deploy/SKILL.md"),
+            "---\nname: deploy\ndescription: Ship it\n---\nrun deploy",
+        );
+        write(&root.path().join(".bonsai/skills/.disabled"), "deploy\n");
+
+        let registry = SkillRegistry::load_from(root.path(), home.path());
+
+        // Not advertised and not loadable...
+        assert!(registry.get("deploy").is_none());
+        assert!(!registry.index_section().contains("deploy"));
+        // ...but still listed, so `/skills` can turn it back on.
+        let disabled: Vec<_> = registry.disabled_user_skills().collect();
+        assert_eq!(disabled.len(), 1);
+        assert_eq!(disabled[0].name, "deploy");
+        assert_eq!(registry.scope_for("deploy"), Some(SkillScope::Project));
+
+        // Re-enabling writes the same list the loader read, so the skill returns
+        // on the next load — no relaunch needed for the loader itself.
+        assert!(
+            set_skill_disabled(
+                root.path(),
+                home.path(),
+                "deploy",
+                false,
+                SkillScope::Project,
+                true
+            )
+            .expect("enable")
+        );
+        let reloaded = SkillRegistry::load_from(root.path(), home.path());
+        assert!(reloaded.get("deploy").is_some());
+        assert_eq!(reloaded.disabled_user_skills().count(), 0);
+    }
+
+    #[test]
+    fn global_skill_disables_into_the_global_list() {
+        let root = tempfile::TempDir::new().unwrap();
+        let home = tempfile::TempDir::new().unwrap();
+        write(
+            &home.path().join("skills/release/SKILL.md"),
+            "---\nname: release\ndescription: Cut a release\n---\nbody",
+        );
+
+        let registry = SkillRegistry::load_from(root.path(), home.path());
+        assert_eq!(registry.scope_for("release"), Some(SkillScope::Global));
+        assert!(
+            set_skill_disabled(
+                root.path(),
+                home.path(),
+                "release",
+                true,
+                SkillScope::Global,
+                true
+            )
+            .expect("disable")
+        );
+        // Written to the global list, so the project's own list stays absent and
+        // every project sees the disable.
+        assert!(!root.path().join(".bonsai/skills/.disabled").exists());
+        assert!(home.path().join("skills/.disabled").exists());
+        let reloaded = SkillRegistry::load_from(root.path(), home.path());
+        assert!(reloaded.get("release").is_none());
+        assert_eq!(reloaded.disabled_user_skills().count(), 1);
+
+        // An enable has to clear *both* scopes: a stale entry in the other list
+        // would keep the skill off and make `Re-enabled` a lie.
+        write(&root.path().join(".bonsai/skills/.disabled"), "release\n");
+        assert!(
+            set_skill_disabled(
+                root.path(),
+                home.path(),
+                "release",
+                false,
+                SkillScope::Global,
+                true
+            )
+            .expect("enable")
+        );
+        let reloaded = SkillRegistry::load_from(root.path(), home.path());
+        assert!(
+            reloaded.get("release").is_some(),
+            "no stale entry may keep it off"
+        );
+    }
+
+    #[test]
+    fn enabling_uses_only_the_disable_lists_in_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        for dir in [".claude", ".agents"] {
+            write(&root.path().join(dir).join("skills/.disabled"), "deploy\n");
+        }
+        let global = global_disabled_path(home.path(), ResourceKind::Skills);
+        write(&global, "deploy\n");
+        assert!(
+            set_skill_disabled(
+                root.path(),
+                home.path(),
+                "deploy",
+                false,
+                SkillScope::Project,
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            set_skill_disabled(
+                root.path(),
+                home.path(),
+                "deploy",
+                false,
+                SkillScope::Global,
+                false
+            )
+            .unwrap()
+        );
+        assert!(disabled_names(root.path(), home.path(), ResourceKind::Skills).contains("deploy"));
+        assert!(
+            set_skill_disabled(
+                root.path(),
+                home.path(),
+                "deploy",
+                false,
+                SkillScope::Project,
+                true
+            )
+            .unwrap()
+        );
+        assert!(disabled_names(root.path(), home.path(), ResourceKind::Skills).is_empty());
+    }
+
+    #[test]
+    fn global_skill_shadowing_a_builtin_toggles_in_the_global_list() {
+        // Provenance beats the built-in set: this name is a *global* user skill,
+        // so its disable belongs in `$BONSAI_HOME`, exactly as `/skills` says.
+        let root = tempfile::TempDir::new().unwrap();
+        let home = tempfile::TempDir::new().unwrap();
+        write(&root.path().join("Cargo.toml"), "[package]");
+        write(
+            &home.path().join("skills/rust-writer/SKILL.md"),
+            "---\nname: rust-writer\ndescription: our own\n---\nbody",
+        );
+
+        let registry = SkillRegistry::load_from(root.path(), home.path());
+        assert_eq!(registry.scope_for("rust-writer"), Some(SkillScope::Global));
     }
 
     #[test]
@@ -687,10 +988,11 @@ mod tests {
     }
 
     #[test]
-    fn disabled_wins_over_shadowed_is_not_the_case_shadow_takes_precedence() {
-        // A project skill of the same name AND a disable entry: the project
-        // skill is what actually loads, so the built-in reads as Shadowed, not
-        // Disabled (shadow is checked first).
+    fn disabled_entry_suppresses_the_user_skill_not_just_the_builtin() {
+        // A project skill of the same name AND a disable entry: the disable now
+        // applies to the user skill too (that is what "off for good" means), so
+        // nothing is advertised. The name stays owned by the disabled user skill,
+        // so the built-in reads as Shadowed rather than silently taking over.
         let root = tempfile::TempDir::new().unwrap();
         let home = tempfile::TempDir::new().unwrap();
         write(&root.path().join("Cargo.toml"), "[package]");
@@ -705,8 +1007,20 @@ mod tests {
 
         let registry = SkillRegistry::load_from(root.path(), home.path());
         assert!(
-            registry.get("rust-writer").is_some(),
-            "the project skill loads"
+            registry.get("rust-writer").is_none(),
+            "a disabled user skill is not advertised"
+        );
+        assert!(
+            !registry.index_section().contains("rust-writer"),
+            "and it contributes nothing to the prompt"
+        );
+        assert_eq!(
+            registry
+                .disabled_user_skills()
+                .next()
+                .map(|s| s.name.as_str()),
+            Some("rust-writer"),
+            "still listed so /skills can re-enable it"
         );
         assert_eq!(
             builtin_state(&registry, "rust-writer"),

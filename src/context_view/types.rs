@@ -719,37 +719,6 @@ impl<'a> NodeBuildContext<'a> {
         )
         .with_source(self.source.clone())
     }
-
-    /// Build a parent node, absorbing `self.inclusion`, `self.row_metadata`,
-    /// and `self.source`.
-    #[allow(dead_code)]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "node constructor mirroring the ContextNode fields; call sites name every value positionally and a builder would restate the struct"
-    )]
-    pub(crate) fn parent(
-        &self,
-        id: impl Into<ContextNodeId>,
-        kind: ContextNodeKind,
-        role: Option<ContextRole>,
-        label: impl Into<String>,
-        tokens: usize,
-        text: &str,
-        children: Vec<ContextNode>,
-    ) -> ContextNode {
-        ContextNode::parent(
-            id,
-            kind,
-            self.inclusion,
-            role,
-            label,
-            tokens,
-            text,
-            self.row_metadata,
-            children,
-        )
-        .with_source(self.source.clone())
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

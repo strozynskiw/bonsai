@@ -226,6 +226,7 @@ pub(crate) struct DoctorContext<'a> {
     pub(crate) registry: Option<&'a ProviderRegistry>,
     pub(crate) sandbox: &'a CommandSandbox,
     pub(crate) network_mode: DoctorNetworkMode,
+    pub(crate) disabled_mcp_servers: std::collections::BTreeSet<String>,
     pub(crate) mcp_reachability: Option<&'a McpReachabilityReport>,
     pub(crate) release_status: Option<&'a ReleaseStatus>,
 }
@@ -257,12 +258,17 @@ pub(crate) async fn collect(context: DoctorContext<'_>) -> DoctorReport {
         "Install GitHub CLI (`gh`) or use Git remotes without PR automation.",
     ));
     checks.push(language_server_check(context.project_root));
-    checks.push(mcp_check(context.config));
+    let enabled = context
+        .config
+        .mcp_servers
+        .iter()
+        .filter(|(name, (server, _))| {
+            server.enabled && !context.disabled_mcp_servers.contains(*name)
+        })
+        .count();
+    checks.push(mcp_check(context.config, enabled));
     if context.network_mode == DoctorNetworkMode::Online {
-        checks.push(mcp_reachability_check(
-            context.config,
-            context.mcp_reachability,
-        ));
+        checks.push(mcp_reachability_check(enabled, context.mcp_reachability));
     }
     checks.push(terminal_check());
     checks.push(release_check(context.network_mode, context.release_status));
@@ -281,7 +287,25 @@ pub(crate) async fn collect_standalone(
         .map(|storage| storage.home_dir().to_path_buf())
         .or_else(|| discovered_paths.map(|paths| paths.home_dir().to_path_buf()))
         .unwrap_or_else(|| PathBuf::from(".bonsai"));
-    let config = crate::config::load(project_root, &home_dir);
+    let trusted = match &storage {
+        Some(storage) => match storage.ensure_project(project_root).await {
+            Ok(id) => crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), id)
+                .await
+                .is_ok_and(|gate| gate.state() == crate::workspace_trust::WorkspaceTrust::Trusted),
+            Err(_) => false,
+        },
+        None => false,
+    };
+    let config = if trusted {
+        crate::config::load(project_root, &home_dir)
+    } else {
+        crate::config::load_without_project_config(project_root, &home_dir)
+    };
+    let disabled = crate::mcp::disabled::try_disabled_servers(project_root, &home_dir, trusted)
+        .unwrap_or_else(|error| {
+            tracing::warn!("MCP probes deferred: {error:#}");
+            config.mcp_servers.keys().cloned().collect()
+        });
 
     let catalog_result =
         crate::model_catalog::load_catalog_from_home_and_project(&home_dir, Some(project_root));
@@ -315,6 +339,7 @@ pub(crate) async fn collect_standalone(
     let (mcp_reachability, release_status) = if network_mode == DoctorNetworkMode::Online {
         let mcp = crate::mcp::probe_configured_reachability(
             &config,
+            &disabled,
             &sandbox,
             project_root,
             crate::session::CredentialStore::with_home(&home_dir),
@@ -337,6 +362,7 @@ pub(crate) async fn collect_standalone(
         registry: registry.as_ref(),
         sandbox: &sandbox,
         network_mode,
+        disabled_mcp_servers: disabled,
         mcp_reachability: mcp_reachability.as_ref(),
         release_status: release_status.as_ref(),
     })
@@ -802,12 +828,7 @@ fn language_server_check(project_root: &Path) -> DoctorCheck {
     }
 }
 
-fn mcp_check(config: &Config) -> DoctorCheck {
-    let enabled = config
-        .mcp_servers
-        .values()
-        .filter(|(server, _)| server.enabled)
-        .count();
+fn mcp_check(config: &Config, enabled: usize) -> DoctorCheck {
     if config.mcp_servers.is_empty() {
         DoctorCheck::pass("mcp", "MCP", "No MCP servers are configured.")
     } else {
@@ -827,12 +848,7 @@ fn mcp_check(config: &Config) -> DoctorCheck {
     }
 }
 
-fn mcp_reachability_check(config: &Config, report: Option<&McpReachabilityReport>) -> DoctorCheck {
-    let enabled = config
-        .mcp_servers
-        .values()
-        .filter(|(server, _)| server.enabled)
-        .count();
+fn mcp_reachability_check(enabled: usize, report: Option<&McpReachabilityReport>) -> DoctorCheck {
     if enabled == 0 {
         return DoctorCheck::pass(
             "mcp_reachability",

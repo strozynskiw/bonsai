@@ -65,13 +65,35 @@ only when fetched.
 
 - **`/skills`** — the skill manager: every definition with kind, provenance
   (project/global/built-in), activation hint, loaded state, and
-  shadowed/disabled status. Space toggles a built-in on/off (persisted via a
-  `.disabled` file in `.bonsai/skills/`); Enter loads/unloads a body for the
-  session.
-- **`/skills disable|enable <built-in>`** — the same toggle from the command
-  line.
+  shadowed/disabled status. Space turns a skill off **for good**; Enter
+  loads/unloads a body for the session.
+- **`/skills disable|enable <name>`** — the same persistent toggle from the
+  command line.
 - **`/skill <name>`** — load one skill's instructions into context
   explicitly.
+
+## Turning a skill off for good
+
+Space in `/skills`, or `/skills disable <name>`, writes the name to that
+skill's `.disabled` list — the list the next launch reads, so a disabled
+skill is never advertised and never loadable again until it is re-enabled:
+
+```
+.bonsai/skills/.disabled   # project skills and built-ins, for this repository
+$BONSAI_HOME/skills/.disabled   # global skills, for every project
+```
+
+- One name per line; blank lines and `#` comments are ignored, and other
+  lines survive the rewrite. A name listed in either scope is disabled.
+- The scope follows the skill: a global skill's toggle writes the global
+  list (off everywhere), while a project skill — and every built-in, whose
+  `SKILL.md` is compiled in — writes the project list.
+- Enabling also checks trusted project lists under `.claude/skills` and
+  `.agents/skills`. A project toggle preserves a same-named global opt-out.
+- A disabled user skill stays listed in `/skills` as `disabled` so Space can
+  turn it back on; a disabled built-in keeps its row too.
+- The toggle applies live as well: the `skill` tool stops offering it and
+  the prompt's Skills index re-renders without a relaunch.
 
 Edits to skill files are picked up by a registry reload — mid-session
 enable/disable is live.

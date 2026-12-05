@@ -56,10 +56,6 @@ impl Provider for PartialRetryProvider {
             ..StreamedResponse::default()
         })
     }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
-    }
 }
 
 impl EffortRetryProvider {
@@ -201,10 +197,6 @@ impl Provider for EffortRetryProvider {
         }
         response
     }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
-    }
 }
 
 impl StreamingMockProvider {
@@ -247,10 +239,6 @@ impl Provider for StreamingMockProvider {
         }
         Ok(response)
     }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(vec![])
-    }
 }
 
 #[async_trait::async_trait]
@@ -264,10 +252,6 @@ impl Provider for CancellationRaceProvider {
     ) -> crate::provider::ProviderResult<StreamedResponse> {
         self.0.cancel();
         finished_response("")
-    }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
     }
 }
 
@@ -530,10 +514,6 @@ impl Provider for DeltaProvider {
             content: self.content.to_string(),
             ..StreamedResponse::default()
         })
-    }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
     }
 }
 
@@ -3608,10 +3588,6 @@ async fn steering_arriving_during_provider_stream_skips_first_tool_batch() {
             } else {
                 finished_response("done")
             }
-        }
-
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
         }
     }
 

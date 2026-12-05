@@ -8,6 +8,7 @@
 
 mod auth;
 mod client;
+pub(crate) mod disabled;
 mod tool;
 
 #[cfg(test)]
@@ -152,7 +153,7 @@ pub(crate) enum McpRevocationOutcome {
 /// transport receives the same extension gate, command sandbox, and workspace
 /// root that the session was initialized with.
 #[derive(Clone)]
-struct McpRuntime {
+pub(crate) struct McpRuntime {
     gate: Arc<ExtensionGate>,
     extensions: Arc<ExtensionRegistry>,
     sandbox: CommandSandbox,
@@ -161,36 +162,106 @@ struct McpRuntime {
     credential_persistence: CredentialPersistence,
 }
 
-impl McpHub {
-    /// Connect every enabled server concurrently, discover its tools, and
-    /// return both the hub (for `/mcp` enable/disable/reload) and the
-    /// flattened, namespaced tool list in `(server, tool)` sorted order — a
-    /// byte-stable prompt suffix across restarts regardless of which server
-    /// answered first.
-    pub(crate) async fn connect_and_discover(
-        config: &Config,
+impl McpRuntime {
+    pub(crate) fn new(
         gate: Arc<ExtensionGate>,
         extensions: Arc<ExtensionRegistry>,
         sandbox: CommandSandbox,
         project_root: PathBuf,
         credentials: CredentialStore,
         credential_persistence: CredentialPersistence,
-    ) -> (Arc<McpHub>, Vec<Arc<McpTool>>) {
-        let enabled: Vec<(String, McpServerConfig, ConfigSource)> = config
-            .mcp_servers
-            .iter()
-            .filter(|(_, (server, _))| server.enabled)
-            .map(|(name, (server, source))| (name.clone(), server.clone(), *source))
-            .collect();
-
-        let runtime = McpRuntime {
+    ) -> Self {
+        Self {
             gate,
             extensions,
             sandbox,
             project_root,
             credentials,
             credential_persistence,
+        }
+    }
+}
+
+impl McpHub {
+    /// Connect every enabled server concurrently, discover its tools, and
+    /// return both the hub (for `/mcp` enable/disable/reload) and the
+    /// flattened, namespaced tool list in `(server, tool)` sorted order — a
+    /// byte-stable prompt suffix across restarts regardless of which server
+    /// answered first.
+    ///
+    /// A server named in a persisted disable list ([`disabled`]) is not
+    /// connected at all: it keeps a `Disabled { Persisted }` status entry — so
+    /// `/mcp` still lists it and `/mcp enable <server>` can undo the disable —
+    /// but contributes no handle and no tools, exactly like a server left
+    /// `enabled = false` in config. The project config layer follows the workspace
+    /// trust boundary: an untrusted repository's `.bonsai/mcp.disabled` is
+    /// ignored, so merely opening it cannot switch off a global server.
+    pub(crate) async fn connect_and_discover(
+        config: &Config,
+        runtime: McpRuntime,
+    ) -> (Arc<McpHub>, Vec<Arc<McpTool>>) {
+        let project_root = runtime.project_root.clone();
+        let disabled = disabled::try_disabled_servers(
+            &project_root,
+            &config.layers.bonsai_home,
+            config.layers.include_project,
+        );
+        let disabled = match disabled {
+            Ok(disabled) => disabled,
+            Err(error) => {
+                let error = format!("{error:#}");
+                tracing::warn!("{error}");
+                for (name, (server, source)) in &config.mcp_servers {
+                    if server.enabled {
+                        runtime.extensions.upsert(ExtensionStatus {
+                            id: ExtensionId::McpServer(name.clone()),
+                            source: *source,
+                            capabilities: server.declared.clone(),
+                            state: ExtensionState::Failed {
+                                error: error.clone(),
+                            },
+                            detail: "connection deferred until disable lists can be read"
+                                .to_string(),
+                            tools: Vec::new(),
+                        });
+                    }
+                }
+                return (
+                    Arc::new(McpHub {
+                        servers: BTreeMap::new(),
+                        credential_persistence: std::sync::RwLock::new(
+                            runtime.credential_persistence,
+                        ),
+                    }),
+                    Vec::new(),
+                );
+            }
         };
+        let enabled: Vec<(String, McpServerConfig, ConfigSource)> = config
+            .mcp_servers
+            .iter()
+            .filter(|(name, (server, _))| server.enabled && !disabled.contains(*name))
+            .map(|(name, (server, source))| (name.clone(), server.clone(), *source))
+            .collect();
+
+        // Register the persisted disables before connecting: a listed server
+        // never gets a handle, so without this entry `/mcp` would not know it
+        // exists and could not re-enable it.
+        for (name, (server, source)) in &config.mcp_servers {
+            if !server.enabled || !disabled.contains(name) {
+                continue;
+            }
+            runtime.extensions.upsert(ExtensionStatus {
+                id: ExtensionId::McpServer(name.clone()),
+                source: *source,
+                capabilities: server.declared.clone(),
+                state: ExtensionState::Disabled {
+                    reason: DisableReason::Persisted,
+                },
+                detail: "not connected — listed in mcp.disabled".to_string(),
+                tools: Vec::new(),
+            });
+        }
         let attempts = enabled.into_iter().map(|(name, server_config, source)| {
             let runtime = runtime.clone();
             async move {
@@ -231,7 +302,7 @@ impl McpHub {
         (
             Arc::new(McpHub {
                 servers,
-                credential_persistence: std::sync::RwLock::new(credential_persistence),
+                credential_persistence: std::sync::RwLock::new(runtime.credential_persistence),
             }),
             tools,
         )
@@ -240,46 +311,42 @@ impl McpHub {
     /// Recheck every server configured as enabled when this hub was built.
     /// Failed startup connections are retried without mutating the live hub.
     pub(crate) async fn probe_reachability(&self) -> McpReachabilityReport {
-        let attempts = self.servers.iter().map(|(name, handle)| async move {
-            let reachable = match handle.connection().await {
-                Some(connection) => tokio::time::timeout(STARTUP_TIMEOUT, connection.list_tools())
+        let attempts = self
+            .servers
+            .iter()
+            .filter(|(_, handle)| !handle.extensions.is_mcp_disabled(&handle.extension_id))
+            .map(|(name, handle)| async move {
+                let reachable = match handle.connection().await {
+                    Some(connection) => {
+                        tokio::time::timeout(STARTUP_TIMEOUT, connection.list_tools())
+                            .await
+                            .is_ok_and(|result| result.is_ok())
+                    }
+                    None => tokio::time::timeout(
+                        STARTUP_TIMEOUT,
+                        connect_and_list(
+                            &handle.config,
+                            &handle.sandbox,
+                            &handle.project_root,
+                            &handle.oauth_store,
+                        ),
+                    )
                     .await
                     .is_ok_and(|result| result.is_ok()),
-                None => tokio::time::timeout(
-                    STARTUP_TIMEOUT,
-                    connect_and_list(
-                        &handle.config,
-                        &handle.sandbox,
-                        &handle.project_root,
-                        &handle.oauth_store,
-                    ),
-                )
-                .await
-                .is_ok_and(|result| result.is_ok()),
-            };
-            (name.clone(), reachable)
-        });
+                };
+                (name.clone(), reachable)
+            });
         reachability_report(futures::future::join_all(attempts).await)
     }
 
-    /// Session-only enable/disable (`/mcp enable|disable <server>`). Flips
-    /// the shared `ExtensionRegistry` state; `McpTool::execute` checks it on
-    /// every call, so a disabled server's calls short-circuit visibly even
-    /// though the advertised tool array (registries are frozen after
-    /// bootstrap) is unchanged until restart. Returns `false` for an unknown
-    /// server name.
-    pub(crate) fn set_enabled(&self, server: &str, enabled: bool) -> bool {
+    /// Apply an operator toggle without losing the underlying transport state.
+    pub(crate) fn set_disable_reason(&self, server: &str, reason: Option<DisableReason>) -> bool {
         let Some(handle) = self.servers.get(server) else {
             return false;
         };
-        let state = if enabled {
-            ExtensionState::Enabled
-        } else {
-            ExtensionState::Disabled {
-                reason: DisableReason::Session,
-            }
-        };
-        handle.extensions.set_state(&handle.extension_id, state);
+        handle
+            .extensions
+            .set_mcp_disable_reason(&handle.extension_id, reason);
         true
     }
 
@@ -294,6 +361,7 @@ impl McpHub {
         let Some(handle) = self.servers.get(server) else {
             anyhow::bail!("unknown MCP server '{server}'");
         };
+        handle.ensure_active()?;
         *handle.connection.lock().await = None;
         let outcome = tokio::time::timeout(
             STARTUP_TIMEOUT,
@@ -340,6 +408,7 @@ impl McpHub {
         persistence: CredentialPersistence,
     ) -> Result<McpAuthorizationStart> {
         let handle = self.server(server)?;
+        handle.ensure_active()?;
         let http = handle.http_transport()?;
         if has_authorization_header(http.headers) {
             anyhow::bail!(
@@ -508,6 +577,7 @@ impl McpHub {
 /// Probe enabled MCP configuration without constructing the full extension runtime.
 pub(crate) async fn probe_configured_reachability(
     config: &Config,
+    disabled: &std::collections::BTreeSet<String>,
     sandbox: &CommandSandbox,
     project_root: &Path,
     credentials: CredentialStore,
@@ -516,7 +586,7 @@ pub(crate) async fn probe_configured_reachability(
     let attempts = config
         .mcp_servers
         .iter()
-        .filter(|(_, (server, _))| server.enabled)
+        .filter(|(name, (server, _))| server.enabled && !disabled.contains(*name))
         .map(|(name, (server, _))| {
             let name = name.clone();
             let server = server.clone();
@@ -555,6 +625,15 @@ fn reachability_report(attempts: Vec<(String, bool)>) -> McpReachabilityReport {
 }
 
 impl McpServerHandle {
+    fn ensure_active(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.extensions.is_mcp_disabled(&self.extension_id),
+            "MCP server '{}' is disabled",
+            mcp_server_name(&self.extension_id)
+        );
+        Ok(())
+    }
+
     fn http_transport(&self) -> Result<McpHttpTransport<'_>> {
         match &self.config.transport {
             McpTransportConfig::Http {
@@ -584,6 +663,7 @@ impl McpServerHandle {
                 "MCP OAuth callback is blocked because the command sandbox has network denied. Allow network with `/sandbox net off`, then submit the callback again."
             );
         }
+        self.ensure_active()?;
         let pending = {
             let mut guard = self.pending_authorization.lock().await;
             let is_current = guard
@@ -619,6 +699,7 @@ impl McpServerHandle {
         &self,
         storage: CredentialStorageOutcome,
     ) -> Result<McpAuthorizationCompletion> {
+        self.ensure_active()?;
         let outcome = tokio::time::timeout(
             STARTUP_TIMEOUT,
             connect_and_list(

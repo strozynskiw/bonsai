@@ -18,9 +18,6 @@ async fn delegated_agent_inherits_restricted_workspace_steering_boundary() {
                 ..StreamedResponse::default()
             })
         }
-        async fn list_models(&self) -> Result<Vec<String>> {
-            Ok(Vec::new())
-        }
     }
 
     let project = tempfile::TempDir::new().unwrap();

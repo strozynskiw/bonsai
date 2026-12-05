@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use anyhow::Result;
 use async_openai::types::chat::{ChatCompletionRequestMessage, ChatCompletionTool};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -346,10 +345,6 @@ impl Provider for MockEvalProvider {
                 ..StreamedResponse::default()
             })
         }
-    }
-
-    async fn list_models(&self) -> Result<Vec<String>> {
-        Ok(vec![MOCK_MODEL.to_string()])
     }
 }
 

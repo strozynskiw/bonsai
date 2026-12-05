@@ -100,9 +100,6 @@ impl Provider for DeterministicProvider {
             reasoning_chars: 0,
         })
     }
-    async fn list_models(&self) -> Result<Vec<String>> {
-        Ok(Vec::new())
-    }
 }
 
 fn header() -> StreamHeader {

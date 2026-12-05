@@ -2,23 +2,43 @@
 //! `/mcp tools <server>` lists the tools discovered on one server, read from
 //! the inventory `attempt_and_register` threads through `ExtensionStatus`.
 
+use std::path::Path;
+
+use crate::config::ConfigSource;
 use crate::extension::ExtensionId;
-use crate::extension::status::{ExtensionRegistry, ExtensionState};
+use crate::extension::status::{DisableReason, ExtensionRegistry, ExtensionState};
 use crate::extension::truncate_to_char_boundary;
-use crate::mcp::{McpAuthorizationCompletion, McpHub, McpRevocationOutcome};
+use crate::mcp::{
+    McpAuthorizationCompletion, McpHub, McpRevocationOutcome, disabled as mcp_disabled,
+};
 use crate::session::CredentialPersistence;
 
-pub(crate) const MCP_USAGE: &str = "Usage: /mcp [tools|enable|disable|reload|revoke <server> | auth <server> [file|keyring|session] | callback <server> <redirect-url>]";
+pub(crate) const MCP_USAGE: &str = "Usage: /mcp [tools <server> | enable <server> | disable <server> [--session] | reload <server> | revoke <server> | auth <server> [file|keyring|session] | callback <server> <redirect-url>]";
 
 /// Cap for one rendered description line; the stored first line is complete.
 const TOOL_DESCRIPTION_MAX: usize = 100;
+
+/// Everything `/mcp` acts through: the live hub (absent when MCP could not be
+/// initialized), the shared status registry `/mcp` renders, and the two
+/// directories a permanent disable is written under.
+#[derive(Clone, Copy)]
+pub(crate) struct McpSurface<'a> {
+    pub hub: Option<&'a McpHub>,
+    pub extensions: &'a ExtensionRegistry,
+    pub layers: &'a crate::config::ConfigLayers,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum McpCommandRequest {
     View,
     Tools(String),
     Enable(String),
-    Disable(String),
+    Disable {
+        server: String,
+        /// Park it for this session only; the persisted disable list (the
+        /// default) is what survives a restart.
+        session_only: bool,
+    },
     Reload(String),
     Auth {
         server: String,
@@ -37,7 +57,14 @@ pub(crate) fn parse_mcp_command(input: &str) -> Result<McpCommandRequest, String
         [] => Ok(McpCommandRequest::View),
         ["tools", server] => Ok(McpCommandRequest::Tools((*server).to_string())),
         ["enable", server] => Ok(McpCommandRequest::Enable((*server).to_string())),
-        ["disable", server] => Ok(McpCommandRequest::Disable((*server).to_string())),
+        ["disable", server] => Ok(McpCommandRequest::Disable {
+            server: (*server).to_string(),
+            session_only: false,
+        }),
+        ["disable", server, "--session"] => Ok(McpCommandRequest::Disable {
+            server: (*server).to_string(),
+            session_only: true,
+        }),
         ["reload", server] => Ok(McpCommandRequest::Reload((*server).to_string())),
         ["auth", server] => Ok(McpCommandRequest::Auth {
             server: (*server).to_string(),
@@ -110,10 +137,10 @@ pub(crate) fn format_mcp_tools_view(
         .iter()
         .find(|status| matches!(&status.id, ExtensionId::McpServer(name) if name == server));
     let Some(status) = status else {
-        let known: Vec<&str> = snapshot
+        let known: Vec<String> = snapshot
             .iter()
             .filter_map(|status| match &status.id {
-                ExtensionId::McpServer(name) => Some(name.as_str()),
+                ExtensionId::McpServer(name) => Some(name.clone()),
                 _ => None,
             })
             .collect();
@@ -157,35 +184,114 @@ pub(crate) fn format_mcp_tools_view(
 
 pub(crate) async fn apply_mcp_command(
     request: McpCommandRequest,
-    hub: Option<&McpHub>,
-    extensions: &ExtensionRegistry,
+    surface: McpSurface<'_>,
 ) -> Result<String, String> {
+    let McpSurface {
+        hub,
+        extensions,
+        layers,
+    } = surface;
+    let project_root = &layers.project_root;
+    let bonsai_home = &layers.bonsai_home;
     match request {
         McpCommandRequest::View => Ok(format_mcp_view(extensions)),
         McpCommandRequest::Tools(server) => format_mcp_tools_view(&server, extensions),
-        McpCommandRequest::Enable(server) | McpCommandRequest::Disable(server) if hub.is_none() => {
-            let _ = server;
+        McpCommandRequest::Enable(_) | McpCommandRequest::Disable { .. }
+            if hub.is_none() && known_server_names(extensions).is_empty() =>
+        {
             Err("MCP is unavailable in this session.".to_string())
         }
         McpCommandRequest::Enable(server) => {
-            if hub.unwrap().set_enabled(&server, true) {
-                Ok(format!("Enabled '{server}' for this session."))
-            } else {
-                Err(unknown_server_message(
+            if server_source(extensions, &server).is_none() {
+                return Err(unknown_server_message(
                     &server,
-                    &hub.unwrap().server_names(),
-                ))
+                    &known_server_names(extensions),
+                ));
             }
+            clear_persisted(project_root, bonsai_home, layers.include_project, &server)?;
+            // Only a server whose handle this session already opened can come
+            // back live; one disabled at startup has no place in the frozen
+            // tool registries, so its tools arrive on the next launch. Say so
+            // in `/mcp` too — leaving the row on "disabled for good" would
+            // contradict the message and the list the user just cleared.
+            if hub.is_some_and(|hub| hub.set_disable_reason(&server, None)) {
+                return Ok(format!("Enabled '{server}'."));
+            }
+            if let Some(status) = server_status(extensions, &server) {
+                extensions.upsert(crate::extension::status::ExtensionStatus {
+                    state: ExtensionState::Degraded {
+                        warning: "reconnects on the next launch".to_string(),
+                    },
+                    detail: "enabled — reconnects on the next launch".to_string(),
+                    ..status
+                });
+            }
+            Ok(format!(
+                "Enabled '{server}'. Restart bonsai to connect it and register its tools."
+            ))
         }
-        McpCommandRequest::Disable(server) => {
-            if hub.unwrap().set_enabled(&server, false) {
-                Ok(format!(
+        McpCommandRequest::Disable {
+            server,
+            session_only,
+        } => {
+            let Some(status) = server_status(extensions, &server) else {
+                return Err(unknown_server_message(
+                    &server,
+                    &known_server_names(extensions),
+                ));
+            };
+            let source = status.source;
+            if session_only {
+                if matches!(
+                    status.state,
+                    ExtensionState::Disabled {
+                        reason: DisableReason::Persisted
+                    }
+                ) {
+                    return Ok(format!("'{server}' is already disabled for good."));
+                }
+                let Some(hub) = hub else {
+                    return Err("MCP is unavailable in this session.".to_string());
+                };
+                if !hub.set_disable_reason(&server, Some(DisableReason::Session)) {
+                    return Err(format!(
+                        "'{server}' is not connected in this session, so it can only be disabled for good."
+                    ));
+                }
+                return Ok(format!(
                     "Disabled '{server}' for this session; calls to its tools will fail visibly."
+                ));
+            }
+            let Some(path) = mcp_disabled::path_for_source(source, project_root, bonsai_home)
+            else {
+                return Err(format!(
+                    "'{server}' is declared in the {} config, which bonsai does not rewrite. Remove the entry there, or run `/mcp disable {server} --session`.",
+                    source.label()
+                ));
+            };
+            let changed = mcp_disabled::set_disabled(&path, &server, true)
+                .map_err(|err| format!("Could not update {}: {err}", path.display()))?;
+            // Fail closed now as well: the tools are still in the (frozen)
+            // registries, so the live gate is what stops them this session.
+            if !hub
+                .is_some_and(|hub| hub.set_disable_reason(&server, Some(DisableReason::Persisted)))
+                && let Some(mut status) = server_status(extensions, &server)
+            {
+                status.state = ExtensionState::Disabled {
+                    reason: DisableReason::Persisted,
+                };
+                status.detail = "not connected — listed in mcp.disabled".to_string();
+                extensions.upsert(status);
+            }
+            if changed {
+                Ok(format!(
+                    "Disabled '{server}' for good — written to {}. Its tools fail closed now and are not loaded on the next launch; `/mcp enable {server}` undoes it.",
+                    path.display()
                 ))
             } else {
-                Err(unknown_server_message(
-                    &server,
-                    &hub.unwrap().server_names(),
+                Ok(format!(
+                    "'{server}' was already disabled for good in {}.",
+                    path.display()
                 ))
             }
         }
@@ -288,6 +394,59 @@ fn redacted_error(error: &anyhow::Error) -> String {
     crate::redact::redact(&format!("{error:#}")).into_owned()
 }
 
+/// The config layer that declared `server`, so a persisted disable lands in the
+/// matching scope. `None` for a server `/mcp` does not know about.
+fn server_source(extensions: &ExtensionRegistry, server: &str) -> Option<ConfigSource> {
+    server_status(extensions, server).map(|status| status.source)
+}
+
+/// One server's status entry — configured servers and persisted-disabled ones
+/// alike have one, which is what makes `/mcp` able to name them.
+fn server_status(
+    extensions: &ExtensionRegistry,
+    server: &str,
+) -> Option<crate::extension::status::ExtensionStatus> {
+    extensions
+        .snapshot()
+        .into_iter()
+        .find(|status| matches!(&status.id, ExtensionId::McpServer(name) if name == server))
+}
+
+/// Every MCP server `/mcp` can name this session — configured and persisted-
+/// disabled alike, since both have a status entry.
+fn known_server_names(extensions: &ExtensionRegistry) -> Vec<String> {
+    extensions
+        .snapshot()
+        .into_iter()
+        .filter_map(|status| match status.id {
+            ExtensionId::McpServer(name) => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Drop `server` from both persisted disable lists. A name can appear in either
+/// scope (or both, after a config move), so a re-enable always clears both.
+fn clear_persisted(
+    project_root: &Path,
+    bonsai_home: &Path,
+    include_project: bool,
+    server: &str,
+) -> Result<(), String> {
+    let mut paths = Vec::new();
+    if include_project {
+        paths.push(mcp_disabled::project_path(project_root));
+    }
+    if !bonsai_home.as_os_str().is_empty() {
+        paths.push(mcp_disabled::global_path(bonsai_home));
+    }
+    for path in paths {
+        mcp_disabled::set_disabled(&path, server, false)
+            .map_err(|err| format!("Could not update {}: {err}", path.display()))?;
+    }
+    Ok(())
+}
+
 fn credential_fallback_note(fell_back: bool) -> &'static str {
     if fell_back {
         " (requested storage unavailable; session-only fallback)"
@@ -296,7 +455,7 @@ fn credential_fallback_note(fell_back: bool) -> &'static str {
     }
 }
 
-fn unknown_server_message(server: &str, known: &[&str]) -> String {
+fn unknown_server_message(server: &str, known: &[String]) -> String {
     if known.is_empty() {
         format!("Unknown MCP server '{server}'. No servers are configured.")
     } else {
@@ -348,7 +507,17 @@ mod tests {
         );
         assert_eq!(
             parse_mcp_command("/mcp disable github"),
-            Ok(McpCommandRequest::Disable("github".to_string()))
+            Ok(McpCommandRequest::Disable {
+                server: "github".to_string(),
+                session_only: false,
+            })
+        );
+        assert_eq!(
+            parse_mcp_command("/mcp disable github --session"),
+            Ok(McpCommandRequest::Disable {
+                server: "github".to_string(),
+                session_only: true,
+            })
         );
         assert_eq!(
             parse_mcp_command("/mcp reload github"),
@@ -488,18 +657,141 @@ mod tests {
         );
     }
 
+    /// `/mcp disable` must persist where the next launch reads it, and
+    /// `/mcp enable` must clear it — the whole point of the disable list.
+    #[tokio::test]
+    async fn disable_and_enable_round_trip_through_the_project_list() {
+        let root = tempfile::TempDir::new().expect("temp");
+        let home = tempfile::TempDir::new().expect("temp");
+        let extensions = ExtensionRegistry::new();
+        extensions.upsert(mcp_status("github", ExtensionState::Enabled, Vec::new()));
+        let surface = McpSurface {
+            // No live handle: a server disabled in an earlier launch is exactly
+            // this shape, and it must still be re-enablable.
+            hub: None,
+            extensions: &extensions,
+            layers: &crate::config::ConfigLayers {
+                project_root: root.path().into(),
+                bonsai_home: home.path().into(),
+                include_project: true,
+                ..Default::default()
+            },
+        };
+
+        let message = apply_mcp_command(
+            McpCommandRequest::Disable {
+                server: "github".to_string(),
+                session_only: false,
+            },
+            surface,
+        )
+        .await
+        .expect("disable");
+        assert!(message.contains("for good"), "got: {message}");
+        assert!(
+            crate::mcp::disabled::disabled_servers(root.path(), home.path(), true)
+                .contains("github"),
+            "the next launch must not load it"
+        );
+
+        let message = apply_mcp_command(McpCommandRequest::Enable("github".to_string()), surface)
+            .await
+            .expect("enable");
+        assert!(message.contains("Restart bonsai"), "got: {message}");
+        assert!(
+            crate::mcp::disabled::disabled_servers(root.path(), home.path(), true).is_empty(),
+            "the next launch must load it again"
+        );
+        // The row must stop reporting a disable the user just cleared.
+        let status = server_status(&extensions, "github").expect("status entry");
+        assert!(
+            matches!(status.state, ExtensionState::Degraded { .. }),
+            "got: {:?}",
+            status.state
+        );
+        assert!(status.detail.contains("reconnects on the next launch"));
+        apply_mcp_command(
+            McpCommandRequest::Disable {
+                server: "github".into(),
+                session_only: false,
+            },
+            surface,
+        )
+        .await
+        .expect("disable before restart");
+        assert_eq!(
+            server_status(&extensions, "github").unwrap().state,
+            ExtensionState::Disabled {
+                reason: DisableReason::Persisted
+            }
+        );
+    }
+
     #[tokio::test]
     async fn enable_disable_without_a_hub_reports_unavailable() {
         let extensions = ExtensionRegistry::new();
-        let result = apply_mcp_command(
-            McpCommandRequest::Enable("github".to_string()),
-            None,
-            &extensions,
-        )
-        .await;
+        let root = tempfile::TempDir::new().expect("temp");
+        let home = tempfile::TempDir::new().expect("temp");
+        let surface = McpSurface {
+            hub: None,
+            extensions: &extensions,
+            layers: &crate::config::ConfigLayers {
+                project_root: root.path().into(),
+                bonsai_home: home.path().into(),
+                include_project: true,
+                ..Default::default()
+            },
+        };
+        let result =
+            apply_mcp_command(McpCommandRequest::Enable("github".to_string()), surface).await;
         assert_eq!(
             result,
             Err("MCP is unavailable in this session.".to_string())
+        );
+    }
+
+    #[test]
+    fn restricted_enable_ignores_an_unreadable_project_list() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(mcp_disabled::project_path(root.path())).unwrap();
+        let global = mcp_disabled::global_path(home.path());
+        mcp_disabled::set_disabled(&global, "docs", true).unwrap();
+        clear_persisted(root.path(), home.path(), false, "docs").unwrap();
+        assert_eq!(std::fs::read_to_string(global).unwrap(), "");
+    }
+
+    /// `/mcp disable` is the whole point of the persisted list: it must write
+    /// `github` where the *next* launch reads it, matching the layer that
+    /// declared the server, and `/mcp enable` must clear it again.
+    #[test]
+    fn persisted_disable_writes_the_declaring_scope() {
+        let root = tempfile::TempDir::new().expect("temp");
+        let home = tempfile::TempDir::new().expect("temp");
+        let project_list = crate::mcp::disabled::project_path(root.path());
+        let global_list = crate::mcp::disabled::global_path(home.path());
+
+        // A project-declared server parks in the project's list...
+        assert_eq!(
+            mcp_disabled::path_for_source(ConfigSource::Project, root.path(), home.path()),
+            Some(project_list.clone())
+        );
+        mcp_disabled::set_disabled(&project_list, "github", true).expect("disable");
+        assert!(
+            mcp_disabled::disabled_servers(root.path(), home.path(), true).contains("github"),
+            "the next launch must see the disable"
+        );
+        // ...and re-enabling clears it from both scopes, so a moved entry cannot
+        // leave a stale name behind in the other list.
+        clear_persisted(root.path(), home.path(), true, "github").expect("enable");
+        assert!(
+            mcp_disabled::disabled_servers(root.path(), home.path(), true).is_empty(),
+            "the next launch must load the server again"
+        );
+        // A global server parks in the global list instead.
+        assert_eq!(
+            mcp_disabled::path_for_source(ConfigSource::Global, root.path(), home.path()),
+            Some(global_list)
         );
     }
 }

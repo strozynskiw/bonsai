@@ -613,10 +613,6 @@ impl Provider for StaleReplayProvider {
             .remove(0)
             .expect("replay response should be successful"))
     }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
-    }
 }
 
 #[async_trait]
@@ -633,10 +629,6 @@ impl Provider for CancellationReplayProvider {
             self.cancellation.cancel();
         }
         self.responses.lock().await.remove(0)
-    }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
     }
 }
 

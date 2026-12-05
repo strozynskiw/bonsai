@@ -2167,10 +2167,6 @@ mod tests {
                 }
             }
         }
-
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
-        }
     }
 
     #[async_trait]
@@ -2202,9 +2198,11 @@ mod tests {
         fn clear_authorization(&self, session: &mut ProviderSession) {
             session.api_key.clear();
         }
-
-        async fn list_models(&self, _session: &ProviderSession) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
+        async fn list_available_models(
+            &self,
+            _session: &ProviderSession,
+        ) -> anyhow::Result<crate::model_catalog::LiveModelAvailability> {
+            Ok(crate::model_catalog::LiveModelAvailability::from_remote_ids(Vec::new()))
         }
     }
 
@@ -2224,10 +2222,6 @@ mod tests {
 
         fn clear_authorization(&self, session: &mut ProviderSession) {
             session.api_key.clear();
-        }
-
-        async fn list_models(&self, _session: &ProviderSession) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
         }
 
         async fn list_available_models(

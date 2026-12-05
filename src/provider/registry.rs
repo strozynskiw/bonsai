@@ -149,13 +149,6 @@ impl ProviderFactory for CatalogProviderFactory {
         }
     }
 
-    async fn list_models(&self, session: &ProviderSession) -> anyhow::Result<Vec<String>> {
-        Ok(self
-            .list_available_models(session)
-            .await?
-            .remote_model_ids())
-    }
-
     async fn list_available_models(
         &self,
         session: &ProviderSession,

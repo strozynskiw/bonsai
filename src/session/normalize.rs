@@ -99,11 +99,10 @@ impl SessionStore {
             }
         }
 
-        let ids: Vec<ConnectionId> = self.providers.keys().cloned().collect();
-        for id in ids {
-            let session = self.providers.get_mut(&id).unwrap();
-            if let Some((connection_id, connection)) =
-                catalog_connection_for_provider(catalog, id.as_str())
+        for (id, session) in &mut self.providers {
+            if let Some(catalog) = catalog
+                && let Some((connection_id, connection)) =
+                    catalog_connection_for_provider(Some(catalog), id.as_str())
             {
                 if session.base_url.trim().is_empty() {
                     session.base_url = connection.default_base_url.to_string();
@@ -116,11 +115,7 @@ impl SessionStore {
                 {
                     session.model = default_model.to_string();
                 }
-                if let Some(catalog) = catalog {
-                    normalize_reasoning_for_connection(session, catalog, &connection_id);
-                } else if let Some(metadata) = crate::provider::metadata_for(id.as_str()) {
-                    session.normalize_reasoning(metadata);
-                }
+                normalize_reasoning_for_connection(session, catalog, &connection_id);
             } else if let Some((default_base_url, default_model)) = defaults_for(id.as_str()) {
                 let metadata = crate::provider::metadata_for(id.as_str())
                     .expect("defaults_for returned metadata-backed provider");
