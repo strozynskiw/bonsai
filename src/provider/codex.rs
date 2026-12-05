@@ -26,12 +26,9 @@ use crate::provider::{
 use crate::session::ProviderSession;
 use crate::util::tool_args::normalize_tool_call_arguments_json;
 
-/// Floor for the spoofed `version` header, not just an absence fallback: the
-/// backend version-gates both listing and routing of newly served models. A
-/// detected CLI older than this floor must not shrink `/models` or make a
-/// listed Responses Lite model fail at request time (verified live: 0.158.0
-/// hides GPT-6.1 Sol, while 0.159.0 lists it).
-const CODEX_FALLBACK_CLIENT_VERSION: &str = "0.159.0";
+/// Minimum client version for model discovery and request routing. The Codex
+/// backend lists GPT-6.2 Sol and Astra starting at 0.166.0.
+const CODEX_FALLBACK_CLIENT_VERSION: &str = "0.166.0";
 const CODEX_CLIENT_VERSION_TIMEOUT: Duration = Duration::from_secs(2);
 const CODEX_MODELS_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
 const CODEX_FALLBACK_MODELS: [&str; 10] = [
@@ -3193,21 +3190,15 @@ mod tests {
 
     #[test]
     fn client_version_floor_ignores_outdated_detected_cli() {
-        // The backend 404s lite-served models below the floor, so an old
-        // local install must not win over the fallback.
         assert_eq!(
-            floored_client_version(Some("0.144.1".to_string())),
-            CODEX_FALLBACK_CLIENT_VERSION
+            floored_client_version(Some("0.165.0".to_string())),
+            "0.166.0"
         );
         assert_eq!(
-            floored_client_version(Some("0.158.0".to_string())),
-            CODEX_FALLBACK_CLIENT_VERSION
+            floored_client_version(Some("0.174.0".to_string())),
+            "0.174.0"
         );
-        assert_eq!(
-            floored_client_version(Some("0.159.3".to_string())),
-            "0.159.3"
-        );
-        assert_eq!(floored_client_version(None), CODEX_FALLBACK_CLIENT_VERSION);
+        assert_eq!(floored_client_version(None), "0.166.0");
     }
 
     #[test]

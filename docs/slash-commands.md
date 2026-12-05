@@ -81,7 +81,7 @@ their explicit approval requirements.
 
 | Command | Arguments | Does | Headless |
 | --- | --- | --- | --- |
-| `/model` | `[number \| model \| connection:model \| letter]` | switch the **active mode's** model (bare = 3-pane picker); coding and plan each keep their own selection ([per-mode models](models.md#per-mode-models)) | yes |
+| `/model` | `[number \| model \| connection:model \| letter]` | switch the **active mode's** model (bare `/model` or `/models` opens the picker); coding and plan each keep their own selection ([per-mode models](models.md#per-mode-models)) | yes |
 | `/<letter>` | — | switch to the model+effort bound to that letter ([shortcuts](models.md#model-shortcuts)) | yes |
 | `/authorize` | `[provider]` | authorize a provider (bare = picker; `Ctrl+P` cycles credential store) | yes |
 | `/unauthorize` | `[provider]` | remove an authorization | yes |
