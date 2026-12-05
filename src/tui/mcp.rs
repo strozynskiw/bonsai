@@ -100,6 +100,7 @@ fn disable_reason_label(reason: &DisableReason) -> &'static str {
     match reason {
         DisableReason::Config => "config",
         DisableReason::Session => "session",
+        DisableReason::Persisted => "persisted",
         DisableReason::PermissionDenied => "permission denied",
     }
 }

@@ -43,7 +43,7 @@ pub(crate) use autonomy::{
     AutonomyCommandRequest, autonomy_status_message, parse_autonomy_command,
 };
 pub(crate) use handlers::common::handle_command_with_catalog;
-pub(crate) use mcp_cmd::{McpCommandRequest, apply_mcp_command};
+pub(crate) use mcp_cmd::{McpCommandRequest, McpSurface, apply_mcp_command};
 pub(crate) use memory::{
     MemoryCommandRequest, parse_memory_command, parse_remember_command,
     unknown_memory_entry_message,

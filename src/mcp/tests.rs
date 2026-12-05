@@ -604,6 +604,129 @@ async fn allow_for_project_persists_an_mcp_kind_rule() {
 /// A minimal builtin stand-in with a fixed name, for collision tests.
 struct FakeNamed(&'static str);
 
+/// The disable list is read *before* anything is spawned, so a server turned off
+/// for good is never attempted — and still shows up in `/mcp` as `Persisted` so
+/// it can be turned back on.
+#[tokio::test]
+async fn persisted_disable_skips_the_connection_and_marks_the_server() {
+    let root = tempfile::TempDir::new().expect("temp");
+    let home = tempfile::TempDir::new().expect("temp");
+
+    // Both servers would fail to spawn (`command = "unused"`); the point is that
+    // a listed one is not even attempted while the other still is.
+    let mut config = crate::config::Config::empty();
+    config.layers.include_project = true;
+    config.layers.bonsai_home = home.path().to_path_buf();
+    for name in ["github", "context7"] {
+        config.mcp_servers.insert(
+            name.to_string(),
+            (
+                fake_server_config(DeclaredCapabilities::default(), Vec::new()),
+                ConfigSource::Project,
+            ),
+        );
+    }
+    let list = super::disabled::project_path(root.path());
+    std::fs::create_dir_all(list.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&list, "github\n").expect("write list");
+
+    let extensions = Arc::new(ExtensionRegistry::new());
+    let (hub, tools) = McpHub::connect_and_discover(
+        &config,
+        McpRuntime::new(
+            gate_with(
+                PermissionManager::memory_only_mcp(),
+                Arc::new(InteractionService::noninteractive()),
+            ),
+            extensions.clone(),
+            crate::sandbox::CommandSandbox::disabled(),
+            root.path().to_path_buf(),
+            crate::session::CredentialStore::with_home(home.path()),
+            crate::session::CredentialPersistence::File,
+        ),
+    )
+    .await;
+
+    assert_eq!(
+        hub.server_names(),
+        vec!["context7"],
+        "only the enabled server"
+    );
+    assert!(tools.is_empty(), "a disabled server contributes no tools");
+
+    let snapshot = extensions.snapshot();
+    let github = snapshot
+        .iter()
+        .find(|status| status.id == ExtensionId::McpServer("github".to_string()))
+        .expect("the disabled server keeps a status entry");
+    assert_eq!(
+        github.state,
+        ExtensionState::Disabled {
+            reason: DisableReason::Persisted
+        }
+    );
+    assert!(
+        github.detail.contains("mcp.disabled"),
+        "the detail names the list to edit: {}",
+        github.detail
+    );
+
+    // A runtime reconnect (including an OAuth completion) may update transport
+    // health while the user's disable is in force.
+    let id = ExtensionId::McpServer("context7".into());
+    assert!(hub.set_disable_reason("context7", Some(DisableReason::Persisted)));
+    assert!(
+        hub.reload("context7")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("disabled")
+    );
+    extensions.set_state(&id, ExtensionState::Enabled);
+    assert!(!extensions.is_enabled(&id));
+    assert_eq!(hub.probe_reachability().await.enabled, 0);
+    assert!(hub.set_disable_reason("context7", None));
+    assert!(extensions.is_enabled(&id));
+
+    let disabled = disabled::disabled_servers(root.path(), home.path(), true);
+    let probe = probe_configured_reachability(
+        &config,
+        &disabled,
+        &crate::sandbox::CommandSandbox::disabled(),
+        root.path(),
+        crate::session::CredentialStore::with_home(home.path()),
+        crate::session::CredentialPersistence::File,
+    )
+    .await;
+    assert_eq!(probe.enabled, 1);
+    assert_eq!(probe.failed_servers, ["context7"]);
+
+    // The same list is inert while the workspace is untrusted: a repository
+    // cannot switch off a server merely by being opened.
+    let extensions = Arc::new(ExtensionRegistry::new());
+    config.layers.include_project = false;
+    let (hub, _tools) = McpHub::connect_and_discover(
+        &config,
+        McpRuntime::new(
+            gate_with(
+                PermissionManager::memory_only_mcp(),
+                Arc::new(InteractionService::noninteractive()),
+            ),
+            extensions,
+            crate::sandbox::CommandSandbox::disabled(),
+            root.path().to_path_buf(),
+            crate::session::CredentialStore::with_home(home.path()),
+            crate::session::CredentialPersistence::File,
+        ),
+    )
+    .await;
+    assert_eq!(
+        hub.server_names(),
+        vec!["context7", "github"],
+        "an untrusted workspace's disable list is ignored"
+    );
+}
+
 #[test]
 fn reachability_report_is_stable_and_secret_free() {
     let report = reachability_report(vec![

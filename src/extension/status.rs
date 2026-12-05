@@ -2,7 +2,7 @@
 //! `/mcp` and `/hooks` surfaces render these entries directly. Session toggles
 //! and connection failures update them live; bootstrap seeds config state.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::RwLock;
 
 use crate::config::{ConfigSource, DeclaredCapabilities};
@@ -14,13 +14,16 @@ use super::ExtensionId;
 /// while `Failed`/`Degraded` describe an attempt that didn't fully succeed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DisableReason {
-    /// `enabled = false` in config. An MCP server filters this case out
-    /// before a status entry exists at all (`McpHub::connect_and_discover`),
-    /// so it never appears in `/mcp` rather than appearing as disabled; a
-    /// hook keeps its status entry instead, so `/hooks` can show it.
+    /// `enabled = false` in config: the entry is parked, so it never appears in
+    /// `/mcp` (a hook keeps its status entry instead, so `/hooks` can show it).
     Config,
     /// Turned off for this session via a `/mcp`/`/hooks` toggle.
     Session,
+    /// Turned off **for good** through a persisted disable list:
+    /// `<project>/.bonsai/mcp.disabled` / `<$BONSAI_HOME>/mcp.disabled` for an
+    /// MCP server, or a resource `.disabled` list. Read again on every launch,
+    /// so the server stays off until it is explicitly re-enabled.
+    Persisted,
     /// The user denied the one-time trust prompt for a project-config hook.
     PermissionDenied,
 }
@@ -83,7 +86,13 @@ pub(crate) struct ExtensionStatus {
 /// borrow of the owner.
 #[derive(Default)]
 pub(crate) struct ExtensionRegistry {
-    entries: RwLock<BTreeMap<ExtensionId, ExtensionStatus>>,
+    entries: RwLock<BTreeMap<ExtensionId, RegistryEntry>>,
+}
+
+/// Operator toggles take precedence over live transport updates.
+struct RegistryEntry {
+    status: ExtensionStatus,
+    disabled: Option<DisableReason>,
 }
 
 impl ExtensionRegistry {
@@ -96,7 +105,13 @@ impl ExtensionRegistry {
         let Ok(mut entries) = self.entries.write() else {
             return;
         };
-        entries.insert(status.id.clone(), status);
+        entries.insert(
+            status.id.clone(),
+            RegistryEntry {
+                status,
+                disabled: None,
+            },
+        );
     }
 
     /// Update just the state of an already-registered extension. A no-op if
@@ -105,9 +120,41 @@ impl ExtensionRegistry {
         let Ok(mut entries) = self.entries.write() else {
             return;
         };
-        if let Some(status) = entries.get_mut(id) {
-            status.state = state;
+        if let Some(entry) = entries.get_mut(id) {
+            entry.status.state = state;
         }
+    }
+
+    pub(crate) fn set_mcp_disable_reason(&self, id: &ExtensionId, reason: Option<DisableReason>) {
+        if let Ok(mut entries) = self.entries.write()
+            && let Some(entry) = entries.get_mut(id)
+        {
+            if entry.disabled == Some(DisableReason::Persisted)
+                && reason == Some(DisableReason::Session)
+            {
+                return;
+            }
+            entry.disabled = reason;
+        }
+    }
+
+    pub(crate) fn is_mcp_disabled(&self, id: &ExtensionId) -> bool {
+        self.entries.read().map_or(true, |entries| {
+            entries.get(id).is_some_and(|entry| {
+                entry.disabled.is_some()
+                    || matches!(entry.status.state, ExtensionState::Disabled { .. })
+            })
+        })
+    }
+
+    pub(crate) fn disabled_mcp_servers(&self) -> BTreeSet<String> {
+        self.snapshot()
+            .into_iter()
+            .filter_map(|status| match (status.id, status.state) {
+                (ExtensionId::McpServer(name), ExtensionState::Disabled { .. }) => Some(name),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Drop one tool from an extension's discovered inventory — used when a
@@ -118,8 +165,8 @@ impl ExtensionRegistry {
         let Ok(mut entries) = self.entries.write() else {
             return;
         };
-        if let Some(status) = entries.get_mut(id) {
-            status.tools.retain(|tool| tool.name != remote_name);
+        if let Some(entry) = entries.get_mut(id) {
+            entry.status.tools.retain(|tool| tool.name != remote_name);
         }
     }
 
@@ -128,7 +175,20 @@ impl ExtensionRegistry {
     pub(crate) fn snapshot(&self) -> Vec<ExtensionStatus> {
         self.entries
             .read()
-            .map(|entries| entries.values().cloned().collect())
+            .map(|entries| {
+                entries
+                    .values()
+                    .map(|entry| {
+                        let mut status = entry.status.clone();
+                        if let Some(reason) = &entry.disabled {
+                            status.state = ExtensionState::Disabled {
+                                reason: reason.clone(),
+                            };
+                        }
+                        status
+                    })
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -139,9 +199,9 @@ impl ExtensionRegistry {
             .read()
             .ok()
             .and_then(|entries| {
-                entries
-                    .get(id)
-                    .map(|status| status.state == ExtensionState::Enabled)
+                entries.get(id).map(|entry| {
+                    entry.disabled.is_none() && entry.status.state == ExtensionState::Enabled
+                })
             })
             .unwrap_or(false)
     }

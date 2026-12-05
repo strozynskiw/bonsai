@@ -182,8 +182,13 @@ where `<kind>` is `agents/` (flat `<name>.md` — [custom agents](agents.md)),
 ([memory](memory.md), `.bonsai` + `$BONSAI_HOME` only). A project resource
 shadows a global (and built-in) one of the same name; within a project,
 `.bonsai` > `.claude` > `.agents`. A `.disabled` file (one name per line) in
-any resource directory suppresses entries — this is how built-in skills are
-disabled per project. Project resources require workspace trust.
+any resource directory suppresses entries — skills, themes, and custom
+commands alike. A suppressed entry is not loaded again on the next launch,
+and `/skills` keeps listing suppressed *skills* so they can be turned back
+on. (A custom subagent is parked by its own `enabled: false` instead.)
+[MCP servers](mcp.md#turning-a-server-off-for-good) use the same format at
+`.bonsai/mcp.disabled` / `$BONSAI_HOME/mcp.disabled`. Project resources
+require workspace trust.
 
 Provider and model catalog overrides live in `$BONSAI_HOME/providers|models`
 and `.bonsai/providers|models` — see [Providers](providers.md) and

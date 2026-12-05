@@ -35,7 +35,7 @@ use crate::model_catalog::ModelCatalog;
 use crate::model_resolution::context_window_for_current_model_with_catalog;
 use crate::model_role::{ModelShortcutKey, resolve_model_shortcut};
 use crate::resource::agent::AgentRegistry;
-use crate::resource::skill::SkillRegistry;
+use crate::resource::skill::{SkillRegistry, SkillScope};
 use crate::tool::ApprovalLevel;
 
 pub(crate) async fn handle_command_with_catalog(
@@ -382,6 +382,7 @@ pub(crate) async fn handle_command_with_catalog(
                         registry: Some(&registry),
                         sandbox: &sandbox,
                         network_mode: request.network,
+                        disabled_mcp_servers: agent.extensions().disabled_mcp_servers(),
                         mcp_reachability: mcp_reachability.as_ref(),
                         release_status: release_status.as_ref(),
                     })
@@ -434,7 +435,12 @@ pub(crate) async fn handle_command_with_catalog(
             }
             Ok(request) => {
                 let hub = agent.mcp_hub().map(std::sync::Arc::as_ref);
-                match apply_mcp_command(request, hub, agent.extensions()).await {
+                let surface = crate::commands::McpSurface {
+                    hub,
+                    extensions: agent.extensions(),
+                    layers: &agent.config().layers,
+                };
+                match apply_mcp_command(request, surface).await {
                     Ok(message) => outcome.messages.push(status(message)),
                     Err(message) => outcome.messages.push(error(message)),
                 }
@@ -480,12 +486,16 @@ pub(crate) async fn handle_command_with_catalog(
                     .messages
                     .push(status(format_skills_list(&agent.skills())));
             }
-            (Some(action @ ("disable" | "enable")), name) => {
+            (Some(action @ ("disable" | "enable")), _) => {
                 let disable = action == "disable";
-                outcome.messages.push(toggle_builtin_skill_message(
+                let bonsai_home = agent.config().layers.bonsai_home.clone();
+                outcome.messages.push(toggle_skill_message(
                     agent,
                     project_root,
-                    name.filter(|value| !value.is_empty()),
+                    &bonsai_home,
+                    arg.and_then(|tail| tail.strip_prefix(action))
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty()),
                     disable,
                 ));
             }
@@ -1043,7 +1053,11 @@ fn format_skills_list(skills: &SkillRegistry) -> String {
 
     let mut lines = Vec::new();
 
-    let user_skills: Vec<_> = skills.user_skills().collect();
+    let user_skills: Vec<_> = skills
+        .user_skills()
+        .map(|skill| (skill, false))
+        .chain(skills.disabled_user_skills().map(|skill| (skill, true)))
+        .collect();
     if user_skills.is_empty() {
         lines.push(
             "No project skills. Add .bonsai/skills/<name>/SKILL.md (or .claude/skills/) to define one."
@@ -1051,14 +1065,15 @@ fn format_skills_list(skills: &SkillRegistry) -> String {
         );
     } else {
         lines.push("Project skills:".to_string());
-        for skill in user_skills {
+        for (skill, disabled) in user_skills {
             let origin = if skill.is_global() {
                 "global"
             } else {
                 "project"
             };
+            let state = if disabled { ", disabled" } else { "" };
             lines.push(format!(
-                "  {} ({origin}) — {}",
+                "  {} ({origin}{state}) — {}",
                 skill.name,
                 short_desc(&skill.description)
             ));
@@ -1090,54 +1105,75 @@ fn format_skills_list(skills: &SkillRegistry) -> String {
             .to_string(),
     );
     lines.push(
-        "Enable/disable a built-in with /skills enable|disable <name> (applied live), or edit .bonsai/skills/.disabled."
+        "Enable/disable any skill with /skills enable|disable <name> — applied live and written to a .disabled list, so it stays off after a restart."
             .to_string(),
     );
     lines.join("\n")
 }
 
-/// Add or remove a built-in skill from the project's `.bonsai/skills/.disabled`
-/// list, then reload the agent's registry so the change takes effect live — the
-/// `skill` tool stops/starts offering it and the prompt's Skills index
-/// re-renders, no relaunch needed. Validates `name` against the known built-ins
-/// so a typo can't silently write a dead entry.
-fn toggle_builtin_skill_message(
+/// Add or remove a skill from the `.disabled` list of the scope that owns it —
+/// `<project>/.bonsai/skills/.disabled` for a project skill or a built-in,
+/// `<home>/skills/.disabled` for a global skill — then reload the agent's
+/// registry so the change takes effect live: the `skill` tool stops/starts
+/// offering it and the prompt's Skills index re-renders, no relaunch needed.
+/// The same list is read on the next launch, so the disable is permanent until
+/// `/skills enable <name>`. Validates `name` against the registry so a typo
+/// can't silently write a dead entry.
+fn toggle_skill_message(
     agent: &mut Agent,
     project_root: &Path,
+    bonsai_home: &Path,
     name: Option<&str>,
     disable: bool,
 ) -> CommandMessage {
     let verb = if disable { "disable" } else { "enable" };
     let Some(name) = name else {
-        return error(format!("Usage: /skills {verb} <built-in name>"));
+        return error(format!("Usage: /skills {verb} <name>"));
     };
-    let known: Vec<String> = agent
-        .skills()
-        .builtin_status()
-        .iter()
-        .map(|status| status.name.clone())
-        .collect();
-    if !known.iter().any(|known| known == name) {
+    let Some(scope) = agent.skills().scope_for(name) else {
         return error(format!(
-            "'{name}' is not a built-in skill. Built-ins: {}.",
-            known.join(", ")
+            "'{name}' is not a known skill. Run /skills to list them."
         ));
+    };
+    if scope == SkillScope::Global && bonsai_home.as_os_str().is_empty() {
+        return error(
+            "Cannot resolve $BONSAI_HOME, so a global skill cannot be toggled.".to_string(),
+        );
     }
 
-    match crate::resource::discovery::set_disabled(
+    match crate::resource::skill::set_skill_disabled(
         project_root,
+        bonsai_home,
         name,
         disable,
-        crate::resource::discovery::ResourceKind::Skills,
+        scope,
+        agent.skills_handle().include_project_resources(),
     ) {
         Ok(true) => {
             agent.reload_skills();
             let verb = if disable { "Disabled" } else { "Re-enabled" };
-            status(format!("{verb} built-in skill '{name}'."))
+            let scope_note = if scope == SkillScope::Global {
+                " for every project"
+            } else {
+                ""
+            };
+            // A project list is inert while the workspace is untrusted, so the
+            // live reload cannot show the effect — say that rather than claim a
+            // change the user will not see.
+            if scope == SkillScope::Project && !agent.skills_handle().include_project_resources() {
+                return status(if disable {
+                    format!(
+                        "Saved '{name}' to the project's .disabled list; it stays loaded until the workspace is trusted and bonsai restarts."
+                    )
+                } else {
+                    format!("Removed '{name}' from the project's .disabled list.")
+                });
+            }
+            status(format!("{verb} skill '{name}'{scope_note}."))
         }
-        Ok(false) if disable => status(format!("Built-in skill '{name}' is already disabled.")),
-        Ok(false) => status(format!("Built-in skill '{name}' is already enabled.")),
-        Err(err) => error(format!("Could not update the disabled-skills list: {err}")),
+        Ok(false) if disable => status(format!("Skill '{name}' is already disabled.")),
+        Ok(false) => status(format!("Skill '{name}' is already enabled.")),
+        Err(err) => error(format!("Could not update the .disabled list: {err}")),
     }
 }
 

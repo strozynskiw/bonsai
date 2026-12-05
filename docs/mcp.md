@@ -125,18 +125,53 @@ protected-resource/authorization-server discovery flow:
 - **`/mcp`** — status for every configured server (state, provenance,
   capabilities, tool count), as an interactive modal in the TUI.
 - **`/mcp tools <server>`** — discovered tool names and descriptions.
-- **`/mcp enable|disable <server>`** — session toggle.
+- **`/mcp enable|disable <server>`** — turn a server off **for good** (see
+  [Turning a server off for good](#turning-a-server-off-for-good));
+  `--session` keeps the old session-only toggle.
 - **`/mcp reload <server>`** — drop and reconnect one server.
 - **`/mcp auth | callback | revoke <server>`** — the OAuth flow above.
 
 `bonsai doctor --online` probes enabled servers' reachability; results
 report only service names, versions, and pass/fail.
 
+## Turning a server off for good
+
+`/mcp disable <server>` (and `Space` on the `/mcp` modal) writes the server's
+name to a persisted disable list, so it is **not connected at all** on the
+next launch — no process spawned, no tools registered, no tools offered to the
+model:
+
+```
+.bonsai/mcp.disabled        # this repository, committed with it
+$BONSAI_HOME/mcp.disabled   # every project
+```
+
+One name per line; blank lines and `#` comments are ignored. `enabled = false`
+in config still works and is equivalent for loading, but that entry disappears
+from `/mcp` entirely, while a listed server stays visible as
+`disabled (persisted)` so it can be turned back on:
+
+- The list lands in the scope that **declared** the server: a global
+  `[mcp.servers.*]` entry is disabled for every project, a project entry for
+  that repository. A server declared through `BONSAI_CONFIG` is not rewritten;
+  use `--session` there.
+- The disable takes effect immediately for the running session as well — the
+  tools are still registered (registries are frozen after bootstrap), so their
+  calls fail closed with `MCP server '<name>' is disabled`.
+- Reload and online diagnostics skip disabled servers. OAuth completion preserves
+  the disable until the server is explicitly re-enabled.
+- `/mcp enable <server>` clears the global entry and any trusted project entry. A server disabled at
+  startup has no tools in this session, so it reconnects on the next launch
+  (both the message and its `/mcp` row say so).
+- `--session` (`/mcp disable <server> --session`) still parks a server for the
+  current run only, leaving the lists untouched.
+
 ## Where this lives in the code
 
 | Concern | Location |
 | --- | --- |
 | Hub, discovery, registration | `src/mcp/mod.rs` |
+| Persisted disable list | `src/mcp/disabled.rs` |
 | Transport clients | `src/mcp/client.rs` |
 | The dynamic tool wrapper | `src/mcp/tool.rs` |
 | OAuth | `src/mcp/auth.rs` |

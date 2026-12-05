@@ -42,7 +42,7 @@ pub(super) fn render_skill_manager(
                             index == cursor,
                             row.name.clone(),
                             Some(list_row_tag(row)),
-                            row.kind.is_advertised(),
+                            row.kind.is_advertised() && !row.disabled,
                         )
                     })
                     .collect::<Vec<_>>();
@@ -61,9 +61,13 @@ pub(super) fn render_skill_manager(
 }
 
 /// The compact tag shown after a skill's name in the list: its status word, plus
-/// a `●` when its body is loaded into the conversation.
+/// a `●` when its body is loaded into the conversation. A `.disabled` user skill
+/// keeps its provenance but is marked disabled, matching a disabled built-in.
 fn list_row_tag(row: &SkillRow) -> String {
     let mut tag = row.kind.label().to_string();
+    if row.disabled && !matches!(row.kind, SkillRowKind::Builtin(_)) {
+        tag.push_str(" · disabled");
+    }
     if row.loaded {
         tag.push_str(" ●");
     }
@@ -73,14 +77,15 @@ fn list_row_tag(row: &SkillRow) -> String {
 /// The per-row footer hint: what actions apply to the selected skill.
 fn action_hint(row: &SkillRow) -> String {
     if !row.disablable {
-        return format!("{} — managed by its file.", row.source);
+        return "Shadowed by a user skill. Select its project or global row to manage it."
+            .to_string();
     }
     if row.disabled {
-        "Disabled. Space to re-enable.".to_string()
+        "Disabled for good. Space to re-enable.".to_string()
     } else if matches!(row.kind, SkillRowKind::Builtin(state) if !state.is_active()) {
         "Inactive here. Space to disable it entirely.".to_string()
     } else {
-        "Active. Space to disable.".to_string()
+        "Active. Space to disable it for good.".to_string()
     }
 }
 

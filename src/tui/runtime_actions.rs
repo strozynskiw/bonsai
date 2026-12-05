@@ -23,6 +23,7 @@ use crate::model_role::{ModelShortcutBinding, ModelShortcutKey};
 use crate::output::SharedSink;
 use crate::plan::SharedPlanStore;
 use crate::provider::{AuthInput, AuthRequirement, ProviderRegistry};
+use crate::resource::skill::SkillScope;
 use crate::session::SessionStore;
 use crate::storage::Storage;
 use crate::todo::SharedTodoStore;
@@ -1142,10 +1143,16 @@ async fn toggle_selected_mcp_server(app: &mut AppState, deps: RuntimeActionDeps<
     let Some((server, state, cursor)) = selected_mcp_server(app) else {
         return;
     };
+    // Space flips the *persistent* state, matching the skills manager: the
+    // server is not loaded at all on the next launch. `/mcp disable <server>
+    // --session` remains the ephemeral variant.
     let request = if state == McpServerStateKind::Disabled {
         McpCommandRequest::Enable(server.clone())
     } else {
-        McpCommandRequest::Disable(server.clone())
+        McpCommandRequest::Disable {
+            server: server.clone(),
+            session_only: false,
+        }
     };
     run_mcp_modal_command(app, deps, request, server, cursor).await;
 }
@@ -1170,15 +1177,24 @@ async fn authorize_selected_mcp_server(app: &mut AppState, deps: RuntimeActionDe
     };
     let persistence = app.credential_persistence;
     app.reduce(AppAction::CloseModal);
-    let (hub, extensions) = {
+    let (hub, extensions, layers) = {
         let agent = deps.agent.lock().await;
-        (agent.mcp_hub().cloned(), agent.extensions().clone())
+        (
+            agent.mcp_hub().cloned(),
+            agent.extensions().clone(),
+            agent.config().layers.clone(),
+        )
     };
     let request = McpCommandRequest::Auth {
         server,
         persistence: Some(persistence),
     };
-    match apply_mcp_command(request, hub.as_deref(), extensions.as_ref()).await {
+    let surface = crate::commands::McpSurface {
+        hub: hub.as_deref(),
+        extensions: extensions.as_ref(),
+        layers: &layers,
+    };
+    match apply_mcp_command(request, surface).await {
         Ok(message) => push_command_message(app, CommandOutputKind::Status, &message),
         Err(message) => push_command_message(app, CommandOutputKind::Error, &message),
     }
@@ -1202,11 +1218,20 @@ async fn run_mcp_modal_command(
     selected_server: String,
     fallback_cursor: usize,
 ) {
-    let (hub, extensions) = {
+    let (hub, extensions, layers) = {
         let agent = deps.agent.lock().await;
-        (agent.mcp_hub().cloned(), agent.extensions().clone())
+        (
+            agent.mcp_hub().cloned(),
+            agent.extensions().clone(),
+            agent.config().layers.clone(),
+        )
     };
-    let result = apply_mcp_command(request, hub.as_deref(), extensions.as_ref()).await;
+    let surface = crate::commands::McpSurface {
+        hub: hub.as_deref(),
+        extensions: extensions.as_ref(),
+        layers: &layers,
+    };
+    let result = apply_mcp_command(request, surface).await;
     match result {
         Ok(message) => push_command_message(app, CommandOutputKind::Status, &message),
         Err(message) => push_command_message(app, CommandOutputKind::Error, &message),
@@ -2146,35 +2171,62 @@ fn normalize_active_persona_after_agent_reload(app: &mut AppState) {
     }
 }
 
-/// Enable/disable the selected built-in skill by editing the project
-/// `.bonsai/skills/.disabled` list, then reload the agent's registry so the
-/// change takes effect live — the `skill` tool stops/starts offering it and the
-/// prompt's Skills index re-renders, no relaunch. The manager rows are rebuilt
-/// from the now-updated registry so the row's state label flips in place. No
-/// chat message on success — the modal is the feedback. A project skill (not
-/// disablable) is a silent no-op; only a genuine filesystem failure surfaces.
+/// Enable/disable the selected skill **for good** by editing the `.disabled`
+/// list of the scope that owns it — `<project>/.bonsai/skills/.disabled` for a
+/// project skill or built-in, `<home>/skills/.disabled` for a global skill —
+/// then reload the agent's registry so the change also takes effect live: the
+/// `skill` tool stops/starts offering it and the prompt's Skills index
+/// re-renders, no relaunch. The next launch honours the same list, so a disabled
+/// skill is never loaded again until it is re-enabled. The manager rows are
+/// rebuilt from the now-updated registry so the row's state label flips in
+/// place. No chat message on success — the modal is the feedback; only a genuine
+/// filesystem failure surfaces.
 async fn toggle_skill_disabled(app: &mut AppState, deps: RuntimeActionDeps<'_>) {
-    let (name, disable, disablable, cursor) = match app.modal.as_ref() {
+    let (name, disable, scope, disablable, cursor) = match app.modal.as_ref() {
         Some(ModalKind::Manager(crate::tui::event::ManagerModal::SkillManager {
             rows,
             cursor,
         })) => match rows.get(*cursor) {
-            Some(row) => (row.name.clone(), !row.disabled, row.disablable, *cursor),
+            Some(row) => (
+                row.name.clone(),
+                !row.disabled,
+                if matches!(row.kind, crate::tui::skill_manager::SkillRowKind::Global) {
+                    SkillScope::Global
+                } else {
+                    SkillScope::Project
+                },
+                row.disablable,
+                *cursor,
+            ),
             None => return,
         },
         _ => return,
     };
     if !disablable {
-        return; // project/global skills are managed by their files
+        return;
     }
     let project_root = deps.project_root.to_path_buf();
+    let bonsai_home = crate::storage::BonsaiPaths::discover()
+        .map(|paths| paths.home_dir().to_path_buf())
+        .unwrap_or_default();
+    if scope == SkillScope::Global && bonsai_home.as_os_str().is_empty() {
+        push_command_message(
+            app,
+            CommandOutputKind::Error,
+            "Cannot resolve $BONSAI_HOME, so a global skill cannot be toggled.",
+        );
+        return;
+    }
+    let include_project = app.skills.include_project_resources();
     let disabled_name = name.clone();
     let changed = tokio::task::spawn_blocking(move || {
-        crate::resource::discovery::set_disabled(
+        crate::resource::skill::set_skill_disabled(
             &project_root,
+            &bonsai_home,
             &disabled_name,
             disable,
-            crate::resource::discovery::ResourceKind::Skills,
+            scope,
+            include_project,
         )
     })
     .await
@@ -2217,6 +2269,18 @@ async fn toggle_skill_disabled(app: &mut AppState, deps: RuntimeActionDeps<'_>) 
     app.reduce(AppAction::OpenModal(ModalKind::Manager(
         crate::tui::event::ManagerModal::SkillManager { rows, cursor },
     )));
+    // The modal is the feedback for a toggle that took effect. A project list is
+    // inert while the workspace is untrusted, so there the row cannot flip and
+    // the saved state needs saying out loud.
+    if scope == SkillScope::Project && disable && !app.skills.include_project_resources() {
+        push_command_message(
+            app,
+            CommandOutputKind::Status,
+            &format!(
+                "Saved '{name}' to the project's .disabled list; it stays loaded until the workspace is trusted and bonsai restarts."
+            ),
+        );
+    }
 }
 
 /// Load the selected skill's body into the conversation, or unload it if it is

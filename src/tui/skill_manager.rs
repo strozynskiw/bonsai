@@ -25,7 +25,6 @@ pub(crate) enum SkillRowKind {
     /// A built-in, with its per-project state.
     Builtin(BuiltinSkillState),
 }
-
 impl SkillRowKind {
     /// The lowercase status word shown in the list and detail pane.
     pub(crate) fn label(self) -> &'static str {
@@ -61,10 +60,12 @@ pub(crate) struct SkillRow {
     /// Loaded into the conversation this session (via the `skill` tool or
     /// `/skill`).
     pub loaded: bool,
-    /// True for built-ins: they can be enabled/disabled from the modal. User
-    /// skills are managed by their files, so they are not toggleable here.
+    /// True when Space can flip the skill's persistent on/off state. Every
+    /// skill is toggleable: user skills through their scope's `.disabled` list
+    /// (`<project>/.bonsai/skills/.disabled` or `<home>/skills/.disabled`) and
+    /// built-ins through the project list.
     pub disablable: bool,
-    /// Currently disabled by the user (only meaningful when `disablable`).
+    /// Currently disabled for good by a `.disabled` list.
     pub disabled: bool,
     /// How to activate it, when the built-in is inactive; empty otherwise.
     pub activation_hint: String,
@@ -77,7 +78,9 @@ pub(crate) struct SkillRow {
 /// Snapshot the registry into manager rows: user (project/global) skills first,
 /// then every built-in with its disposition. `loaded` names mark rows whose body
 /// is already in the conversation. Built-in bodies are resolved from the
-/// embedded set so an inactive/disabled built-in is still reviewable.
+/// embedded set so an inactive/disabled built-in is still reviewable, and
+/// `.disabled` user skills stay listed (flagged `disabled`) so Space can turn
+/// them back on.
 pub(crate) fn skill_rows(registry: &SkillRegistry, loaded: &BTreeSet<String>) -> Vec<SkillRow> {
     let builtin_bodies: std::collections::BTreeMap<String, String> = builtin_skill_defs()
         .into_iter()
@@ -85,7 +88,11 @@ pub(crate) fn skill_rows(registry: &SkillRegistry, loaded: &BTreeSet<String>) ->
         .collect();
 
     let mut rows = Vec::new();
-    for skill in registry.user_skills() {
+    let user_rows = registry
+        .user_skills()
+        .map(|skill| (skill, false))
+        .chain(registry.disabled_user_skills().map(|skill| (skill, true)));
+    for (skill, disabled) in user_rows {
         rows.push(SkillRow {
             name: skill.name.clone(),
             description: skill.description.clone(),
@@ -95,20 +102,22 @@ pub(crate) fn skill_rows(registry: &SkillRegistry, loaded: &BTreeSet<String>) ->
                 SkillRowKind::Project
             },
             loaded: loaded.contains(&skill.name),
-            disablable: false,
-            disabled: false,
+            disablable: true,
+            disabled,
             activation_hint: String::new(),
             source: skill.source_path.display().to_string(),
             body: skill.body.clone(),
         });
     }
+    // Keep each user's row in place when Space toggles its status.
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
     for status in registry.builtin_status() {
         rows.push(SkillRow {
             name: status.name.clone(),
             description: status.description.clone(),
             kind: SkillRowKind::Builtin(status.state),
             loaded: loaded.contains(&status.name),
-            disablable: true,
+            disablable: status.state != BuiltinSkillState::Shadowed,
             disabled: status.state == BuiltinSkillState::Disabled,
             activation_hint: status.activation_hint.clone(),
             source: "built-in".to_string(),
@@ -151,11 +160,13 @@ mod tests {
         let loaded = BTreeSet::from(["deploy".to_string()]);
         let rows = skill_rows(&registry, &loaded);
 
-        // The user skill: project, loaded, not disablable, carries its body.
+        // The user skill: project, loaded, toggleable via `.disabled`, carries
+        // its body.
         let deploy = find(&rows, "deploy");
         assert_eq!(deploy.kind, SkillRowKind::Project);
         assert!(deploy.loaded);
-        assert!(!deploy.disablable);
+        assert!(deploy.disablable);
+        assert!(!deploy.disabled);
         assert_eq!(deploy.body, "run deploy");
 
         // rust-writer is an active built-in in a Rust project.

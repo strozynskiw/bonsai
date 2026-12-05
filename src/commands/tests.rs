@@ -2573,7 +2573,7 @@ async fn skills_shows_builtin_active_inactive_and_disabled() {
         text.contains("shell-writer") && text.contains("(disabled)"),
         "{text}"
     );
-    assert!(text.contains(".bonsai/skills/.disabled"), "{text}");
+    assert!(text.contains(".disabled"), "{text}");
 }
 
 #[tokio::test]
@@ -2597,10 +2597,7 @@ async fn skills_disable_and_enable_edit_the_disabled_file() {
     .await
     .unwrap();
     assert!(out.messages.iter().any(|message| {
-        message
-            .text
-            .contains("Disabled built-in skill 'rust-writer'")
-            && !message.text.contains("Relaunch")
+        message.text.contains("Disabled skill 'rust-writer'") && !message.text.contains("Relaunch")
     }));
     let disabled_path = dir.path().join(".bonsai/skills/.disabled");
     assert_eq!(
@@ -2619,11 +2616,11 @@ async fn skills_disable_and_enable_edit_the_disabled_file() {
     )
     .await
     .unwrap();
-    assert!(out.messages.iter().any(|message| {
-        message
-            .text
-            .contains("Re-enabled built-in skill 'rust-writer'")
-    }));
+    assert!(
+        out.messages
+            .iter()
+            .any(|message| { message.text.contains("Re-enabled skill 'rust-writer'") })
+    );
     assert_eq!(std::fs::read_to_string(&disabled_path).unwrap(), "");
 }
 
@@ -2646,9 +2643,67 @@ async fn skills_disable_rejects_unknown_name() {
     assert!(
         out.messages
             .iter()
-            .any(|message| message.text.contains("is not a built-in skill"))
+            .any(|message| message.text.contains("is not a known skill"))
     );
     assert!(!dir.path().join(".bonsai/skills/.disabled").exists());
+}
+
+/// A user skill disabled with `/skills disable` must stop being advertised and
+/// stay off on the next load — the persistent half of the feature.
+#[tokio::test]
+async fn skills_disable_persists_for_a_user_skill() {
+    // The skill definition lives in the same root the command writes under, so
+    // reloading from disk is a faithful "next launch".
+    let dir = tempdir().unwrap();
+    let path = dir.path().join(".bonsai/skills/deploy/SKILL.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "---\nname: deploy\ndescription: Ship the release\n---\nRun deploy.sh",
+    )
+    .unwrap();
+    let skills =
+        crate::resource::skill::SkillRegistry::load_from(dir.path(), &dir.path().join("home"));
+    assert!(skills.get("deploy").is_some(), "precondition: it is on");
+    let mut agent = agent_with_skills(skills);
+    let mut store = session_store();
+
+    let out = handle_command(
+        "/skills disable deploy",
+        &mut agent,
+        &mut store,
+        dir.path(),
+        &[],
+        registry(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        out.messages
+            .iter()
+            .any(|message| message.text.contains("Disabled skill 'deploy'")),
+        "{:?}",
+        out.messages.iter().map(|m| &m.text).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(".bonsai/skills/.disabled")).unwrap(),
+        "deploy\n"
+    );
+    assert!(agent.skills().get("deploy").is_none(), "applied live");
+    // The list is what the *next* load reads, so the skill stays off after a
+    // restart while `/skills` can still re-enable it.
+    let reloaded =
+        crate::resource::skill::SkillRegistry::load_from(dir.path(), &dir.path().join("home"));
+    assert!(
+        reloaded.get("deploy").is_none(),
+        "a disabled user skill is not loaded again"
+    );
+    assert!(
+        reloaded
+            .disabled_user_skills()
+            .any(|skill| skill.name == "deploy"),
+        "still listed so it can be re-enabled"
+    );
 }
 
 #[tokio::test]

@@ -92,6 +92,7 @@ impl std::fmt::Display for ConfigDiagnostic {
 /// `/config edit`.
 #[derive(Debug, Clone)]
 pub(crate) struct ConfigLayers {
+    pub include_project: bool,
     pub project_root: PathBuf,
     pub bonsai_home: PathBuf,
     pub global_path: PathBuf,
@@ -104,6 +105,7 @@ pub(crate) struct ConfigLayers {
 impl Default for ConfigLayers {
     fn default() -> Self {
         Self {
+            include_project: false,
             project_root: PathBuf::new(),
             bonsai_home: PathBuf::new(),
             global_path: PathBuf::new(),
@@ -234,6 +236,7 @@ fn load_with_env_override_and_project_trust(
         update,
         diagnostics,
         layers: ConfigLayers {
+            include_project: trust_project_config,
             project_root: project_root.to_path_buf(),
             bonsai_home: bonsai_home.to_path_buf(),
             global_path,
