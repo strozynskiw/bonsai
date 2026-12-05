@@ -30,6 +30,23 @@ const READ_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_NOFOLLOW)
     .union(OFlag::O_NONBLOCK);
 
+/// Exclusively create a private root-relative file through a no-follow parent.
+///
+/// # Errors
+///
+/// Returns an error for unsafe parent components, an existing leaf, or I/O failure.
+pub(super) fn create_new_file(project_root: &Path, relative_path: &Path) -> Result<File> {
+    let (parent, file_name) = open_parent(project_root, relative_path, true)?;
+    let fd = openat(
+        &parent,
+        file_name.as_os_str(),
+        OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
+        Mode::from_bits_truncate(0o600),
+    )
+    .context("failed to create private descriptor-relative file")?;
+    Ok(File::from(fd))
+}
+
 /// Atomically replace one root-relative file without resolving any path
 /// component through a symlink during the commit.
 pub(super) fn atomic_write(
@@ -234,6 +251,30 @@ fn ensure_regular_file(stat: &nix::libc::stat) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_creation_rejects_existing_files_and_symlinks() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("project");
+        let relative = Path::new(".bonsai/tool-output/test.txt");
+        let mut file = create_new_file(root.path(), relative).expect("create private file");
+        file.write_all(b"original").expect("write");
+        assert_eq!(
+            file.metadata().expect("metadata").permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(create_new_file(root.path(), relative).is_err());
+        assert_eq!(
+            std::fs::read(root.path().join(relative)).expect("original"),
+            b"original"
+        );
+        let outside = root.path().join("outside.txt");
+        std::fs::write(&outside, b"untouched").expect("outside fixture");
+        let linked = Path::new(".bonsai/tool-output/link.txt");
+        std::os::unix::fs::symlink(&outside, root.path().join(linked)).expect("symlink");
+        assert!(create_new_file(root.path(), linked).is_err());
+        assert_eq!(std::fs::read(outside).expect("outside"), b"untouched");
+    }
 
     #[test]
     fn parent_symlink_swap_cannot_redirect_create() {

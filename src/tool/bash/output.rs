@@ -176,16 +176,6 @@ impl CombinedOutput {
     }
 
     async fn create_spool(&self) -> Result<CombinedSpool> {
-        let output_dir = self.project_root.join(".bonsai").join("tool-output");
-        tokio::fs::create_dir_all(&output_dir)
-            .await
-            .with_context(|| {
-                format!(
-                    "Failed to create output directory: {}",
-                    output_dir.display()
-                )
-            })?;
-
         let elapsed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
@@ -200,11 +190,16 @@ impl CombinedOutput {
             elapsed.subsec_nanos(),
             seq
         );
-        let path = output_dir.join(&filename);
-        let file = tokio::fs::File::create(&path)
-            .await
-            .with_context(|| format!("Failed to create tool-output file: {}", path.display()))?;
-        Ok(CombinedSpool { file, filename })
+        let project_root = self.project_root.clone();
+        let relative_path = PathBuf::from(".bonsai").join("tool-output").join(&filename);
+        let file =
+            tokio::task::spawn_blocking(move || create_spool_file(&project_root, &relative_path))
+                .await
+                .context("tool-output creation task failed")??;
+        Ok(CombinedSpool {
+            file: tokio::fs::File::from_std(file),
+            filename,
+        })
     }
 
     /// Flush the spool (if any) and produce the display body plus the truncation
@@ -243,6 +238,74 @@ impl CombinedOutput {
             total_chars: self.total_chars,
         })
     }
+}
+
+#[cfg(unix)]
+fn create_spool_file(
+    project_root: &std::path::Path,
+    relative_path: &std::path::Path,
+) -> Result<std::fs::File> {
+    crate::tool::secure_fs::create_new_file(project_root, relative_path)
+        .context("Failed to create confined tool-output file")
+}
+
+#[cfg(not(unix))]
+fn create_spool_file(
+    project_root: &std::path::Path,
+    relative_path: &std::path::Path,
+) -> Result<std::fs::File> {
+    let relative = relative_path
+        .to_str()
+        .context("Tool-output path must be UTF-8")?;
+    let resolved = crate::tool::ProjectPathResolver::new(project_root).resolve(relative)?;
+    let parent = resolved
+        .path
+        .parent()
+        .context("Tool-output path has no parent")?;
+    reject_spool_reparse_parents(project_root, parent)?;
+    std::fs::create_dir_all(parent).context("Failed to create tool-output directory")?;
+    reject_spool_reparse_parents(project_root, parent)?;
+    let canonical_root = project_root.canonicalize()?;
+    anyhow::ensure!(
+        parent.canonicalize()?.starts_with(canonical_root),
+        "Tool-output directory escaped the project root"
+    );
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&resolved.path)
+        .context("Failed to create exclusive tool-output file")
+}
+
+#[cfg(not(unix))]
+fn reject_spool_reparse_parents(
+    project_root: &std::path::Path,
+    parent: &std::path::Path,
+) -> Result<()> {
+    let relative = parent
+        .strip_prefix(project_root)
+        .context("Tool-output directory must stay below the project root")?;
+    let mut path = project_root.to_path_buf();
+    for component in relative.components() {
+        path.push(component);
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return Err(error).context("Failed to inspect tool-output parent"),
+        };
+        let reparse = metadata.file_type().is_symlink();
+        #[cfg(windows)]
+        let reparse = {
+            use std::os::windows::fs::MetadataExt;
+            reparse || metadata.file_attributes() & 0x400 != 0
+        };
+        anyhow::ensure!(
+            !reparse && metadata.is_dir(),
+            "Tool-output parent must be an ordinary directory: {}",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 struct LastOutputLines {
@@ -552,6 +615,34 @@ fn has_command_summary_fields(summary: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spool_rejects_symlinked_workspace_directories() {
+        for link_bonsai in [true, false] {
+            let root = tempfile::tempdir().expect("project");
+            let outside = tempfile::tempdir().expect("outside");
+            let link = if link_bonsai {
+                root.path().join(".bonsai")
+            } else {
+                std::fs::create_dir(root.path().join(".bonsai")).expect("bonsai directory");
+                root.path().join(".bonsai/tool-output")
+            };
+            std::os::unix::fs::symlink(outside.path(), link).expect("symlink");
+            let mut output =
+                CombinedOutput::new(root.path().to_path_buf(), BashOutputBudget::normal());
+            output
+                .push(&"x".repeat(MAX_OUTPUT_CHARS + 1))
+                .await
+                .expect_err("symlinked output must be rejected");
+            assert_eq!(
+                std::fs::read_dir(outside.path())
+                    .expect("outside entries")
+                    .count(),
+                0
+            );
+        }
+    }
 
     fn compiler_error_record() -> String {
         serde_json::json!({
