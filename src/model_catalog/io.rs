@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -356,6 +355,8 @@ struct TargetDocument {
 /// load refetches it. Model metadata changes on launch cadence, not per-hour,
 /// so an hour keeps repeated startups network-free without going stale.
 const DEFAULT_MODELS_DEV_REFRESH_TTL: Duration = Duration::from_secs(60 * 60);
+const MODELS_DEV_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_MODELS_DEV_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModelsDevConfig {
@@ -440,7 +441,13 @@ pub(crate) async fn refresh_models_dev_cache(
         return Ok(catalog);
     }
 
-    let content = fetch_models_dev_catalog(&reqwest::Client::new(), &config.url).await?;
+    let content = fetch_models_dev_catalog(
+        &reqwest::Client::new(),
+        &config.url,
+        MODELS_DEV_FETCH_TIMEOUT,
+        MAX_MODELS_DEV_RESPONSE_BYTES,
+    )
+    .await?;
     let catalog = parse_models_dev_catalog(&config.url, &content)?;
     atomic_write(default_cache_path, &content)?;
     Ok(catalog)
@@ -516,9 +523,12 @@ fn parse_target_document(source_name: &str, content: &str) -> Result<TargetDocum
 async fn fetch_models_dev_catalog(
     client: &reqwest::Client,
     url: &str,
+    timeout: Duration,
+    max_bytes: usize,
 ) -> Result<String, CatalogError> {
-    let response = client
+    let mut response = client
         .get(url)
+        .timeout(timeout)
         .send()
         .await
         .map_err(|err| CatalogError::ModelsDevFetch {
@@ -532,12 +542,34 @@ async fn fetch_models_dev_catalog(
             status: status.as_u16(),
         });
     }
-    response
+    let headers = response.headers().clone();
+    let mut body = Vec::new();
+    while let Some(chunk) =
+        response
+            .chunk()
+            .await
+            .map_err(|source| CatalogError::ModelsDevFetch {
+                url: url.to_string(),
+                source,
+            })?
+    {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(CatalogError::ModelsDevResponseTooLarge {
+                url: url.to_string(),
+                limit_bytes: max_bytes,
+            });
+        }
+        body.extend_from_slice(&chunk);
+    }
+    // Decode the bounded body through reqwest to preserve its charset and BOM handling.
+    let mut bounded = http::Response::new(body);
+    *bounded.headers_mut() = headers;
+    reqwest::Response::from(bounded)
         .text()
         .await
-        .map_err(|err| CatalogError::ModelsDevFetch {
+        .map_err(|source| CatalogError::ModelsDevFetch {
             url: url.to_string(),
-            source: err,
+            source,
         })
 }
 
@@ -769,6 +801,128 @@ mod tests {
             0o600
         );
         assert_eq!(fs::read_to_string(destination).unwrap(), "second");
+    }
+
+    #[tokio::test]
+    async fn models_dev_fetch_deadline_bounds_delayed_headers() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("{}")
+                    .set_delay(Duration::from_secs(5)),
+            )
+            .mount(&server)
+            .await;
+        let error = fetch_models_dev_catalog(
+            &reqwest::Client::new(),
+            &server.uri(),
+            Duration::from_millis(500),
+            128,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, CatalogError::ModelsDevFetch { source, .. } if source.is_timeout())
+        );
+    }
+
+    #[tokio::test]
+    async fn models_dev_fetch_deadline_bounds_a_stalled_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sent, mut received) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{}")
+                .await
+                .unwrap();
+            let _ = sent.send(());
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let error = fetch_models_dev_catalog(
+            &reqwest::Client::new(),
+            &format!("http://{address}"),
+            Duration::from_millis(500),
+            128,
+        )
+        .await
+        .unwrap_err();
+        server.abort();
+        assert!(
+            received.try_recv().is_ok(),
+            "response headers and partial body were sent"
+        );
+        assert!(
+            matches!(error, CatalogError::ModelsDevFetch { source, .. } if source.is_timeout())
+        );
+    }
+
+    #[tokio::test]
+    async fn models_dev_fetch_preserves_utf8_bom_decoding() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"\xef\xbb\xbf{}"))
+            .mount(&server)
+            .await;
+        let content = fetch_models_dev_catalog(
+            &reqwest::Client::new(),
+            &server.uri(),
+            Duration::from_secs(5),
+            128,
+        )
+        .await
+        .unwrap();
+        assert_eq!(content, "{}");
+    }
+
+    #[tokio::test]
+    async fn oversized_decompressed_models_dev_response_preserves_the_cache() {
+        use flate2::{Compression, write::GzEncoder};
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder
+            .write_all(&vec![b' '; MAX_MODELS_DEV_RESPONSE_BYTES + 1])
+            .unwrap();
+        let compressed = encoder.finish().unwrap();
+        assert!(compressed.len() < MAX_MODELS_DEV_RESPONSE_BYTES);
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_bytes(compressed)
+                    .insert_header("Content-Encoding", "gzip"),
+            )
+            .mount(&server)
+            .await;
+        let root = tempfile::TempDir::new().unwrap();
+        let cache = root.path().join("models-dev.json");
+        let prior = r#"{"openai":{"models":{"gpt-test":{"id":"gpt-test"}}}}"#;
+        write_models_dev_cache(&cache, prior).unwrap();
+        let config = ModelsDevConfig {
+            url: server.uri(),
+            path_override: None,
+            fetch_disabled: false,
+            refresh_ttl: Duration::ZERO,
+        };
+        let error = refresh_models_dev_cache(&config, &cache).await.unwrap_err();
+        assert!(matches!(
+            error,
+            CatalogError::ModelsDevResponseTooLarge {
+                limit_bytes: MAX_MODELS_DEV_RESPONSE_BYTES,
+                ..
+            }
+        ));
+        assert_eq!(fs::read_to_string(cache).unwrap(), prior);
     }
 
     #[test]

@@ -201,6 +201,8 @@ pub(crate) enum CatalogError {
     },
     #[error("failed to fetch Models.dev catalog `{url}`: {source}")]
     ModelsDevFetch { url: String, source: reqwest::Error },
+    #[error("Models.dev catalog `{url}` exceeded the {limit_bytes} byte response limit")]
+    ModelsDevResponseTooLarge { url: String, limit_bytes: usize },
     #[error("Models.dev catalog `{url}` returned HTTP {status}")]
     ModelsDevHttpStatus { url: String, status: u16 },
     #[error(
@@ -922,6 +924,9 @@ impl ModelCatalog {
     pub(crate) fn record_models_dev_refresh_failure(&self, error: &CatalogError) {
         let reason = match error {
             CatalogError::ModelsDevFetch { .. } => "network request failed".to_string(),
+            CatalogError::ModelsDevResponseTooLarge { .. } => {
+                "downloaded metadata exceeded the response limit".to_string()
+            }
             CatalogError::ModelsDevHttpStatus { status, .. } => {
                 format!("server returned HTTP {status}")
             }
