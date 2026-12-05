@@ -110,6 +110,10 @@ With onboarding done, just type. A few things worth knowing on day one:
   [Autonomy and permissions](autonomy-and-permissions.md).
 - **Files.** Reference files in the composer with `@path` mentions. The agent
   must read a file (this session) before it may edit it.
+- **Local docs in Plan mode.** Include `@{/absolute/path/to/docs}` in your
+  prompt to let Plan mode list, search, and read that directory for the turn.
+  The braces support paths with spaces. Include the mention again in a later
+  turn to renew access.
 - **Model switching.** `/model` opens the picker; single-letter shortcuts
   (`/f`) can be bound to model + effort combinations. Switch mid-conversation
   freely — the transcript stays. See [Models](models.md).

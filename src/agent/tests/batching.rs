@@ -68,6 +68,26 @@ fn region_read_tools_are_path_scoped_reads() {
 }
 
 #[test]
+fn read_docs_batches_as_a_read_of_the_requested_path() {
+    let calls = vec![
+        test_tool_call(
+            "read",
+            "read_docs",
+            r#"{"operation":"read","path":"docs/page.md"}"#,
+        ),
+        test_tool_call("write", "write", r#"{"path":"docs/page.md","content":"x"}"#),
+        test_tool_call("other", "read", r#"{"path":"src/main.rs"}"#),
+    ];
+    let registry =
+        registry_with_policies(&[("read_docs", crate::tool::ParallelPolicy::PathScoped)]);
+    let batches = super::tool_call_batches(&calls, &registry, batch_root());
+    assert_eq!(
+        batch_ids(&batches),
+        vec![vec!["read", "other"], vec!["write"]]
+    );
+}
+
+#[test]
 fn project_info_batches_as_read_only_orientation() {
     let calls = vec![
         test_tool_call("call-1", "read", r#"{"path":"src/main.rs"}"#),

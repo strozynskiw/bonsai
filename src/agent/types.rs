@@ -26,12 +26,15 @@ pub struct ImageAttachment {
 pub struct UserInput {
     pub text: String,
     pub images: Vec<ImageAttachment>,
+    pub(crate) external_dirs: Vec<std::path::PathBuf>,
 }
 
 impl UserInput {
     pub fn from_text(text: impl Into<String>) -> Self {
+        let text = text.into();
         Self {
-            text: text.into(),
+            external_dirs: crate::mention::external_directory_mentions(&text),
+            text,
             images: Vec::new(),
         }
     }

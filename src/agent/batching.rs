@@ -226,7 +226,7 @@ fn path_scoped_accesses(
                 ))]
             })
             .unwrap_or_else(|| vec![ToolAccess::Independent]),
-        "glob" | "grep" | "symbol_search" => {
+        "glob" | "grep" | "symbol_search" | "read_docs" => {
             vec![ToolAccess::ReadPath(normalize_tool_path(
                 path_arg(args).unwrap_or("."),
                 project_root,

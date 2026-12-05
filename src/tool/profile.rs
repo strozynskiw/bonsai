@@ -67,6 +67,7 @@ pub(crate) enum ToolFactoryKey {
     PlanPatchSection,
     PlanTasks,
     PlanFindings,
+    ReadDocs,
     Recall,
 }
 
@@ -432,6 +433,16 @@ pub(crate) const TOOL_DESCRIPTORS: &[ToolDescriptor] = &[
         LocalState,
         Serialized,
         [ABSENT, 19, ABSENT, ABSENT, ABSENT],
+        [false; 5],
+        Standard,
+    ),
+    descriptor(
+        49,
+        ReadDocs,
+        "read_docs",
+        ReadOnly,
+        PathScoped,
+        [ABSENT, 20, ABSENT, ABSENT, ABSENT],
         [false; 5],
         Standard,
     ),

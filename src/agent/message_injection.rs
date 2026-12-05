@@ -22,10 +22,18 @@ pub(super) fn harness_note(text: &str) -> String {
 
 impl Agent {
     pub(super) async fn push_live_user_message(&mut self, input: &UserInput) -> Result<()> {
+        let external_dirs = if self.mode == AgentMode::Planning
+            && self.execution_lane.kind == ExecutionLaneKind::Parent
+        {
+            input.external_dirs.as_slice()
+        } else {
+            &[]
+        };
         let expansion = expand_mentions_for_context_with_evidence(
             &self.project_root,
             &self.read_tracker,
             &input.text,
+            external_dirs,
         )
         .await?;
         let target_dirs = expansion
@@ -60,6 +68,9 @@ impl Agent {
             self.read_evidence
                 .mention_read_evidence
                 .insert(message_id, expansion.read_evidence);
+        }
+        for note in crate::tool::read_docs::attach(external_dirs).await {
+            self.push_harness_note(&note);
         }
         Ok(())
     }

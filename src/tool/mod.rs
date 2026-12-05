@@ -21,6 +21,7 @@ pub(crate) mod profile;
 mod project_info;
 pub(crate) mod question;
 mod read;
+pub(crate) mod read_docs;
 pub(crate) mod read_evidence;
 mod read_region;
 mod read_tracker;

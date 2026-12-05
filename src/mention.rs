@@ -53,7 +53,7 @@ pub(crate) async fn expand_mentions_for_context(
     text: &str,
 ) -> Result<String> {
     Ok(
-        expand_mentions_for_context_with_evidence(project_root, read_tracker, text)
+        expand_mentions_for_context_with_evidence(project_root, read_tracker, text, &[])
             .await?
             .text,
     )
@@ -63,8 +63,9 @@ pub(crate) async fn expand_mentions_for_context_with_evidence(
     project_root: &Path,
     read_tracker: &ReadTracker,
     text: &str,
+    external_dirs: &[PathBuf],
 ) -> Result<MentionExpansionResult> {
-    expand_mentions_for_context_inner(project_root, read_tracker, text, true).await
+    expand_mentions_for_context_inner(project_root, read_tracker, text, true, external_dirs).await
 }
 
 pub(crate) async fn preview_mentions_for_context(
@@ -72,7 +73,7 @@ pub(crate) async fn preview_mentions_for_context(
     read_tracker: &ReadTracker,
     text: &str,
 ) -> String {
-    expand_mentions_for_context_inner(project_root, read_tracker, text, false)
+    expand_mentions_for_context_inner(project_root, read_tracker, text, false, &[])
         .await
         .map(|result| result.text)
         .unwrap_or_else(|_err| text.to_string())
@@ -83,6 +84,7 @@ async fn expand_mentions_for_context_inner(
     read_tracker: &ReadTracker,
     text: &str,
     mark_reads: bool,
+    external_dirs: &[PathBuf],
 ) -> Result<MentionExpansionResult> {
     let (mentions, mut warnings) = parse_mentions(text);
     if mentions.is_empty() {
@@ -121,6 +123,15 @@ async fn expand_mentions_for_context_inner(
     let mut total_file_bytes = 0usize;
 
     for mention in mentions {
+        // Absolute directory attachments are handled by the Plan turn, outside
+        // the inline workspace expansion and its editable-file evidence.
+        if mention.raw.starts_with("@{")
+            && external_dirs
+                .iter()
+                .any(|dir| dir == Path::new(&mention.path))
+        {
+            continue;
+        }
         let mention_path =
             match validate_mention_path(&canonical_root, project_root, &mention).await {
                 Ok(path) => path,
@@ -188,6 +199,19 @@ async fn expand_mentions_for_context_inner(
             read_evidence: expansion.read_evidence,
         })
     }
+}
+
+/// Extract explicit absolute directory attachment requests from composer text.
+pub(crate) fn external_directory_mentions(text: &str) -> Vec<PathBuf> {
+    if !text.contains("@{/") {
+        return Vec::new();
+    }
+    parse_mentions(text)
+        .0
+        .into_iter()
+        .filter(|mention| mention.raw.starts_with("@{/") && Path::new(&mention.path).is_absolute())
+        .map(|mention| PathBuf::from(mention.path))
+        .collect()
 }
 
 fn parse_mentions(text: &str) -> (Vec<ParsedMention>, Vec<String>) {

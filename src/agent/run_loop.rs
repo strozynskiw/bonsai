@@ -336,14 +336,9 @@ impl Agent {
         cancellation_token: CancellationToken,
         sink: SharedSink,
     ) -> Result<AgentRunResult> {
-        let session_title_policy = self
-            .begin_run(&UserInput::from_text(user_input), &sink)
-            .await?;
-        let result = self
-            .run_current_context_inner(cancellation_token.into(), sink, None, session_title_policy)
-            .await;
-        self.finish_verification_run(&result).await;
-        result
+        let input = UserInput::from_text(user_input);
+        self.run_current_context_inner(cancellation_token.into(), sink, None, Some(&input))
+            .await
     }
 
     #[cfg(test)]
@@ -365,17 +360,8 @@ impl Agent {
         sink: SharedSink,
         mut queued_messages: mpsc::UnboundedReceiver<QueuedUserMessageCommand>,
     ) -> Result<AgentRunResult> {
-        let session_title_policy = self.begin_run(&input, &sink).await?;
-        let result = self
-            .run_current_context_inner(
-                cancellation,
-                sink,
-                Some(&mut queued_messages),
-                session_title_policy,
-            )
-            .await;
-        self.finish_verification_run(&result).await;
-        result
+        self.run_current_context_inner(cancellation, sink, Some(&mut queued_messages), Some(&input))
+            .await
     }
 
     pub(crate) async fn run_with_borrowed_queue(
@@ -385,12 +371,13 @@ impl Agent {
         sink: SharedSink,
         queued_messages: &mut mpsc::UnboundedReceiver<QueuedUserMessageCommand>,
     ) -> Result<AgentRunResult> {
-        let policy = self.begin_run(&input, &sink).await?;
-        let result = self
-            .run_current_context_inner(cancellation.into(), sink, Some(queued_messages), policy)
-            .await;
-        self.finish_verification_run(&result).await;
-        result
+        self.run_current_context_inner(
+            cancellation.into(),
+            sink,
+            Some(queued_messages),
+            Some(&input),
+        )
+        .await
     }
 
     pub(crate) async fn continue_with_borrowed_queue(
@@ -399,16 +386,8 @@ impl Agent {
         sink: SharedSink,
         queued_messages: &mut mpsc::UnboundedReceiver<QueuedUserMessageCommand>,
     ) -> Result<AgentRunResult> {
-        let result = self
-            .run_current_context_inner(
-                cancellation.into(),
-                sink,
-                Some(queued_messages),
-                SessionTitleRunPolicy::ContinuationOrAutomatic,
-            )
-            .await;
-        self.finish_verification_run(&result).await;
-        result
+        self.run_current_context_inner(cancellation.into(), sink, Some(queued_messages), None)
+            .await
     }
 
     pub async fn run_current_context(
@@ -416,16 +395,8 @@ impl Agent {
         cancellation_token: CancellationToken,
         sink: SharedSink,
     ) -> Result<AgentRunResult> {
-        let result = self
-            .run_current_context_inner(
-                cancellation_token.into(),
-                sink,
-                None,
-                SessionTitleRunPolicy::ContinuationOrAutomatic,
-            )
-            .await;
-        self.finish_verification_run(&result).await;
-        result
+        self.run_current_context_inner(cancellation_token.into(), sink, None, None)
+            .await
     }
 
     pub(crate) async fn run_current_context_with_queue_control(
@@ -434,19 +405,32 @@ impl Agent {
         sink: SharedSink,
         mut queued_messages: mpsc::UnboundedReceiver<QueuedUserMessageCommand>,
     ) -> Result<AgentRunResult> {
-        let result = self
-            .run_current_context_inner(
-                cancellation,
-                sink,
-                Some(&mut queued_messages),
-                SessionTitleRunPolicy::ContinuationOrAutomatic,
-            )
-            .await;
-        self.finish_verification_run(&result).await;
-        result
+        self.run_current_context_inner(cancellation, sink, Some(&mut queued_messages), None)
+            .await
     }
 
     async fn run_current_context_inner(
+        &mut self,
+        cancellation: RunCancellation,
+        sink: SharedSink,
+        queued_messages: Option<&mut mpsc::UnboundedReceiver<QueuedUserMessageCommand>>,
+        input: Option<&UserInput>,
+    ) -> Result<AgentRunResult> {
+        crate::tool::read_docs::during_turn(async {
+            let session_title_policy = match input {
+                Some(input) => self.begin_run(input, &sink).await?,
+                None => SessionTitleRunPolicy::ContinuationOrAutomatic,
+            };
+            let result = self
+                .run_with_turn_context(cancellation, sink, queued_messages, session_title_policy)
+                .await;
+            self.finish_verification_run(&result).await;
+            result
+        })
+        .await
+    }
+
+    async fn run_with_turn_context(
         &mut self,
         cancellation: RunCancellation,
         sink: SharedSink,

@@ -691,6 +691,10 @@ pub(crate) fn build_tool_registries(
         planning_instances.insert(ToolFactoryKey::Agent, agent_tool);
     }
     insert_plan_tools(&mut planning_instances, plan_store, session_title);
+    planning_instances.insert(
+        ToolFactoryKey::ReadDocs,
+        Arc::new(super::read_docs::ReadDocsTool),
+    );
     planning_instances.insert(ToolFactoryKey::WebFetch, webfetch_tool);
     if websearch_tool.is_configured() {
         planning_instances.insert(ToolFactoryKey::WebSearch, websearch_tool);
@@ -980,6 +984,7 @@ mod tests {
             "plan_patch_section",
             "plan_tasks",
             "plan_findings",
+            "read_docs",
             "webfetch",
         ];
         if websearch_configured {

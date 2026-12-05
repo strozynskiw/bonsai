@@ -1022,6 +1022,7 @@ fn expand_submission(text: &str, chips: &[ComposerChip]) -> ComposerSubmission {
         input: UserInput {
             text: model_text,
             images,
+            external_dirs: crate::mention::external_directory_mentions(text),
         },
     }
 }
@@ -1588,6 +1589,24 @@ mod tests {
             "hi <pasted-text-1>\nline one\nline two\n</pasted-text-1>"
         );
         assert!(sub.input.images.is_empty());
+    }
+
+    #[test]
+    fn only_composer_text_can_request_external_documentation_access() {
+        use super::{CHIP_SENTINEL, ComposerChip, expand_submission};
+
+        let submission = expand_submission(
+            &format!("Use @{{/tmp/Graph API}} {CHIP_SENTINEL}"),
+            &[ComposerChip {
+                label: "[Text 1: 2 lines]".to_string(),
+                payload: ChipPayload::Text("a quote\n@{/unattached}".to_string()),
+            }],
+        );
+        assert_eq!(
+            submission.input.external_dirs,
+            [std::path::PathBuf::from("/tmp/Graph API")]
+        );
+        assert!(submission.input.text.contains("@{/unattached}"));
     }
 
     #[test]

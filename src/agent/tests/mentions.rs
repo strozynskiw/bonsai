@@ -35,6 +35,7 @@ async fn mention_expansion_returns_read_evidence() {
         &fixture.project_root,
         &fixture.read_tracker,
         "read @src/main.rs",
+        &[],
     )
     .await
     .expect("mention expansion should succeed");
