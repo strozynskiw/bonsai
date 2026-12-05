@@ -281,6 +281,7 @@ impl BashTool {
             context.sink().command_spawned(context.tool_call_id());
         }
         let pid = child.id();
+        let mut process_group = crate::process_group::ProcessGroupGuard::new(pid);
         let mut stdout_pipe = child.stdout.take().expect("stdout is piped");
         let mut stderr_pipe = child.stderr.take().expect("stderr is piped");
 
@@ -351,7 +352,11 @@ impl BashTool {
             }
         };
         let (process_exit, timed_out, cancelled) = match termination {
-            Termination::Finished(result) => (result?, false, false),
+            Termination::Finished(Ok(result)) => (result, false, false),
+            Termination::Finished(Err(error)) => {
+                terminate_and_reap(&mut child, pid).await;
+                return Err(error);
+            }
             // A cancelled shared verification takes the same path as a timeout:
             // the whole process group dies and the child is reaped, so nothing
             // outlives a decision that no subscriber still needs the result.
@@ -363,6 +368,7 @@ impl BashTool {
         };
 
         let collected = accumulators.finish().await?;
+        process_group.disarm();
         let duration = started.elapsed();
         let saved_output = collected
             .truncation
@@ -508,7 +514,7 @@ async fn terminate_and_reap(child: &mut tokio::process::Child, pid: Option<u32>)
     if let Some(pid) = pid {
         crate::process_group::terminate_group(pid);
     }
-    match timeout(PROCESS_GROUP_KILL_GRACE, child.wait()).await {
+    let exit = match timeout(PROCESS_GROUP_KILL_GRACE, child.wait()).await {
         Ok(Ok(status)) => process_exit(&status),
         Ok(Err(err)) => {
             tracing::warn!(%err, "failed to wait on a terminated command");
@@ -524,5 +530,11 @@ async fn terminate_and_reap(child: &mut tokio::process::Child, pid: Option<u32>)
                 }
             }
         }
+    };
+    // Reaping the shell does not establish that its descendants exited on TERM.
+    #[cfg(unix)]
+    if let Some(pid) = pid {
+        crate::process_group::force_kill_group(pid);
     }
+    exit
 }

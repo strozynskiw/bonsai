@@ -2624,6 +2624,49 @@ mod tests {
         assert!(!survived, "spawned child {pid} survived the timeout");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn foreground_collection_failure_kills_term_ignoring_descendants() {
+        let fixture = TestFixture::new();
+        std::fs::create_dir(fixture.project_root.join(".bonsai")).expect("bonsai directory");
+        std::fs::write(
+            fixture.project_root.join(".bonsai/tool-output"),
+            b"block spool creation",
+        )
+        .expect("blocking file");
+        let tool = BashTool::new(
+            fixture.project_root.clone(),
+            fixture.permissions.clone(),
+            fixture.read_tracker.clone(),
+            fixture.interaction.clone(),
+        );
+        let error = tool.execute(json!({
+            "command": r#"sh -c 'trap "" TERM; echo $$ > leaked-child.pid; while :; do :; done' & while [ ! -s leaked-child.pid ]; do sleep 0.01; done; printf '%040000d' 0; wait"#,
+            "timeout": 30,
+        })).await.expect_err("spool creation must fail");
+        assert!(format!("{error:#}").contains("tool-output"), "{error:#}");
+        let pid: i32 = std::fs::read_to_string(fixture.project_root.join("leaked-child.pid"))
+            .expect("child recorded its PID")
+            .trim()
+            .parse()
+            .expect("child PID");
+        let mut survived = true;
+        for _ in 0..50 {
+            if nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err() {
+                survived = false;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        if survived {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+        assert!(!survived, "child {pid} survived output collection failure");
+    }
+
     #[test]
     fn timeout_defaults_preserve_foreground_and_background_semantics() {
         assert_eq!(effective_timeout_secs(None, false), DEFAULT_TIMEOUT_SECS);
