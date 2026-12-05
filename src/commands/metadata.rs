@@ -120,6 +120,13 @@ pub(crate) const COMMANDS: &[CommandMetadata] = &[
             "/episodes is a TUI command — type /episodes inside the bonsai TUI to see episode lifecycle.",
         ),
     },
+    #[cfg(unix)]
+    CommandMetadata {
+        name: "/rewind",
+        description: "Restore code, conversation, or both to before a prompt",
+        usage_hint: None,
+        surface: both(),
+    },
     CommandMetadata {
         name: "/perf",
         description: "Show performance and usage",
@@ -636,7 +643,7 @@ pub(crate) fn busy_behavior_for(input: &str) -> BusyCommandBehavior {
         "/settings" => BusyCommandBehavior::Block,
         "/commit" | "/pr" | "/security-review" | "/retry" | "/compact" | "/clear" | "/new"
         | "/resume" | "/forget" | "/unauthorize" | "/refresh" | "/wizard" | "/start"
-        | "/continue" | "/init" | "/skill" | "/quit" => BusyCommandBehavior::Block,
+        | "/continue" | "/init" | "/skill" | "/quit" | "/rewind" => BusyCommandBehavior::Block,
         // `/authorize` and `/review` show informational pickers that are safe
         // to browse mid-run; the actual action (auth / review task) only starts
         // when the user confirms inside the picker.

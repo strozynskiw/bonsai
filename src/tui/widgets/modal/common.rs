@@ -285,6 +285,15 @@ pub(crate) fn modal_area(area: Rect, kind: &ModalKind) -> Rect {
             let rows = review_scope_rows(area, *cursor);
             ModalFootprint::Prompt.area(area, Some(rows))
         }
+        #[cfg(unix)]
+        ModalKind::Picker(crate::tui::event::PickerModal::RewindPicker {
+            checkpoints,
+            cursor,
+        }) => {
+            let width = decision_inner_width(area);
+            let (header, body, footer) = rewind_layout(checkpoints, *cursor, width);
+            ModalFootprint::Prompt.area(area, Some(decision_rows(&header, &body, &footer, width)))
+        }
         ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard { .. }) => {
             ModalFootprint::Form.area(area, None)
         }
@@ -549,6 +558,14 @@ pub(crate) fn max_modal_scroll(app: &AppState, area: Rect) -> Option<u16> {
         }
         ModalKind::Picker(crate::tui::event::PickerModal::ReviewScopePicker { cursor }) => {
             let layout = review_scope_layout(*cursor, decision_inner_width(modal));
+            Some(decision_max_scroll(modal, layout))
+        }
+        #[cfg(unix)]
+        ModalKind::Picker(crate::tui::event::PickerModal::RewindPicker {
+            checkpoints,
+            cursor,
+        }) => {
+            let layout = rewind_layout(checkpoints, *cursor, decision_inner_width(modal));
             Some(decision_max_scroll(modal, layout))
         }
         // The picker windows each pane against its own body height, so its modal

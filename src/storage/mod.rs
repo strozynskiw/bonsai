@@ -51,6 +51,8 @@ mod providers;
 mod quality_evidence;
 mod read_evidence;
 mod recovery;
+#[cfg(unix)]
+mod rewind;
 mod self_review;
 pub(crate) mod server_api;
 mod server_commands;

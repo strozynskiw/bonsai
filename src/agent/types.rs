@@ -26,6 +26,7 @@ pub struct ImageAttachment {
 pub struct UserInput {
     pub text: String,
     pub images: Vec<ImageAttachment>,
+    pub(crate) checkpoint_position: Option<usize>,
 }
 
 impl UserInput {
@@ -33,6 +34,7 @@ impl UserInput {
         Self {
             text: text.into(),
             images: Vec::new(),
+            checkpoint_position: None,
         }
     }
 

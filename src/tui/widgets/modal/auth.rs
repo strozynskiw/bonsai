@@ -540,6 +540,27 @@ pub(super) fn render_review_scope_picker(f: &mut Frame, area: Rect, app: &AppSta
     render_decision_popup(f, area, app, "Review", layout);
 }
 
+#[cfg(unix)]
+pub(super) fn rewind_layout(
+    checkpoints: &[(i64, String)],
+    cursor: usize,
+    inner_width: u16,
+) -> (Vec<Line<'static>>, Vec<Line<'static>>, Vec<Line<'static>>) {
+    let header = vec![modal_heading("Restore to before a prompt")];
+    let options = checkpoints
+        .iter()
+        .map(|(_, prompt)| {
+            (
+                prompt.split_whitespace().collect::<Vec<_>>().join(" "),
+                String::new(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let body = decision_body(&options, cursor, inner_width);
+    let footer = vec![footer_hint_line(REWIND_HINTS)];
+    (header, body, footer)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct AuthorizeProviderColumns {
     pub(super) provider: usize,

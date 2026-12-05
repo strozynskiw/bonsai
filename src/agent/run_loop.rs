@@ -276,6 +276,8 @@ impl Agent {
         input: &UserInput,
         sink: &SharedSink,
     ) -> Result<SessionTitleRunPolicy> {
+        #[cfg(unix)]
+        self.checkpoint_before_prompt(input, sink).await;
         // A human-submitted turn resets the peer hop chain (anti-loop): only
         // auto-wake turns carry hops forward.
         if let Some(bus) = &self.peer_bus {
@@ -336,9 +338,17 @@ impl Agent {
         cancellation_token: CancellationToken,
         sink: SharedSink,
     ) -> Result<AgentRunResult> {
-        let session_title_policy = self
-            .begin_run(&UserInput::from_text(user_input), &sink)
-            .await?;
+        self.run_input(UserInput::from_text(user_input), cancellation_token, sink)
+            .await
+    }
+
+    pub(crate) async fn run_input(
+        &mut self,
+        input: UserInput,
+        cancellation_token: CancellationToken,
+        sink: SharedSink,
+    ) -> Result<AgentRunResult> {
+        let session_title_policy = self.begin_run(&input, &sink).await?;
         let result = self
             .run_current_context_inner(cancellation_token.into(), sink, None, session_title_policy)
             .await;
@@ -456,14 +466,26 @@ impl Agent {
         let goal = self.goal.active_run_lease().await;
         self.goal_run_id = goal.as_ref().map(|goal| goal.record.id.clone());
         self.goal_run_lease = goal.clone();
-        let result = coordinator::run(
+        #[cfg(unix)]
+        let journal = self.rewind_journal();
+        let run = coordinator::run(
             self,
             cancellation,
-            sink,
+            sink.clone(),
             queued_messages,
             session_title_policy,
-        )
-        .await;
+        );
+        #[cfg(unix)]
+        let result = match journal {
+            Some(journal) => journal.scope(run).await,
+            None => run.await,
+        };
+        #[cfg(not(unix))]
+        let result = run.await;
+        #[cfg(unix)]
+        if let Err(error) = self.persist_turn_checkpoint().await {
+            sink.status(&format!("Code checkpoint could not be saved: {error:#}"));
+        }
         self.goal_run_id = None;
         self.goal_run_lease = None;
         self.active_goal_tool_schema = None;

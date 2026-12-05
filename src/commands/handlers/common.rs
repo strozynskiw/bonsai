@@ -625,6 +625,13 @@ pub(crate) async fn handle_command_with_catalog(
                     .push(error(format!("Refresh failed: {err:#}"))),
             }
         }
+        #[cfg(unix)]
+        Some("/rewind") => {
+            outcome.messages.push(error(
+                "Use /rewind without arguments in the idle TUI, or run bonsai -p '/rewind'."
+                    .to_string(),
+            ));
+        }
         Some("/clear") | Some("/new") => {
             agent.clear_for_session_rotation().await;
             outcome.clear_transcript = true;

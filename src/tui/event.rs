@@ -66,6 +66,11 @@ pub enum PickerModal {
     ReviewScopePicker {
         cursor: usize,
     },
+    #[cfg(unix)]
+    RewindPicker {
+        checkpoints: Vec<(i64, String)>,
+        cursor: usize,
+    },
     ThemePicker {
         cursor: usize,
         original_theme: String,
@@ -1403,6 +1408,10 @@ pub enum AppAction {
     PlanDiscardConfirmSubmit,
     ReviewScopePickerMove(i16),
     ReviewScopePickerSubmit,
+    #[cfg(unix)]
+    RewindMove(i16),
+    #[cfg(unix)]
+    RewindSubmit(crate::recovery::rewind::RewindMode),
     LocalModelWizard(LocalModelWizardAction),
     AgentBrowserMove(i16),
     AgentBrowserAdd,

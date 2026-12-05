@@ -33,6 +33,8 @@ pub(crate) mod schema;
 pub(crate) mod search;
 #[cfg(unix)]
 mod secure_fs;
+#[cfg(unix)]
+pub(crate) use secure_fs::open_checkpoint_file;
 pub(crate) mod set_session_title;
 pub(crate) mod skill;
 pub(crate) mod start_new_plan;

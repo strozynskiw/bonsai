@@ -42,6 +42,205 @@ impl Respond for ScriptedChat {
     }
 }
 
+#[derive(Clone)]
+struct RewindChat {
+    requests: Arc<AtomicUsize>,
+}
+
+impl Respond for RewindChat {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let response =
+            ResponseTemplate::new(200).insert_header("content-type", "text/event-stream");
+        let turn = self.requests.fetch_add(1, Ordering::SeqCst);
+        if turn == 0 {
+            return response.set_body_string(COMPLETION_RESPONSE);
+        }
+        if turn >= 3 {
+            return response
+                .set_delay(Duration::from_secs(10))
+                .set_body_string(COMPLETION_RESPONSE);
+        }
+
+        let calls: Vec<_> = ["left.txt", "right.txt"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, path)| {
+                let (name, arguments) = if turn == 1 {
+                    ("read", serde_json::json!({"path": path}))
+                } else {
+                    (
+                        "write",
+                        serde_json::json!({"path": path, "content": "agent change\n"}),
+                    )
+                };
+                serde_json::json!({
+                    "index": index,
+                    "id": format!("rewind-{turn}-{index}"),
+                    "type": "function",
+                    "function": {"name": name, "arguments": arguments.to_string()},
+                })
+            })
+            .collect();
+        let event = serde_json::json!({"choices":[{"delta":{"tool_calls": calls},"finish_reason":"tool_calls"}]});
+        response.set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_binary_rewinds_an_interrupted_fix_and_keeps_unrelated_edits() -> Result<()> {
+    let server = MockServer::start().await;
+    let requests = Arc::new(AtomicUsize::new(0));
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(RewindChat {
+            requests: requests.clone(),
+        })
+        .mount(&server)
+        .await;
+    let home = tempfile::TempDir::new()?;
+    let project = tempfile::TempDir::new()?;
+    let root = project.path().canonicalize()?;
+    let bonsai_home = home.path().join("bonsai-home");
+    let git = |args: &[&str]| -> Result<()> {
+        let output = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "Git failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    };
+    git(&["init"])?;
+    std::fs::write(root.join("left.txt"), "staged baseline\n")?;
+    git(&["add", "--", "left.txt"])?;
+    std::fs::write(root.join("left.txt"), "dirty before prompt\r\n")?;
+    std::fs::write(root.join("right.txt"), "untracked before prompt\n")?;
+
+    let command = |prompt: &str| -> Result<tokio::process::Command> {
+        let mut command = tokio::process::Command::new(surface_binary()?);
+        command
+            .current_dir(&root)
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", inherited_path())
+            .env("BONSAI_HOME", &bonsai_home)
+            .env("BONSAI_DISABLE_KEYRING", "1")
+            .env("BONSAI_DOTENV", "0")
+            .env("BONSAI_DISABLE_MODELS_FETCH", "1")
+            .env("BONSAI_MEMORY_EMBEDDINGS", "off")
+            .env("BONSAI_PROVIDER", "openai-compatible")
+            .env("OPENAI_COMPATIBLE_MODEL", "acceptance-model")
+            .env("OPENAI_COMPATIBLE_API_KEY", "synthetic-rewind-key")
+            .env("OPENAI_COMPATIBLE_BASE_URL", format!("{}/v1", server.uri()))
+            .kill_on_drop(true)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .args([
+                "-p",
+                prompt,
+                "--output-format",
+                "json",
+                "--autonomy",
+                "yolo",
+                "--isolation",
+                "off",
+            ]);
+        Ok(command)
+    };
+    let seed = tokio::time::timeout(
+        Duration::from_secs(20),
+        command("Seed the session")?.output(),
+    )
+    .await??;
+    anyhow::ensure!(
+        seed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&seed.stderr)
+    );
+    let seed: Value = serde_json::from_slice(&seed.stdout)?;
+    let session = seed["session_id"]
+        .as_i64()
+        .context("missing seeded session id")?
+        .to_string();
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(bonsai_home.join("bonsai.db")),
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO permission_rules (project_id, pattern, decision, scope, kind, created_at_ms)
+         SELECT project_id, 'workspace.trust.v1', 'allow', 'project', 'workspace_trust', 0
+         FROM sessions WHERE id = ?",
+    )
+    .bind(session.parse::<i64>()?)
+    .execute(&pool)
+    .await?;
+
+    let child = command("Fix the two fixture files")?
+        .args(["-c", &session])
+        .spawn()?;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while requests.load(Ordering::SeqCst) < 4 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("the interrupted run never reached its post-write provider request")?;
+    for path in ["left.txt", "right.txt"] {
+        assert_eq!(std::fs::read(root.join(path))?, b"agent change\n");
+    }
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(i32::try_from(child.id().context("no child pid")?)?),
+        nix::sys::signal::Signal::SIGINT,
+    )?;
+    let interrupted =
+        tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await??;
+    let interruption: Value = serde_json::from_slice(&interrupted.stdout)
+        .with_context(|| String::from_utf8_lossy(&interrupted.stderr).into_owned())?;
+    assert_eq!(interruption["status"], "interrupted");
+    std::fs::write(root.join("unrelated.txt"), "user edit after interruption\n")?;
+
+    let rewind = tokio::time::timeout(
+        Duration::from_secs(20),
+        command("/rewind")?.args(["-c", &session]).output(),
+    )
+    .await??;
+    anyhow::ensure!(
+        rewind.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rewind.stderr)
+    );
+    let result: Value = serde_json::from_slice(&rewind.stdout)?;
+    assert_eq!(result["type"], "rewind_completed");
+    let user_messages: Vec<String> = sqlx::query_scalar(
+        "SELECT content FROM messages WHERE session_id = ? AND role = 'user' ORDER BY seq",
+    )
+    .bind(session.parse::<i64>()?)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(user_messages, ["Seed the session"]);
+    assert_eq!(
+        std::fs::read(root.join("left.txt"))?,
+        b"dirty before prompt\r\n"
+    );
+    assert_eq!(
+        std::fs::read(root.join("right.txt"))?,
+        b"untracked before prompt\n"
+    );
+    assert_eq!(
+        std::fs::read(root.join("unrelated.txt"))?,
+        b"user edit after interruption\n"
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        4,
+        "rewind must not contact the provider"
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_binary_headless_task_runs_tool_and_emits_completion_contract() -> Result<()> {
     let server = MockServer::start().await;

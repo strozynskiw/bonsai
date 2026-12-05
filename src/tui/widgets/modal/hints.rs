@@ -28,6 +28,14 @@ pub(super) const ONBOARDING_HINTS: &[(&str, &str)] = &[
     ("S", "skip setup"),
     ("Esc", "later"),
 ];
+#[cfg(unix)]
+pub(super) const REWIND_HINTS: &[(&str, &str)] = &[
+    ("↑/↓", "choose"),
+    ("c", "code"),
+    ("v", "conversation"),
+    ("Enter", "both"),
+    ("Esc", "cancel"),
+];
 
 /// The `/keys` reading surface: mouse-selectable text.
 pub(super) const HELP_KEYS_HINTS: &[(&str, &str)] = &[("d-click", "copy word"), ("Esc", "close")];
@@ -369,6 +377,8 @@ pub(super) fn footer_hints(app: &AppState) -> &'static [(&'static str, &'static 
         ModalKind::Picker(PickerModal::StartPlanChoice { .. }) => START_PLAN_CHOICE_HINTS,
         ModalKind::Picker(PickerModal::BudgetWarning { .. }) => BUDGET_WARNING_HINTS,
         ModalKind::Picker(PickerModal::ReviewScopePicker { .. }) => REVIEW_SCOPE_HINTS,
+        #[cfg(unix)]
+        ModalKind::Picker(PickerModal::RewindPicker { .. }) => REWIND_HINTS,
         ModalKind::Picker(PickerModal::AuthorizeProviderPicker { .. }) => AUTHORIZE_PICKER_HINTS,
         ModalKind::Picker(PickerModal::UnauthorizeProviderPicker { .. }) => {
             UNAUTHORIZE_PICKER_HINTS

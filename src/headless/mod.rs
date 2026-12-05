@@ -366,6 +366,18 @@ pub(crate) struct ProviderSelection {
 }
 
 pub(crate) async fn run(config: HeadlessConfig) -> Result<HeadlessRunOutcome, HeadlessError> {
+    #[cfg(unix)]
+    if let PromptSource::Inline(input) = &config.prompt
+        && input.split_whitespace().next() == Some("/rewind")
+    {
+        let sink = HeadlessSink::stdio(config.output_format);
+        let result = run_rewind(&config, input, &sink).await;
+        if let Err(error) = &result {
+            sink.error(&error.to_string());
+            sink.finish_pending_writes()?;
+        }
+        return result;
+    }
     if config.managed.report == ReportMode::Brief {
         return run_brief(config).await;
     }
@@ -379,6 +391,65 @@ pub(crate) async fn run(config: HeadlessConfig) -> Result<HeadlessRunOutcome, He
             Err(err)
         }
     }
+}
+
+#[cfg(unix)]
+async fn run_rewind(
+    config: &HeadlessConfig,
+    input: &str,
+    sink: &HeadlessSink,
+) -> Result<HeadlessRunOutcome, HeadlessError> {
+    use crate::recovery::rewind::{RewindMode, rewind_session};
+    let mode = match input
+        .split_whitespace()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [] => Some(RewindMode::Both),
+        [arg] => RewindMode::parse(arg),
+        _ => None,
+    }
+    .context("Usage: /rewind [code|conversation|both]")?;
+    let storage = Storage::open().await?;
+    let root = std::env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .context("Failed to resolve the current worktree")?;
+    let target = config.resume.unwrap_or(crate::cli::ResumeTarget::Latest);
+    let session = resolve_resume_snapshot(&storage, &root, target)
+        .await?
+        .summary
+        .id;
+    let _owner = storage
+        .try_session_owner(session)?
+        .with_context(|| format!("Session #{session} is live in another Bonsai process"))?;
+    let snapshot = storage
+        .load_runtime_session_snapshot(session)
+        .await?
+        .with_context(|| format!("No session #{session}."))?;
+    let project = storage.ensure_project(&root).await?;
+    let trust = crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), project)
+        .await?
+        .state();
+    let entries = storage.list_turn_checkpoints(session).await?;
+    let (checkpoint, _) = entries
+        .first()
+        .context("No turn checkpoints are available in this session")?;
+    let rewound = rewind_session(
+        &storage,
+        session,
+        *checkpoint,
+        &root,
+        &snapshot.transcript,
+        trust,
+        mode,
+    )
+    .await?;
+    sink.finish_rewind(session, &rewound.message)?;
+    Ok(HeadlessRunOutcome::from_status(
+        HeadlessStatus::Completed,
+        session,
+    ))
 }
 
 /// `--report brief`: the run streams nowhere, and stdout receives exactly one
@@ -983,8 +1054,10 @@ async fn run_inner_with_provider_runtime(
             .run_current_context(cancellation_token.clone(), shared_sink.clone())
             .await
     } else {
+        let mut input = crate::agent::UserInput::from_text(&prompt);
+        input.checkpoint_position = Some(transcript_prefix.len());
         agent
-            .run(&prompt, cancellation_token.clone(), shared_sink.clone())
+            .run_input(input, cancellation_token.clone(), shared_sink.clone())
             .await
     };
     let mut managed_checks = managed::ManagedChecks::default();

@@ -202,6 +202,24 @@ pub(in crate::tui::run) async fn persist_changed_app_snapshots(
     }
 }
 
+#[cfg(unix)]
+pub(in crate::tui) async fn apply_session_rewind(
+    storage: &Storage,
+    session_id: SessionId,
+    checkpoint: i64,
+    root: &Path,
+    transcript: &[crate::protocol::TranscriptItem],
+    trust: crate::workspace_trust::WorkspaceTrust,
+    mode: crate::recovery::rewind::RewindMode,
+) -> anyhow::Result<crate::recovery::rewind::RewoundSession> {
+    begin_snapshot_generation(storage, session_id);
+    let _guard = SNAPSHOT_WRITE_LOCK.lock().await;
+    crate::recovery::rewind::rewind_session(
+        storage, session_id, checkpoint, root, transcript, trust, mode,
+    )
+    .await
+}
+
 /// The TUI-owned half of a session snapshot, captured on the input frame.
 ///
 /// Deliberately cheap (#171): the transcript travels as a shared `Arc`, so this

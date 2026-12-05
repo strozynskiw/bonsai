@@ -465,6 +465,8 @@ pub(crate) struct ReadEvidenceMap {
 type ProviderFallbackModelObserver = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub struct Agent {
+    #[cfg(unix)]
+    rewind: rewind::TurnCheckpointState,
     pub(crate) goal: crate::goal::GoalService,
     goal_run_id: Option<String>,
     goal_run_lease: Option<crate::goal::GoalRunLease>,
@@ -2091,6 +2093,8 @@ mod policy_snapshot;
 mod prompts;
 mod read_persistence;
 mod retry;
+#[cfg(unix)]
+mod rewind;
 mod run_loop;
 mod run_loop_executor;
 #[cfg(test)]
