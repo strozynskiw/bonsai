@@ -21,7 +21,6 @@ pub enum Focus {
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::diff::FileDiff;
 use crate::interaction::QuestionOption;
 use crate::output::ToolCallStart;
 use crate::provider::ReasoningSelection;
@@ -766,28 +765,6 @@ pub enum UiEvent {
         result: Box<crate::protocol::ToolResult>,
         observed_at: Instant,
         observed_at_ms: i64,
-    },
-    ToolFinished {
-        id: String,
-        result: String,
-        status: crate::output::ToolExecutionStatus,
-        finished_at: Instant,
-        /// Authoritative wall-clock finish in epoch ms, captured at emission
-        /// (#166). Background/terminal completion carries the time its snapshot
-        /// already holds; `None` lets the reducer stamp receipt time.
-        finished_at_ms: Option<i64>,
-    },
-    ToolFinishedWithDiff {
-        id: String,
-        result: String,
-        status: crate::output::ToolExecutionStatus,
-        // Boxed: `FileDiff` carries a `Vec<DiffHunk>` and is far larger than the
-        // other `UiEvent` variants, which would otherwise inflate every event
-        // moved through the channel.
-        diff: Box<FileDiff>,
-        finished_at: Instant,
-        /// Authoritative wall-clock finish in epoch ms; see [`Self::ToolFinished`].
-        finished_at_ms: Option<i64>,
     },
     /// Ordered output fence used by lifecycle-sensitive tool completions.
     /// Applying it acknowledges that every prior event reached the reducer.

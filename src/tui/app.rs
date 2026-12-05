@@ -1039,75 +1039,32 @@ impl AppState {
                     self.tool_activity(&id)
                         .and_then(|activity| activity.tool_result.as_deref()),
                 );
-                let event = if result.status == crate::output::ToolExecutionStatus::Started {
-                    UiEvent::ToolOutput {
-                        id: id.clone(),
-                        output: result.preview.clone(),
-                        updated_at: observed_at,
-                    }
-                } else if let Some(diff) = result.diff() {
-                    UiEvent::ToolFinishedWithDiff {
-                        id: id.clone(),
-                        result: result.preview.clone(),
-                        status: result.status,
-                        diff: Box::new(diff.clone()),
-                        finished_at: observed_at,
-                        finished_at_ms: Some(observed_at_ms),
+                let finished_background_bash = result.status
+                    != crate::output::ToolExecutionStatus::Started
+                    && self.tool_activity(&id).is_some_and(is_background_bash_call);
+                if result.status == crate::output::ToolExecutionStatus::Started {
+                    self.update_tool_output(&id, result.preview.clone(), observed_at);
+                    if let Some(activity) = self.tool_activity_mut(&id) {
+                        activity.tool_result = Some(result);
                     }
                 } else {
-                    UiEvent::ToolFinished {
-                        id: id.clone(),
-                        result: result.preview.clone(),
-                        status: result.status,
-                        finished_at: observed_at,
-                        finished_at_ms: Some(observed_at_ms),
+                    if self.tool_activity(&id).is_some_and(|activity| {
+                        matches!(
+                            activity.name.as_str(),
+                            "set_session_title" | "plan_set_title"
+                        )
+                    }) && let Some(title) = session_title_from_tool_result(&result.preview)
+                    {
+                        self.current_session_summary = title;
                     }
-                };
-                self.reduce(AppAction::Agent(event));
-                if let Some(activity) = self.tool_activity_mut(&id) {
-                    activity.tool_result = Some(result);
+                    self.finish_tool(&id, result, observed_at, observed_at_ms);
                 }
-            }
-            UiEvent::ToolFinished {
-                id,
-                result,
-                status,
-                finished_at,
-                finished_at_ms,
-            } => {
-                let finished_background_bash =
-                    self.tool_activity(&id).is_some_and(is_background_bash_call);
-                let tool_name = self
-                    .tool_activity(&id)
-                    .map(|activity| activity.name.clone());
-                if let Some(name) = tool_name.as_deref()
-                    && (name == "set_session_title" || name == "plan_set_title")
-                    && let Some(title) = session_title_from_tool_result(&result)
-                {
-                    // `plan_set_title` mirrors the new title to the session too;
-                    // keep the TUI header in lockstep with the plan rename.
-                    self.current_session_summary = title;
-                }
-                self.finish_tool(&id, result, status, finished_at, finished_at_ms);
                 self.recompute_active_tools();
                 if matches!(self.task_state, TaskState::Idle | TaskState::Exiting)
                     && finished_background_bash
                 {
                     self.close_active_execution_group_if_no_running_tools();
                 }
-                self.current_phase = Some(self.active_phase_text());
-                self.maybe_scroll_to_bottom_current();
-            }
-            UiEvent::ToolFinishedWithDiff {
-                id,
-                result,
-                status,
-                diff,
-                finished_at,
-                finished_at_ms,
-            } => {
-                self.finish_tool_with_diff(&id, result, status, *diff, finished_at, finished_at_ms);
-                self.recompute_active_tools();
                 self.current_phase = Some(self.active_phase_text());
                 self.maybe_scroll_to_bottom_current();
             }
@@ -3591,12 +3548,14 @@ mod tests {
         }));
         assert_eq!(app.active_tools.len(), 1);
         assert_eq!(app.active_tools[0].0, "read_file");
-        app.reduce(AppAction::Agent(UiEvent::ToolFinished {
+        app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
-            result: "ok".to_string(),
-            status: crate::output::ToolExecutionStatus::Succeeded,
-            finished_at: started_at + Duration::from_millis(12),
-            finished_at_ms: None,
+            result: Box::new(crate::protocol::ToolResult::legacy(
+                "ok".to_string(),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )),
+            observed_at: started_at + Duration::from_millis(12),
+            observed_at_ms: crate::util::time::now_ms(),
         }));
         app.reduce(AppAction::Agent(UiEvent::AssistantDelta("hi".to_string())));
         app.reduce(AppAction::Agent(UiEvent::AssistantDelta(
@@ -3766,12 +3725,14 @@ mod tests {
         );
         assert_eq!(app.active_tools.len(), 1);
 
-        app.reduce(AppAction::Agent(UiEvent::ToolFinished {
+        app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-bg".to_string(),
-            result: "bg-1 succeeded".to_string(),
-            status: crate::output::ToolExecutionStatus::Succeeded,
-            finished_at: started_at + Duration::from_millis(10),
-            finished_at_ms: None,
+            result: Box::new(crate::protocol::ToolResult::legacy(
+                "bg-1 succeeded".to_string(),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )),
+            observed_at: started_at + Duration::from_millis(10),
+            observed_at_ms: crate::util::time::now_ms(),
         }));
 
         let activity = app.tool_activity("call-bg").expect("tool exists");
@@ -3823,12 +3784,14 @@ mod tests {
             started_at_ms: crate::util::time::now_ms(),
         }));
 
-        app.reduce(AppAction::Agent(UiEvent::ToolFinished {
+        app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-title".to_string(),
-            result: "Session title set to: Polish resume picker".to_string(),
-            status: crate::output::ToolExecutionStatus::Succeeded,
-            finished_at: started_at + Duration::from_millis(12),
-            finished_at_ms: None,
+            result: Box::new(crate::protocol::ToolResult::legacy(
+                "Session title set to: Polish resume picker".to_string(),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )),
+            observed_at: started_at + Duration::from_millis(12),
+            observed_at_ms: crate::util::time::now_ms(),
         }));
 
         assert_eq!(app.current_session_summary, "Polish resume picker");
@@ -3849,12 +3812,14 @@ mod tests {
             started_at_ms: crate::util::time::now_ms(),
         }));
 
-        app.reduce(AppAction::Agent(UiEvent::ToolFinished {
+        app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-plan-title".to_string(),
-            result: "Plan title set to: Refactor editor".to_string(),
-            status: crate::output::ToolExecutionStatus::Succeeded,
-            finished_at: started_at + Duration::from_millis(12),
-            finished_at_ms: None,
+            result: Box::new(crate::protocol::ToolResult::legacy(
+                "Plan title set to: Refactor editor".to_string(),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )),
+            observed_at: started_at + Duration::from_millis(12),
+            observed_at_ms: crate::util::time::now_ms(),
         }));
 
         assert_eq!(app.current_session_summary, "Refactor editor");
@@ -3878,12 +3843,14 @@ mod tests {
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
         }));
-        app.reduce(AppAction::Agent(UiEvent::ToolFinished {
+        app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
-            result: "ok".to_string(),
-            status: crate::output::ToolExecutionStatus::Succeeded,
-            finished_at: Instant::now(),
-            finished_at_ms: None,
+            result: Box::new(crate::protocol::ToolResult::legacy(
+                "ok".to_string(),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )),
+            observed_at: Instant::now(),
+            observed_at_ms: crate::util::time::now_ms(),
         }));
         app.reduce(AppAction::Agent(UiEvent::AssistantDone));
         assert_eq!(
@@ -4552,23 +4519,31 @@ mod tests {
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
         }));
-        app.reduce(AppAction::Agent(UiEvent::ToolFinishedWithDiff {
+        app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
-            result: "ok".to_string(),
-            status: crate::output::ToolExecutionStatus::Succeeded,
-            diff: Box::new(crate::diff::FileDiff {
-                path: "src/main.rs".to_string(),
-                status: crate::diff::DiffStatus::Modified,
-                hunks: Vec::new(),
-                truncated: false,
-                old_size: Some(0),
-                new_size: 1,
-                added_lines: 0,
-                removed_lines: 0,
-                additional_files: Box::default(),
+            result: Box::new({
+                let mut typed = crate::protocol::ToolResult::legacy(
+                    "ok".to_string(),
+                    crate::output::ToolExecutionStatus::Succeeded,
+                );
+                typed.content = crate::protocol::ToolResultContent::Edit {
+                    summary: typed.preview.clone(),
+                    diff: Box::new(crate::diff::FileDiff {
+                        path: "src/main.rs".to_string(),
+                        status: crate::diff::DiffStatus::Modified,
+                        hunks: Vec::new(),
+                        truncated: false,
+                        old_size: Some(0),
+                        new_size: 1,
+                        added_lines: 0,
+                        removed_lines: 0,
+                        additional_files: Box::default(),
+                    }),
+                };
+                typed
             }),
-            finished_at: Instant::now(),
-            finished_at_ms: None,
+            observed_at: Instant::now(),
+            observed_at_ms: crate::util::time::now_ms(),
         }));
         app.transcript_focus = Some(0);
         app.reduce(AppAction::OpenFocusedDetail);
@@ -4780,12 +4755,14 @@ mod tests {
             started_at,
             started_at_ms: crate::util::time::now_ms(),
         }));
-        app.reduce(AppAction::Agent(UiEvent::ToolFinished {
+        app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
-            result: "ok".to_string(),
-            status: crate::output::ToolExecutionStatus::Succeeded,
-            finished_at: started_at + Duration::from_millis(5),
-            finished_at_ms: None,
+            result: Box::new(crate::protocol::ToolResult::legacy(
+                "ok".to_string(),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )),
+            observed_at: started_at + Duration::from_millis(5),
+            observed_at_ms: crate::util::time::now_ms(),
         }));
         app.reduce(AppAction::Agent(UiEvent::AssistantDelta(
             "checking one more thing".to_string(),
@@ -4833,12 +4810,14 @@ mod tests {
             started_at,
             started_at_ms: crate::util::time::now_ms(),
         }));
-        app.reduce(AppAction::Agent(UiEvent::ToolFinished {
+        app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
-            result: "ok".to_string(),
-            status: crate::output::ToolExecutionStatus::Succeeded,
-            finished_at: started_at + Duration::from_millis(5),
-            finished_at_ms: None,
+            result: Box::new(crate::protocol::ToolResult::legacy(
+                "ok".to_string(),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )),
+            observed_at: started_at + Duration::from_millis(5),
+            observed_at_ms: crate::util::time::now_ms(),
         }));
         app.reduce(AppAction::Agent(UiEvent::AssistantDelta(String::new())));
         app.reduce(AppAction::Agent(UiEvent::ToolStarted {
@@ -4914,19 +4893,23 @@ mod tests {
             started_at: start,
             started_at_ms: crate::util::time::now_ms(),
         }));
-        app.reduce(AppAction::Agent(UiEvent::ToolFinished {
+        app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-2".to_string(),
-            result: "ok".to_string(),
-            status: crate::output::ToolExecutionStatus::Succeeded,
-            finished_at: start + Duration::from_millis(5),
-            finished_at_ms: None,
+            result: Box::new(crate::protocol::ToolResult::legacy(
+                "ok".to_string(),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )),
+            observed_at: start + Duration::from_millis(5),
+            observed_at_ms: crate::util::time::now_ms(),
         }));
-        app.reduce(AppAction::Agent(UiEvent::ToolFinished {
+        app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
-            result: "fail".to_string(),
-            status: crate::output::ToolExecutionStatus::Failed,
-            finished_at: start + Duration::from_millis(10),
-            finished_at_ms: None,
+            result: Box::new(crate::protocol::ToolResult::legacy(
+                "fail".to_string(),
+                crate::output::ToolExecutionStatus::Failed,
+            )),
+            observed_at: start + Duration::from_millis(10),
+            observed_at_ms: crate::util::time::now_ms(),
         }));
 
         let Some(group) = app.execution_group(1) else {
@@ -4996,26 +4979,32 @@ mod tests {
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
         }));
-        app.reduce(AppAction::Agent(UiEvent::ToolFinished {
+        app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-2".to_string(),
-            result: "ok".to_string(),
-            status: crate::output::ToolExecutionStatus::Succeeded,
-            finished_at: Instant::now(),
-            finished_at_ms: None,
+            result: Box::new(crate::protocol::ToolResult::legacy(
+                "ok".to_string(),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )),
+            observed_at: Instant::now(),
+            observed_at_ms: crate::util::time::now_ms(),
         }));
-        app.reduce(AppAction::Agent(UiEvent::ToolFinished {
+        app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-3".to_string(),
-            result: "ok".to_string(),
-            status: crate::output::ToolExecutionStatus::Succeeded,
-            finished_at: Instant::now(),
-            finished_at_ms: None,
+            result: Box::new(crate::protocol::ToolResult::legacy(
+                "ok".to_string(),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )),
+            observed_at: Instant::now(),
+            observed_at_ms: crate::util::time::now_ms(),
         }));
-        app.reduce(AppAction::Agent(UiEvent::ToolFinished {
+        app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
-            result: "fail".to_string(),
-            status: crate::output::ToolExecutionStatus::Failed,
-            finished_at: Instant::now(),
-            finished_at_ms: None,
+            result: Box::new(crate::protocol::ToolResult::legacy(
+                "fail".to_string(),
+                crate::output::ToolExecutionStatus::Failed,
+            )),
+            observed_at: Instant::now(),
+            observed_at_ms: crate::util::time::now_ms(),
         }));
 
         let group = app
@@ -5105,12 +5094,14 @@ mod tests {
             started_at,
             started_at_ms: crate::util::time::now_ms(),
         }));
-        app.reduce(AppAction::Agent(UiEvent::ToolFinished {
+        app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
-            result: "ok".to_string(),
-            status: crate::output::ToolExecutionStatus::Succeeded,
-            finished_at,
-            finished_at_ms: None,
+            result: Box::new(crate::protocol::ToolResult::legacy(
+                "ok".to_string(),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )),
+            observed_at: finished_at,
+            observed_at_ms: crate::util::time::now_ms(),
         }));
 
         let Some(activity) = app.tool_activity("call-1") else {

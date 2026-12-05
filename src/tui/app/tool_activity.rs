@@ -240,31 +240,28 @@ impl AppState {
     pub(super) fn finish_tool(
         &mut self,
         id: &str,
-        result: String,
-        status: crate::output::ToolExecutionStatus,
+        result: Box<crate::protocol::ToolResult>,
         finished_at: Instant,
-        finished_at_ms: Option<i64>,
+        finished_at_ms: i64,
     ) {
         if let Some(activity) = self.tool_activity_mut(id) {
-            activity.status = ToolStatus::from_execution_status(status);
+            activity.status = ToolStatus::from_execution_status(result.status);
             activity.result = Some(merge_authorization_output(
                 activity.result.as_deref(),
-                &result,
+                &result.preview,
             ));
-            let mut typed = crate::protocol::ToolResult::legacy(result.clone(), status);
-            typed.inherit_identifiers(activity.tool_result.as_deref());
-            activity.tool_result = Some(Box::new(typed));
+            if let Some(diff) = result.diff() {
+                activity.diff = Some(Box::new(diff.clone()));
+            }
+            activity.tool_result = Some(result);
             activity.finished_at.get_or_insert(finished_at);
-            activity
-                .timing
-                .finish(finished_at_ms.unwrap_or_else(crate::util::time::now_ms));
+            activity.timing.finish(finished_at_ms);
             self.current_phase = Some(format!("Finished {}", activity.name));
             return;
         }
-
         self.push_transcript_item(TranscriptItem::CommandOutput {
             kind: CommandOutputKind::Status,
-            text: result,
+            text: result.preview,
         });
     }
 
@@ -281,43 +278,6 @@ impl AppState {
         self.push_transcript_item(TranscriptItem::CommandOutput {
             kind: CommandOutputKind::Status,
             text: output,
-        });
-    }
-
-    pub(super) fn finish_tool_with_diff(
-        &mut self,
-        id: &str,
-        result: String,
-        status: crate::output::ToolExecutionStatus,
-        diff: crate::diff::FileDiff,
-        finished_at: Instant,
-        finished_at_ms: Option<i64>,
-    ) {
-        if let Some(activity) = self.tool_activity_mut(id) {
-            activity.status = ToolStatus::from_execution_status(status);
-            activity.result = Some(merge_authorization_output(
-                activity.result.as_deref(),
-                &result,
-            ));
-            let mut typed = crate::protocol::ToolResult::legacy(result.clone(), status);
-            typed.content = crate::protocol::ToolResultContent::Edit {
-                summary: result,
-                diff: Box::new(diff.clone()),
-            };
-            typed.inherit_identifiers(activity.tool_result.as_deref());
-            activity.tool_result = Some(Box::new(typed));
-            activity.diff = Some(Box::new(diff));
-            activity.finished_at.get_or_insert(finished_at);
-            activity
-                .timing
-                .finish(finished_at_ms.unwrap_or_else(crate::util::time::now_ms));
-            self.current_phase = Some(format!("Finished {}", activity.name));
-            return;
-        }
-
-        self.push_transcript_item(TranscriptItem::CommandOutput {
-            kind: CommandOutputKind::Status,
-            text: result,
         });
     }
 }
@@ -446,12 +406,14 @@ mod tool_timing_tests {
 
         // The first terminal transition stamps its carried wall finish...
         app.reduce(crate::tui::event::AppAction::Agent(
-            crate::tui::event::UiEvent::ToolFinished {
+            crate::tui::event::UiEvent::ToolResult {
                 id: "call-1".to_string(),
-                result: "ok".to_string(),
-                status: ToolExecutionStatus::Succeeded,
-                finished_at: now,
-                finished_at_ms: Some(batch_start + 75),
+                result: Box::new(crate::protocol::ToolResult::legacy(
+                    "ok".to_string(),
+                    ToolExecutionStatus::Succeeded,
+                )),
+                observed_at: now,
+                observed_at_ms: batch_start + 75,
             },
         ));
         assert_eq!(
@@ -461,12 +423,14 @@ mod tool_timing_tests {
 
         // ...and a late duplicate completion cannot move it.
         app.reduce(crate::tui::event::AppAction::Agent(
-            crate::tui::event::UiEvent::ToolFinished {
+            crate::tui::event::UiEvent::ToolResult {
                 id: "call-1".to_string(),
-                result: "late".to_string(),
-                status: ToolExecutionStatus::Succeeded,
-                finished_at: now,
-                finished_at_ms: Some(9_999_999),
+                result: Box::new(crate::protocol::ToolResult::legacy(
+                    "late".to_string(),
+                    ToolExecutionStatus::Succeeded,
+                )),
+                observed_at: now,
+                observed_at_ms: 9_999_999,
             },
         ));
         let timing = app.tool_activity("call-1").unwrap().timing;

@@ -3737,11 +3737,6 @@ fn apply_ui_events_for_frame(
     // Successful edit/write diffs feed the cross-session changed-files ledger
     // so live peers can see what this session touched.
     let collect_changed_file = |event: &UiEvent, changed_files: &mut Vec<String>| match event {
-        UiEvent::ToolFinishedWithDiff {
-            status: crate::output::ToolExecutionStatus::Succeeded,
-            diff,
-            ..
-        } => changed_files.extend(diff.files().map(|file| file.path.clone())),
         UiEvent::ToolResult { result, .. }
             if result.status == crate::output::ToolExecutionStatus::Succeeded =>
         {

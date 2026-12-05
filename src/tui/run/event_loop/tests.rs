@@ -8892,12 +8892,14 @@ fn ui_event_drain_renders_started_tools_before_queued_finishes() {
         started_at_ms: crate::util::time::now_ms(),
     })
     .expect("second tool start should enqueue");
-    tx.send(UiEvent::ToolFinished {
+    tx.send(UiEvent::ToolResult {
         id: "call-1".to_string(),
-        result: "ok".to_string(),
-        status: crate::output::ToolExecutionStatus::Succeeded,
-        finished_at: now,
-        finished_at_ms: None,
+        result: Box::new(crate::protocol::ToolResult::legacy(
+            "ok".to_string(),
+            crate::output::ToolExecutionStatus::Succeeded,
+        )),
+        observed_at: now,
+        observed_at_ms: crate::util::time::now_ms(),
     })
     .expect("tool finish should enqueue");
 
@@ -8913,7 +8915,10 @@ fn ui_event_drain_renders_started_tools_before_queued_finishes() {
             .all(|activity| matches!(activity.status, crate::tui::app::ToolStatus::Running)),
         "started tools should get one rendered frame before queued finishes apply"
     );
-    assert!(matches!(deferred, Some(UiEvent::ToolFinished { .. })));
+    assert!(
+        matches!(deferred, Some(UiEvent::ToolResult { ref result, .. })
+        if result.status == crate::output::ToolExecutionStatus::Succeeded)
+    );
 
     apply_ui_events_for_frame(&mut app, &mut rx, &mut deferred, &mut Vec::new());
     let group = app.execution_group(1).expect("group should still exist");
@@ -8942,12 +8947,14 @@ async fn self_review_delivery_barrier_precedes_parent_finalization() {
         started_at_ms: crate::util::time::now_ms(),
     })
     .expect("self-review start should enqueue");
-    tx.send(UiEvent::ToolFinished {
+    tx.send(UiEvent::ToolResult {
         id: "self-review-race".to_string(),
-        result: "Major: deterministic finding".to_string(),
-        status: crate::output::ToolExecutionStatus::Succeeded,
-        finished_at: now + Duration::from_millis(1),
-        finished_at_ms: None,
+        result: Box::new(crate::protocol::ToolResult::legacy(
+            "Major: deterministic finding".to_string(),
+            crate::output::ToolExecutionStatus::Succeeded,
+        )),
+        observed_at: now + Duration::from_millis(1),
+        observed_at_ms: crate::util::time::now_ms(),
     })
     .expect("self-review finish should enqueue");
     tx.send(UiEvent::OutputDeliveryBarrier(marker))
