@@ -349,6 +349,9 @@ mod tests {
     }
 }
 
+const AUTHORIZED_PROVIDER_MARKER: &str = "✓";
+const UNAUTHORIZED_PROVIDER_MARKER: &str = "○";
+
 pub(super) fn render_authorize_provider_picker(
     f: &mut Frame,
     area: Rect,
@@ -361,9 +364,15 @@ pub(super) fn render_authorize_provider_picker(
     let footer = vec![
         Line::from(vec![
             Span::styled("Legend: ", theme::dim()),
-            Span::styled("authorized", theme::body(theme::palette().success)),
+            Span::styled(
+                format!("{AUTHORIZED_PROVIDER_MARKER} authorized"),
+                theme::body(theme::palette().success),
+            ),
             Span::styled(" / ", theme::dim()),
-            Span::styled("not authorized", theme::body(theme::palette().text)),
+            Span::styled(
+                format!("{UNAUTHORIZED_PROVIDER_MARKER} not authorized"),
+                theme::body(theme::palette().text),
+            ),
         ]),
         footer_hint_line(AUTHORIZE_PICKER_HINTS),
     ];
@@ -554,13 +563,13 @@ pub(super) fn authorize_provider_columns_filtered(
 }
 
 fn authorize_provider_columns_for(width: usize, widest_label: usize) -> AuthorizeProviderColumns {
-    const MARKER_WIDTH: usize = 2;
+    const MARKERS_WIDTH: usize = 4;
     const GAP_WIDTH: usize = 2;
     const GAP_COUNT: usize = 1;
     const MIN_PROVIDER_WIDTH: usize = 10;
     const MIN_DETAILS_WIDTH: usize = 12;
 
-    let available = width.saturating_sub(MARKER_WIDTH + (GAP_WIDTH * GAP_COUNT));
+    let available = width.saturating_sub(MARKERS_WIDTH + (GAP_WIDTH * GAP_COUNT));
     let max_provider = available.saturating_sub(MIN_DETAILS_WIDTH);
     let preferred_provider = widest_label.max(MIN_PROVIDER_WIDTH);
     let provider = preferred_provider.min(max_provider).max(MIN_PROVIDER_WIDTH);
@@ -575,16 +584,17 @@ pub(super) fn authorize_provider_line(
     selected: bool,
 ) -> Line<'static> {
     let marker_style = theme::muted();
-    let label_color = if provider.authorized {
-        theme::palette().success
+    let (auth_marker, label_color) = if provider.authorized {
+        (AUTHORIZED_PROVIDER_MARKER, theme::palette().success)
     } else {
-        theme::palette().text
+        (UNAUTHORIZED_PROVIDER_MARKER, theme::palette().text)
     };
     let label_style = theme::body(label_color);
     let meta_style = theme::muted();
     let marker = if selected { "> " } else { "  " };
     let mut spans = vec![
         Span::styled(marker, marker_style),
+        Span::styled(format!("{auth_marker} "), label_style),
         Span::styled(
             pad_ascii(&provider.provider_label, columns.provider),
             label_style,

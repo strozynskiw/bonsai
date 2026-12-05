@@ -663,6 +663,33 @@ fn welcome_text_for(app: &AppState) -> Vec<String> {
 }
 
 #[test]
+fn short_transcript_starts_at_welcome_heading_and_can_scroll_down() {
+    use crate::tui::event::AppAction;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let mut app = crate::tui::test_utils::app();
+    let area = Rect::new(0, 0, 50, 7);
+    let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+
+    let max_scroll = clamp_transcript_scroll(&mut app, area);
+    assert!(max_scroll > 0);
+    terminal.draw(|frame| render(frame, area, &app)).unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("Welcome to bonsai"), "{text}");
+
+    app.reduce(AppAction::ScrollCurrent(i16::MAX));
+    clamp_transcript_scroll(&mut app, area);
+    assert_eq!(app.current_scroll(), max_scroll);
+    assert_eq!(jump_to_bottom_pill(&app, area), None);
+}
+
+#[test]
 fn no_provider_welcome_focuses_on_getting_a_provider() {
     let mut app = AppState::new("opencode", "test-model".to_string(), ".".to_string(), None);
     app.has_authorized_provider = false;

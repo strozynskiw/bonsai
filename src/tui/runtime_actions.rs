@@ -249,6 +249,9 @@ pub(super) async fn handle_runtime_action(
         AppAction::OnboardingSubmit => {
             submit_first_run_step(app, deps).await;
         }
+        AppAction::OnboardingSkip => {
+            skip_first_run(app, deps.storage).await;
+        }
         AppAction::Modal(crate::tui::event::ModalAction::Sandbox(
             crate::tui::event::SandboxAction::Toggle,
         )) => {
@@ -526,6 +529,36 @@ pub(super) async fn handle_runtime_action(
         action => return RuntimeActionResult::Unhandled(Box::new(action)),
     }
     RuntimeActionResult::Handled
+}
+
+async fn skip_first_run(app: &mut AppState, storage: &Storage) {
+    use crate::onboarding::{FirstRunCheckpoint, FirstRunStep};
+    use crate::tui::event::WizardModal;
+
+    if !matches!(
+        app.modal,
+        Some(ModalKind::Wizard(WizardModal::Onboarding {
+            step: FirstRunStep::CredentialStorage,
+            ..
+        }))
+    ) {
+        return;
+    }
+    match storage
+        .mark_first_run_checkpoint(FirstRunCheckpoint::Completed)
+        .await
+    {
+        Ok(()) => {
+            app.first_run_step = None;
+            app.reduce(AppAction::CloseModal);
+            app.reduce(AppAction::SetFocus(Focus::Input));
+        }
+        Err(error) => push_command_message(
+            app,
+            CommandOutputKind::Error,
+            &format!("Failed to skip first-run setup: {error:#}"),
+        ),
+    }
 }
 
 async fn submit_first_run_step(app: &mut AppState, deps: RuntimeActionDeps<'_>) {
@@ -3486,24 +3519,49 @@ async fn apply_setting(
 /// agent) and reopen at the same cursor.
 async fn reseed_settings(app: &mut AppState, deps: &RuntimeActionDeps<'_>, cursor: usize) {
     let smol_profile = deps.agent.lock().await.smol_profile();
-    let rows = crate::tui::settings::seed_settings_rows(app, smol_profile);
+    let mut rows = crate::tui::settings::seed_settings_rows(app, smol_profile);
+    if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::Settings {
+        rows: previous,
+        ..
+    })) = &app.modal
+    {
+        use crate::tui::event::SettingsRow::Section;
+        for (row, old_row) in rows.iter_mut().zip(previous) {
+            if let (
+                Section { label, expanded },
+                Section {
+                    label: old_label,
+                    expanded: old,
+                },
+            ) = (row, old_row)
+                && label == old_label
+            {
+                *expanded = *old;
+            }
+        }
+    }
     let cursor = cursor.min(rows.len().saturating_sub(1));
     app.reduce(AppAction::OpenModal(ModalKind::Manager(
         crate::tui::event::ManagerModal::Settings { rows, cursor },
     )));
 }
 
-/// Enter on a settings row: open the model/theme picker for an `Action`, or
-/// cycle a `Choice` forward.
+/// Enter on a settings row: fold a section, open a picker, or cycle a choice.
 async fn activate_setting(
     app: &mut AppState,
     deps: &RuntimeActionDeps<'_>,
     tasks: &mut TaskController,
 ) {
     use crate::tui::event::{SettingId, SettingsRow};
-    let selected = match app.modal.as_ref() {
+    let selected = match app.modal.as_mut() {
         Some(ModalKind::Manager(crate::tui::event::ManagerModal::Settings { rows, cursor })) => {
-            rows.get(*cursor).cloned()
+            match rows.get_mut(*cursor) {
+                Some(SettingsRow::Section { expanded, .. }) => {
+                    *expanded = !*expanded;
+                    return;
+                }
+                row => row,
+            }
         }
         _ => None,
     };
@@ -3540,6 +3598,28 @@ mod tests {
     use crate::tui::app::AppState;
     use crate::tui::event::{MODE_AXES, ModalKind, ModeAxisId, ModeRow};
     use crate::yolo::YoloMode;
+
+    #[tokio::test]
+    async fn skipping_setup_returns_to_the_composer_and_persists_without_saving_a_choice() {
+        use crate::onboarding::{FirstRunStep, initial_step};
+
+        let fixture = crate::storage::test_utils::TestStorage::new().await;
+        let mut app = crate::tui::test_utils::app();
+        open_first_run_step(&mut app, FirstRunStep::CredentialStorage);
+        app.reduce(AppAction::OnboardingMove(1));
+
+        skip_first_run(&mut app, &fixture.storage).await;
+
+        assert_eq!(app.focus, Focus::Input);
+        assert!(app.modal.is_none());
+        assert!(app.first_run_step.is_none());
+        let persisted = fixture.storage.first_run_progress().await.unwrap();
+        assert_eq!(initial_step(persisted, false, false, true), None);
+        assert_eq!(
+            fixture.storage.credential_persistence().await.unwrap(),
+            None
+        );
+    }
 
     /// Build the value row for `axis` with `current` set to `idx`. The
     /// resulting picker state matches what `seed_mode_picker_rows` produces

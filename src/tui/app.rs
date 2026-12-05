@@ -371,13 +371,10 @@ pub struct AppState {
     /// recognised as stale and dropped instead of flipping provider/model or
     /// rewriting the transcript after the UI returned to idle.
     pub(crate) command_generation: u64,
-    /// Whether at least one provider is authorized. Seeded at startup from the
-    /// session store; flips true when a provider selection is applied (only an
-    /// authorized provider can be selected). Drives the welcome screen's
-    /// authorize-first guidance.
+    /// Whether at least one provider is authorized, refreshed with the provider
+    /// choices to drive the welcome screen's authorize-first guidance.
     pub(crate) has_authorized_provider: bool,
-    /// Mirror of the registry's provider metadata, used by the keymap for completion
-    /// without taking the session lock on every keystroke.
+    /// Provider metadata and authorization from the latest session snapshot.
     pub(crate) provider_choices: Vec<ProviderOption>,
     /// Mirror of cached models across all authorized providers, used by the keymap.
     pub(crate) cached_model_choices: Vec<ModelOption>,
@@ -1371,9 +1368,6 @@ impl AppState {
                         self.provider = selection.provider;
                         self.model = selection.model;
                         self.reasoning = selection.reasoning;
-                        // Only an authorized provider can be selected, so the
-                        // welcome screen can drop its authorize-first guidance.
-                        self.has_authorized_provider = true;
                     }
                     if let Some(report) = context_report {
                         self.latest_context_report = Some(*report);

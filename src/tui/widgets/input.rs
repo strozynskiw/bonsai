@@ -547,6 +547,14 @@ fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'stati
             .add_modifier(Modifier::BOLD),
     ));
     push_sep(&mut left, " · ");
+    if app.active_provider_needs_authorization() {
+        // Keep the warning ahead of the model name so it survives truncation.
+        left.push(Span::styled(
+            view::UNAUTHORIZED_MODEL_LABEL,
+            theme::body(theme::palette().todo),
+        ));
+        push_sep(&mut left, " · ");
+    }
     left.push(Span::styled(
         crate::tui::pickers::short_model_label(&app.model).to_string(),
         theme::composer_meta().add_modifier(Modifier::BOLD),

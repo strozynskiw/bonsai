@@ -714,7 +714,8 @@ fn provider_choices(registry: &ProviderRegistry) -> String {
         .join(", ")
 }
 
-pub(in crate::commands) fn authorize_provider_choices(
+/// Build picker rows from the same authorization checks used for provider runs.
+pub(crate) fn authorize_provider_choices(
     registry: &ProviderRegistry,
     session_store: &SessionStore,
 ) -> Vec<ProviderOption> {
@@ -727,7 +728,9 @@ pub(in crate::commands) fn authorize_provider_choices(
             ProviderOption {
                 provider_id: metadata.id.to_string(),
                 provider_label: metadata.display_name.to_string(),
-                authorized: factory.is_authorized(session_store.session(&metadata.id)),
+                authorized: session_store
+                    .session_if_present(&metadata.id)
+                    .is_some_and(|session| factory.is_authorized(session)),
                 current: metadata.id.as_ref() == current,
                 uses_endpoint_auth_form: metadata.auth_requirement.uses_endpoint_setup(),
             }

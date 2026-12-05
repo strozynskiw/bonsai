@@ -172,7 +172,7 @@ fn model_picker_shows_refreshed_metadata_source_and_catalog_drift() {
     let buffer = render_model_picker_to_buffer(area, &[entry], 0);
     let text = buffer_text(&buffer);
 
-    assert!(text.contains("price: n/a"), "{text}");
+    assert!(text.contains("price: unpriced"), "{text}");
     assert!(text.contains("sources: price:models.dev"), "{text}");
     assert!(text.contains("⚠ catalog drift"), "{text}");
 }
@@ -451,14 +451,15 @@ fn authorize_provider_picker_keeps_auth_text_out_of_rows() {
 
 #[test]
 fn authorize_provider_picker_renders_supported_providers() {
-    let area = Rect::new(0, 0, 80, 16);
+    let area = Rect::new(0, 0, 50, 12);
     let buffer = render_authorize_providers_to_buffer(area);
     let text = buffer_text(&buffer);
 
     assert!(text.contains("Authorize Provider"));
-    assert!(text.contains("OpenCode Go"));
+    assert!(text.contains("✓ OpenCode Go"));
+    assert!(text.contains("> ○ Codex"));
     assert!(text.contains("opencode"));
-    assert!(text.contains("Legend"));
+    assert!(text.contains("✓ authorized / ○ not authorized"));
     assert!(text.contains("authorize"));
 }
 
@@ -1025,8 +1026,7 @@ fn mode_picker_collapses_to_selected_value_when_too_narrow() {
 
 #[test]
 fn settings_wide_layout_shows_every_section_in_two_columns() {
-    let app = crate::tui::test_utils::app();
-    let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    let rows = expanded_settings_rows();
     let area = Rect::new(0, 0, 220, 24);
     let buffer = render_settings_to_buffer(area, &rows, 1);
     let text = buffer_text(&buffer);
@@ -1065,8 +1065,7 @@ fn settings_wide_layout_shows_every_section_in_two_columns() {
 
 #[test]
 fn settings_wide_table_aligns_controls_and_descriptions() {
-    let app = crate::tui::test_utils::app();
-    let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    let rows = expanded_settings_rows();
     let area = Rect::new(0, 0, 220, 20);
     let buffer = render_settings_to_buffer(area, &rows, 1);
     let text = buffer_text(&buffer);
@@ -1076,7 +1075,7 @@ fn settings_wide_table_aligns_controls_and_descriptions() {
     let run_time = row_text(&buffer, run_time_y);
 
     assert!(
-        max_turns.contains("off  25  50  100  250"),
+        max_turns.contains("[off]  25  50  100  250"),
         "wide rows should show the full option axis: {max_turns}"
     );
     assert_eq!(
@@ -1097,8 +1096,7 @@ fn settings_wide_table_aligns_controls_and_descriptions() {
 
 #[test]
 fn settings_medium_table_collapses_options_but_keeps_notes() {
-    let app = crate::tui::test_utils::app();
-    let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    let rows = expanded_settings_rows();
     let area = Rect::new(0, 0, 100, 38);
     let buffer = render_settings_to_buffer(area, &rows, 1);
     let text = buffer_text(&buffer);
@@ -1132,8 +1130,7 @@ fn settings_narrow_table_prioritizes_key_and_selected_value() {
 
 #[test]
 fn settings_two_pane_breakpoint_is_measured_and_monotonic() {
-    let app = crate::tui::test_utils::app();
-    let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    let rows = expanded_settings_rows();
     let is_two_pane = |width| {
         let buffer = render_settings_to_buffer(Rect::new(0, 0, width, 30), &rows, 1);
         find_cell(&buffer, "Budgets").is_some_and(|(x, _)| x > width / 2)
@@ -1161,6 +1158,37 @@ fn settings_two_pane_breakpoint_is_measured_and_monotonic() {
     assert!(
         threshold_text.contains("foreground, across resumes"),
         "two panes must retain descriptions: {threshold_text}"
+    );
+}
+
+fn expanded_settings_rows() -> Vec<SettingsRow> {
+    let app = crate::tui::test_utils::app();
+    let mut rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    for row in &mut rows {
+        if let SettingsRow::Section { expanded, .. } = row {
+            *expanded = true;
+        }
+    }
+    rows
+}
+
+#[test]
+fn settings_hides_budget_and_alert_controls_under_closed_headers() {
+    let app = crate::tui::test_utils::app();
+    let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
+    let text = buffer_text(&render_settings_to_buffer(
+        Rect::new(0, 0, 90, 30),
+        &rows,
+        1,
+    ));
+
+    assert!(
+        text.contains("[+] Budgets") && text.contains("[+] Session alerts"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("max turns") && !text.contains("billed tokens"),
+        "{text}"
     );
 }
 

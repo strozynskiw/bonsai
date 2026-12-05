@@ -212,16 +212,14 @@ pub(crate) fn modal_area(area: Rect, kind: &ModalKind) -> Rect {
             providers,
             ..
         }) => {
-            // Shared chrome plus one row per provider; the tier cap makes a
-            // long provider list scroll inside the modal.
-            let rows = (providers.len().max(1) as u16).saturating_add(MODAL_CHROME_ROWS);
+            // The legend and key hints each have their own footer row.
+            let rows = shell_modal_rows(1, saturating_u16(providers.len().max(1)), 2);
             ModalFootprint::Picker.area(area, Some(rows))
         }
         ModalKind::Picker(crate::tui::event::PickerModal::UnauthorizeProviderPicker {
             providers,
             ..
         }) => {
-            // Same footprint as the authorize picker.
             let rows = (providers.len().max(1) as u16).saturating_add(MODAL_CHROME_ROWS);
             ModalFootprint::Picker.area(area, Some(rows))
         }
@@ -619,13 +617,13 @@ pub(crate) fn context_modal_metrics(app: &AppState, area: Rect) -> Option<Contex
     // paragraph scrolls in. The row walkers count logical lines; the shared
     // offsets table converts, so a wrapped preview line can no longer make
     // auto-follow under-scroll and lose the cursor below the fold.
-    let bar_width = (modal.width.saturating_sub(4) as usize).max(10);
-    let lines = context_modal_lines(app, report, bar_width);
-    let offsets = visual_line_offsets(&lines, body_area.width.max(1) as usize);
+    let body_width = usize::from(body_area.width.max(1));
+    let lines = context_modal_lines(app, report, body_width);
+    let offsets = visual_line_offsets(&lines, body_width);
     let total_visual = offsets.last().copied().unwrap_or(0);
     let max_scroll = saturating_u16(total_visual.saturating_sub(body_height as usize));
     let visual_at = |logical: usize| offsets.get(logical).copied().unwrap_or(total_visual);
-    let span = context_selected_span(app, report);
+    let span = context_selected_span(app, report, body_width);
     Some(ContextModalMetrics {
         body_height,
         max_scroll,
@@ -656,9 +654,9 @@ pub(crate) fn context_row_index_at(
     // that line's row.
     let target_visual = usize::from(app.modal_ui.modal_scroll)
         .saturating_add(usize::from(row.saturating_sub(content.y)));
-    let bar_width = (modal.width.saturating_sub(4) as usize).max(10);
-    let lines = context_modal_lines(app, report, bar_width);
-    let offsets = visual_line_offsets(&lines, content.width.max(1) as usize);
+    let body_width = usize::from(content.width.max(1));
+    let lines = context_modal_lines(app, report, body_width);
+    let offsets = visual_line_offsets(&lines, body_width);
     let total_visual = offsets.last().copied().unwrap_or(0);
     if target_visual >= total_visual {
         return None;
@@ -676,7 +674,7 @@ pub(crate) fn context_row_index_at(
     let header = context_header_line_count(app, report);
     target_line
         .checked_sub(header)
-        .and_then(|line| context_ledger_row_index_at(app, report, line))
+        .and_then(|line| context_ledger_row_index_at(app, report, line, body_width))
 }
 
 /// A single dim message inside a titled frame — the "no longer available" /

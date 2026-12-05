@@ -1295,7 +1295,10 @@ pub(super) fn map_settings_key(key: KeyEvent) -> KeyIntent {
     }
 }
 
-pub(super) fn map_onboarding_key(key: KeyEvent) -> KeyIntent {
+pub(super) fn map_onboarding_key(
+    key: KeyEvent,
+    step: crate::onboarding::FirstRunStep,
+) -> KeyIntent {
     match key.code {
         KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
         KeyCode::Up => KeyIntent::Action(AppAction::OnboardingMove(-1)),
@@ -1303,6 +1306,14 @@ pub(super) fn map_onboarding_key(key: KeyEvent) -> KeyIntent {
         KeyCode::Home => KeyIntent::Action(AppAction::OnboardingMove(i16::MIN)),
         KeyCode::End => KeyIntent::Action(AppAction::OnboardingMove(i16::MAX)),
         KeyCode::Enter => KeyIntent::Action(AppAction::OnboardingSubmit),
+        KeyCode::Char('s' | 'S')
+            if step == crate::onboarding::FirstRunStep::CredentialStorage
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            KeyIntent::Action(AppAction::OnboardingSkip)
+        }
         _ => KeyIntent::Noop,
     }
 }

@@ -775,16 +775,13 @@ pub(super) fn move_mode_cursor(rows: &[ModeRow], current: usize, delta: i16) -> 
     values[move_index(pos, delta, last)]
 }
 
-/// Move the `/settings` cursor among selectable rows, skipping section headers
-/// (same shape as [`move_mode_cursor`]).
+/// Move the `/settings` cursor among visible, selectable rows.
 fn move_settings_cursor(
     rows: &[crate::tui::event::SettingsRow],
     current: usize,
     delta: i16,
 ) -> usize {
-    let selectable: Vec<usize> = rows
-        .iter()
-        .enumerate()
+    let selectable: Vec<usize> = crate::tui::settings::visible_rows(rows)
         .filter(|(_, row)| row.is_selectable())
         .map(|(index, _)| index)
         .collect();

@@ -106,7 +106,10 @@ pub(crate) fn seed_settings_rows(
         value: crate::tui::theme::current_theme_name().to_string(),
     });
 
-    rows.push(SettingsRow::Header("Budgets"));
+    rows.push(SettingsRow::Section {
+        label: "Budgets",
+        expanded: false,
+    });
     rows.push(SettingsRow::Choice {
         id: SettingId::BudgetTurns,
         key: "max turns",
@@ -192,7 +195,10 @@ pub(crate) fn seed_settings_rows(
         note: Some("exact priced usage, across resumes".to_string()),
     });
 
-    rows.push(SettingsRow::Header("Session alerts"));
+    rows.push(SettingsRow::Section {
+        label: "Session alerts",
+        expanded: false,
+    });
     rows.push(SettingsRow::Choice {
         id: SettingId::AlertSessionBilledTokens,
         key: "billed tokens",
@@ -252,6 +258,23 @@ pub(crate) fn first_selectable(rows: &[SettingsRow]) -> usize {
     rows.iter()
         .position(SettingsRow::is_selectable)
         .unwrap_or(0)
+}
+
+/// Yield visible rows with their original indices so folding never shifts the
+/// cursor or changes how settings are applied.
+pub(crate) fn visible_rows(rows: &[SettingsRow]) -> impl Iterator<Item = (usize, &SettingsRow)> {
+    let mut expanded = true;
+    rows.iter().enumerate().filter(move |(_, row)| match row {
+        SettingsRow::Header(_) => {
+            expanded = true;
+            true
+        }
+        SettingsRow::Section { expanded: open, .. } => {
+            expanded = *open;
+            true
+        }
+        _ => expanded,
+    })
 }
 
 fn index_of(values: &[&str], needle: &str) -> usize {
@@ -478,12 +501,7 @@ mod tests {
         let app = app();
         let rows = seed_settings_rows(&app, smol_profile(crate::smol::SmolPreference::Off));
         // Ten section headers group related rows.
-        assert_eq!(
-            rows.iter()
-                .filter(|r| matches!(r, SettingsRow::Header(_)))
-                .count(),
-            10
-        );
+        assert_eq!(rows.iter().filter(|row| row.is_header()).count(), 10);
         // First selectable is the Model action, not the "Model" header.
         assert!(rows[first_selectable(&rows)].is_selectable());
         assert_eq!(rows[first_selectable(&rows)].id(), Some(SettingId::Model));

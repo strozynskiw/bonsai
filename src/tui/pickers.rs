@@ -279,7 +279,7 @@ impl ModelOption {
 
 fn pricing_label(pricing: Option<ModelPricing>) -> String {
     let Some(pricing) = pricing else {
-        return "n/a".to_string();
+        return "unpriced".to_string();
     };
     if pricing.input_micros_per_million == 0
         && pricing.output_micros_per_million == 0

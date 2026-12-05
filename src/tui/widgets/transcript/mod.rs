@@ -93,7 +93,8 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
         // so keep the legacy wrap-and-scroll Paragraph for this branch only.
         let text = empty_state(app);
         let text_rows = wrapped_rows_for_lines(&text, content_width);
-        let (scroll, max_scroll) = resolved_scroll(app, text_rows, viewport_height);
+        let max_scroll = text_rows.saturating_sub(viewport_height);
+        let scroll = welcome_scroll(app, max_scroll);
         debug_assert!(text_rows <= u16::MAX as usize);
         let paragraph = Paragraph::new(text)
             .wrap(Wrap { trim: false })
@@ -154,7 +155,7 @@ pub(crate) fn jump_to_bottom_pill(app: &AppState, area: Rect) -> Option<(Rect, S
     if app.transcript_autoscroll_enabled() {
         return None;
     }
-    let max_scroll = max_transcript_scroll(app, area);
+    let max_scroll = transcript_scroll_limit(app, area)?;
     if max_scroll == 0 || app.current_scroll() >= max_scroll {
         return None;
     }
@@ -212,15 +213,40 @@ pub fn render_jump_to_bottom(f: &mut Frame, area: Rect, app: &AppState) {
 }
 
 pub(crate) fn max_transcript_scroll(app: &AppState, area: Rect) -> usize {
+    transcript_scroll_limit(app, area).unwrap_or_else(|| welcome_scroll_limit(app, area))
+}
+
+/// Keep welcome instructions at the top by default while allowing manual
+/// scrolling. Once there are transcript rows, follow the newest message.
+pub(crate) fn clamp_transcript_scroll(app: &mut AppState, area: Rect) -> usize {
+    if let Some(max_scroll) = transcript_scroll_limit(app, area) {
+        app.clamp_current_scroll(max_scroll);
+        max_scroll
+    } else {
+        let max_scroll = welcome_scroll_limit(app, area);
+        app.scroll.transcript_scroll = welcome_scroll(app, max_scroll);
+        max_scroll
+    }
+}
+
+fn transcript_scroll_limit(app: &AppState, area: Rect) -> Option<usize> {
     let content_width = area.width.saturating_sub(4).max(20) as usize;
-    let viewport = transcript_viewport_height(area);
-    let total = match app.transcript_layout.total_rows(app, content_width) {
-        // Welcome screen: its unwrapped lines still go through the legacy
-        // wrap math, mirroring the empty branch of `render`.
-        0 => wrapped_rows_for_lines(&empty_state(app), content_width),
-        total => total,
-    };
-    resolved_scroll(app, total, viewport).1
+    let rows = app.transcript_layout.total_rows(app, content_width);
+    (rows > 0).then(|| rows.saturating_sub(transcript_viewport_height(area)))
+}
+
+fn welcome_scroll_limit(app: &AppState, area: Rect) -> usize {
+    let content_width = area.width.saturating_sub(4).max(20) as usize;
+    wrapped_rows_for_lines(&empty_state(app), content_width)
+        .saturating_sub(transcript_viewport_height(area))
+}
+
+fn welcome_scroll(app: &AppState, max_scroll: usize) -> usize {
+    if app.transcript_autoscroll_enabled() {
+        0
+    } else {
+        app.current_scroll().min(max_scroll)
+    }
 }
 
 /// Post-`Paragraph::wrap` row estimate for a single line. Only the welcome

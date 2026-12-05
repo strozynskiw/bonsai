@@ -59,8 +59,8 @@ pub(crate) use model_switch::{
 };
 pub(crate) use providers::resolve_model_selection;
 pub(crate) use providers::{
-    RefreshSourceState, RefreshSourceStatus, ResolvedModelSelection, refresh_all_provider_models,
-    refresh_stale_model_cache,
+    RefreshSourceState, RefreshSourceStatus, ResolvedModelSelection, authorize_provider_choices,
+    refresh_all_provider_models, refresh_stale_model_cache,
 };
 pub(crate) use pure::{
     PureCommandRequest, PureTarget, parse_pure_command, pure_set_message, pure_status_message,

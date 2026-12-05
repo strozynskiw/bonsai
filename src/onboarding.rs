@@ -7,6 +7,7 @@ pub(crate) enum FirstRunCheckpoint {
     ModelConfirmed,
     SandboxReviewed,
     AutonomyReviewed,
+    /// The user finished setup or chose to skip it.
     Completed,
 }
 

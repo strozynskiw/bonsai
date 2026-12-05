@@ -7,6 +7,8 @@ use ratatui::widgets::Paragraph;
 use crate::tui::app::AppState;
 use crate::tui::{layout, theme, widgets};
 
+pub(crate) const UNAUTHORIZED_MODEL_LABEL: &str = "⚠ not authorized";
+
 pub fn draw(f: &mut Frame, app: &AppState) {
     let area = f.area();
     f.render_widget(Paragraph::new("").style(theme::base()), area);
@@ -514,6 +516,11 @@ pub(crate) fn header_status_pill(app: &AppState) -> Vec<Span<'static>> {
                 theme::spinner_frame(app.animation_tick()),
                 app.task_state.label()
             ),
+            theme::pill(theme::palette().todo),
+        ));
+    } else if app.active_provider_needs_authorization() {
+        spans.push(Span::styled(
+            format!(" {UNAUTHORIZED_MODEL_LABEL} "),
             theme::pill(theme::palette().todo),
         ));
     } else {
@@ -1671,6 +1678,25 @@ mod tests {
         let buffer = terminal.backend().buffer().clone();
 
         assert!(buffer_text(&buffer).contains("smol"));
+    }
+
+    #[test]
+    fn active_model_authorization_warning_is_visible_on_short_terminals() {
+        let mut app = AppState::new("opencode", "a-long-model-name".into(), ".".into(), None);
+        app.provider_choices = crate::tui::test_utils::provider_options();
+        app.provider_choices[0].authorized = true;
+
+        for height in [8, 12] {
+            let mut terminal = Terminal::new(TestBackend::new(50, height)).unwrap();
+            terminal.draw(|frame| draw(frame, &app)).unwrap();
+            let text = buffer_text(terminal.backend().buffer());
+            assert!(text.contains(UNAUTHORIZED_MODEL_LABEL), "{text}");
+        }
+
+        let mut terminal = Terminal::new(TestBackend::new(50, 12)).unwrap();
+        app.provider = "anthropic".into();
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        assert!(!buffer_text(terminal.backend().buffer()).contains(UNAUTHORIZED_MODEL_LABEL));
     }
 
     #[test]

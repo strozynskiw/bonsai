@@ -1,6 +1,12 @@
 use super::*;
 
 #[test]
+fn headings_have_a_visible_section_marker() {
+    let lines = rendered_text(render_markdown("## Summary", 40));
+    assert_eq!(lines, ["▎ Summary"]);
+}
+
+#[test]
 fn empty_wikilink_labels_do_not_amplify_transcript_output() {
     // RUSTSEC-2026-0414: the old parser expanded this 112-byte input into
     // more than 327,000 events when wikilinks were enabled by Options::all().

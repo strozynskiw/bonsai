@@ -62,7 +62,7 @@ apply"*.
 ## First run
 
 Launch `bonsai` inside the project you want to work on. A **resumable
-six-step onboarding** guides new installations to a working first task — no
+seven-step onboarding** guides new installations to a working first task — no
 config-file editing required:
 
 1. **Credential storage.** Choose the default: protected file
@@ -80,14 +80,20 @@ config-file editing required:
 5. **Sandbox review.** The detected command-sandbox backend is shown;
    confinement is enabled and saved when available. Unsupported hosts show the
    missing posture without blocking setup. See [Sandbox](sandbox.md).
-6. **First prompt.** Send a real task. Setup is marked complete only after
+6. **Autonomy.** Choose how often Bonsai asks before it acts. Change the
+   level later with `/autonomy`.
+7. **First prompt.** Send a real task. Guided setup completes after
    that agent turn succeeds, so a provider or task failure can be corrected
    and retried.
 
-Press `Esc` to defer setup at any point — completed checkpoints are saved and
-the flow resumes at the first unfinished step on the next launch. Existing
-installations keep their configuration and are never forced through the
-wizard.
+Press `S` on the first screen to skip the wizard and use the current defaults.
+Set up a provider later with `/authorize` or `/wizard`, and change preferences
+with `/settings`. A workspace awaiting a trust decision stays restricted and
+can prompt separately the next time you launch Bonsai.
+
+Press `Esc` to defer setup at any step. Bonsai saves completed checkpoints and
+resumes at the first unfinished step on the next launch. Existing installations
+keep their configuration.
 
 ## Your first task
 

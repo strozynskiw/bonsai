@@ -1810,6 +1810,7 @@ pub(in crate::tui::run) fn cached_model_signature(
     let mut hasher = DefaultHasher::new();
     catalog.live_availability_snapshot().hash(&mut hasher);
     catalog.models_dev_revision().hash(&mut hasher);
+    session.current_kind_id().hash(&mut hasher);
     session.providers.len().hash(&mut hasher);
     let mut provider_ids = session.providers.keys().collect::<Vec<_>>();
     provider_ids.sort();
@@ -1818,6 +1819,7 @@ pub(in crate::tui::run) fn cached_model_signature(
         if let Some(provider) = session.providers.get(provider_id) {
             provider.api_key.trim().is_empty().hash(&mut hasher);
             provider.account_id.trim().is_empty().hash(&mut hasher);
+            provider.base_url.trim().is_empty().hash(&mut hasher);
             provider.model.hash(&mut hasher);
             provider.reasoning.hash(&mut hasher);
             let mut model_reasoning = provider.model_reasoning.iter().collect::<Vec<_>>();

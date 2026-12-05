@@ -595,13 +595,15 @@ pub enum SettingId {
     Theme,
 }
 
-/// A row in the `/settings` screen. `Header` labels a section and never rests
-/// under the cursor; `Choice` cycles a small enum in place (applied live);
-/// `Action` opens a dedicated picker on Enter (model, theme). Rows are seeded
-/// fresh at open, so values track the live holders.
+/// A row in `/settings`: a label, a collapsible section, a live choice, or a
+/// link to a dedicated picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsRow {
     Header(&'static str),
+    Section {
+        label: &'static str,
+        expanded: bool,
+    },
     Choice {
         id: SettingId,
         key: &'static str,
@@ -619,15 +621,20 @@ pub enum SettingsRow {
 }
 
 impl SettingsRow {
-    /// Whether the cursor may rest here (everything but a section header).
+    /// Whether this row begins a section of settings.
+    pub fn is_header(&self) -> bool {
+        matches!(self, Self::Header(_) | Self::Section { .. })
+    }
+
+    /// Whether the cursor may rest here when the row is visible.
     pub fn is_selectable(&self) -> bool {
         !matches!(self, Self::Header(_))
     }
 
-    /// The `SettingId` for a selectable row, or `None` for a header.
+    /// The `SettingId` for a choice or picker link.
     pub fn id(&self) -> Option<SettingId> {
         match self {
-            Self::Header(_) => None,
+            Self::Header(_) | Self::Section { .. } => None,
             Self::Choice { id, .. } | Self::Action { id, .. } => Some(*id),
         }
     }
@@ -1382,6 +1389,7 @@ pub enum AppAction {
     CloseModal,
     OnboardingMove(i16),
     OnboardingSubmit,
+    OnboardingSkip,
     ApiKeyInputChar(char),
     ApiKeyInputBackspace,
     ApiKeyInputSubmit,
