@@ -1,3 +1,8 @@
+fn sanitize_background_output(text: &str) -> String {
+    let stripped = crate::util::ansi::strip_terminal_controls(text);
+    crate::redact::redact(stripped.as_ref()).into_owned()
+}
+
 use super::*;
 
 fn deferred_tool_result(
@@ -36,7 +41,7 @@ pub(super) fn apply_background_task_event(
             ..
         } => app.reduce(AppAction::Agent(UiEvent::ToolOutput {
             id,
-            output: tail,
+            output: sanitize_background_output(&tail),
             updated_at: Instant::now(),
         })),
         BackgroundTaskEvent::Finished {
@@ -50,7 +55,7 @@ pub(super) fn apply_background_task_event(
             effect.wake_candidate = !matches!(status, BackgroundTaskStatus::Stopped);
             app.reduce(AppAction::Agent(deferred_tool_result(
                 id,
-                summary,
+                sanitize_background_output(&summary),
                 if matches!(status, BackgroundTaskStatus::Stopped) {
                     crate::output::ToolExecutionStatus::Interrupted
                 } else if success {
@@ -84,7 +89,7 @@ pub(super) fn apply_background_task_snapshot(
     if !task.tail.is_empty() {
         app.reduce(AppAction::Agent(UiEvent::ToolOutput {
             id: tool_call_id.clone(),
-            output: task.tail.clone(),
+            output: sanitize_background_output(&task.tail),
             updated_at: Instant::now(),
         }));
     }
@@ -93,7 +98,7 @@ pub(super) fn apply_background_task_snapshot(
         effect.wake_candidate = !matches!(task.status, BackgroundTaskStatus::Stopped);
         app.reduce(AppAction::Agent(deferred_tool_result(
             tool_call_id.clone(),
-            task.detail(),
+            sanitize_background_output(&task.detail()),
             if matches!(task.status, BackgroundTaskStatus::Stopped) {
                 crate::output::ToolExecutionStatus::Interrupted
             } else if task.status.is_success() {
@@ -155,7 +160,7 @@ pub(super) fn apply_terminal_event(
             effect.wake_candidate = !matches!(status, TerminalStatus::Stopped);
             app.reduce(AppAction::Agent(deferred_tool_result(
                 id,
-                summary,
+                sanitize_background_output(&summary),
                 if matches!(status, TerminalStatus::Stopped) {
                     crate::output::ToolExecutionStatus::Interrupted
                 } else if success {

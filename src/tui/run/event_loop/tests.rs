@@ -10384,3 +10384,61 @@ async fn shutdown_drain_stays_bounded_when_a_spawn_ignores_cancellation() {
     );
     drain_task.abort();
 }
+
+#[test]
+fn background_output_is_sanitized_before_transcript_capture() {
+    let mut app = app();
+    app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        id: "attached".to_string(),
+        name: "bash".to_string(),
+        arguments: r#"{"command":"echo output","run_in_background":true}"#.to_string(),
+        started_at: Instant::now(),
+        started_at_ms: crate::util::time::now_ms(),
+    }));
+    let token = format!("ghp_{}", "a".repeat(40));
+    let raw = format!("{}\x1b[31m{}", &token[..12], &token[12..]);
+    for tail in [&raw[..8], raw.as_str()] {
+        apply_background_task_event(
+            &mut app,
+            BackgroundTaskEvent::Output {
+                task_id: "bg-redact".to_string(),
+                tool_call_id: Some("orphan".to_string()),
+                tail: tail.to_string(),
+                version: 1,
+            },
+        );
+    }
+    apply_background_task_event(
+        &mut app,
+        BackgroundTaskEvent::Finished {
+            task_id: "bg-redact".to_string(),
+            tool_call_id: Some("orphan".to_string()),
+            status: BackgroundTaskStatus::Succeeded,
+            summary: raw.clone(),
+            success: true,
+            version: 2,
+            finished_at_ms: None,
+        },
+    );
+    apply_background_task_snapshot(
+        &mut app,
+        &background_task_snapshot(
+            "bg-redact",
+            BackgroundTaskStatus::Stopped,
+            Some("attached"),
+            &raw,
+        ),
+    );
+    let activity = app.tool_activity("attached").expect("attached tool");
+    assert!(
+        activity
+            .result
+            .as_deref()
+            .expect("result")
+            .contains("[REDACTED:GitHub token]")
+    );
+    let captured = format!("{:?}", app.transcript.shared_items());
+    assert!(!captured.contains(&token));
+    assert!(!captured.contains(&token[12..]));
+    assert!(captured.contains("[REDACTED:GitHub token]"));
+}
