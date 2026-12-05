@@ -755,3 +755,56 @@ impl BonsaiTool for FakeNamed {
         Ok(ToolOutput::Text(String::new()))
     }
 }
+
+#[tokio::test]
+async fn unreadable_disable_list_defers_connections_and_reports_the_path() {
+    for include_project in [true, false] {
+        let root = tempfile::TempDir::new().expect("root");
+        let home = tempfile::TempDir::new().expect("home");
+        let mut config = crate::config::Config::empty();
+        config.layers.include_project = include_project;
+        config.layers.bonsai_home = home.path().to_path_buf();
+        config.mcp_servers.insert(
+            "github".to_string(),
+            (
+                fake_server_config(DeclaredCapabilities::default(), Vec::new()),
+                ConfigSource::Global,
+            ),
+        );
+        let list = if include_project {
+            disabled::project_path(root.path())
+        } else {
+            disabled::global_path(home.path())
+        };
+        std::fs::create_dir_all(list.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&list, [0xff]).expect("invalid UTF-8 list");
+        let extensions = Arc::new(ExtensionRegistry::new());
+        let (hub, tools) = McpHub::connect_and_discover(
+            &config,
+            McpRuntime::new(
+                gate_with(
+                    PermissionManager::memory_only_mcp(),
+                    Arc::new(InteractionService::noninteractive()),
+                ),
+                extensions.clone(),
+                crate::sandbox::CommandSandbox::disabled(),
+                root.path().to_path_buf(),
+                crate::session::CredentialStore::with_home(home.path()),
+                crate::session::CredentialPersistence::File,
+            ),
+        )
+        .await;
+        assert!(
+            hub.server_names().is_empty(),
+            "connections must be deferred"
+        );
+        assert!(tools.is_empty());
+        let statuses = extensions.snapshot();
+        assert_eq!(statuses.len(), 1);
+        let ExtensionState::Failed { error } = &statuses[0].state else {
+            panic!("disable-list error must be visible");
+        };
+        assert!(error.contains(list.to_str().expect("path")));
+        assert!(error.contains("UTF-8") || error.contains("utf-8"));
+    }
+}

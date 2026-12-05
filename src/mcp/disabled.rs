@@ -13,7 +13,7 @@
 //!
 //! The format is the same one-name-per-line list as a resource `.disabled`
 //! file (blank lines and `#` comments ignored), so
-//! [`crate::resource::discovery::read_disabled_file`] and
+//! [`crate::resource::discovery::try_read_disabled_file`] and
 //! [`crate::resource::discovery::set_disabled_in_file`] do the parsing and the
 //! atomic rewrite.
 
@@ -21,7 +21,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::config::ConfigSource;
-use crate::resource::discovery::{read_disabled_file, set_disabled_in_file};
+use crate::resource::discovery::{set_disabled_in_file, try_read_disabled_file};
+use anyhow::Context;
 
 /// The file name inside each scope root.
 const FILE_NAME: &str = "mcp.disabled";
@@ -42,19 +43,30 @@ pub(crate) fn project_path(project_root: &Path) -> PathBuf {
 /// `include_project` drops the repository's own list while the workspace is
 /// untrusted — the same boundary `disabled_names_global_only` applies to
 /// resources.
-pub(crate) fn disabled_servers(
+/// # Errors
+///
+/// Returns the affected list's path and read error when its contents are unknown.
+pub(crate) fn try_disabled_servers(
     project_root: &Path,
     bonsai_home: &Path,
     include_project: bool,
-) -> BTreeSet<String> {
+) -> anyhow::Result<BTreeSet<String>> {
     let mut disabled = BTreeSet::new();
     if include_project {
-        disabled.extend(read_disabled_file(&project_path(project_root)));
+        let path = project_path(project_root);
+        disabled.extend(
+            try_read_disabled_file(&path)
+                .with_context(|| format!("Failed to read MCP disable list {}", path.display()))?,
+        );
     }
     if !bonsai_home.as_os_str().is_empty() {
-        disabled.extend(read_disabled_file(&global_path(bonsai_home)));
+        let path = global_path(bonsai_home);
+        disabled.extend(
+            try_read_disabled_file(&path)
+                .with_context(|| format!("Failed to read MCP disable list {}", path.display()))?,
+        );
     }
-    disabled
+    Ok(disabled)
 }
 
 /// The list a persistable disable of a server declared in `source` belongs to.
@@ -84,6 +96,15 @@ pub(crate) fn path_for_source(
 /// Propagates filesystem and UTF-8 errors from the list rewrite.
 pub(crate) fn set_disabled(path: &Path, name: &str, disable: bool) -> std::io::Result<bool> {
     set_disabled_in_file(path, name, disable)
+}
+
+#[cfg(test)]
+pub(crate) fn disabled_servers(
+    project_root: &Path,
+    bonsai_home: &Path,
+    include_project: bool,
+) -> BTreeSet<String> {
+    try_disabled_servers(project_root, bonsai_home, include_project).expect("read disable lists")
 }
 
 #[cfg(test)]

@@ -201,11 +201,42 @@ impl McpHub {
         runtime: McpRuntime,
     ) -> (Arc<McpHub>, Vec<Arc<McpTool>>) {
         let project_root = runtime.project_root.clone();
-        let disabled = disabled::disabled_servers(
+        let disabled = disabled::try_disabled_servers(
             &project_root,
             &config.layers.bonsai_home,
             config.layers.include_project,
         );
+        let disabled = match disabled {
+            Ok(disabled) => disabled,
+            Err(error) => {
+                let error = format!("{error:#}");
+                tracing::warn!("{error}");
+                for (name, (server, source)) in &config.mcp_servers {
+                    if server.enabled {
+                        runtime.extensions.upsert(ExtensionStatus {
+                            id: ExtensionId::McpServer(name.clone()),
+                            source: *source,
+                            capabilities: server.declared.clone(),
+                            state: ExtensionState::Failed {
+                                error: error.clone(),
+                            },
+                            detail: "connection deferred until disable lists can be read"
+                                .to_string(),
+                            tools: Vec::new(),
+                        });
+                    }
+                }
+                return (
+                    Arc::new(McpHub {
+                        servers: BTreeMap::new(),
+                        credential_persistence: std::sync::RwLock::new(
+                            runtime.credential_persistence,
+                        ),
+                    }),
+                    Vec::new(),
+                );
+            }
+        };
         let enabled: Vec<(String, McpServerConfig, ConfigSource)> = config
             .mcp_servers
             .iter()

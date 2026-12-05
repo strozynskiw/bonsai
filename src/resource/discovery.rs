@@ -196,12 +196,22 @@ fn names_from_disabled_list(contents: &str) -> BTreeSet<String> {
 /// Read one `.disabled` list from disk. A missing or unreadable file reads as an
 /// empty list — disable lists are optional everywhere they are honored.
 ///
-/// Shared with the MCP persisted-disable list (`crate::mcp::disabled`), which
-/// uses the same one-name-per-line format at its own paths.
+/// Resource discovery tolerates unreadable lists. MCP uses
+/// [`try_read_disabled_file`] to preserve its startup disable boundary.
 pub(crate) fn read_disabled_file(path: &Path) -> BTreeSet<String> {
+    try_read_disabled_file(path).unwrap_or_default()
+}
+
+/// Read an optional disable list, preserving errors other than a missing file.
+///
+/// # Errors
+///
+/// Returns filesystem or UTF-8 errors unless the file is absent.
+pub(crate) fn try_read_disabled_file(path: &Path) -> std::io::Result<BTreeSet<String>> {
     match std::fs::read_to_string(path) {
-        Ok(contents) => names_from_disabled_list(&contents),
-        Err(_) => BTreeSet::new(),
+        Ok(contents) => Ok(names_from_disabled_list(&contents)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(error) => Err(error),
     }
 }
 

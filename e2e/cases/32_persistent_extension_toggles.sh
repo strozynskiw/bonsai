@@ -55,4 +55,24 @@ expect "enabling a startup-disabled server needs a restart" "reconnects on the n
 tui_keys Space
 expect "disabling again updates the row without a handle" "regression  disabled  persisted"
 grep -Fxq regression "$E2E_BONSAI_HOME/mcp.disabled" || _fail "second disable was not saved"
+tui_keys q
+tx send-keys -t "$E2E_SESSION" "/quit" Enter
+for _ in {1..60}; do
+  tui_alive || break
+  sleep 0.1
+done
+if tui_alive; then
+  _fail "second launch did not exit"
+  e2e_done
+fi
+
+python3 - "$E2E_BONSAI_HOME/mcp.disabled" <<'PYTHON'
+import pathlib, sys
+pathlib.Path(sys.argv[1]).write_bytes(bytes([255]))
+PYTHON
+tui_start 170 50 || e2e_done
+tui_keys "/mcp" Enter
+expect "unreadable disable list leaves the app usable" "MCP Servers"
+expect "disable-list failure is visible" "Failed to read MCP disable list"
+expect "failure identifies the affected list" "mcp.disabled"
 e2e_done

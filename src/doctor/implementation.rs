@@ -301,7 +301,11 @@ pub(crate) async fn collect_standalone(
     } else {
         crate::config::load_without_project_config(project_root, &home_dir)
     };
-    let disabled = crate::mcp::disabled::disabled_servers(project_root, &home_dir, trusted);
+    let disabled = crate::mcp::disabled::try_disabled_servers(project_root, &home_dir, trusted)
+        .unwrap_or_else(|error| {
+            tracing::warn!("MCP probes deferred: {error:#}");
+            config.mcp_servers.keys().cloned().collect()
+        });
 
     let catalog_result =
         crate::model_catalog::load_catalog_from_home_and_project(&home_dir, Some(project_root));
