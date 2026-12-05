@@ -5,3 +5,5 @@ pub mod plan;
 pub mod sidebar;
 pub mod syntax;
 pub mod transcript;
+
+mod text;
