@@ -738,42 +738,21 @@ impl Agent {
     pub(in crate::agent) fn preexecution_read_reuses(
         &self,
         tool_calls: &[ToolCall],
+        records: &[crate::tool::read_evidence::ReadEvidenceRecord],
     ) -> HashMap<String, PrecomputedReadReuse> {
-        let records = self.read_evidence_snapshot();
         let mut reuses = HashMap::new();
         for tool_call in tool_calls {
             if self.read_follows_compact_reuse(tool_call) {
                 continue;
             }
-            let Some(requested) = requested_read_interval(tool_call, &self.project_root, &records)
+            let Some(requested) = requested_read_interval(tool_call, &self.project_root, records)
             else {
                 continue;
             };
-            if self.live_read_reuse_pointer_covers(&requested, &records) {
+            if self.live_read_reuse_pointer_covers(&requested, records) {
                 continue;
             }
-            let mut observations = records
-                .iter()
-                .filter(|record| {
-                    record.provenance == crate::tool::read_evidence::ReadProvenance::ParentVisible
-                        && record.target_live
-                        && !record.target_stubbed
-                        && record.evidence.observation_is_current()
-                        && record.evidence.observation().canonical_path()
-                            == requested.canonical_path
-                })
-                .filter_map(|record| {
-                    let call_id = record.target_tool_call_id.as_ref()?;
-                    let window = record.evidence.observation().window();
-                    Some(VisibleReadInterval {
-                        call_id: call_id.clone(),
-                        start: window.start_line,
-                        end: window.end_line?,
-                        visible_chars: record.evidence.observation().visible_chars(),
-                    })
-                })
-                .collect::<Vec<_>>();
-            observations.sort_unstable_by_key(|observation| observation.start);
+            let observations = visible_read_intervals(records, &requested.canonical_path);
             if observations.is_empty() {
                 continue;
             }
@@ -845,8 +824,8 @@ impl Agent {
     pub(in crate::agent) fn preexecution_read_deltas(
         &self,
         tool_calls: &[ToolCall],
+        records: &[crate::tool::read_evidence::ReadEvidenceRecord],
     ) -> HashMap<String, PrecomputedReadDelta> {
-        let records = self.read_evidence_snapshot();
         let mut deltas = HashMap::new();
         for tool_call in tool_calls {
             if self.read_follows_compact_reuse(tool_call) {
@@ -877,35 +856,14 @@ impl Agent {
                 // same request into a delta would discard that guidance.
                 continue;
             }
-            let Some(requested) = requested_read_interval(tool_call, &self.project_root, &records)
+            let Some(requested) = requested_read_interval(tool_call, &self.project_root, records)
             else {
                 continue;
             };
-            if self.live_read_reuse_pointer_covers(&requested, &records) {
+            if self.live_read_reuse_pointer_covers(&requested, records) {
                 continue;
             }
-            let mut observations = records
-                .iter()
-                .filter(|record| {
-                    record.provenance == crate::tool::read_evidence::ReadProvenance::ParentVisible
-                        && record.target_live
-                        && !record.target_stubbed
-                        && record.evidence.observation_is_current()
-                        && record.evidence.observation().canonical_path()
-                            == requested.canonical_path
-                })
-                .filter_map(|record| {
-                    let call_id = record.target_tool_call_id.as_ref()?;
-                    let window = record.evidence.observation().window();
-                    Some(VisibleReadInterval {
-                        call_id: call_id.clone(),
-                        start: window.start_line,
-                        end: window.end_line?,
-                        visible_chars: record.evidence.observation().visible_chars(),
-                    })
-                })
-                .collect::<Vec<_>>();
-            observations.sort_unstable_by_key(|observation| observation.start);
+            let observations = visible_read_intervals(records, &requested.canonical_path);
             let merged = merged_visible_intervals(&observations);
             let uncovered = uncovered_intervals(requested.start, requested.end, &merged);
             let [uncovered] = uncovered.as_slice() else {
@@ -1501,4 +1459,32 @@ fn estimated_stub_tokens(message: &ChatCompletionRequestMessage) -> usize {
         .map(|value| message_content_text(&value).chars().count())
         .unwrap_or(0)
         .div_ceil(4)
+}
+
+fn visible_read_intervals(
+    records: &[crate::tool::read_evidence::ReadEvidenceRecord],
+    canonical_path: &Path,
+) -> Vec<VisibleReadInterval> {
+    let mut observations = records
+        .iter()
+        .filter(|record| {
+            record.provenance == crate::tool::read_evidence::ReadProvenance::ParentVisible
+                && record.target_live
+                && !record.target_stubbed
+                && record.evidence.observation_is_current()
+                && record.evidence.observation().canonical_path() == canonical_path
+        })
+        .filter_map(|record| {
+            let call_id = record.target_tool_call_id.as_ref()?;
+            let window = record.evidence.observation().window();
+            Some(VisibleReadInterval {
+                call_id: call_id.clone(),
+                start: window.start_line,
+                end: window.end_line?,
+                visible_chars: record.evidence.observation().visible_chars(),
+            })
+        })
+        .collect::<Vec<_>>();
+    observations.sort_unstable_by_key(|observation| observation.start);
+    observations
 }
