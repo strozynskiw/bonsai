@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::{self, Write};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -540,39 +541,75 @@ async fn fetch_models_dev_catalog(
         })
 }
 
+/// Atomically replace one catalog file, cleaning up staging data on failure.
+///
+/// # Errors
+///
+/// Returns contextual directory, metadata, staging-write or replacement errors.
 pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<(), CatalogError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| CatalogError::CreateDir {
-            path: parent.to_path_buf(),
-            source: err,
-        })?;
-    }
-
-    let temp_path = temp_path_for(path);
-    fs::write(&temp_path, content).map_err(|err| CatalogError::WriteFile {
-        path: temp_path.clone(),
-        source: err,
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|source| CatalogError::CreateDir {
+        path: parent.to_path_buf(),
+        source,
     })?;
-    fs::rename(&temp_path, path).map_err(|err| CatalogError::RenameFile {
-        path: path.to_path_buf(),
-        temp_path,
-        source: err,
-    })
-}
-
-fn temp_path_for(path: &Path) -> PathBuf {
-    let file_name = path
-        .file_name()
-        .map(|value| value.to_string_lossy())
-        .unwrap_or_else(|| MODELS_DEV_CACHE_FILE.into());
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    path.with_file_name(format!(
-        ".{file_name}.tmp-{}-{timestamp}",
-        std::process::id()
-    ))
+    let existing_permissions = match fs::metadata(path) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(source) => {
+            return Err(CatalogError::ReadFile {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".bonsai-catalog-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Match ordinary file creation's permissions and umask for new catalog files.
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut temporary = builder
+        .tempfile_in(parent)
+        .map_err(|source| CatalogError::WriteFile {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let temp_path = temporary.path().to_path_buf();
+    if let Some(permissions) = existing_permissions {
+        temporary
+            .as_file()
+            .set_permissions(permissions)
+            .map_err(|source| CatalogError::WriteFile {
+                path: temp_path.clone(),
+                source,
+            })?;
+    }
+    temporary
+        .write_all(content.as_bytes())
+        .map_err(|source| CatalogError::WriteFile {
+            path: temp_path.clone(),
+            source,
+        })?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|source| CatalogError::WriteFile {
+            path: temp_path.clone(),
+            source,
+        })?;
+    temporary
+        .persist(path)
+        .map_err(|error| CatalogError::RenameFile {
+            path: path.to_path_buf(),
+            temp_path,
+            source: error.error,
+        })?;
+    Ok(())
 }
 
 fn read_toml_sources(dir: &Path) -> Result<Vec<OwnedTomlSource>, CatalogError> {
@@ -699,6 +736,39 @@ mod tests {
 
     fn model_id(value: &str) -> ModelId {
         value.parse().unwrap()
+    }
+
+    #[test]
+    fn atomic_write_cleans_staging_file_after_failed_replacement() {
+        let root = tempfile::TempDir::new().unwrap();
+        let destination = root.path().join("catalog.json");
+        fs::create_dir(&destination).unwrap();
+        let error = atomic_write(&destination, "new metadata").unwrap_err();
+        assert!(matches!(error, CatalogError::RenameFile { .. }));
+        assert!(destination.is_dir());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_permissions_and_uses_normal_creation_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::TempDir::new().unwrap();
+        let control = root.path().join("control");
+        fs::write(&control, "control").unwrap();
+        let destination = root.path().join("catalog.json");
+        atomic_write(&destination, "first").unwrap();
+        assert_eq!(
+            fs::metadata(&destination).unwrap().permissions().mode(),
+            fs::metadata(&control).unwrap().permissions().mode()
+        );
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o600)).unwrap();
+        atomic_write(&destination, "second").unwrap();
+        assert_eq!(
+            fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read_to_string(destination).unwrap(), "second");
     }
 
     #[test]
