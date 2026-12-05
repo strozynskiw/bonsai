@@ -86,7 +86,7 @@ config-file editing required:
    that agent turn succeeds, so a provider or task failure can be corrected
    and retried.
 
-Press `S` on the first screen to skip the wizard and use the current defaults.
+Press `S` at any step to skip the wizard and keep your current settings.
 Set up a provider later with `/authorize` or `/wizard`, and change preferences
 with `/settings`. A workspace awaiting a trust decision stays restricted and
 can prompt separately the next time you launch Bonsai.

@@ -532,15 +532,12 @@ pub(super) async fn handle_runtime_action(
 }
 
 async fn skip_first_run(app: &mut AppState, storage: &Storage) {
-    use crate::onboarding::{FirstRunCheckpoint, FirstRunStep};
+    use crate::onboarding::FirstRunCheckpoint;
     use crate::tui::event::WizardModal;
 
     if !matches!(
         app.modal,
-        Some(ModalKind::Wizard(WizardModal::Onboarding {
-            step: FirstRunStep::CredentialStorage,
-            ..
-        }))
+        Some(ModalKind::Wizard(WizardModal::Onboarding { .. }))
     ) {
         return;
     }
@@ -552,6 +549,11 @@ async fn skip_first_run(app: &mut AppState, storage: &Storage) {
             app.first_run_step = None;
             app.reduce(AppAction::CloseModal);
             app.reduce(AppAction::SetFocus(Focus::Input));
+            push_command_message(
+                app,
+                CommandOutputKind::Status,
+                "Setup skipped. Use /authorize and /model to configure a provider later.",
+            );
         }
         Err(error) => push_command_message(
             app,
@@ -3605,8 +3607,7 @@ mod tests {
 
         let fixture = crate::storage::test_utils::TestStorage::new().await;
         let mut app = crate::tui::test_utils::app();
-        open_first_run_step(&mut app, FirstRunStep::CredentialStorage);
-        app.reduce(AppAction::OnboardingMove(1));
+        open_first_run_step(&mut app, FirstRunStep::Provider);
 
         skip_first_run(&mut app, &fixture.storage).await;
 

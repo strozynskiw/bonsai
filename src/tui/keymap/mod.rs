@@ -47,10 +47,8 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         return KeyIntent::Noop;
     }
 
-    if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::Onboarding { step, .. })) =
-        &app.modal
-    {
-        return map_onboarding_key(key, *step);
+    if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::Onboarding { .. })) = &app.modal {
+        return map_onboarding_key(key);
     }
 
     if let Some(modal) = app.modal.as_ref()
@@ -3875,7 +3873,10 @@ mod tests {
                 cursor: 0,
             },
         ));
-        assert!(matches!(map_key(skip, &app), KeyIntent::Noop));
+        assert!(matches!(
+            map_key(skip, &app),
+            KeyIntent::Action(AppAction::OnboardingSkip)
+        ));
     }
 
     #[test]

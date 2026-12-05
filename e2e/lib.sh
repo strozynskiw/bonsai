@@ -112,7 +112,7 @@ tui_start() {
   # A pristine state root opens onboarding. Surface tests exercise the chat,
   # so take its documented "later" path instead of seeding private state.
   if wait_for "Welcome to Bonsai|$ready" "$E2E_STARTUP_WAIT"; then
-    if tui_text | grep -qaF "Welcome to Bonsai"; then
+    if [[ "${E2E_KEEP_ONBOARDING:-0}" != "1" ]] && tui_text | grep -qaF "Welcome to Bonsai"; then
       tx send-keys -t "$E2E_SESSION" Escape
     fi
   fi

@@ -37,7 +37,7 @@ pub(super) fn render_onboarding(
     if step != FirstRunStep::CredentialStorage {
         lines.push(Line::default());
     }
-    lines.push(super::common::footer_hint_line(onboarding_hints(step)));
+    lines.push(super::common::footer_hint_line(ONBOARDING_HINTS));
 
     let show_tree = inner.width >= TREE_MIN_WIDTH + CONTENT_MIN_WIDTH
         && inner.height > crate::tui::widgets::bonsai::MIN_AREA.1;
@@ -421,11 +421,11 @@ mod tests {
     }
 
     #[test]
-    fn skip_is_visible_on_the_first_step_at_small_terminal_sizes() {
+    fn skip_is_visible_when_starting_or_resuming_setup() {
         assert!(
             rendered_at_size(FirstRunStep::CredentialStorage, 0, 50, 12).contains("S skip setup")
         );
-        assert!(!rendered(FirstRunStep::Provider, 0).contains("S skip setup"));
+        assert!(rendered(FirstRunStep::Provider, 0).contains("S skip setup"));
     }
 
     #[test]
