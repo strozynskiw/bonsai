@@ -845,195 +845,16 @@ pub(super) fn apply_range_selection(
         return line.clone();
     }
 
-    let mut out = Vec::new();
-    let mut cursor = 0usize;
-    for span in &line.spans {
-        use unicode_segmentation::UnicodeSegmentation;
-        let graphemes = span.content.as_ref().graphemes(true).collect::<Vec<_>>();
-        let span_len = graphemes.len();
-        let span_start = cursor;
-        let span_end = cursor + span_len;
-        push_span_segment(
-            &mut out,
-            &graphemes,
-            0,
-            local_start.saturating_sub(span_start),
-            span.style,
-        );
-
-        let selected_start = local_start.saturating_sub(span_start).min(span_len);
-        let selected_end = local_end.saturating_sub(span_start).min(span_len);
-        let selected_style = span
-            .style
-            .patch(theme::selection_block(theme::palette().text));
-        push_span_segment(
-            &mut out,
-            &graphemes,
-            selected_start,
-            selected_end,
-            selected_style,
-        );
-
-        let unselected_start = local_end.saturating_sub(span_start).min(span_len);
-        push_span_segment(&mut out, &graphemes, unselected_start, span_len, span.style);
-        cursor = span_end;
-    }
-
-    Line::from(out)
+    super::super::text::style_grapheme_range(
+        line,
+        local_start..local_end,
+        theme::selection_block(theme::palette().text),
+    )
 }
 
-pub(super) fn push_span_segment(
-    out: &mut Vec<Span<'static>>,
-    graphemes: &[&str],
-    start: usize,
-    end: usize,
-    style: Style,
-) {
-    let start = start.min(graphemes.len());
-    let end = end.min(graphemes.len());
-    if start >= end {
-        return;
-    }
-    let text = graphemes[start..end].concat();
-    if text.is_empty() {
-        return;
-    }
-    if let Some(last) = out.last_mut()
-        && last.style == style
-    {
-        last.content.to_mut().push_str(&text);
-        return;
-    }
-    out.push(Span::styled(text, style));
-}
-
-/// Wraps a single line to fit within `width` display cells. CJK and emoji
-/// characters count as 2 cells (matching their terminal width), and a wide
-/// character is never split across lines. Style runs are preserved so the
-/// resulting wrapped lines keep their original styling.
+/// Wrap a card line without splitting graphemes or dropping its span styles.
 pub(super) fn wrap_card_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
-    if line.spans.is_empty() {
-        return vec![line.clone()];
-    }
-    let total = rendered_line_width(line);
-    if total <= width {
-        return vec![line.clone()];
-    }
-
-    // Flatten the line's content into (text, style) runs so we can re-slice
-    // it across wrap boundaries while keeping style attributes.
-    struct Run {
-        text: String,
-        style: Style,
-    }
-    let mut runs: Vec<Run> = Vec::new();
-    for span in &line.spans {
-        if span.content.is_empty() {
-            continue;
-        }
-        if let Some(last) = runs.last_mut()
-            && last.style == span.style
-        {
-            last.text.push_str(span.content.as_ref());
-        } else {
-            runs.push(Run {
-                text: span.content.to_string(),
-                style: span.style,
-            });
-        }
-    }
-
-    // For each run, build a (char_index, run_index, cell_width) tuple so
-    // we can map a cell range back to runs.
-    struct Cell {
-        run: usize,
-        ch: char,
-        width: usize,
-    }
-    let cells: Vec<Cell> = runs
-        .iter()
-        .enumerate()
-        .flat_map(|(run_index, run)| {
-            run.text.chars().map(move |ch| Cell {
-                run: run_index,
-                width: ch.width().unwrap_or(0),
-                ch,
-            })
-        })
-        .collect();
-
-    let mut out: Vec<Line<'static>> = Vec::new();
-    let mut cursor = 0usize;
-    while cursor < cells.len() {
-        let mut line_end = cursor;
-        let mut line_width = 0usize;
-        let mut last_break: Option<usize> = None;
-        while line_end < cells.len() {
-            let cell = &cells[line_end];
-            if cell.width > width {
-                // A single cell is wider than the line. Emit what we have so
-                // far (if any) then break right before the wide cell.
-                break;
-            }
-            if line_width + cell.width > width {
-                break;
-            }
-            line_width += cell.width;
-            if ch_is_breakable_whitespace(cell.ch) {
-                // +1 reserves room for the space itself when we slice it off.
-                last_break = Some(line_end + 1);
-            }
-            line_end += 1;
-        }
-
-        if line_end == cursor {
-            // The cell at `cursor` does not fit; place it alone and advance.
-            line_end = cursor + 1;
-            last_break = None;
-        }
-
-        // Break on whitespace only when the segment actually overflowed;
-        // a remainder that fits in full must not be split at its last space.
-        let overflowed = line_end < cells.len();
-        let slice_end = match last_break {
-            Some(break_at) if overflowed && break_at < line_end => break_at,
-            _ => line_end,
-        };
-
-        let mut spans: Vec<Span<'static>> = Vec::new();
-        let mut current_run = usize::MAX;
-        let mut current_text = String::new();
-        for cell in &cells[cursor..slice_end] {
-            if cell.run != current_run {
-                if !current_text.is_empty() {
-                    let style = runs[current_run].style;
-                    spans.push(Span::styled(current_text, style));
-                }
-                current_run = cell.run;
-                current_text = String::new();
-            }
-            current_text.push(cell.ch);
-        }
-        if !current_text.is_empty() {
-            let style = runs[current_run].style;
-            spans.push(Span::styled(current_text, style));
-        }
-        out.push(Line::from(spans));
-
-        // Skip the leading whitespace on the next line if we broke on a space.
-        cursor = slice_end;
-        if cursor < cells.len() && cells[cursor - 1].ch.is_whitespace() {
-            // already consumed it
-        }
-    }
-    if out.is_empty() {
-        out.push(line.clone());
-    }
-    out
-}
-
-pub(super) fn ch_is_breakable_whitespace(ch: char) -> bool {
-    matches!(ch, ' ' | '\t')
+    super::super::text::wrap_styled_line(line, width)
 }
 
 pub(super) fn card_line(
@@ -1079,6 +900,60 @@ pub(super) fn card_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reasoning_preview_offsets_count_joined_emoji_once() {
+        use unicode_segmentation::UnicodeSegmentation;
+        let text = "👨‍👩‍👧‍👦X";
+        let preview = folded_reasoning_preview(text, 2);
+        assert_eq!(preview.rows.len(), 2);
+        assert_eq!(preview.rows[0].1, 0);
+        assert_eq!(preview.rows[1].1, 1);
+        let item = TranscriptItem::ReasoningSummary { text: text.into() };
+        let full = super::super::selection::selection_text_for(&item, 2);
+        for (row, offset) in preview.rows {
+            let visible = row
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>();
+            assert_eq!(
+                full.graphemes(true)
+                    .skip(offset)
+                    .take(line_grapheme_count(&row))
+                    .collect::<String>(),
+                visible
+            );
+        }
+    }
+
+    #[test]
+    fn range_selection_applies_to_an_entire_cross_span_grapheme() {
+        let line = Line::from(vec![
+            Span::styled(
+                "👨‍",
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "👩‍👧‍👦",
+                Style::default()
+                    .fg(Color::Blue)
+                    .add_modifier(Modifier::ITALIC),
+            ),
+            Span::styled("X", Style::default().fg(Color::Green)),
+        ]);
+        assert_eq!(rendered_line_width(&line), 3);
+        let selected = apply_range_selection(&line, ItemSelection::Range { start: 5, end: 6 }, 5);
+        assert_eq!(rendered_line_width(&selected), 3);
+        let selection = theme::selection_block(theme::palette().text);
+        assert_eq!(selected.width(), 3);
+        assert_eq!(selected.spans[0].content, "👨‍👩‍👧‍👦");
+        assert_eq!(
+            selected.spans[0].style,
+            line.spans[0].style.patch(selection)
+        );
+        assert_eq!(selected.spans[1], line.spans[2]);
+    }
 
     #[test]
     fn reasoning_preview_keeps_last_wrapped_rows_and_full_text_offsets() {

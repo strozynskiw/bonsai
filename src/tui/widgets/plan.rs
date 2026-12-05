@@ -5,11 +5,9 @@
 use super::text::wrap_text;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, ScrollbarOrientation, ScrollbarState, Wrap};
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
 use crate::plan::{Finding, PlanDoc, PlanPhase, PlanSection, PlanTask, Severity};
@@ -19,17 +17,6 @@ use crate::tui::widgets::transcript;
 
 const BODY_INDENT: &str = "    ";
 const TASK_MARK_WIDTH: usize = 4; // "[ ] "
-
-struct WrapRun {
-    text: String,
-    style: Style,
-}
-
-struct WrapCell {
-    run: usize,
-    ch: char,
-    width: usize,
-}
 
 pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
     if area.is_empty() {
@@ -527,100 +514,10 @@ fn indent_line(line: Line<'static>, indent: &str) -> Line<'static> {
 }
 
 fn wrap_styled_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
-    if width == 0 || line_width(line) <= width {
-        return vec![line.clone()];
+    if width == 0 {
+        return vec![super::text::normalize_styled_line(line)];
     }
-
-    let mut runs: Vec<WrapRun> = Vec::new();
-    for span in &line.spans {
-        if span.content.is_empty() {
-            continue;
-        }
-        if let Some(last) = runs.last_mut()
-            && last.style == span.style
-        {
-            last.text.push_str(span.content.as_ref());
-        } else {
-            runs.push(WrapRun {
-                text: span.content.to_string(),
-                style: span.style,
-            });
-        }
-    }
-
-    let cells = runs
-        .iter()
-        .enumerate()
-        .flat_map(|(run_index, run)| {
-            run.text.chars().map(move |ch| WrapCell {
-                run: run_index,
-                ch,
-                width: ch.width().unwrap_or(0),
-            })
-        })
-        .collect::<Vec<_>>();
-
-    let mut out = Vec::new();
-    let mut cursor = 0usize;
-    while cursor < cells.len() {
-        let mut line_end = cursor;
-        let mut current_width = 0usize;
-        let mut last_break = None;
-        while line_end < cells.len() {
-            let cell = &cells[line_end];
-            if current_width + cell.width > width {
-                break;
-            }
-            current_width += cell.width;
-            if matches!(cell.ch, ' ' | '\t') {
-                last_break = Some(line_end + 1);
-            }
-            line_end += 1;
-        }
-
-        if line_end == cursor {
-            line_end = cursor + 1;
-            last_break = None;
-        }
-
-        let overflowed = line_end < cells.len();
-        let slice_end = match last_break {
-            Some(break_at) if overflowed && break_at < line_end => break_at,
-            _ => line_end,
-        };
-
-        out.push(line_from_cells(&cells[cursor..slice_end], &runs));
-        cursor = slice_end;
-    }
-
-    if out.is_empty() {
-        vec![Line::from("")]
-    } else {
-        out
-    }
-}
-
-fn line_from_cells(cells: &[WrapCell], runs: &[WrapRun]) -> Line<'static> {
-    let mut spans = Vec::new();
-    let mut current_run = usize::MAX;
-    let mut current_text = String::new();
-
-    for cell in cells {
-        if cell.run != current_run {
-            if !current_text.is_empty() {
-                let style = runs[current_run].style;
-                spans.push(Span::styled(current_text, style));
-            }
-            current_run = cell.run;
-            current_text = String::new();
-        }
-        current_text.push(cell.ch);
-    }
-    if !current_text.is_empty() {
-        let style = runs[current_run].style;
-        spans.push(Span::styled(current_text, style));
-    }
-    Line::from(spans)
+    super::text::wrap_styled_line(line, width)
 }
 
 fn display_width(text: &str) -> usize {
@@ -628,10 +525,7 @@ fn display_width(text: &str) -> usize {
 }
 
 fn line_width(line: &Line<'static>) -> usize {
-    line.spans
-        .iter()
-        .map(|span| display_width(span.content.as_ref()))
-        .sum()
+    display_width(&line_text(line))
 }
 
 fn canvas_plain_lines(app: &AppState, content_width: usize) -> Vec<String> {
@@ -649,10 +543,7 @@ fn line_text(line: &Line<'static>) -> String {
 }
 
 fn line_grapheme_count(line: &Line<'static>) -> usize {
-    line.spans
-        .iter()
-        .map(|span| span.content.graphemes(true).count())
-        .sum()
+    line_text(line).graphemes(true).count()
 }
 
 fn grapheme_at_visual_column(
@@ -714,47 +605,11 @@ fn apply_selection_to_lines(
 }
 
 fn select_line_range(line: &Line<'static>, from: usize, to: usize) -> Line<'static> {
-    let mut spans = Vec::new();
-    let mut cursor = 0usize;
-    for span in &line.spans {
-        let text = span.content.as_ref();
-        let span_len = text.graphemes(true).count();
-        let span_start = cursor;
-        let span_end = cursor + span_len;
-        if to <= span_start || from >= span_end {
-            spans.push(span.clone());
-        } else {
-            let selected_from = from.saturating_sub(span_start);
-            let selected_to = (to.saturating_sub(span_start)).min(span_len);
-            push_plan_selection_spans(&mut spans, text, span.style, selected_from, selected_to);
-        }
-        cursor = span_end;
-    }
-    Line::from(spans)
-}
-
-fn push_plan_selection_spans(
-    spans: &mut Vec<Span<'static>>,
-    text: &str,
-    style: Style,
-    selected_from: usize,
-    selected_to: usize,
-) {
-    let before = grapheme_slice(text, 0, selected_from);
-    if !before.is_empty() {
-        spans.push(Span::styled(before, style));
-    }
-    let selected = grapheme_slice(text, selected_from, selected_to);
-    if !selected.is_empty() {
-        spans.push(Span::styled(
-            selected,
-            style.patch(theme::selection_block(theme::palette().text)),
-        ));
-    }
-    let after = grapheme_slice(text, selected_to, text.graphemes(true).count());
-    if !after.is_empty() {
-        spans.push(Span::styled(after, style));
-    }
+    super::text::style_grapheme_range(
+        line,
+        from..to,
+        theme::selection_block(theme::palette().text),
+    )
 }
 
 fn grapheme_slice(text: &str, from: usize, to: usize) -> String {
@@ -899,6 +754,44 @@ fn padded_cell(text: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::style::Style;
+
+    #[test]
+    fn plan_coordinates_and_selection_keep_cross_span_emoji_whole() {
+        let line = Line::from(vec![
+            Span::styled(
+                "👨‍",
+                Style::default().add_modifier(ratatui::style::Modifier::BOLD),
+            ),
+            Span::styled(
+                "👩‍👧‍👦",
+                Style::default().add_modifier(ratatui::style::Modifier::ITALIC),
+            ),
+            Span::raw("X"),
+        ]);
+        assert_eq!(line_width(&line), 3);
+        assert_eq!(line_grapheme_count(&line), 2);
+        let selected = select_line_range(&line, 0, 1);
+        assert_eq!(rendered(std::slice::from_ref(&selected)), vec!["👨‍👩‍👧‍👦X"]);
+        assert_eq!(
+            selected.spans[0].style,
+            line.spans[0]
+                .style
+                .patch(theme::selection_block(theme::palette().text))
+        );
+        assert_eq!(selected.width(), 3);
+        assert_eq!(selected.spans[0].content, "👨‍👩‍👧‍👦");
+        assert_eq!(selected.spans[1], line.spans[2]);
+        let zero_width = wrap_styled_line(&line, 0);
+        assert_eq!(zero_width[0].width(), 3);
+    }
+
+    #[test]
+    fn zero_width_plan_wrap_preserves_the_original_styled_line() {
+        let line = Line::from(vec![Span::raw("👨‍👩‍👧‍👦"), Span::raw("X")]);
+        assert_eq!(wrap_styled_line(&line, 0), vec![line.clone()]);
+        assert_eq!(rendered(&wrap_styled_line(&line, 2)), vec!["👨‍👩‍👧‍👦", "X"]);
+    }
 
     fn app() -> AppState {
         AppState::new(

@@ -1,3 +1,6 @@
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -65,4 +68,277 @@ fn split_long_word(word: &str, width: usize) -> Vec<String> {
 
 fn display_width(text: &str) -> usize {
     UnicodeWidthStr::width(text)
+}
+
+/// Keep style boundaries only between complete graphemes. A grapheme spanning
+/// several original spans takes its leading span's style so Ratatui renders it
+/// as one indivisible symbol.
+pub(super) fn normalize_styled_line(line: &Line<'static>) -> Line<'static> {
+    let styled = StyledText::from_line(line);
+    if styled.needs_normalization {
+        styled.line_for_range(line, 0..styled.graphemes.len())
+    } else {
+        line.clone()
+    }
+}
+
+/// Wrap styled text at grapheme boundaries, retaining whitespace and styles at
+/// valid grapheme boundaries. A grapheme wider than the target gets its own row.
+pub(super) fn wrap_styled_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+    let styled = StyledText::from_line(line);
+    if display_width(&styled.text) <= width {
+        return if styled.needs_normalization {
+            vec![styled.line_for_range(line, 0..styled.graphemes.len())]
+        } else {
+            vec![line.clone()]
+        };
+    }
+
+    let mut out = Vec::new();
+    let mut cursor = 0;
+    while cursor < styled.graphemes.len() {
+        let mut line_end = cursor;
+        let mut line_width = 0;
+        let mut last_break = None;
+        while line_end < styled.graphemes.len() {
+            let grapheme = &styled.graphemes[line_end];
+            if line_width + grapheme.width > width {
+                break;
+            }
+            line_width += grapheme.width;
+            if matches!(&styled.text[grapheme.bytes.clone()], " " | "\t") {
+                last_break = Some(line_end + 1);
+            }
+            line_end += 1;
+        }
+        if line_end == cursor {
+            line_end += 1;
+            last_break = None;
+        }
+        let slice_end = match last_break {
+            Some(break_at) if line_end < styled.graphemes.len() && break_at < line_end => break_at,
+            _ => line_end,
+        };
+        out.push(styled.line_for_range(line, cursor..slice_end));
+        cursor = slice_end;
+    }
+    out
+}
+
+/// Patch the selected grapheme range, using the same leading-style policy as
+/// wrapping for graphemes whose original style boundary splits a symbol.
+pub(super) fn style_grapheme_range(
+    line: &Line<'static>,
+    range: Range<usize>,
+    selected_style: Style,
+) -> Line<'static> {
+    let styled = StyledText::from_line(line);
+    if range.is_empty() && !styled.needs_normalization {
+        return line.clone();
+    }
+    let mut spans = Vec::new();
+    for (index, grapheme) in styled.graphemes.iter().enumerate() {
+        let style = if range.contains(&index) {
+            grapheme.style.patch(selected_style)
+        } else {
+            grapheme.style
+        };
+        push_span_segment(&mut spans, &styled.text[grapheme.bytes.clone()], style);
+    }
+    styled_line(line, spans)
+}
+
+#[derive(Debug)]
+struct StyledText {
+    text: String,
+    graphemes: Vec<StyledGrapheme>,
+    needs_normalization: bool,
+}
+
+impl StyledText {
+    fn from_line(line: &Line<'static>) -> Self {
+        let text = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        let mut runs = Vec::new();
+        let mut offset = 0;
+        for span in &line.spans {
+            let start = offset;
+            offset += span.content.len();
+            if start < offset {
+                runs.push((start..offset, span.style));
+            }
+        }
+        let mut graphemes = Vec::new();
+        let mut run_index = 0;
+        for (start, grapheme) in text.grapheme_indices(true) {
+            while runs[run_index].0.end <= start {
+                run_index += 1;
+            }
+            graphemes.push(StyledGrapheme {
+                bytes: start..start + grapheme.len(),
+                width: display_width(grapheme),
+                style: runs[run_index].1,
+            });
+        }
+        let needs_normalization = runs.iter().any(|(bytes, _)| {
+            bytes.end < text.len()
+                && graphemes
+                    .binary_search_by_key(&bytes.end, |grapheme| grapheme.bytes.start)
+                    .is_err()
+        });
+        Self {
+            text,
+            graphemes,
+            needs_normalization,
+        }
+    }
+
+    fn line_for_range(&self, template: &Line<'static>, range: Range<usize>) -> Line<'static> {
+        let mut spans = Vec::new();
+        for grapheme in &self.graphemes[range] {
+            push_span_segment(
+                &mut spans,
+                &self.text[grapheme.bytes.clone()],
+                grapheme.style,
+            );
+        }
+        styled_line(template, spans)
+    }
+}
+
+#[derive(Debug)]
+struct StyledGrapheme {
+    bytes: Range<usize>,
+    width: usize,
+    style: Style,
+}
+
+fn styled_line(template: &Line<'static>, spans: Vec<Span<'static>>) -> Line<'static> {
+    let mut line = Line::from(spans).style(template.style);
+    line.alignment = template.alignment;
+    line
+}
+
+fn push_span_segment(out: &mut Vec<Span<'static>>, text: &str, style: Style) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = out.last_mut()
+        && last.style == style
+    {
+        last.content.to_mut().push_str(text);
+    } else {
+        out.push(Span::styled(text.to_string(), style));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::layout::Alignment;
+    use ratatui::style::{Color, Modifier};
+
+    fn texts(lines: &[Line<'static>]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn styled_wrap_keeps_joined_emoji_and_variation_selectors_whole() {
+        for grapheme in ["👨‍👩‍👧‍👦", "☀️", "e\u{301}"] {
+            let input = format!("{grapheme}X");
+            let wrapped = wrap_styled_line(&Line::from(input.clone()), display_width(grapheme));
+            assert_eq!(texts(&wrapped), vec![grapheme.to_string(), "X".to_string()]);
+            assert_eq!(texts(&wrapped).concat(), input);
+        }
+    }
+
+    #[test]
+    fn styled_wrap_keeps_a_grapheme_crossing_style_boundaries_on_one_row() {
+        let first = Style::default().fg(Color::Red);
+        let rest = Style::default().fg(Color::Blue);
+        let suffix = Style::default().fg(Color::Green);
+        let mut line = Line::from(vec![
+            Span::styled("👨‍", first),
+            Span::styled("👩‍👧‍👦", rest),
+            Span::styled("X", suffix),
+        ])
+        .style(Style::default().add_modifier(Modifier::BOLD));
+        line.alignment = Some(Alignment::Right);
+        let wrapped = wrap_styled_line(&line, 2);
+        assert_eq!(texts(&wrapped), vec!["👨‍👩‍👧‍👦", "X"]);
+        assert_eq!(wrapped[0].spans, vec![Span::styled("👨‍👩‍👧‍👦", first)]);
+        assert_eq!(wrapped[1].spans, vec![Span::styled("X", suffix)]);
+        for row in &wrapped {
+            assert_eq!(row.style, line.style);
+            assert_eq!(row.alignment, line.alignment);
+        }
+    }
+
+    #[test]
+    fn styled_graphemes_render_as_single_symbols_across_original_span_boundaries() {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        use ratatui::widgets::{Paragraph, Widget};
+
+        let line = Line::from(vec![
+            Span::styled("👨‍", Style::default().fg(Color::Red)),
+            Span::styled("👩‍👧‍👦", Style::default().fg(Color::Blue)),
+            Span::styled("X", Style::default().fg(Color::Green)),
+        ]);
+        for width in [2, 8] {
+            let wrapped = wrap_styled_line(&line, width);
+            for row in &wrapped {
+                let text = texts(std::slice::from_ref(row)).concat();
+                assert_eq!(row.width(), display_width(&text));
+            }
+            let area = Rect::new(0, 0, width as u16, wrapped.len() as u16);
+            let mut buffer = Buffer::empty(area);
+            Paragraph::new(wrapped).render(area, &mut buffer);
+            assert_eq!(buffer[(0, 0)].symbol(), "👨‍👩‍👧‍👦");
+            assert_eq!(buffer[(0, 0)].fg, Color::Red);
+            let suffix_position = if width == 2 { (0, 1) } else { (2, 0) };
+            assert_eq!(buffer[suffix_position].symbol(), "X");
+            assert_eq!(buffer[suffix_position].fg, Color::Green);
+        }
+        let normalized = normalize_styled_line(&line);
+        assert_eq!(normalized.width(), 3);
+        assert_eq!(
+            normalized.spans[0],
+            Span::styled("👨‍👩‍👧‍👦", Style::default().fg(Color::Red))
+        );
+    }
+
+    #[test]
+    fn styled_wrap_retains_whitespace_and_a_fitting_remainder() {
+        let style = Style::default().fg(Color::Red);
+        let line = Line::from(vec![
+            Span::styled("aaaa ", style),
+            Span::raw("bbbb cccc dddd"),
+        ]);
+        let wrapped = wrap_styled_line(&line, 10);
+        assert_eq!(texts(&wrapped), vec!["aaaa bbbb ", "cccc dddd"]);
+        assert_eq!(wrapped[0].spans[0], Span::styled("aaaa ", style));
+        assert_eq!(texts(&wrapped).concat(), "aaaa bbbb cccc dddd");
+    }
+
+    #[test]
+    fn styled_wrap_emits_indivisible_wide_graphemes_at_zero_and_narrow_widths() {
+        for width in [0, 1] {
+            let wrapped = wrap_styled_line(&Line::from("👨‍👩‍👧‍👦X"), width);
+            assert_eq!(texts(&wrapped), vec!["👨‍👩‍👧‍👦", "X"]);
+        }
+        let empty = Line::from("");
+        assert_eq!(wrap_styled_line(&empty, 0), vec![empty]);
+    }
 }

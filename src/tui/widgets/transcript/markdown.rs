@@ -665,6 +665,7 @@ pub(super) fn table_style(fg: Color) -> Style {
 pub(super) fn rendered_line_width(line: &Line<'static>) -> usize {
     line.spans
         .iter()
-        .map(|span| span.content.as_ref().width())
-        .sum()
+        .map(|span| span.content.as_ref())
+        .collect::<String>()
+        .width()
 }

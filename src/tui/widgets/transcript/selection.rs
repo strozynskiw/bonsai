@@ -223,38 +223,29 @@ fn line_text(line: &Line<'static>) -> String {
         .collect()
 }
 
-/// Total grapheme count of a `Line` (summed across its spans).
+/// Total grapheme count of the complete styled line.
 pub(super) fn line_grapheme_count(line: &Line<'static>) -> usize {
     use unicode_segmentation::UnicodeSegmentation;
-    line.spans
-        .iter()
-        .map(|span| span.content.as_ref().graphemes(true).count())
-        .sum()
+    line_text(line).graphemes(true).count()
 }
 
-/// Count graphemes consumed in `line` up to `column` display cells,
-/// measured from the start of the line content (not including the
-/// `┃ ` rail). CJK / wide characters count as 2 cells.
+/// Count complete graphemes through a terminal column, including clusters
+/// crossing styled spans and emoji variation selectors.
 pub(super) fn cells_to_grapheme_index(line: &Line<'static>, column: usize) -> usize {
     use unicode_segmentation::UnicodeSegmentation;
-    use unicode_width::UnicodeWidthChar;
+    use unicode_width::UnicodeWidthStr;
+    let text = line_text(line);
     let mut cells = 0usize;
     let mut graphemes = 0usize;
-    for span in &line.spans {
-        for grapheme in span.content.as_ref().graphemes(true) {
-            let w = grapheme
-                .chars()
-                .next()
-                .map(|c| c.width().unwrap_or(0))
-                .unwrap_or(0);
-            if cells + w > column {
-                return graphemes;
-            }
-            cells += w;
-            graphemes += 1;
-            if cells >= column {
-                return graphemes;
-            }
+    for grapheme in text.graphemes(true) {
+        let width = grapheme.width();
+        if cells + width > column {
+            return graphemes;
+        }
+        cells += width;
+        graphemes += 1;
+        if cells >= column {
+            return graphemes;
         }
     }
     graphemes
@@ -264,6 +255,24 @@ pub(super) fn cells_to_grapheme_index(line: &Line<'static>, column: usize) -> us
 mod reasoning_preview_tests {
     use super::*;
     use unicode_segmentation::UnicodeSegmentation;
+
+    #[test]
+    fn cross_span_graphemes_share_counts_and_terminal_column_offsets() {
+        let line = Line::from(vec![
+            Span::raw("👨‍"),
+            Span::styled("👩‍👧‍👦", Style::default().fg(Color::Red)),
+            Span::raw("☀"),
+            Span::styled("️X", Style::default().fg(Color::Blue)),
+        ]);
+        assert_eq!(line_grapheme_count(&line), 3);
+        for (column, expected) in [(0, 0), (1, 0), (2, 1), (3, 1), (4, 2), (5, 3)] {
+            assert_eq!(
+                cells_to_grapheme_index(&line, column),
+                expected,
+                "column {column}"
+            );
+        }
+    }
 
     #[test]
     fn reasoning_selection_ignores_provider_comment_placeholders() {
