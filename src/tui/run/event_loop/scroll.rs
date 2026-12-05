@@ -2,8 +2,8 @@ use super::*;
 
 pub(super) fn clamp_scrolls(app: &mut AppState, area: Rect) {
     let regions = crate::tui::layout::split(area, app.surface());
-    let transcript_max = crate::tui::widgets::transcript::max_transcript_scroll(app, regions.main);
-    app.clamp_current_scroll(transcript_max);
+    let transcript_max =
+        crate::tui::widgets::transcript::clamp_transcript_scroll(app, regions.main);
     scroll_transcript_focus_into_view(app, regions.main, transcript_max);
 
     if let Some(plan) = regions.plan {

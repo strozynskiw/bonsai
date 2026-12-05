@@ -34,8 +34,10 @@ pub(super) fn render_onboarding(
     };
     lines.insert(0, setup_progress_line(step));
     lines.insert(1, Line::default());
-    lines.push(Line::from(""));
-    lines.push(super::common::footer_hint_line(ONBOARDING_HINTS));
+    if step != FirstRunStep::CredentialStorage {
+        lines.push(Line::default());
+    }
+    lines.push(super::common::footer_hint_line(onboarding_hints(step)));
 
     let show_tree = inner.width >= TREE_MIN_WIDTH + CONTENT_MIN_WIDTH
         && inner.height > crate::tui::widgets::bonsai::MIN_AREA.1;
@@ -150,12 +152,12 @@ fn credential_lines(cursor: usize) -> Vec<Line<'static>> {
     let choices = crate::session::CredentialPersistence::ALL;
     let details = [
         file_storage_detail(),
-        "stronger OS isolation; may prompt",
-        "memory only; cleared when Bonsai exits",
+        "may prompt for access",
+        "cleared on exit",
     ];
     let mut lines = intro(
         "Choose credential storage",
-        "Where new provider credentials are kept. You can override it per provider.",
+        "Set the default for new provider credentials.",
     );
     for (index, persistence) in choices.iter().enumerate() {
         lines.push(choice_line(
@@ -372,12 +374,12 @@ fn key_value_line(key: &str, value: &str) -> Line<'static> {
 
 #[cfg(windows)]
 fn file_storage_detail() -> &'static str {
-    "encrypted with Windows DPAPI"
+    "encrypted with DPAPI"
 }
 
 #[cfg(not(windows))]
 fn file_storage_detail() -> &'static str {
-    "secure local file; works everywhere"
+    "only you can read it"
 }
 
 #[cfg(test)]
@@ -416,6 +418,14 @@ mod tests {
         assert!(text.contains("> OS credential store"));
         assert!(text.contains("this session only"));
         assert!(text.contains("Esc later"));
+    }
+
+    #[test]
+    fn skip_is_visible_on_the_first_step_at_small_terminal_sizes() {
+        assert!(
+            rendered_at_size(FirstRunStep::CredentialStorage, 0, 50, 12).contains("S skip setup")
+        );
+        assert!(!rendered(FirstRunStep::Provider, 0).contains("S skip setup"));
     }
 
     #[test]

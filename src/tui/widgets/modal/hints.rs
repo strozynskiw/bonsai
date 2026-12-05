@@ -22,11 +22,27 @@ pub(super) const MCP_HINTS: &[(&str, &str)] = &[
     ("Esc", "close"),
 ];
 /// The onboarding wizard's keys.
-pub(super) const ONBOARDING_HINTS: &[(&str, &str)] = &[
+const ONBOARDING_HINTS: &[(&str, &str)] = &[
     ("Up/Down", "choose"),
     ("Enter", "continue"),
     ("Esc", "later"),
 ];
+const ONBOARDING_START_HINTS: &[(&str, &str)] = &[
+    ("↑/↓", "choose"),
+    ("Enter", "next"),
+    ("S", "skip setup"),
+    ("Esc", "later"),
+];
+
+pub(super) fn onboarding_hints(
+    step: crate::onboarding::FirstRunStep,
+) -> &'static [(&'static str, &'static str)] {
+    if step == crate::onboarding::FirstRunStep::CredentialStorage {
+        ONBOARDING_START_HINTS
+    } else {
+        ONBOARDING_HINTS
+    }
+}
 /// The `/keys` reading surface: mouse-selectable text.
 pub(super) const HELP_KEYS_HINTS: &[(&str, &str)] = &[("d-click", "copy word"), ("Esc", "close")];
 /// The authorize picker's keys.
@@ -314,7 +330,9 @@ pub(super) fn footer_hints(app: &AppState) -> &'static [(&'static str, &'static 
         return &[];
     };
     match kind {
-        ModalKind::Wizard(crate::tui::event::WizardModal::Onboarding { .. }) => ONBOARDING_HINTS,
+        ModalKind::Wizard(crate::tui::event::WizardModal::Onboarding { step, .. }) => {
+            onboarding_hints(*step)
+        }
         ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard { state }) => {
             local_model_step_hints(state.step)
         }

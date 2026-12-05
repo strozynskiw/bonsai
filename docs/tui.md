@@ -7,8 +7,8 @@ reference; the rendering architecture is summarized at the end.
 ## Layout
 
 A vertical stack: **header** (1 row) → **main area** → **composer** (4 rows)
-+ footer. On terminals shorter than 18 rows the composer hides and status
-moves into the header. The main area depends on the active view:
++ footer. At 10–17 rows the composer uses one input line. Below 10 rows it
+hides and status moves into the header. The main area depends on the active view:
 
 - **Chat** — transcript only.
 - **Agent (todo) view** — transcript plus a right **TODO sidebar** (on
@@ -33,6 +33,9 @@ busy), active agent, model — then only deviations from defaults: reasoning,
 the sandbox posture. Attachment chips, queued-message hints, and waiting
 peers appear on the same line. The terminal title mirrors state:
 `[!] bonsai · <title>` when a modal needs attention, a spinner while busy.
+`⚠ not authorized` appears if the active model's provider needs setup. In
+the `/authorize` picker, `✓` marks authorized providers and `○` marks
+providers that still need authorization.
 
 Switching persona mid-run **never cancels the run** — peeking at the plan
 canvas while the coding agent works is always safe. The status line shows
@@ -85,7 +88,8 @@ reports, errors, and blue peer-message cards.
   release copies the selection once. Clicking a modal scrim dismisses it
   like Esc (prompts deny). Tool cards, the context chip, the jump pill, and
   the scrollbar are all clickable.
-- An empty transcript grows a bonsai tree; `/bonsai` replants it.
+- The empty transcript starts at the top of the welcome instructions. Scroll
+  down to read the rest in a short terminal. `/bonsai` replants the tree.
 
 ### Serenity mode
 
@@ -113,6 +117,13 @@ includes prompts, paths, or code.
 `--screen-reader` switches to a linear labelled transcript in the normal
 buffer without mouse capture or the alternate screen. Monochrome and
 high-contrast theming are covered in [Theming](theming.md).
+
+### Settings
+
+Open `/settings` and move with `↑` and `↓`. Budgets and Session alerts start
+collapsed. Focus a section and press `Enter` or `Space` to expand or collapse
+it. Change a choice with `←` or `→`. When a row shows multiple options,
+brackets mark the current value. Changes apply immediately.
 
 ## Composer
 

@@ -31,6 +31,62 @@ fn keyring_recovery_notice_only_names_unresolved_unauthorized_providers() {
 }
 
 #[test]
+fn provider_snapshot_tracks_active_authorization_when_another_provider_is_authorized() {
+    let catalog = test_model_catalog();
+    let registry = Arc::new(ProviderRegistry::from_catalog(&catalog));
+    let mut session = SessionStore::default();
+    session.ensure_provider("anthropic");
+    session.session_mut("anthropic").api_key = "synthetic-key".into();
+    session.ensure_provider("openai-compatible");
+    let active = session.session_mut("openai-compatible");
+    active.model = "mock-model".into();
+    active.base_url.clear();
+    session.set_current_kind_id("openai-compatible");
+    let store = Arc::new(Mutex::new(session));
+    let mut app = AppState::new("openai-compatible", "mock-model".into(), ".".into(), None);
+    let mut signature = None;
+
+    assert!(refresh_cached_model_choices(
+        &mut app,
+        &store,
+        &registry,
+        &catalog,
+        &mut signature
+    ));
+    assert!(app.has_authorized_provider);
+    assert!(app.active_provider_needs_authorization());
+
+    store
+        .try_lock()
+        .unwrap()
+        .session_mut("openai-compatible")
+        .base_url = "http://127.0.0.1:9/v1".into();
+    assert!(refresh_cached_model_choices(
+        &mut app,
+        &store,
+        &registry,
+        &catalog,
+        &mut signature
+    ));
+    assert!(!app.active_provider_needs_authorization());
+
+    store
+        .try_lock()
+        .unwrap()
+        .session_mut("openai-compatible")
+        .base_url
+        .clear();
+    assert!(refresh_cached_model_choices(
+        &mut app,
+        &store,
+        &registry,
+        &catalog,
+        &mut signature
+    ));
+    assert!(app.active_provider_needs_authorization());
+}
+
+#[test]
 fn budget_alert_classification_covers_model_dispatches_only() {
     for input in [
         "continue the work",
@@ -4556,14 +4612,48 @@ async fn settings_cycle_opts_into_and_persists_a_run_budget() {
         signatures: &mut signatures,
     };
     let mut app = app();
+    use crate::tui::event::{ManagerModal, SettingId, SettingsRow};
     let rows = crate::tui::settings::seed_settings_rows(&app, smol_off());
-    let cursor = rows
+    let budgets = rows
         .iter()
-        .position(|row| row.id() == Some(crate::tui::event::SettingId::BudgetTurns))
-        .expect("settings should include the turn budget row");
+        .position(|row| {
+            matches!(
+                row,
+                SettingsRow::Section {
+                    label: "Budgets",
+                    ..
+                }
+            )
+        })
+        .expect("budgets section");
     app.reduce(AppAction::OpenModal(ModalKind::Manager(
-        crate::tui::event::ManagerModal::Settings { rows, cursor },
+        ManagerModal::Settings {
+            rows,
+            cursor: budgets,
+        },
     )));
+    app.reduce(AppAction::SettingsMove(1));
+    assert!(matches!(
+        &app.modal,
+        Some(ModalKind::Manager(ManagerModal::Settings { rows, cursor }))
+            if matches!(rows[*cursor], SettingsRow::Section { label: "Session alerts", .. })
+    ));
+    app.reduce(AppAction::SettingsMove(-1));
+    handle_runtime_action(
+        AppAction::SettingsActivate,
+        &mut app,
+        &mut tasks,
+        runtime_action_deps(
+            &storage,
+            temp_dir.path(),
+            session_id,
+            session_store.clone(),
+            runtime_tx.clone(),
+        ),
+        &mut state,
+    )
+    .await;
+    app.reduce(AppAction::SettingsMove(1));
 
     let result = handle_runtime_action(
         AppAction::SettingsCycle(1),
@@ -4583,6 +4673,12 @@ async fn settings_cycle_opts_into_and_persists_a_run_budget() {
     assert!(matches!(result, RuntimeActionResult::Handled));
     assert_eq!(app.run_budget.max_turns, Some(25));
     assert_eq!(storage.run_budget().await.unwrap().max_turns, Some(25));
+    assert!(matches!(
+        &app.modal,
+        Some(ModalKind::Manager(ManagerModal::Settings { rows, cursor }))
+            if matches!(rows[budgets], SettingsRow::Section { expanded: true, .. })
+                && rows[*cursor].id() == Some(SettingId::BudgetTurns)
+    ));
 }
 
 #[tokio::test]

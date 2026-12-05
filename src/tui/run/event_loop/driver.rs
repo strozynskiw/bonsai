@@ -89,7 +89,7 @@ pub(super) struct TuiLoop {
     pub(super) current_session_id: SessionId,
     pub(super) goal_service: crate::goal::GoalService,
     pub(super) busy_flag: crate::storage::SharedBusyFlag,
-    pub(super) last_model_cache_signature: u64,
+    pub(super) last_model_cache_signature: Option<u64>,
     pub(super) memory: Option<Arc<crate::memory::MemoryService>>,
     pub(super) sink: SharedSink,
     pub(super) tasks: TaskController,

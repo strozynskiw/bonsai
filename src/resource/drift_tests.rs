@@ -348,7 +348,8 @@ fn settings_labels_match_the_settings_source() {
         .filter_map(|row| match row {
             crate::tui::event::SettingsRow::Choice { key, .. }
             | crate::tui::event::SettingsRow::Action { key, .. } => Some((*key).to_string()),
-            crate::tui::event::SettingsRow::Header(_) => None,
+            crate::tui::event::SettingsRow::Header(_)
+            | crate::tui::event::SettingsRow::Section { .. } => None,
         })
         .collect();
 

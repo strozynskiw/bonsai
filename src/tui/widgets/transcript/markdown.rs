@@ -294,6 +294,7 @@ pub(super) fn render_markdown_with_depth(
             }
             Block::Heading(style, spans) => {
                 let mut heading_spans = Vec::with_capacity(spans.len() + 1);
+                heading_spans.push(Span::styled("▎ ", style));
                 for span in spans {
                     let mut next = span.clone();
                     next.style = style.patch(span.style).add_modifier(Modifier::BOLD);

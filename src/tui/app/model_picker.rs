@@ -2,7 +2,7 @@ use super::AppState;
 use crate::model_catalog::available_model_ids_for_provider;
 use crate::provider::ReasoningSelection;
 use crate::tui::event::{ModalKind, PlanOpenMode};
-use crate::tui::pickers::{ModelOption, ProviderOption};
+use crate::tui::pickers::ModelOption;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ModelPickerPane {
@@ -184,18 +184,13 @@ impl AppState {
         })
     }
 
-    pub fn sync_provider_choices(&mut self, registry: &crate::provider::ProviderRegistry) {
-        self.provider_choices = registry
-            .all()
-            .iter()
-            .map(|factory| ProviderOption {
-                provider_id: factory.metadata().id.to_string(),
-                provider_label: factory.metadata().display_name.to_string(),
-                authorized: false,
-                current: false,
-                uses_endpoint_auth_form: factory.metadata().auth_requirement.uses_endpoint_setup(),
-            })
-            .collect();
+    /// Whether the displayed model's provider needs authorization.
+    pub(crate) fn active_provider_needs_authorization(&self) -> bool {
+        !self.provider_choices.is_empty()
+            && !self
+                .provider_choices
+                .iter()
+                .any(|choice| choice.provider_id == self.provider && choice.authorized)
     }
 
     pub fn sync_cached_model_choices(
@@ -204,6 +199,8 @@ impl AppState {
         registry: &crate::provider::ProviderRegistry,
         catalog: Option<&crate::model_catalog::ModelCatalog>,
     ) {
+        self.provider_choices = crate::commands::authorize_provider_choices(registry, session);
+        self.has_authorized_provider = self.provider_choices.iter().any(|choice| choice.authorized);
         self.cached_model_choices = session
             .providers
             .iter()

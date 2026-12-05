@@ -41,6 +41,17 @@ fn context_modal_shows_stub_retention_reason() {
 }
 
 #[test]
+fn context_ledger_uses_spare_width_for_long_labels() {
+    let area = Rect::new(0, 0, 100, 24);
+    let mut report = context_report_with_rows(2);
+    report.ledger[0].label = "30 active tool definitions".to_string();
+    let buffer = render_context_to_buffer(area, report, 0, ContextViewMode::Ledger);
+    let text = buffer_text(&buffer);
+
+    assert!(text.contains("30 active tool definitions"), "{text}");
+}
+
+#[test]
 fn wire_raw_json_row_aligns_with_section_rows() {
     let area = Rect::new(0, 0, 120, 36);
     let report = context_report_with_wire_preview();

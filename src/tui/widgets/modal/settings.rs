@@ -4,7 +4,7 @@ use crate::tui::event::SettingsRow;
 use unicode_width::UnicodeWidthStr;
 
 const SETTINGS_COLUMN_GAP: u16 = 3;
-const SETTINGS_DESCRIPTION_GAP: usize = 3;
+const SETTINGS_DESCRIPTION_GAP: usize = 1;
 const SETTINGS_HORIZONTAL_PADDING: u16 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,7 +23,7 @@ struct SettingsTableLayout {
 
 /// Render `/settings` as a full-screen responsive surface. Wide terminals split
 /// complete sections across two columns; narrow terminals use one windowed list.
-/// Both layouts keep the focused row visible while navigation skips headers.
+/// Both layouts keep the focused row visible and hide folded section contents.
 pub(super) fn render_settings(f: &mut Frame, area: Rect, rows: &[SettingsRow], cursor: usize) {
     let panel = theme::frame("Settings", true).style(theme::panel());
     let inner = panel.inner(area);
@@ -101,7 +101,7 @@ fn settings_column_split(rows: &[SettingsRow]) -> usize {
 fn settings_section_boundaries(rows: &[SettingsRow]) -> Vec<usize> {
     rows.iter()
         .enumerate()
-        .filter_map(|(index, row)| matches!(row, SettingsRow::Header(_)).then_some(index))
+        .filter_map(|(index, row)| row.is_header().then_some(index))
         .collect()
 }
 
@@ -109,12 +109,12 @@ fn settings_rendered_height(rows: &[SettingsRow]) -> usize {
     rows.len()
 }
 
-fn settings_spacious_height(rows: &[SettingsRow]) -> usize {
-    settings_rendered_height(rows)
-        + rows
+fn settings_spacious_height(rows: &[SettingsRow], visible: &[usize]) -> usize {
+    visible.len()
+        + visible
             .iter()
             .skip(1)
-            .filter(|row| matches!(row, SettingsRow::Header(_)))
+            .filter(|&&index| rows[index].is_header())
             .count()
 }
 
@@ -134,13 +134,14 @@ fn render_settings_column(
         .checked_sub(base_index)
         .filter(|index| *index < rows.len())
         .unwrap_or(0);
-    let spacious = settings_spacious_height(rows) <= area.height as usize;
-    let visible = visible_settings_rows(rows, local_cursor, area.height as usize);
-    let lines = visible
+    let visible: Vec<_> = crate::tui::settings::visible_rows(rows)
+        .map(|(index, _)| index)
+        .collect();
+    let spacious = settings_spacious_height(rows, &visible) <= area.height as usize;
+    let lines = window_settings_rows(rows, &visible, local_cursor, area.height as usize)
         .into_iter()
         .flat_map(|index| {
-            let gap = (spacious && index > 0 && matches!(rows[index], SettingsRow::Header(_)))
-                .then(Line::default);
+            let gap = (spacious && index > 0 && rows[index].is_header()).then(Line::default);
             gap.into_iter().chain(std::iter::once(settings_row_line(
                 &rows[index],
                 base_index + index == cursor,
@@ -151,21 +152,29 @@ fn render_settings_column(
     f.render_widget(Paragraph::new(lines).style(theme::panel()), area);
 }
 
-fn visible_settings_rows(rows: &[SettingsRow], cursor: usize, height: usize) -> Vec<usize> {
-    if rows.is_empty() || height == 0 {
+fn window_settings_rows(
+    rows: &[SettingsRow],
+    visible: &[usize],
+    cursor: usize,
+    height: usize,
+) -> Vec<usize> {
+    if visible.is_empty() || height == 0 {
         return Vec::new();
     }
-    let cursor = cursor.min(rows.len() - 1);
-    let mut visible = visible_picker_rows(rows.len(), cursor, height).collect::<Vec<_>>();
+    let cursor = visible
+        .partition_point(|&index| index < cursor)
+        .min(visible.len() - 1);
+    let range = visible_picker_rows(visible.len(), cursor, height);
+    let mut window = visible[range].to_vec();
+    let cursor = visible[cursor];
     let header = rows[..=cursor]
         .iter()
-        .rposition(|row| matches!(row, SettingsRow::Header(_)))
+        .rposition(SettingsRow::is_header)
         .unwrap_or(cursor);
-    if height >= 2 && !visible.contains(&header) {
-        visible.remove(0);
-        visible.insert(0, header);
+    if height >= 2 && !window.contains(&header) {
+        window[0] = header;
     }
-    visible
+    window
 }
 
 fn settings_key_width(rows: &[SettingsRow]) -> usize {
@@ -174,7 +183,7 @@ fn settings_key_width(rows: &[SettingsRow]) -> usize {
             SettingsRow::Choice { key, .. } | SettingsRow::Action { key, .. } => {
                 Some(UnicodeWidthStr::width(*key))
             }
-            SettingsRow::Header(_) => None,
+            SettingsRow::Header(_) | SettingsRow::Section { .. } => None,
         })
         .max()
         .unwrap_or(0)
@@ -239,13 +248,13 @@ fn settings_selected_width(row: &SettingsRow) -> usize {
             .get(*current)
             .map_or(1, |value| UnicodeWidthStr::width(*value)),
         SettingsRow::Action { value, .. } => UnicodeWidthStr::width(value.as_str()),
-        SettingsRow::Header(_) => 0,
+        SettingsRow::Header(_) | SettingsRow::Section { .. } => 0,
     }
 }
 
 fn settings_options_width(row: &SettingsRow) -> usize {
     match row {
-        SettingsRow::Choice { values, .. } => settings_axis_options_width(values),
+        SettingsRow::Choice { values, .. } => settings_axis_options_width(values) + 2,
         _ => settings_selected_width(row),
     }
 }
@@ -254,7 +263,7 @@ fn settings_description_width(row: &SettingsRow) -> usize {
     match row {
         SettingsRow::Choice { note, .. } => note.as_deref().map_or(0, UnicodeWidthStr::width),
         SettingsRow::Action { .. } => "Enter to change".len(),
-        SettingsRow::Header(_) => 0,
+        SettingsRow::Header(_) | SettingsRow::Section { .. } => 0,
     }
 }
 
@@ -277,6 +286,11 @@ fn settings_row_line(
             Span::styled(marker, theme::muted()),
             Span::styled(*label, theme::title()),
         ]),
+        SettingsRow::Section { label, expanded } => Line::from(vec![
+            Span::styled(marker, theme::muted()),
+            Span::styled(if *expanded { "[-] " } else { "[+] " }, theme::muted()),
+            Span::styled(*label, theme::title()),
+        ]),
         SettingsRow::Choice {
             key,
             values,
@@ -286,7 +300,16 @@ fn settings_row_line(
         } => {
             let mut spans = settings_row_prefix(marker, key, table.key_width);
             if table.control_display == ControlDisplay::Options {
-                push_axis_options(&mut spans, values, *current);
+                for (index, value) in values.iter().enumerate() {
+                    if index > 0 {
+                        spans.push(Span::styled(AXIS_OPTION_GAP, theme::muted()));
+                    }
+                    spans.push(if index == *current {
+                        Span::styled(format!("[{value}]"), axis_selected_style())
+                    } else {
+                        Span::styled(*value, theme::dim())
+                    });
+                }
             } else {
                 let value = values.get(*current).copied().unwrap_or("?");
                 // Control value (metadata): the control column has a fixed width,
@@ -353,7 +376,7 @@ fn pad_control(spans: &mut Vec<Span<'static>>, width: usize, table: SettingsTabl
 fn settings_footer() -> Vec<Line<'static>> {
     vec![
         Line::from(Span::styled(
-            "Changes apply live. Model/Theme open a picker with Enter.",
+            "Enter toggles sections or opens a picker. Choices apply live.",
             theme::dim(),
         )),
         super::common::footer_hint_line(SETTINGS_HINTS),
@@ -391,7 +414,7 @@ mod tests {
         ];
 
         assert_eq!(settings_rendered_height(&rows), 5);
-        assert_eq!(settings_spacious_height(&rows), 7);
+        assert_eq!(settings_spacious_height(&rows, &[0, 1, 2, 3, 4]), 7);
     }
 
     #[test]
@@ -405,7 +428,10 @@ mod tests {
             action("four"),
         ];
 
-        assert_eq!(visible_settings_rows(&rows, 5, 3), vec![2, 4, 5]);
+        assert_eq!(
+            window_settings_rows(&rows, &[0, 1, 2, 3, 4, 5], 5, 3),
+            vec![2, 4, 5]
+        );
     }
 
     #[test]

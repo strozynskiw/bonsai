@@ -503,8 +503,8 @@ fn sync_todo_snapshot(app: &mut AppState, todo_store: &SharedTodoStore) -> bool 
     true
 }
 
-/// Refresh the read-only model-completion snapshots when the persisted catalog
-/// signature changed. Uses `try_lock` so a foreground command already holding
+/// Refresh provider authorization and model completions when session or catalog
+/// data changes. Uses `try_lock` so a foreground command already holding
 /// the session lock cannot block the event loop and wedge Ctrl+C. Returns
 /// whether anything changed. One of `run`'s per-frame phases.
 fn refresh_cached_model_choices(
@@ -512,17 +512,17 @@ fn refresh_cached_model_choices(
     session_store: &Arc<Mutex<SessionStore>>,
     registry: &Arc<ProviderRegistry>,
     model_catalog: &Arc<crate::model_catalog::ModelCatalog>,
-    last_model_cache_signature: &mut u64,
+    last_model_cache_signature: &mut Option<u64>,
 ) -> bool {
     let Ok(guard) = session_store.try_lock() else {
         return false;
     };
     let signature = cached_model_signature(&guard, model_catalog);
-    if signature == *last_model_cache_signature {
+    if Some(signature) == *last_model_cache_signature {
         return false;
     }
     app.sync_cached_model_choices(&guard, registry, Some(model_catalog));
-    *last_model_cache_signature = signature;
+    *last_model_cache_signature = Some(signature);
     true
 }
 
@@ -2384,7 +2384,7 @@ struct RuntimeDrainState<'a> {
     persisted_signatures: &'a mut PersistedSnapshotSignatures,
     model_catalog: &'a mut Arc<crate::model_catalog::ModelCatalog>,
     registry: &'a mut Arc<ProviderRegistry>,
-    last_model_cache_signature: &'a mut u64,
+    last_model_cache_signature: &'a mut Option<u64>,
     pending_peer_wake: &'a mut Option<PendingPeerWake>,
     pending_peer_wait_recheck: &'a mut Option<PendingPeerWaitRecheck>,
     repo_map: &'a mut RepoMapInjector,
@@ -2554,12 +2554,14 @@ async fn drain_runtime_events_for_frame(
         {
             *state.model_catalog = next_model_catalog;
             *state.registry = next_registry;
-            app.sync_provider_choices(state.registry);
-            if let Ok(guard) = deps.session_store.try_lock() {
-                app.sync_cached_model_choices(&guard, state.registry, Some(state.model_catalog));
-                *state.last_model_cache_signature =
-                    cached_model_signature(&guard, state.model_catalog);
-            }
+            *state.last_model_cache_signature = None;
+            refresh_cached_model_choices(
+                app,
+                deps.session_store,
+                state.registry,
+                state.model_catalog,
+                state.last_model_cache_signature,
+            );
             let event = RuntimeEvent::CommandFinished(outcome);
             // A catalog-reload outcome that clears the transcript must rotate
             // the persisted session on the same path as a bare
@@ -2672,7 +2674,6 @@ fn spawn_startup_background_tasks(
 struct StartupSettings {
     credential_persistence: crate::session::CredentialPersistence,
     workspace_trust: crate::workspace_trust::WorkspaceTrustGate,
-    has_authorized_provider: bool,
     first_run_step: Option<crate::onboarding::FirstRunStep>,
     serenity_mode: bool,
     support_log_enabled: bool,
@@ -2722,7 +2723,6 @@ async fn load_startup_settings(
     Ok(StartupSettings {
         credential_persistence,
         workspace_trust,
-        has_authorized_provider,
         first_run_step,
         serenity_mode,
         support_log_enabled,
@@ -2829,7 +2829,6 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
     let StartupSettings {
         credential_persistence,
         workspace_trust,
-        has_authorized_provider,
         first_run_step,
         serenity_mode,
         support_log_enabled,
@@ -2861,7 +2860,6 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
             "starting TUI with persisted provider"
         );
         let mut app = AppState::new(&provider, model, cwd, branch);
-        app.has_authorized_provider = has_authorized_provider;
         app.reasoning = reasoning;
         app.refresh_agent_mirrors(&agent);
         app.modes.serenity_mode = serenity_mode;
@@ -2913,7 +2911,6 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
     } else {
         workspace_trust.prompt_after_startup(interaction.clone(), &session_project_root);
     }
-    app.sync_provider_choices(&registry);
     let mut current_session_id = {
         let guard = session_store.lock().await;
         storage
@@ -2998,7 +2995,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
     let last_model_cache_signature = {
         let guard = session_store.lock().await;
         app.sync_cached_model_choices(&guard, &registry, Some(&model_catalog));
-        cached_model_signature(&guard, &model_catalog)
+        Some(cached_model_signature(&guard, &model_catalog))
     };
     let yolo_mode = agent.yolo_mode();
     app.modes.approval_level = yolo_mode.level();

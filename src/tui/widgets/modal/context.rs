@@ -2,9 +2,7 @@ use super::common::*;
 use super::picker_common::pad_ascii;
 use super::*;
 
-/// Column widths shared by the ledger and wire tables, so header, section
-/// rows, and the Raw JSON row line up (display-width, wide-grapheme safe).
-const LEDGER_LABEL_WIDTH: usize = 18;
+/// Column widths shared by the wire section rows and the Raw JSON row.
 const WIRE_LABEL_WIDTH: usize = 18;
 const WIRE_PATH_WIDTH: usize = 28;
 /// Max preview lines shown under an expanded ledger/wire node — counted by both
@@ -83,9 +81,9 @@ pub(super) fn context_header_lines(
 pub(super) fn context_modal_lines(
     app: &AppState,
     report: &ContextReport,
-    bar_width: usize,
+    body_width: usize,
 ) -> Vec<Line<'static>> {
-    let mut lines = context_header_lines(app, report, bar_width);
+    let mut lines = context_header_lines(app, report, body_width.saturating_sub(2).max(10));
     if app.context_state.view_mode.is_wire() {
         lines.extend(context_wire_lines(app, report));
     } else if app.context_state.view_mode.is_turns() {
@@ -94,7 +92,7 @@ pub(super) fn context_modal_lines(
         if report.ledger.is_empty() {
             lines.push(Line::from(Span::styled("(empty)", theme::dim())));
         }
-        lines.extend(context_ledger_lines(app, report));
+        lines.extend(context_ledger_layout(app, report, body_width).lines);
     }
     lines
 }
@@ -300,12 +298,11 @@ fn count_wire_breakpoints(section: &crate::provider::ProviderWireSection) -> usi
 }
 
 pub(super) fn render_context(f: &mut Frame, area: Rect, app: &AppState, report: &ContextReport) {
-    let bar_width = (area.width.saturating_sub(4) as usize).max(10);
     // The header lines are part of the scrollable body (they read as context, not
     // as chrome), so the shell reserves no fixed header — only the hint footer.
-    let lines = context_modal_lines(app, report, bar_width);
     let footer = context_footer_lines(app);
     let regions = context_body_regions(app, area);
+    let lines = context_modal_lines(app, report, usize::from(regions.body.width));
     render_modal_chrome(f, area, "Context window", &regions, &[], &footer);
     // The shared body renderer pre-wraps, clamps and draws the scrollbar, so the
     // clamp `context_modal_metrics` reports is the one this pane applies.
@@ -385,10 +382,19 @@ impl ContextListLayout {
     }
 }
 
-fn context_ledger_layout(app: &AppState, report: &ContextReport) -> ContextListLayout {
+fn context_ledger_layout(
+    app: &AppState,
+    report: &ContextReport,
+    width: usize,
+) -> ContextListLayout {
     let p = theme::palette();
     let rows = context_ledger_rows(app, report);
     let budget = report.budget_tokens.max(1);
+    let retention_width = rows
+        .iter()
+        .map(|(_, node)| retention_label(report.control_for(node.id.as_str())).len())
+        .max()
+        .unwrap_or(0);
     let mut lines = Vec::new();
     let mut layout_rows = Vec::with_capacity(rows.len());
     for (index, (depth, node)) in rows.iter().enumerate() {
@@ -413,12 +419,7 @@ fn context_ledger_layout(app: &AppState, report: &ContextReport) -> ContextListL
         let control = report.control_for(node.id.as_str());
         let markers =
             context_control_markers(control, report.summary_source_available(node.id.as_str()));
-        let retention = control
-            .stubbed
-            .then_some(control.stub_reason)
-            .flatten()
-            .map(|reason| reason.label())
-            .unwrap_or("");
+        let retention = retention_label(control);
         let label_style = match node.inclusion {
             crate::agent::ContextInclusion::Included => theme::body(p.text),
             crate::agent::ContextInclusion::PendingNextTurn => theme::body(p.user),
@@ -427,16 +428,16 @@ fn context_ledger_layout(app: &AppState, report: &ContextReport) -> ContextListL
         };
         lines.push(Line::from(vec![
             Span::styled(format!("{selector} {indent}{expand} "), theme::dim()),
-            Span::styled(pad_ascii(&node.label, LEDGER_LABEL_WIDTH), label_style),
-            Span::styled(format!(" {:<9}", markers), theme::body(p.todo)),
-            Span::styled(format!(" {:<21}", retention), theme::dim()),
+            Span::styled(node.label.clone(), label_style),
+            Span::styled(format!(" {markers:<4}"), theme::body(p.todo)),
+            Span::styled(format!(" {retention:<retention_width$}"), theme::dim()),
             Span::styled(format!(" {:<10}", inclusion), theme::dim()),
             Span::styled(
                 format!("{:>8} tok", group_thousands(node.tokens)),
                 theme::dim(),
             ),
             Span::styled(format!(" {:>3}%", share), theme::dim()),
-            Span::styled(format!("  {:<11}", kind), theme::muted()),
+            Span::styled(format!("  {kind}"), theme::muted()),
         ]));
         if context_node_sources_visible(app, node) {
             lines.extend(context_source_lines(node, &indent));
@@ -456,14 +457,36 @@ fn context_ledger_layout(app: &AppState, report: &ContextReport) -> ContextListL
             end: lines.len(),
         });
     }
+    fit_ledger_labels(&mut lines, &layout_rows, width);
     ContextListLayout {
         lines,
         rows: layout_rows,
     }
 }
 
-pub(super) fn context_ledger_lines(app: &AppState, report: &ContextReport) -> Vec<Line<'static>> {
-    context_ledger_layout(app, report).lines
+fn retention_label(control: crate::agent::ContextControlState) -> &'static str {
+    control
+        .stubbed
+        .then_some(control.stub_reason)
+        .flatten()
+        .map_or("", |reason| reason.label())
+}
+
+fn fit_ledger_labels(lines: &mut [Line<'static>], rows: &[ContextListRow], width: usize) {
+    let (label_width, other_width) = rows.iter().fold((0, 0), |(label, other), row| {
+        let line = &lines[row.start];
+        let label_width = line.spans[1].width();
+        (
+            label.max(label_width),
+            other.max(line.width() - label_width),
+        )
+    });
+    // Keep a useful label on very narrow terminals where metadata must wrap.
+    let label_width = label_width.min(width.saturating_sub(other_width).max(width.min(12)));
+    for row in rows {
+        let label = &mut lines[row.start].spans[1];
+        label.content = pad_ascii(&label.content, label_width).into();
+    }
 }
 
 fn context_wire_layout(app: &AppState, report: &ContextReport) -> ContextListLayout {
@@ -727,6 +750,7 @@ pub(super) fn context_control_markers(
 pub(super) fn context_selected_span(
     app: &AppState,
     report: &ContextReport,
+    width: usize,
 ) -> Option<(usize, usize)> {
     if app.context_state.view_mode.is_wire() {
         return context_wire_selected_span(app, report);
@@ -734,7 +758,7 @@ pub(super) fn context_selected_span(
     if app.context_state.view_mode.is_turns() {
         return super::context_turns::context_turns_selected_span(app, report);
     }
-    let layout = context_ledger_layout(app, report);
+    let layout = context_ledger_layout(app, report, width);
     let selected = app
         .context_state
         .cursor
@@ -749,8 +773,9 @@ pub(super) fn context_ledger_row_index_at(
     app: &AppState,
     report: &ContextReport,
     target_line: usize,
+    width: usize,
 ) -> Option<usize> {
-    context_ledger_layout(app, report).row_index_at(target_line)
+    context_ledger_layout(app, report, width).row_index_at(target_line)
 }
 
 pub(super) fn context_wire_row_index_at(
@@ -978,7 +1003,7 @@ mod tests {
             ..ContextReport::default()
         };
 
-        let lines = context_ledger_lines(&app, &report);
+        let lines = context_ledger_layout(&app, &report, 80).lines;
         let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
 
         assert!(text.contains("source: context message msg-0 · user · restorable"));
@@ -1025,7 +1050,7 @@ mod tests {
         };
 
         let header = context_header_line_count(&app, &report);
-        let span = context_selected_span(&app, &report);
+        let span = context_selected_span(&app, &report, 80);
         // Row line + 3 preview lines.
         assert_eq!(span, Some((header, header + 4)));
     }
