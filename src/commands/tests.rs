@@ -45,10 +45,6 @@ impl Provider for MockProvider {
             ..StreamedResponse::default()
         })
     }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(vec!["alpha".to_string(), "beta".to_string()])
-    }
 }
 
 struct MockCodexFactory;
@@ -72,11 +68,15 @@ impl ProviderFactory for MockCodexFactory {
         session.account_id.clear();
     }
 
-    async fn list_models(
+    async fn list_available_models(
         &self,
         _session: &crate::session::ProviderSession,
-    ) -> anyhow::Result<Vec<String>> {
-        Ok(vec!["gpt-5.3-codex-spark".to_string()])
+    ) -> anyhow::Result<crate::model_catalog::LiveModelAvailability> {
+        Ok(
+            crate::model_catalog::LiveModelAvailability::from_remote_ids(vec![
+                "gpt-5.3-codex-spark".to_string(),
+            ]),
+        )
     }
 }
 
@@ -103,12 +103,16 @@ impl ProviderFactory for RecordingOriginFactory {
         session.account_id.clear();
     }
 
-    async fn list_models(
+    async fn list_available_models(
         &self,
         session: &crate::session::ProviderSession,
-    ) -> anyhow::Result<Vec<String>> {
+    ) -> anyhow::Result<crate::model_catalog::LiveModelAvailability> {
         *self.seen_base_url.lock().unwrap() = Some(session.base_url.clone());
-        Ok(vec!["gpt-5.3-codex-spark".to_string()])
+        Ok(
+            crate::model_catalog::LiveModelAvailability::from_remote_ids(vec![
+                "gpt-5.3-codex-spark".to_string(),
+            ]),
+        )
     }
 }
 

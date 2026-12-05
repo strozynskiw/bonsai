@@ -892,10 +892,6 @@ impl Provider for RecoveryReasoningProvider {
             )
         })?
     }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
-    }
 }
 
 struct RepairingWriteTool {

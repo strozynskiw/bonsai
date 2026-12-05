@@ -314,9 +314,6 @@ impl Provider for ReplayProvider {
             }),
         }
     }
-    async fn list_models(&self) -> Result<Vec<String>> {
-        Ok(Vec::new())
-    }
 }
 
 fn valid_code(code: &str) -> bool {

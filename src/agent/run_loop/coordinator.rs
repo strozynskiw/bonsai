@@ -1093,10 +1093,6 @@ mod tests {
                     ..StreamedResponse::default()
                 })
             }
-
-            async fn list_models(&self) -> Result<Vec<String>> {
-                Ok(Vec::new())
-            }
         }
 
         struct QueueSink {
@@ -1172,10 +1168,6 @@ mod tests {
                 _sink: SharedSink,
             ) -> crate::provider::ProviderResult<StreamedResponse> {
                 unreachable!("completion evidence must not call the model")
-            }
-
-            async fn list_models(&self) -> Result<Vec<String>> {
-                Ok(Vec::new())
             }
         }
 

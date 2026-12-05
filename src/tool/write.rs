@@ -152,10 +152,6 @@ mod tests {
                 ..StreamedResponse::default()
             })
         }
-
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
-        }
     }
 
     fn balanced_tool(fixture: &TestFixture) -> WriteTool {

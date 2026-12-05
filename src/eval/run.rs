@@ -2502,10 +2502,6 @@ impl Provider for CountingProvider {
             .chat_stream_with_context(messages, tools, options, context, cancellation_token, sink)
             .await
     }
-
-    async fn list_models(&self) -> Result<Vec<String>> {
-        self.inner.list_models().await
-    }
 }
 
 /// Silent eval sink that records tool-call shapes for efficiency budgets.

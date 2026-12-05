@@ -2258,10 +2258,6 @@ mod tests {
                 "noop provider must not be invoked",
             ))
         }
-
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
-        }
     }
 
     #[derive(Default)]

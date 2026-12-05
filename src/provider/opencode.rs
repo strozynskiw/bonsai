@@ -64,13 +64,6 @@ impl ProviderFactory for OpenCodeFactory {
         &OPENCODE_METADATA
     }
 
-    async fn list_models(&self, session: &ProviderSession) -> Result<Vec<String>> {
-        Ok(self
-            .list_available_models(session)
-            .await?
-            .remote_model_ids())
-    }
-
     async fn list_available_models(
         &self,
         session: &ProviderSession,
@@ -1477,39 +1470,6 @@ impl Provider for OpenAiCompatibleProvider {
             usage: token_usage,
             reasoning_chars,
         })
-    }
-
-    async fn list_models(&self) -> Result<Vec<String>> {
-        self.ensure_authorized()?;
-
-        let mut builder = self
-            .http
-            .get(format!("{}/models", self.base_url.trim_end_matches('/')))
-            .header("Accept", "application/json");
-        if !self.api_key.trim().is_empty() {
-            builder = builder.header("Authorization", format!("Bearer {}", self.api_key));
-        }
-        let response = builder.send().await.context("Failed to list models")?;
-        if !response.status().is_success() {
-            return Err(sse::error_from_response(response).await.into());
-        }
-        let value: Value = response
-            .json()
-            .await
-            .context("Failed to parse /models response")?;
-        let mut models = value
-            .get("data")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| item.get("id").and_then(Value::as_str))
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        models.sort();
-        Ok(models)
     }
 }
 
@@ -4593,7 +4553,7 @@ mod tests {
             "deepseek-v4.1-flash",
         );
         let provider = resolved_opencode_provider(&session);
-        let result = provider.list_models().await;
+        let result = provider.ensure_authorized();
         assert!(result.is_err());
     }
 

@@ -145,10 +145,6 @@ async fn paused_and_resumed_goal_rejects_old_provider_response() {
                 ..StreamedResponse::default()
             })
         }
-
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
-        }
     }
 
     let fixture = TestFixture::new();

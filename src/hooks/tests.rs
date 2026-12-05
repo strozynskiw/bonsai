@@ -811,10 +811,6 @@ impl Provider for ScriptedProvider {
             ..Default::default()
         })
     }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(vec![])
-    }
 }
 
 #[tokio::test]

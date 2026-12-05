@@ -166,10 +166,6 @@ impl Provider for BlockingProvider {
         cancellation_token.cancelled().await;
         Ok(StreamedResponse::interrupted())
     }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(vec![])
-    }
 }
 
 struct CompleteProvider;
@@ -192,10 +188,6 @@ impl Provider for CompleteProvider {
             usage: None,
             ..StreamedResponse::default()
         })
-    }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(vec![])
     }
 }
 
@@ -248,11 +240,11 @@ impl ProviderFactory for RecordingProviderFactory {
         true
     }
 
-    async fn list_models(
+    async fn list_available_models(
         &self,
         _session: &crate::session::ProviderSession,
-    ) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
+    ) -> anyhow::Result<crate::model_catalog::LiveModelAvailability> {
+        Ok(crate::model_catalog::LiveModelAvailability::from_remote_ids(Vec::new()))
     }
 }
 
@@ -290,10 +282,6 @@ impl Provider for RecordingProvider {
         })
     }
 
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
-    }
-
     fn set_conversation_cache_key(&mut self, key: &str) {
         self.conversation_cache_key = key.to_string();
     }
@@ -322,12 +310,16 @@ impl ProviderFactory for ModelListingCodexFactory {
         session.account_id.clear();
     }
 
-    async fn list_models(
+    async fn list_available_models(
         &self,
         _session: &crate::session::ProviderSession,
-    ) -> anyhow::Result<Vec<String>> {
+    ) -> anyhow::Result<crate::model_catalog::LiveModelAvailability> {
         self.list_models_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(vec!["gpt-new".to_string()])
+        Ok(
+            crate::model_catalog::LiveModelAvailability::from_remote_ids(vec![
+                "gpt-new".to_string(),
+            ]),
+        )
     }
 }
 
@@ -371,10 +363,6 @@ impl Provider for CapturingProvider {
             usage: None,
             ..StreamedResponse::default()
         })
-    }
-
-    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        Ok(vec![])
     }
 }
 
@@ -2167,9 +2155,6 @@ async fn normal_follow_up_reaches_the_active_run() {
             assert!(!cancellation.is_cancelled());
             Ok(response)
         }
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
-        }
     }
     let (runtime_tx, _runtime_rx) = mpsc::unbounded_channel();
     let mut tasks = TaskController::new(runtime_tx);
@@ -2263,9 +2248,6 @@ async fn goal_follow_up_reaches_the_same_run_without_interrupting_or_replacing_o
             } else {
                 Ok(response)
             }
-        }
-        async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-            Ok(Vec::new())
         }
     }
     let (runtime_tx, _runtime_rx) = mpsc::unbounded_channel();

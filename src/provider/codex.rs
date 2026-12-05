@@ -109,12 +109,6 @@ impl ProviderFactory for CodexFactory {
         session.is_fedramp_account = false;
     }
 
-    async fn list_models(&self, session: &ProviderSession) -> Result<Vec<String>> {
-        let target = crate::provider::fallback_run_target(self.metadata(), session);
-        let provider = CodexProvider::new(session, &target);
-        provider.list_models().await
-    }
-
     async fn list_available_models(
         &self,
         session: &ProviderSession,
@@ -661,10 +655,6 @@ impl Provider for CodexProvider {
                 })?;
         }
         Ok(parsed.response)
-    }
-
-    async fn list_models(&self) -> Result<Vec<String>> {
-        Ok(self.fetch_model_availability().await?.remote_model_ids())
     }
 }
 
@@ -3230,7 +3220,11 @@ mod tests {
         session.account_id = "codex-account".to_string();
         session.base_url = server.uri();
 
-        let models = make_provider(&session).list_models().await.unwrap();
+        let models = make_provider(&session)
+            .fetch_model_availability()
+            .await
+            .unwrap()
+            .remote_model_ids();
 
         assert_eq!(models, vec!["gpt-new".to_string()]);
     }
@@ -3251,7 +3245,11 @@ mod tests {
         session.account_id = "codex-account".to_string();
         session.base_url = server.uri();
 
-        let models = make_provider(&session).list_models().await.unwrap();
+        let models = make_provider(&session)
+            .fetch_model_availability()
+            .await
+            .unwrap()
+            .remote_model_ids();
 
         assert_eq!(models, codex_fallback_models());
     }

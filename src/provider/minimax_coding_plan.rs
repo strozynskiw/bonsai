@@ -51,13 +51,6 @@ impl ProviderFactory for MiniMaxCodingPlanFactory {
         &MINIMAX_CODING_PLAN_METADATA
     }
 
-    async fn list_models(&self, session: &ProviderSession) -> Result<Vec<String>> {
-        Ok(self
-            .list_available_models(session)
-            .await?
-            .remote_model_ids())
-    }
-
     async fn list_available_models(
         &self,
         session: &ProviderSession,
@@ -137,7 +130,11 @@ mod tests {
 
         let session = make_session("sk-mm-test", server.uri());
         let factory = MiniMaxCodingPlanFactory;
-        let models = factory.list_models(&session).await.unwrap();
+        let models = factory
+            .list_available_models(&session)
+            .await
+            .unwrap()
+            .remote_model_ids();
         assert_eq!(models, vec!["MiniMax-M2.5", "MiniMax-M3"]);
     }
 
@@ -145,7 +142,11 @@ mod tests {
     async fn list_models_falls_back_to_seed_when_endpoint_unreachable() {
         let session = make_session("sk-mm-test", "http://127.0.0.1:1".to_string());
         let factory = MiniMaxCodingPlanFactory;
-        let models = factory.list_models(&session).await.unwrap();
+        let models = factory
+            .list_available_models(&session)
+            .await
+            .unwrap()
+            .remote_model_ids();
         assert!(models.contains(&"MiniMax-M3".to_string()));
         assert_eq!(models.len(), factory.metadata().seed_models.len());
     }
@@ -161,7 +162,11 @@ mod tests {
 
         let session = make_session("sk-mm-test", server.uri());
         let factory = MiniMaxCodingPlanFactory;
-        let models = factory.list_models(&session).await.unwrap();
+        let models = factory
+            .list_available_models(&session)
+            .await
+            .unwrap()
+            .remote_model_ids();
         assert!(models.contains(&"MiniMax-M3".to_string()));
     }
 
