@@ -252,6 +252,22 @@ pub(super) async fn handle_runtime_action(
         AppAction::OnboardingSkip => {
             skip_first_run(app, deps.storage).await;
         }
+        #[cfg(unix)]
+        AppAction::RewindMove(delta) => {
+            if let Some(ModalKind::Picker(crate::tui::event::PickerModal::RewindPicker {
+                checkpoints,
+                cursor,
+            })) = app.modal.as_mut()
+            {
+                *cursor = cursor
+                    .saturating_add_signed(isize::from(delta))
+                    .min(checkpoints.len().saturating_sub(1));
+            }
+        }
+        #[cfg(unix)]
+        AppAction::RewindSubmit(mode) => {
+            apply_rewind_picker(app, &deps, state, mode).await;
+        }
         AppAction::Modal(crate::tui::event::ModalAction::Sandbox(
             crate::tui::event::SandboxAction::Toggle,
         )) => {
@@ -529,6 +545,79 @@ pub(super) async fn handle_runtime_action(
         action => return RuntimeActionResult::Unhandled(Box::new(action)),
     }
     RuntimeActionResult::Handled
+}
+
+#[cfg(unix)]
+async fn apply_rewind_picker(
+    app: &mut AppState,
+    deps: &RuntimeActionDeps<'_>,
+    state: &mut PersistenceCommandState<'_>,
+    mode: crate::recovery::rewind::RewindMode,
+) {
+    let Some(ModalKind::Picker(crate::tui::event::PickerModal::RewindPicker {
+        checkpoints,
+        cursor,
+    })) = &app.modal
+    else {
+        return;
+    };
+    let Some(id) = checkpoints.get(*cursor).map(|(id, _)| *id) else {
+        return;
+    };
+    let result = async {
+        anyhow::ensure!(
+            !app.task_state.is_busy(),
+            "Rewind is unavailable while a run is active"
+        );
+        let mut agent = deps
+            .agent
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Rewind is unavailable while a run is active"))?;
+        anyhow::ensure!(
+            agent.rewind_is_idle().await,
+            "Finish or stop active background work before rewinding"
+        );
+        let transcript = app
+            .transcript
+            .iter()
+            .filter(|item| item.counts_toward_checkpoint())
+            .map(crate::protocol::TranscriptItem::from)
+            .collect::<Vec<_>>();
+        let rewound = crate::tui::run::apply_session_rewind(
+            deps.storage,
+            *state.current_session_id,
+            id,
+            deps.project_root,
+            &transcript,
+            agent.workspace_trust(),
+            mode,
+        )
+        .await?;
+        if let Some(conversation) = rewound.conversation {
+            agent.restore_checkpoint_conversation(conversation).await;
+        } else {
+            agent.invalidate_after_code_rewind().await;
+        }
+        app.latest_context_report = Some(agent.context_report());
+        app.transcript = rewound
+            .transcript
+            .into_iter()
+            .map(crate::tui::transcript::TranscriptItem::from)
+            .collect::<Vec<_>>()
+            .into();
+        app.reset_next_execution_group_id();
+        app.transcript_selection = None;
+        app.transcript_focus = None;
+        app.reduce(AppAction::CloseModal);
+        app.reduce(AppAction::ScrollBottom);
+        state.signatures.reset();
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(error) = result {
+        app.reduce(AppAction::CloseModal);
+        push_command_message(app, CommandOutputKind::Error, &format!("{error:#}"));
+    }
 }
 
 async fn skip_first_run(app: &mut AppState, storage: &Storage) {

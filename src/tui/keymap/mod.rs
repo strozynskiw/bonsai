@@ -122,6 +122,16 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         return map_review_scope_picker_key(key);
     }
 
+    #[cfg(unix)]
+    if matches!(
+        app.modal,
+        Some(ModalKind::Picker(
+            crate::tui::event::PickerModal::RewindPicker { .. }
+        ))
+    ) {
+        return map_rewind_picker_key(key);
+    }
+
     if matches!(
         app.modal,
         Some(ModalKind::Wizard(

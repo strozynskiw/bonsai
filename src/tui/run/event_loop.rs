@@ -807,7 +807,7 @@ async fn handle_ctrl_c(
 /// command started and the frame should fall through to `poll_finished`.
 /// Extracted from `run`'s Submit handling via the `RuntimeActionDeps` bundle.
 async fn submit_and_start_run(
-    submission: crate::tui::app::ComposerSubmission,
+    mut submission: crate::tui::app::ComposerSubmission,
     input: &str,
     app: &mut AppState,
     tasks: &mut TaskController,
@@ -898,6 +898,12 @@ async fn submit_and_start_run(
     // shows what was pasted, not the `[Text N]` placeholder. The compact `input`
     // keeps labeling the status line.
     let transcript_text = submission.transcript_text.trim().to_string();
+    submission.input.checkpoint_position = Some(
+        app.transcript
+            .iter()
+            .filter(|item| item.counts_toward_checkpoint())
+            .count(),
+    );
     app.reduce(AppAction::SubmitInput(transcript_text.clone()));
     let phase = app.active_mode().run_status_label();
     app.reduce(AppAction::Agent(UiEvent::Thinking(format!(
@@ -1326,6 +1332,33 @@ async fn handle_idle_slash_command(
                 app.reduce(AppAction::OpenModal(ModalKind::Picker(
                     crate::tui::event::PickerModal::ReviewScopePicker { cursor: 0 },
                 )));
+            }
+        }
+        #[cfg(unix)]
+        IdleSlashCommand::Rewind => {
+            match deps
+                .storage
+                .list_turn_checkpoints(*persistence.current_session_id)
+                .await
+            {
+                Ok(checkpoints) if !checkpoints.is_empty() => {
+                    app.reduce(AppAction::OpenModal(ModalKind::Picker(
+                        crate::tui::event::PickerModal::RewindPicker {
+                            checkpoints,
+                            cursor: 0,
+                        },
+                    )));
+                }
+                Ok(_) => push_command_message(
+                    app,
+                    CommandOutputKind::Status,
+                    "No turn checkpoints are available in this session.",
+                ),
+                Err(error) => push_command_message(
+                    app,
+                    CommandOutputKind::Error,
+                    &format!("Could not list turn checkpoints: {error:#}"),
+                ),
             }
         }
         IdleSlashCommand::SecurityReview => {

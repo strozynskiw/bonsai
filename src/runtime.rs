@@ -506,6 +506,10 @@ impl RuntimeBuilder {
             agent_builder = agent_builder.episode_store(episode_store);
         }
         let mut agent = agent_builder.build()?;
+        #[cfg(unix)]
+        if matches!(surface, SurfaceKind::Tui | SurfaceKind::Headless) {
+            agent.enable_turn_checkpoints(storage.clone());
+        }
         agent.set_timing_ledger(timing.clone());
         if matches!(surface, SurfaceKind::Headless | SurfaceKind::Server) {
             agent.set_mode(AgentMode::Coding);

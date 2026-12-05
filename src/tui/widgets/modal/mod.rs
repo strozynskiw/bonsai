@@ -211,6 +211,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
         ModalKind::Picker(crate::tui::event::PickerModal::ReviewScopePicker { cursor }) => {
             render_review_scope_picker(f, modal, app, *cursor)
         }
+        #[cfg(unix)]
+        ModalKind::Picker(crate::tui::event::PickerModal::RewindPicker {
+            checkpoints,
+            cursor,
+        }) => {
+            let layout = rewind_layout(checkpoints, *cursor, decision_inner_width(modal));
+            render_decision_popup(f, modal, app, "Rewind", layout);
+        }
         ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard { state }) => {
             render_local_model_wizard(f, modal, state)
         }

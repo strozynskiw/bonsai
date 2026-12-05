@@ -187,6 +187,12 @@ impl Agent {
             }
             let hook_name = tool.hook_match_name().to_string();
 
+            #[cfg(unix)]
+            if crate::recovery::rewind::journal_is_active() && !hooks.hook_names().is_empty() {
+                crate::recovery::rewind::mark_unavailable(
+                    "configured hooks can change files outside the checkpoint journal",
+                );
+            }
             let pre_outcome = hooks
                 .fire(
                     crate::hooks::HookEvent::PreToolUse,
@@ -245,6 +251,8 @@ impl Agent {
             if let Some(origin) = tool_origin {
                 context = context.with_origin(origin);
             }
+            #[cfg(unix)]
+            observe_rewind_effect(tool.as_ref(), &args);
             let execution = tool.execute_with_context(args, context);
             let execution_result = match max_tool_duration {
                 Some(limit) => {
@@ -346,6 +354,29 @@ impl Agent {
         report_tool_completion(&sink, &tool_call, &result, status);
 
         (tool_call, result, status)
+    }
+}
+
+#[cfg(unix)]
+fn observe_rewind_effect(tool: &dyn crate::tool::Tool, args: &serde_json::Value) {
+    use crate::tool::ToolEffectPolicy;
+    if !crate::recovery::rewind::journal_is_active() {
+        return;
+    }
+    let untracked = match tool.name() {
+        "write" | "edit" | "apply_patch" | "webfetch" | "websearch" => false,
+        "bash" | "terminal" | "memory_write" => true,
+        _ => match tool.effect_policy() {
+            ToolEffectPolicy::ReadOnly | ToolEffectPolicy::LocalState => false,
+            ToolEffectPolicy::SelfAuthorized => true,
+            ToolEffectPolicy::Delegated => tool.delegation_is_read_only(args) != Some(true),
+        },
+    };
+    if untracked {
+        crate::recovery::rewind::mark_unavailable(&format!(
+            "{} can change files outside the checkpoint journal",
+            tool.name()
+        ));
     }
 }
 

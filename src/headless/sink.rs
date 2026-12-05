@@ -45,6 +45,24 @@ impl HeadlessSink {
         self.managed_capture.lock().ok()?.take()
     }
 
+    #[cfg(unix)]
+    pub(crate) fn finish_rewind(&self, session: SessionId, output: &str) -> Result<()> {
+        match self.format {
+            OutputFormat::Text => self.write_stdout(&format!("{output}\n")),
+            OutputFormat::Json | OutputFormat::StreamJson => {
+                let result = serde_json::json!({
+                    "type": "rewind_completed",
+                    "schema_version": HEADLESS_OUTPUT_SCHEMA_VERSION,
+                    "status": "completed",
+                    "session_id": session.as_i64(),
+                    "output": output,
+                });
+                self.write_stdout(&format!("{result}\n"));
+            }
+        }
+        self.finish_pending_writes()
+    }
+
     #[cfg(test)]
     pub(crate) fn new(
         format: OutputFormat,

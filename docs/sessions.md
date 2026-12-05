@@ -27,6 +27,24 @@ left running.
 Secrets never enter the database — credentials are stored by
 [reference only](security.md#credentials).
 
+## Rewind a prompt
+
+On macOS and Linux, `/rewind` lists up to ten recent prompts submitted while the current session was idle.
+Use **c** to restore code, **v** to restore conversation, or **Enter** to
+restore both. Headless `bonsai -p '/rewind'` restores both for the latest
+checkpoint, and accepts a `code` or `conversation` argument. Use `-c <id>`
+to select a past session. JSON output reports the session ID and the
+rewind result in a `rewind_completed` record.
+
+Code rewind restores file changes recorded by Bonsai's file tools in a
+trusted Git worktree. It preserves staged changes and unrelated edits and
+refuses on overlapping newer edits or workspace changes it could not
+attribute safely. Running a shell command during a turn makes its code
+checkpoint unavailable because shell writes bypass the file journal. Rewind
+also refuses a restore if Git would change the file’s Unix permissions.
+Conversation rewind remains available in either case. Rewind requires the session and its background work to
+be idle.
+
 ## Lifecycle
 
 - **Start** — a session row is created per project with a fresh

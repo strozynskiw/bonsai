@@ -27,6 +27,7 @@ pub struct UserInput {
     pub text: String,
     pub images: Vec<ImageAttachment>,
     pub(crate) external_dirs: Vec<std::path::PathBuf>,
+    pub(crate) checkpoint_position: Option<usize>,
 }
 
 impl UserInput {
@@ -36,6 +37,7 @@ impl UserInput {
             external_dirs: crate::mention::external_directory_mentions(&text),
             text,
             images: Vec::new(),
+            checkpoint_position: None,
         }
     }
 

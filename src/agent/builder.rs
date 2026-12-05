@@ -179,6 +179,8 @@ impl Agent {
             builder.workspace_trust == crate::workspace_trust::WorkspaceTrust::Trusted,
         );
         let mut agent = Self {
+            #[cfg(unix)]
+            rewind: Default::default(),
             provider: builder.provider,
             tool_call_identities,
             native_replay,

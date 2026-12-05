@@ -2043,6 +2043,8 @@ fn every_registered_command_declares_its_busy_behavior() {
         ("/test", Block),
         ("/build", Block),
         ("/retry", Block),
+        #[cfg(unix)]
+        ("/rewind", Block),
         ("/save", RunNow),
         ("/discard", Block),
         ("/export", RunNow),

@@ -179,6 +179,7 @@ pub struct WorkspaceLockGuard {
     id: i64,
     timing: WorkspaceLeaseTiming,
     state: Arc<WorkspaceLeaseState>,
+    released: bool,
     refresh_task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -192,6 +193,13 @@ impl std::fmt::Debug for WorkspaceLockGuard {
 }
 
 impl WorkspaceLockGuard {
+    /// Release the row before a short-lived caller exits its Tokio runtime.
+    pub(crate) async fn release(mut self) -> Result<()> {
+        self.storage.release_workspace_lock(self.id).await?;
+        self.released = true;
+        Ok(())
+    }
+
     pub(crate) fn status(&self) -> WorkspaceLeaseStatus {
         self.state.status()
     }
@@ -284,6 +292,9 @@ impl Drop for WorkspaceLockGuard {
         if let Some(refresh_task) = self.refresh_task.take() {
             refresh_task.abort();
         }
+        if self.released {
+            return;
+        }
         let storage = self.storage.clone();
         let id = self.id;
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -349,6 +360,7 @@ impl Storage {
                     id,
                     timing,
                     state: state.clone(),
+                    released: false,
                     refresh_task: Some(self.spawn_workspace_lock_refresh(id, state, timing)),
                 });
             }

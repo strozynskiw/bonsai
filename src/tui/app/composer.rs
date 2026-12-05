@@ -1020,6 +1020,7 @@ fn expand_submission(text: &str, chips: &[ComposerChip]) -> ComposerSubmission {
         display_text,
         transcript_text,
         input: UserInput {
+            checkpoint_position: None,
             text: model_text,
             images,
             external_dirs: crate::mention::external_directory_mentions(text),

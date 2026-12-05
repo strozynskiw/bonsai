@@ -34,6 +34,8 @@ pub(in crate::tui::run) enum IdleSlashCommand<'a> {
     InitWithArgs,
     PullRequest,
     Review,
+    #[cfg(unix)]
+    Rewind,
     SecurityReview,
     Mode,
     Settings,
@@ -92,6 +94,8 @@ pub(in crate::tui::run) fn idle_slash_command(input: &str) -> Option<IdleSlashCo
         "/init" => return Some(IdleSlashCommand::Init),
         "/pr" => return Some(IdleSlashCommand::PullRequest),
         "/review" => return Some(IdleSlashCommand::Review),
+        #[cfg(unix)]
+        "/rewind" => return Some(IdleSlashCommand::Rewind),
         "/security-review" => return Some(IdleSlashCommand::SecurityReview),
         "/mode" => return Some(IdleSlashCommand::Mode),
         "/settings" => return Some(IdleSlashCommand::Settings),

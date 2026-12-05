@@ -42,6 +42,288 @@ impl Respond for ScriptedChat {
     }
 }
 
+const RECOVERY_TASK: &str = "Update the producer and consumer to the public value field.";
+const PRODUCER: &str = include_str!("../eval/fixtures/interrupted-fix/producer.py");
+const CONSUMER: &str = include_str!("../eval/fixtures/interrupted-fix/consumer.py");
+const VERIFY: &str = "python3 -B verify.py";
+
+#[derive(Clone)]
+struct RewindChat {
+    requests: Arc<AtomicUsize>,
+}
+
+impl Respond for RewindChat {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let response =
+            ResponseTemplate::new(200).insert_header("content-type", "text/event-stream");
+        let turn = self.requests.fetch_add(1, Ordering::SeqCst);
+        let (name, args) = match turn {
+            1 => ("read", serde_json::json!({"path":"producer.py"})),
+            2 => ("edit", rename_field("producer.py")),
+            // The test interrupts the CLI after it has persisted the first edit.
+            3 => {
+                return response
+                    .set_delay(Duration::from_secs(10))
+                    .set_body_string(COMPLETION_RESPONSE);
+            }
+            4 => ("read", serde_json::json!({"path":"consumer.py"})),
+            5 => ("edit", rename_field("consumer.py")),
+            _ => return response.set_body_string(COMPLETION_RESPONSE),
+        };
+        let call = serde_json::json!({"index":0, "id":format!("fix-{turn}"), "type":"function",
+            "function":{"name":name, "arguments":args.to_string()}});
+        let event = serde_json::json!({"choices":[{"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}]});
+        response.set_body_string(format!("data: {event}\n\ndata: [DONE]\n\n"))
+    }
+}
+
+fn rename_field(path: &str) -> Value {
+    serde_json::json!({"path":path, "old_string":"old_value", "new_string":"value"})
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupted_fix_resumes_verifies_and_rewinds() -> Result<()> {
+    let server = MockServer::start().await;
+    let requests = Arc::new(AtomicUsize::new(0));
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(RewindChat {
+            requests: requests.clone(),
+        })
+        .mount(&server)
+        .await;
+    let home = tempfile::TempDir::new()?;
+    let project = tempfile::TempDir::new()?;
+    let root = project.path().canonicalize()?;
+    let bonsai_home = home.path().join("bonsai-home");
+    let git = |args: &[&str]| -> Result<()> {
+        let output = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "Git failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    };
+    git(&["init"])?;
+    std::fs::write(root.join("producer.py"), PRODUCER)?;
+    git(&["add", "--", "producer.py"])?;
+    let dirty = format!("# local annotation\r\n{PRODUCER}");
+    std::fs::write(root.join("producer.py"), &dirty)?;
+    std::fs::write(root.join("consumer.py"), CONSUMER)?;
+    std::fs::write(
+        root.join("verify.py"),
+        include_bytes!("../eval/fixtures/interrupted-fix/verify.py"),
+    )?;
+    let grade = || {
+        std::process::Command::new("python3")
+            .args(["-B", "verify.py"])
+            .current_dir(&root)
+            .output()
+    };
+    assert_eq!(grade()?.status.code(), Some(1));
+
+    let command = |prompt: &str| -> Result<tokio::process::Command> {
+        let mut command = tokio::process::Command::new(surface_binary()?);
+        command
+            .current_dir(&root)
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", inherited_path())
+            .env("BONSAI_HOME", &bonsai_home)
+            .env("BONSAI_DISABLE_KEYRING", "1")
+            .env("BONSAI_DOTENV", "0")
+            .env("BONSAI_DISABLE_MODELS_FETCH", "1")
+            .env("BONSAI_MEMORY_EMBEDDINGS", "off")
+            .env("BONSAI_PROVIDER", "openai-compatible")
+            .env("OPENAI_COMPATIBLE_MODEL", "acceptance-model")
+            .env("OPENAI_COMPATIBLE_API_KEY", "synthetic-rewind-key")
+            .env("OPENAI_COMPATIBLE_BASE_URL", format!("{}/v1", server.uri()))
+            .kill_on_drop(true)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .args([
+                "-p",
+                prompt,
+                "--output-format",
+                "json",
+                "--autonomy",
+                "yolo",
+                "--isolation",
+                "off",
+            ]);
+        Ok(command)
+    };
+    let seed = tokio::time::timeout(
+        Duration::from_secs(20),
+        command("Seed the session")?.output(),
+    )
+    .await
+    .context("seed process timed out")??;
+    anyhow::ensure!(
+        seed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&seed.stderr)
+    );
+    let seed: Value = serde_json::from_slice(&seed.stdout)?;
+    let session = seed["session_id"]
+        .as_i64()
+        .context("missing seeded session id")?
+        .to_string();
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(bonsai_home.join("bonsai.db")),
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO permission_rules (project_id, pattern, decision, scope, kind, created_at_ms)
+         SELECT project_id, 'workspace.trust.v1', 'allow', 'project', 'workspace_trust', 0
+         FROM sessions WHERE id = ?",
+    )
+    .bind(session.parse::<i64>()?)
+    .execute(&pool)
+    .await?;
+
+    let child = command(RECOVERY_TASK)?.args(["-c", &session]).spawn()?;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while requests.load(Ordering::SeqCst) < 4 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("the interrupted run never reached its post-write provider request")?;
+    assert_eq!(
+        std::fs::read_to_string(root.join("producer.py"))?,
+        dirty.replace("old_value", "value")
+    );
+    assert_eq!(std::fs::read_to_string(root.join("consumer.py"))?, CONSUMER);
+    let busy = command("/rewind conversation")?
+        .args(["-c", &session])
+        .output()
+        .await?;
+    assert!(!busy.status.success(), "rewind accepted a live session");
+    assert!(
+        String::from_utf8_lossy(&busy.stderr).contains("live")
+            || String::from_utf8_lossy(&busy.stdout).contains("live"),
+        "expected a live-session diagnostic"
+    );
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(i32::try_from(child.id().context("no child pid")?)?),
+        nix::sys::signal::Signal::SIGINT,
+    )?;
+    let interrupted = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
+        .await
+        .context("interrupted process did not exit")??;
+    let interruption: Value = serde_json::from_slice(&interrupted.stdout)
+        .with_context(|| String::from_utf8_lossy(&interrupted.stderr).into_owned())?;
+    assert_eq!(interruption["status"], "interrupted");
+    std::fs::write(root.join("unrelated.txt"), "user edit after interruption\n")?;
+
+    assert_eq!(
+        grade()?.status.code(),
+        Some(1),
+        "partial fix must fail verification"
+    );
+    let resumed = tokio::time::timeout(
+        Duration::from_secs(30),
+        command("Finish the interrupted task")?
+            .args(["-c", &session, "--verify", VERIFY])
+            .output(),
+    )
+    .await
+    .context("resume process timed out")??;
+    anyhow::ensure!(
+        resumed.status.success(),
+        "resume: {} {}",
+        String::from_utf8_lossy(&resumed.stdout),
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let report: Value = serde_json::from_slice(&resumed.stdout)?;
+    assert_eq!(report["session_id"], seed["session_id"]);
+    assert_eq!(report["managed"]["verification"][0]["exit"], 0, "{report}");
+    assert!(grade()?.status.success());
+    let calls = server
+        .received_requests()
+        .await
+        .context("missing provider requests")?;
+    let resumed_request: Value = serde_json::from_slice(&calls[4].body)?;
+    assert!(
+        resumed_request["messages"]
+            .to_string()
+            .contains(RECOVERY_TASK)
+    );
+    let before_rewind = requests.load(Ordering::SeqCst);
+
+    // Headless rewind selects the latest prompt. Undo the resume first,
+    // then the original interrupted prompt.
+    let undo_resume = command("/rewind")?.args(["-c", &session]).output().await?;
+    anyhow::ensure!(
+        undo_resume.status.success(),
+        "{}",
+        String::from_utf8_lossy(&undo_resume.stderr)
+    );
+    let leases: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM workspace_locks WHERE owner_session_id = ?")
+            .bind(session.parse::<i64>()?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(leases, 0, "rewind returned with a pending workspace lease");
+    assert_eq!(std::fs::read_to_string(root.join("consumer.py"))?, CONSUMER);
+    assert_eq!(
+        std::fs::read_to_string(root.join("producer.py"))?,
+        dirty.replace("old_value", "value")
+    );
+    assert_eq!(
+        grade()?.status.code(),
+        Some(1),
+        "previous successful check is now stale"
+    );
+
+    let rewind = tokio::time::timeout(
+        Duration::from_secs(20),
+        command("/rewind")?.args(["-c", &session]).output(),
+    )
+    .await
+    .context("original checkpoint rewind timed out")??;
+    anyhow::ensure!(
+        rewind.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rewind.stderr)
+    );
+    let result: Value = serde_json::from_slice(&rewind.stdout)?;
+    assert_eq!(result["type"], "rewind_completed");
+    let user_messages: Vec<String> = sqlx::query_scalar(
+        "SELECT content FROM messages WHERE session_id = ? AND role = 'user' ORDER BY seq",
+    )
+    .bind(session.parse::<i64>()?)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(user_messages, ["Seed the session"]);
+    let index = std::process::Command::new("git")
+        .current_dir(&root)
+        .args(["show", ":producer.py"])
+        .output()?;
+    assert!(index.status.success());
+    assert_eq!(index.stdout, PRODUCER.as_bytes());
+    assert_eq!(std::fs::read(root.join("producer.py"))?, dirty.as_bytes());
+    assert_eq!(
+        std::fs::read(root.join("consumer.py"))?,
+        CONSUMER.as_bytes()
+    );
+    assert_eq!(
+        std::fs::read(root.join("unrelated.txt"))?,
+        b"user edit after interruption\n"
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        before_rewind,
+        "rewind must not contact the provider"
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_binary_headless_task_runs_tool_and_emits_completion_contract() -> Result<()> {
     let server = MockServer::start().await;

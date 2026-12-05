@@ -30,6 +30,26 @@ const READ_FLAGS: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_NOFOLLOW)
     .union(OFlag::O_NONBLOCK);
 
+/// Open a regular file beneath the checkpoint root without following links.
+pub(crate) fn open_checkpoint_file(
+    project_root: &Path,
+    relative_path: &Path,
+) -> Result<Option<File>> {
+    let (parent, name) = match open_parent(project_root, relative_path, false) {
+        Ok(value) => value,
+        Err(error) if error.downcast_ref::<Errno>() == Some(&Errno::ENOENT) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match openat(&parent, name.as_os_str(), READ_FLAGS, Mode::empty()) {
+        Ok(fd) => {
+            ensure_regular_file(&fstat(&fd)?)?;
+            Ok(Some(File::from(fd)))
+        }
+        Err(Errno::ENOENT) => Ok(None),
+        Err(error) => Err(error).context("failed to open checkpoint file"),
+    }
+}
+
 /// Exclusively create a private root-relative file through a no-follow parent.
 ///
 /// # Errors

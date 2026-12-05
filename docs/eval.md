@@ -9,6 +9,24 @@ This page is the orientation; [`eval/README.md`](../eval/README.md) is the
 authoritative reference for the suite schema, graders, budgets, baselines, and
 adapters — keep that file the single source of truth when they disagree.
 
+## Interrupted cross-file recovery
+
+Run `cargo test --locked --test surface_smoke interrupted_fix_resumes_verifies_and_rewinds`
+for the shared [rewind](https://github.com/strozynskiw/bonsai/issues/238) and
+[recovery comparison](https://github.com/strozynskiw/bonsai/issues/256) case.
+The portable sources and grader live in `eval/fixtures/interrupted-fix/`.
+The task is to change the producer and consumer to the public `value` field.
+Stage the original producer, prepend a local annotation in the worktree, and
+leave the consumer untracked. Interrupt after the producer edit and add an
+unrelated user file before resuming the same session.
+
+The automated run uses a loopback provider and the real CLI. The independent
+grader (`python3 -B verify.py`) fails on the partial fix, passes as a
+caller-owned `--verify` check on resume, and fails again after undoing the
+resumed turn. A second rewind restores the interrupted turn's original bytes,
+index and conversation. Other harnesses can run the same grader in the
+fixture workspace when comparing resume and fresh restart.
+
 ## Experimental language matrix
 
 Run `cargo run --locked -- eval --suite eval/suites/language_acceptance.toml --qualification --mode mock --out target/qualification`

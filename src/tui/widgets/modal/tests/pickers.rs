@@ -253,10 +253,8 @@ fn model_picker_shows_shortcut_badges_for_assigned_letters() {
 
 #[test]
 fn command_help_renders_command_board_with_provider_manager() {
-    // Tall enough for every command in both columns (52 as of M5.3's /hooks) —
-    // a fixed test viewport, not a real terminal size; bump this if the
-    // roster grows enough to clip the shorter column again.
-    let area = Rect::new(0, 0, 160, 40);
+    // Keep the entire command board visible in the test viewport.
+    let area = Rect::new(0, 0, 160, 48);
     let buffer = render_command_help_to_buffer(area);
     let text = buffer_text(&buffer);
 

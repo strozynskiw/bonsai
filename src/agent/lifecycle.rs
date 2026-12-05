@@ -72,6 +72,8 @@ impl Agent {
     /// context inside the same durable session and must preserve accumulated
     /// verification and review evidence.
     pub(crate) async fn reset_for_new_session(&mut self) {
+        #[cfg(unix)]
+        self.clear_active_checkpoint();
         self.goal.detach().await;
         // Episode hard boundary: must run before the message buffer is
         // replaced, or the active span's end could never be resolved.
@@ -311,6 +313,8 @@ impl Agent {
 
     pub(crate) fn set_execution_lane(&mut self, lane: ExecutionLane) {
         if self.execution_lane != lane {
+            #[cfg(unix)]
+            self.clear_active_checkpoint();
             self.execution_lane = lane;
             self.caches.previous_request_body = None;
         }
@@ -507,7 +511,7 @@ impl Agent {
     /// hard boundary (fresh session, review, focused run). Rebuilds the system
     /// message for the current mode so the model gets fresh project context;
     /// the caller must set the target mode first.
-    async fn reset_for_hard_boundary(&mut self) {
+    pub(super) async fn reset_for_hard_boundary(&mut self) {
         self.close_active_episode_for_hard_boundary();
         self.reset_context_messages(self.system_message_for_mode(self.mode));
         self.read_tracker.clear().await;

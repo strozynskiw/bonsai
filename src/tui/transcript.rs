@@ -135,6 +135,10 @@ pub enum TranscriptItem {
 }
 
 impl TranscriptItem {
+    pub(crate) fn counts_toward_checkpoint(&self) -> bool {
+        !self.is_suppressed() && !matches!(self, Self::QueuedUserMessage { .. })
+    }
+
     pub(crate) fn is_suppressed(&self) -> bool {
         match self {
             Self::AssistantMessage { text }

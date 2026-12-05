@@ -298,6 +298,12 @@ impl<'a> FileMutationGuard<'a> {
             write_context,
             parent_dirs,
         } = request;
+        #[cfg(unix)]
+        let rewind = crate::recovery::rewind::PendingMutation::prepare(
+            self.project_root,
+            project_relative_path,
+            precondition.checkpoint_bytes(),
+        );
         atomic_write(AtomicWriteRequest {
             project_root: self.project_root,
             write_path,
@@ -310,6 +316,10 @@ impl<'a> FileMutationGuard<'a> {
         })
         .await
         .with_context(|| write_context.message(preflighted.args_path))?;
+        #[cfg(unix)]
+        if let Some(rewind) = rewind {
+            rewind.committed(Some(content.as_bytes()));
+        }
 
         if let Some(canonical) = mark_read_path
             .map(Path::to_path_buf)
@@ -329,6 +339,12 @@ impl<'a> FileMutationGuard<'a> {
         project_relative_path: Option<&Path>,
         precondition: WritePrecondition<'_>,
     ) -> Result<()> {
+        #[cfg(unix)]
+        let rewind = crate::recovery::rewind::PendingMutation::prepare(
+            self.project_root,
+            project_relative_path,
+            precondition.checkpoint_bytes(),
+        );
         remove_file(
             self.project_root,
             path,
@@ -339,6 +355,10 @@ impl<'a> FileMutationGuard<'a> {
         )
         .await
         .with_context(|| format!("Failed to delete file: {}", preflighted.args_path))?;
+        #[cfg(unix)]
+        if let Some(rewind) = rewind {
+            rewind.committed(None);
+        }
         Ok(())
     }
 }
@@ -550,6 +570,17 @@ pub(crate) enum WritePrecondition<'a> {
     Absent,
     /// The destination must still contain these exact bytes when it commits.
     Exact(&'a str),
+}
+
+#[cfg(unix)]
+impl<'a> WritePrecondition<'a> {
+    fn checkpoint_bytes(self) -> Option<Option<&'a [u8]>> {
+        match self {
+            Self::None => None,
+            Self::Absent => Some(None),
+            Self::Exact(text) => Some(Some(text.as_bytes())),
+        }
+    }
 }
 
 struct AtomicWriteRequest<'a> {

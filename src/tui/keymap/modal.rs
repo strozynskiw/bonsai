@@ -1333,6 +1333,23 @@ pub(super) fn map_busy_command_key(key: KeyEvent) -> KeyIntent {
     }
 }
 
+#[cfg(unix)]
+pub(super) fn map_rewind_picker_key(key: KeyEvent) -> KeyIntent {
+    use crate::recovery::rewind::RewindMode;
+    let action = match key.code {
+        KeyCode::Up => AppAction::RewindMove(-1),
+        KeyCode::Down => AppAction::RewindMove(1),
+        KeyCode::Esc => AppAction::CloseModal,
+        KeyCode::Enter => AppAction::RewindSubmit(RewindMode::Both),
+        KeyCode::Char('c') if key.modifiers.is_empty() => AppAction::RewindSubmit(RewindMode::Code),
+        KeyCode::Char('v') if key.modifiers.is_empty() => {
+            AppAction::RewindSubmit(RewindMode::Conversation)
+        }
+        _ => return KeyIntent::Noop,
+    };
+    KeyIntent::Action(action)
+}
+
 /// Findings detail modal: ←/→ (or `[`/`]`) move between findings, Enter jumps
 /// to the focused finding's source evidence when it still resolves in the
 /// transcript (else closes), Up/Down scroll, Esc/q close.
