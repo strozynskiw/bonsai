@@ -5424,22 +5424,22 @@ default_base_url = "http://localhost:11434/v1"
                 "gpt-5.4-mini",
             ]
         );
-        for remote_model in [
-            "gpt-6.2-sol",
-            "gpt-6.2-astra",
-            "gpt-6.1-sol",
-            "gpt-6-astra",
-            "gpt-5.6-sol",
-            "gpt-5.6-terra",
-            "gpt-5.6-luna",
-            "gpt-5.5",
-            "gpt-5.4",
-            "gpt-5.4-mini",
+        for (remote_model, context_window) in [
+            ("gpt-6.2-sol", 500_000),
+            ("gpt-6.2-astra", 272_000),
+            ("gpt-6.1-sol", 272_000),
+            ("gpt-6-astra", 272_000),
+            ("gpt-5.6-sol", 272_000),
+            ("gpt-5.6-terra", 272_000),
+            ("gpt-5.6-luna", 272_000),
+            ("gpt-5.5", 272_000),
+            ("gpt-5.4", 272_000),
+            ("gpt-5.4-mini", 272_000),
         ] {
             let resolved = catalog
                 .resolve_connection_model(&codex_id, remote_model)
                 .unwrap_or_else(|| panic!("{remote_model} must resolve"));
-            assert_eq!(resolved.context_window, Some(272_000));
+            assert_eq!(resolved.context_window, Some(context_window));
             assert!(
                 !resolved
                     .reasoning_selections()

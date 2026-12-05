@@ -1934,6 +1934,7 @@ fn busy_behavior_classifies_commands_by_run_state_policy() {
         ("/usage", ReadOnlyNow),
         ("/sessions", ReadOnlyNow),
         ("/model", ReadOnlyNow),
+        ("/models", ReadOnlyNow),
         ("/model gpt-5.3", DeferUntilIdle),
         // Setting toggles apply mid-run (audit H1): a user typing
         // `/sandbox off` while the agent is busy means it.

@@ -4,15 +4,11 @@
 # are offline fallbacks and stable canonical IDs; `/refresh` overlays the live
 # response and current models.dev `openai` prices.
 #
-# The backend currently advertises a 272K working window for every listed model.
-# GPT-5.4 also reports a 1M maximum, but not a distinct remote model. Keep the
-# working-window cap so flat per-target cost accounting never silently applies
-# low-context prices to a long-context request.
+# Pinned context windows cap the picker at the Codex working windows. Sol's
+# 500K window spans both OpenAI price tiers, so bundle the long-context rates
+# for offline estimates too.
 #
-# Codex 0.159 exposes GPT-6.1 Sol. GPT-6.2 Sol and Astra (released
-# 2026-11-17) are bundled ahead of the backend serving them to every account;
-# authenticated `/models` still controls live visibility and Responses Lite
-# routing. Efforts follow models.dev (low…max) until the live list says more.
+# Codex 0.166.0 exposes GPT-6.2 Sol and Astra with efforts from low to ultra.
 
 [[targets]]
 connection = "codex"
@@ -23,13 +19,14 @@ recommended_effort = "medium"
 endpoint_path = "responses"
 token_counter = "tiktoken"
 pinned_fields = ["context-window"]
-context_window = 272000
+context_window = 500000
 output_limit = 128000
 pricing = { input_micros_per_million = 2000000, output_micros_per_million = 10000000, cache_read_micros_per_million = 100000, cache_write_micros_per_million = 2500000 }
+pricing_tiers = [{ minimum_input_tokens = 272001, pricing = { input_micros_per_million = 4000000, output_micros_per_million = 15000000, cache_read_micros_per_million = 200000, cache_write_micros_per_million = 5000000 } }]
 
 [[targets.reasoning_options]]
 type = "effort"
-values = ["low", "medium", "high", "xhigh", "max"]
+values = ["low", "medium", "high", "xhigh", "max", "ultra"]
 
 [[targets]]
 connection = "codex"
@@ -45,7 +42,7 @@ pricing = { input_micros_per_million = 8000000, output_micros_per_million = 4000
 
 [[targets.reasoning_options]]
 type = "effort"
-values = ["low", "medium", "high", "xhigh", "max"]
+values = ["low", "medium", "high", "xhigh", "max", "ultra"]
 
 [[targets]]
 connection = "codex"

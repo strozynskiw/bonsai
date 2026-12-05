@@ -54,7 +54,11 @@ pub(crate) async fn handle_command_with_catalog(
     let arg = parsed.arg;
     let mut outcome = CommandOutcome::default();
 
-    match parts.first().copied() {
+    match parts
+        .first()
+        .copied()
+        .map(super::super::metadata::canonical_command_name)
+    {
         Some("/help") => {
             outcome.modal = Some(CommandModalRequest::CommandHelp);
         }

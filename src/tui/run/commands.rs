@@ -83,7 +83,7 @@ pub(in crate::tui::run) fn idle_slash_command(input: &str) -> Option<IdleSlashCo
     // Exact-form commands: given arguments they fall through to the generic
     // command task instead (e.g. `/model sonnet` switches models there; only
     // a bare `/model` opens the picker inline).
-    match input {
+    match crate::commands::metadata::canonical_command_name(input) {
         "/start" => return Some(IdleSlashCommand::Start),
         "/continue" => return Some(IdleSlashCommand::Continue),
         "/test" => return Some(IdleSlashCommand::Test),
@@ -823,7 +823,7 @@ pub(in crate::tui) async fn apply_non_idle_read_only_command(
     state: &mut PersistenceCommandState<'_>,
 ) {
     let command_name = slash_command_name(input).unwrap_or_default();
-    match command_name {
+    match crate::commands::metadata::canonical_command_name(command_name) {
         // `/ctx` and `/episodes` reuse the last emitted report mid-run: the
         // fresh preview needs the agent lock, so only the idle dispatcher
         // regenerates it (`open_context_modal_with_preview`).
@@ -2449,6 +2449,7 @@ mod tests {
     fn idle_slash_command_parses_exact_form_commands_without_args_only() {
         // Bare forms dispatch inline…
         assert_eq!(idle_slash_command("/model"), Some(IdleSlashCommand::Model));
+        assert_eq!(idle_slash_command("/models"), Some(IdleSlashCommand::Model));
         assert_eq!(idle_slash_command("/ctx"), Some(IdleSlashCommand::Ctx));
         assert_eq!(
             idle_slash_command("/episodes"),

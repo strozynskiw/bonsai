@@ -655,6 +655,8 @@ pub(crate) fn busy_behavior_for(input: &str) -> BusyCommandBehavior {
 pub(crate) fn canonical_command_name(name: &str) -> &str {
     if name.eq_ignore_ascii_case("/subtasks") {
         "/subagents"
+    } else if name.eq_ignore_ascii_case("/models") {
+        "/model"
     } else {
         name
     }
