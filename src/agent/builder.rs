@@ -3,33 +3,21 @@
 
 use super::*;
 
-const REVIEW_TOOL_NAMES: [&str; 9] = [
+const REVIEW_TOOL_NAMES: [&str; 11] = [
     "project_info",
     "read",
     "glob",
     "grep",
     "symbol_search",
     "git",
+    "read_region",
+    "read_symbol",
     "skill",
     "question",
     // Findings tools: review is read-only w.r.t. *files*, but recording a
     // structured finding on the plan canvas (like the planner writes the canvas)
     // is allowed, so review output survives as data, not just transcript prose.
     "plan_findings",
-];
-
-/// Read-only conversational tools a custom switcher persona may scope from: no
-/// write/edit/bash, no plan-canvas tools.
-const READ_ONLY_TOOL_NAMES: [&str; 9] = [
-    "project_info",
-    "read",
-    "glob",
-    "grep",
-    "symbol_search",
-    "git",
-    "skill",
-    "question",
-    "agent",
 ];
 
 /// Fallback SMOL subset projected from the coding registry when no assembled
@@ -108,7 +96,14 @@ impl Agent {
     }
 
     fn read_only_registry_from(coding_registry: &Arc<ToolRegistry>) -> Arc<ToolRegistry> {
-        Self::registry_subset(coding_registry, &READ_ONLY_TOOL_NAMES)
+        use crate::tool::profile::{RegistrationStage, ToolProfile, descriptors_for};
+
+        let names = descriptors_for(ToolProfile::BuiltinSubagent, RegistrationStage::Standard)
+            .into_iter()
+            .map(|descriptor| descriptor.name)
+            .chain(std::iter::once("agent"))
+            .collect::<Vec<_>>();
+        Self::registry_subset(coding_registry, &names)
     }
 
     fn smol_registry_from(
@@ -158,11 +153,6 @@ impl Agent {
     fn build(mut builder: AgentBuilder) -> Result<Self> {
         let mode = AgentMode::Coding;
         let smol_preference = builder.smol_preference;
-        let system_message = system_message_with_suffix(
-            mode,
-            &builder.system_context,
-            builder.system_prompt_suffix.as_deref(),
-        );
         let review_registry = Self::review_registry_from(&builder.planning_registry);
         let read_only_registry = Self::read_only_registry_from(&builder.coding_registry);
         let smol_registry = builder.smol_registry.unwrap_or_else(|| {
@@ -228,7 +218,7 @@ impl Agent {
             defer_goal_finalization: false,
             read_only_task_progress: ReadOnlyTaskProgress::default(),
             finalization: FinalizationState::default(),
-            messages: vec![system_message],
+            messages: Vec::new(),
             budget: SessionBudget {
                 max_iterations: builder.max_iterations.unwrap_or(DEFAULT_MAX_ITERATIONS),
                 unlimited_turns: builder.max_iterations.is_none(),
@@ -339,6 +329,7 @@ impl Agent {
             last_retryable_turn: false,
             episode_store: builder.episode_store,
         };
+        agent.messages.push(agent.active_system_message());
         agent.set_smol_preference(smol_preference);
         agent.refresh_project_info_runtime();
         Ok(agent)

@@ -1381,9 +1381,11 @@ async fn disabling_a_builtin_updates_prompt_index_and_tool_live() {
         .with_skills_index(snap.index_section())
         .with_smol_skills_index(snap.user_index_section());
 
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(crate::tool::skill::SkillTool::new(shared.clone())));
     let mut agent = Agent::builder(
         MockProvider::empty(),
-        mock_registry(&["read"]),
+        Arc::new(registry),
         empty_registry(),
         fixture.read_tracker.clone(),
         root.path().to_path_buf(),
@@ -1446,7 +1448,7 @@ async fn builtin_subagent_setting_updates_prompt_index_live() {
         .with_agents_index(initial_index);
     let mut agent = Agent::builder(
         MockProvider::empty(),
-        mock_registry(&["read"]),
+        mock_registry(&["read", "agent"]),
         empty_registry(),
         fixture.read_tracker.clone(),
         fixture.project_root.clone(),

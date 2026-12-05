@@ -105,7 +105,11 @@ pub struct ProjectContextSnapshot {
 
 impl ProjectContextSnapshot {
     pub fn render(&self) -> String {
-        let mut sections = vec![self.cacheable_prefix()];
+        self.render_with_resources(true, true)
+    }
+
+    pub(crate) fn render_with_resources(&self, skills: bool, subagents: bool) -> String {
+        let mut sections = vec![self.cacheable_prefix_with_resources(skills, subagents)];
         let volatile = self.volatile_tail();
         if !volatile.is_empty() {
             sections.push(volatile);
@@ -158,6 +162,10 @@ impl ProjectContextSnapshot {
     }
 
     pub fn cacheable_prefix(&self) -> String {
+        self.cacheable_prefix_with_resources(true, true)
+    }
+
+    pub(crate) fn cacheable_prefix_with_resources(&self, skills: bool, subagents: bool) -> String {
         let mut sections = vec![self.environment.clone()];
         if !self.steering_files.is_empty() {
             let blocks = self
@@ -170,10 +178,10 @@ impl ProjectContextSnapshot {
                 "## Project instructions\nFollow these steering files (most specific first):\n\n{blocks}"
             ));
         }
-        if !self.skills_index.trim().is_empty() {
+        if skills && !self.skills_index.trim().is_empty() {
             sections.push(self.skills_index.clone());
         }
-        if !self.agents_index.trim().is_empty() {
+        if subagents && !self.agents_index.trim().is_empty() {
             sections.push(self.agents_index.clone());
         }
         if !self.repo_map.trim().is_empty() {
@@ -639,6 +647,10 @@ pub fn project_context_snapshot(root: &Path) -> ProjectContextSnapshot {
 /// Build context without invoking Git or loading project steering before the
 /// workspace has been trusted. Git status may execute configured filters.
 pub(crate) fn restricted_project_context_snapshot(root: &Path) -> ProjectContextSnapshot {
+    minimal_project_context_snapshot(root).restrict_untrusted_workspace()
+}
+
+fn minimal_project_context_snapshot(root: &Path) -> ProjectContextSnapshot {
     ProjectContextSnapshot {
         environment: format!(
             "## Environment\n{}",
@@ -654,7 +666,25 @@ pub(crate) fn restricted_project_context_snapshot(root: &Path) -> ProjectContext
         stale_read_advisory: String::new(),
         peer_status: String::new(),
     }
-    .restrict_untrusted_workspace()
+}
+
+/// Build a delegated run's context without running Git or generating a repo map.
+pub(crate) fn subagent_project_context_snapshot(
+    root: &Path,
+    trust: crate::workspace_trust::WorkspaceTrust,
+    skills_index: String,
+) -> ProjectContextSnapshot {
+    match trust {
+        crate::workspace_trust::WorkspaceTrust::Restricted => {
+            restricted_project_context_snapshot(root)
+        }
+        crate::workspace_trust::WorkspaceTrust::Trusted => {
+            let mut context = minimal_project_context_snapshot(root);
+            context.steering_files = collect_steering_files(root);
+            context
+        }
+    }
+    .with_skills_index(skills_index)
 }
 
 /// Collect project context and preflight explicit local references found in

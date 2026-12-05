@@ -2,7 +2,7 @@
 # Built-ins must launch in the background even with MCP configured.
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
-e2e_begin "19_readonly_subagents: MCP does not widen built-in grants"
+e2e_begin "19_readonly_subagents: scoped skills and MCP boundaries"
 
 provider_ready="$E2E_HOME/provider-url"
 provider_requests="$E2E_HOME/provider-requests.jsonl"
@@ -14,7 +14,22 @@ for _ in {1..40}; do
 done
 [ -s "$provider_ready" ] || { _fail "provider did not start"; e2e_done; }
 E2E_PROVIDER_BASE_URL="$(<"$provider_ready")"
-mkdir -p "$E2E_BONSAI_HOME"
+mkdir -p "$E2E_BONSAI_HOME/agents" "$E2E_BONSAI_HOME/skills/trace-fixture"
+cat > "$E2E_BONSAI_HOME/agents/skill-reader.md" <<'EOF'
+---
+name: skill-reader
+description: Loads a skill to verify scoped delegation
+tools: [read, skill]
+---
+SCOPED_SKILL_AGENT
+EOF
+cat > "$E2E_BONSAI_HOME/skills/trace-fixture/SKILL.md" <<'EOF'
+---
+name: trace-fixture
+description: Traces code for the test
+---
+DELEGATED_SKILL_BODY
+EOF
 cat > "$E2E_BONSAI_HOME/config.toml" <<EOF
 schema_version = 1
 [mcp.servers.regression]
@@ -33,30 +48,53 @@ expect "parent completes delegation" "Background delegation verified."
 forbid "background gate does not reject built-ins" "only supported for read-only"
 
 # Check actual wire results, not only a scripted final answer.
-python3 - "$provider_requests" <<'PY'
+python3 - "$provider_requests" "$E2E_EVIDENCE/provider-requests.jsonl" <<'PY'
 import json
 import sys
 import time
 
 # Launch acknowledgements precede the children's first provider requests.
 deadline = time.monotonic() + 15
+def system_text(payload):
+    return "\n".join(str(m.get("content", "")) for m in payload["messages"] if m.get("role") == "system")
+
+def names(payload):
+    return [t["function"]["name"] for t in payload.get("tools", [])]
+
+def loaded_skill(payload):
+    return any(
+        "[Bonsai trusted system context" in str(message.get("content", ""))
+        and "DELEGATED_SKILL_BODY" in str(message.get("content", ""))
+        for message in payload["messages"]
+    )
+
 while True:
     with open(sys.argv[1], encoding="utf-8") as stream:
         # Ignore a final partial JSONL row while the provider is appending it.
         requests = [json.loads(line) for line in stream if line.endswith("\n")]
-    children = [p for p in requests if not any(t["function"]["name"] == "agent" for t in p.get("tools", []))]
-    if len(children) >= 4 or time.monotonic() >= deadline:
+    children = [p for p in requests if "agent" not in names(p)]
+    if (len(children) >= 6 and any(loaded_skill(p) for p in children)) or time.monotonic() >= deadline:
         break
     time.sleep(0.05)
+with open(sys.argv[2], "w", encoding="utf-8") as evidence:
+    for request in requests:
+        evidence.write(json.dumps(request) + "\n")
 parents = [p for p in requests if any(t["function"]["name"] == "agent" for t in p.get("tools", []))]
 assert any(t["function"]["name"].startswith("mcp__") for t in parents[0]["tools"]), "MCP fixture was not discovered"
 results = "\n".join(str(m.get("content", "")) for p in parents for m in p["messages"] if m.get("role") == "tool")
-for name in ("explore", "research", "review", "security-review"):
+for name in ("explore", "research", "review", "security-review", "skill-reader"):
     assert f"({name}). I will resume when it finishes." in results, f"{name} did not launch in background: {results}"
-children = [p for p in requests if not any(t["function"]["name"] == "agent" for t in p.get("tools", []))]
-assert len(children) >= 4, f"only {len(children)} child requests observed"
+assert len(children) >= 6, f"only {len(children)} child requests observed"
 assert all(not t["function"]["name"].startswith("mcp__") for p in children for t in p.get("tools", [])), "child inherited MCP"
-print("PASS: all four built-ins launched in background without MCP grants")
+for child in children:
+    system = system_text(child)
+    assert "## Skills" in system and "trace-fixture" in system
+    available = system.split("## Available tools\n", 1)[1].splitlines()[0]
+    assert [name.strip("`") for name in available.split(", ")] == names(child)
+scoped = [p for p in children if "SCOPED_SKILL_AGENT" in system_text(p)]
+assert len(scoped) == 2 and all(names(p) == ["read", "skill"] for p in scoped)
+assert loaded_skill(scoped[1]), "scoped skill did not load"
+print("PASS: delegated grants matched the prompts and the scoped skill loaded")
 PY
 # Closing the pane makes the shared screen-settle helper fail under errexit.
 printf '%04d /quit Enter\n' "$E2E_LAUNCH_SEQUENCE" >> "$E2E_EVIDENCE/inputs.log"
@@ -68,5 +106,4 @@ done
 if tui_alive; then
   _fail "TUI did not exit cleanly"
 fi
-cp -p "$provider_requests" "$E2E_EVIDENCE/provider-requests.jsonl"
 e2e_done

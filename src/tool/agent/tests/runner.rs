@@ -1,6 +1,169 @@
 use super::*;
 
 #[tokio::test]
+async fn delegated_runs_can_load_a_skill_listed_in_their_system_prompt() {
+    struct SkillProvider {
+        expected_tools: Vec<&'static str>,
+        called: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl Provider for SkillProvider {
+        async fn chat_stream(
+            &self,
+            messages: &[ChatCompletionRequestMessage],
+            tools: &[ChatCompletionTool],
+            _cancellation: CancellationToken,
+            _sink: SharedSink,
+        ) -> crate::provider::ProviderResult<StreamedResponse> {
+            let ChatCompletionRequestMessage::System(system) = &messages[0] else {
+                panic!("expected the delegated system prompt");
+            };
+            let async_openai::types::chat::ChatCompletionRequestSystemMessageContent::Text(prompt) =
+                &system.content
+            else {
+                panic!("expected a text prompt");
+            };
+            let schemas: Vec<_> = tools
+                .iter()
+                .map(|tool| tool.function.name.as_str())
+                .collect();
+            let inventory = prompt
+                .split_once("## Available tools\n")
+                .unwrap()
+                .1
+                .lines()
+                .next()
+                .unwrap();
+            assert_eq!(schemas, self.expected_tools);
+            assert_eq!(
+                inventory
+                    .split(", ")
+                    .map(|name| name.trim_matches('`'))
+                    .collect::<Vec<_>>(),
+                schemas,
+            );
+            assert!(prompt.contains("delegated Bonsai subagent"));
+            assert!(prompt.contains("TRUSTED_ROOT_STEERING"));
+            for unavailable in [
+                "todowrite",
+                "set_session_title",
+                "websearch",
+                "## Repository map",
+            ] {
+                assert!(!prompt.contains(unavailable), "{unavailable}");
+            }
+            if self.expected_tools == ["read"] {
+                assert!(!prompt.contains("## Skills"));
+                return Ok(StreamedResponse {
+                    content: "Read-only task completed.".to_string(),
+                    ..StreamedResponse::default()
+                });
+            }
+            assert!(prompt.contains("## Skills"));
+            assert!(prompt.contains("trace-code — Trace code"));
+
+            if !self.called.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                return Ok(StreamedResponse {
+                    tool_calls: vec![crate::provider::ToolCall {
+                        id: "load-trace-code".to_string(),
+                        name: "skill".to_string(),
+                        arguments: r#"{"name":"trace-code"}"#.to_string(),
+                    }],
+                    ..StreamedResponse::default()
+                });
+            }
+
+            assert!(messages.iter().any(|message| matches!(
+                message,
+                ChatCompletionRequestMessage::System(system)
+                    if format!("{:?}", system.content).contains("LOADED_PROJECT_SKILL_BODY")
+            )));
+            Ok(StreamedResponse {
+                content: "Loaded trace-code.".to_string(),
+                ..StreamedResponse::default()
+            })
+        }
+    }
+
+    let project = tempfile::TempDir::new().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    std::fs::write(root.join("AGENTS.md"), "TRUSTED_ROOT_STEERING").unwrap();
+    let skill_dir = root.join(".bonsai/skills/trace-code");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: trace-code\ndescription: Trace code\n---\nLOADED_PROJECT_SKILL_BODY",
+    )
+    .unwrap();
+    let skills = crate::resource::skill::shared_registry(
+        crate::resource::skill::SkillRegistry::load_from(&root, &root.join("home")),
+    );
+    let factory: SubagentProviderFactory = Arc::new(|name, _| {
+        Box::pin(async move {
+            let expected_tools = if name == "no-skill" {
+                vec!["read"]
+            } else {
+                vec!["read", "skill"]
+            };
+            SubagentProviderConfig::new(
+                Box::new(SkillProvider {
+                    expected_tools,
+                    called: Default::default(),
+                }),
+                DEFAULT_CONTEXT_WINDOW_TOKENS as usize,
+                PromptEstimator::heuristic(),
+                "test-model".to_string(),
+            )
+        })
+    });
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(DummyTool("read")));
+    registry.register(Arc::new(crate::tool::skill::SkillTool::new(skills.clone())));
+    let registry = Arc::new(registry);
+    let runner = SubagentRunner::new(
+        factory,
+        registry.clone(),
+        registry,
+        ReadTracker::new(),
+        Arc::new(ProjectInfoRuntime::new(None)),
+        Arc::new(SubagentRegistry::new()),
+        root,
+    )
+    .skills(skills);
+    let custom = custom_registry(&[
+        (
+            "scoped",
+            "---\nname: scoped\ndescription: Inspect\ntools: [read, skill]\n---\nInspect.",
+        ),
+        (
+            "unscoped",
+            "---\nname: unscoped\ndescription: Inspect\n---\nInspect.",
+        ),
+        (
+            "no-skill",
+            "---\nname: no-skill\ndescription: Inspect\ntools: [read]\n---\nInspect.",
+        ),
+    ]);
+    let tool = AgentTool::new(runner, crate::resource::agent::shared_registry(custom));
+    for (name, expected) in [
+        ("explore", "Loaded trace-code."),
+        ("scoped", "Loaded trace-code."),
+        ("unscoped", "Loaded trace-code."),
+        ("no-skill", "Read-only task completed."),
+    ] {
+        let output = tool
+            .execute(serde_json::json!({ "agent": name, "prompt": "Inspect the project." }))
+            .await
+            .unwrap();
+        let ToolOutput::TextWithUsage { text, .. } = output else {
+            panic!("expected a delegated conclusion");
+        };
+        assert_eq!(text, expected, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn delegated_agent_inherits_restricted_workspace_steering_boundary() {
     struct CaptureProvider(Arc<std::sync::Mutex<Vec<String>>>);
     #[async_trait]

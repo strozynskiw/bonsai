@@ -279,7 +279,7 @@ pub(crate) const TOOL_DESCRIPTORS: &[ToolDescriptor] = &[
         "skill",
         ReadOnly,
         AlwaysSafe,
-        [18, 14, 7, ABSENT, 18],
+        [18, 14, 7, 18, 18],
         [false, false, true, false, false],
         Standard,
     ),
@@ -349,7 +349,7 @@ pub(crate) const TOOL_DESCRIPTORS: &[ToolDescriptor] = &[
         "question",
         LocalState,
         Serialized,
-        [25, 13, ABSENT, ABSENT, 19],
+        [25, 13, ABSENT, 19, 19],
         [false; 5],
         Standard,
     ),
@@ -515,7 +515,7 @@ mod tests {
         let custom_subagent = names(ToolProfile::CustomSubagent);
 
         assert_eq!(&coding[..8], &planning[..8]);
-        assert_eq!(&coding[..8], builtin_subagent.as_slice());
+        assert_eq!(&coding[..8], &builtin_subagent[..8]);
         assert_eq!(&coding[..8], &custom_subagent[..8]);
     }
 }

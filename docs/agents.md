@@ -73,11 +73,12 @@ Mechanics:
   workspace effects return with the conclusion for attribution.
 - **No recursion** — a subagent cannot spawn subagents.
 - **Safe by default** — built-ins and custom definitions without `tools:`
-  are read-only over *files*. Mutating grants pass through the parent's
-  permission gates and serialize against conflicting work. Discovered
-  [MCP](mcp.md) tools are the exception: they are available to every agent
-  (plan and SMOL included) and are gated per call on the extension approval
-  path, declared-capability risk tier included.
+  are read-only over *files*. Subagents receive project steering in trusted
+  workspaces and see the skills index when their tool grants let them load
+  the listed skills. Mutating grants pass through the parent's permission
+  gates and serialize against conflicting work. A custom subagent needs an
+  explicit [MCP](mcp.md) tool grant, and calls still go through extension
+  approval.
 - **`/subagents`** (alias `/subtasks`, or `Alt+S`) — live view of running
   and finished subagents: prompt, status, elapsed, live tool calls, final
   result; `m` sets a session-scoped model override for an agent name.
@@ -118,7 +119,7 @@ Do not modify anything.
 | `name` | yes | definition id; match the filename; built-in ids reserved |
 | `description` | yes | one line for `/agents` and the model's Subagents index |
 | `surface` | no | `[subagent]` (default), `[mode]`, or `[mode, subagent]` |
-| `tools` | no | grant scope; omit for the read-only default. Grantable: the read-only core plus `write`, `edit`, `apply_patch`, `bash`, `terminal`, `skill`, `question`, `webfetch`, and any discovered MCP tool by wire name (`mcp__github__create_issue`) or dotted id (`mcp.github.create_issue`). Unknown names are ignored and reported by `/agents`. |
+| `tools` | no | Grant scope. Omit for the shared read-only default. Additional grants include `write`, `edit`, `bash`, `terminal`, and discovered MCP tools by wire name (`mcp__github__create_issue`) or dotted id (`mcp.github.create_issue`). Unknown names are reported by `/agents`. |
 | `model` | no | model selector — a shortcut letter (follows the live binding) or a full `/model` selector. Applies on both surfaces: as a subagent and as a `Shift+Tab` persona. Omit to inherit the parent/session model. |
 | `effort` | no | reasoning-effort override for subagent invocations (persona runs follow the session's remembered reasoning) |
 | `fallback_model` / `fallback_effort` | no | backup used when the primary is unavailable or fails after normal retries (subagent invocations) |
@@ -126,6 +127,14 @@ Do not modify anything.
 | `view` / `color` | no | presentation for a mode-surface agent |
 | `max_turns` | no | custom-subagent turn cap (1–500) |
 | `permission` | unsupported | recognized for compatibility but rejected until agent-scoped permission profiles are enforced |
+
+Without `tools:`, personas and subagents share the built-in grants
+`project_info`, `read`, `glob`, `grep`, `symbol_search`, `git`,
+`read_region`, `read_symbol`, `skill`, and `question`. Subagents get
+`skill` when the active skills index has entries. An explicit `tools:`
+list scopes a subagent to the named grants. A scoped persona also keeps
+`skill` and delegation when registered. Personas using the default scope
+also retain discovered MCP tools, and canvas personas receive their plan tools.
 
 Model resolution order: a live `/subagents` override (session-scoped) →
 `model` → `fallback_model` → the parent model. Provider failover is sticky

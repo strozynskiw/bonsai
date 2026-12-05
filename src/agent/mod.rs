@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard};
@@ -748,6 +749,9 @@ impl Agent {
         self.tool_registry = Arc::new(ToolRegistry::new());
         self.refresh_project_info_runtime();
         self.clear_tool_schema_cache();
+        if self.is_delegated_lane() {
+            self.refresh_system_context_message();
+        }
     }
 
     /// Replace every user-facing run limit. Unset fields restore the normal
@@ -1086,17 +1090,62 @@ impl Agent {
         if self.pure_mode {
             return String::new();
         }
-        self.system_context.clone()
+        if self.is_delegated_lane() {
+            return self.system_context_for_registry(&self.tool_registry);
+        }
+        self.system_context_for_registry(&self.registry_for_mode(mode))
     }
 
-    fn system_prompt_for_mode(&self, mode: AgentMode) -> &'static str {
-        if self.pure_mode {
+    fn system_context_for_registry(&self, registry: &ToolRegistry) -> String {
+        let Some(context) = self.project_context.as_ref() else {
+            return self.system_context.clone();
+        };
+        let skills = registry.get("skill").is_some();
+        let subagents = registry.get("agent").is_some();
+        if (skills || context.skills_index.is_empty())
+            && (subagents || context.agents_index.is_empty())
+        {
+            return self.system_context.clone();
+        }
+        if self.appends_project_state_history() {
+            return context.cacheable_prefix_with_resources(skills, subagents);
+        }
+        append_volatile_advisories(
+            context.render_with_resources(skills, subagents),
+            &[
+                &self.advisories.repair_advisory,
+                &self.advisories.read_coverage_advisory,
+                &self.advisories.planning_advisory,
+                &self.advisories.subagent_status_advisory,
+            ],
+        )
+    }
+
+    fn is_delegated_lane(&self) -> bool {
+        matches!(
+            self.execution_lane.kind,
+            ExecutionLaneKind::Subagent | ExecutionLaneKind::SelfReview
+        )
+    }
+
+    fn system_prompt_for_mode(&self, mode: AgentMode) -> Cow<'static, str> {
+        let prompt = if self.pure_mode {
             pure_coding_system_prompt()
+        } else if self.is_delegated_lane() {
+            return Cow::Owned(with_tool_inventory(
+                delegated_system_prompt(),
+                &self.tool_registry,
+            ));
         } else if self.smol_applies_to_mode(mode) {
             smol_coding_system_prompt()
         } else {
-            persona::persona_for(mode).system_prompt()
-        }
+            let prompt = persona::persona_for(mode).system_prompt();
+            if matches!(mode, AgentMode::Review | AgentMode::Planning) {
+                return Cow::Owned(with_tool_inventory(prompt, &self.registry_for_mode(mode)));
+            }
+            prompt
+        };
+        Cow::Borrowed(prompt)
     }
 
     fn system_prompt_with_suffix(&self, prompt: &str) -> String {
@@ -1105,7 +1154,7 @@ impl Agent {
 
     fn system_message_for_mode(&self, mode: AgentMode) -> ChatCompletionRequestMessage {
         let context = self.system_context_for_mode(mode);
-        let prompt = self.system_prompt_with_suffix(self.system_prompt_for_mode(mode));
+        let prompt = self.system_prompt_with_suffix(&self.system_prompt_for_mode(mode));
         system_message_from_prompt(&prompt, &context)
     }
 
@@ -1116,7 +1165,7 @@ impl Agent {
         to_name: &str,
     ) -> ChatCompletionRequestMessage {
         let context = self.system_context_for_mode(mode);
-        let prompt = self.system_prompt_with_suffix(self.system_prompt_for_mode(mode));
+        let prompt = self.system_prompt_with_suffix(&self.system_prompt_for_mode(mode));
         system_message_from_prompt_with_transition(&prompt, &context, from_name, to_name)
     }
 
@@ -1636,16 +1685,12 @@ impl Agent {
         self.tool_registry = self.scoped_persona_registry(def);
         self.refresh_project_info_runtime();
         self.clear_tool_schema_cache();
-        let prompt = self.system_prompt_with_suffix(&def.instructions);
+        let prompt = self.custom_persona_prompt(&def.instructions);
+        let context = self.system_context_for_registry(&self.tool_registry);
         let system_message = if self.messages.len() > 1 {
-            system_message_from_prompt_with_transition(
-                &prompt,
-                &self.system_context,
-                &from_label,
-                &name,
-            )
+            system_message_from_prompt_with_transition(&prompt, &context, &from_label, &name)
         } else {
-            system_message_from_prompt(&prompt, &self.system_context)
+            system_message_from_prompt(&prompt, &context)
         };
         self.set_system_context_message(system_message);
         self.caches.last_prompt_estimate = None;
@@ -1658,21 +1703,23 @@ impl Agent {
     /// persona. A [`canonical_agent_tool`] name, or an MCP tool named by its
     /// wire/dotted id, resolves through
     /// [`crate::tool::grantable_agent_tool`]. The parent-only `agent` delegation
-    /// tool is retained automatically so every user-facing agent can call
-    /// subagents; delegated runs still omit it and cannot recurse. Unknown or
-    /// non-grantable names are skipped.
+    /// tool and the skills loader are retained automatically when registered.
+    /// Unknown or non-grantable names are skipped.
     fn scoped_persona_tools(&self, tools: Option<&[String]>) -> Arc<ToolRegistry> {
         let Some(tools) = tools else {
             return self.registries.read_only.clone();
         };
         let mut registry = ToolRegistry::new();
+        registry.set_authorization_ledger(self.registries.coding.authorization_ledger().clone());
         for name in tools {
             if let Some(tool) = crate::tool::grantable_agent_tool(&self.registries.coding, name) {
                 registry.register(tool);
             }
         }
-        if let Some(agent_tool) = self.registries.coding.get("agent") {
-            registry.register(agent_tool);
+        for name in ["agent", "skill"] {
+            if let Some(tool) = self.registries.coding.get(name) {
+                registry.register(tool);
+            }
         }
         Arc::new(registry)
     }
@@ -1687,12 +1734,7 @@ impl Agent {
         if !matches!(PersonaView::parse(def.view.as_deref()), PersonaView::Canvas) {
             return base;
         }
-        let mut registry = ToolRegistry::new();
-        for name in base.names() {
-            if let Some(tool) = base.get(name) {
-                registry.register(tool);
-            }
-        }
+        let mut registry = base.filtered(|_| true);
         for name in self.registries.planning.names() {
             if name.starts_with("plan_")
                 && let Some(tool) = self.registries.planning.get(name)
@@ -1939,13 +1981,18 @@ impl Agent {
                     def.enabled && def.allows_mode() && !crate::tool::is_builtin_agent(&def.name)
                 }) {
                     Some(def) => {
-                        let prompt = self.system_prompt_with_suffix(&def.instructions);
-                        system_message_from_prompt(&prompt, &self.system_context)
+                        let prompt = self.custom_persona_prompt(&def.instructions);
+                        let context = self.system_context_for_registry(&self.tool_registry);
+                        system_message_from_prompt(&prompt, &context)
                     }
                     None => self.system_message_for_mode(AgentMode::Coding),
                 }
             }
         }
+    }
+
+    fn custom_persona_prompt(&self, instructions: &str) -> String {
+        self.system_prompt_with_suffix(&with_tool_inventory(instructions, &self.tool_registry))
     }
 
     /// Enable per-turn refresh of the volatile project state (git status). Only

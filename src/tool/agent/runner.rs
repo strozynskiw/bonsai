@@ -17,6 +17,7 @@ use crate::agent::{
 use crate::model_catalog::ConnectionId;
 use crate::output::SharedSink;
 use crate::provider::{PromptEstimator, Provider};
+use crate::resource::skill::{SharedSkillRegistry, SkillRegistry, shared_registry, snapshot};
 use crate::self_review::SelfReviewMode;
 use crate::subagent::{
     RecordingSink, SubagentModelChain, SubagentRegistry, SubagentRunGuard, SubagentStatus,
@@ -141,6 +142,7 @@ pub(crate) struct SubagentRunner {
     semaphore: Arc<Semaphore>,
     active_runs: Arc<StdMutex<BTreeMap<String, CancellationToken>>>,
     background_wake_enabled: bool,
+    skills: SharedSkillRegistry,
 }
 
 impl std::fmt::Debug for SubagentRunner {
@@ -221,7 +223,14 @@ impl SubagentRunner {
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_SUBAGENTS)),
             active_runs: Arc::new(StdMutex::new(BTreeMap::new())),
             background_wake_enabled: false,
+            skills: shared_registry(SkillRegistry::empty()),
         }
+    }
+
+    /// Share the live skills index used by the registered skill tool.
+    pub(crate) fn skills(mut self, skills: SharedSkillRegistry) -> Self {
+        self.skills = skills;
+        self
     }
 
     #[must_use]
@@ -245,23 +254,17 @@ impl SubagentRunner {
         &self.full_registry
     }
 
-    /// The read-only registry with `git` removed, for the self-review reviewer.
+    /// The read-only registry without Git or user interaction, for self-review.
     /// The reviewer is handed a curated, baseline-scoped diff in its task and
     /// must judge *that*; letting it run its own `git diff` would pull in
     /// unrelated working-tree changes the baseline deliberately excluded.
     /// Enforcing the exclusion in the registry — not just the prose instruction
     /// the model can ignore — is the real guardrail.
     pub(crate) fn review_registry(&self) -> Arc<ToolRegistry> {
-        let mut registry = ToolRegistry::new();
-        for name in self.sub_registry.names() {
-            if name == "git" {
-                continue;
-            }
-            if let Some(tool) = self.sub_registry.get(name) {
-                registry.register(tool);
-            }
-        }
-        Arc::new(registry)
+        Arc::new(
+            self.sub_registry
+                .filtered(|name| !matches!(name, "git" | "question")),
+        )
     }
 
     /// Cancel every currently running subagent backed by this runner. This is
@@ -455,8 +458,25 @@ impl SubagentRunner {
         // These set-up failures happen before any model request, so no usage was
         // incurred; report zero-but-priced usage so absorbing it stays a no-op.
         let run_read_tracker = ReadTracker::new();
+        let trust = self.project_info_runtime.workspace_trust();
+        // The runtime builds this registry with project skills only for trusted
+        // workspaces. Global and built-in skills are available in either case.
+        let skills_index = if spec.registry.get("skill").is_some() {
+            snapshot(&self.skills).index_section()
+        } else {
+            String::new()
+        };
+        let without_skill;
+        let granted = if skills_index.is_empty() && spec.registry.get("skill").is_some() {
+            // The template keeps the skill tool so reloads take effect on the
+            // next run. A run with no advertised skills does not need its schema.
+            without_skill = spec.registry.filtered(|name| name != "skill");
+            &without_skill
+        } else {
+            &spec.registry
+        };
         let (run_registry, project_info_runtime) =
-            match self.registry_for_run(&spec.registry, run_read_tracker.clone()) {
+            match self.registry_for_run(granted, run_read_tracker.clone()) {
                 Ok(value) => value,
                 Err(err) => {
                     guard.finish_with_usage(
@@ -569,7 +589,13 @@ impl SubagentRunner {
             ExecutionLaneKind::SelfReview => ExecutionLane::self_review(subtask_id.clone()),
             _ => ExecutionLane::subagent(subtask_id.clone()),
         })
-        .workspace_trust(project_info_runtime.workspace_trust())
+        .project_context_snapshot(crate::context::subagent_project_context_snapshot(
+            &self.project_root,
+            trust,
+            skills_index,
+        ))
+        .system_prompt_suffix(spec.instructions)
+        .workspace_trust(trust)
         .project_info_runtime(project_info_runtime)
         .tool_origin(format!("subagent {} ({subtask_id})", spec.label))
         // A scoped delegation never self-reviews.
@@ -600,7 +626,6 @@ impl SubagentRunner {
             subagent.set_provider_fallback(*backup);
         }
 
-        let framed = format!("{}\n\n# Task\n{}", spec.instructions, spec.task);
         // Record the subagent's live activity so `/subagents` can show it while it
         // runs; only the final conclusion crosses back to the caller.
         let sink: SharedSink = Arc::new(RecordingSink::observing(
@@ -610,7 +635,7 @@ impl SubagentRunner {
         ));
         let timeout = spec.limits.timeout;
         let initial_cancellation = run_cancellation.child_token();
-        let run = subagent.run(&framed, initial_cancellation.clone(), sink.clone());
+        let run = subagent.run(&spec.task, initial_cancellation.clone(), sink.clone());
         let mut outcome = tokio::time::timeout(timeout, run).await;
         if outcome.is_err() {
             initial_cancellation.cancel();

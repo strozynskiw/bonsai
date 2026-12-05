@@ -53,15 +53,6 @@ pub(super) fn system_message(mode: AgentMode, context: &str) -> ChatCompletionRe
     system_message_from_prompt(persona::persona_for(mode).system_prompt(), context)
 }
 
-pub(super) fn system_message_with_suffix(
-    mode: AgentMode,
-    context: &str,
-    suffix: Option<&str>,
-) -> ChatCompletionRequestMessage {
-    let prompt = with_operator_suffix(persona::persona_for(mode).system_prompt(), suffix);
-    system_message_from_prompt(&prompt, context)
-}
-
 /// A trusted context note loaded at runtime, such as an on-demand skill body.
 pub(super) fn trusted_context_message(text: &str) -> ChatCompletionRequestMessage {
     system_message_from_content(text.to_string())

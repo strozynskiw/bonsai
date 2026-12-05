@@ -414,9 +414,11 @@ pub(crate) fn build_tool_registries(
             sub_read_symbol.clone(),
             sub_grep.clone(),
         );
+        subagent_instances.insert(ToolFactoryKey::Skill, skill_tool.clone());
+        subagent_instances.insert(ToolFactoryKey::Question, question_tool.clone());
         // The full grantable set a *custom* subagent's `tools:` scopes from:
-        // the read-only set plus the mutating tools (write/edit/bash/rename) and
-        // skill/question. These template tools supply names/schemas for scoping;
+        // the read-only set plus mutating tools and web fetch. These template
+        // tools supply names/schemas for scoping;
         // the runner replaces tracker-bound tools with fresh instances for each
         // nested run before execution.
         let mut full_sub_instances = subagent_instances.clone();
@@ -449,8 +451,6 @@ pub(crate) fn build_tool_registries(
             ))),
         );
         full_sub_instances.insert(ToolFactoryKey::Terminal, terminal_tool.clone());
-        full_sub_instances.insert(ToolFactoryKey::Skill, skill_tool.clone());
-        full_sub_instances.insert(ToolFactoryKey::Question, question_tool.clone());
         full_sub_instances.insert(ToolFactoryKey::WebFetch, webfetch_tool.clone());
         let mut subagent_registry = ToolRegistry::new();
         subagent_registry.set_authorization_ledger(authorization_ledger.clone());
@@ -491,7 +491,8 @@ pub(crate) fn build_tool_registries(
             subagent_info_runtime,
             subagents.clone(),
             project_root.clone(),
-        );
+        )
+        .skills(skills.clone());
         if subagent_background_wake {
             runner.with_background_wake()
         } else {
@@ -1331,6 +1332,8 @@ mod tests {
                 "git",
                 "read_region",
                 "read_symbol",
+                "skill",
+                "question",
             ]
         );
         assert_eq!(

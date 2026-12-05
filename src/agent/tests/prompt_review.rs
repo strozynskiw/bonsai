@@ -562,7 +562,8 @@ fn planning_prompt_carves_out_memory_write() {
     let content = system_content(AgentMode::Planning, "");
     // Planning stays read-only for the codebase but owns one write surface.
     assert!(content.contains("You never modify project files"));
-    assert!(content.contains("your one write surface is memory_write"));
+    assert!(content.contains("Persistent memory and plan tools affect Bonsai's own records"));
+    assert!(content.contains("save it when persistent memory is available"));
     assert!(content.contains("tier user is global memory that follows the user across projects"));
     assert!(content.contains("the repo, steering files, or the plan itself already record"));
     assert!(content.contains("nothing personal or sensitive there"));
@@ -575,16 +576,14 @@ fn review_prompt_requires_read_only_evidence_and_severity_definitions() {
     assert!(content.contains("You are a code reviewer"));
     assert!(content.contains("Do not modify files, run mutating commands, or update todos"));
     assert!(
-        content.contains("plan_findings with operation add"),
+        content.contains("plan findings tool is available"),
         "review prompt should instruct structured finding capture"
     );
     assert!(content.contains("Base findings on evidence"));
     assert!(content.contains("You own the full review"));
     assert!(content.contains("Systematically inspect every changed file"));
     assert!(content.contains("callers or consumers, contracts, and tests"));
-    assert!(
-        content.contains("do not spawn or rely on explore, review, or security-review subagents")
-    );
+    assert!(content.contains("Use the available inspection tools directly"));
     assert!(!content.contains("Fan out instead of reading serially"));
     assert!(content.contains("Blocker (must fix before merge)"));
     assert!(content.contains("Major (likely bug/regression)"));

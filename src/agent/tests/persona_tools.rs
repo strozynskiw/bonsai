@@ -97,10 +97,14 @@ async fn persona_can_be_granted_mutating_tools() {
     let mut agent = Agent::builder(
         MockProvider::empty(),
         // coding_registry carries the full tool set a persona's `tools:` scopes from.
-        registry_with(&["read", "write", "bash", "agent"]),
+        registry_with(&["read", "write", "bash", "agent", "skill"]),
         registry_with(&["plan_add_task", "read"]),
         fixture.read_tracker.clone(),
         fixture.project_root.clone(),
+    )
+    .project_context_snapshot(
+        crate::context::isolated_project_context_snapshot(temp.path())
+            .with_skills_index("## Skills\n- deploy".to_string()),
     )
     .custom_agents(shared_registry(custom))
     .build()
@@ -119,6 +123,117 @@ async fn persona_can_be_granted_mutating_tools() {
     assert!(
         agent.tool_registry.get("bash").is_none(),
         "undeclared tools stay excluded"
+    );
+    assert_tool_inventory(&agent);
+    assert!(agent.tool_registry.get("skill").is_some());
+    assert!(super::message_content(&agent.messages[0]).contains("## Skills\n- deploy"));
+
+    agent.refresh_system_context_message();
+    assert_tool_inventory(&agent);
+    assert!(super::message_content(&agent.messages[0]).contains("## Skills\n- deploy"));
+}
+
+fn assert_tool_inventory(agent: &Agent) {
+    let system = super::message_content(&agent.messages[0]);
+    let inventory = system
+        .split_once("## Available tools\n")
+        .unwrap()
+        .1
+        .lines()
+        .next()
+        .unwrap();
+    assert_eq!(
+        inventory
+            .split(", ")
+            .map(|name| name.trim_matches('`'))
+            .collect::<Vec<_>>(),
+        agent.active_tool_schema().names(),
+    );
+}
+
+#[tokio::test]
+async fn review_advertises_the_granted_tools_and_only_loadable_resources() {
+    let fixture = TestFixture::new();
+    let planning = registry_with(&[
+        "read",
+        "read_region",
+        "read_symbol",
+        "skill",
+        "question",
+        "git",
+        "project_info",
+        "plan_findings",
+        "agent",
+        "plan_tasks",
+    ]);
+    let mut agent = Agent::builder(
+        MockProvider::empty(),
+        planning.clone(),
+        planning,
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .project_context_snapshot(
+        crate::context::isolated_project_context_snapshot(&fixture.project_root)
+            .with_skills_index("## Skills\n- deploy".to_string())
+            .with_agents_index("## Subagents\n- helper".to_string()),
+    )
+    .build()
+    .unwrap();
+
+    agent.set_persona(ActivePersona::Builtin(super::AgentMode::Review));
+    assert_tool_inventory(&agent);
+    let system = super::message_content(&agent.messages[0]);
+    for name in ["read_region", "read_symbol", "skill"] {
+        assert!(system.contains(&format!("`{name}`")));
+    }
+    assert!(!system.contains("## Subagents"));
+    assert!(system.contains("## Skills\n- deploy"));
+}
+
+#[tokio::test]
+async fn unscoped_persona_uses_the_subagent_default_with_delegation() {
+    let fixture = TestFixture::new();
+    let expected = [
+        "project_info",
+        "read",
+        "glob",
+        "grep",
+        "symbol_search",
+        "git",
+        "read_region",
+        "read_symbol",
+        "skill",
+        "question",
+    ];
+    let mut coding = expected.to_vec();
+    coding.extend(["write", "agent"]);
+    let custom = custom_agents(
+        &fixture.project_root,
+        &[(
+            "reader",
+            "---\nname: reader\ndescription: reads\nsurface: [mode]\n---\nRead the code.",
+        )],
+    );
+    let mut agent = Agent::builder(
+        MockProvider::empty(),
+        registry_with(&coding),
+        registry_with(&[]),
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .custom_agents(shared_registry(custom))
+    .build()
+    .unwrap();
+    agent.set_persona(ActivePersona::Custom("reader".to_string()));
+    assert_tool_inventory(&agent);
+    assert_eq!(
+        agent
+            .tool_registry
+            .names()
+            .filter(|name| *name != "agent")
+            .collect::<Vec<_>>(),
+        expected,
     );
 }
 

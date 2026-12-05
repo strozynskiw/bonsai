@@ -1362,6 +1362,18 @@ impl ToolRegistry {
         &self.authorization_ledger
     }
 
+    /// Project a registry in schema order, keeping its authorization ledger.
+    pub(crate) fn filtered(&self, keep: impl Fn(&str) -> bool) -> Self {
+        let mut registry = Self::new();
+        registry.set_authorization_ledger(self.authorization_ledger.clone());
+        for name in self.names().filter(|name| keep(name)) {
+            if let Some(tool) = self.get(name) {
+                registry.register(tool);
+            }
+        }
+        registry
+    }
+
     pub fn register(&mut self, tool: Arc<dyn Tool>) {
         let name = tool.name().to_string();
         if self.tools.insert(name.clone(), tool).is_none() {

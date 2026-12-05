@@ -91,7 +91,12 @@ impl Agent {
         preview: &ContextPreviewInput,
         mode: AgentMode,
     ) -> ContextReport {
-        let tool_schema = self.tool_schema_for_mode(mode);
+        let tool_schema = if mode == self.mode {
+            self.active_tool_schema()
+        } else {
+            self.tool_schema_for_mode(mode)
+        };
+        let persona = self.system_prompt_for_mode(mode);
         let message_ids = self.message_ids_for_messages(messages.len());
         let projection = self.context_projection_with_estimate_for_controls(
             messages,
@@ -169,7 +174,7 @@ impl Agent {
             base_message_count,
             pending_by_index: &pending_by_index,
             preview,
-            persona: self.system_prompt_for_mode(mode),
+            persona: &persona,
             project_context: self.project_context.as_ref(),
             prompt_estimator: &self.prompt_estimator,
             tool_context_details: &self.tool_context_details,
@@ -208,7 +213,7 @@ impl Agent {
             messages,
             &message_tokens,
             base_message_count,
-            self.system_prompt_for_mode(mode),
+            &persona,
             self.project_context.as_ref(),
             &self.prompt_estimator,
             estimate.tool_schema_tokens,

@@ -13,6 +13,20 @@ class SubagentServer(BatchingServer):
         super().record_request(payload)
         names = [tool["function"]["name"] for tool in payload.get("tools", [])]
         if "agent" not in names:
+            if any(
+                message.get("role") == "system"
+                and "SCOPED_SKILL_AGENT" in message.get("content", "")
+                for message in payload["messages"]
+            ):
+                if any(
+                    "[Bonsai trusted system context" in message.get("content", "")
+                    and "DELEGATED_SKILL_BODY" in message.get("content", "")
+                    for message in payload["messages"]
+                ):
+                    return 5
+                if any(message.get("role") == "tool" for message in payload["messages"]):
+                    return 6
+                return 4
             return 2
         if any(message.get("role") == "tool" for message in payload["messages"]):
             return 3
@@ -55,10 +69,13 @@ def main():
             "prompt": "Read-only analysis: report the fixture result without tool calls.",
             "run_in_background": True,
         })}
-        for name in ("explore", "research", "review", "security-review")
+        for name in ("explore", "research", "review", "security-review", "skill-reader")
     ])
     SCRIPT[2] = ("Read-only subagent completed.", [])
     SCRIPT[3] = ("Background delegation verified.", [])
+    SCRIPT[4] = ("", [{"name": "skill", "arguments": '{"name":"trace-fixture"}'}])
+    SCRIPT[5] = ("Loaded trace-fixture.", [])
+    SCRIPT[6] = ("The skill did not load.", [])
     with SubagentServer(("127.0.0.1", 0), request_log) as server:
         ready_file.write_text(f"http://127.0.0.1:{server.server_port}/v1", encoding="utf-8")
         server.serve_forever()
