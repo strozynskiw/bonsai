@@ -474,6 +474,81 @@ impl OutputAccumulators {
     }
 }
 
+use super::COMMAND_SUMMARY_MARKER;
+
+/// Locate the last footer whose ordered fields match the Bash output format.
+pub(crate) fn command_summary_footer_start(text: &str) -> Option<usize> {
+    let mut search_end = text.len();
+    while let Some(index) = text[..search_end].rfind(COMMAND_SUMMARY_MARKER) {
+        let summary = text[index + COMMAND_SUMMARY_MARKER.len()..].trim_start_matches(['\r', '\n']);
+        if has_command_summary_fields(summary) {
+            return Some(index);
+        }
+        search_end = index;
+    }
+    None
+}
+
+fn has_command_summary_fields(summary: &str) -> bool {
+    let mut lines = summary.lines().map(str::trim);
+    let Some(command) = lines.next() else {
+        return false;
+    };
+    let Some(exit_code) = lines.next() else {
+        return false;
+    };
+    let mut next = lines.next();
+
+    if next.is_some_and(|line| line.starts_with("signal: ")) {
+        next = lines.next();
+    }
+    let Some(timed_out) = next else {
+        return false;
+    };
+    next = lines.next();
+    if next.is_some_and(|line| line.starts_with("timeout_seconds: ")) {
+        next = lines.next();
+    }
+    let Some(duration) = next else {
+        return false;
+    };
+    let Some(stdout_bytes) = lines.next() else {
+        return false;
+    };
+    let Some(stderr_bytes) = lines.next() else {
+        return false;
+    };
+    let Some(combined_output_chars) = lines.next() else {
+        return false;
+    };
+    next = lines.next();
+    if next.is_some_and(|line| line.starts_with("saved_output: ")) {
+        next = lines.next();
+    }
+    matches!(
+        (
+            command.starts_with("command: "),
+            exit_code.starts_with("exit_code: "),
+            timed_out.starts_with("timed_out: "),
+            duration.starts_with("duration: "),
+            stdout_bytes.starts_with("stdout_bytes: "),
+            stderr_bytes.starts_with("stderr_bytes: "),
+            combined_output_chars.starts_with("combined_output_chars: "),
+            next,
+        ),
+        (
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            Some("last_output:")
+        )
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

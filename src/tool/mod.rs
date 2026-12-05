@@ -68,6 +68,7 @@ pub(crate) use bash::command::{
 };
 pub(crate) use bash::direct_verification_is_cacheable;
 pub(crate) use bash::{BashExecutionPolicy, BashOutputBudget, BashRuntimeDeps};
+pub(crate) use bash::{COMMAND_SUMMARY_MARKER, command_summary_footer_start};
 pub use edit::EditTool;
 pub(crate) use path_evidence::{MissingPathEvidence, PathEvidence};
 pub use project_info::ProjectInfoTool;
