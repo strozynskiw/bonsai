@@ -9,6 +9,13 @@ This page is the orientation; [`eval/README.md`](../eval/README.md) is the
 authoritative reference for the suite schema, graders, budgets, baselines, and
 adapters — keep that file the single source of truth when they disagree.
 
+## Read-only delegation baseline
+
+Run `cargo test --locked three_read_only_scopes_beat_the_serial_delegation_baseline -- --ignored --nocapture`
+on an idle host. The fixture runs the same three independent reads through
+the actual scheduler, with a delayed mock provider. It checks wall time,
+overlap, token usage, result order, and child usage attribution.
+
 ## Experimental language matrix
 
 Run `cargo run --locked -- eval --suite eval/suites/language_acceptance.toml --qualification --mode mock --out target/qualification`

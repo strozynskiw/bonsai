@@ -36,6 +36,7 @@ use super::{
     expand_mentions_for_context_with_evidence, tool_call_batches, tool_call_batches_with_yolo,
 };
 
+mod delegation_baseline;
 mod git;
 mod goals;
 mod inspection_reuse;
