@@ -133,7 +133,12 @@ bonsai -p "review the current changes" --model anthropic:anthropic/claude-sonnet
 
 | First run | `/model` — provider, model, reasoning |
 | --- | --- |
-| ![onboarding: the last step of first-run setup](.github/assets/screenshot-onboarding.png) | ![the model picker with provider, model, and reasoning panes](.github/assets/screenshot-models.png) |
+| ![first-run credential setup with a one-key skip option](.github/assets/screenshot-onboarding.png) | ![the model picker with provider, model, and reasoning panes](.github/assets/screenshot-models.png) |
+
+`/settings` groups related controls, with budgets and session alerts collapsed
+until needed:
+
+![grouped settings with theme under Appearance](.github/assets/screenshot-settings.png)
 
 `Tab` switches to the planning agent: it explores the repository, asks before it
 commits to an approach, and drafts the plan on a canvas beside the chat.

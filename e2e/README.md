@@ -94,6 +94,8 @@ e2e/
     14_repeated_tool_ids.sh # repeated wire IDs retain distinct finished tool cards
     15_literal_think_tags.sh # literal examples survive rendering and follow-up history
     18_context_continuity.sh # memory provenance, rolling compaction, restore, fallback, resume
+    25_composer_emacs_keys.sh # composer shortcuts, multiline edits, Unicode, /keys
+    36_tui_polish.sh       # onboarding skip/resume and grouped settings at two sizes
   mock_streaming_provider.py # deterministic loopback SSE provider
   mock_context_provider.py   # finite context-continuity and oversized-summary scenarios
 ```
@@ -119,8 +121,12 @@ e2e_done                           # print PASS/FAIL, exit accordingly
 
 Driver verbs in `lib.sh`: `tui_start`, `tui_keys`, `tui_text`, `tui_ansi`
 (with color, for theme/SGR checks), `tui_meta`, `tui_input`, `tui_alive`,
-`wait_for <regex> [timeout]`. Assertions: `expect`/`forbid`,
+`tui_quit` (waits for exit before cleanup), `wait_for <regex> [timeout]`. Assertions: `expect`/`forbid`,
 `expect_meta`/`forbid_meta`, `expect_input`/`forbid_input`.
+
+For onboarding itself, `tui_start 50 12 "Welcome to Bonsai" keep` leaves the
+wizard open instead of automatically pressing Escape. Use `keep` again on a
+restart to ensure the driver cannot hide a failure to persist the skip.
 
 Drop the file in `cases/` (named `NN_*.sh`, `chmod +x`) and `run.sh` picks it up.
 

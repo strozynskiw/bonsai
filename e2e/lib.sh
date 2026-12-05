@@ -75,11 +75,13 @@ e2e_done() {
 
 # ---- driver ---------------------------------------------------------------
 
-# tui_start [cols rows ready_regex]: launch bonsai in a fresh pane and block
+# tui_start [cols rows ready_regex onboarding]: launch bonsai in a fresh pane and block
 # until `ready_regex` renders. Only this private case root opts into reuse;
 # verifier.sh serializes launches and each launch has distinct evidence.
+# `onboarding=keep` leaves the first-run screen open for onboarding tests.
 tui_start() {
   local cols="${1:-140}" rows="${2:-40}" ready="${3:-(Coding|Planning) ·}"
+  local onboarding="${4:-later}"
   local provider_base_url="${E2E_PROVIDER_BASE_URL:-http://127.0.0.1:9/v1}"
   local opencode_api_key="${E2E_OPENCODE_API_KEY:-}"
   local command argument launch_evidence
@@ -112,7 +114,7 @@ tui_start() {
   # A pristine state root opens onboarding. Surface tests exercise the chat,
   # so take its documented "later" path instead of seeding private state.
   if wait_for "Welcome to Bonsai|$ready" "$E2E_STARTUP_WAIT"; then
-    if tui_text | grep -qaF "Welcome to Bonsai"; then
+    if [ "$onboarding" != keep ] && tui_text | grep -qaF "Welcome to Bonsai"; then
       tx send-keys -t "$E2E_SESSION" Escape
     fi
   fi
@@ -142,6 +144,22 @@ tui_meta() { tui_text | grep -aE '(Coding|Planning) ·' | tail -1; }
 # that structural difference so popup candidates can never masquerade as input.
 tui_input() { tui_text | grep -aE '│  > ' | tail -1; }
 tui_alive() { tx has-session -t "$E2E_SESSION" 2>/dev/null; }
+
+# Wait for the verifier to finish its database/exit evidence before a restart
+# or cleanup can kill its tmux server.
+tui_quit() {
+  local attempt
+  tui_keys "/quit" Enter
+  for (( attempt=0; attempt<30; attempt++ )); do
+    if ! tui_alive; then
+      _pass "quit finishes before terminal cleanup"
+      return 0
+    fi
+    sleep 0.15
+  done
+  _fail "quit did not finish before terminal cleanup"
+  return 1
+}
 
 evidence_screen() {
   E2E_EVIDENCE_SEQUENCE=$((E2E_EVIDENCE_SEQUENCE + 1))

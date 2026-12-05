@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Exercise first-run skip and grouped settings through the real terminal UI.
+set -uo pipefail
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
+e2e_begin "36_tui_polish: onboarding skip and grouped settings"
+
+tui_start 50 12 "Welcome to Bonsai" keep || e2e_done
+expect "skip is discoverable in a small terminal" "S skip setup"
+tui_keys s
+expect_meta "one key skips setup and focuses the composer" "Coding ·"
+forbid "skipping closes onboarding" "Welcome to Bonsai"
+tui_quit || e2e_done
+
+# Keep onboarding open if it regresses: the normal driver's automatic Esc
+# would otherwise hide a failure to persist the skip.
+tui_start 140 38 '(Coding|Planning) ·' keep || e2e_done
+forbid "skipped setup stays dismissed after restarting" "Welcome to Bonsai"
+tui_keys Escape
+tui_keys "/settings" Enter
+for section in Model Autonomy Self-review Context Credentials Appearance Diagnostics Sandbox; do
+  expect "settings groups include $section" "$section"
+done
+expect "budgets start collapsed" "[+] Budgets"
+expect "session alerts start collapsed" "[+] Session alerts"
+tui_keys Home
+expect "settings starts on a control rather than a header" "> model"
+tui_keys Down
+expect "settings navigation skips the Autonomy header" "> level"
+tui_keys Home Down Down Down Down Down Down
+expect "theme is selectable under Appearance" "> theme"
+tui_keys Enter
+expect "theme action opens the theme picker" "Themes"
+tui_keys Escape
+tui_keys "/settings" Enter
+tui_keys Home Down Down Down Down Down Down Down Down
+expect "budget section can receive focus" "> [+] Budgets"
+tui_keys Enter
+expect "budget section expands" "[-] Budgets"
+tui_keys Enter
+expect "budget section collapses again" "[+] Budgets"
+
+tx resize-window -t "$E2E_SESSION" -x 90 -y 20
+tx resize-pane -t "$E2E_SESSION" -x 90 -y 20
+tui_keys End
+expect "narrow settings retain the current group header" "Sandbox"
+expect "narrow settings retain the selected control" "> network"
+expect "narrow settings retain the close hint" "Esc"
+tui_keys Home
+expect "narrow settings can return to the first control" "> model"
+tui_keys Escape
+expect_meta "closing settings restores chat" "Coding ·"
+tui_quit
+e2e_done

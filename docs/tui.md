@@ -4,6 +4,14 @@ The terminal UI is a single-binary ratatui application: transcript, composer,
 status surfaces, a plan canvas, and a set of modals. This page is the user
 reference; the rendering architecture is summarized at the end.
 
+## First-run setup
+
+On the first onboarding screen, press `S` to skip setup and use the current
+defaults; the wizard stays dismissed after a restart. `Esc` defers setup
+without marking it complete. Configure a provider with `/authorize` or
+`/wizard`, and other preferences with `/settings`. Skipping never grants
+workspace trust. See [First run](getting-started.md#first-run) for the full flow.
+
 ## Layout
 
 A vertical stack: **header** (1 row) → **main area** → **composer** (4 rows)
@@ -120,7 +128,10 @@ high-contrast theming are covered in [Theming](theming.md).
 
 ### Settings
 
-Open `/settings` and move with `↑` and `↓`. Budgets and Session alerts start
+Open `/settings` and move with `↑` and `↓`. Headers group the model, autonomy,
+self-review, context, credentials, appearance, diagnostics, and sandbox controls;
+navigation skips these headers. Theme and serenity live under Appearance,
+and the support log lives under Diagnostics. Budgets and Session alerts start
 collapsed. Focus a section and press `Enter` or `Space` to expand or collapse
 it. Change a choice with `←` or `→`. When a row shows multiple options,
 brackets mark the current value. Changes apply immediately.
@@ -131,6 +142,11 @@ brackets mark the current value. Changes apply immediately.
   `Shift+Enter` insert a newline. Undo/redo (`Ctrl+Z` / `Ctrl+Y`), word
   navigation and deletion, `Ctrl+A` select-all, history (`Alt+↑/↓` or
   `Ctrl+P/N`, 200 entries).
+- **Composer shortcuts** — `Ctrl+B` / `Ctrl+F` move one character backward /
+  forward, `Ctrl+E` moves to the end of the current line, and `Ctrl+D` deletes
+  forward (or deletes the selection). `Ctrl+A` keeps select-all; `Home` moves
+  to the beginning of the current line. These editing shortcuts apply when
+  the composer has focus. `/keys` lists them in the TUI.
 - **Paste chips** — a paste longer than 3 lines / 200 chars collapses into
   an atomic `[Text N]` chip (images via `Ctrl+V` become `[Image N]`); chips
   expand into tagged blocks on submit. Pastes are secret-scanned: a live

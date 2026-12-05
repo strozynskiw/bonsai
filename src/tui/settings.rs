@@ -91,6 +91,11 @@ pub(crate) fn seed_settings_rows(
         current: usize::from(app.modes.serenity_mode),
         note: None,
     });
+    rows.push(SettingsRow::Action {
+        id: SettingId::Theme,
+        key: "theme",
+        value: crate::tui::theme::current_theme_name().to_string(),
+    });
 
     rows.push(SettingsRow::Header("Diagnostics"));
     rows.push(SettingsRow::Choice {
@@ -99,11 +104,6 @@ pub(crate) fn seed_settings_rows(
         values: TOGGLE_VALUES,
         current: usize::from(app.modes.support_log_enabled),
         note: Some("redacted lifecycle log for /bug bundles".to_string()),
-    });
-    rows.push(SettingsRow::Action {
-        id: SettingId::Theme,
-        key: "theme",
-        value: crate::tui::theme::current_theme_name().to_string(),
     });
 
     rows.push(SettingsRow::Section {
@@ -505,6 +505,25 @@ mod tests {
         // First selectable is the Model action, not the "Model" header.
         assert!(rows[first_selectable(&rows)].is_selectable());
         assert_eq!(rows[first_selectable(&rows)].id(), Some(SettingId::Model));
+    }
+
+    #[test]
+    fn theme_belongs_to_appearance_and_support_log_to_diagnostics() {
+        let rows = seed_settings_rows(&app(), smol_profile(crate::smol::SmolPreference::Off));
+        for (setting, expected_group) in [
+            (SettingId::Theme, "Appearance"),
+            (SettingId::SupportLog, "Diagnostics"),
+        ] {
+            let group = rows
+                .iter()
+                .take_while(|row| row.id() != Some(setting))
+                .filter_map(|row| match row {
+                    SettingsRow::Header(label) => Some(*label),
+                    _ => None,
+                })
+                .last();
+            assert_eq!(group, Some(expected_group));
+        }
     }
 
     #[test]
