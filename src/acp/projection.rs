@@ -432,16 +432,17 @@ fn diffs(root: &Path, diff: &FileDiff, live: bool) -> Vec<ToolCallContent> {
 }
 
 fn file_diff(root: &Path, diff: &FileDiff, live: bool) -> Diff {
+    let redact = |text: &str| crate::redact::redact(text).into_owned();
     let path = root.join(&diff.path);
     let current = (live && !diff.truncated && diff.status != DiffStatus::Deleted)
         .then(|| read_bounded(&path))
         .flatten();
     if let Some(new_text) = current {
         match diff.status {
-            DiffStatus::Created => return Diff::new(path, new_text),
+            DiffStatus::Created => return Diff::new(path, redact(&new_text)),
             DiffStatus::Modified => {
                 if let Some(old_text) = reverse_apply(&new_text, diff) {
-                    return Diff::new(path, new_text).old_text(old_text);
+                    return Diff::new(path, redact(&new_text)).old_text(redact(&old_text));
                 }
             }
             DiffStatus::Deleted => {}
@@ -449,8 +450,10 @@ fn file_diff(root: &Path, diff: &FileDiff, live: bool) -> Diff {
     }
     let (old, new) = fragments(diff);
     match diff.status {
-        DiffStatus::Created => Diff::new(path, new),
-        DiffStatus::Modified | DiffStatus::Deleted => Diff::new(path, new).old_text(old),
+        DiffStatus::Created => Diff::new(path, redact(&new)),
+        DiffStatus::Modified | DiffStatus::Deleted => {
+            Diff::new(path, redact(&new)).old_text(redact(&old))
+        }
     }
 }
 
@@ -548,6 +551,46 @@ mod tests {
             added_lines: 0,
             removed_lines: 0,
             additional_files: Box::default(),
+        }
+    }
+
+    #[test]
+    fn live_created_file_diff_does_not_restore_redacted_credentials() {
+        let root = tempfile::tempdir().expect("project");
+        let secret = format!("ghp_{}", "a".repeat(40));
+        std::fs::write(root.path().join("created.txt"), format!("key={secret}\n")).expect("file");
+        let mut diff =
+            crate::diff::build_file_diff("created.txt".into(), None, &format!("key={secret}\n"));
+        diff.redact_secrets();
+        let incoming = serde_json::to_string(&diff).expect("incoming diff");
+        assert!(!incoming.contains(&secret));
+        let projected =
+            serde_json::to_string(&file_diff(root.path(), &diff, true)).expect("ACP diff");
+        assert!(!projected.contains(&secret));
+        assert!(projected.contains("[REDACTED:GitHub token]"));
+    }
+
+    #[test]
+    fn live_modified_file_diff_redacts_unchanged_credential_lines() {
+        let root = tempfile::tempdir().expect("project");
+        let secret = format!("ghp_{}", "b".repeat(40));
+        let old = format!("key={secret}\none\ntwo\nthree\nfour\nold\n");
+        let new = old.replace("old\n", "new\n");
+        std::fs::write(root.path().join("modified.txt"), &new).expect("file");
+        let mut diff = crate::diff::build_file_diff("modified.txt".into(), Some(&old), &new);
+        diff.redact_secrets();
+        assert!(
+            diff.hunks
+                .iter()
+                .flat_map(|hunk| &hunk.lines)
+                .all(|line| !line.content.contains("key="))
+        );
+        let projected =
+            serde_json::to_value(file_diff(root.path(), &diff, true)).expect("ACP diff");
+        for key in ["oldText", "newText"] {
+            let text = projected[key].as_str().expect("full file text");
+            assert!(!text.contains(&secret));
+            assert!(text.contains("[REDACTED:GitHub token]"));
         }
     }
 
