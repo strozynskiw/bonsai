@@ -10,7 +10,7 @@ set -uo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"   # the e2e/ directory
 ROOT="$(cd .. && pwd)"
 # shellcheck source=e2e/lock.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lock.sh"
+. "$ROOT/e2e/lock.sh"
 E2E_RUN_EVIDENCE_ROOT="$ROOT/target/tui-verification/e2e/$(date -u +%Y%m%dT%H%M%SZ)-$$"
 export E2E_RUN_EVIDENCE_ROOT
 mkdir -p "$E2E_RUN_EVIDENCE_ROOT"
