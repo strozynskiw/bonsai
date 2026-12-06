@@ -1037,10 +1037,18 @@ fn generated_recovery_id(repository_path: &Path) -> RecoveryId {
     ))
 }
 
+/// The part of a recovery id that names its branch: a generated id without
+/// the repository hash, which is the same for every point in a repository.
+/// Cutting a fixed number of characters off the end split the timestamp and
+/// left names like `bonsai/recovery--7481-0-16aa6747`.
 fn short_id(id: &RecoveryId) -> &str {
     let value = id.as_str();
-    let start = value.len().saturating_sub(16);
-    &value[start..]
+    value
+        .rsplit_once('-')
+        .filter(|(head, hash)| {
+            !head.is_empty() && hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .map_or(value, |(head, _)| head)
 }
 
 fn managed_worktree_path(home_dir: &Path, repository_path: &Path, id: &RecoveryId) -> PathBuf {
@@ -1427,6 +1435,17 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn branch_names_keep_the_whole_timestamp() {
+        let id = RecoveryId::from_generated("1765012345678-7481-0-16aa6747".to_string());
+        assert_eq!(short_id(&id), "1765012345678-7481-0");
+        let generated = generated_recovery_id(Path::new("/tmp/project"));
+        let name = format!("bonsai/recovery-{}", short_id(&generated));
+        assert!(!name.contains("--"), "{name}");
+        let custom = RecoveryId::from_generated("nightly".to_string());
+        assert_eq!(short_id(&custom), "nightly");
     }
 
     #[test]
