@@ -26,6 +26,11 @@ migrations.
 `unsafe_code` is denied crate-wide (scoped, documented waivers only);
 `dbg!` is a hard clippy error.
 
+The desktop app is a separate crate in `desktop/` with its own lockfile;
+`rust.yml` lints and tests it on Linux. `cargo run -- ui` builds it and runs
+it on the current folder in one step, and `cargo run -- web` opens the same UI
+in a browser ([desktop.md](desktop.md#develop)).
+
 Enable the pre-commit hook once per clone — it refuses a commit that edits an
 already-released migration (it does not run rustfmt or clippy):
 

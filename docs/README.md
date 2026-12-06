@@ -53,6 +53,7 @@ split by topic.
 | Document | What it covers |
 | --- | --- |
 | [Headless mode](headless.md) | `bonsai -p` print mode, output formats, event stream, exit codes, CI recipes, managed subagent mode |
+| [Desktop app and web UI](desktop.md) | `bonsai ui` and `bonsai web`: install, run and update the desktop app and the built-in web UI over the same engine (preview) |
 | [Server preview](server.md) | `bonsai serve`: authenticated loopback HTTP + SSE, scopes, limits, artifacts, and the full event contract (experimental) |
 | [Agent Client Protocol](acp.md) | `bonsai acp`: run bonsai inside ACP editors such as Zed, the event and permission mapping, and what ACP cannot carry (experimental) |
 | [Server changelog](server-changelog.md) | Every breaking change in the `experimental-v0` server contract, with client migration notes |

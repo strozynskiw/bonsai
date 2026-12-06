@@ -62,6 +62,18 @@ cargo install --git https://github.com/strozynskiw/bonsai.git --locked bonsai
 Prebuilt releases support macOS 13+ and Ubuntu 22.04+ on Apple Silicon,
 x86-64, and Linux arm64 where applicable.
 
+### Desktop app and web UI (preview)
+
+`bonsai web` opens the built-in web UI in your browser; `bonsai ui` opens the
+current folder in the desktop app, which installs separately:
+
+```sh
+brew install --cask strozynskiw/bonsai/bonsai-desktop
+```
+
+Both use the installed CLI as their engine. Downloads for macOS and Linux,
+updates and build steps are in [docs/desktop.md](docs/desktop.md).
+
 ## Get started
 
 Launch Bonsai inside a version-controlled project:

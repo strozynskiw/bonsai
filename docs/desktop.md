@@ -1,0 +1,159 @@
+# Desktop app and web UI (preview)
+
+bonsai has three front ends over one engine:
+
+| Command | What opens | Needs |
+| --- | --- | --- |
+| `bonsai` | The terminal UI | The CLI |
+| `bonsai web` | The built-in web UI in your browser | The CLI |
+| `bonsai ui` | The desktop app, on the current folder | The CLI **and** the desktop app |
+
+The engine is always the `bonsai` CLI. The web UI is embedded in the CLI and
+served by `bonsai serve`. The desktop app adds native windows around that same
+web UI and never carries a second engine, so the TUI, the browser and the app
+work on the same sessions, settings and history.
+
+## Install
+
+Install the CLI first ([README](../README.md#install)), then the desktop app.
+
+**macOS (Homebrew):**
+
+```sh
+brew install --cask strozynskiw/bonsai/bonsai-desktop
+```
+
+**macOS (direct):** download `bonsai-desktop-<tag>-aarch64-apple-darwin.dmg`
+(Apple Silicon) or `…-x86_64-apple-darwin.dmg` (Intel) from the
+[latest release](https://github.com/strozynskiw/bonsai/releases) and drag
+**Bonsai** to Applications.
+
+**Linux:** download `bonsai-desktop-<tag>-<arch>.deb` and install it with
+`sudo apt install ./bonsai-desktop-….deb`, or use the AppImage:
+
+```sh
+chmod +x bonsai-desktop-*.AppImage
+mv bonsai-desktop-*.AppImage ~/.local/bin/bonsai-desktop
+```
+
+Every release asset is listed with its SHA-256 in the signed
+`desktop-manifest.json` (same Ed25519 release key as the CLI manifest) and
+carries GitHub build provenance.
+
+## Run
+
+```sh
+cd your-project
+bonsai ui        # desktop app on this folder
+bonsai web       # browser on this folder; --no-open only prints the address
+bonsai           # terminal UI, as always
+```
+
+- `bonsai ui` returns immediately. If the app is already running, the folder
+  opens in a new window of that app. Closing a window stops its server.
+- Opening the app from the Dock, Launchpad or an app menu reopens the last
+  folder, or asks for one. **Folder ▸ Open Folder…** (⌘O / Ctrl+O) opens more.
+- `bonsai web` signs the browser in with a one-time link: the code in the
+  address is single-use, expires after two minutes and is removed from the
+  address bar on load. Plain `bonsai serve` still prints the address and the
+  token file for API clients.
+- `bonsai web` takes every `bonsai serve` option (`--bind`, TLS, allowed
+  hosts and origins). `bonsai ui` takes none: the app starts its own loopback
+  server per window.
+
+### How `bonsai ui` finds the app
+
+In order: `BONSAI_DESKTOP` (path to the app's executable), `bonsai-desktop`
+next to the `bonsai` binary, `/Applications/Bonsai.app` and
+`~/Applications/Bonsai.app` on macOS, `~/.local/bin/bonsai-desktop` on Linux,
+then `bonsai-desktop` on `PATH`. If none exists it explains how to install the
+app and points at `bonsai web`.
+
+### How the app finds the CLI
+
+When started by `bonsai ui`, the app uses exactly the CLI that launched it.
+Started any other way it asks your login shell (`command -v bonsai`), then
+checks the installer, Homebrew and cargo locations (`~/.local/bin`,
+`/opt/homebrew/bin`, `/usr/local/bin`, `~/.cargo/bin`). Set `BONSAI_BIN` to
+override. If the CLI is missing, or too old to serve the web UI, the app says
+so and how to install or update it.
+
+## Update
+
+The two products update independently, from the same release channel:
+
+| Product | Updates with |
+| --- | --- |
+| CLI | Automatically at TUI startup, or `bonsai update` (`brew upgrade bonsai` for Homebrew installs) |
+| Desktop app | Itself: it checks for a newer signed release on launch and asks before installing (`brew upgrade --cask bonsai-desktop` also works) |
+
+The app only installs updates whose signature matches the public key built
+into it, and only for the version that signature names, so an old signed build
+cannot be replayed as an "update". Source builds have no key and never update
+themselves.
+
+Because the app runs the CLI, keep the CLI current; the app tells you when it
+is too old for the UI.
+
+## Develop
+
+One command builds both crates in debug and runs the app on the current
+folder, with the app's and the server's logs in your terminal:
+
+```sh
+cargo run -- ui        # desktop app; Ctrl+C quits it and stops its servers
+cargo run -- web       # same UI in the browser
+```
+
+In a debug build, `bonsai ui` rebuilds `desktop/` incrementally and runs it in
+the foreground against the debug CLI (set `BONSAI_DESKTOP` to use another app
+instead). Release builds never do this. The web UI's files live in
+`src/server/ui/assets/` and are embedded at compile time, so `cargo run`
+picks up changes to them.
+
+## Build from source
+
+```sh
+cargo build --release
+cargo build --release --manifest-path desktop/Cargo.toml
+```
+
+Put `desktop/target/release/bonsai-desktop` next to `target/release/bonsai`
+(or set `BONSAI_DESKTOP`) and `bonsai ui` will use it. Native bundles
+(`.app`, `.dmg`, `.deb`, AppImage) come from the Tauri CLI:
+
+```sh
+cargo install tauri-cli --version '^2' --locked
+cd desktop && cargo tauri build
+```
+
+On Linux the build needs `libwebkit2gtk-4.1-dev`,
+`libayatana-appindicator3-dev` and `librsvg2-dev`.
+
+## Release setup
+
+Desktop bundles are built by the `desktop` job of `release.yml`, which stays
+off until its updater key exists, so CLI releases never depend on it. To turn
+it on once:
+
+1. Generate the updater keypair and keep the private half secret:
+
+   ```sh
+   cargo tauri signer generate -w ~/.tauri/bonsai-desktop.key
+   ```
+
+2. In the repository settings add the variable
+   `BONSAI_DESKTOP_UPDATER_PUBKEY` (the printed public key) and the secrets
+   `TAURI_SIGNING_PRIVATE_KEY` (the private key file's contents) and
+   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+3. Optional, for Gatekeeper-clean macOS builds: `APPLE_CERTIFICATE`,
+   `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`,
+   `APPLE_PASSWORD` (app-specific password) and `APPLE_TEAM_ID`. Without them
+   the app is ad-hoc signed and macOS asks for confirmation on first open.
+
+Each tagged release then adds, per platform, the installers
+(`.dmg`, `.deb`, AppImage), the signed update bundles, `latest.json` (the
+updater feed) and the signed `desktop-manifest.json`. The Homebrew tap
+workflow verifies that manifest and updates `Casks/bonsai-desktop.rb` next to
+the formula. Losing the updater private key means existing installs can no
+longer update themselves; they would need a manual reinstall.

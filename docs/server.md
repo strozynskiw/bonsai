@@ -51,6 +51,20 @@ no-auth mode. Browser preflight is public only after Host/Origin validation;
 the actual resource request always requires Bearer. Browser clients need fetch
 streaming with Authorization, not credential-less EventSource.
 
+## Built-in web UI
+
+The server also serves its own browser client ([desktop.md](desktop.md)).
+These paths are outside `/api/experimental/v0` and grant no API access:
+
+| Path | Purpose |
+| --- | --- |
+| `GET /`, `GET /ui/*` | Embedded static assets, no token; Host policy applies; strict CSP (`script-src 'self'`, no framing) |
+| `POST /ui/launch` | Trades the one-time code `bonsai web` put in the opened URL's fragment for the startup token. Own-origin `Origin` required; single use; expires after 120 s; `Cache-Control: no-store` |
+
+The server's own origin is always an allowed Origin, so the page can call the
+API with the Bearer token it holds in memory; other origins still need
+`--allow-origin`.
+
 ## Operator tokens
 
 Run token commands from the same workspace and with the same BONSAI_HOME:
@@ -274,7 +288,7 @@ recorded in [server-changelog.md](server-changelog.md) with client migration
 guidance.
 
 No uploads, general-purpose steering outside active goal runs, provider/credential management, ACP,
-web UI, parallel workspaces/scheduler or stable v1 compatibility. Pending prompts
+parallel workspaces/scheduler or stable v1 compatibility. Pending prompts
 and work are never automatically replayed on restart. After a hard crash, resume
 can return 409 until the conservative 15-second heartbeat fence expires; retry
 explicitly with a new request ID after a rejected/incomplete admission (an identical
