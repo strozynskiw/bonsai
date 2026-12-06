@@ -475,3 +475,45 @@ function formatDuration(ms) {
   const s = Math.floor(ms / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
+
+/** A session's sidebar title: its `set_session_title` text, else its number. */
+export function sessionTitle(summary) {
+  const title = summary?.title?.trim();
+  return title || `Session ${summary?.id ?? ''}`.trim();
+}
+
+const GOAL_META = { paused: 'paused', blocked: 'blocked', 'budget-limited': 'budget', 'usage-limited': 'budget' };
+
+/**
+ * Status dot and meta text for one sidebar row (SPEC §4.2). `live` carries
+ * the streamed state of the open session, which is fresher than the list.
+ * Colour never stands alone: the text always names the state.
+ */
+export function sessionMeta(summary, live, now = Date.now()) {
+  const pending = live?.pending ?? [];
+  if (pending.length) {
+    const questions = pending.filter((p) => p.kind === 'question').length;
+    const approvals = pending.length - questions;
+    const text = approvals ? `${approvals} approval${approvals > 1 ? 's' : ''}` : 'question';
+    return { dot: 'attention', tone: 'attention', text };
+  }
+  const running = live ? live.running : summary.working;
+  if (running) {
+    const started = summary.run_started_at_ms;
+    return { dot: 'running', tone: '', text: started ? relative(now - started) : 'running' };
+  }
+  const goal = live?.goal ?? summary.goal_state;
+  if (goal && GOAL_META[goal]) return { dot: '', tone: '', text: GOAL_META[goal] };
+  return { dot: '', tone: '', text: summary.updated_at_ms ? relative(now - summary.updated_at_ms) : '' };
+}
+
+/** "now", "3m", "2h", "4d", "6w": compact elapsed time. */
+export function relative(ms) {
+  const minutes = Math.floor(Math.max(0, ms) / 60000);
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  return days < 14 ? `${days}d` : `${Math.floor(days / 7)}w`;
+}

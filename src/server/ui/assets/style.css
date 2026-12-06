@@ -47,6 +47,11 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .session:hover { color: var(--text); }
 .session[aria-current="true"] { background: var(--surface-active); color: var(--text); }
 .session .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.session .meta-field { flex: none; font-size: 12px; color: var(--meta); }
+.session .meta-field.attention { color: var(--attention); }
+.show-older { border: 0; background: none; color: var(--meta); font-size: 12.5px; padding: 4px 8px 4px 24px; cursor: pointer; }
+.show-older:hover { color: var(--text); }
+.empty-list { padding: 4px 8px 4px 24px; }
 .dot { width: 6px; height: 6px; border-radius: 3px; flex: none; }
 .dot.running { background: var(--accent); }
 .dot.attention { background: var(--attention); }

@@ -2,7 +2,7 @@
 import { Api, ApiError } from './api.js';
 import { readEvents } from './sse.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, recordAnswer } from './store.js';
-import { answeredLine, el, formatCost, formatTokens, renderContext, renderPending, renderTranscript } from './view.js';
+import { answeredLine, el, formatCost, formatTokens, renderContext, renderPending, renderTranscript, sessionMeta, sessionTitle } from './view.js';
 
 const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
 const dom = {
@@ -34,7 +34,8 @@ const dom = {
 
 const state = {
   /** @type {Api|null} */ api: null,
-  /** @type {number[]} */ sessions: [],
+  /** Newest first: `GET /sessions` entries. @type {any[]} */ sessions: [],
+  showOlder: false,
   /** @type {ReturnType<typeof emptySession>|null} */ session: null,
   readOnly: false,
   /** @type {AbortController|null} */ stream: null,
@@ -65,7 +66,8 @@ function schedule() {
 function render() {
   const s = state.session;
   renderSessions();
-  dom.title.textContent = s ? `Session ${s.id}${state.readOnly ? ' · read-only' : ''}` : '';
+  const summary = s && state.sessions.find((x) => x.id === s.id);
+  dom.title.textContent = s ? `${sessionTitle(summary ?? { id: s.id })}${state.readOnly ? ' · read-only' : ''}` : '';
   dom.usage.textContent = s ? `${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tok · ${formatCost(s.usage.cost_micros)}` : '';
   const atBottom = dom.transcript.scrollHeight - dom.transcript.scrollTop - dom.transcript.clientHeight < 40;
   if (s) {
@@ -114,43 +116,64 @@ function render() {
   }
 }
 
+const RECENT_ROWS = 8;
+
 function renderSessions() {
   const query = dom.filter.value.trim().toLowerCase();
   const s = state.session;
-  const key = JSON.stringify([query, state.sessions, s?.id, s?.pending.length ?? 0, isRunning(s)]);
+  const now = Date.now();
+  const live = s ? { pending: s.pending, running: isRunning(s), goal: s.goal?.state ?? null } : null;
+  // Minute resolution is enough for the relative times in the meta column.
+  const key = JSON.stringify([query, state.sessions, s?.id, live, state.showOlder, Math.floor(now / 60000)]);
   if (key === state.sessionsKey) return;
   state.sessionsKey = key;
-  const rows = state.sessions
-    .filter((id) => !query || `session ${id}`.includes(query))
-    .map((id) => {
-      const li = el('li');
-      const button = el('button', 'session');
-      button.type = 'button';
-      const current = state.session?.id === id;
-      button.setAttribute('aria-current', String(current));
-      const dot = el('span', 'dot');
-      if (current && state.session?.pending.length) dot.classList.add('attention');
-      else if (current && isRunning(state.session)) dot.classList.add('running');
-      button.append(dot, el('span', 'title', `Session ${id}`));
-      button.addEventListener('click', () => select(id));
-      li.append(button);
-      return li;
+  const matching = state.sessions.filter((summary) => !query || sessionTitle(summary).toLowerCase().includes(query));
+  // The current session always stays visible, even when it is older.
+  const visible = state.showOlder || query
+    ? matching
+    : matching.filter((summary, index) => index < RECENT_ROWS || summary.id === s?.id);
+  const rows = visible.map((summary) => {
+    const current = s?.id === summary.id;
+    const meta = sessionMeta(summary, current ? live : null, now);
+    const li = el('li');
+    const button = el('button', 'session');
+    button.type = 'button';
+    button.setAttribute('aria-current', String(current));
+    button.title = `${sessionTitle(summary)} · session ${summary.id}`;
+    button.append(el('span', `dot${meta.dot ? ` ${meta.dot}` : ''}`), el('span', 'title', sessionTitle(summary)));
+    button.append(el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
+    button.addEventListener('click', () => select(summary.id));
+    li.append(button);
+    return li;
+  });
+  const hidden = matching.length - visible.length;
+  if (hidden > 0) {
+    const li = el('li');
+    const more = el('button', 'show-older', `Show ${hidden} older`);
+    more.type = 'button';
+    more.addEventListener('click', () => {
+      state.showOlder = true;
+      schedule();
     });
+    li.append(more);
+    rows.push(li);
+  }
+  if (!rows.length) rows.push(el('li', 'meta empty-list', query ? 'No matching sessions.' : 'No sessions yet.'));
   dom.sessions.replaceChildren(...rows);
 }
 
 // ----------------------------------------------------------------- actions
 
 async function refreshSessions() {
-  const ids = [];
+  const all = [];
   let after = 0;
   for (;;) {
     const page = await state.api.listSessions(after);
-    for (const s of page.sessions) ids.push(s.id);
+    all.push(...page.sessions);
     if (!page.next_after || page.sessions.length < 100) break;
     after = page.next_after;
   }
-  state.sessions = ids.sort((a, b) => b - a);
+  state.sessions = all.sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0) || b.id - a.id);
   schedule();
 }
 
@@ -210,6 +233,7 @@ async function stream(id) {
           }
         } else if (message.event === 'event') {
           applyEvent(state.session, data);
+          if (data.kind === 'lifecycle' || data.kind === 'completion') refreshSessions().catch(() => {});
         } else if (message.event === 'reset') {
           // The cursor cannot continue: reconnect without it for a fresh snapshot.
           lastEventId = null;
@@ -311,11 +335,16 @@ async function send() {
 
 // -------------------------------------------------------------- bootstrap
 
+const SESSIONS_POLL_MS = 15000;
+
 async function connect(token) {
   const api = new Api(token);
   await api.listSessions();
   state.api = api;
   await refreshSessions();
+  setInterval(() => {
+    if (!document.hidden) refreshSessions().catch(() => {});
+  }, SESSIONS_POLL_MS);
 }
 
 function wire() {
