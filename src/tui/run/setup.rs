@@ -10,10 +10,12 @@ pub(in crate::tui::run) struct TerminalSession {
     alternate_screen: bool,
     mouse_capture: bool,
     bracketed_paste: bool,
+    startup: Option<crate::startup::StartupTimer>,
 }
 
 impl TerminalSession {
     pub(in crate::tui::run) fn enter(screen_reader: bool) -> Result<Self> {
+        let startup = crate::startup::StartupTimer::new("tui-first-frame");
         enable_raw_mode().context("failed to enable raw mode")?;
         let mut stdout = io::stdout();
         let alternate_screen = !screen_reader;
@@ -142,7 +144,14 @@ impl TerminalSession {
             alternate_screen,
             mouse_capture,
             bracketed_paste: true,
+            startup: Some(startup),
         })
+    }
+
+    pub(in crate::tui::run) fn record_first_frame(&mut self) {
+        if let Some(mut startup) = self.startup.take() {
+            startup.record("first_frame");
+        }
     }
 
     pub(in crate::tui::run) fn terminal_mut(&mut self) -> &mut Terminal<CrosstermBackend<Stdout>> {

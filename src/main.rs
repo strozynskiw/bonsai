@@ -54,6 +54,7 @@ mod session;
 mod session_activity;
 mod session_persist;
 mod smol;
+mod startup;
 mod storage;
 mod subagent;
 mod symbol;
@@ -77,6 +78,7 @@ use std::time::{Duration, Instant};
 const TOKIO_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
 fn main() -> anyhow::Result<()> {
+    startup::process_started();
     if dotenv_enabled(std::env::var("BONSAI_DOTENV").ok().as_deref()) {
         let _ = dotenvy::dotenv();
     }

@@ -17,7 +17,9 @@ pub(crate) async fn run_tui(
     run_context: Option<TuiRunContext>,
     accessibility: crate::tui::accessibility::TuiAccessibility,
 ) -> anyhow::Result<()> {
+    let mut startup = crate::startup::StartupTimer::new("tui");
     let storage = Storage::open().await?;
+    startup.record("storage");
     let run_budget = storage.run_budget().await?;
     let default_root = std::env::current_dir()?;
     let run_context = run_context.unwrap_or_else(|| TuiRunContext::for_project(default_root));
@@ -41,6 +43,7 @@ pub(crate) async fn run_tui(
         model_catalog.clone(),
     );
     let registry = Arc::new(ProviderRegistry::from_catalog(&model_catalog));
+    startup.record("catalog");
     let session_store =
         SessionStore::load_with_storage_and_catalog(&storage, Some(&model_catalog)).await?;
     refresh_live_model_caches_at_startup(
@@ -50,6 +53,7 @@ pub(crate) async fn run_tui(
     );
     log_loaded_session(&registry, &session_store, storage.db_path());
     let session_store = Arc::new(Mutex::new(session_store));
+    startup.record("provider_session");
 
     // Custom themes load synchronously here — before the event loop
     // restores the persisted theme — so a persisted custom theme resolves before
@@ -85,6 +89,7 @@ pub(crate) async fn run_tui(
     })
     .build()
     .await?;
+    startup.record("runtime");
     let tui_runtime = crate::tui::run::TuiRuntime::new(
         runtime,
         interaction_rx,

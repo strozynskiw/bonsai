@@ -369,6 +369,7 @@ fn draw_tui_frame(terminal: &mut TerminalSession, app: &mut AppState) -> Result<
     terminal
         .terminal_mut()
         .draw(|f| crate::tui::view::draw(f, app))?;
+    terminal.record_first_frame();
 
     let title = crate::tui::view::terminal_title(app);
     let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle(title.as_str()));
@@ -2793,6 +2794,7 @@ async fn push_startup_notices(
 }
 
 pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
+    let mut startup = crate::startup::StartupTimer::new("tui-surface");
     let TuiRuntime {
         mut agent,
         session_store,
@@ -2820,6 +2822,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         accessibility,
     } = runtime;
     let terminal = TerminalSession::enter(accessibility.screen_reader)?;
+    startup.record("terminal_setup");
     let cwd = session_project_root
         .file_name()
         .map(|s| s.to_string_lossy().to_string())

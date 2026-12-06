@@ -3,10 +3,12 @@
 //! namespaced [`Tool`] implementations the coding registry appends after
 //! `webfetch` (byte-stable prompt suffix). Architectural analog of
 //! `src/lsp/` (`LspClient::spawn`, `LspHub`), with one difference:
-//! connections are eager, not lazy — registries are `Arc`-frozen after
-//! bootstrap, so discovery must complete before they're built.
+//! registries are `Arc`-frozen after bootstrap. Cold discovery populates a
+//! metadata cache; warm starts register cached schemas and connect only on the
+//! first approved tool call, revalidating the inventory before dispatch.
 
 mod auth;
+mod cache;
 mod client;
 pub(crate) mod disabled;
 mod tool;
@@ -64,6 +66,7 @@ pub(crate) struct McpServerHandle {
     /// `None` after a connection failure or an explicit disable; `call_tool`
     /// reports "server unavailable" rather than panicking.
     connection: Mutex<Option<Arc<McpConnection>>>,
+    cached_inventory: Option<cache::Inventory>,
     oauth_store: Arc<McpOAuthStore>,
     pending_authorization: Mutex<Option<PendingAuthorization>>,
     authorization_generation: AtomicU64,
@@ -93,6 +96,7 @@ impl McpServerHandle {
             extension_id,
             extensions: runtime.extensions.clone(),
             connection: Mutex::new(connection.map(Arc::new)),
+            cached_inventory: None,
             oauth_store,
             pending_authorization: Mutex::new(None),
             authorization_generation: AtomicU64::new(0),
@@ -102,6 +106,69 @@ impl McpServerHandle {
 
     async fn connection(&self) -> Option<Arc<McpConnection>> {
         self.connection.lock().await.clone()
+    }
+
+    async fn connect_validated(&self) -> Result<McpConnection> {
+        let (connection, tools) = connect_and_list(
+            &self.config,
+            &self.sandbox,
+            &self.project_root,
+            &self.oauth_store,
+        )
+        .await?;
+        self.validate_inventory(&tools)?;
+        Ok(connection)
+    }
+
+    fn validate_inventory(&self, tools: &[rmcp::model::Tool]) -> Result<()> {
+        if let Some(expected) = &self.cached_inventory {
+            let actual = allowed_tools(&self.config, tools.to_vec());
+            if serde_json::to_value(&actual)? != serde_json::to_value(&expected.tools)? {
+                if let Err(error) = cache::save(&expected.path, &actual) {
+                    tracing::warn!(%error, "failed to refresh MCP tool inventory cache");
+                }
+                anyhow::bail!(
+                    "MCP tool inventory changed; restart Bonsai to load the new schemas before calling tools"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Connect only after the tool's normal permission gate has approved it.
+    async fn connection_for_tool(&self) -> Result<Arc<McpConnection>> {
+        let mut current = self.connection.lock().await;
+        if let Some(connection) = current.as_ref() {
+            return Ok(connection.clone());
+        }
+        if self.cached_inventory.is_none() {
+            anyhow::bail!("MCP server is unavailable; reload it with /mcp reload");
+        }
+        self.ensure_active()?;
+        let result = tokio::time::timeout(STARTUP_TIMEOUT, self.connect_validated())
+            .await
+            .unwrap_or_else(|_| {
+                Err(anyhow::anyhow!(
+                    "MCP connection timed out after {STARTUP_TIMEOUT:?}"
+                ))
+            });
+        match result {
+            Ok(connection) => {
+                self.ensure_active()?;
+                let connection = Arc::new(connection);
+                *current = Some(connection.clone());
+                Ok(connection)
+            }
+            Err(error) => {
+                self.extensions.set_state(
+                    &self.extension_id,
+                    ExtensionState::Failed {
+                        error: redacted_error(&error),
+                    },
+                );
+                Err(error)
+            }
+        }
     }
 }
 
@@ -183,11 +250,13 @@ impl McpRuntime {
 }
 
 impl McpHub {
-    /// Connect every enabled server concurrently, discover its tools, and
+    /// Load cached inventories or discover uncached servers concurrently, and
     /// return both the hub (for `/mcp` enable/disable/reload) and the
     /// flattened, namespaced tool list in `(server, tool)` sorted order — a
     /// byte-stable prompt suffix across restarts regardless of which server
     /// answered first.
+    /// Cached servers connect on their first approved tool call, with inventory
+    /// validation before dispatch; startup itself performs no warm connection.
     ///
     /// A server named in a persisted disable list ([`disabled`]) is not
     /// connected at all: it keeps a `Disabled { Persisted }` status entry — so
@@ -264,6 +333,13 @@ impl McpHub {
         }
         let attempts = enabled.into_iter().map(|(name, server_config, source)| {
             let runtime = runtime.clone();
+            let cache_path = cache::path(
+                &config.layers.bonsai_home,
+                &project_root,
+                &name,
+                &server_config,
+                source,
+            );
             async move {
                 // `connect` must own its config (not borrow `server_config`),
                 // since `server_config` is also moved into `attempt_and_register`
@@ -278,14 +354,29 @@ impl McpHub {
                     runtime.credential_persistence,
                 ));
                 let connect_oauth_store = oauth_store.clone();
+                if let Some(inventory) = cache::load(cache_path.clone()) {
+                    return register_discovered(
+                        name,
+                        server_config,
+                        source,
+                        runtime,
+                        oauth_store,
+                        DiscoveredServer::Cached(inventory),
+                    )
+                    .await;
+                }
                 let connect = async move {
-                    connect_and_list(
+                    let (connection, tools) = connect_and_list(
                         &connect_config,
                         &connect_runtime.sandbox,
                         &connect_runtime.project_root,
                         &connect_oauth_store,
                     )
-                    .await
+                    .await?;
+                    if let Err(error) = cache::save(&cache_path, &tools) {
+                        tracing::warn!(%error, "failed to cache MCP tool inventory");
+                    }
+                    Ok((connection, tools))
                 };
                 attempt_and_register(name, server_config, source, runtime, oauth_store, connect)
                     .await
@@ -363,23 +454,15 @@ impl McpHub {
         };
         handle.ensure_active()?;
         *handle.connection.lock().await = None;
-        let outcome = tokio::time::timeout(
-            STARTUP_TIMEOUT,
-            connect_and_list(
-                &handle.config,
-                &handle.sandbox,
-                &handle.project_root,
-                &handle.oauth_store,
-            ),
-        )
-        .await
-        .unwrap_or_else(|_| {
-            Err(anyhow::anyhow!(
-                "did not respond within {STARTUP_TIMEOUT:?}"
-            ))
-        });
+        let outcome = tokio::time::timeout(STARTUP_TIMEOUT, handle.connect_validated())
+            .await
+            .unwrap_or_else(|_| {
+                Err(anyhow::anyhow!(
+                    "did not respond within {STARTUP_TIMEOUT:?}"
+                ))
+            });
         match outcome {
-            Ok((connection, _tools)) => {
+            Ok(connection) => {
                 *handle.connection.lock().await = Some(Arc::new(connection));
                 handle
                     .extensions
@@ -731,6 +814,15 @@ impl McpServerHandle {
                 return Err(error).context("MCP OAuth login succeeded but reconnect failed");
             }
         };
+        if let Err(error) = self.validate_inventory(&discovered) {
+            self.extensions.set_state(
+                &self.extension_id,
+                ExtensionState::Failed {
+                    error: redacted_error(&error),
+                },
+            );
+            return Err(error);
+        }
         *self.connection.lock().await = Some(Arc::new(connection));
 
         let registered_tools = self
@@ -992,62 +1084,16 @@ async fn attempt_and_register(
         });
     let extension_id = ExtensionId::McpServer(name.clone());
     match outcome {
-        Ok((connection, mut discovered)) => {
-            discovered.sort_by(|a, b| a.name.cmp(&b.name));
-            let allow_tools = &server_config.allow_tools;
-            discovered.retain(|remote_tool| {
-                allow_tools.is_empty()
-                    || allow_tools
-                        .iter()
-                        .any(|allowed| allowed.as_str() == remote_tool.name.as_ref())
-            });
-
-            let handle = Arc::new(McpServerHandle::new(
-                server_config.clone(),
-                &runtime,
-                extension_id.clone(),
-                oauth_store.clone(),
-                Some(connection),
-            ));
-            let mut tools = Vec::new();
-            let mut inventory = Vec::with_capacity(discovered.len());
-            for remote_tool in &discovered {
-                let remote_name = remote_tool.name.to_string();
-                let remote_description = remote_tool.description.as_deref().unwrap_or_default();
-                inventory.push(DiscoveredTool {
-                    name: remote_name.clone(),
-                    description: remote_description
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .trim()
-                        .to_string(),
-                });
-                tools.push(Arc::new(McpTool::from_discovered_tool(
-                    &name,
-                    remote_tool,
-                    handle.clone(),
-                    runtime.gate.clone(),
-                )));
-            }
-            let auth_detail = match &server_config.transport {
-                McpTransportConfig::Http { headers, .. } if has_authorization_header(headers) => {
-                    ", static auth".to_string()
-                }
-                McpTransportConfig::Http { .. } if oauth_store.has_cached_credentials().await => {
-                    format!(", OAuth ({})", oauth_store.persistence().await.label())
-                }
-                _ => String::new(),
-            };
-            runtime.extensions.upsert(ExtensionStatus {
-                id: extension_id,
+        Ok((connection, discovered)) => {
+            register_discovered(
+                name,
+                server_config,
                 source,
-                capabilities: server_config.declared.clone(),
-                state: ExtensionState::Enabled,
-                detail: format!("{} tool(s){auth_detail}", discovered.len()),
-                tools: inventory,
-            });
-            ((name, handle), tools)
+                runtime,
+                oauth_store,
+                DiscoveredServer::Connected(connection, discovered),
+            )
+            .await
         }
         Err(err) => {
             let error = connection_failure_message(&name, &server_config, &err);
@@ -1069,6 +1115,105 @@ async fn attempt_and_register(
             ((name, handle), Vec::new())
         }
     }
+}
+
+enum DiscoveredServer {
+    Connected(McpConnection, Vec<rmcp::model::Tool>),
+    Cached(cache::Inventory),
+}
+
+fn allowed_tools(
+    config: &McpServerConfig,
+    mut tools: Vec<rmcp::model::Tool>,
+) -> Vec<rmcp::model::Tool> {
+    tools.sort_by(|a, b| a.name.cmp(&b.name));
+    tools.retain(|tool| {
+        config.allow_tools.is_empty()
+            || config
+                .allow_tools
+                .iter()
+                .any(|name| name.as_str() == tool.name.as_ref())
+    });
+    tools
+}
+
+async fn register_discovered(
+    name: String,
+    server_config: McpServerConfig,
+    source: ConfigSource,
+    runtime: McpRuntime,
+    oauth_store: Arc<McpOAuthStore>,
+    discovered: DiscoveredServer,
+) -> ((String, Arc<McpServerHandle>), Vec<Arc<McpTool>>) {
+    let extension_id = ExtensionId::McpServer(name.clone());
+    let (connection, discovered, cached_inventory) = match discovered {
+        DiscoveredServer::Connected(connection, tools) => {
+            (Some(connection), allowed_tools(&server_config, tools), None)
+        }
+        DiscoveredServer::Cached(mut inventory) => {
+            inventory.tools = allowed_tools(&server_config, inventory.tools);
+            let tools = inventory.tools.clone();
+            (None, tools, Some(inventory))
+        }
+    };
+    let mut handle = McpServerHandle::new(
+        server_config.clone(),
+        &runtime,
+        extension_id.clone(),
+        oauth_store.clone(),
+        connection,
+    );
+    handle.cached_inventory = cached_inventory;
+    let handle = Arc::new(handle);
+    let mut tools = Vec::new();
+    let mut inventory = Vec::with_capacity(discovered.len());
+    for remote_tool in &discovered {
+        let remote_name = remote_tool.name.to_string();
+        let remote_description = remote_tool.description.as_deref().unwrap_or_default();
+        inventory.push(DiscoveredTool {
+            name: remote_name.clone(),
+            description: remote_description
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+        });
+        tools.push(Arc::new(McpTool::from_discovered_tool(
+            &name,
+            remote_tool,
+            handle.clone(),
+            runtime.gate.clone(),
+        )));
+    }
+    let auth_detail = match &server_config.transport {
+        McpTransportConfig::Http { headers, .. } if has_authorization_header(headers) => {
+            ", static auth".to_string()
+        }
+        McpTransportConfig::Http { .. }
+            if handle.cached_inventory.is_none() && oauth_store.has_cached_credentials().await =>
+        {
+            format!(", OAuth ({})", oauth_store.persistence().await.label())
+        }
+        _ => String::new(),
+    };
+    runtime.extensions.upsert(ExtensionStatus {
+        id: extension_id,
+        source,
+        capabilities: server_config.declared.clone(),
+        state: ExtensionState::Enabled,
+        detail: format!(
+            "{} tool(s){auth_detail}{}",
+            discovered.len(),
+            if handle.cached_inventory.is_some() {
+                ", connection deferred until first approved tool call"
+            } else {
+                ""
+            }
+        ),
+        tools: inventory,
+    });
+    ((name, handle), tools)
 }
 
 async fn connect_and_list(

@@ -191,6 +191,7 @@ impl RuntimeBuilder {
     /// extension services cannot initialize, the selected provider is invalid,
     /// or the requested surface/session combination is inconsistent.
     pub(crate) async fn build(self) -> Result<RuntimeCore> {
+        let mut startup = crate::startup::StartupTimer::new(self.request.surface.label());
         let RuntimeBuildRequest {
             surface,
             storage,
@@ -249,6 +250,7 @@ impl RuntimeBuilder {
         } else {
             crate::config::load_without_project_config(&project_root, storage.home_dir())
         });
+        startup.record("policy_and_config");
         for diagnostic in &config.diagnostics {
             tracing::warn!(%diagnostic, "config diagnostic");
         }
@@ -336,6 +338,7 @@ impl RuntimeBuilder {
         memory.attach_peer_bus(peer_bus.clone());
 
         let mcp_permissions = PermissionManager::load_mcp(storage.clone(), project_id).await?;
+        startup.record("project_context");
         let extensions = Arc::new(crate::extension::status::ExtensionRegistry::new());
         let extension_gate = Arc::new(crate::extension::gate::ExtensionGate::new(
             mcp_permissions,
@@ -355,6 +358,8 @@ impl RuntimeBuilder {
             ),
         )
         .await;
+
+        startup.record("mcp");
 
         let hook_permissions = PermissionManager::load_hooks(storage.clone(), project_id).await?;
         let hook_llm_provider: Arc<dyn crate::provider::Provider> = {
@@ -463,6 +468,7 @@ impl RuntimeBuilder {
                 crate::model_resolution::active_model_identity(&session_store),
             )
         };
+        startup.record("tools_and_provider");
 
         let mut agent_builder = Agent::builder(
             provider,
@@ -506,6 +512,7 @@ impl RuntimeBuilder {
             agent_builder = agent_builder.episode_store(episode_store);
         }
         let mut agent = agent_builder.build()?;
+        startup.record("agent");
         #[cfg(unix)]
         if matches!(surface, SurfaceKind::Tui | SurfaceKind::Headless) {
             agent.enable_turn_checkpoints(storage.clone());
@@ -526,6 +533,7 @@ impl RuntimeBuilder {
         );
 
         fire_session_start_hooks(&mut agent, &hooks).await;
+        startup.record("session_start_hooks");
 
         Ok(RuntimeCore {
             agent,

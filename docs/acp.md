@@ -10,6 +10,12 @@ ACP is not a separate engine. Each request goes to the same session controller a
 budgets, storage and permission path as the TUI and headless mode. Like the server,
 the adapter is experimental in 0.x.
 
+Startup uses local model metadata immediately and refreshes Models.dev in the
+background, so `session/new` does not wait for a catalog network request.
+Warm MCP inventories also defer server connections until an approved tool call.
+Set `BONSAI_LOG=info` to record `bonsai::startup` stage durations in the session
+log; stdout remains JSON-RPC only.
+
 ## Zed setup
 
 Build or install bonsai, then add it to `~/.config/zed/settings.json`:
@@ -87,7 +93,8 @@ own controller, the same one-session engine `bonsai serve` uses. Up to 8 session
 stay loaded per connection. Past that, the least recently used **idle** session
 is drained; a running one is never cancelled to make room. Prompting a drained
 session returns `-32002`, and `session/load` brings it back. Each loaded session
-starts bonsai's configured MCP servers.
+owns its MCP connections; cached inventories defer those connections until an
+approved tool call.
 
 Session persistence is unchanged from the server. A session belongs to its
 workspace, outlives the connection, and can be resumed from the TUI

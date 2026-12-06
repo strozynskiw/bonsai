@@ -96,6 +96,7 @@ impl Sessions {
         cwd: &Path,
         mcp_servers: &[McpServer],
     ) -> Result<Handle, Error> {
+        let mut startup = crate::startup::StartupTimer::new("acp-session/new");
         reject_client_mcp(mcp_servers)?;
         let root = self.resolve_root(cwd).await?;
         let prepared = self.controller(&root).await?;
@@ -104,7 +105,9 @@ impl Sessions {
             .create(&prepared.selection)
             .await
             .map_err(internal)?;
-        self.claim(prepared, root, cwd, id).await
+        let result = self.claim(prepared, root, cwd, id).await;
+        startup.record("ready");
+        result
     }
 
     /// `session/load`: reuse the session if this connection already holds

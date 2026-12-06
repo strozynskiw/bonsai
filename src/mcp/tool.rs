@@ -119,10 +119,7 @@ impl Tool for McpTool {
                 &args_preview(&args),
             )
             .await?;
-        let connection = self.handle.connection().await;
-        let Some(connection) = connection else {
-            anyhow::bail!("MCP server '{}' is unavailable", self.server);
-        };
+        let connection = self.handle.connection_for_tool().await?;
         // A user can disable the server while an approval prompt is open.
         self.handle.ensure_active()?;
         let result = connection

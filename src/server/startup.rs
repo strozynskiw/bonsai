@@ -120,19 +120,23 @@ pub(crate) async fn prepare_runtime(
     root: &Path,
     storage: &Storage,
 ) -> Result<(SessionRuntime, SessionRunSelection)> {
+    let mut startup = crate::startup::StartupTimer::new("server-prepare");
     let project = storage.ensure_project(root).await?;
     let trust = crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), project).await?;
     let trusted = matches!(
         trust.state(),
         crate::workspace_trust::WorkspaceTrust::Trusted
     );
-    let catalog = Arc::new(
-        crate::model_catalog::load_catalog_from_home_and_project_with_refresh(
-            storage.home_dir(),
-            trusted.then_some(root),
-        )
-        .await?,
+    startup.record("workspace_trust");
+    let catalog = Arc::new(crate::model_catalog::load_catalog_from_home_and_project(
+        storage.home_dir(),
+        trusted.then_some(root),
+    )?);
+    crate::model_catalog::spawn_models_dev_refresh(
+        storage.home_dir().to_path_buf(),
+        catalog.clone(),
     );
+    startup.record("catalog");
     let registry = Arc::new(crate::provider::ProviderRegistry::from_catalog(&catalog));
     let mut session =
         crate::session::SessionStore::load_with_storage_and_catalog(storage, Some(&catalog))
@@ -142,6 +146,7 @@ pub(crate) async fn prepare_runtime(
         &mut session,
         std::env::var("BONSAI_PROVIDER").ok().as_deref(),
     )?;
+    startup.record("provider_session");
     let selected = session.current_session();
     let selection = SessionRunSelection {
         provider_id: session.current_kind_id().into(),
@@ -158,6 +163,7 @@ pub(crate) async fn prepare_runtime(
         autonomy: crate::yolo::YoloMode::with_level(SURFACE_APPROVAL_LEVEL),
         trust,
     };
+    startup.record("ready");
     Ok((factory, selection))
 }
 

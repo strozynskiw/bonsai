@@ -2,7 +2,7 @@
 
 bonsai connects to [Model Context Protocol](https://modelcontextprotocol.io)
 servers over **stdio** (a spawned child process) or **Streamable HTTP**,
-discovers their tools at startup, and exposes each as a namespaced tool the
+discovers their tools, and exposes each as a namespaced tool the
 model calls like a built-in — behind the same permission engine, with every
 result framed as untrusted data.
 
@@ -66,9 +66,17 @@ enabled = false
   address either form.
 - A wire-name collision with a built-in (or an earlier server) **visibly
   degrades** the losing server instead of shadowing or crashing.
-- Connection at startup is concurrent across enabled servers with a 10 s
-  bound; tools register in sorted `(server, tool)` order so the prompt
-  suffix stays byte-stable.
+- First-time discovery is concurrent across enabled servers with a 10 s
+  bound. Tool schemas are cached privately under `$BONSAI_HOME/mcp-tools/`,
+  scoped to the workspace, server configuration, provenance and allowlist.
+  Warm launches register those schemas without starting a process or making
+  an MCP network request; the first approved tool call connects and checks
+  the live inventory. A changed inventory refreshes the cache and requires a
+  restart before any stale tool can execute. Broken or incompatible cache
+  files fall back to discovery; deleting the directory forces rediscovery.
+  Tools register in sorted `(server, tool)` order so the prompt suffix stays
+  byte-stable. Cache files contain tool metadata, never transport config or
+  credentials.
 - **Every agent has them.** The discovered tools register in every registry a
   turn can run with — coding, plan, SMOL, delegated subagents (built-in and
   custom), and custom personas that list them in `tools:`. A delegated agent

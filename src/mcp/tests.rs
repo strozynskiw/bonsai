@@ -16,6 +16,7 @@ use crate::interaction::{
 };
 use crate::permissions::{Permission, PermissionManager};
 use crate::tool::{ApprovalLevel, ParallelPolicy, Tool as BonsaiTool, ToolOutput, ToolRegistry};
+use crate::yolo::YoloMode;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -626,6 +627,9 @@ async fn persisted_disable_skips_the_connection_and_marks_the_server() {
             ),
         );
     }
+    let (cached_config, source) = &config.mcp_servers["github"];
+    let cached = super::cache::path(home.path(), root.path(), "github", cached_config, *source);
+    super::cache::save(&cached, &[]).unwrap();
     let list = super::disabled::project_path(root.path());
     std::fs::create_dir_all(list.parent().expect("parent")).expect("mkdir");
     std::fs::write(&list, "github\n").expect("write list");
@@ -807,4 +811,207 @@ async fn unreadable_disable_list_defers_connections_and_reports_the_path() {
         assert!(error.contains(list.to_str().expect("path")));
         assert!(error.contains("UTF-8") || error.contains("utf-8"));
     }
+}
+
+#[tokio::test]
+async fn cached_inventory_connects_once_after_approval_and_rejects_schema_drift() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let server = MockServer::start().await;
+    let definitions = super::test_support::spawn_fake_server()
+        .await
+        .list_tools()
+        .await
+        .unwrap();
+    let live_inventory = Arc::new(std::sync::Mutex::new(definitions.clone()));
+    let initializes = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let inventory = live_inventory.clone();
+    let initialize_count = initializes.clone();
+    let call_count = calls.clone();
+    Mock::given(method("POST")).and(path("/mcp")).respond_with(move |request: &wiremock::Request| {
+        let message: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        let result = match message["method"].as_str().unwrap() {
+            "initialize" => {
+                initialize_count.fetch_add(1, Ordering::SeqCst);
+                serde_json::json!({"protocolVersion": message["params"]["protocolVersion"], "capabilities":{"tools":{}}, "serverInfo":{"name":"cached-fixture","version":"1"}})
+            }
+            "notifications/initialized" => return ResponseTemplate::new(202),
+            "tools/list" => serde_json::json!({"tools":*inventory.lock().unwrap()}),
+            "tools/call" => {
+                call_count.fetch_add(1, Ordering::SeqCst);
+                serde_json::json!({"content":[{"type":"text","text":"hello"}],"isError":false})
+            }
+            method => panic!("unexpected MCP request: {method}"),
+        };
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({"jsonrpc":"2.0","id":message["id"],"result":result}))
+    }).mount(&server).await;
+    let mut server_config = fake_server_config(DeclaredCapabilities::default(), Vec::new());
+    server_config.transport = McpTransportConfig::Http {
+        url: format!("{}/mcp", server.uri()),
+        headers: BTreeMap::new(),
+        oauth_client_id: None,
+        oauth_scopes: Vec::new(),
+    };
+    let cache_path = super::cache::path(
+        home.path(),
+        root.path(),
+        "fake",
+        &server_config,
+        ConfigSource::Global,
+    );
+    super::cache::save(&cache_path, &definitions).unwrap();
+    let mut config = crate::config::Config::default();
+    config.layers.bonsai_home = home.path().to_path_buf();
+    config.layers.include_project = false;
+    config
+        .mcp_servers
+        .insert("fake".to_string(), (server_config, ConfigSource::Global));
+    let extensions = Arc::new(ExtensionRegistry::new());
+    let (interaction, mut requests) = InteractionService::new();
+    let interaction = Arc::new(interaction);
+    let autonomy = YoloMode::with_level(ApprovalLevel::Ask);
+    let gate = Arc::new(ExtensionGate::new(
+        PermissionManager::memory_only_mcp(),
+        interaction.clone(),
+        autonomy.clone(),
+        crate::tool::AuthorizationLedger::disabled(),
+    ));
+    let (hub, tools) = McpHub::connect_and_discover(
+        &config,
+        McpRuntime::new(
+            gate,
+            extensions.clone(),
+            crate::sandbox::CommandSandbox::disabled(),
+            root.path().to_path_buf(),
+            crate::session::CredentialStore::with_home(home.path()),
+            crate::session::CredentialPersistence::File,
+        ),
+    )
+    .await;
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "warm startup must not contact MCP"
+    );
+    assert!(hub.servers["fake"].connection().await.is_none());
+    let echo = tools
+        .iter()
+        .find(|tool| tool.name() == "mcp__fake__echo")
+        .unwrap();
+    let denied = tokio::spawn(async move {
+        let InteractionRequest::ExtensionTool { request_id, .. } = requests.recv().await.unwrap()
+        else {
+            panic!("expected extension permission")
+        };
+        interaction
+            .respond(
+                request_id,
+                InteractionOutcome::Permission(PermissionDecision::Deny),
+            )
+            .await
+            .unwrap();
+    });
+    assert!(
+        echo.execute(serde_json::json!({}))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Permission denied")
+    );
+    denied.await.unwrap();
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "denial must not start a connection"
+    );
+    autonomy.set_level(ApprovalLevel::AutoAccept);
+    let (one, two) = tokio::join!(
+        echo.execute(serde_json::json!({})),
+        echo.execute(serde_json::json!({}))
+    );
+    assert!(one.is_ok(), "{one:?}");
+    assert!(two.is_ok(), "{two:?}");
+    assert_eq!(
+        initializes.load(Ordering::SeqCst),
+        1,
+        "concurrent calls share one handshake"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    {
+        let mut inventory = live_inventory.lock().unwrap();
+        let echo = inventory
+            .iter_mut()
+            .find(|tool| tool.name.as_ref() == "echo")
+            .unwrap();
+        Arc::make_mut(&mut echo.input_schema).insert(
+            "properties".to_string(),
+            serde_json::json!({"text":{"type":"string"}}),
+        );
+    }
+    let error = hub.reload("fake").await.unwrap_err();
+    assert!(error.to_string().contains("restart Bonsai"), "{error:#}");
+    assert!(hub.servers["fake"].connection().await.is_none());
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "stale tools must not execute"
+    );
+    let cached = super::cache::load(cache_path).unwrap();
+    let echo = cached
+        .tools
+        .iter()
+        .find(|tool| tool.name.as_ref() == "echo")
+        .unwrap();
+    assert_eq!(echo.input_schema["properties"]["text"]["type"], "string");
+}
+
+#[test]
+fn inventory_cache_is_scoped_to_workspace_config_and_allowlist() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut config = fake_server_config(DeclaredCapabilities::default(), Vec::new());
+    let original = super::cache::path(
+        home.path(),
+        root.path(),
+        "fake",
+        &config,
+        ConfigSource::Global,
+    );
+    assert_ne!(
+        original,
+        super::cache::path(
+            home.path(),
+            &root.path().join("other"),
+            "fake",
+            &config,
+            ConfigSource::Global
+        )
+    );
+    assert_ne!(
+        original,
+        super::cache::path(
+            home.path(),
+            root.path(),
+            "fake",
+            &config,
+            ConfigSource::Project
+        )
+    );
+    config.allow_tools.push("echo".to_string());
+    assert_ne!(
+        original,
+        super::cache::path(
+            home.path(),
+            root.path(),
+            "fake",
+            &config,
+            ConfigSource::Global
+        )
+    );
+    super::cache::save(&original, &[]).unwrap();
+    assert!(super::cache::load(original.clone()).is_some());
+    std::fs::write(&original, r#"{"version":2,"tools":[]}"#).unwrap();
+    assert!(super::cache::load(original.clone()).is_none());
+    std::fs::write(&original, "broken json").unwrap();
+    assert!(super::cache::load(original).is_none());
 }

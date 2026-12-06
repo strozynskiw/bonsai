@@ -1067,3 +1067,47 @@ async fn custom_commands_are_announced_and_expanded() -> Result<()> {
     );
     acp.close().await
 }
+
+#[tokio::test]
+async fn new_session_uses_local_catalog_while_refresh_is_slow() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let metadata = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/catalog"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(5))
+                .set_body_json(json!({})),
+        )
+        .mount(&metadata)
+        .await;
+    let url = format!("{}/catalog", metadata.uri());
+    let mut acp = Acp::spawn_with(
+        home.path(),
+        workspace.path(),
+        &metadata.uri(),
+        &[
+            ("BONSAI_DISABLE_MODELS_FETCH", "0"),
+            ("BONSAI_MODELS_DEV_URL", &url),
+            ("BONSAI_MODELS_DEV_TTL_SECS", "0"),
+        ],
+    )?;
+    acp.initialize().await?;
+    let started = std::time::Instant::now();
+    acp.new_session(workspace.path()).await?;
+    anyhow::ensure!(
+        started.elapsed() < Duration::from_secs(2),
+        "session/new blocked on a five-second catalog refresh"
+    );
+    anyhow::ensure!(
+        metadata
+            .received_requests()
+            .await
+            .context("catalog request recording")?
+            .iter()
+            .any(|request| request.url.path() == "/catalog"),
+        "background refresh was not started"
+    );
+    acp.close().await
+}
