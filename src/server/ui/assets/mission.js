@@ -1,8 +1,11 @@
 // Mission control (SPEC §5.1): spawn agents and see every one of them.
 //
 // This server runs one agent at a time (single-workspace mode), so a new
-// agent started while the slot is busy is queued in this browser and started
-// by the page when the slot frees up.
+// agent started while the slot is busy is queued in this tab and started by
+// the page when the slot frees up. The queue is tab-scoped (sessionStorage):
+// a later server on the same port never inherits it, and nothing queued runs
+// once its tab is gone. A queued agent never starts on its own at a higher
+// autonomy level than the one it was queued at.
 
 import { el, formatCost, sessionMeta, sessionTitle } from './view.js';
 
@@ -11,10 +14,11 @@ const PAUSED = new Set(['paused', 'blocked', 'usage-limited', 'budget-limited'])
 const QUEUE_KEY = 'bonsai.queue';
 const BRIEFS_KEY = 'bonsai.briefs';
 const BRIEFS_KEPT = 100;
+const LEVELS = ['ask', 'conservative', 'balanced', 'auto-accept', 'yolo'];
 
 /**
- * @typedef {{ id: number, text: string, goal: boolean, queued_at_ms: number }} QueuedAgent
- * @typedef {{ summary: any, column: 'running'|'needs'|'paused'|'done', queued: boolean, brief: string }} Card
+ * @typedef {{ id: number, text: string, goal: boolean, queued_at_ms: number, level?: string }} QueuedAgent
+ * @typedef {{ summary: any, column: 'running'|'needs'|'paused'|'done', queued: boolean, held: boolean, brief: string }} Card
  */
 
 /**
@@ -25,9 +29,9 @@ const BRIEFS_KEPT = 100;
  * @param {any[]} sessions newest first
  * @param {QueuedAgent[]} queue
  * @param {Record<string, string>} briefs first messages by session id
- * @param {{ now?: number, showOlder?: boolean }} [options]
+ * @param {{ now?: number, showOlder?: boolean, level?: string|null }} [options]
  */
-export function boardColumns(sessions, queue, briefs, { now = Date.now(), showOlder = false } = {}) {
+export function boardColumns(sessions, queue, briefs, { now = Date.now(), showOlder = false, level = null } = {}) {
   const queued = new Map(queue.map((entry) => [entry.id, entry]));
   /** @type {Record<Card['column'], Card[]>} */
   const columns = { running: [], needs: [], paused: [], done: [] };
@@ -45,7 +49,8 @@ export function boardColumns(sessions, queue, briefs, { now = Date.now(), showOl
       olderDone += 1;
       continue;
     }
-    columns[column].push({ summary, column, queued: !!entry && !summary.working, brief });
+    const queuedCard = !!entry && !summary.working;
+    columns[column].push({ summary, column, queued: queuedCard, held: queuedCard && isHeld(entry, level), brief });
   }
   // Live runs first, then queued in the order they will start.
   columns.running.sort((a, b) => Number(a.queued) - Number(b.queued) || (queued.get(a.summary.id)?.queued_at_ms ?? 0) - (queued.get(b.summary.id)?.queued_at_ms ?? 0));
@@ -57,10 +62,31 @@ export function slotBusy(sessions) {
   return sessions.some((summary) => summary.working || summary.pending_interactions > 0);
 }
 
-/** The queued agent to start next, or null while the slot is busy. */
-export function nextToStart(sessions, queue) {
+/**
+ * True when autonomy was raised after the agent was queued: it then waits
+ * for an explicit start instead of running unattended with more freedom
+ * than the user saw. An unknown current level holds too.
+ * @param {QueuedAgent} entry
+ * @param {string|null|undefined} level
+ */
+export function isHeld(entry, level) {
+  const now = LEVELS.indexOf(level ?? '');
+  const then = LEVELS.indexOf(entry.level ?? 'ask');
+  return now < 0 || then < 0 || now > then;
+}
+
+/**
+ * The queued agent to start next, or null while the slot is busy or the
+ * oldest entry is held. Order is kept: a held entry blocks the ones behind
+ * it rather than letting them jump ahead.
+ * @param {any[]} sessions
+ * @param {QueuedAgent[]} queue
+ * @param {string|null|undefined} level the server's current autonomy level
+ */
+export function nextToStart(sessions, queue, level) {
   if (!queue.length || slotBusy(sessions)) return null;
-  return queue.reduce((first, entry) => (entry.queued_at_ms < first.queued_at_ms ? entry : first));
+  const oldest = queue.reduce((first, entry) => (entry.queued_at_ms < first.queued_at_ms ? entry : first));
+  return isHeld(oldest, level) ? null : oldest;
 }
 
 /** Drops queue entries whose session no longer exists or already ran. */
@@ -74,9 +100,9 @@ export function pruneQueue(queue, sessions) {
 
 // ------------------------------------------------------------ persistence
 
-function readJson(key, fallback) {
+function readJson(key, fallback, storage = localStorage) {
   try {
-    const value = JSON.parse(localStorage.getItem(key) ?? '');
+    const value = JSON.parse(storage.getItem(key) ?? '');
     return value ?? fallback;
   } catch {
     return fallback;
@@ -85,13 +111,15 @@ function readJson(key, fallback) {
 
 /** @returns {QueuedAgent[]} */
 export function loadQueue() {
-  const value = readJson(QUEUE_KEY, []);
+  // Older builds kept the queue in localStorage; never resume those.
+  localStorage.removeItem(QUEUE_KEY);
+  const value = readJson(QUEUE_KEY, [], sessionStorage);
   return Array.isArray(value) ? value.filter((entry) => Number.isInteger(entry?.id) && typeof entry.text === 'string') : [];
 }
 
 /** @param {QueuedAgent[]} queue */
 export function saveQueue(queue) {
-  localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
+  sessionStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
 }
 
 /** @returns {Record<string, string>} */
@@ -117,7 +145,7 @@ const COLUMN_EMPTY = { running: 'Nothing running.', needs: 'Nothing needs you.',
 export class MissionView {
   /**
    * @param {HTMLElement} root
-   * @param {{ spawn: (text: string, goal: boolean) => Promise<void>, open: (id: number) => void, unqueue: (id: number) => void, rerender: () => void, mac: boolean }} hooks
+   * @param {{ spawn: (text: string, goal: boolean) => Promise<void>, open: (id: number) => void, unqueue: (id: number) => void, release: (id: number) => void, rerender: () => void, mac: boolean }} hooks
    */
   constructor(root, hooks) {
     this.root = root;
@@ -190,20 +218,26 @@ export class MissionView {
   /**
    * @param {any[]} sessions
    * @param {QueuedAgent[]} queue
+   * @param {string|null} level the server's current autonomy level
    * @param {number} [now]
    */
-  render(sessions, queue, now = Date.now()) {
+  render(sessions, queue, level, now = Date.now()) {
+    // A new agent queues while the slot is busy or others wait ahead of it.
     const busy = slotBusy(sessions);
+    const waiting = queue.length > 0;
     const mod = this.hooks.mac ? '⌘' : 'Ctrl+';
-    this.start.textContent = busy ? 'Queue' : 'Start';
+    this.start.textContent = busy || waiting ? 'Queue' : 'Start';
     this.note.textContent = busy
-      ? 'Another agent is running. This one starts when it finishes, while this page stays open.'
-      : `${mod}↵ to start · opens the agent`;
+      ? 'Another agent is running. This one starts when it finishes, while this tab stays open.'
+      : waiting
+        ? 'Queued agents go first. This one starts after them, while this tab stays open.'
+        : `${mod}↵ to start · opens the agent`;
     const briefs = loadBriefs();
-    const key = JSON.stringify([sessions, queue, briefs, this.showOlder, Math.floor(now / 60000)]);
+    const key = JSON.stringify([sessions, queue, level, briefs, this.showOlder, Math.floor(now / 60000)]);
     if (key === this.key) return;
     this.key = key;
-    const { columns, olderDone } = boardColumns(sessions, queue, briefs, { now, showOlder: this.showOlder });
+    const { columns, olderDone } = boardColumns(sessions, queue, briefs, { now, showOlder: this.showOlder, level });
+    this.level = level;
     const nodes = ['running', 'needs', 'paused', 'done'].map((name) => {
       const column = el('section', `column ${name}`);
       column.setAttribute('aria-label', COLUMN_TITLES[name]);
@@ -231,7 +265,7 @@ export class MissionView {
     const node = el('article', `card${card.column === 'needs' ? ' attention' : ''}`);
     const open = el('button', 'card-open');
     open.type = 'button';
-    const meta = card.queued ? { dot: '', tone: '', text: 'Queued' } : sessionMeta(summary, null, now);
+    const meta = card.held ? { dot: '', tone: 'attention', text: 'Held' } : card.queued ? { dot: '', tone: '', text: 'Queued' } : sessionMeta(summary, null, now);
     const head = el('div', 'card-head');
     head.append(el('span', `dot${meta.dot ? ` ${meta.dot}` : ''}`), el('span', 'card-title', sessionTitle(summary)), el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
     open.append(head);
@@ -242,6 +276,14 @@ export class MissionView {
     open.append(foot);
     open.addEventListener('click', () => this.hooks.open(summary.id));
     node.append(open);
+    if (card.held) {
+      node.classList.add('attention');
+      node.append(el('p', 'card-held', `Autonomy was raised to ${this.level ?? 'an unknown level'} after this was queued, so it waits for you.`));
+      const release = el('button', 'card-cancel strong', `Start at ${this.level}`);
+      release.type = 'button';
+      release.addEventListener('click', () => this.hooks.release(summary.id));
+      node.append(release);
+    }
     if (card.queued) {
       const cancel = el('button', 'card-cancel', 'Remove from queue');
       cancel.type = 'button';

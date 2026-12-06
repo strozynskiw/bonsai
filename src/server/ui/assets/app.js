@@ -94,7 +94,7 @@ function render() {
   dom.title.textContent = s ? `${sessionTitle(summary ?? { id: s.id })}${state.readOnly ? ' · read-only' : ''}` : home ? 'Mission control' : '';
   dom.shell.classList.toggle('home', home);
   dom.mission.hidden = !home;
-  if (home) mission.render(state.sessions, state.queue);
+  if (home) mission.render(state.sessions, state.queue, state.autonomy?.level ?? null);
   dom.usage.textContent = s ? `${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tok · ${formatCost(s.usage.cost_micros)}` : '';
   const atBottom = dom.transcript.scrollHeight - dom.transcript.scrollTop - dom.transcript.clientHeight < 40;
   if (s) {
@@ -531,6 +531,14 @@ const mission = new MissionView(dom.mission, {
   unqueue: (id) => {
     setQueue(state.queue.filter((entry) => entry.id !== id));
   },
+  // The user accepted the current level for a held agent: requeue it at that
+  // level in its old place, and let the pump start it when the slot frees.
+  release: (id) => {
+    const level = state.autonomy?.level;
+    if (!level) return;
+    setQueue(state.queue.map((entry) => (entry.id === id ? { ...entry, level } : entry)));
+    pumpQueue();
+  },
   rerender: () => schedule(),
   mac: MAC,
 });
@@ -562,7 +570,8 @@ async function spawn(text, goal) {
   const created = await state.api.createSession();
   const id = created.session_id;
   rememberBrief(id, text);
-  const queue = () => setQueue([...state.queue, { id, text, goal, queued_at_ms: Date.now() }]);
+  const level = state.autonomy?.level ?? 'ask';
+  const queue = () => setQueue([...state.queue, { id, text, goal, queued_at_ms: Date.now(), level }]);
   if (slotBusy(state.sessions) || state.queue.length) {
     queue();
     await refreshSessions();
@@ -588,22 +597,29 @@ async function pumpQueue() {
   if (pumping || state.session || !state.api || !state.routeReady) return;
   const pruned = pruneQueue(state.queue, state.sessions);
   if (pruned.length !== state.queue.length) setQueue(pruned);
-  const next = nextToStart(state.sessions, state.queue);
-  if (!next) return;
+  if (!state.queue.length) return;
   pumping = true;
+  let started = false;
   try {
-    await state.api.resume(next.id);
-    setQueue(state.queue.filter((entry) => entry.id !== next.id));
-    await kickoff(next.id, next.text, next.goal);
-  } catch (e) {
-    if (e.code !== 'slot_busy') {
+    // Read the level now: a raise since the last poll must hold the entry.
+    await refreshAutonomy();
+    const next = nextToStart(state.sessions, state.queue, state.autonomy?.level);
+    if (!next || state.session) return;
+    started = true;
+    try {
+      await state.api.resume(next.id);
       setQueue(state.queue.filter((entry) => entry.id !== next.id));
-      setConn(`Queued agent ${next.id} did not start: ${e.code ?? e.message}`);
+      await kickoff(next.id, next.text, next.goal);
+    } catch (e) {
+      if (e.code !== 'slot_busy') {
+        setQueue(state.queue.filter((entry) => entry.id !== next.id));
+        setConn(`Queued agent ${next.id} did not start: ${e.code ?? e.message}`);
+      }
     }
   } finally {
     pumping = false;
   }
-  refreshSessions().catch(() => {});
+  if (started) refreshSessions().catch(() => {});
 }
 
 async function newSession() {
@@ -683,6 +699,8 @@ async function refreshAutonomy() {
   try {
     renderAutonomy(await state.api.autonomy());
   } catch {
+    // Unknown level: queued agents hold until it is known again.
+    state.autonomy = null;
     dom.modeWrap.hidden = true;
   }
 }
