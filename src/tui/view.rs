@@ -529,6 +529,9 @@ pub(crate) fn header_status_pill(app: &AppState) -> Vec<Span<'static>> {
             theme::pill(theme::palette().success),
         ));
     }
+    if app.mcp_loading > 0 {
+        spans.push(mcp_loading_span(app));
+    }
     if !app.modes.approval_level.is_ask() {
         spans.push(Span::styled("  ", theme::base()));
         spans.push(approval_status_pill(app.modes.approval_level));
@@ -608,6 +611,18 @@ pub fn terminal_title(app: &AppState) -> String {
         Some(title) => format!("{}bonsai · {}", prefix, title),
         None => format!("{}bonsai", prefix),
     }
+}
+
+/// Background discovery is independent of the agent's ready/busy state.
+pub(crate) fn mcp_loading_span(app: &AppState) -> Span<'static> {
+    Span::styled(
+        format!(
+            " · {} loading MCP ({})",
+            theme::spinner_frame(app.animation_tick()),
+            app.mcp_loading
+        ),
+        theme::body(theme::palette().progress),
+    )
 }
 
 #[cfg(test)]

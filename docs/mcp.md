@@ -2,7 +2,7 @@
 
 bonsai connects to [Model Context Protocol](https://modelcontextprotocol.io)
 servers over **stdio** (a spawned child process) or **Streamable HTTP**,
-discovers their tools, and exposes each as a namespaced tool the
+discovers their tools in the background, and exposes each as a namespaced tool the
 model calls like a built-in — behind the same permission engine, with every
 result framed as untrusted data.
 
@@ -66,8 +66,12 @@ enabled = false
   address either form.
 - A wire-name collision with a built-in (or an earlier server) **visibly
   degrades** the losing server instead of shadowing or crashing.
-- First-time discovery is concurrent across enabled servers with a 10 s
-  bound. Tool schemas are cached privately under `$BONSAI_HOME/mcp-tools/`,
+- First-time discovery runs in the background, concurrently across enabled
+  servers with a 10 s bound per server. It never holds up the TUI or a new
+  session. The composer shows `loading MCP (N)` and `/mcp` shows each server
+  as loading. Undiscovered tools are unavailable; each server publishes its
+  tools when ready, and the next model turn can use them without restarting.
+  A slow or failed server does not hold up the others. Tool schemas are cached privately under `$BONSAI_HOME/mcp-tools/`,
   scoped to the workspace, server configuration, provenance and allowlist.
   Warm launches register those schemas without starting a process or making
   an MCP network request; the first approved tool call connects and checks
@@ -77,11 +81,14 @@ enabled = false
   Tools register in sorted `(server, tool)` order so the prompt suffix stays
   byte-stable. Cache files contain tool metadata, never transport config or
   credentials.
-- **Every agent has them.** The discovered tools register in every registry a
-  turn can run with — coding, plan, SMOL, delegated subagents (built-in and
-  custom), and custom personas that list them in `tools:`. A delegated agent
-  is therefore never blind to a tool the parent was told to use; each call
-  passes the same gate described below wherever it is invoked from.
+- **Tool scopes stay enforced.** Coding, plan, review and the assembled SMOL
+  registry receive loaded MCP tools. Custom personas and custom subagents
+  must list them in `tools:`; built-in delegated subagents stay read-only
+  without MCP grants. Each model turn freezes its schemas and dispatch
+  together, so a tool finishing discovery mid-turn becomes available on the
+  next turn. A delegation that explicitly needs a tool still loading must
+  wait; a delegated run freezes its granted capabilities at launch. Every call
+  passes the same permission gate described below.
 
 ## Trust and gating
 
@@ -164,9 +171,10 @@ from `/mcp` entirely, while a listed server stays visible as
   that repository. A server declared through `BONSAI_CONFIG` is not rewritten;
   use `--session` there.
 - The disable takes effect immediately for the running session as well — the
-  tools are still registered (registries are frozen after bootstrap), so their
-  calls fail closed with `MCP server '<name>' is disabled`.
-- Reload and online diagnostics skip disabled servers. OAuth completion preserves
+  loaded tools retain their schemas, but calls fail closed with `MCP server '<name>' is disabled`.
+- Dropping a session cancels pending discovery. Reload and online diagnostics skip disabled servers.
+  Reload and OAuth setup ask you to wait while first-time discovery is still
+  loading; failed first discovery can be retried by restarting Bonsai. OAuth completion preserves
   the disable until the server is explicitly re-enabled.
 - `/mcp enable <server>` clears the global entry and any trusted project entry. A server disabled at
   startup has no tools in this session, so it reconnects on the next launch

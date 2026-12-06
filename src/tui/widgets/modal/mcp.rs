@@ -282,6 +282,7 @@ fn count_label(count: usize, singular: &str) -> String {
 fn state_style(state: McpServerStateKind) -> Style {
     let palette = theme::palette();
     match state {
+        McpServerStateKind::Loading => theme::body(palette.progress),
         McpServerStateKind::Enabled => theme::body(palette.success),
         McpServerStateKind::Disabled => theme::dim(),
         McpServerStateKind::Failed => theme::body(palette.error),

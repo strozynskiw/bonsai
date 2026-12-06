@@ -336,6 +336,7 @@ async fn any_task_active(
     terminals: &TerminalRegistry,
 ) -> bool {
     app.task_state.is_busy()
+        || app.mcp_loading > 0
         || tasks.is_busy()
         || subagents.has_active_detached()
         || background_tasks.has_running().await

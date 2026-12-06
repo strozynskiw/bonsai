@@ -252,6 +252,12 @@ impl AgentTool {
         for name in tools {
             if let Some(tool) = grantable_agent_tool(full_registry, name) {
                 registry.register(tool);
+            } else if crate::extension::is_mcp_tool_grant_name(name)
+                && full_registry.extensions_loading()
+            {
+                anyhow::bail!(
+                    "MCP tools are still loading; retry this delegation after discovery finishes"
+                );
             }
         }
         Ok(Arc::new(registry))

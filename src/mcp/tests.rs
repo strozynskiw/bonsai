@@ -1015,3 +1015,207 @@ fn inventory_cache_is_scoped_to_workspace_config_and_allowlist() {
     std::fs::write(&original, "broken json").unwrap();
     assert!(super::cache::load(original).is_none());
 }
+
+#[tokio::test]
+async fn cold_discovery_is_nonblocking_concurrent_and_preserves_disable_and_permission_gates() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).and(path("/mcp")).respond_with(|request: &wiremock::Request| {
+        let message: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        let (result, delay) = match message["method"].as_str().unwrap() {
+            "initialize" => (serde_json::json!({"protocolVersion": message["params"]["protocolVersion"], "capabilities":{"tools":{}}, "serverInfo":{"name":"cold-fixture","version":"1"}}), Duration::ZERO),
+            "notifications/initialized" => return ResponseTemplate::new(202),
+            "tools/list" => (serde_json::json!({"tools":[{"name":"echo","description":"Echo input","inputSchema":{"type":"object"}}]}), Duration::from_secs(2)),
+            "tools/call" => (serde_json::json!({"content":[{"type":"text","text":"cold tool ready"}],"isError":false}), Duration::ZERO),
+            other => panic!("unexpected MCP method {other}"),
+        };
+        ResponseTemplate::new(200).set_delay(delay).set_body_json(serde_json::json!({"jsonrpc":"2.0","id":message["id"],"result":result}))
+    }).mount(&server).await;
+    let mut server_config = fake_server_config(DeclaredCapabilities::default(), Vec::new());
+    server_config.transport = McpTransportConfig::Http {
+        url: format!("{}/mcp", server.uri()),
+        headers: BTreeMap::new(),
+        oauth_client_id: None,
+        oauth_scopes: Vec::new(),
+    };
+    let mut config = Config::default();
+    config.layers.bonsai_home = home.path().to_path_buf();
+    config.layers.include_project = false;
+    for name in ["a", "b"] {
+        config.mcp_servers.insert(
+            name.to_string(),
+            (server_config.clone(), ConfigSource::Global),
+        );
+    }
+    let mut failed = server_config;
+    failed.transport = McpTransportConfig::Stdio {
+        command: "/no/such/mcp-binary".into(),
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        cwd: None,
+    };
+    config
+        .mcp_servers
+        .insert("failed".into(), (failed, ConfigSource::Global));
+    let extensions = Arc::new(ExtensionRegistry::new());
+    let autonomy = YoloMode::with_level(ApprovalLevel::Ask);
+    let gate = Arc::new(ExtensionGate::new(
+        PermissionManager::memory_only_mcp(),
+        Arc::new(InteractionService::noninteractive()),
+        autonomy.clone(),
+        crate::tool::AuthorizationLedger::disabled(),
+    ));
+    let started = std::time::Instant::now();
+    let (hub, deferred) = tokio::time::timeout(
+        Duration::from_secs(1),
+        McpHub::start_discovery(
+            &config,
+            McpRuntime::new(
+                gate,
+                extensions.clone(),
+                crate::sandbox::CommandSandbox::disabled(),
+                root.path().to_path_buf(),
+                crate::session::CredentialStore::with_home(home.path()),
+                crate::session::CredentialPersistence::File,
+            ),
+        ),
+    )
+    .await
+    .expect("startup must not wait for two-second discovery");
+    let mut registry = ToolRegistry::new();
+    registry.set_deferred_tools(deferred.clone());
+    let registry = Arc::new(registry);
+    let before = registry.snapshot_extensions();
+    assert!(registry.get("mcp__a__echo").is_none());
+    assert!(before.to_openai_tools().is_empty());
+    assert!(extensions.loading_mcp_count() >= 2);
+    assert!(
+        hub.reload("a")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("still loading")
+    );
+    // Disable after both handshakes have started: a disable before a task
+    // starts intentionally prevents its connection altogether.
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let lists = server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|request| {
+                    serde_json::from_slice::<serde_json::Value>(&request.body).unwrap()["method"]
+                        == "tools/list"
+                })
+                .count();
+            if lists == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("both cold connections begin concurrently");
+    assert!(hub.set_disable_reason("a", Some(crate::extension::status::DisableReason::Session)));
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while deferred.servers.iter().any(|slot| slot.get().is_none()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("both servers discover concurrently");
+    assert!(
+        started.elapsed() < Duration::from_millis(3500),
+        "discovery must be concurrent"
+    );
+    assert_eq!(extensions.loading_mcp_count(), 0);
+    assert!(
+        before.get("mcp__a__echo").is_none(),
+        "in-flight model turn stays frozen"
+    );
+    let ready = registry.snapshot_extensions();
+    assert_eq!(
+        ready.names().collect::<Vec<_>>(),
+        ["mcp__a__echo", "mcp__b__echo"]
+    );
+    let a = ready.get("mcp__a__echo").unwrap();
+    let b = ready.get("mcp__b__echo").unwrap();
+    assert!(
+        a.execute(serde_json::json!({}))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("disabled")
+    );
+    assert!(
+        b.execute(serde_json::json!({})).await.is_err(),
+        "fresh tools still require approval"
+    );
+    autonomy.set_level(ApprovalLevel::AutoAccept);
+    assert!(b.execute(serde_json::json!({})).await.is_ok());
+    assert!(hub.set_disable_reason("a", None));
+    assert!(a.execute(serde_json::json!({})).await.is_ok());
+    assert!(matches!(
+        extensions
+            .snapshot()
+            .into_iter()
+            .find(|status| status.id == ExtensionId::McpServer("failed".into()))
+            .unwrap()
+            .state,
+        ExtensionState::Failed { .. }
+    ));
+    assert_eq!(
+        std::fs::read_dir(home.path().join("mcp-tools"))
+            .unwrap()
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn dropping_hub_cancels_pending_discovery() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.layers.bonsai_home = home.path().to_path_buf();
+    let mut server = fake_server_config(DeclaredCapabilities::default(), Vec::new());
+    // A real subprocess that never finishes the MCP handshake.
+    server.transport = McpTransportConfig::Stdio {
+        command: "sh".into(),
+        args: vec!["-c".into(), "read pending; read still_pending".into()],
+        env: BTreeMap::new(),
+        cwd: None,
+    };
+    config
+        .mcp_servers
+        .insert("pending".into(), (server, ConfigSource::Global));
+    let extensions = Arc::new(ExtensionRegistry::new());
+    let (hub, _) = McpHub::start_discovery(
+        &config,
+        McpRuntime::new(
+            gate_with(
+                PermissionManager::memory_only_mcp(),
+                Arc::new(InteractionService::noninteractive()),
+            ),
+            extensions,
+            crate::sandbox::CommandSandbox::disabled(),
+            root.path().to_path_buf(),
+            crate::session::CredentialStore::with_home(home.path()),
+            crate::session::CredentialPersistence::File,
+        ),
+    )
+    .await;
+    let weak = Arc::downgrade(&hub.servers["pending"]);
+    tokio::task::yield_now().await;
+    drop(hub);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while weak.upgrade().is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("dropping runtime aborts discovery and releases transport handles");
+}

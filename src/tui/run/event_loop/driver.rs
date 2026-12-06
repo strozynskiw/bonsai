@@ -558,6 +558,19 @@ impl TuiLoop {
     /// Ticks animations, syncs todo/plan snapshots, flushes persistence and refreshes derived status.
     async fn refresh_snapshots(&mut self, frame: &mut Frame) -> Result<Option<Flow>> {
         self.app.reduce(AppAction::Tick);
+        if let Some(extensions) = &self.app.extensions {
+            let loading = extensions.loading_mcp_count();
+            frame.needs_redraw |= loading != self.app.mcp_loading || loading > 0;
+            self.app.mcp_loading = loading;
+            if let Some(crate::tui::event::ModalKind::Manager(
+                crate::tui::event::ManagerModal::McpServers { rows, .. },
+            )) = &mut self.app.modal
+            {
+                let current = crate::tui::mcp::mcp_server_rows(extensions);
+                frame.needs_redraw |= *rows != current;
+                *rows = current;
+            }
+        }
         // A growing bonsai animates at the poll cadence; without this the
         // idle loop repaints once a second and the growth would stutter.
         if self.app.bonsai_growing() {

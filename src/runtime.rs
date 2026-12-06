@@ -346,7 +346,7 @@ impl RuntimeBuilder {
             yolo_mode.clone(),
             authorization_ledger.clone(),
         ));
-        let (mcp_hub, mcp_tools) = crate::mcp::McpHub::connect_and_discover(
+        let (mcp_hub, deferred_mcp) = crate::mcp::McpHub::start_discovery(
             &config,
             crate::mcp::McpRuntime::new(
                 extension_gate,
@@ -438,7 +438,8 @@ impl RuntimeBuilder {
             peer_bus: Some(peer_bus.clone()),
             peer_wake_when_done: capabilities.peer_wait == PeerWaitMode::Parkable,
             memory: Some(memory.clone()),
-            mcp_tools,
+            mcp_tools: Vec::new(),
+            deferred_mcp: Some(deferred_mcp),
             extensions: extensions.clone(),
             hooks: hooks.clone(),
             authorization_ledger,

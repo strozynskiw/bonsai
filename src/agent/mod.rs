@@ -1301,6 +1301,7 @@ impl Agent {
     }
 
     fn tool_schema_for_registry(&self, registry: &Arc<ToolRegistry>) -> ToolSchemaPayload {
+        let registry = registry.snapshot_extensions();
         let key = ToolSchemaCacheKey {
             registry: registry.cache_key(),
             estimator: self.prompt_estimator.cache_key(),
@@ -1723,6 +1724,14 @@ impl Agent {
                 registry.register(tool);
             }
         }
+        let allowed = tools
+            .iter()
+            .map(|name| {
+                crate::extension::dotted_alias_to_wire(name).unwrap_or_else(|| name.clone())
+            })
+            .collect::<HashSet<_>>();
+        registry
+            .inherit_deferred_tools(&self.registries.coding, move |name| allowed.contains(name));
         Arc::new(registry)
     }
 

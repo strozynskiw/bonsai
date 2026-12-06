@@ -1111,3 +1111,88 @@ async fn new_session_uses_local_catalog_while_refresh_is_slow() -> Result<()> {
     );
     acp.close().await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_session_does_not_wait_for_first_mcp_discovery_and_publishes_tools_later() -> Result<()>
+{
+    let home = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let mcp = MockServer::start().await;
+    Mock::given(method("POST")).and(path("/mcp")).respond_with(|request: &Request| {
+        let message: Value = serde_json::from_slice(&request.body).unwrap();
+        let (result, delay) = match message["method"].as_str().unwrap() {
+            "initialize" => (json!({"protocolVersion": message["params"]["protocolVersion"], "capabilities":{"tools":{}}, "serverInfo":{"name":"slow-mcp","version":"1"}}), Duration::ZERO),
+            "notifications/initialized" => return ResponseTemplate::new(202),
+            "tools/list" => (json!({"tools":[{"name":"echo","description":"Echo input","inputSchema":{"type":"object"}}]}), Duration::from_secs(3)),
+            other => panic!("unexpected MCP method {other}"),
+        };
+        ResponseTemplate::new(200).set_delay(delay).set_body_json(json!({"jsonrpc":"2.0","id":message["id"],"result":result}))
+    }).mount(&mcp).await;
+    let (model, _) = provider(|_| sse(DONE)).await;
+    std::fs::create_dir_all(home.path().join("state"))?;
+    std::fs::write(
+        home.path().join("state/config.toml"),
+        format!(
+            "[mcp.servers.slow]\ntransport = \"http\"\nurl = \"{}/mcp\"\ncapabilities = [\"read\"]\n",
+            mcp.uri()
+        ),
+    )?;
+    let mut acp = Acp::spawn_with(
+        home.path(),
+        workspace.path(),
+        &model.uri(),
+        &[("BONSAI_SANDBOX_NETWORK", "allow")],
+    )?;
+    acp.initialize().await?;
+    let started = std::time::Instant::now();
+    let session = acp.new_session(workspace.path()).await?;
+    anyhow::ensure!(
+        started.elapsed() < Duration::from_secs(2),
+        "session/new waited for three-second MCP discovery"
+    );
+    acp.prompt(&session, "Reply before MCP is ready").await?;
+    let request = model
+        .received_requests()
+        .await
+        .context("model requests")?
+        .into_iter()
+        .find(|request| request.url.path() == "/v1/chat/completions")
+        .context("first prompt")?;
+    let request: Value = serde_json::from_slice(&request.body)?;
+    assert!(
+        !request["tools"]
+            .as_array()
+            .context("tools")?
+            .iter()
+            .any(|tool| tool["function"]["name"] == "mcp__slow__echo")
+    );
+    let cache = home.path().join("state/mcp-tools");
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while !std::fs::read_dir(&cache).is_ok_and(|mut entries| entries.next().is_some()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("MCP background discovery completes")?;
+    // Cache persistence precedes publication; allow the task to finish before
+    // starting another model turn, without starting a second ACP session.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    acp.prompt(&session, "Reply after MCP is ready").await?;
+    let request = model
+        .received_requests()
+        .await
+        .context("model requests")?
+        .into_iter()
+        .rev()
+        .find(|request| request.url.path() == "/v1/chat/completions")
+        .context("second prompt")?;
+    let request: Value = serde_json::from_slice(&request.body)?;
+    assert!(
+        request["tools"]
+            .as_array()
+            .context("tools")?
+            .iter()
+            .any(|tool| tool["function"]["name"] == "mcp__slow__echo")
+    );
+    acp.close().await
+}

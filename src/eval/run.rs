@@ -1053,6 +1053,7 @@ async fn build_eval_agent(config: EvalAgentBuild<'_>) -> Result<EvalAgentHarness
             peer_bus: peer_bus.clone(),
             memory: None,
             mcp_tools: Vec::new(),
+            deferred_mcp: None,
             extensions: Arc::new(crate::extension::status::ExtensionRegistry::new()),
             hooks: Arc::new(crate::hooks::HookEngine::disabled()),
             authorization_ledger: crate::tool::AuthorizationLedger::disabled(),

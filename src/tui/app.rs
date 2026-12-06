@@ -328,6 +328,8 @@ pub struct AppState {
     /// Phased plan execution state and one-shot plan hand-off flags.
     pub(crate) plan_run: PlanRunState,
     pub(crate) tick: u64,
+    pub(crate) extensions: Option<std::sync::Arc<crate::extension::status::ExtensionRegistry>>,
+    pub(crate) mcp_loading: usize,
     /// The bonsai in the empty todo sidebar. Fully grown at startup; `/bonsai`
     /// replants the tree and replays the growth.
     pub(crate) sidebar_bonsai: crate::tui::widgets::bonsai::BonsaiGrowth,
@@ -534,6 +536,8 @@ impl AppState {
                 resting_todo_phase: None,
             },
             tick: 0,
+            extensions: None,
+            mcp_loading: 0,
             sidebar_bonsai: crate::tui::widgets::bonsai::BonsaiGrowth::sprout(),
             copy_notice: None,
             session_toast: None,
@@ -936,6 +940,8 @@ impl AppState {
     /// state without writing a mirror goes stale for at most one turn instead
     /// of forever.
     pub(crate) fn refresh_agent_mirrors(&mut self, agent: &crate::agent::Agent) {
+        self.extensions = Some(agent.extensions().clone());
+        self.mcp_loading = agent.extensions().loading_mcp_count();
         self.modes.smol_mode = agent.smol_mode();
         self.modes.pure_mode = agent.pure_mode();
         self.modes.self_review_mode = agent.self_review_mode();

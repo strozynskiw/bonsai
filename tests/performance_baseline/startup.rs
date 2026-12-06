@@ -12,6 +12,10 @@ struct StartupReport {
     budget_ms: Option<u64>,
     cached_mcp_tools: usize,
     mcp_process_starts: Vec<usize>,
+    cold_tui_ms: Vec<u64>,
+    cold_acp_session_new_ms: Vec<u64>,
+    cold_tui: U64Distribution,
+    cold_acp_session_new: U64Distribution,
     warm_tui_ms: Vec<u64>,
     acp_session_new_ms: Vec<u64>,
     warm_tui: U64Distribution,
@@ -29,6 +33,8 @@ async fn warm_startup_budget() -> Result<()> {
             .ok()
             .as_deref(),
     )?;
+    let mut cold_tui_ms = Vec::new();
+    let mut cold_acp_session_new_ms = Vec::new();
     let mut warm_tui_ms = Vec::new();
     let mut mcp_process_starts = Vec::new();
     let mut acp_session_new_ms = Vec::new();
@@ -37,7 +43,10 @@ async fn warm_startup_budget() -> Result<()> {
         let project = tempfile::tempdir()?;
         prepare_headless_fixture(home.path(), project.path())?;
         let counter = prepare_mcp(home.path(), project.path())?;
-        run_tui_measurement(&binary, home.path(), project.path(), false)?;
+        cold_tui_ms.push(
+            run_tui_startup_measurement(&binary, home.path(), project.path(), false, true)?
+                .startup_ms,
+        );
         warm_tui_ms
             .push(run_tui_measurement(&binary, home.path(), project.path(), false)?.startup_ms);
         acp_session_new_ms.push(measure_acp(&binary, home.path(), project.path()).await?);
@@ -47,9 +56,19 @@ async fn warm_startup_budget() -> Result<()> {
             "warm startup spawned an MCP server again ({starts} starts)"
         );
         mcp_process_starts.push(starts);
+        let cold_home = tempfile::tempdir()?;
+        let cold_project = tempfile::tempdir()?;
+        prepare_headless_fixture(cold_home.path(), cold_project.path())?;
+        prepare_mcp(cold_home.path(), cold_project.path())?;
+        cold_acp_session_new_ms
+            .push(measure_acp(&binary, cold_home.path(), cold_project.path()).await?);
     }
     let report = StartupReport {
-        schema_version: 1,
+        schema_version: 2,
+        cold_tui: u64_distribution(&cold_tui_ms)?,
+        cold_acp_session_new: u64_distribution(&cold_acp_session_new_ms)?,
+        cold_tui_ms,
+        cold_acp_session_new_ms,
         identity,
         budget_ms: budget,
         cached_mcp_tools: CACHED_MCP_TOOLS,
@@ -73,7 +92,19 @@ async fn warm_startup_budget() -> Result<()> {
         report.warm_tui.p95,
         report.acp_session_new.p95
     );
+    println!(
+        "cold startup (two-second MCP discovery): TUI p95 {} ms, ACP session/new p95 {} ms",
+        report.cold_tui.p95, report.cold_acp_session_new.p95
+    );
     if let Some(budget) = budget {
+        anyhow::ensure!(
+            report.cold_tui.p95 <= budget,
+            "cold TUI startup exceeds {budget} ms"
+        );
+        anyhow::ensure!(
+            report.cold_acp_session_new.p95 <= budget,
+            "cold ACP session/new exceeds {budget} ms"
+        );
         anyhow::ensure!(
             report.warm_tui.p95 <= budget,
             "warm TUI startup exceeds {budget} ms"
@@ -116,7 +147,7 @@ fn prepare_mcp(home: &Path, project: &Path) -> Result<PathBuf> {
     let counter = project.join("mcp-starts.txt");
     fs::write(
         &script,
-        r#"import json,sys
+        r#"import json,sys,time
 with open(sys.argv[1], 'a') as counter:
     counter.write('start\n')
 for line in sys.stdin:
@@ -126,6 +157,7 @@ for line in sys.stdin:
     if method=='initialize':
         result={'protocolVersion':message['params']['protocolVersion'],'capabilities':{'tools':{}},'serverInfo':{'name':'startup-fixture','version':'1'}}
     elif method=='tools/list':
+        time.sleep(2)
         result={'tools':[{'name':f'read_sample_{i:02}','description':'Deterministic startup fixture','inputSchema':{'type':'object','properties':{}}} for i in range(20)]}
     else:
         raise RuntimeError('Unexpected fixture method: '+method)

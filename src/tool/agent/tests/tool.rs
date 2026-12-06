@@ -545,3 +545,33 @@ async fn mutating_custom_agent_returns_unscoped_effect() {
     };
     assert_eq!(workspace_effect, crate::tool::ToolWorkspaceEffect::Unscoped);
 }
+
+#[test]
+fn pending_mcp_grants_cannot_launch_a_read_only_delegation() {
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let mut full = ToolRegistry::new();
+    full.set_deferred_tools(Arc::new(crate::tool::DeferredTools {
+        servers: vec![slot.clone()],
+        ..Default::default()
+    }));
+    let custom = custom_registry(&[(
+        "issuer",
+        "---\nname: issuer\ndescription: d\ntools: [mcp__github__create_issue]\n---\nprompt",
+    )]);
+    let tool = AgentTool::new(
+        test_runner_with_full_registry(sub_registry_with(&["read"]), Arc::new(full)),
+        crate::resource::agent::shared_registry(custom),
+    );
+    assert_eq!(
+        tool.delegation_is_read_only(&serde_json::json!({"agent":"issuer"})),
+        None
+    );
+    assert!(
+        slot.set(sub_registry_with(&["mcp__github__create_issue"]).filtered(|_| true))
+            .is_ok()
+    );
+    assert_eq!(
+        tool.delegation_is_read_only(&serde_json::json!({"agent":"issuer"})),
+        Some(false)
+    );
+}

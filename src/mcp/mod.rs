@@ -1,11 +1,7 @@
-//! The MCP client: connects every enabled `[mcp.servers.*]` entry
-//! concurrently at startup, discovers each server's tools, and wraps them as
-//! namespaced [`Tool`] implementations the coding registry appends after
-//! `webfetch` (byte-stable prompt suffix). Architectural analog of
-//! `src/lsp/` (`LspClient::spawn`, `LspHub`), with one difference:
-//! registries are `Arc`-frozen after bootstrap. Cold discovery populates a
-//! metadata cache; warm starts register cached schemas and connect only on the
-//! first approved tool call, revalidating the inventory before dispatch.
+//! MCP inventories are published in the background on first launch. Cached
+//! inventories are available immediately and connect on first approved use.
+//! Each model turn freezes the currently loaded tools; undiscovered tools
+//! cannot be called, and every published tool retains the extension gate.
 
 mod auth;
 mod cache;
@@ -21,7 +17,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -66,7 +62,7 @@ pub(crate) struct McpServerHandle {
     /// `None` after a connection failure or an explicit disable; `call_tool`
     /// reports "server unavailable" rather than panicking.
     connection: Mutex<Option<Arc<McpConnection>>>,
-    cached_inventory: Option<cache::Inventory>,
+    cached_inventory: OnceLock<cache::Inventory>,
     oauth_store: Arc<McpOAuthStore>,
     pending_authorization: Mutex<Option<PendingAuthorization>>,
     authorization_generation: AtomicU64,
@@ -96,7 +92,7 @@ impl McpServerHandle {
             extension_id,
             extensions: runtime.extensions.clone(),
             connection: Mutex::new(connection.map(Arc::new)),
-            cached_inventory: None,
+            cached_inventory: OnceLock::new(),
             oauth_store,
             pending_authorization: Mutex::new(None),
             authorization_generation: AtomicU64::new(0),
@@ -121,7 +117,7 @@ impl McpServerHandle {
     }
 
     fn validate_inventory(&self, tools: &[rmcp::model::Tool]) -> Result<()> {
-        if let Some(expected) = &self.cached_inventory {
+        if let Some(expected) = self.cached_inventory.get() {
             let actual = allowed_tools(&self.config, tools.to_vec());
             if serde_json::to_value(&actual)? != serde_json::to_value(&expected.tools)? {
                 if let Err(error) = cache::save(&expected.path, &actual) {
@@ -141,7 +137,7 @@ impl McpServerHandle {
         if let Some(connection) = current.as_ref() {
             return Ok(connection.clone());
         }
-        if self.cached_inventory.is_none() {
+        if self.cached_inventory.get().is_none() {
             anyhow::bail!("MCP server is unavailable; reload it with /mcp reload");
         }
         self.ensure_active()?;
@@ -174,6 +170,7 @@ impl McpServerHandle {
 
 pub(crate) struct McpHub {
     servers: BTreeMap<String, Arc<McpServerHandle>>,
+    _discovery_tasks: tokio::task::JoinSet<()>,
     credential_persistence: std::sync::RwLock<CredentialPersistence>,
 }
 
@@ -250,13 +247,13 @@ impl McpRuntime {
 }
 
 impl McpHub {
-    /// Load cached inventories or discover uncached servers concurrently, and
-    /// return both the hub (for `/mcp` enable/disable/reload) and the
-    /// flattened, namespaced tool list in `(server, tool)` sorted order — a
-    /// byte-stable prompt suffix across restarts regardless of which server
-    /// answered first.
-    /// Cached servers connect on their first approved tool call, with inventory
-    /// validation before dispatch; startup itself performs no warm connection.
+    /// Load cached inventories and start background discovery for uncached servers.
+    /// Never await a server process, credential store or network during startup.
+    /// Return the hub plus shared publication slots attached to each registry.
+    ///
+    /// Inventories are sorted by server/tool independent of completion order.
+    /// Cached servers connect on first approved use and validate live schemas
+    /// before dispatch. Dropping the hub cancels outstanding discovery tasks.
     ///
     /// A server named in a persisted disable list ([`disabled`]) is not
     /// connected at all: it keeps a `Disabled { Persisted }` status entry — so
@@ -265,10 +262,10 @@ impl McpHub {
     /// `enabled = false` in config. The project config layer follows the workspace
     /// trust boundary: an untrusted repository's `.bonsai/mcp.disabled` is
     /// ignored, so merely opening it cannot switch off a global server.
-    pub(crate) async fn connect_and_discover(
+    pub(crate) async fn start_discovery(
         config: &Config,
         runtime: McpRuntime,
-    ) -> (Arc<McpHub>, Vec<Arc<McpTool>>) {
+    ) -> (Arc<McpHub>, Arc<crate::tool::DeferredTools>) {
         let project_root = runtime.project_root.clone();
         let disabled = disabled::try_disabled_servers(
             &project_root,
@@ -298,11 +295,12 @@ impl McpHub {
                 return (
                     Arc::new(McpHub {
                         servers: BTreeMap::new(),
+                        _discovery_tasks: tokio::task::JoinSet::new(),
                         credential_persistence: std::sync::RwLock::new(
                             runtime.credential_persistence,
                         ),
                     }),
-                    Vec::new(),
+                    Arc::new(crate::tool::DeferredTools::default()),
                 );
             }
         };
@@ -331,8 +329,13 @@ impl McpHub {
                 tools: Vec::new(),
             });
         }
-        let attempts = enabled.into_iter().map(|(name, server_config, source)| {
-            let runtime = runtime.clone();
+        let mut servers = BTreeMap::new();
+        let mut deferred = crate::tool::DeferredTools {
+            extensions: Some(runtime.extensions.clone()),
+            ..Default::default()
+        };
+        let mut discovery_tasks = tokio::task::JoinSet::new();
+        for (name, server_config, source) in enabled {
             let cache_path = cache::path(
                 &config.layers.bonsai_home,
                 &project_root,
@@ -340,63 +343,109 @@ impl McpHub {
                 &server_config,
                 source,
             );
-            async move {
-                // `connect` must own its config (not borrow `server_config`),
-                // since `server_config` is also moved into `attempt_and_register`
-                // below and the borrow would otherwise outlive it across the
-                // `.await` inside that call.
-                let connect_config = server_config.clone();
-                let connect_runtime = runtime.clone();
-                let oauth_store = Arc::new(McpOAuthStore::new(
-                    runtime.credentials.clone(),
-                    &name,
-                    mcp_credential_resource(&server_config),
-                    runtime.credential_persistence,
-                ));
-                let connect_oauth_store = oauth_store.clone();
-                if let Some(inventory) = cache::load(cache_path.clone()) {
-                    return register_discovered(
-                        name,
-                        server_config,
-                        source,
-                        runtime,
-                        oauth_store,
-                        DiscoveredServer::Cached(inventory),
-                    )
-                    .await;
-                }
-                let connect = async move {
-                    let (connection, tools) = connect_and_list(
-                        &connect_config,
-                        &connect_runtime.sandbox,
-                        &connect_runtime.project_root,
-                        &connect_oauth_store,
-                    )
-                    .await?;
-                    if let Err(error) = cache::save(&cache_path, &tools) {
-                        tracing::warn!(%error, "failed to cache MCP tool inventory");
-                    }
-                    Ok((connection, tools))
-                };
-                attempt_and_register(name, server_config, source, runtime, oauth_store, connect)
-                    .await
+            let oauth_store = Arc::new(McpOAuthStore::new(
+                runtime.credentials.clone(),
+                &name,
+                mcp_credential_resource(&server_config),
+                runtime.credential_persistence,
+            ));
+            let slot = Arc::new(OnceLock::new());
+            deferred.servers.push(slot.clone());
+            if let Some(inventory) = cache::load(cache_path.clone()) {
+                let ((name, handle), tools) = register_discovered(
+                    name,
+                    server_config,
+                    source,
+                    runtime.clone(),
+                    oauth_store,
+                    DiscoveredServer::Cached(inventory),
+                )
+                .await;
+                let mut registry = ToolRegistry::new();
+                register_mcp_tools(&mut registry, &tools, &runtime.extensions);
+                let _ = slot.set(registry);
+                servers.insert(name, handle);
+                continue;
             }
-        });
-        let results = futures::future::join_all(attempts).await;
-
-        let mut servers = BTreeMap::new();
-        let mut tools: Vec<Arc<McpTool>> = Vec::new();
-        for ((name, handle), server_tools) in results {
-            servers.insert(name, handle);
-            tools.extend(server_tools);
+            let id = ExtensionId::McpServer(name.clone());
+            runtime.extensions.upsert(ExtensionStatus {
+                id: id.clone(),
+                source,
+                capabilities: server_config.declared.clone(),
+                state: ExtensionState::Loading,
+                detail: "discovering tools in the background".to_string(),
+                tools: Vec::new(),
+            });
+            let handle = Arc::new(McpServerHandle::new(
+                server_config,
+                &runtime,
+                id,
+                oauth_store,
+                None,
+            ));
+            servers.insert(name.clone(), handle.clone());
+            let runtime = runtime.clone();
+            discovery_tasks.spawn(async move {
+                discover_in_background(name, source, runtime, handle, cache_path, slot).await;
+            });
         }
         (
             Arc::new(McpHub {
                 servers,
+                _discovery_tasks: discovery_tasks,
                 credential_persistence: std::sync::RwLock::new(runtime.credential_persistence),
             }),
-            tools,
+            Arc::new(deferred),
         )
+    }
+
+    #[cfg(test)]
+    async fn connect_and_discover(
+        config: &Config,
+        runtime: McpRuntime,
+    ) -> (Arc<McpHub>, Vec<Arc<McpTool>>) {
+        let (hub, deferred) = Self::start_discovery(config, runtime.clone()).await;
+        tokio::time::timeout(STARTUP_TIMEOUT + Duration::from_secs(1), async {
+            while deferred.servers.iter().any(|slot| slot.get().is_none()) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("background discovery completes");
+        let mut tools = Vec::new();
+        for (name, handle) in &hub.servers {
+            if let Some(inventory) = handle.cached_inventory.get() {
+                tools.extend(inventory.tools.iter().map(|tool| {
+                    Arc::new(McpTool::from_discovered_tool(
+                        name,
+                        tool,
+                        handle.clone(),
+                        runtime.gate.clone(),
+                    ))
+                }));
+            }
+        }
+        (hub, tools)
+    }
+
+    fn ensure_discovered(&self, handle: &McpServerHandle) -> Result<()> {
+        let loading = self
+            .extensions_state(handle)
+            .is_some_and(|state| state == ExtensionState::Loading);
+        anyhow::ensure!(
+            !loading,
+            "MCP server is still loading tools; wait for discovery to finish"
+        );
+        Ok(())
+    }
+
+    fn extensions_state(&self, handle: &McpServerHandle) -> Option<ExtensionState> {
+        handle
+            .extensions
+            .snapshot()
+            .into_iter()
+            .find(|status| status.id == handle.extension_id)
+            .map(|status| status.state)
     }
 
     /// Recheck every server configured as enabled when this hub was built.
@@ -453,6 +502,11 @@ impl McpHub {
             anyhow::bail!("unknown MCP server '{server}'");
         };
         handle.ensure_active()?;
+        self.ensure_discovered(handle)?;
+        anyhow::ensure!(
+            handle.cached_inventory.get().is_some(),
+            "MCP discovery failed; restart Bonsai to retry loading tools"
+        );
         *handle.connection.lock().await = None;
         let outcome = tokio::time::timeout(STARTUP_TIMEOUT, handle.connect_validated())
             .await
@@ -492,6 +546,7 @@ impl McpHub {
     ) -> Result<McpAuthorizationStart> {
         let handle = self.server(server)?;
         handle.ensure_active()?;
+        self.ensure_discovered(&handle)?;
         let http = handle.http_transport()?;
         if has_authorization_header(http.headers) {
             anyhow::bail!(
@@ -592,6 +647,7 @@ impl McpHub {
     /// removal. The server remains configured but visibly requires a new login.
     pub(crate) async fn revoke_authorization(&self, server: &str) -> Result<McpRevocationOutcome> {
         let handle = self.server(server)?;
+        self.ensure_discovered(&handle)?;
         let http = handle.http_transport()?;
         if has_authorization_header(http.headers) {
             anyhow::bail!(
@@ -1067,6 +1123,7 @@ pub(crate) fn register_mcp_tools(
 /// than dispatching on `server_config.transport` here) so `src/mcp/tests.rs`
 /// can drive this exact registration/collision/capability logic against an
 /// in-process fake server, without a real stdio/HTTP transport.
+#[cfg(test)]
 async fn attempt_and_register(
     name: String,
     server_config: McpServerConfig,
@@ -1118,6 +1175,7 @@ async fn attempt_and_register(
 }
 
 enum DiscoveredServer {
+    #[cfg(test)]
     Connected(McpConnection, Vec<rmcp::model::Tool>),
     Cached(cache::Inventory),
 }
@@ -1147,6 +1205,7 @@ async fn register_discovered(
 ) -> ((String, Arc<McpServerHandle>), Vec<Arc<McpTool>>) {
     let extension_id = ExtensionId::McpServer(name.clone());
     let (connection, discovered, cached_inventory) = match discovered {
+        #[cfg(test)]
         DiscoveredServer::Connected(connection, tools) => {
             (Some(connection), allowed_tools(&server_config, tools), None)
         }
@@ -1156,23 +1215,47 @@ async fn register_discovered(
             (None, tools, Some(inventory))
         }
     };
-    let mut handle = McpServerHandle::new(
+    let handle = McpServerHandle::new(
         server_config.clone(),
         &runtime,
         extension_id.clone(),
         oauth_store.clone(),
         connection,
     );
-    handle.cached_inventory = cached_inventory;
+    if let Some(inventory) = cached_inventory {
+        let _ = handle.cached_inventory.set(inventory);
+    }
+    if handle.cached_inventory.get().is_none() {
+        let _ = handle.cached_inventory.set(cache::Inventory {
+            path: PathBuf::new(),
+            tools: discovered,
+        });
+    }
     let handle = Arc::new(handle);
+    let tools = publish_tools(&name, source, &runtime, &handle).await;
+    ((name, handle), tools)
+}
+
+async fn publish_tools(
+    name: &str,
+    source: ConfigSource,
+    runtime: &McpRuntime,
+    handle: &Arc<McpServerHandle>,
+) -> Vec<Arc<McpTool>> {
+    let discovered = handle
+        .cached_inventory
+        .get()
+        .map(|inventory| inventory.tools.as_slice())
+        .unwrap_or_default();
     let mut tools = Vec::new();
-    let mut inventory = Vec::with_capacity(discovered.len());
-    for remote_tool in &discovered {
-        let remote_name = remote_tool.name.to_string();
-        let remote_description = remote_tool.description.as_deref().unwrap_or_default();
+    let mut inventory = Vec::new();
+    for remote_tool in discovered {
         inventory.push(DiscoveredTool {
-            name: remote_name.clone(),
-            description: remote_description
+            name: remote_tool.name.to_string(),
+            description: remote_tool
+                .description
+                .as_deref()
+                .unwrap_or_default()
                 .lines()
                 .next()
                 .unwrap_or_default()
@@ -1180,32 +1263,36 @@ async fn register_discovered(
                 .to_string(),
         });
         tools.push(Arc::new(McpTool::from_discovered_tool(
-            &name,
+            name,
             remote_tool,
             handle.clone(),
             runtime.gate.clone(),
         )));
     }
-    let auth_detail = match &server_config.transport {
+    let deferred = handle.connection.lock().await.is_none();
+    let auth_detail = match &handle.config.transport {
         McpTransportConfig::Http { headers, .. } if has_authorization_header(headers) => {
             ", static auth".to_string()
         }
         McpTransportConfig::Http { .. }
-            if handle.cached_inventory.is_none() && oauth_store.has_cached_credentials().await =>
+            if !deferred && handle.oauth_store.has_cached_credentials().await =>
         {
-            format!(", OAuth ({})", oauth_store.persistence().await.label())
+            format!(
+                ", OAuth ({})",
+                handle.oauth_store.persistence().await.label()
+            )
         }
         _ => String::new(),
     };
     runtime.extensions.upsert(ExtensionStatus {
-        id: extension_id,
+        id: handle.extension_id.clone(),
         source,
-        capabilities: server_config.declared.clone(),
+        capabilities: handle.config.declared.clone(),
         state: ExtensionState::Enabled,
         detail: format!(
             "{} tool(s){auth_detail}{}",
             discovered.len(),
-            if handle.cached_inventory.is_some() {
+            if deferred {
                 ", connection deferred until first approved tool call"
             } else {
                 ""
@@ -1213,7 +1300,57 @@ async fn register_discovered(
         ),
         tools: inventory,
     });
-    ((name, handle), tools)
+    tools
+}
+
+async fn discover_in_background(
+    name: String,
+    source: ConfigSource,
+    runtime: McpRuntime,
+    handle: Arc<McpServerHandle>,
+    cache_path: PathBuf,
+    slot: Arc<OnceLock<ToolRegistry>>,
+) {
+    let outcome = tokio::time::timeout(STARTUP_TIMEOUT, async {
+        handle.ensure_active()?;
+        let (connection, tools) = connect_and_list(
+            &handle.config,
+            &handle.sandbox,
+            &handle.project_root,
+            &handle.oauth_store,
+        )
+        .await?;
+        let tools = allowed_tools(&handle.config, tools);
+        if let Err(error) = cache::save(&cache_path, &tools) {
+            tracing::warn!(%error, "failed to cache MCP tool inventory");
+        }
+        let _ = handle.cached_inventory.set(cache::Inventory {
+            path: cache_path,
+            tools,
+        });
+        *handle.connection.lock().await = Some(Arc::new(connection));
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(anyhow::anyhow!(
+            "did not respond within {STARTUP_TIMEOUT:?}"
+        ))
+    });
+    let mut registry = ToolRegistry::new();
+    match outcome {
+        Ok(()) => {
+            let tools = publish_tools(&name, source, &runtime, &handle).await;
+            register_mcp_tools(&mut registry, &tools, &runtime.extensions);
+        }
+        Err(error) => runtime.extensions.set_state(
+            &handle.extension_id,
+            ExtensionState::Failed {
+                error: connection_failure_message(&name, &handle.config, &error),
+            },
+        ),
+    }
+    let _ = slot.set(registry);
 }
 
 async fn connect_and_list(

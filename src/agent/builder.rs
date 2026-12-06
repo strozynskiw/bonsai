@@ -86,6 +86,7 @@ impl Agent {
                 registry.register(tool);
             }
         }
+        registry.inherit_deferred_tools(source, |_| true);
         Arc::new(registry)
     }
 

@@ -170,7 +170,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             });
         let mut goal_registry_cache = HashMap::new();
         let base = Self::project_goal_tool(
-            agent.tool_registry_for_current_task(),
+            agent.tool_registry_for_current_task().snapshot_extensions(),
             goal_tool.as_ref(),
             &mut goal_registry_cache,
         )?;
@@ -214,7 +214,9 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
 
     fn refresh_tool_registry(&mut self) -> Result<()> {
         let base = Self::project_goal_tool(
-            self.agent.tool_registry_for_current_task(),
+            self.agent
+                .tool_registry_for_current_task()
+                .snapshot_extensions(),
             self.goal_tool.as_ref(),
             &mut self.goal_registry_cache,
         )?;
@@ -256,6 +258,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         let max_iterations = self.agent.budget.max_iterations;
 
         while self.agent.budget.unlimited_turns || self.state.turns_started < max_iterations {
+            self.refresh_tool_registry()?;
             self.state.begin_turn();
             match self.advance_turn().await? {
                 TurnOutcome::Continue => {}

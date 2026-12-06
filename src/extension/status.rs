@@ -31,6 +31,8 @@ pub(crate) enum DisableReason {
 /// One extension's current lifecycle state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ExtensionState {
+    /// Background MCP discovery is still in progress; no tools are callable.
+    Loading,
     Enabled,
     Disabled {
         reason: DisableReason,
@@ -50,6 +52,7 @@ impl ExtensionState {
     /// A one-line human label for `/mcp`/`/hooks` listings.
     pub(crate) fn label(&self) -> String {
         match self {
+            ExtensionState::Loading => "loading tools".to_string(),
             ExtensionState::Enabled => "enabled".to_string(),
             ExtensionState::Disabled { reason } => format!("disabled ({reason:?})"),
             ExtensionState::Failed { error } => format!("failed: {error}"),
@@ -105,13 +108,10 @@ impl ExtensionRegistry {
         let Ok(mut entries) = self.entries.write() else {
             return;
         };
-        entries.insert(
-            status.id.clone(),
-            RegistryEntry {
-                status,
-                disabled: None,
-            },
-        );
+        let disabled = entries
+            .get(&status.id)
+            .and_then(|entry| entry.disabled.clone());
+        entries.insert(status.id.clone(), RegistryEntry { status, disabled });
     }
 
     /// Update just the state of an already-registered extension. A no-op if
@@ -168,6 +168,20 @@ impl ExtensionRegistry {
         if let Some(entry) = entries.get_mut(id) {
             entry.status.tools.retain(|tool| tool.name != remote_name);
         }
+    }
+
+    /// Number of enabled MCP servers still discovering tools.
+    pub(crate) fn loading_mcp_count(&self) -> usize {
+        self.entries.read().map_or(0, |entries| {
+            entries
+                .values()
+                .filter(|entry| {
+                    matches!(entry.status.id, ExtensionId::McpServer(_))
+                        && entry.disabled.is_none()
+                        && entry.status.state == ExtensionState::Loading
+                })
+                .count()
+        })
     }
 
     /// All entries, in `ExtensionId` order — byte-stable for `/mcp`/`/hooks`

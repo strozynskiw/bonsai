@@ -375,6 +375,16 @@ fn run_tui_measurement(
     project: &Path,
     measure_idle: bool,
 ) -> Result<TuiMeasurement> {
+    run_tui_startup_measurement(binary, home, project, measure_idle, false)
+}
+
+fn run_tui_startup_measurement(
+    binary: &Path,
+    home: &Path,
+    project: &Path,
+    measure_idle: bool,
+    wait_for_mcp: bool,
+) -> Result<TuiMeasurement> {
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: TUI_ROWS,
@@ -436,6 +446,18 @@ fn run_tui_measurement(
     } else {
         Ok((None, None))
     };
+
+    if wait_for_mcp {
+        let cache = home.join("bonsai-home/mcp-tools");
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !fs::read_dir(&cache).is_ok_and(|mut entries| entries.next().is_some()) {
+            if Instant::now() >= deadline {
+                let _ = killer.kill();
+                bail!("cold MCP discovery never populated its metadata cache");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     writer.write_all(b"\x1b")?;
     writer.flush()?;

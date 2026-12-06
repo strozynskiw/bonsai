@@ -95,14 +95,15 @@ measures the exact binary it publishes; RC qualification
 then proves the archived binary has the report's SHA-256 and size. Local reruns against a
 downloaded binary are diagnostic and do not replace that hosted-runner evidence.
 
-The separately runnable `startup::warm_startup_budget` case records warm TUI
-first-frame latency and a warm ACP `session/new` response over real stdio.
-It uses Python 3 for a local stdio MCP fixture with 20 tools. Cold discovery
-primes the cache; subsequent TUI and ACP launches must reuse it without another
+The separately runnable `startup::warm_startup_budget` case records cold and
+warm TUI first-frame latency and ACP `session/new` responses over real stdio.
+It uses Python 3 for a local stdio MCP fixture with 20 tools. A deliberately two-second cold discovery must leave first-frame and
+session creation latency within budget. The cold TUI run then waits for cache
+priming before it exits; subsequent TUI and ACP launches must reuse it without another
 server spawn, and the report records the spawn counts.
-Both p95 values must be at most 500 ms on the pinned native runner. It writes
+All four p95 values must be at most 500 ms on the pinned native runner. It writes
 `<report-stem>.startup.performance.json` with the binary and runner identities
-and raw samples. The default budget is 500 ms; `BONSAI_PERF_STARTUP_BUDGET_MS`
+and raw samples (startup report schema 2). The default budget is 500 ms; `BONSAI_PERF_STARTUP_BUDGET_MS`
 can name a runner-qualified budget in milliseconds. Shared release hosts set it
 to `record` to collect per-target evidence until qualified; a missing setting
 still enforces 500 ms, and malformed or zero budgets fail closed. Release CI

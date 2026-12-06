@@ -1,3 +1,5 @@
+mod deferred;
+pub(crate) use deferred::DeferredTools;
 mod action_policy;
 mod agent;
 pub(crate) mod apply_patch;
@@ -1314,6 +1316,8 @@ impl ToolExecutionContext {
 
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
+    deferred: Option<deferred::DeferredView>,
+    resolved: std::sync::Mutex<Option<(u64, Arc<ToolRegistry>)>>,
     /// Tool names in registration order. `to_openai_tools()` emits in this order
     /// so the tool block is byte-stable across process restarts — a `HashMap`'s
     /// per-process seed order is not — keeping the cacheable prompt prefix
@@ -1335,6 +1339,7 @@ pub struct ToolRegistry {
 pub(crate) struct ToolRegistryCacheKey {
     id: u64,
     version: u64,
+    deferred_version: u64,
 }
 
 static NEXT_TOOL_REGISTRY_ID: AtomicU64 = AtomicU64::new(1);
@@ -1349,6 +1354,8 @@ impl ToolRegistry {
     pub fn new() -> Self {
         Self {
             tools: HashMap::new(),
+            deferred: None,
+            resolved: std::sync::Mutex::new(None),
             order: Vec::new(),
             openai_tools: OnceLock::new(),
             id: NEXT_TOOL_REGISTRY_ID.fetch_add(1, Ordering::Relaxed),
@@ -1366,14 +1373,20 @@ impl ToolRegistry {
     }
 
     /// Project a registry in schema order, keeping its authorization ledger.
-    pub(crate) fn filtered(&self, keep: impl Fn(&str) -> bool) -> Self {
+    pub(crate) fn filtered(&self, keep: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
         let mut registry = Self::new();
         registry.set_authorization_ledger(self.authorization_ledger.clone());
-        for name in self.names().filter(|name| keep(name)) {
+        for name in self
+            .order
+            .iter()
+            .map(String::as_str)
+            .filter(|name| keep(name))
+        {
             if let Some(tool) = self.get(name) {
                 registry.register(tool);
             }
         }
+        registry.deferred = self.deferred.as_ref().map(|view| view.filtered(keep));
         registry
     }
 
@@ -1385,12 +1398,16 @@ impl ToolRegistry {
         // The set or an impl changed; drop the memoized array so the next access
         // rebuilds it.
         self.openai_tools = OnceLock::new();
+        self.resolved = std::sync::Mutex::new(None);
         self.version = self.version.saturating_add(1);
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         if let Some(tool) = self.tools.get(name) {
             return Some(tool.clone());
+        }
+        if let Some(tool) = self.deferred_tool(name) {
+            return Some(tool);
         }
         // Dispatch aliases: names models reach for out of habit (Claude Code
         // ships a `task` tool for delegation) resolve to the canonical tool
@@ -1408,21 +1425,35 @@ impl ToolRegistry {
                 // (`mcp__<server>__<tool>`), so a model or a permission rule
                 // using the human-readable id still dispatches.
                 let wire = crate::extension::dotted_alias_to_wire(name)?;
-                return self.tools.get(&wire).cloned();
+                return self
+                    .tools
+                    .get(&wire)
+                    .cloned()
+                    .or_else(|| self.deferred_tool(&wire));
             }
         };
         self.tools.get(canonical).cloned()
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.order.iter().map(String::as_str)
+        let mut seen = std::collections::HashSet::new();
+        self.order
+            .iter()
+            .map(String::as_str)
+            .chain(
+                self.deferred
+                    .iter()
+                    .flat_map(|view| view.names())
+                    .filter(|name| !self.tools.contains_key(*name)),
+            )
+            .filter(move |name| seen.insert(*name))
     }
 
     /// Add one run-scoped tool without modifying the shared registry or
     /// allowing it to shadow an existing capability.
     pub(crate) fn with_extra(self: &Arc<Self>, tool: Arc<dyn Tool>) -> Result<Arc<Self>> {
         anyhow::ensure!(
-            !self.tools.contains_key(tool.name()),
+            self.get(tool.name()).is_none(),
             "Run-scoped tool '{}' conflicts with an existing tool",
             tool.name()
         );
@@ -1433,6 +1464,7 @@ impl ToolRegistry {
                 projected.register(existing.clone());
             }
         }
+        projected.deferred = self.deferred.clone();
         projected.register(tool);
         Ok(Arc::new(projected))
     }
@@ -1440,7 +1472,7 @@ impl ToolRegistry {
     /// Project a registry without one model-visible tool while preserving the
     /// remaining registration order and authorization ledger.
     pub(crate) fn without(self: &Arc<Self>, excluded_name: &str) -> Arc<Self> {
-        if !self.tools.contains_key(excluded_name) {
+        if self.get(excluded_name).is_none() {
             return self.clone();
         }
 
@@ -1454,6 +1486,11 @@ impl ToolRegistry {
                 projected.register(tool.clone());
             }
         }
+        let excluded = excluded_name.to_string();
+        projected.deferred = self
+            .deferred
+            .as_ref()
+            .map(|view| view.filtered(move |name| name != excluded));
         Arc::new(projected)
     }
 
@@ -1496,10 +1533,11 @@ impl ToolRegistry {
         if let Some(suggestion) = self.closest_name(requested) {
             message.push_str(&format!(" Did you mean '{suggestion}'?"));
         }
-        if self.order.is_empty() {
+        let available = self.names().collect::<Vec<_>>();
+        if available.is_empty() {
             message.push_str(" No tools are available.");
         } else {
-            message.push_str(&format!(" Available tools: {}.", self.order.join(", ")));
+            message.push_str(&format!(" Available tools: {}.", available.join(", ")));
         }
         message
     }
@@ -1511,7 +1549,7 @@ impl ToolRegistry {
         if needle.is_empty() {
             return None;
         }
-        self.order.iter().map(String::as_str).find(|name| {
+        self.names().find(|name| {
             let candidate = name.to_ascii_lowercase();
             candidate == needle
                 || candidate.contains(needle.as_str())
@@ -1519,23 +1557,26 @@ impl ToolRegistry {
         })
     }
 
-    pub(crate) const fn cache_key(&self) -> ToolRegistryCacheKey {
+    pub(crate) fn cache_key(&self) -> ToolRegistryCacheKey {
         ToolRegistryCacheKey {
             id: self.id,
             version: self.version,
+            deferred_version: self.deferred.as_ref().map_or(0, |view| view.version()),
         }
     }
 
     pub fn to_openai_tools(&self) -> Vec<ChatCompletionTool> {
+        if self.deferred.is_some() {
+            return self.build_openai_tools();
+        }
         self.openai_tools
             .get_or_init(|| self.build_openai_tools())
             .clone()
     }
 
     fn build_openai_tools(&self) -> Vec<ChatCompletionTool> {
-        self.order
-            .iter()
-            .filter_map(|name| self.tools.get(name))
+        self.names()
+            .filter_map(|name| self.get(name))
             .map(|tool| ChatCompletionTool {
                 function: FunctionObjectArgs::default()
                     .name(tool.name())

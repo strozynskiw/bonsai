@@ -5,6 +5,7 @@ use crate::extension::status::{DisableReason, DiscoveredTool, ExtensionRegistry,
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum McpServerStateKind {
+    Loading,
     Enabled,
     Disabled,
     Failed,
@@ -77,6 +78,11 @@ fn tool_row(tool: &DiscoveredTool) -> McpToolRow {
 
 fn state_fields(state: &ExtensionState) -> (McpServerStateKind, String, Option<String>) {
     match state {
+        ExtensionState::Loading => (
+            McpServerStateKind::Loading,
+            "loading".to_string(),
+            Some("tools unavailable until discovery completes".to_string()),
+        ),
         ExtensionState::Enabled => (McpServerStateKind::Enabled, "enabled".to_string(), None),
         ExtensionState::Disabled { reason } => (
             McpServerStateKind::Disabled,

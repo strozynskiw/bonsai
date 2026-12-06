@@ -90,6 +90,7 @@ pub(crate) struct ToolRegistryDeps {
     pub(crate) memory: Option<Arc<crate::memory::MemoryService>>,
     /// Discovered MCP tools, already connected — registration only
     /// needs the collision guard, not another round-trip. Empty in evals.
+    pub(crate) deferred_mcp: Option<Arc<super::DeferredTools>>,
     pub(crate) mcp_tools: Vec<Arc<crate::mcp::McpTool>>,
     /// Shared extension status store, for the collision-degrade path
     /// and later `/mcp`/`/hooks` commands.
@@ -308,6 +309,7 @@ pub(crate) fn build_tool_registries(
         peer_wake_when_done,
         memory,
         mcp_tools,
+        deferred_mcp,
         extensions,
         hooks,
         authorization_ledger,
@@ -470,6 +472,9 @@ pub(crate) fn build_tool_registries(
         // and unscoped custom agents read-only; explicit custom tool grants may
         // opt into MCP through the full registry and retain the ExtensionGate.
         crate::mcp::register_mcp_tools(&mut full_sub_registry, &mcp_tools, &extensions);
+        if let Some(deferred) = &deferred_mcp {
+            full_sub_registry.set_deferred_tools(deferred.clone());
+        }
         let registry_factory = subagent_tool_registry_factory(SubagentToolRunDeps {
             project_root: project_root.clone(),
             permissions: permissions.clone(),
@@ -637,6 +642,9 @@ pub(crate) fn build_tool_registries(
     // no agent is missing an extension surface the parent has. A wire-name
     // collision degrades that server visibly instead of shadowing the builtin.
     crate::mcp::register_mcp_tools(&mut coding, &mcp_tools, &extensions);
+    if let Some(deferred) = &deferred_mcp {
+        coding.set_deferred_tools(deferred.clone());
+    }
     // Episode recall: appended after every
     // existing builtin/MCP registration so the disabled path preserves the
     // existing tool arrays byte-for-byte. Deliberately absent from SMOL and
@@ -674,6 +682,9 @@ pub(crate) fn build_tool_registries(
     smol.set_authorization_ledger(authorization_ledger.clone());
     smol_instances.register_stage(&mut smol, ToolProfile::Smol, RegistrationStage::Standard);
     crate::mcp::register_mcp_tools(&mut smol, &mcp_tools, &extensions);
+    if let Some(deferred) = &deferred_mcp {
+        smol.set_deferred_tools(deferred.clone());
+    }
 
     let mut planning_instances = ToolInstances::default();
     core.insert_into(
@@ -713,6 +724,9 @@ pub(crate) fn build_tool_registries(
         RegistrationStage::Standard,
     );
     crate::mcp::register_mcp_tools(&mut planning, &mcp_tools, &extensions);
+    if let Some(deferred) = &deferred_mcp {
+        planning.set_deferred_tools(deferred.clone());
+    }
     planning_instances.register_stage(
         &mut planning,
         ToolProfile::Planning,
@@ -933,6 +947,7 @@ mod tests {
             peer_bus: None,
             memory: None,
             mcp_tools: Vec::new(),
+            deferred_mcp: None,
             extensions: Arc::new(crate::extension::status::ExtensionRegistry::new()),
             hooks: Arc::new(crate::hooks::HookEngine::disabled()),
             authorization_ledger: crate::tool::AuthorizationLedger::disabled(),
@@ -1170,6 +1185,7 @@ mod tests {
             peer_bus: None,
             memory: Some(memory),
             mcp_tools: Vec::new(),
+            deferred_mcp: None,
             extensions: Arc::new(crate::extension::status::ExtensionRegistry::new()),
             hooks: Arc::new(crate::hooks::HookEngine::disabled()),
             authorization_ledger: crate::tool::AuthorizationLedger::disabled(),
@@ -1234,6 +1250,7 @@ mod tests {
             peer_bus: None,
             memory: None,
             mcp_tools: Vec::new(),
+            deferred_mcp: None,
             extensions: Arc::new(crate::extension::status::ExtensionRegistry::new()),
             hooks: Arc::new(crate::hooks::HookEngine::disabled()),
             authorization_ledger: crate::tool::AuthorizationLedger::disabled(),
@@ -1303,6 +1320,7 @@ mod tests {
                 peer_bus: None,
                 memory: None,
                 mcp_tools: Vec::new(),
+                deferred_mcp: None,
                 extensions: Arc::new(crate::extension::status::ExtensionRegistry::new()),
                 hooks: Arc::new(crate::hooks::HookEngine::disabled()),
                 authorization_ledger: crate::tool::AuthorizationLedger::disabled(),
@@ -1446,6 +1464,7 @@ mod tests {
             peer_bus: None,
             memory: None,
             mcp_tools,
+            deferred_mcp: None,
             extensions,
             hooks: Arc::new(crate::hooks::HookEngine::disabled()),
             authorization_ledger: crate::tool::AuthorizationLedger::disabled(),

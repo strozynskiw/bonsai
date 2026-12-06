@@ -797,7 +797,8 @@ impl SubagentRunner {
             self.project_info_runtime
                 .fork(self.project_info_runtime.provider_state()),
         );
-        let isolated = (self.registry_factory)(registry, runtime.clone(), read_tracker)?;
+        let registry = Arc::new(registry.filtered(|_| true)).snapshot_extensions();
+        let isolated = (self.registry_factory)(&registry, runtime.clone(), read_tracker)?;
         Ok((isolated, runtime))
     }
 }
