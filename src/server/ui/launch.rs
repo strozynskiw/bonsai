@@ -1,4 +1,4 @@
-//! One-time launch codes for `bonsai ui`.
+//! One-time launch codes for `bonsai web`.
 //!
 //! The browser is opened on `/#launch=<code>` instead of a URL carrying the
 //! bearer token. The fragment never reaches the server in a request line, and

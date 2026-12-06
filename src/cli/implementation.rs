@@ -82,6 +82,11 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
             command: crate::server::config::parse_ui(&args[2..])?,
         });
     }
+    if args.get(1).is_some_and(|arg| arg == "web") {
+        return Ok(CliMode::Serve {
+            command: crate::server::config::parse_web(&args[2..])?,
+        });
+    }
     if args.get(1).is_some_and(|arg| arg == "serve") {
         return Ok(CliMode::Serve {
             command: crate::server::config::parse(&args[2..])?,
@@ -1139,7 +1144,8 @@ Usage:
   bonsai recovery list|inspect <id>|diff <id> [--stat] [--path <file>]...|merge <id>|keep <id> [branch]|discard <id>
   bonsai completions bash|zsh|fish
   bonsai serve [--bind <addr>] [--tls-cert <pem> --tls-key <pem>] [--allow-host <host>] [--allow-origin <origin>] [--allow-remote]
-  bonsai ui [--desktop] [serve options]   serve and open the web UI already signed in (--desktop: Tauri shell)
+  bonsai ui                    desktop app (Tauri shell) for this workspace
+  bonsai web [--no-open] [serve options]   serve the web UI and open the browser already signed in
   bonsai serve token mint --output <path> [--ttl <secs>] [--scope read|control|respond|artifacts] [--session <id>] | token revoke <id>
   bonsai acp                   Agent Client Protocol (v1) agent over stdio, for editors such as Zed
 

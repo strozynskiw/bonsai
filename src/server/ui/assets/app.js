@@ -282,7 +282,7 @@ function wire() {
 }
 
 /**
- * `bonsai ui` opens the page on `/#launch=<code>`. Strip the code from the
+ * `bonsai web` opens the page on `/#launch=<code>`. Strip the code from the
  * address bar first, then trade it once for the token.
  * @returns {Promise<string | null>}
  */

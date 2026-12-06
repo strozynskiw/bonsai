@@ -88,7 +88,7 @@ pub(crate) fn find(path: &str) -> Option<&'static Asset> {
     ASSETS.iter().find(|asset| asset.path == path)
 }
 
-/// Where a page opened by `bonsai ui` exchanges its launch code for a token.
+/// Where a page opened by `bonsai web` exchanges its launch code for a token.
 pub(crate) const LAUNCH_PATH: &str = "/ui/launch";
 const LAUNCH_BODY_LIMIT: usize = 1024;
 

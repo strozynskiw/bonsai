@@ -32,7 +32,7 @@ pub(crate) struct ApiState {
     pub requests: Arc<Semaphore>,
     pub rate: std::sync::Mutex<(std::time::Instant, u32)>,
     pub artifacts: super::artifacts::Artifacts,
-    /// One-time code that hands the startup token to a browser `bonsai ui` opened.
+    /// One-time code that hands the startup token to a browser `bonsai web` opened.
     pub launch: super::ui::launch::LaunchCodes,
 }
 impl Api {

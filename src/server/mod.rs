@@ -4,6 +4,7 @@ pub(crate) mod auth;
 pub(crate) mod config;
 pub(crate) mod contract;
 pub(crate) mod controller;
+pub(crate) mod desktop;
 pub(crate) mod http;
 pub(crate) mod sink;
 mod startup;

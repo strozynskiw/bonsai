@@ -15,8 +15,8 @@ pub(crate) enum Command {
     Revoke {
         id: String,
     },
-    /// `bonsai ui --desktop`: hand the workspace to the Tauri shell, which
-    /// starts its own `bonsai serve`.
+    /// `bonsai ui`: hand the workspace to the Tauri shell, which starts its
+    /// own `bonsai serve`.
     Desktop,
 }
 
@@ -26,7 +26,7 @@ pub(crate) enum OpenUi {
     /// Plain `bonsai serve`: print the address and token file only.
     #[default]
     Nothing,
-    /// `bonsai ui`: open the default browser, already signed in.
+    /// `bonsai web`: open the default browser, already signed in.
     Browser,
 }
 
@@ -105,26 +105,40 @@ pub(crate) fn parse(args: &[String]) -> Result<Command> {
     config.validate()?;
     Ok(Command::Listen(config))
 }
-/// Parses `bonsai ui [--desktop] [serve options]`.
+/// Parses `bonsai ui`: the desktop shell, which takes no options.
 ///
 /// # Errors
-/// Fails on unknown options, or when `--desktop` is combined with serve
-/// options the shell does not forward.
+/// Fails when any option is given; the shell starts its own loopback server.
 pub(crate) fn parse_ui(args: &[String]) -> Result<Command> {
-    if args.iter().any(|arg| arg == "--desktop") {
-        ensure!(
-            args.len() == 1,
-            "bonsai ui --desktop takes no serve options; the desktop shell starts its own loopback server"
-        );
-        return Ok(Command::Desktop);
-    }
+    ensure!(
+        args.is_empty(),
+        "bonsai ui takes no options; the desktop shell starts its own loopback server (use bonsai web for serve options)"
+    );
+    Ok(Command::Desktop)
+}
+
+/// Parses `bonsai web [--no-open] [serve options]`.
+///
+/// # Errors
+/// Fails on unknown serve options or on `token` subcommands.
+pub(crate) fn parse_web(args: &[String]) -> Result<Command> {
     ensure!(
         args.first().is_none_or(|arg| arg != "token"),
         "Use bonsai serve token to manage tokens"
     );
-    match parse(args)? {
+    let no_open = args.iter().any(|arg| arg == "--no-open");
+    let rest: Vec<String> = args
+        .iter()
+        .filter(|arg| *arg != "--no-open")
+        .cloned()
+        .collect();
+    match parse(&rest)? {
         Command::Listen(config) => Ok(Command::Listen(Config {
-            open: OpenUi::Browser,
+            open: if no_open {
+                OpenUi::Nothing
+            } else {
+                OpenUi::Browser
+            },
             ..config
         })),
         other => Ok(other),
@@ -205,8 +219,8 @@ mod tests {
     }
 
     #[test]
-    fn ui_listens_like_serve_and_opens_the_browser() {
-        let Command::Listen(config) = parse_ui(&args(&["--bind", "127.0.0.1:7777"])).unwrap()
+    fn web_listens_like_serve_and_opens_the_browser() {
+        let Command::Listen(config) = parse_web(&args(&["--bind", "127.0.0.1:7777"])).unwrap()
         else {
             panic!("ui must listen");
         };
@@ -216,12 +230,16 @@ mod tests {
             panic!("serve must listen");
         };
         assert_eq!(serve.open, OpenUi::Nothing);
+        let Command::Listen(quiet) = parse_web(&args(&["--no-open"])).unwrap() else {
+            panic!("web --no-open must listen");
+        };
+        assert_eq!(quiet.open, OpenUi::Nothing);
+        assert!(parse_web(&args(&["token", "revoke", "x"])).is_err());
     }
 
     #[test]
-    fn ui_desktop_stands_alone() {
-        assert_eq!(parse_ui(&args(&["--desktop"])).unwrap(), Command::Desktop);
-        assert!(parse_ui(&args(&["--desktop", "--allow-remote"])).is_err());
-        assert!(parse_ui(&args(&["token", "revoke", "x"])).is_err());
+    fn ui_opens_the_desktop_shell_and_takes_no_options() {
+        assert_eq!(parse_ui(&[]).unwrap(), Command::Desktop);
+        assert!(parse_ui(&args(&["--allow-remote"])).is_err());
     }
 }

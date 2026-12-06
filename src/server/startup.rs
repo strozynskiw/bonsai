@@ -11,7 +11,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 pub(crate) async fn run(command: Command) -> Result<()> {
     let root = std::env::current_dir()?.canonicalize()?;
     if command == Command::Desktop {
-        return open_desktop(&root);
+        return super::desktop::open(&root);
     }
     let storage = Storage::open().await?;
     match command {
@@ -27,41 +27,8 @@ pub(crate) async fn run(command: Command) -> Result<()> {
         }
         Command::Revoke { id } => storage.api_revoke(&root.to_string_lossy(), &id).await,
         Command::Listen(config) => listen(&root, storage, config).await,
-        Command::Desktop => open_desktop(&root),
+        Command::Desktop => super::desktop::open(&root),
     }
-}
-
-/// Name of the Tauri shell binary (`desktop/` in the repository).
-const DESKTOP_BINARY: &str = if cfg!(windows) {
-    "bonsai-desktop.exe"
-} else {
-    "bonsai-desktop"
-};
-
-/// Runs the desktop shell for `root`, pointing it at this very binary.
-///
-/// The shell is looked up next to the running executable first, then on
-/// `PATH`.
-fn open_desktop(root: &Path) -> Result<()> {
-    let current = std::env::current_exe().context("Cannot locate the bonsai binary")?;
-    let sibling = current.with_file_name(DESKTOP_BINARY);
-    let shell = if sibling.is_file() {
-        sibling
-    } else {
-        DESKTOP_BINARY.into()
-    };
-    let status = std::process::Command::new(&shell)
-        .arg(root)
-        .env("BONSAI_BIN", &current)
-        .status()
-        .with_context(|| {
-            format!(
-                "Cannot start {}; build it with `cargo build --release --manifest-path desktop/Cargo.toml` and put it next to bonsai or on PATH",
-                shell.display()
-            )
-        })?;
-    ensure!(status.success(), "Desktop shell exited with {status}");
-    Ok(())
 }
 
 /// Opens `url` in the user's default browser without waiting for it.
