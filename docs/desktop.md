@@ -109,7 +109,36 @@ In a debug build, `bonsai ui` rebuilds `desktop/` incrementally and runs it in
 the foreground against the debug CLI (set `BONSAI_DESKTOP` to use another app
 instead). Release builds never do this. The web UI's files live in
 `src/server/ui/assets/` and are embedded at compile time, so `cargo run`
-picks up changes to them.
+picks up changes to them. Debug builds of the app also skip the
+single-instance handoff. Otherwise a running installed Bonsai app would take
+over the launch and show the folder through its own, older CLI.
+
+The command is `cargo run -- ui` (a subcommand, not `--ui`). The app shows
+whatever UI the CLI behind it serves, so "which version am I seeing" is
+always a question about the CLI.
+
+`scripts/desktop.sh` wraps the common cases:
+
+```sh
+scripts/desktop.sh dev [FOLDER]        # the same as cargo run -- ui, in FOLDER
+scripts/desktop.sh install             # release-build this checkout, install CLI + app
+scripts/desktop.sh install --from-ci   # install the newest master preview from GitHub
+```
+
+The install commands do the following:
+- They put the CLI in `~/.local/bin` (override with `BONSAI_INSTALL_DIR`)
+  and keep the old one as `bonsai.previous`.
+- They put the app in `/Applications` if it is already there, else in
+  `~/Applications`, quitting a running copy first.
+- `install` needs the Tauri CLI (below).
+- `--from-ci` needs `gh`. It downloads the `bonsai-desktop-preview-*`
+  artifact that the Rust workflow builds on every push to master (macOS on
+  Apple Silicon, kept 14 days).
+- Previews are unsigned, so they never update themselves. Install a newer
+  one the same way.
+
+For automated checks against an isolated home and a mock model, see the
+`verifier-web` skill (`.agents/skills/verifier-web/SKILL.md`).
 
 ## Build from source
 

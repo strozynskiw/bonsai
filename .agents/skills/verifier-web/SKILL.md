@@ -131,9 +131,10 @@ web UI. It starts its own `bonsai serve` per window through `BONSAI_BIN`.
   browser pane and keep the desktop pass for native behaviour: windows, the
   folder dialog, notifications, the updater prompt.
 - The app's log is `desktop.log` in the run. `web.sh stop` closes the app.
-- Outside the skill, `cargo run -- ui` is the developer loop
-  (`docs/desktop.md`). It uses your real home, so don't use it for
-  verification.
+- Outside the skill, `scripts/desktop.sh dev` (= `cargo run -- ui`) is the
+  developer loop, and `scripts/desktop.sh install [--from-ci]` installs the
+  CLI and app for real (`docs/desktop.md`). Both use the user's real home,
+  so don't use them for verification, and only install when asked.
 
 ## Gotchas
 
