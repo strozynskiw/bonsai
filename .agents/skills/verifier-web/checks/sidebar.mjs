@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+// The assets under test; defaults to this repository's embedded UI.
+const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
+const { sessionMeta, sessionTitle, relative } = await import(`${dir}/view.js`);
+const now = 10 * 3600_000;
+assert.equal(sessionTitle({ id: 7, title: '' }), 'Session 7');
+assert.equal(sessionTitle({ id: 7, title: ' fix-auth ' }), 'fix-auth');
+assert.deepEqual(sessionMeta({ id: 1 }, { pending: [{ kind: 'permission' }], running: true, goal: null }, now), { dot: 'attention', tone: 'attention', text: '1 approval' });
+assert.equal(sessionMeta({ id: 1 }, { pending: [{ kind: 'question' }], running: true }, now).text, 'question');
+assert.deepEqual(sessionMeta({ id: 1, working: true, run_started_at_ms: now - 180_000 }, null, now), { dot: 'running', tone: '', text: '3m' });
+assert.equal(sessionMeta({ id: 1, goal_state: 'paused', updated_at_ms: now }, null, now).text, 'paused');
+assert.equal(sessionMeta({ id: 1, goal_state: 'budget-limited' }, null, now).text, 'budget');
+assert.equal(sessionMeta({ id: 1, updated_at_ms: now - 2 * 3600_000 }, null, now).text, '2h');
+// The open session's streamed state wins over a stale list entry.
+assert.equal(sessionMeta({ id: 1, working: true, updated_at_ms: now }, { pending: [], running: false, goal: null }, now).text, 'now');
+assert.equal(relative(20 * 86400_000), '2w');
+console.log('sidebar checks passed');

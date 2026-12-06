@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+// The assets under test; defaults to this repository's embedded UI.
+const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
+const { summarizeReads, answeredLine } = await import(`${dir}/view.js`);
+const { emptySession, applyEvent, recordAnswer } = await import(`${dir}/store.js`);
+
+const t = (name, status = 'succeeded') => ({ kind: 'tool', name, status });
+assert.equal(summarizeReads([t('read'), t('read'), t('grep'), t('glob')]), 'Read 2 files, searched 2 patterns');
+assert.equal(summarizeReads([t('grep'), t('read', 'running')]), 'Searching 1 pattern, reading 1 file…');
+assert.equal(summarizeReads([t('symbol_search'), t('symbol_search')]), 'Searched 2 symbol queries');
+
+const at = new Date(2026, 11, 6, 12, 4);
+const perm = { kind: 'permission', request_id: 7, command: 'cargo test -p auth', decisions: ['allow_once', 'deny'] };
+assert.match(answeredLine(perm, { kind: 'permission', decision: 'allow_once' }, at), /^Allowed once · 12:04( PM)? · cargo test -p auth$/);
+const q = { kind: 'question', request_id: 8, header: 'Pick', options: [{ label: 'A' }, { label: 'B' }] };
+assert.match(answeredLine(q, { kind: 'question', choices: [1] }, at), /^Answered B · 12:04( PM)?$/);
+
+// Resolution before and after the HTTP answer both end in one line.
+for (const order of ['event-first', 'answer-first']) {
+  const s = emptySession(1);
+  applyEvent(s, { kind: 'interaction', request: perm });
+  const steps = [
+    () => applyEvent(s, { kind: 'interaction_resolved', request_id: 7 }),
+    () => recordAnswer(s, 7, 'Allowed once · 12:04'),
+  ];
+  if (order === 'answer-first') steps.reverse();
+  steps.forEach((f) => f());
+  const lines = s.items.filter((i) => i.kind === 'answered');
+  assert.equal(lines.length, 1, order);
+  assert.equal(lines[0].text, 'Allowed once · 12:04', order);
+  assert.equal(s.pending.length, 0);
+}
+console.log('view checks passed');

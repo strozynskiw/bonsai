@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+// The assets under test; defaults to this repository's embedded UI.
+const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
+const { boardColumns, agentsBusy, landable, nextToStart, pruneQueue, isHeld } = await import(`${dir}/mission.js`);
+
+const now = 1_000_000_000_000;
+const s = (id, extra = {}) => ({ id, title: null, updated_at_ms: now - 1000, cost_micros: 10, working: false, pending_interactions: 0, goal_state: null, ...extra });
+const sessions = [
+  s(1, { pending_interactions: 2, working: true, loaded: true }),
+  s(2, { working: true }),
+  s(3, { goal_state: 'paused' }),
+  s(4, { goal_state: 'budget-limited' }),
+  s(5, { goal_state: 'complete' }),
+  s(6),
+  s(7, { updated_at_ms: now - 2 * 24 * 3600 * 1000 }),
+  s(8, { cost_micros: 0 }),
+  s(9, { cost_micros: 0 }),
+];
+const queue = [
+  { id: 9, text: 'second', goal: false, queued_at_ms: 20 },
+  { id: 8, text: 'first', goal: true, queued_at_ms: 10 },
+];
+const ids = (cards) => cards.map((c) => c.summary.id);
+
+const { columns, olderDone } = boardColumns(sessions, queue, { 6: 'fix the parser' }, { now });
+assert.deepEqual(ids(columns.needs), [1]);
+assert.deepEqual(ids(columns.running), [2, 8, 9]);
+assert.deepEqual(columns.running.map((c) => c.queued), [false, true, true]);
+assert.equal(columns.running[1].brief, 'first');
+assert.deepEqual(ids(columns.paused), [3, 4]);
+assert.deepEqual(ids(columns.done), [5, 6]);
+assert.equal(columns.done[1].brief, 'fix the parser');
+assert.equal(olderDone, 1);
+assert.deepEqual(ids(boardColumns(sessions, queue, {}, { now, showOlder: true }).columns.done), [5, 6, 7]);
+
+assert.equal(agentsBusy(sessions), true);
+assert.equal(agentsBusy([s(1, { pending_interactions: 1 })]), true);
+assert.equal(agentsBusy([s(1), s(2)]), false);
+// With a limit, busy means every slot works: sessions 1 and 2 use two of three.
+assert.equal(agentsBusy(sessions, 3), false);
+assert.equal(agentsBusy(sessions, 2), true);
+assert.equal(nextToStart(sessions, queue, 'ask', 3).id, 8);
+assert.equal(nextToStart(sessions, queue, 'ask', 2), null);
+// Worktree work lands only once its agent is idle.
+assert.equal(landable(s(1, { worktree: { id: 'r', state: 'ready' } })), true);
+assert.equal(landable(s(1, { worktree: { id: 'r', state: 'active' }, working: true })), false);
+assert.equal(landable(s(1, { worktree: { id: 'r', state: 'active' }, pending_interactions: 1 })), false);
+assert.equal(landable(s(1)), false);
+assert.equal(nextToStart(sessions, queue, 'ask'), null);
+const idle = sessions.map((x) => ({ ...x, working: false, pending_interactions: 0 }));
+assert.equal(nextToStart(idle, queue, 'ask').id, 8);
+assert.equal(nextToStart(idle, [], 'ask'), null);
+
+// Entries for vanished sessions or ones that already ran are dropped.
+assert.deepEqual(pruneQueue(queue, sessions).map((e) => e.id), [9, 8]);
+assert.deepEqual(pruneQueue(queue, [s(9, { cost_micros: 5 }), s(8, { cost_micros: 0 })]).map((e) => e.id), [8]);
+assert.deepEqual(pruneQueue(queue, [s(8, { cost_micros: 0, working: true })]).map((e) => e.id), []);
+console.log('mission checks passed');
+
+// Autonomy raised after queueing holds the oldest entry (and so the queue).
+const leveled = [{ id: 8, text: 'a', goal: false, queued_at_ms: 10, level: 'balanced' }, { id: 9, text: 'b', goal: false, queued_at_ms: 20, level: 'yolo' }];
+assert.equal(nextToStart(idle, leveled, 'balanced').id, 8);
+assert.equal(nextToStart(idle, leveled, 'ask').id, 8); // lowered: fine
+assert.equal(nextToStart(idle, leveled, 'yolo'), null); // raised: held, 9 waits behind it
+assert.equal(nextToStart(idle, leveled, null), null); // unknown: held
+assert.equal(nextToStart(idle, leveled, 'bogus'), null);
+assert.equal(isHeld({ id: 1 }, 'ask'), false); // legacy entry counts as ask
+assert.equal(isHeld({ id: 1 }, 'conservative'), true);
+const held = boardColumns(idle, leveled, {}, { now, level: 'auto-accept' }).columns.running;
+assert.deepEqual(held.map((c) => [c.summary.id, c.held]), [[8, true], [9, false]]);
+console.log('mission hold checks passed');

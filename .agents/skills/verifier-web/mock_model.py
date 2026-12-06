@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Scriptable loopback OpenAI-compatible model for web UI verification.
+
+The last user message picks the behaviour:
+
+  write <file.ext>   call the `write` tool on that file (in Ask mode this
+                     waits on a permission prompt: an easy way to keep an
+                     agent busy while you test parallel agents)
+  slow               stream the answer over ~10 seconds (Stop, streaming)
+  anything else      answer at once with "Mock reply: <first words>"
+
+After a tool result it answers "Done." so the run ends. Requests without a
+`write` tool (titles, summaries) always get plain text.
+
+Usage: mock_model.py READY_FILE   (writes the base URL, ending in /v1)
+"""
+
+import json
+import re
+import socket
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def server_bind(self):
+        # Skip http.server's reverse-DNS lookup; loopback needs no hostname.
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.socket.bind(self.server_address)
+        self.server_address = self.socket.getsockname()
+        self.server_name = "127.0.0.1"
+        self.server_port = self.server_address[1]
+
+
+def text_of(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return ""
+
+
+def has_tool(payload, name):
+    return any(
+        tool.get("function", {}).get("name") == name for tool in payload.get("tools") or []
+    )
+
+
+def is_harness_note(text):
+    """bonsai's own user-role messages: runtime policy, harness guidance,
+    checkpoints. They all say they are "not a user request"."""
+    head = text.lstrip()
+    return (
+        head.startswith(("Harness note", "[Bonsai"))
+        or "not a user request" in head[:300]
+    )
+
+
+def current_turn(messages):
+    """The user's request that opened the current turn, and whether a tool
+    already ran in it.
+
+    A turn opens with a user message that follows a final answer (an
+    assistant message without tool calls), or with the first one. bonsai's
+    own user-role notes (see `is_harness_note`) never open a turn.
+    """
+    request, acted, answered = "", False, True
+    for message in messages:
+        role = message.get("role")
+        if role == "user":
+            text = text_of(message.get("content"))
+            if answered and not is_harness_note(text):
+                request, acted, answered = text, False, False
+        elif role == "assistant":
+            answered = not message.get("tool_calls")
+        elif role == "tool":
+            acted = True
+    return request, acted
+
+
+def plan(payload):
+    """Return (chunks, delay_seconds) for one request."""
+    messages = payload.get("messages") or []
+    user, acted = current_turn(messages)
+    if acted:
+        # Tool results are in, possibly followed by bonsai's own
+        # checkpoint notes: the turn's work is done.
+        return [{"content": "Done."}], 0
+    match = re.search(r"\bwrite\s+([\w./-]+\.\w+)", user)
+    if match and has_tool(payload, "write"):
+        call = {
+            "index": 0,
+            "id": f"mock-write-{int(time.time() * 1000)}",
+            "type": "function",
+            "function": {
+                "name": "write",
+                "arguments": json.dumps({"path": match.group(1), "content": "written by the mock model\n"}),
+            },
+        }
+        return [{"content": f"Writing {match.group(1)}."}, {"tool_calls": [call]}], 0
+    words = " ".join(user.split()[:12]) or "(empty)"
+    if re.search(r"\bslow\b", user):
+        return [{"content": f"Slow reply {i + 1}/20. "} for i in range(20)], 0.5
+    return [{"content": f"Mock reply: {words}"}], 0
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, _format, *_args):
+        return
+
+    def do_GET(self):
+        body = json.dumps({"data": [{"id": "mock-model"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+        self.close_connection = True
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length) or b"{}")
+        deltas, delay = plan(payload)
+        # The whole last request, for when the mock's choice needs explaining.
+        self.server.last_request.write_text(json.dumps(payload, indent=1))
+        # One line per request in mock.log: what came in and what went out.
+        tools = sorted(t.get("function", {}).get("name", "?") for t in payload.get("tools") or [])
+        roles = [m.get("role") for m in payload.get("messages") or []]
+        print(json.dumps({"roles": roles[-4:], "tools": len(tools), "has_write": "write" in tools,
+                          "reply": deltas}), file=sys.stderr, flush=True)
+        finish = "tool_calls" if any("tool_calls" in d for d in deltas) else "stop"
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        chunks = [{"choices": [{"delta": d}]} for d in deltas]
+        chunks.append({"choices": [{"delta": {}, "finish_reason": finish}]})
+        chunks.append({
+            "choices": [],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 20, "total_tokens": 1020},
+        })
+        try:
+            for chunk in chunks:
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                self.wfile.flush()
+                if delay:
+                    time.sleep(delay)
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    server = Server(("127.0.0.1", 0), Handler)
+    server.last_request = Path(sys.argv[1]).with_name("mock-last-request.json")
+    Path(sys.argv[1]).write_text(f"http://127.0.0.1:{server.server_port}/v1")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
