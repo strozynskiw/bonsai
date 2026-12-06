@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bonsai</title>
+<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/ui/style.css">
+<script type="module" src="/ui/app.js"></script>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <a class="brand" href="/"><img src="/ui/favicon.svg" alt="" width="16" height="16">bonsai</a>
+    <span class="meta" id="session-title"></span>
+    <span class="spacer"></span>
+    <span class="conn" id="conn" role="status"></span>
+    <span class="meta mono" id="usage"></span>
+  </header>
+
+  <nav class="sidebar" aria-label="Sessions">
+    <div class="sidebar-head">
+      <label class="visually-hidden" for="filter">Filter sessions</label>
+      <input id="filter" type="search" placeholder="Filter sessions" autocomplete="off">
+      <button id="new-session" class="icon-button" type="button" aria-label="New session">+</button>
+    </div>
+    <div class="project">
+      <div class="project-name" id="project-name">This workspace</div>
+      <ul class="session-list" id="sessions"></ul>
+    </div>
+  </nav>
+
+  <main class="main">
+    <div class="transcript" id="transcript" aria-label="Transcript"></div>
+    <div class="pending" id="pending" aria-live="polite"></div>
+    <div class="status-line" id="status-line" aria-live="off"></div>
+    <form class="composer" id="composer">
+      <label class="visually-hidden" for="message">Message</label>
+      <textarea id="message" rows="2" placeholder="Message bonsai — Ctrl/⌘+Enter to send"></textarea>
+      <div class="composer-actions">
+        <span class="meta" id="composer-hint"></span>
+        <button type="button" class="button quiet" id="stop" hidden>Stop</button>
+        <button type="submit" class="button primary" id="send">Send</button>
+      </div>
+    </form>
+  </main>
+
+  <aside class="context" aria-label="Run context">
+    <section>
+      <h2 class="label">Goal</h2>
+      <div id="goal" class="goal"></div>
+    </section>
+    <section>
+      <h2 class="label">Todos <span id="todo-count"></span></h2>
+      <ul id="todos" class="todos"></ul>
+    </section>
+    <section>
+      <h2 class="label">Usage</h2>
+      <div id="usage-detail" class="meta mono"></div>
+    </section>
+    <section>
+      <h2 class="label">Changed files</h2>
+      <ul id="files" class="files"></ul>
+    </section>
+  </aside>
+</div>
+
+<dialog id="connect" class="connect">
+  <form id="connect-form" method="dialog">
+    <h1>Connect to bonsai</h1>
+    <p>Paste the token from the file <code>bonsai serve</code> printed at startup. It is kept in this tab's memory only; reloading asks again.</p>
+    <label for="token">Token</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" required minlength="43" maxlength="43">
+    <p class="error" id="connect-error" role="alert"></p>
+    <button class="button primary" type="submit">Connect</button>
+  </form>
+</dialog>
+</body>
+</html>

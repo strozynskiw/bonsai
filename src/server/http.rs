@@ -38,10 +38,35 @@ impl Api {
         Self(Arc::new(state))
     }
     pub fn router(&self) -> Router {
+        // The UI layer is outermost: it answers only its own static paths and
+        // passes everything else to the unchanged authenticated API guard.
         Router::new()
             .fallback(any(dispatch))
             .layer(middleware::from_fn_with_state(self.clone(), guard))
+            .layer(middleware::from_fn_with_state(
+                self.clone(),
+                super::ui::route,
+            ))
             .with_state(self.clone())
+    }
+    /// Exactly one Host header naming this listener or an allowed authority.
+    pub(crate) fn host_allowed(&self, headers: &HeaderMap) -> bool {
+        let mut hosts = headers.get_all("host").iter();
+        let value = hosts.next().and_then(|v| v.to_str().ok()).unwrap_or("");
+        hosts.next().is_none()
+            && (value == self.0.host || self.0.config.hosts.iter().any(|h| h == value))
+    }
+    /// The server's own origin, which the built-in UI is loaded from.
+    fn own_origin(&self) -> String {
+        let scheme = if self.0.config.cert.is_some() {
+            "https"
+        } else {
+            "http"
+        };
+        format!("{scheme}://{}", self.0.host)
+    }
+    fn origin_allowed(&self, origin: &str) -> bool {
+        origin == self.own_origin() || self.0.config.origins.iter().any(|o| o == origin)
     }
 }
 #[derive(Clone)]
@@ -152,19 +177,14 @@ async fn guard_inner(
         }
         rate.1 += 1;
     }
-    let host = req.headers().get_all("host");
-    let mut hosts = host.iter();
-    let value = hosts.next().and_then(|v| v.to_str().ok()).unwrap_or("");
-    if hosts.next().is_some()
-        || !(value == api.0.host || api.0.config.hosts.iter().any(|h| h == value))
-    {
+    if !api.host_allowed(req.headers()) {
         return Err(Failure(StatusCode::FORBIDDEN, "host_denied"));
     }
     if let Some(origin) = req.headers().get("origin") {
         let origin = origin
             .to_str()
             .map_err(|_| Failure(StatusCode::FORBIDDEN, "origin_denied"))?;
-        if !api.0.config.origins.iter().any(|o| o == origin) {
+        if !api.origin_allowed(origin) {
             return Err(Failure(StatusCode::FORBIDDEN, "origin_denied"));
         }
     }

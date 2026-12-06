@@ -62,6 +62,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
         "Experimental server {scheme}://{address}; token {id} in {}",
         token_path.display()
     );
+    eprintln!("Browser UI {scheme}://{address}/ (paste the token from that file)");
     let api = Api::new(ApiState {
         controller: controller.clone(),
         storage: storage.clone(),

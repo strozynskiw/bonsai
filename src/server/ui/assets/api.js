@@ -1,0 +1,132 @@
+// Thin client for the experimental server API (docs/server.md).
+// The token lives only in this object; it is never written to storage.
+
+const PREFIX = '/api/experimental/v0';
+const VERSION = 'experimental-v0';
+
+/** Error carrying the server's stable error code, never its diagnostic text. */
+export class ApiError extends Error {
+  /** @param {number} status @param {string} code */
+  constructor(status, code) {
+    super(code);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** A fresh idempotency key for one logical mutation. */
+export function requestId() {
+  return crypto.randomUUID();
+}
+
+export class Api {
+  #token;
+
+  /** @param {string} token */
+  constructor(token) {
+    this.#token = token;
+  }
+
+  /** @returns {Record<string, string>} */
+  #headers(extra = {}) {
+    return { Authorization: `Bearer ${this.#token}`, ...extra };
+  }
+
+  /**
+   * @param {string} method
+   * @param {string} path
+   * @param {object} [body]
+   */
+  async #call(method, path, body) {
+    const response = await fetch(PREFIX + path, {
+      method,
+      headers: this.#headers(body ? { 'Content-Type': 'application/json' } : {}),
+      body: body ? JSON.stringify(body) : undefined,
+      cache: 'no-store',
+      redirect: 'error',
+    });
+    if (response.headers.get('bonsai-api-version') !== VERSION) {
+      throw new ApiError(response.status, 'api_version_mismatch');
+    }
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new ApiError(response.status, data?.error?.code ?? `http_${response.status}`);
+    }
+    return data;
+  }
+
+  listSessions(after = 0) {
+    return this.#call('GET', `/sessions?after=${after}&limit=100`);
+  }
+
+  /** @param {number} id */
+  session(id, offset = 0, limit = 100) {
+    return this.#call('GET', `/sessions/${id}?offset=${offset}&limit=${limit}`);
+  }
+
+  createSession() {
+    return this.#call('POST', '/sessions', { request_id: requestId() });
+  }
+
+  /** @param {number} id */
+  resume(id) {
+    return this.#call('POST', `/sessions/${id}/resume`, { request_id: requestId() });
+  }
+
+  /** @param {number} id */
+  interrupt(id) {
+    return this.#call('POST', `/sessions/${id}/interrupt`, { request_id: requestId() });
+  }
+
+  /** @param {number} id @param {string} text */
+  message(id, text) {
+    return this.#call('POST', `/sessions/${id}/messages`, { request_id: requestId(), text });
+  }
+
+  /**
+   * @param {number} id
+   * @param {'pause'|'resume'|'clear'|'set'} action
+   * @param {string} [objective]
+   */
+  goal(id, action, objective) {
+    const body = { request_id: requestId(), action };
+    if (action === 'set') body.objective = objective;
+    return this.#call('POST', `/sessions/${id}/goal`, body);
+  }
+
+  /**
+   * @param {number} id
+   * @param {number} promptId
+   * @param {string} runId
+   * @param {object} answer
+   */
+  answer(id, promptId, runId, answer) {
+    return this.#call('POST', `/sessions/${id}/interactions/${promptId}/responses`, {
+      request_id: requestId(),
+      run_id: runId,
+      answer,
+    });
+  }
+
+  /**
+   * Opens the event stream. Fetch streaming, not EventSource, because the
+   * stream needs the Authorization header.
+   * @param {number} id
+   * @param {{lastEventId?: string|null, signal?: AbortSignal}} options
+   */
+  async events(id, { lastEventId = null, signal } = {}) {
+    const headers = this.#headers({ Accept: 'text/event-stream' });
+    if (lastEventId) headers['Last-Event-ID'] = lastEventId;
+    const response = await fetch(`${PREFIX}/sessions/${id}/events`, {
+      headers,
+      signal,
+      cache: 'no-store',
+      redirect: 'error',
+    });
+    if (!response.ok || !response.body) {
+      const data = await response.json().catch(() => null);
+      throw new ApiError(response.status, data?.error?.code ?? `http_${response.status}`);
+    }
+    return response.body;
+  }
+}

@@ -7,6 +7,7 @@ pub(crate) mod controller;
 pub(crate) mod http;
 pub(crate) mod sink;
 mod startup;
+pub(crate) mod ui;
 pub(crate) use startup::{prepare_runtime, run};
 #[cfg(test)]
 mod tests;

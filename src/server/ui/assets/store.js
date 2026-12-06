@@ -1,0 +1,257 @@
+// Session state: one reducer for snapshot transcript items and live events.
+// Each transcript item carries a stable key and a version; the view rebuilds
+// only items whose version changed, so finished blocks are never re-rendered.
+
+const OUTPUT_LIMIT = 64 * 1024;
+
+/** @typedef {{key: string, kind: string, version: number, [k: string]: any}} Item */
+
+export function emptySession(id) {
+  return {
+    id,
+    runId: /** @type {string|null} */ (null),
+    state: 'unloaded',
+    /** @type {Item[]} */ items: [],
+    /** @type {any[]} */ pending: [],
+    /** @type {any[]} */ todos: [],
+    goal: null,
+    goalElapsedMs: null,
+    usage: { prompt_tokens: 0, completion_tokens: 0, cost_micros: null },
+    status: '',
+    /** @type {Map<string, {added: number, removed: number}>} */ files: new Map(),
+    seq: 0,
+    attemptStart: 0,
+  };
+}
+
+/** Replaces session state from a snapshot (GET or SSE `snapshot`). */
+export function applySnapshot(session, snap) {
+  const next = emptySession(session.id);
+  next.runId = snap.run_id ?? null;
+  next.state = snap.state ?? 'unloaded';
+  next.pending = snap.pending ?? [];
+  next.todos = snap.todos ?? [];
+  next.goal = snap.goal ?? null;
+  next.goalElapsedMs = snap.goal_elapsed_ms ?? null;
+  next.usage = snap.usage ?? next.usage;
+  for (const entry of snap.transcript ?? []) fromTranscript(next, entry);
+  return next;
+}
+
+function push(session, kind, data) {
+  const item = { key: `${kind}-${session.seq++}`, kind, version: 0, ...data };
+  session.items.push(item);
+  return item;
+}
+
+function touch(item) {
+  item.version += 1;
+}
+
+/** Maps one durable `TranscriptItem` ({type, data}) into view items. */
+function fromTranscript(session, entry) {
+  const data = entry.data;
+  switch (entry.type) {
+    case 'user_message':
+      push(session, 'user', { text: data.text });
+      break;
+    case 'queued_user_message':
+      push(session, 'user', { text: data.text, queued: data.delivery });
+      break;
+    case 'assistant_message':
+      push(session, 'assistant', { text: data.text, streaming: false });
+      break;
+    case 'reasoning_summary':
+      push(session, 'reasoning', { text: data.text, streaming: false });
+      break;
+    case 'tool_activity':
+      toolFromActivity(session, data);
+      break;
+    case 'execution_group':
+      for (const tool of data.tools ?? []) toolFromActivity(session, tool);
+      break;
+    case 'completion_report':
+      push(session, 'completion', { report: data });
+      break;
+    case 'error':
+      push(session, 'error', { text: `${data.error?.title ?? 'Error'}: ${data.error?.detail ?? ''}` });
+      break;
+    case 'command_output':
+    case 'edit':
+    case 'todo_update':
+    case 'work_log':
+      push(session, 'notice', { text: data.text });
+      break;
+    case 'peer_message':
+      push(session, 'notice', { text: `${data.outgoing ? 'To' : 'From'} session ${data.session_id}: ${data.text}` });
+      break;
+    default:
+      break;
+  }
+}
+
+function toolFromActivity(session, a) {
+  const result = a.tool_result ?? null;
+  const item = push(session, 'tool', {
+    id: a.id,
+    name: a.name,
+    args: a.arguments,
+    status: a.status,
+    output: '',
+    preview: result?.preview ?? a.result ?? '',
+    content: result?.content ?? null,
+    diff: a.diff ?? (result?.content?.type === 'edit' ? result.content.diff : null),
+  });
+  recordFiles(session, item.diff);
+}
+
+function recordFiles(session, diff) {
+  if (!diff) return;
+  for (const file of [diff, ...(diff.additional_files ?? [])]) {
+    if (!file?.path) continue;
+    const prev = session.files.get(file.path) ?? { added: 0, removed: 0 };
+    session.files.set(file.path, {
+      added: prev.added + (file.added_lines ?? 0),
+      removed: prev.removed + (file.removed_lines ?? 0),
+    });
+  }
+}
+
+function findTool(session, id) {
+  for (let i = session.items.length - 1; i >= 0; i -= 1) {
+    const item = session.items[i];
+    if (item.kind === 'tool' && item.id === id) return item;
+  }
+  return null;
+}
+
+function streaming(session, kind) {
+  const last = session.items[session.items.length - 1];
+  if (last && last.kind === kind && last.streaming) return last;
+  return push(session, kind, { text: '', streaming: true });
+}
+
+function finishStreaming(session) {
+  for (const item of session.items) {
+    if (item.streaming) {
+      item.streaming = false;
+      touch(item);
+    }
+  }
+}
+
+/** Applies one live event (docs/server.md event table). Mutates `session`. */
+export function applyEvent(session, ev) {
+  switch (ev.kind) {
+    case 'user_message':
+      finishStreaming(session);
+      push(session, 'user', { text: ev.text });
+      break;
+    case 'assistant_delta': {
+      const item = streaming(session, 'assistant');
+      item.text += ev.text;
+      touch(item);
+      break;
+    }
+    case 'assistant_done':
+      finishStreaming(session);
+      break;
+    case 'reasoning_delta': {
+      const item = streaming(session, 'reasoning');
+      item.text += ev.text;
+      touch(item);
+      break;
+    }
+    case 'attempt_started':
+      session.attemptStart = session.items.length;
+      break;
+    case 'attempt_discarded':
+      // Output of a discarded attempt must be dropped, not shown as final.
+      session.items = session.items.filter(
+        (item, index) => index < session.attemptStart || !(item.kind === 'assistant' || item.kind === 'reasoning'),
+      );
+      break;
+    case 'tool_started':
+      finishStreaming(session);
+      push(session, 'tool', {
+        id: ev.id,
+        name: ev.name,
+        args: ev.arguments,
+        status: 'running',
+        output: '',
+        preview: '',
+        content: null,
+        diff: null,
+      });
+      break;
+    case 'tool_output': {
+      const item = findTool(session, ev.id);
+      if (item && item.output.length < OUTPUT_LIMIT) {
+        item.output = (item.output + ev.text).slice(0, OUTPUT_LIMIT);
+        touch(item);
+      }
+      break;
+    }
+    case 'tool_result': {
+      const item = findTool(session, ev.id);
+      if (!item) break;
+      item.status = ev.result?.status ?? item.status;
+      item.preview = ev.result?.preview ?? '';
+      item.content = ev.result?.content ?? null;
+      if (item.content?.type === 'edit') {
+        item.diff = item.content.diff;
+        recordFiles(session, item.diff);
+      }
+      touch(item);
+      break;
+    }
+    case 'usage':
+      session.usage = { prompt_tokens: ev.prompt_tokens, completion_tokens: ev.completion_tokens, cost_micros: ev.cost_micros };
+      break;
+    case 'todos':
+      session.todos = ev.todos ?? [];
+      break;
+    case 'goal':
+      session.goal = ev.goal ?? null;
+      break;
+    case 'plan':
+      break;
+    case 'completion':
+      finishStreaming(session);
+      push(session, 'completion', { report: ev.report });
+      break;
+    case 'status':
+      session.status = ev.text ?? '';
+      break;
+    case 'error':
+      push(session, 'error', { text: ev.message });
+      break;
+    case 'interaction':
+      if (!session.pending.some((p) => p.request_id === ev.request.request_id)) {
+        session.pending = [...session.pending, ev.request];
+      }
+      break;
+    case 'interaction_resolved':
+      session.pending = session.pending.filter((p) => p.request_id !== ev.request_id);
+      break;
+    case 'lifecycle':
+      if (ev.run_id) session.runId = ev.run_id;
+      session.state = ev.state;
+      if (ev.state !== 'running') {
+        finishStreaming(session);
+        session.status = '';
+      }
+      break;
+    case 'message_delivery':
+      push(session, 'notice', { text: `Follow-up ${ev.state === 'delivered' ? 'delivered' : 'not delivered (run ended)'}` });
+      break;
+    default:
+      break;
+  }
+  return session;
+}
+
+/** True while a run is executing and can be interrupted. */
+export function isRunning(session) {
+  return session?.state === 'running';
+}

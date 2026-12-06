@@ -1487,3 +1487,93 @@ async fn http_artifact_is_private_copy_attachment_and_scope_bound() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn built_in_ui_is_public_static_and_grants_no_api_access() {
+    let h = HttpFixture::new().await;
+    let base = h.url.trim_end_matches("/api/experimental/v0").to_owned();
+    for path in ["/", "/ui/app.js", "/ui/style.css"] {
+        let r = h.client.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{path}");
+        let csp = r.headers()["content-security-policy"].to_str().unwrap();
+        assert!(csp.contains("script-src 'self'") && !csp.contains("unsafe"));
+        assert_eq!(r.headers()["x-frame-options"], "DENY");
+        assert_eq!(r.headers()["x-content-type-options"], "nosniff");
+    }
+    let index = h.client.get(format!("{base}/")).send().await.unwrap();
+    assert!(index.text().await.unwrap().contains("/ui/app.js"));
+    // Unknown UI paths and other methods expose nothing. A dot-segment path
+    // normalizes out of the UI prefix and meets the authenticated API instead.
+    let r = h
+        .client
+        .get(format!("{base}/ui/missing.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = h
+        .client
+        .get(format!("{base}/ui/%2e%2e/Cargo.toml"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = h.client.post(format!("{base}/")).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::METHOD_NOT_ALLOWED);
+    // The UI keeps the API's DNS-rebinding defense.
+    let r = h
+        .client
+        .get(format!("{base}/"))
+        .header("host", "evil.test")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    // Serving the page grants no API access: the API still requires Bearer.
+    let r = h
+        .client
+        .get(format!("{}/sessions", h.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn own_origin_is_allowed_for_the_built_in_ui_and_others_stay_denied() {
+    let h = HttpFixture::new().await;
+    let own = h.url.trim_end_matches("/api/experimental/v0").to_owned();
+    let r = h
+        .get("/sessions")
+        .header("origin", &own)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["access-control-allow-origin"], own.as_str());
+    let r = h
+        .post("/sessions", json!({"request_id":"ui-create"}))
+        .header("origin", &own)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    for origin in ["https://evil.test", "http://localhost", "null"] {
+        let r = h
+            .get("/sessions")
+            .header("origin", origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "{origin}");
+    }
+    // Own origin never replaces the token.
+    let r = h
+        .client
+        .get(format!("{}/sessions", h.url))
+        .header("origin", &own)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
