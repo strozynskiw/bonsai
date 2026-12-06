@@ -31,10 +31,18 @@ export function collectChanges(items) {
   return files;
 }
 
-/** The follow-up message that carries the given comments to the agent. */
-export function composeMessage(comments) {
+/**
+ * The message that carries the given comments to an agent: a follow-up in
+ * this session, or (with `from`) the brief of a new agent that never saw
+ * the work, so it is told where the changes came from.
+ * @param {Comment[]} comments
+ * @param {{ id: number, title: string } | null} [from]
+ */
+export function composeMessage(comments, from = null) {
   const lines = [
-    'Review comments on the changes in this session. Handle each one:',
+    from
+      ? `Review comments on changes another agent made in session ${from.id} (${from.title}); they are in the working tree now. Read each file before you change it. Handle each one:`
+      : 'Review comments on the changes in this session. Handle each one:',
     '- Ask: answer the question; do not edit files for it.',
     '- Fix: make the change, editing only the file named.',
     '',
@@ -77,7 +85,7 @@ function saveComments(sessionId, comments) {
  * rejects with the API error when the agent cannot take it.
  */
 export class ReviewView {
-  /** @param {HTMLElement} root @param {{send: (text: string) => Promise<void>, close: () => void, rerender: () => void}} actions */
+  /** @param {HTMLElement} root @param {{send: (text: string) => Promise<void>, handoff: (comments: Comment[]) => Promise<boolean>, close: () => void, rerender: () => void}} actions */
   constructor(root, actions) {
     this.root = root;
     this.actions = actions;
@@ -160,7 +168,12 @@ export class ReviewView {
     send.type = 'button';
     send.disabled = !pending.length || this.busy;
     send.addEventListener('click', () => this.send(pending));
-    head.append(send);
+    const handoff = el('button', 'button', 'New agent');
+    handoff.type = 'button';
+    handoff.title = 'Hand the open comments to a new agent instead of this one';
+    handoff.disabled = !pending.length || this.busy;
+    handoff.addEventListener('click', () => this.send(pending, true));
+    head.append(handoff, send);
     return head;
   }
 
@@ -337,17 +350,28 @@ export class ReviewView {
     else this.actions.rerender();
   }
 
-  async send(comments) {
+  /** @param {Comment[]} comments @param {boolean} [handoff] to a new agent */
+  async send(comments, handoff = false) {
     if (!comments.length || this.busy) return;
     this.busy = true;
     this.error = '';
     this.invalidate();
     this.actions.rerender();
+    // Mark them sent before a hand-off navigates away from this review.
+    const sessionId = this.sessionId;
+    const ids = new Set(comments.map((c) => c.id));
+    const sent = () => {
+      const next = this.comments.map((c) => (ids.has(c.id) ? { ...c, state: 'sent' } : c));
+      saveComments(sessionId, next);
+      if (this.sessionId === sessionId) this.comments = next;
+    };
     try {
-      await this.actions.send(composeMessage(comments));
-      const ids = new Set(comments.map((c) => c.id));
-      this.comments = this.comments.map((c) => (ids.has(c.id) ? { ...c, state: 'sent' } : c));
-      saveComments(this.sessionId, this.comments);
+      if (handoff) {
+        if (await this.actions.handoff(comments)) sent();
+      } else {
+        await this.actions.send(composeMessage(comments));
+        sent();
+      }
     } catch (e) {
       this.error = e.code === 'message_conflict' ? 'Agent is busy — wait for the run to end, then send' : `Not sent: ${e.code ?? e.message}`;
     } finally {
@@ -381,7 +405,7 @@ export class ReviewView {
       list.append(li);
     }
     comments.append(list);
-    const note = el('p', 'meta fine', 'Open comments go to the agent as one follow-up in this session. Notes stay here.');
+    const note = el('p', 'meta fine', 'Open comments go to the agent as one follow-up in this session, or to a new agent. Notes stay here.');
     aside.append(comments, note, this.reportPanel(report));
     return aside;
   }

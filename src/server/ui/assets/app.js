@@ -5,7 +5,7 @@ import { MissionView, loadQueue, nextToStart, pruneQueue, rememberBrief, saveQue
 import { Notifier, listAlerts, sessionAlerts } from './notify.js';
 import { fillModelSelect, parseChoice } from './models.js';
 import { Palette, buildCommands } from './palette.js';
-import { ReviewView, collectChanges } from './review.js';
+import { ReviewView, collectChanges, composeMessage } from './review.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt, stepSession } from './route.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, recordAnswer } from './store.js';
 import { answeredLine, el, formatCost, formatTokens, renderContext, renderPending, renderTranscript, sessionMeta, sessionTitle } from './view.js';
@@ -171,6 +171,18 @@ const review = new ReviewView(dom.review, {
     const s = state.session;
     if (!s || state.readOnly) throw new Error('read_only');
     await state.api.message(s.id, text);
+  },
+  // A fresh agent on the same model; it starts now or waits its turn on
+  // Mission control like any other new agent.
+  handoff: async (comments) => {
+    const s = state.session;
+    if (!s) return false;
+    const summary = state.sessions.find((x) => x.id === s.id);
+    const title = sessionTitle(summary ?? { id: s.id });
+    const selection = summary?.model ? { provider_id: summary.provider_id, model: summary.model } : null;
+    await spawn(composeMessage(comments, { id: s.id, title }), false, selection);
+    if (state.session?.id === s.id) flashHint('Queued on Mission control');
+    return true;
   },
   close: () => closeReview(),
   rerender: () => schedule(),
