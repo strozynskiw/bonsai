@@ -937,6 +937,11 @@ function wire() {
       e.preventDefault();
       stop();
     }
+    // Esc leaves the message box and filter, so single-key shortcuts work.
+    if (e.key === 'Escape' && (e.target === dom.message || e.target === dom.filter)) {
+      /** @type {HTMLElement} */ (e.target).blur();
+      return;
+    }
     if (e.key === 'Escape' && state.reviewing && !(/** @type {Element} */ (e.target).closest('textarea, input'))) {
       closeReview();
     }
