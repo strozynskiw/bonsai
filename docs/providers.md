@@ -18,8 +18,8 @@ per-model TOML files — see [Models](models.md).
 | `opencode-zen` | OpenCode Zen | openai-chat | api-key | `opencode-zen/claude-sonnet-5` | `OPENCODE_API_KEY` / `OPENCODE_ZEN_MODEL` / `OPENCODE_ZEN_BASE_URL` |
 | `codex` | Codex | codex-responses | codex-cache | `openai/gpt-5.6-sol` | — / `CODEX_MODEL` / `CODEX_BASE_URL` |
 | `anthropic` | Anthropic API | anthropic-messages | api-key | `anthropic/claude-sonnet-5` | `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` / `ANTHROPIC_BASE_URL` |
-| `minimax` | MiniMax API | anthropic-messages | api-key | `minimax/MiniMax-M3` | `MINIMAX_API_KEY` / `MINIMAX_MODEL` / `MINIMAX_BASE_URL` |
-| `minimax-coding-plan` | MiniMax Coding Plan | anthropic-messages | api-key | `minimax-coding-plan/MiniMax-M3` | `MINIMAX_CODING_PLAN_API_KEY` / `MINIMAX_CODING_PLAN_MODEL` / `MINIMAX_CODING_PLAN_BASE_URL` |
+| `minimax` | MiniMax API | anthropic-messages | api-key | `minimax/MiniMax-M4` | `MINIMAX_API_KEY` / `MINIMAX_MODEL` / `MINIMAX_BASE_URL` |
+| `minimax-coding-plan` | MiniMax Coding Plan | anthropic-messages | api-key | `minimax-coding-plan/MiniMax-M4` | `MINIMAX_CODING_PLAN_API_KEY` / `MINIMAX_CODING_PLAN_MODEL` / `MINIMAX_CODING_PLAN_BASE_URL` |
 | `zai` | Z.AI API | openai-chat | api-key | `zai/glm-5.2` | `ZAI_API_KEY` / `ZAI_MODEL` / `ZAI_BASE_URL` |
 | `zai-coding-plan` | Z.AI Coding Plan | openai-chat | api-key | `zai-coding-plan/glm-5.2` | `ZAI_CODING_PLAN_API_KEY` / `ZAI_CODING_PLAN_MODEL` / `ZAI_CODING_PLAN_BASE_URL` |
 | `moonshotai` | Moonshot AI API | openai-chat | api-key | `moonshotai/kimi-k2.7-code` | `MOONSHOT_API_KEY` / `MOONSHOT_MODEL` / `MOONSHOT_BASE_URL` |

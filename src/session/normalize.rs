@@ -311,11 +311,11 @@ mod tests {
         });
 
         for (provider_id, api_key, default_model) in [
-            ("minimax", "minimax-api", "minimax/MiniMax-M3"),
+            ("minimax", "minimax-api", "minimax/MiniMax-M4"),
             (
                 "minimax-coding-plan",
                 "minimax-plan",
-                "minimax-coding-plan/MiniMax-M3",
+                "minimax-coding-plan/MiniMax-M4",
             ),
             ("zai", "zai-api", "zai/glm-5.2"),
             ("zai-coding-plan", "zai-plan", "zai-coding-plan/glm-5.2"),

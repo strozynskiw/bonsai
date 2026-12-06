@@ -14,7 +14,7 @@ pub static MINIMAX_CODING_PLAN_METADATA: LazyLock<ProviderMetadata> = LazyLock::
     ProviderMetadata::new(
         "minimax-coding-plan",
         "MiniMax Coding Plan",
-        "MiniMax-M3",
+        "MiniMax-M4",
         "https://api.minimax.io/anthropic",
         Protocol::AnthropicMessages,
         // MiniMax's Anthropic endpoint supports explicit `cache_control`
@@ -29,17 +29,9 @@ pub static MINIMAX_CODING_PLAN_METADATA: LazyLock<ProviderMetadata> = LazyLock::
         Some("MINIMAX_CODING_PLAN_MODEL"),
         Some("MINIMAX_CODING_PLAN_BASE_URL"),
     )
-    .with_seed_models(&[
-        "MiniMax-M3",
-        "MiniMax-M2.5",
-        "MiniMax-M2.5-highspeed",
-        "MiniMax-M2.7",
-        "MiniMax-M2",
-        "MiniMax-M2.7-highspeed",
-        "MiniMax-M2.1",
-    ])
+    .with_seed_models(&["MiniMax-M4", "MiniMax-M3.1-Flash"])
     .with_endpoint_path("v1/messages")
-    .with_context_window(200_000)
+    .with_context_window(1_000_000)
     .with_token_counter(TokenCounterKind::AnthropicCountTokens)
 });
 
@@ -100,18 +92,18 @@ mod tests {
         let meta = &MINIMAX_CODING_PLAN_METADATA;
         assert_eq!(meta.id.as_ref(), "minimax-coding-plan");
         assert_eq!(meta.display_name.as_ref(), "MiniMax Coding Plan");
-        assert_eq!(meta.default_model.as_ref(), "MiniMax-M3");
+        assert_eq!(meta.default_model.as_ref(), "MiniMax-M4");
         assert_eq!(
             meta.env_var_api_key.as_deref(),
             Some("MINIMAX_CODING_PLAN_API_KEY")
         );
         assert_eq!(meta.auth_requirement, AuthRequirement::ApiKeyRequired);
         assert_eq!(meta.protocol, Protocol::AnthropicMessages);
-        assert_eq!(meta.context_window, Some(200_000));
+        assert_eq!(meta.context_window, Some(1_000_000));
         assert!(
             meta.seed_models
                 .iter()
-                .any(|model| model.as_ref() == "MiniMax-M3")
+                .any(|model| model.as_ref() == "MiniMax-M4")
         );
     }
 
@@ -122,8 +114,9 @@ mod tests {
             .and(path("/v1/models"))
             .and(header("x-api-key", "sk-mm-test"))
             .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_string(r#"{"data":[{"id":"MiniMax-M3"},{"id":"MiniMax-M2.5"}]}"#),
+                ResponseTemplate::new(200).set_body_string(
+                    r#"{"data":[{"id":"MiniMax-M4"},{"id":"MiniMax-M3.1-Flash"}]}"#,
+                ),
             )
             .mount(&server)
             .await;
@@ -135,7 +128,7 @@ mod tests {
             .await
             .unwrap()
             .remote_model_ids();
-        assert_eq!(models, vec!["MiniMax-M2.5", "MiniMax-M3"]);
+        assert_eq!(models, vec!["MiniMax-M3.1-Flash", "MiniMax-M4"]);
     }
 
     #[tokio::test]
@@ -147,7 +140,7 @@ mod tests {
             .await
             .unwrap()
             .remote_model_ids();
-        assert!(models.contains(&"MiniMax-M3".to_string()));
+        assert!(models.contains(&"MiniMax-M4".to_string()));
         assert_eq!(models.len(), factory.metadata().seed_models.len());
     }
 
@@ -167,7 +160,7 @@ mod tests {
             .await
             .unwrap()
             .remote_model_ids();
-        assert!(models.contains(&"MiniMax-M3".to_string()));
+        assert!(models.contains(&"MiniMax-M4".to_string()));
     }
 
     #[tokio::test]

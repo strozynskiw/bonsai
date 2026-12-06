@@ -578,7 +578,7 @@ mod tests {
 
         let minimax = store.session("minimax-coding-plan");
         assert_eq!(minimax.base_url, "https://api.minimax.io/anthropic");
-        assert_eq!(minimax.model, "MiniMax-M3");
+        assert_eq!(minimax.model, "MiniMax-M4");
     }
 
     #[test]

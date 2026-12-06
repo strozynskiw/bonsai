@@ -1,123 +1,37 @@
+# Lineup: https://platform.minimax.io/docs/faq/models
+# not-shipped: MiniMax-M2 — retired; use MiniMax-M3.1-Flash or MiniMax-M4.
+# not-shipped: MiniMax-M2.1 — retired; use MiniMax-M3.1-Flash or MiniMax-M4.
+# not-shipped: MiniMax-M2.1-highspeed — retired; use MiniMax-M3.1-Flash or MiniMax-M4.
+# not-shipped: MiniMax-M2.5 — retired; use MiniMax-M3.1-Flash or MiniMax-M4.
+# not-shipped: MiniMax-M2.5-highspeed — retired; use MiniMax-M3.1-Flash or MiniMax-M4.
+# not-shipped: MiniMax-M2.7 — retired; use MiniMax-M3.1-Flash or MiniMax-M4.
+# not-shipped: MiniMax-M2.7-highspeed — retired; use MiniMax-M3.1-Flash or MiniMax-M4.
+
 [[targets]]
 connection = "minimax"
-model = "minimax/MiniMax-M3"
-remote_model = "MiniMax-M3"
+model = "minimax/MiniMax-M4"
+remote_model = "MiniMax-M4"
 recommended = true
 default = true
-endpoint_path = "v1/messages"
+recommended_effort = "high"
 token_counter = "anthropic-count-tokens"
 reasoning_codec = "anthropic-adaptive"
-max_tokens = 16000
-# MiniMax M3 charges the higher long-context tier above 512K. Bonsai's
-# pricing model is flat, so keep the pay-as-you-go working window below it.
-pinned = true
-context_window = 512000
-output_limit = 128000
+context_window = 1000000
+output_limit = 262144
 features = ["tool-call", "attachment"]
-pricing = { input_micros_per_million = 300000, output_micros_per_million = 1200000, cache_read_micros_per_million = 60000 }
+endpoint_path = "v1/messages"
+max_tokens = 16000
+pricing = { input_micros_per_million = 800000, output_micros_per_million = 3100000, cache_read_micros_per_million = 50000 }
 
 [[targets.reasoning_options]]
-type = "toggle"
+type = "effort"
+values = ["low", "medium", "high", "xhigh", "max"]
 
-[[targets]]
-connection = "minimax"
-model = "minimax/MiniMax-M2.5"
-remote_model = "MiniMax-M2.5"
-roles = ["cheap"]
-endpoint_path = "v1/messages"
-token_counter = "anthropic-count-tokens"
-max_tokens = 16000
-context_window = 204800
-output_limit = 131072
-pricing = { input_micros_per_million = 300000, output_micros_per_million = 1200000, cache_read_micros_per_million = 30000, cache_write_micros_per_million = 375000 }
-
-reasoning_options = []
-
-[[targets]]
-connection = "minimax"
-model = "minimax/MiniMax-M2.5-highspeed"
-remote_model = "MiniMax-M2.5-highspeed"
-endpoint_path = "v1/messages"
-token_counter = "anthropic-count-tokens"
-max_tokens = 16000
-context_window = 204800
-output_limit = 131072
-pricing = { input_micros_per_million = 600000, output_micros_per_million = 2400000, cache_read_micros_per_million = 30000, cache_write_micros_per_million = 375000 }
-reasoning_options = []
-
-[[targets]]
-connection = "minimax"
-model = "minimax/MiniMax-M2.7"
-remote_model = "MiniMax-M2.7"
-endpoint_path = "v1/messages"
-token_counter = "anthropic-count-tokens"
-max_tokens = 16000
-context_window = 204800
-output_limit = 131072
-pricing = { input_micros_per_million = 300000, output_micros_per_million = 1200000, cache_read_micros_per_million = 60000, cache_write_micros_per_million = 375000 }
-
-reasoning_options = []
-
-[[targets]]
-connection = "minimax"
-model = "minimax/MiniMax-M2"
-remote_model = "MiniMax-M2"
-endpoint_path = "v1/messages"
-token_counter = "anthropic-count-tokens"
-max_tokens = 16000
-context_window = 204800
-output_limit = 131072
-# models.dev's M2 row lists only input/output rates while MiniMax publishes
-# M2 cache rates, so keep them explicit.
-pinned_fields = ["pricing"]
-pricing = { input_micros_per_million = 300000, output_micros_per_million = 1200000, cache_read_micros_per_million = 30000, cache_write_micros_per_million = 375000 }
-reasoning_options = []
-
-[[targets]]
-connection = "minimax"
-model = "minimax/MiniMax-M2.7-highspeed"
-remote_model = "MiniMax-M2.7-highspeed"
-endpoint_path = "v1/messages"
-token_counter = "anthropic-count-tokens"
-max_tokens = 16000
-context_window = 204800
-output_limit = 131072
-pricing = { input_micros_per_million = 600000, output_micros_per_million = 2400000, cache_read_micros_per_million = 60000, cache_write_micros_per_million = 375000 }
-reasoning_options = []
-
-[[targets]]
-connection = "minimax"
-model = "minimax/MiniMax-M2.1"
-remote_model = "MiniMax-M2.1"
-endpoint_path = "v1/messages"
-token_counter = "anthropic-count-tokens"
-max_tokens = 16000
-context_window = 204800
-output_limit = 131072
-pricing = { input_micros_per_million = 300000, output_micros_per_million = 1200000, cache_read_micros_per_million = 30000, cache_write_micros_per_million = 375000 }
-reasoning_options = []
-
-[[targets]]
-connection = "minimax"
-model = "minimax/MiniMax-M2.1-highspeed"
-# The highspeed alias has no models.dev row. It shares M2.1 capabilities but
-# uses the official 2x highspeed input/output rates.
-metadata_model = "minimax/MiniMax-M2.1"
-remote_model = "MiniMax-M2.1-highspeed"
-endpoint_path = "v1/messages"
-token_counter = "anthropic-count-tokens"
-max_tokens = 16000
-pinned = true
-context_window = 204800
-output_limit = 131072
-pricing = { input_micros_per_million = 600000, output_micros_per_million = 2400000, cache_read_micros_per_million = 30000, cache_write_micros_per_million = 375000 }
-reasoning_options = []
-
-# Current generation; reasoning controls follow the provider contract.
 [[targets]]
 connection = "minimax"
 model = "minimax/MiniMax-M3.1-Flash"
 remote_model = "MiniMax-M3.1-Flash"
+roles = ["cheap"]
 recommended_effort = "high"
 token_counter = "anthropic-count-tokens"
 reasoning_codec = "anthropic-adaptive"
@@ -131,3 +45,22 @@ pricing = { input_micros_per_million = 150000, output_micros_per_million = 60000
 [[targets.reasoning_options]]
 type = "effort"
 values = ["low", "medium", "high", "xhigh", "max"]
+
+[[targets]]
+connection = "minimax"
+model = "minimax/MiniMax-M3"
+remote_model = "MiniMax-M3"
+endpoint_path = "v1/messages"
+token_counter = "anthropic-count-tokens"
+reasoning_codec = "anthropic-adaptive"
+max_tokens = 16000
+# MiniMax M3 charges the higher long-context tier above 512K. Bonsai's
+# pricing model is flat, so keep the pay-as-you-go working window below it.
+pinned = true
+context_window = 512000
+output_limit = 524288
+features = ["tool-call", "attachment"]
+pricing = { input_micros_per_million = 300000, output_micros_per_million = 1200000, cache_read_micros_per_million = 60000 }
+
+[[targets.reasoning_options]]
+type = "toggle"

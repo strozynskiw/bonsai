@@ -108,9 +108,11 @@ origins = [
 api_key_env = "MINIMAX_API_KEY"
 model_env = "MINIMAX_MODEL"
 base_url_env = "MINIMAX_BASE_URL"
-default_model = "minimax/MiniMax-M3"
+default_model = "minimax/MiniMax-M4"
 default_endpoint_path = "v1/messages"
 default_token_counter = "anthropic-count-tokens"
+# Retired ids can remain discoverable as compatibility aliases.
+model_exclude_prefixes = ["MiniMax-M2", "MiniMax-M3.1-Flash-Preview"]
 # Pay-as-you-go API keys are distinct from Token/Coding Plan subscription
 # keys, even though both products share the Anthropic-compatible endpoint.
 prompt_cache = true
@@ -128,9 +130,11 @@ origins = [
 api_key_env = "MINIMAX_CODING_PLAN_API_KEY"
 model_env = "MINIMAX_CODING_PLAN_MODEL"
 base_url_env = "MINIMAX_CODING_PLAN_BASE_URL"
-default_model = "minimax-coding-plan/MiniMax-M3"
+default_model = "minimax-coding-plan/MiniMax-M4"
 default_endpoint_path = "v1/messages"
 default_token_counter = "anthropic-count-tokens"
+# Retired ids can remain discoverable as compatibility aliases.
+model_exclude_prefixes = ["MiniMax-M2", "MiniMax-M3.1-Flash-Preview"]
 # MiniMax's Anthropic endpoint supports explicit `cache_control` breakpoints
 # (docs: anthropic-api-compatible-cache; verified live ~95% warm). It also
 # caches automatically server-side, but explicit markers match the documented

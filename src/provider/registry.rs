@@ -686,6 +686,51 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn minimax_refresh_excludes_retired_aliases_and_discovers_new_models() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .and(header("x-api-key", "sk-minimax-test"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [
+                    {"id": "MiniMax-M4"},
+                    {"id": "MiniMax-M3.1-Flash"},
+                    {"id": "MiniMax-M5"},
+                    {"id": "MiniMax-M3.1-Flash-Preview"},
+                    {"id": "MiniMax-M2"},
+                    {"id": "MiniMax-M2.1"},
+                    {"id": "MiniMax-M2.1-highspeed"},
+                    {"id": "MiniMax-M2.5"},
+                    {"id": "MiniMax-M2.5-highspeed"},
+                    {"id": "MiniMax-M2.7"},
+                    {"id": "MiniMax-M2.7-highspeed"}
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let catalog = crate::model_catalog::ModelCatalog::load_builtin().unwrap();
+        let registry = ProviderRegistry::from_catalog(&catalog);
+        let session = ProviderSession::new(
+            "sk-minimax-test".to_string(),
+            server.uri(),
+            "MiniMax-M4".to_string(),
+        );
+        for connection in ["minimax", "minimax-coding-plan"] {
+            let factory = registry.get(connection).unwrap();
+            let availability = factory.list_available_models(&session).await.unwrap();
+            assert_eq!(
+                availability.remote_model_ids(),
+                vec!["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M5"],
+                "{connection} should omit retired models and keep new families discoverable"
+            );
+        }
+    }
+
     #[test]
     fn builtin_catalog_exposes_separate_vendor_api_and_plan_factories() {
         let catalog = crate::model_catalog::ModelCatalog::load_builtin()
@@ -696,13 +741,13 @@ mod tests {
                 "minimax",
                 Protocol::AnthropicMessages,
                 "MINIMAX_API_KEY",
-                "minimax/MiniMax-M3",
+                "minimax/MiniMax-M4",
             ),
             (
                 "minimax-coding-plan",
                 Protocol::AnthropicMessages,
                 "MINIMAX_CODING_PLAN_API_KEY",
-                "minimax-coding-plan/MiniMax-M3",
+                "minimax-coding-plan/MiniMax-M4",
             ),
             (
                 "mimo",

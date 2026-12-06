@@ -2334,7 +2334,7 @@ async fn model_opens_picker_without_switching_when_current_provider_unauthorized
             crate::provider::metadata_for("minimax-coding-plan").unwrap(),
             &store.session("minimax-coding-plan").model,
         )
-        .contains(&"MiniMax-M3".to_string())
+        .contains(&"MiniMax-M4".to_string())
     );
 }
 
@@ -2344,12 +2344,13 @@ async fn model_command_uses_live_availability_catalog() {
     let mut store = session_store();
     let dir = tempdir().unwrap();
     let registry = registry();
-    let catalog = catalog_with_live_models("minimax-coding-plan", ["MiniMax-M3", "MiniMax-M2.7"]);
+    let catalog =
+        catalog_with_live_models("minimax-coding-plan", ["MiniMax-M4", "MiniMax-M3.1-Flash"]);
 
     store.set_current_kind_id("minimax-coding-plan");
 
     let outcome = handle_command_with_model_catalog(
-        "/model MiniMax-M2.7",
+        "/model MiniMax-M3.1-Flash",
         &mut agent,
         &mut store,
         dir.path(),
@@ -2364,11 +2365,11 @@ async fn model_command_uses_live_availability_catalog() {
         outcome
             .messages
             .iter()
-            .any(|message| message.text.contains("Model set to MiniMax-M2.7"))
+            .any(|message| message.text.contains("Model set to MiniMax-M3.1-Flash"))
     );
     assert_eq!(
         store.session("minimax-coding-plan").model,
-        "minimax-coding-plan/MiniMax-M2.7"
+        "minimax-coding-plan/MiniMax-M3.1-Flash"
     );
     assert_eq!(
         store.active_connection_id().map(|id| id.as_str()),
@@ -2376,7 +2377,7 @@ async fn model_command_uses_live_availability_catalog() {
     );
     assert_eq!(
         store.active_model_id().map(|id| id.as_str()),
-        Some("minimax-coding-plan/MiniMax-M2.7")
+        Some("minimax-coding-plan/MiniMax-M3.1-Flash")
     );
 }
 

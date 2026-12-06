@@ -1931,7 +1931,7 @@ mod tests {
         let catalog = load_builtin_catalog().unwrap();
 
         assert_eq!(catalog.connections.len(), 23);
-        assert_eq!(catalog.targets.len(), 262);
+        assert_eq!(catalog.targets.len(), 249);
         assert!(
             catalog
                 .connections
@@ -2175,7 +2175,7 @@ mod tests {
                 "MiniMax API",
                 "https://api.minimax.io/anthropic",
                 "MINIMAX_API_KEY",
-                "minimax/MiniMax-M3",
+                "minimax/MiniMax-M4",
             ),
             (
                 "zai",
@@ -2224,20 +2224,20 @@ mod tests {
         let minimax_api = catalog
             .targets
             .iter()
-            .find(|target| target.model.as_str() == "minimax/MiniMax-M3")
+            .find(|target| target.model.as_str() == "minimax/MiniMax-M4")
             .unwrap();
         let minimax_plan = catalog
             .targets
             .iter()
-            .find(|target| target.model.as_str() == "minimax-coding-plan/MiniMax-M3")
+            .find(|target| target.model.as_str() == "minimax-coding-plan/MiniMax-M4")
             .unwrap();
-        assert_eq!(minimax_api.context_window, Some(512_000));
+        assert_eq!(minimax_api.context_window, Some(1_000_000));
         assert_eq!(minimax_plan.context_window, Some(1_000_000));
         assert_eq!(
             minimax_api
                 .pricing
                 .map(|pricing| pricing.input_micros_per_million),
-            Some(300_000)
+            Some(800_000)
         );
         assert_eq!(
             minimax_plan
@@ -2776,7 +2776,7 @@ default_base_url = "http://localhost:11434/v1"
         }
 
         let catalog = ModelCatalog::load_builtin().unwrap();
-        assert_eq!(catalog.list_resolved_models().unwrap().len(), 262);
+        assert_eq!(catalog.list_resolved_models().unwrap().len(), 249);
 
         let cases = [
             EquivalenceCase {
@@ -2816,38 +2816,13 @@ default_base_url = "http://localhost:11434/v1"
             },
             EquivalenceCase {
                 connection_id: "minimax-coding-plan",
-                model_id: "minimax-coding-plan/MiniMax-M3",
-                remote_model: "MiniMax-M3",
+                model_id: "minimax-coding-plan/MiniMax-M4",
+                remote_model: "MiniMax-M4",
             },
             EquivalenceCase {
                 connection_id: "minimax-coding-plan",
-                model_id: "minimax-coding-plan/MiniMax-M2.5",
-                remote_model: "MiniMax-M2.5",
-            },
-            EquivalenceCase {
-                connection_id: "minimax-coding-plan",
-                model_id: "minimax-coding-plan/MiniMax-M2.5-highspeed",
-                remote_model: "MiniMax-M2.5-highspeed",
-            },
-            EquivalenceCase {
-                connection_id: "minimax-coding-plan",
-                model_id: "minimax-coding-plan/MiniMax-M2.7",
-                remote_model: "MiniMax-M2.7",
-            },
-            EquivalenceCase {
-                connection_id: "minimax-coding-plan",
-                model_id: "minimax-coding-plan/MiniMax-M2",
-                remote_model: "MiniMax-M2",
-            },
-            EquivalenceCase {
-                connection_id: "minimax-coding-plan",
-                model_id: "minimax-coding-plan/MiniMax-M2.7-highspeed",
-                remote_model: "MiniMax-M2.7-highspeed",
-            },
-            EquivalenceCase {
-                connection_id: "minimax-coding-plan",
-                model_id: "minimax-coding-plan/MiniMax-M2.1",
-                remote_model: "MiniMax-M2.1",
+                model_id: "minimax-coding-plan/MiniMax-M3.1-Flash",
+                remote_model: "MiniMax-M3.1-Flash",
             },
             EquivalenceCase {
                 connection_id: "minimax",
@@ -3001,52 +2976,78 @@ default_base_url = "http://localhost:11434/v1"
     #[test]
     fn builtin_catalog_resolves_current_minimax_contracts() {
         let catalog = ModelCatalog::load_builtin().unwrap();
+        let expected_efforts = vec![ReasoningOption::Effort(vec![
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::XHigh,
+            ReasoningEffort::Max,
+        ])];
 
         for connection in ["minimax", "minimax-coding-plan"] {
-            let m3 = catalog
-                .resolve(
-                    &connection_id(connection),
-                    &model_id(&format!("{connection}/MiniMax-M3")),
-                )
-                .unwrap();
-            assert_eq!(m3.reasoning_codec, ReasoningCodec::AnthropicAdaptive);
-            assert_eq!(m3.reasoning_options, vec![ReasoningOption::Toggle]);
-            assert!(m3.features.contains(&ModelFeature::ToolCall));
-            assert!(m3.features.contains(&ModelFeature::Attachment));
-
-            for model in [
-                "MiniMax-M2.5",
-                "MiniMax-M2.5-highspeed",
-                "MiniMax-M2.7",
-                "MiniMax-M2.7-highspeed",
-                "MiniMax-M2.1",
-                "MiniMax-M2.1-highspeed",
-                "MiniMax-M2",
+            for (model, output_limit, input_price, output_price, cache_price) in [
+                ("MiniMax-M4", 262_144, 800_000, 3_100_000, 50_000),
+                ("MiniMax-M3.1-Flash", 524_288, 150_000, 600_000, 15_000),
             ] {
                 let resolved = catalog
-                    .resolve(
-                        &connection_id(connection),
-                        &model_id(&format!("{connection}/{model}")),
-                    )
+                    .resolve_connection_model(&connection_id(connection), model)
                     .unwrap();
-                assert!(resolved.reasoning_options.is_empty(), "{model}");
-                if model == "MiniMax-M2.1-highspeed" {
-                    assert_eq!(resolved.remote_model_id.as_ref(), model);
-                }
+                assert_eq!(resolved.remote_model_id.as_ref(), model);
+                assert_eq!(resolved.context_window, Some(1_000_000));
+                assert_eq!(resolved.output_limit, Some(output_limit));
+                assert_eq!(resolved.reasoning_codec, ReasoningCodec::AnthropicAdaptive);
+                assert_eq!(resolved.reasoning_options, expected_efforts);
+                assert!(resolved.features.contains(&ModelFeature::ToolCall));
+                assert!(resolved.features.contains(&ModelFeature::Attachment));
+                let pricing = resolved.pricing.expect("MiniMax pricing");
                 if connection == "minimax-coding-plan" {
-                    let pricing = resolved.pricing.expect("subscription pricing");
                     assert_eq!(pricing.input_micros_per_million, 0);
                     assert_eq!(pricing.output_micros_per_million, 0);
+                    assert_eq!(pricing.cache_read_micros_per_million, Some(0));
+                } else {
+                    assert_eq!(pricing.input_micros_per_million, input_price);
+                    assert_eq!(pricing.output_micros_per_million, output_price);
+                    assert_eq!(pricing.cache_read_micros_per_million, Some(cache_price));
                 }
             }
         }
 
-        let m21 = catalog
-            .resolve(&connection_id("minimax"), &model_id("minimax/MiniMax-M2.1"))
+        let m3 = catalog
+            .resolve_connection_model(&connection_id("minimax"), "MiniMax-M3")
             .unwrap();
-        let pricing = m21.pricing.unwrap();
-        assert_eq!(pricing.cache_read_micros_per_million, Some(30_000));
-        assert_eq!(pricing.cache_write_micros_per_million, Some(375_000));
+        assert_eq!(m3.context_window, Some(512_000));
+        assert_eq!(m3.output_limit, Some(524_288));
+        assert_eq!(m3.reasoning_options, vec![ReasoningOption::Toggle]);
+    }
+
+    #[test]
+    fn builtin_minimax_lineups_omit_retired_models_and_plan_aliases() {
+        let catalog = load_builtin_catalog().unwrap();
+        for (connection, expected) in [
+            (
+                "minimax",
+                vec!["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"],
+            ),
+            (
+                "minimax-coding-plan",
+                vec!["MiniMax-M4", "MiniMax-M3.1-Flash"],
+            ),
+        ] {
+            let targets = catalog
+                .targets
+                .iter()
+                .filter(|target| target.connection.as_str() == connection);
+            let models = targets
+                .clone()
+                .map(|target| target.remote_model.as_deref().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(models, expected, "{connection}");
+            let defaults = targets
+                .filter(|target| target.is_default)
+                .map(|target| target.remote_model.as_deref().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(defaults, ["MiniMax-M4"], "{connection}");
+        }
     }
 
     #[test]
@@ -3056,6 +3057,12 @@ default_base_url = "http://localhost:11434/v1"
             (
                 "anthropic",
                 "claude-sonnet-5-5",
+                ReasoningCodec::AnthropicAdaptive,
+            ),
+            ("minimax", "MiniMax-M4", ReasoningCodec::AnthropicAdaptive),
+            (
+                "minimax-coding-plan",
+                "MiniMax-M4",
                 ReasoningCodec::AnthropicAdaptive,
             ),
             (
@@ -4345,10 +4352,10 @@ default_base_url = "http://localhost:11434/v1"
         assert_eq!(opencode.remote_model_id.as_ref(), "qwen3.8-max");
 
         let minimax = catalog
-            .resolve_connection_model(&minimax_id, "MiniMax-M3")
+            .resolve_connection_model(&minimax_id, "MiniMax-M4")
             .unwrap();
         assert_eq!(minimax.connection_id.as_str(), "minimax-coding-plan");
-        assert_eq!(minimax.model_id.as_str(), "minimax-coding-plan/MiniMax-M3");
+        assert_eq!(minimax.model_id.as_str(), "minimax-coding-plan/MiniMax-M4");
 
         let openrouter = catalog
             .resolve_connection_model(&openrouter_id, "openai/gpt-5.2")
@@ -4404,7 +4411,7 @@ default_base_url = "http://localhost:11434/v1"
             ),
             (
                 "minimax-coding-plan",
-                "MiniMax-M3",
+                "MiniMax-M4",
                 PromptCachePolicy::TransportDefault,
             ),
             (
