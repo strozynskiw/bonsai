@@ -93,7 +93,12 @@ function renderTool(item) {
   const content = item.content;
   if (content?.type === 'command') {
     const text = [content.stdout, content.stderr].filter(Boolean).join('\n');
-    details.append(el('pre', '', `$ ${content.command ?? ''}\n${text}\nexit ${content.exit_code ?? '?'}`));
+    const notes = [];
+    if (content.timed_out) notes.push('timed out');
+    if (content.truncation) notes.push('output truncated');
+    const status = content.exit_code === null || content.exit_code === undefined ? '?' : content.exit_code;
+    const tail = `exit ${status}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
+    details.append(el('pre', '', `$ ${content.rendered ?? ''}\n${text}\n${tail}`));
   } else if (item.output || item.preview) {
     details.append(el('pre', '', item.output || item.preview));
   }

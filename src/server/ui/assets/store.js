@@ -140,6 +140,19 @@ function finishStreaming(session) {
   }
 }
 
+/**
+ * A run that ended (finished, failed or was stopped) has no tool still
+ * executing; one that never reported a result was cut off with the run.
+ */
+function settleTools(session) {
+  for (const item of session.items) {
+    if (item.kind === 'tool' && item.status === 'running') {
+      item.status = 'interrupted';
+      touch(item);
+    }
+  }
+}
+
 /** Applies one live event (docs/server.md event table). Mutates `session`. */
 export function applyEvent(session, ev) {
   switch (ev.kind) {
@@ -218,6 +231,7 @@ export function applyEvent(session, ev) {
       break;
     case 'completion':
       finishStreaming(session);
+      settleTools(session);
       push(session, 'completion', { report: ev.report });
       break;
     case 'status':
@@ -239,6 +253,7 @@ export function applyEvent(session, ev) {
       session.state = ev.state;
       if (ev.state !== 'running') {
         finishStreaming(session);
+        settleTools(session);
         session.status = '';
       }
       break;

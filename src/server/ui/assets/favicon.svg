@@ -1,1 +1,59 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#80b66c" stroke-width="2" stroke-linecap="round"><path d="M12 22V12"/><path d="M12 12c-4 0-7-2-7-6 4 0 7 2 7 6z"/><path d="M12 14c4 0 7-2 7-6-4 0-7 2-7 6z"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 100 824 824">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1f2e1f"/>
+      <stop offset="1" stop-color="#0a0e0a"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.4" r="0.55">
+      <stop offset="0" stop-color="#80b66c" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#80b66c" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="leaf" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b4de98"/>
+      <stop offset="1" stop-color="#5a944b"/>
+    </linearGradient>
+    <linearGradient id="leaf-dark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8cc274"/>
+      <stop offset="1" stop-color="#3f7336"/>
+    </linearGradient>
+    <linearGradient id="bark" gradientUnits="userSpaceOnUse" x1="380" y1="0" x2="600" y2="0">
+      <stop offset="0" stop-color="#8a6747"/>
+      <stop offset="1" stop-color="#c39a6b"/>
+    </linearGradient>
+    <linearGradient id="pot" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e2be78"/>
+      <stop offset="1" stop-color="#a97f3e"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#glow)"/>
+  <rect x="102" y="102" width="820" height="820" rx="184" fill="none" stroke="#ffffff" stroke-opacity="0.07" stroke-width="4"/>
+
+  <g fill="none" stroke="url(#bark)" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M516 684 C 498 626, 432 606, 440 546 C 448 486, 566 476, 566 412 C 566 372, 536 350, 524 326" stroke-width="38"/>
+    <path d="M446 548 C 410 530, 380 516, 352 506" stroke-width="22"/>
+    <path d="M562 426 C 596 404, 630 390, 664 384" stroke-width="20"/>
+  </g>
+
+  <g fill="url(#leaf-dark)">
+    <ellipse cx="356" cy="512" rx="112" ry="40"/>
+    <ellipse cx="672" cy="398" rx="102" ry="36"/>
+    <ellipse cx="530" cy="334" rx="156" ry="54"/>
+  </g>
+  <g fill="url(#leaf)">
+    <circle cx="312" cy="492" r="50"/>
+    <circle cx="360" cy="466" r="58"/>
+    <circle cx="408" cy="494" r="46"/>
+    <circle cx="632" cy="382" r="44"/>
+    <circle cx="676" cy="356" r="52"/>
+    <circle cx="718" cy="384" r="40"/>
+    <circle cx="456" cy="314" r="62"/>
+    <circle cx="530" cy="282" r="76"/>
+    <circle cx="604" cy="314" r="62"/>
+  </g>
+
+  <path d="M378 704 H646 L622 776 Q616 794 596 794 H428 Q408 794 402 776 Z" fill="url(#pot)"/>
+  <rect x="356" y="680" width="312" height="34" rx="17" fill="#ecd09a"/>
+  <rect x="356" y="708" width="312" height="6" fill="#000000" fill-opacity="0.12"/>
+</svg>
