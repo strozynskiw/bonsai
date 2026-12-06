@@ -1,0 +1,22 @@
+[package]
+name = "bonsai-desktop"
+version = "0.1.0"
+edition = "2024"
+description = "Thin Tauri shell around the bonsai built-in web UI"
+license = "MIT"
+publish = false
+
+# Standalone on purpose: the shell is not part of the bonsai binary's build,
+# lockfile or release. It launches `bonsai serve` and never links the engine.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde_json = "1"
+anyhow = "1"
+
+[profile.release]
+strip = true
