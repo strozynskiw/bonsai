@@ -6,11 +6,19 @@ class, profile, and Rust toolchain match the current run. Reports contain numeri
 aggregates, raw samples, source and binary identities, and no prompts, code, headers,
 credentials, environment values, stderr, or absolute workspace paths.
 
-Run the harness from a clean checkout with a release build:
+Build the pre-eviction control, then the shipping binary, from a clean checkout:
 
 ```sh
+cargo rustc --release --locked --bin bonsai -- --cfg bonsai_perf_unbounded_layout_cache
+cp target/release/bonsai target/release/bonsai-pre-eviction
+cargo build --release --locked
+cp target/release/bonsai target/release/bonsai-shipping
+
+BONSAI_PERF_PRE_EVICTION_BINARY=target/release/bonsai-pre-eviction \
+BONSAI_PERF_BINARY=target/release/bonsai-shipping \
 BONSAI_PERF_REPORT=target/perf/$(rustc -vV | sed -n 's/^host: //p').json \
 BONSAI_PERF_SAMPLES=5 \
+BONSAI_PERF_LONG_SESSION_SAMPLES=3 \
 BONSAI_PERF_RUNNER_CLASS=local-native \
 cargo test --release --locked --test performance_baseline -- \
   --ignored --nocapture --test-threads=1
@@ -31,9 +39,54 @@ growth and cache reuse, and deterministic representative-task token cost. Noisy 
 metrics fail only when both their relative and absolute material margins are crossed;
 deterministic token, cache, and cost metrics use tighter margins.
 
+Schema 2 also records paired long-session samples. The real TUI completes one
+scripted provider turn, then accepts 2,000 rejected local provider selections.
+Eight existing connections receive fixed 768-byte Markdown display labels, making each
+rejection list several KiB of available providers from a short command, without
+increasing the number of provider-state rows saved by each command. Repeated
+short emphasis runs stress cached layout spans; plain paragraphs can hide the
+cache signal behind transient snapshot serialization peaks. The report records
+this label pattern as part of the workload.
+This avoids paste chips, model requests and theme/cache invalidation. The
+120×100 viewport fits a complete item, and each item must paint its marker
+before the next submission starts, so layouts grow incrementally rather than all
+being allocated in a single frame. The driver visits the oldest content and
+returns to the tail, then checks the exact persisted item count. Screen capture
+is bounded to the current viewport. RSS is sampled while waiting for frames,
+and the report keeps the observed peak and final RSS for each fresh process.
+The next submission also waits for the current snapshot to commit, so queued
+snapshots cannot masquerade as cache retention or race another SQLite writer.
+Each process has a thirty-minute watchdog, including a stalled PTY write.
+The persistence barrier follows the app’s 500 ms flush interval, so a pair
+takes roughly 35 minutes before runner-specific overhead.
+
+The control uses the same source and toolchain with only layout eviction disabled
+by an explicit rustc cfg; it is never packaged. Bounded/control execution order
+alternates across samples. Both binary identities, workload dimensions and raw
+RSS measurements are included. The report records the measured RSS
+difference, including a negative saving when the bounded process peaks higher.
+Paired measurements are observations, without an assumed universal saving:
+transient snapshot allocations and OS memory behavior can dominate the peak.
+Reviewed-baseline peak RSS regressions use the existing 20% / 16 MiB noise
+margins. Release jobs build the control first
+and rebuild the normal binary before measuring and packing the artifact.
+An immutable shipping copy prevents Cargo's test build from substituting a
+binary with different dev-dependency feature unification for either measurement
+or packaging.
+
+The CI workload uses a deterministic loopback provider without credentials;
+local live TUI verification uses DeepSeek. The large transcript itself is local
+output and does not require thousands of paid model calls.
+
+`BONSAI_PERF_LONG_SESSION_SAMPLES` overrides only the paired workload's sample
+count (1–30). A single pair is useful for local fixture diagnostics; release
+jobs use three pairs alongside five samples of the shorter scenarios. The
+report records both counts. Review multiple pairs before accepting a baseline.
+
 Baseline changes are never accepted automatically. Review the raw samples, runner class,
 toolchain change, binary diff, and any violations before replacing a JSON file. A target
-without a checked-in baseline remains report-only in CI until its first native run is
-reviewed. The release workflow measures the exact binary it publishes; RC qualification
+without a checked-in baseline records historical-regression evidence until its first
+native run is reviewed. Paired measurements are still recorded on every target. The release workflow
+measures the exact binary it publishes; RC qualification
 then proves the archived binary has the report's SHA-256 and size. Local reruns against a
 downloaded binary are diagnostic and do not replace that hosted-runner evidence.

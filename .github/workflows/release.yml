@@ -112,17 +112,27 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y bubblewrap curl
       - name: Add target
         run: rustup target add ${{ matrix.target }}
+      - name: Build pre-eviction transcript memory control
+        run: |
+          cargo rustc --release --locked --target ${{ matrix.target }} --bin bonsai -- \
+            --cfg bonsai_perf_unbounded_layout_cache
+          cp target/${{ matrix.target }}/release/bonsai \
+            target/${{ matrix.target }}/release/bonsai-pre-eviction
       - name: Build release binary
         run: |
           cargo build --release --locked --target ${{ matrix.target }}
+          cp target/${{ matrix.target }}/release/bonsai \
+            target/${{ matrix.target }}/release/bonsai-shipping
       - name: Smoke release binary
         run: |
           target/${{ matrix.target }}/release/bonsai --version
       - name: Measure and compare release binary performance
         env:
-          BONSAI_PERF_BINARY: target/${{ matrix.target }}/release/bonsai
+          BONSAI_PERF_BINARY: target/${{ matrix.target }}/release/bonsai-shipping
+          BONSAI_PERF_PRE_EVICTION_BINARY: target/${{ matrix.target }}/release/bonsai-pre-eviction
           BONSAI_PERF_REPORT: dist/bonsai-${{ github.ref_name }}-${{ matrix.target }}.performance.json
           BONSAI_PERF_SAMPLES: "5"
+          BONSAI_PERF_LONG_SESSION_SAMPLES: "3"
           BONSAI_PERF_RUNNER_CLASS: ${{ matrix.runner_class }}
           PERFORMANCE_BASELINE: eval/baselines/performance/${{ matrix.target }}.json
         run: |
@@ -130,16 +140,27 @@ jobs:
           if [ -f "$PERFORMANCE_BASELINE" ]; then
             export BONSAI_PERF_BASELINE="$PERFORMANCE_BASELINE"
           else
-            echo "::notice::No reviewed ${{ matrix.target }} baseline yet; recording report-only evidence."
+            echo "::notice::No reviewed ${{ matrix.target }} historical baseline yet; recording paired cache measurements for review."
           fi
           cargo test --release --locked --target ${{ matrix.target }} \
             --test performance_baseline -- --ignored --nocapture --test-threads=1
           report_name="bonsai-${{ github.ref_name }}-${{ matrix.target }}.performance.json"
           (cd dist && shasum -a 256 "$report_name" > "$report_name.sha256")
+      - name: Upload performance evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: performance-${{ matrix.target }}
+          path: dist/*.performance.json
+          if-no-files-found: warn
       - name: Pack binary
         run: |
           release_name="bonsai-${{ github.ref_name }}-${{ matrix.target }}"
           out_dir="target/${{ matrix.target }}/release"
+          # Cargo's test build can replace the ordinary binary with one built
+          # under dev-dependency feature unification. Pack the exact immutable
+          # shipping copy whose hash and memory the harness measured instead.
+          cp "${out_dir}/bonsai-shipping" "${out_dir}/bonsai"
           mkdir -p dist
           tar -czf "dist/${release_name}.tar.gz" -C "${out_dir}" bonsai
           (cd dist && shasum -a 256 "${release_name}.tar.gz" > "${release_name}.tar.gz.sha256")

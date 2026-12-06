@@ -18,7 +18,11 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
-const REPORT_SCHEMA_VERSION: u32 = 1;
+#[path = "performance_baseline/long_session.rs"]
+mod long_session;
+use long_session::{LongSessionFixture, LongSessionSample};
+
+const REPORT_SCHEMA_VERSION: u32 = 2;
 const DEFAULT_SAMPLE_COUNT: usize = 5;
 const MIN_SAMPLE_COUNT: usize = 3;
 const MAX_SAMPLE_COUNT: usize = 30;
@@ -42,6 +46,7 @@ struct PerformanceReport {
     raw: RawSamples,
     summary: PerformanceSummary,
     baseline: Option<BaselineComparison>,
+    long_session: LongSessionFixture,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,6 +69,7 @@ struct RawSamples {
     idle_cpu_percent: Vec<f64>,
     idle_rss_bytes: Vec<u64>,
     headless: Vec<HeadlessSample>,
+    long_session: Vec<LongSessionSample>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,6 +92,7 @@ struct PerformanceSummary {
     returning_startup_ms: U64Distribution,
     idle_cpu_percent: F64Distribution,
     idle_rss_bytes: U64Distribution,
+    long_session_peak_rss_bytes: U64Distribution,
     spawn_to_first_assistant_delta_ms: U64Distribution,
     persistence_duration_ms: U64Distribution,
     context_peak_tokens: U64Distribution,
@@ -189,6 +196,12 @@ async fn real_release_performance_baseline() -> Result<()> {
     let binary = performance_binary()?;
     let identity = run_identity(&binary)?;
     let baseline = load_baseline(&identity)?;
+    let control = fs::canonicalize(required_path("BONSAI_PERF_PRE_EVICTION_BINARY")?)
+        .context("resolve pre-eviction control binary")?;
+    let control_identity = run_identity(&control)?;
+    if control_identity.binary_sha256 == identity.binary_sha256 {
+        bail!("pre-eviction control must differ from the shipping binary");
+    }
 
     let mut fresh_startup_ms = Vec::with_capacity(sample_count);
     let mut returning_startup_ms = Vec::with_capacity(sample_count);
@@ -219,12 +232,25 @@ async fn real_release_performance_baseline() -> Result<()> {
         headless.push(run_headless_sample(&binary).await?);
     }
 
+    let long_session_samples = long_session::sample_count_for_run(sample_count)?;
+    let mut long_session = Vec::with_capacity(long_session_samples);
+    for index in 0..long_session_samples {
+        println!(
+            "long-session RSS pair {}/{}",
+            index + 1,
+            long_session_samples
+        );
+        long_session.push(long_session::measure_pair(&binary, &control, index).await?);
+    }
+    let long_session_fixture = LongSessionFixture::new(control_identity, &long_session)?;
+
     let raw = RawSamples {
         fresh_startup_ms,
         returning_startup_ms,
         idle_cpu_percent,
         idle_rss_bytes,
         headless,
+        long_session,
     };
     let summary = PerformanceSummary::from_raw(&raw)?;
     let comparison = baseline.map(|(source, report)| {
@@ -243,6 +269,7 @@ async fn real_release_performance_baseline() -> Result<()> {
         raw,
         summary,
         baseline: comparison,
+        long_session: long_session_fixture,
     };
     write_report_atomic(&report_path, &report)?;
     println!("performance report: {}", report_path.display());
@@ -319,6 +346,12 @@ impl PerformanceSummary {
             returning_startup_ms: u64_distribution(&raw.returning_startup_ms)?,
             idle_cpu_percent: f64_distribution(&raw.idle_cpu_percent)?,
             idle_rss_bytes: u64_distribution(&raw.idle_rss_bytes)?,
+            long_session_peak_rss_bytes: u64_distribution(
+                &raw.long_session
+                    .iter()
+                    .map(|sample| sample.bounded.peak_rss_bytes)
+                    .collect::<Vec<_>>(),
+            )?,
             spawn_to_first_assistant_delta_ms: u64_distribution(&ttfo)?,
             persistence_duration_ms: u64_distribution(&persistence)?,
             context_peak_tokens: u64_distribution(&context_peak)?,
@@ -1032,6 +1065,15 @@ fn compare_baseline(
         "idle RSS p95",
         current.idle_rss_bytes.p95,
         baseline.idle_rss_bytes.p95,
+        0.20,
+        16 * 1024 * 1024,
+        "bytes",
+    );
+    check_upper(
+        &mut violations,
+        "long-session peak RSS p95",
+        current.long_session_peak_rss_bytes.p95,
+        baseline.long_session_peak_rss_bytes.p95,
         0.20,
         16 * 1024 * 1024,
         "bytes",

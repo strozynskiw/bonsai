@@ -149,7 +149,13 @@ const MIN_RESIDENT_ROWS: usize = 400;
 /// enough that ordinary scrolling and paging re-render nothing; anything
 /// farther is redrawn on demand when the user scrolls back.
 pub(super) fn evict_distance(viewport: usize) -> usize {
-    viewport.saturating_mul(4).max(MIN_RESIDENT_ROWS)
+    if cfg!(bonsai_perf_unbounded_layout_cache) {
+        // Benchmark control: retain every layout, as before 672f331f. Only the
+        // separately built control binary uses this; release artifacts do not.
+        usize::MAX
+    } else {
+        viewport.saturating_mul(4).max(MIN_RESIDENT_ROWS)
+    }
 }
 
 /// The per-frame answer `render` needs, resolved under a single cache pass.

@@ -18,6 +18,9 @@ edition = "2024"
 # scoped `#[allow(unsafe_code, reason = "...")]`. New unsafe must be waived the
 # same way, which forces a reviewed justification rather than silent compilation.
 unsafe_code = "deny"
+# Only `cargo rustc -- --cfg ...` selects the benchmark's pre-eviction control.
+# This is deliberately not a feature enabled by `--all-features` or a runtime knob.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(bonsai_perf_unbounded_layout_cache)'] }
 
 [lints.clippy]
 # Debug scaffolding must never reach a commit; `dbg!` is a hard error.
