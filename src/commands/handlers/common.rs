@@ -49,6 +49,26 @@ pub(crate) async fn handle_command_with_catalog(
 ) -> Result<CommandOutcome> {
     let catalog = runtime.catalog;
     let storage = runtime.storage;
+    if input.trim_start().starts_with("/mcp:") {
+        let mut outcome = CommandOutcome::default();
+        match agent.mcp_hub() {
+            Some(hub) => {
+                match hub.prompt_draft(input).await {
+                    Ok(draft) => {
+                        outcome.messages.push(status(format!("MCP prompt prepared for review; press Enter to submit the draft.\n{draft}")));
+                        outcome.mcp_prompt_draft = Some(draft);
+                    }
+                    Err(error) => outcome.messages.push(super::super::error(
+                        crate::redact::redact(&format!("{error:#}")).into_owned(),
+                    )),
+                }
+            }
+            None => outcome
+                .messages
+                .push(super::super::error("MCP is unavailable in this session.")),
+        }
+        return Ok(outcome);
+    }
     let parsed = parse_command(input);
     let parts = parsed.parts;
     let arg = parsed.arg;

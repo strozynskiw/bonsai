@@ -1145,7 +1145,14 @@ async fn new_session_does_not_wait_for_first_mcp_discovery_and_publishes_tools_l
     )?;
     acp.initialize().await?;
     let started = std::time::Instant::now();
-    let session = acp.new_session(workspace.path()).await?;
+    let result = acp.call("session/new", json!({
+        "cwd": workspace.path(),
+        "mcpServers": [{"type":"http","name":"editor-alias","url":format!("{}/mcp", mcp.uri()),"headers":[]}]
+    })).await?;
+    let session = result["sessionId"]
+        .as_str()
+        .context("sessionId")?
+        .to_owned();
     anyhow::ensure!(
         started.elapsed() < Duration::from_secs(2),
         "session/new waited for three-second MCP discovery"
@@ -1194,5 +1201,41 @@ async fn new_session_does_not_wait_for_first_mcp_discovery_and_publishes_tools_l
             .iter()
             .any(|tool| tool["function"]["name"] == "mcp__slow__echo")
     );
+    acp.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn editor_mcp_references_only_enabled_operator_configuration() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let (model, _) = provider(|_| sse(DONE)).await;
+    std::fs::create_dir_all(home.path().join("state"))?;
+    std::fs::write(
+        home.path().join("state/config.toml"),
+        "[mcp.servers.approved]\ntransport = \"stdio\"\ncommand = \"/bin/cat\"\nargs = []\ncapabilities = [\"read\"]\n",
+    )?;
+    let mut acp = Acp::spawn(home.path(), workspace.path(), &model.uri())?;
+    let initialize = acp.initialize().await?;
+    assert_eq!(
+        initialize["agentCapabilities"]["mcpCapabilities"]["http"],
+        true
+    );
+    let approved = json!({"name":"editor-alias","command":"/bin/cat","args":[],"env":[]});
+    let session = acp
+        .call(
+            "session/new",
+            json!({"cwd":workspace.path(),"mcpServers":[approved.clone()]}),
+        )
+        .await?;
+    assert!(session["sessionId"].is_string());
+    let mut altered = approved;
+    altered["args"] = json!(["unapproved"]);
+    let error = acp
+        .error(
+            "session/new",
+            json!({"cwd":workspace.path(),"mcpServers":[altered]}),
+        )
+        .await?;
+    assert_eq!(error["code"], -32602);
     acp.close().await
 }

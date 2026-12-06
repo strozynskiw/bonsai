@@ -325,9 +325,11 @@ pub(super) fn registry_grants_mutation(registry: &ToolRegistry) -> bool {
     registry.names().any(|name| {
         // Terminal control can send commands to an existing shell even without
         // a Bash grant. Named guards also protect against a misdeclared tool.
-        matches!(name, "write" | "edit" | "apply_patch" | "bash" | "terminal")
-            || crate::extension::is_mcp_wire_name(name)
-            || registry.get(name).is_none_or(|tool| {
+        matches!(
+            name.as_str(),
+            "write" | "edit" | "apply_patch" | "bash" | "terminal"
+        ) || crate::extension::is_mcp_wire_name(&name)
+            || registry.get(&name).is_none_or(|tool| {
                 matches!(
                     tool.effect_policy(),
                     crate::tool::ToolEffectPolicy::SelfAuthorized
@@ -343,7 +345,7 @@ pub(super) fn registry_grants_mutation(registry: &ToolRegistry) -> bool {
 pub(super) fn registry_allows_background(registry: &ToolRegistry) -> bool {
     !registry_grants_mutation(registry)
         && registry.names().all(|name| {
-            registry.get(name).is_some_and(|tool| {
+            registry.get(&name).is_some_and(|tool| {
                 tool.effect_policy() == crate::tool::ToolEffectPolicy::ReadOnly
                     || (name == "question"
                         && tool.effect_policy() == crate::tool::ToolEffectPolicy::LocalState)

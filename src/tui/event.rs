@@ -873,6 +873,10 @@ impl AgentRunOutcome {
 
 #[derive(Debug, Clone)]
 pub enum RuntimeEvent {
+    McpPromptDraft {
+        generation: u64,
+        text: String,
+    },
     AgentStarted,
     CompletionReport(Box<crate::completion_report::CompletionReport>),
     AgentFinished(Result<AgentRunOutcome, UiError>),

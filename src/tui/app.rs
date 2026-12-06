@@ -330,6 +330,7 @@ pub struct AppState {
     pub(crate) tick: u64,
     pub(crate) extensions: Option<std::sync::Arc<crate::extension::status::ExtensionRegistry>>,
     pub(crate) mcp_loading: usize,
+    pub(crate) mcp_hub: Option<std::sync::Arc<crate::mcp::McpHub>>,
     /// The bonsai in the empty todo sidebar. Fully grown at startup; `/bonsai`
     /// replants the tree and replays the growth.
     pub(crate) sidebar_bonsai: crate::tui::widgets::bonsai::BonsaiGrowth,
@@ -538,6 +539,7 @@ impl AppState {
             tick: 0,
             extensions: None,
             mcp_loading: 0,
+            mcp_hub: None,
             sidebar_bonsai: crate::tui::widgets::bonsai::BonsaiGrowth::sprout(),
             copy_notice: None,
             session_toast: None,
@@ -940,6 +942,7 @@ impl AppState {
     /// state without writing a mirror goes stale for at most one turn instead
     /// of forever.
     pub(crate) fn refresh_agent_mirrors(&mut self, agent: &crate::agent::Agent) {
+        self.mcp_hub = agent.mcp_hub().cloned();
         self.extensions = Some(agent.extensions().clone());
         self.mcp_loading = agent.extensions().loading_mcp_count();
         self.modes.smol_mode = agent.smol_mode();
@@ -1288,6 +1291,14 @@ impl AppState {
                     });
                 }
             }
+            RuntimeEvent::McpPromptDraft { generation, text } => {
+                if generation == self.command_generation
+                    && matches!(self.task_state, TaskState::Idle)
+                    && self.input().is_empty()
+                {
+                    self.composer.replace_text_keep_chips(text);
+                }
+            }
             RuntimeEvent::CommandFinished(event) => match *event {
                 CommandOutcomeEvent::Applied {
                     generation,
@@ -1593,6 +1604,27 @@ mod tests {
             "workspace".to_string(),
             None,
         )
+    }
+
+    #[test]
+    fn mcp_prompt_draft_requires_current_command_and_an_empty_idle_composer() {
+        let mut state = app();
+        let event = |generation| {
+            AppAction::Runtime(RuntimeEvent::McpPromptDraft {
+                generation,
+                text: "Review this template".into(),
+            })
+        };
+        state.reduce(event(1));
+        assert!(state.input().is_empty());
+        state
+            .composer
+            .replace_text_keep_chips("still typing".into());
+        state.reduce(event(0));
+        assert_eq!(state.input(), "still typing");
+        state.composer.replace_text_keep_chips(String::new());
+        state.reduce(event(0));
+        assert_eq!(state.input(), "Review this template");
     }
 
     #[test]

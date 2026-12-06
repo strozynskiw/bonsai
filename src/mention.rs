@@ -123,6 +123,9 @@ async fn expand_mentions_for_context_inner(
     let mut total_file_bytes = 0usize;
 
     for mention in mentions {
+        if !qualified_mentions(&mention.raw).is_empty() {
+            continue;
+        }
         // Absolute directory attachments are handled by the Plan turn, outside
         // the inline workspace expansion and its editable-file evidence.
         if mention.raw.starts_with("@{")
@@ -214,6 +217,29 @@ pub(crate) fn external_directory_mentions(text: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Qualified MCP references, parsed without filesystem access. Preserve the
+/// resource URI verbatim, including its scheme, query, colons and fragments.
+pub(crate) fn qualified_mentions(text: &str) -> Vec<(String, String, String)> {
+    parse_mentions(text)
+        .0
+        .into_iter()
+        .filter_map(|mention| {
+            let (server, uri) = qualified_reference(&mention.path)?;
+            Some((mention.raw, server.to_string(), uri.to_string()))
+        })
+        .collect()
+}
+
+fn qualified_reference(path: &str) -> Option<(&str, &str)> {
+    let (server, uri) = path.split_once(':')?;
+    (!server.is_empty()
+        && server
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        && uri.contains(':'))
+    .then_some((server, uri))
+}
+
 fn parse_mentions(text: &str) -> (Vec<ParsedMention>, Vec<String>) {
     let chars: Vec<char> = text.chars().collect();
     let mut mentions = Vec::new();
@@ -248,7 +274,19 @@ fn parse_mentions(text: &str) -> (Vec<ParsedMention>, Vec<String>) {
             continue;
         }
 
-        let end = next_mention_token_end(&chars, idx + 1);
+        let mut uri_end = idx + 1;
+        while uri_end < chars.len()
+            && !chars[uri_end].is_whitespace()
+            && !matches!(chars[uri_end], ')' | ']' | '}' | '>' | '"' | '\'' | '`')
+        {
+            uri_end += 1;
+        }
+        let candidate: String = chars[idx + 1..uri_end].iter().collect();
+        let end = if qualified_reference(&candidate).is_some() {
+            uri_end
+        } else {
+            next_mention_token_end(&chars, idx + 1)
+        };
         if end == idx + 1 {
             warnings.push("@: empty mention ignored".to_string());
             idx += 1;
@@ -659,4 +697,22 @@ fn format_mention_context(text: &str, expansion: &MentionExpansion) -> String {
         expanded.push_str(section);
     }
     expanded
+}
+
+#[cfg(test)]
+mod mcp_mention_tests {
+    use super::*;
+    #[test]
+    fn qualified_uris_preserve_colons_queries_and_braced_spaces() {
+        let mentions = qualified_mentions(
+            "Read @docs:data://x?a=1,b=2;next=yes#part and @{docs:data://a path}",
+        );
+        assert_eq!(mentions.len(), 2);
+        assert_eq!(mentions[0].2, "data://x?a=1,b=2;next=yes#part");
+        assert_eq!(mentions[1].2, "data://a path");
+        assert_eq!(
+            parse_mentions("Read @README.md: now").0[0].path,
+            "README.md"
+        );
+    }
 }

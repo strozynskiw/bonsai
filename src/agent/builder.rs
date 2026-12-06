@@ -80,8 +80,9 @@ impl Agent {
             }
         }
         for name in source.names() {
-            if crate::extension::is_mcp_wire_name(name)
-                && let Some(tool) = source.get(name)
+            if crate::extension::is_mcp_wire_name(&name)
+                && !source.is_live_extension(&name)
+                && let Some(tool) = source.get(&name)
             {
                 registry.register(tool);
             }
@@ -313,6 +314,7 @@ impl Agent {
             tool_origin: builder.tool_origin,
             config: builder.config,
             mcp_hub: builder.mcp_hub,
+            input_cancellation: None,
             extensions: builder.extensions,
             hooks: builder.hooks,
             verification: VerificationState {

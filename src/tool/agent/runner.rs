@@ -830,7 +830,7 @@ fn default_subagent_registry_factory(project_root: PathBuf) -> SubagentToolRegis
                 )));
                 continue;
             }
-            let Some(tool) = registry.get(name) else {
+            let Some(tool) = registry.get(&name) else {
                 return Err(anyhow!(
                     "subagent registry entry '{name}' disappeared while preparing a run"
                 ));

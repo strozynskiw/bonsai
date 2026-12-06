@@ -1,16 +1,31 @@
-//! One-time publication of MCP inventories without mutable tool registries.
-use std::sync::{Arc, OnceLock};
+//! Versioned MCP publication with immutable per-turn dispatch snapshots.
+use std::sync::{Arc, RwLock};
 
 use super::{Tool, ToolRegistry};
 
 type ToolFilter = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-/// Each configured server publishes exactly one immutable inventory. Missing
+/// Each configured server publishes immutable inventories. Missing
 /// inventories contribute no schemas and cannot dispatch any tool calls.
 #[derive(Default)]
 pub(crate) struct DeferredTools {
-    pub(crate) servers: Vec<Arc<OnceLock<ToolRegistry>>>,
+    pub(crate) servers: Vec<Arc<ToolPublication>>,
     pub(crate) extensions: Option<Arc<crate::extension::status::ExtensionRegistry>>,
+}
+
+/// An independently replaceable server inventory. Readers clone its Arc under
+/// a short lock; no lock is held during model calls or transport work.
+#[derive(Default)]
+pub(crate) struct ToolPublication(RwLock<Option<Arc<ToolRegistry>>>);
+impl ToolPublication {
+    pub(crate) fn get(&self) -> Option<Arc<ToolRegistry>> {
+        self.0.read().ok().and_then(|current| current.clone())
+    }
+    pub(crate) fn set(&self, registry: ToolRegistry) -> Result<(), ()> {
+        let mut current = self.0.write().map_err(|_| ())?;
+        *current = Some(Arc::new(registry));
+        Ok(())
+    }
 }
 
 impl std::fmt::Debug for DeferredTools {
@@ -45,12 +60,12 @@ impl DeferredView {
         }
     }
 
-    pub(super) fn names(&self) -> impl Iterator<Item = &str> {
+    pub(super) fn names(&self) -> impl Iterator<Item = String> {
         self.source
             .servers
             .iter()
             .filter_map(|slot| slot.get())
-            .flat_map(|registry| registry.order.iter().map(String::as_str))
+            .flat_map(|registry| registry.order.clone())
             .filter(|name| (self.keep)(name))
     }
 
@@ -64,6 +79,10 @@ impl DeferredView {
 }
 
 impl ToolRegistry {
+    pub(crate) fn is_live_extension(&self, name: &str) -> bool {
+        !self.tools.contains_key(name) && self.deferred_tool(name).is_some()
+    }
+
     /// Whether an extension inventory is still unpublished. Explicit MCP
     /// delegations wait rather than launching with silently missing grants.
     pub(crate) fn extensions_loading(&self) -> bool {
@@ -194,8 +213,8 @@ mod tests {
 
     #[test]
     fn publications_are_unavailable_until_ready_and_snapshots_stay_frozen() {
-        let a = Arc::new(OnceLock::new());
-        let b = Arc::new(OnceLock::new());
+        let a = Arc::new(ToolPublication::default());
+        let b = Arc::new(ToolPublication::default());
         let source = Arc::new(DeferredTools {
             servers: vec![a.clone(), b.clone()],
             ..DeferredTools::default()
@@ -222,11 +241,17 @@ mod tests {
         assert!(middle.get("mcp__a__echo").is_none());
         assert!(Arc::ptr_eq(&ready, &base.snapshot_extensions()));
         assert_eq!(ready.to_openai_tools().len(), 3);
+        assert!(a.set(registry(&["mcp__a__replacement"])).is_ok());
+        let updated = base.snapshot_extensions();
+        assert!(updated.get("mcp__a__echo").is_none());
+        assert!(updated.get("mcp__a__replacement").is_some());
+        assert!(ready.get("mcp__a__echo").is_some());
+        assert_ne!(ready.cache_key(), updated.cache_key());
     }
 
     #[test]
     fn projections_preserve_pending_tools_without_widening_scope() {
-        let slot = Arc::new(OnceLock::new());
+        let slot = Arc::new(ToolPublication::default());
         let mut base = registry(&["read", "bash"]);
         base.set_deferred_tools(Arc::new(DeferredTools {
             servers: vec![slot.clone()],

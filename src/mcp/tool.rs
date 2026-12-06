@@ -121,7 +121,8 @@ impl Tool for McpTool {
             .await?;
         let connection = self.handle.connection_for_tool().await?;
         // A user can disable the server while an approval prompt is open.
-        self.handle.ensure_active()?;
+        self.handle
+            .ensure_tool_current(&self.remote_name, &self.schema, &connection)?;
         let result = connection
             .call_tool(
                 &self.remote_name,

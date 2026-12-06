@@ -40,6 +40,13 @@ fn object_schema() -> serde_json::Map<String, serde_json::Value> {
 }
 
 impl ServerHandler for FakeServer {
+    fn get_info(&self) -> rmcp::model::ServerConfig {
+        rmcp::model::ServerConfig::new(
+            rmcp::model::ServerCapabilities::builder()
+                .enable_tools()
+                .build(),
+        )
+    }
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
@@ -91,8 +98,11 @@ pub(crate) async fn spawn_fake_server() -> McpConnection {
             .expect("fake server handshake");
         let _ = running.waiting().await;
     });
-    let peer: RunningService<RoleClient, ()> =
-        ().serve(client_io).await.expect("fake client handshake");
+    let peer: RunningService<RoleClient, super::client::McpClient> =
+        super::client::McpClient::default()
+            .serve(client_io)
+            .await
+            .expect("fake client handshake");
     McpConnection::from_peer(peer)
 }
 
@@ -158,6 +168,7 @@ pub(crate) async fn register_fake_server(
         fake_server_config(declared, allow_tools),
         ConfigSource::Project,
         McpRuntime {
+            changes: tokio::sync::watch::channel(0).0,
             gate,
             extensions,
             sandbox: crate::sandbox::CommandSandbox::disabled(),

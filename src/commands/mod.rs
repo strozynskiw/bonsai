@@ -119,6 +119,8 @@ pub struct CommandMessage {
 
 #[derive(Debug, Default)]
 pub struct CommandOutcome {
+    /// A remote prompt expansion for explicit review/submission by the user.
+    pub mcp_prompt_draft: Option<String>,
     pub quit: bool,
     pub clear_transcript: bool,
     pub messages: Vec<CommandMessage>,

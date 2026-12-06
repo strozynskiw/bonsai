@@ -767,7 +767,7 @@ impl SubagentToolRunDeps {
         isolated.set_authorization_ledger(self.authorization_ledger.clone());
         for name in source.names() {
             isolated.register(self.tool_for_run(
-                name,
+                &name,
                 source,
                 runtime.clone(),
                 read_tracker.clone(),
@@ -888,9 +888,9 @@ mod tests {
 
     fn assert_profile_contract(profile: ToolProfile, registry: &ToolRegistry) {
         for name in registry.names() {
-            let descriptor = descriptor_for(profile, name)
+            let descriptor = descriptor_for(profile, &name)
                 .unwrap_or_else(|| panic!("missing {profile:?} descriptor for {name}"));
-            let tool = registry.get(name).expect("registered tool must resolve");
+            let tool = registry.get(&name).expect("registered tool must resolve");
             assert_eq!(tool.effect_policy(), descriptor.effect, "effect for {name}");
             assert_eq!(
                 tool.parallel_policy(),
@@ -1197,7 +1197,7 @@ mod tests {
         assert!(planning.get("memory_write").is_some());
         assert!(smol.get("memory_write").is_none());
         // Appended at planning's tail: the byte-stable seam for prompt caching.
-        assert_eq!(planning.names().last(), Some("memory_write"));
+        assert_eq!(planning.names().last().as_deref(), Some("memory_write"));
         // No episode store → no recall anywhere, and the tail is unchanged.
         assert!(coding.get("recall").is_none());
         assert!(planning.get("recall").is_none());
@@ -1259,8 +1259,8 @@ mod tests {
 
         // Recall rides both conversational registries at their byte-stable
         // tails; SMOL deliberately stays without it in v1.
-        assert_eq!(coding.names().last(), Some("recall"));
-        assert_eq!(planning.names().last(), Some("recall"));
+        assert_eq!(coding.names().last().as_deref(), Some("recall"));
+        assert_eq!(planning.names().last().as_deref(), Some("recall"));
         assert!(smol.get("recall").is_none());
     }
 
@@ -1476,7 +1476,7 @@ mod tests {
             !runner
                 .read_only_registry()
                 .names()
-                .any(crate::extension::is_mcp_wire_name),
+                .any(|name| crate::extension::is_mcp_wire_name(&name)),
             "built-ins and unscoped custom agents must not inherit MCP tools"
         );
         let agent = coding.get("agent").expect("agent tool is registered");
@@ -1502,7 +1502,7 @@ mod tests {
             // Extensions sit after the built-ins: the byte-stable prompt-cache
             // seam. (An `AfterExtensions` addition such as episode recall would
             // follow it; this session has none configured.)
-            let names: Vec<&str> = registry.names().collect();
+            let names: Vec<String> = registry.names().collect();
             let first_mcp = names
                 .iter()
                 .position(|name| name.starts_with("mcp__"))

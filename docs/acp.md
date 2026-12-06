@@ -80,7 +80,7 @@ ceiling returns `-32602`.
 
 | ACP | bonsai |
 | --- | --- |
-| `initialize` | Protocol v1; `loadSession: true`; prompt capabilities `embeddedContext: true`, `image: false`, `audio: false`; MCP `http: false`, `sse: false`; session capabilities `list`; no auth methods. |
+| `initialize` | Protocol v1; `loadSession: true`; prompt capabilities `embeddedContext: true`, `image: false`, `audio: false`; MCP `http: true`, `sse: false`; session capabilities `list`; no auth methods. |
 | `session/new` | Controller `create` + `resume`: a durable session row and an execution claim, with no model call. The session id is bonsai's numeric session id as a string. The response carries the `model` config option (also on `session/load`). |
 | `session/load` | Controller `resume` of a session in the same workspace, then the durable transcript is replayed as `session/update` (user, assistant and thought chunks, and finished tool calls with their diffs) before the response. |
 | `session/list` | The workspace's sessions, newest first, as the TUI's resume list shows them (up to 200, one page). Title is the session summary or its latest prompt. A client `cwd` follows the same trust rule as `session/new`; without one, the launch directory is listed. This is Zed's thread history. |
@@ -114,12 +114,21 @@ Prompt content: text blocks are concatenated. `resource_link` blocks become `@ur
 mentions. Embedded text resources are inlined as fenced blocks labeled with their
 URI. Images, audio and binary resources are refused with `-32602`.
 
-**Client-supplied MCP servers are rejected.** A `session/new` or `session/load`
-with a non-empty `mcpServers` fails with `-32602`. Starting processes the client
-chose, under bonsai's authority, needs a trust model that does not exist yet.
-Configure MCP servers in bonsai instead (see [MCP servers](mcp.md)). If Zed has
-context servers configured, they are sent with every new thread, so remove them
-from Zed while using bonsai.
+**Editor MCP entries reference approved Bonsai configuration.** `session/new`
+and `session/load` accept `mcpServers` only when each entry uniquely matches an
+enabled server already allowed by Bonsai's global or trusted project config.
+Stdio requires the same resolved executable and exact arguments; HTTP requires
+the complete configured URL. Supplied environment variables and headers must
+already exist with identical values in that configuration. Entries cannot
+change credentials, working directories, tool allowlists or permissions. Bonsai
+uses its configured server identity and runtime, even if the editor names it
+differently. Unknown, changed, disabled or ambiguous entries fail with `-32602`
+before starting a runtime. Legacy SSE entries remain unsupported.
+
+Resource mentions (`@server:uri`) use the same untrusted attachment path as the
+TUI. MCP prompt templates appear in `available_commands_update`, including live
+catalog changes. `/mcp:<server>:<prompt>` returns a preview without calling the
+model; submit the reviewed text in a subsequent prompt. See [MCP servers](mcp.md).
 
 ## Event mapping
 
@@ -193,7 +202,7 @@ them.
   **multi-select questions**.
 - **Retraction of discarded attempts**: text already streamed from a failed
   provider attempt stays in the thread.
-- **Images and audio** in prompts, and **client-supplied MCP servers**.
+- **Images and audio** in prompts, and unconfigured editor MCP servers.
 - **Client file system and terminal**: bonsai uses its own sandboxed tools and
   never calls `fs/*` or `terminal/*`. Unsaved editor buffers are not visible to it.
 

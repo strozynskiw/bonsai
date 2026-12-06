@@ -13,7 +13,7 @@ use crate::mcp::{
 };
 use crate::session::CredentialPersistence;
 
-pub(crate) const MCP_USAGE: &str = "Usage: /mcp [tools <server> | enable <server> | disable <server> [--session] | reload <server> | revoke <server> | auth <server> [file|keyring|session] | callback <server> <redirect-url>]";
+pub(crate) const MCP_USAGE: &str = "Usage: /mcp [tools <server> | resources <server> | prompts <server> | enable <server> | disable <server> [--session] | reload <server> | revoke <server> | auth <server> [file|keyring|session] | callback <server> <redirect-url>]";
 
 /// Cap for one rendered description line; the stored first line is complete.
 const TOOL_DESCRIPTION_MAX: usize = 100;
@@ -32,6 +32,8 @@ pub(crate) struct McpSurface<'a> {
 pub(crate) enum McpCommandRequest {
     View,
     Tools(String),
+    Resources(String),
+    Prompts(String),
     Enable(String),
     Disable {
         server: String,
@@ -55,6 +57,8 @@ pub(crate) fn parse_mcp_command(input: &str) -> Result<McpCommandRequest, String
     let args = super::command_args(input, "/mcp", MCP_USAGE)?;
     match args.as_slice() {
         [] => Ok(McpCommandRequest::View),
+        ["resources", server] => Ok(McpCommandRequest::Resources((*server).to_string())),
+        ["prompts", server] => Ok(McpCommandRequest::Prompts((*server).to_string())),
         ["tools", server] => Ok(McpCommandRequest::Tools((*server).to_string())),
         ["enable", server] => Ok(McpCommandRequest::Enable((*server).to_string())),
         ["disable", server] => Ok(McpCommandRequest::Disable {
@@ -196,6 +200,16 @@ pub(crate) async fn apply_mcp_command(
     match request {
         McpCommandRequest::View => Ok(format_mcp_view(extensions)),
         McpCommandRequest::Tools(server) => format_mcp_tools_view(&server, extensions),
+        McpCommandRequest::Resources(server) => hub
+            .ok_or("MCP unavailable")?
+            .resources(&server)
+            .await
+            .map_err(|error| error.to_string()),
+        McpCommandRequest::Prompts(server) => hub
+            .ok_or("MCP unavailable")?
+            .prompts(&server)
+            .await
+            .map_err(|error| error.to_string()),
         McpCommandRequest::Enable(_) | McpCommandRequest::Disable { .. }
             if hub.is_none() && known_server_names(extensions).is_empty() =>
         {

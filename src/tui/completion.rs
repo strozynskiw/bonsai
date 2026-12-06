@@ -21,6 +21,34 @@ pub struct Completion {
 
 pub fn compute_completion(app: &AppState) -> Option<Completion> {
     let buffer = app.input();
+    if let Some(token) = mention_token_at(buffer, app.composer.cursor)
+        && let Some(hub) = &app.mcp_hub
+    {
+        let prefix = format!("@{}", token.query);
+        let resources = hub.resource_candidates();
+        let candidates = resources
+            .into_iter()
+            .filter_map(|(server, uri, name)| {
+                let label = format!("@{server}:{uri}");
+                label
+                    .starts_with(&prefix)
+                    .then_some((format!("@{{{server}:{uri}}}"), name))
+            })
+            .take(MAX_COMPLETION_CANDIDATES)
+            .collect::<Vec<_>>();
+        if let Some((replacement, _)) = candidates.first() {
+            return Some(Completion {
+                replacement: replacement.clone(),
+                replacement_range: Some((token.start, token.end)),
+                hidden: 0,
+                candidates: candidates
+                    .into_iter()
+                    .map(|(label, description)| CompletionCandidate::Command { label, description })
+                    .collect(),
+            });
+        }
+    }
+
     if !buffer.starts_with('/')
         && let Some(token) = mention_token_at(buffer, app.composer.cursor)
     {
@@ -82,6 +110,17 @@ fn command_entries(app: &AppState) -> Vec<CommandEntry> {
             description,
         }
     }));
+    if let Some(hub) = &app.mcp_hub {
+        entries.extend(
+            hub.prompt_candidates()
+                .into_iter()
+                .map(|(name, description)| CommandEntry {
+                    name,
+                    preview: description.clone(),
+                    description,
+                }),
+        );
+    }
     entries
 }
 
@@ -623,6 +662,38 @@ fn mention_token_at(buffer: &str, cursor: usize) -> Option<MentionToken> {
         text_bounds::grapheme_index_after_byte(buffer, byte)
     };
 
+    // A qualified MCP URI keeps colons and query punctuation, unlike a local
+    // file token. Partial URIs also complete immediately after the server colon.
+    let uri_boundary = |ch: char| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                '(' | '[' | '{' | ')' | ']' | '}' | '<' | '>' | '"' | '\'' | '`'
+            )
+    };
+    let mut uri_start = cursor;
+    while uri_start > 0 && !uri_boundary(chars[uri_start - 1]) {
+        uri_start -= 1;
+    }
+    let mut uri_end = cursor;
+    while uri_end < chars.len() && !uri_boundary(chars[uri_end]) {
+        uri_end += 1;
+    }
+    let raw: String = chars[uri_start..uri_end].iter().collect();
+    if let Some(query) = raw.strip_prefix('@')
+        && let Some((server, _)) = query.split_once(':')
+        && !server.is_empty()
+        && server
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+    {
+        return Some(MentionToken {
+            start: to_grapheme(uri_start),
+            end: to_grapheme(uri_end),
+            query: query.to_string(),
+        });
+    }
+
     let mut braced_match = None;
     let mut idx = 0usize;
     while idx + 1 < chars.len() {
@@ -729,6 +800,19 @@ mod tests {
         app.composer.set_text(input.to_string());
         app.provider_choices = provider_options();
         app
+    }
+
+    #[tokio::test]
+    async fn mcp_completion_uses_grapheme_ranges_and_live_prompt_names() {
+        let mut app = app_with_provider_choices("🦀 café @fixture:data://r");
+        app.mcp_hub = Some(crate::mcp::surface_tests::fixture_hub().await);
+        let completion = compute_completion(&app).unwrap();
+        assert_eq!(completion.replacement, "@{fixture:data://resource/0}");
+        assert_eq!(completion.replacement_range, Some((7, 24)));
+        app.composer.set_text("/mcp:fixture:".into());
+        assert!(compute_completion(&app).unwrap().candidates.iter().any(|candidate| {
+            matches!(candidate, CompletionCandidate::Command { label, .. } if label == "/mcp:fixture:review")
+        }));
     }
 
     #[test]

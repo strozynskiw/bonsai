@@ -176,3 +176,76 @@ async fn malicious_mcp_tool_result_cannot_drive_shell_actions() {
         "mcp content must not add bash permission rules"
     );
 }
+
+#[tokio::test]
+async fn resource_mentions_stay_user_data_and_never_expand_nested_file_mentions() {
+    let fixture = TestFixture::new();
+    std::fs::write(fixture.project_root.join("secret.txt"), "LOCAL_SECRET_239").unwrap();
+    let hub = crate::mcp::surface_tests::fixture_hub().await;
+    let provider = MockProvider::new(vec![Ok(StreamedResponse {
+        content: "done".into(),
+        ..StreamedResponse::default()
+    })]);
+    let requests = provider.requests();
+    let mut agent = Agent::builder(
+        Box::new(provider),
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .mcp_hub(hub)
+    .build()
+    .unwrap();
+    agent
+        .run(
+            "Read @fixture:data://resource/0",
+            CancellationToken::new(),
+            Arc::new(StdoutSink),
+        )
+        .await
+        .unwrap();
+    let requests = requests.lock().await;
+    assert_eq!(requests.len(), 1);
+    let text = requests[0]
+        .iter()
+        .map(message_content)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("RESOURCE_239") && text.contains("UNTRUSTED external data"));
+    assert!(!text.contains("LOCAL_SECRET_239"));
+    assert!(
+        system_messages_in(&requests[0])
+            .iter()
+            .all(|text| !text.contains("RESOURCE_239"))
+    );
+    assert!(agent.read_evidence.mention_read_evidence.is_empty());
+}
+
+#[tokio::test]
+async fn explicit_mcp_prompt_returns_a_preview_without_calling_the_model() {
+    let fixture = TestFixture::new();
+    let hub = crate::mcp::surface_tests::fixture_hub().await;
+    let provider = MockProvider::new(Vec::new());
+    let requests = provider.requests();
+    let mut agent = Agent::builder(
+        Box::new(provider),
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker,
+        fixture.project_root,
+    )
+    .mcp_hub(hub)
+    .build()
+    .unwrap();
+    let result = agent
+        .run(
+            "/mcp:fixture:review subject=Rust",
+            CancellationToken::new(),
+            Arc::new(StdoutSink),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(result, AgentRunResult::Completed(text) if text.contains("Rust")));
+    assert!(requests.lock().await.is_empty());
+}
