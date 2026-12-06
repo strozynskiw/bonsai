@@ -268,7 +268,7 @@ display_name = "{name}"
 /// sampling never includes this test driver's parser or accumulated ANSI bytes.
 struct Tui {
     _master: Box<dyn portable_pty::MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer: SharedWriter,
     killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
     status: mpsc::Receiver<std::io::Result<portable_pty::ExitStatus>>,
     reader: Option<std::thread::JoinHandle<std::io::Result<()>>>,
@@ -317,7 +317,8 @@ impl Tui {
         command.env("OPENAI_COMPATIBLE_API_KEY", "performance-test");
         command.arg("--reduced-motion");
         let mut reader = pair.master.try_clone_reader()?;
-        let writer = pair.master.take_writer()?;
+        let writer = SharedWriter::new(pair.master.take_writer()?);
+        let mut query_writer = writer.clone();
         let mut child = pair.slave.spawn_command(command)?;
         let Some(pid) = child.process_id() else {
             let _ = child.kill();
@@ -342,14 +343,18 @@ impl Tui {
         )));
         let capture = screen.clone();
         let reader = std::thread::spawn(move || {
+            let mut queries = TerminalQueries::default();
             let mut chunk = [0; 8192];
             loop {
                 match reader.read(&mut chunk) {
                     Ok(0) => return Ok(()),
-                    Ok(read) => capture
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .process(&chunk[..read]),
+                    Ok(read) => {
+                        queries.reply(&chunk[..read], &mut query_writer)?;
+                        capture
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .process(&chunk[..read]);
+                    }
                     Err(error) if error.raw_os_error() == Some(5) => return Ok(()),
                     Err(error) => return Err(error),
                 }

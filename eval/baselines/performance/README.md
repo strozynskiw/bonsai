@@ -39,7 +39,11 @@ growth and cache reuse, and deterministic representative-task token cost. Noisy 
 metrics fail only when both their relative and absolute material margins are crossed;
 deterministic token, cache, and cost metrics use tighter margins.
 
-Schema 2 also records paired long-session samples. The real TUI completes one
+Schema 3 records paired long-session samples and uses a responsive VT100
+emulator for first-frame timing. Earlier reports included a two-second
+keyboard-capability timeout caused by a silent PTY; they are not comparable.
+The emulator replies to primary device attributes without claiming enhanced
+keyboard support. The real TUI completes one
 scripted provider turn, then accepts 2,000 rejected local provider selections.
 Eight existing connections receive fixed 768-byte Markdown display labels, making each
 rejection list several KiB of available providers from a short command, without
@@ -90,3 +94,32 @@ native run is reviewed. Paired measurements are still recorded on every target. 
 measures the exact binary it publishes; RC qualification
 then proves the archived binary has the report's SHA-256 and size. Local reruns against a
 downloaded binary are diagnostic and do not replace that hosted-runner evidence.
+
+The separately runnable `startup::warm_startup_budget` case records warm TUI
+first-frame latency and a warm ACP `session/new` response over real stdio.
+Both p95 values must be at most 500 ms on the pinned native runner. It writes
+`<report-stem>.startup.performance.json` with the binary and runner identities
+and raw samples. The default budget is 500 ms; `BONSAI_PERF_STARTUP_BUDGET_MS`
+can name a runner-qualified budget in milliseconds. Shared release hosts set it
+to `record` to collect per-target evidence until qualified; a missing setting
+still enforces 500 ms, and malformed or zero budgets fail closed. Release CI
+runs the startup case alongside the full memory baseline.
+For short local profiling (without the long-session workload):
+
+```sh
+BONSAI_PERF_BINARY=target/release/bonsai-shipping \
+BONSAI_PERF_REPORT=target/perf/local.json \
+BONSAI_PERF_STARTUP_BUDGET_MS=500 \
+BONSAI_PERF_SAMPLES=5 \
+BONSAI_PERF_RUNNER_CLASS=local-native \
+cargo test --release --locked --test performance_baseline \
+  startup::warm_startup_budget -- --exact --ignored --nocapture
+```
+
+Startup stages are logged under `bonsai::startup` (storage, local catalog,
+provider session, policy/config, project context, MCP, tools/provider, agent,
+session hooks, terminal setup and first frame). Each line gives the stage,
+scope-total and process-total milliseconds; it contains no prompt or credentials.
+Use `BONSAI_LOG=info` and the session log to find a slow stage before changing
+budgets. The TUI first-frame event's `process_ms` includes process initialization;
+the ACP `session/new` event's `total_ms` covers that request's session creation.

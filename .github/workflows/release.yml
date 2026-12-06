@@ -133,6 +133,9 @@ jobs:
           BONSAI_PERF_REPORT: dist/bonsai-${{ github.ref_name }}-${{ matrix.target }}.performance.json
           BONSAI_PERF_SAMPLES: "5"
           BONSAI_PERF_LONG_SESSION_SAMPLES: "3"
+          # Qualify the 500 ms bar on a pinned development runner; shared
+          # release hosts record timings for per-target baseline review.
+          BONSAI_PERF_STARTUP_BUDGET_MS: "record"
           BONSAI_PERF_RUNNER_CLASS: ${{ matrix.runner_class }}
           PERFORMANCE_BASELINE: eval/baselines/performance/${{ matrix.target }}.json
         run: |
@@ -144,8 +147,9 @@ jobs:
           fi
           cargo test --release --locked --target ${{ matrix.target }} \
             --test performance_baseline -- --ignored --nocapture --test-threads=1
-          report_name="bonsai-${{ github.ref_name }}-${{ matrix.target }}.performance.json"
-          (cd dist && shasum -a 256 "$report_name" > "$report_name.sha256")
+          (cd dist && for report_name in *.performance.json; do
+            shasum -a 256 "$report_name" > "$report_name.sha256"
+          done)
       - name: Upload performance evidence
         if: always()
         uses: actions/upload-artifact@v7

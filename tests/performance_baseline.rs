@@ -20,9 +20,14 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 #[path = "performance_baseline/long_session.rs"]
 mod long_session;
+#[path = "performance_baseline/startup.rs"]
+mod startup;
+#[path = "performance_baseline/terminal_emulator.rs"]
+mod terminal_emulator;
 use long_session::{LongSessionFixture, LongSessionSample};
+use terminal_emulator::{SharedWriter, TerminalQueries};
 
-const REPORT_SCHEMA_VERSION: u32 = 2;
+const REPORT_SCHEMA_VERSION: u32 = 3;
 const DEFAULT_SAMPLE_COUNT: usize = 5;
 const MIN_SAMPLE_COUNT: usize = 3;
 const MAX_SAMPLE_COUNT: usize = 30;
@@ -394,15 +399,18 @@ fn run_tui_measurement(
         .master
         .try_clone_reader()
         .context("clone PTY output reader")?;
-    let mut writer = pair.master.take_writer().context("open PTY input writer")?;
+    let mut writer = SharedWriter::new(pair.master.take_writer().context("open PTY input writer")?);
+    let mut query_writer = writer.clone();
     let output = Arc::new(Mutex::new(Vec::new()));
     let reader_output = output.clone();
     let reader_thread = std::thread::spawn(move || -> std::io::Result<()> {
+        let mut queries = TerminalQueries::default();
         let mut chunk = [0_u8; 4096];
         loop {
             match reader.read(&mut chunk) {
                 Ok(0) => return Ok(()),
                 Ok(read) => {
+                    queries.reply(&chunk[..read], &mut query_writer)?;
                     if let Ok(mut output) = reader_output.lock() {
                         output.extend_from_slice(&chunk[..read]);
                     }
@@ -471,6 +479,8 @@ fn configure_tui_command(command: &mut CommandBuilder, home: &Path, project: &Pa
     command.env("LC_ALL", "C");
     command.env("BONSAI_HOME", home.join("bonsai-home"));
     command.env("BONSAI_DOTENV", "0");
+    command.env("BONSAI_DISABLE_KEYRING", "1");
+    command.env("CODEX_HOME", home.join("codex"));
     command.env("BONSAI_DISABLE_MODELS_FETCH", "1");
     command.env("BONSAI_MEMORY_EMBEDDINGS", "off");
     command.env("BONSAI_EPISODES", "0");
@@ -1300,7 +1310,7 @@ fn sha256_file(path: &Path) -> Result<String> {
         .collect())
 }
 
-fn write_report_atomic(path: &Path, report: &PerformanceReport) -> Result<()> {
+fn write_report_atomic(path: &Path, report: &impl Serialize) -> Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
