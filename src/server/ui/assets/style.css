@@ -86,10 +86,29 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 
 .pending { padding: 0 max(24px, calc((100% - 720px) / 2)); display: flex; flex-direction: column; gap: 10px; }
 .prompt { border: 1px solid #3a4535; border-radius: 8px; background: var(--surface); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
-.prompt .title { font-weight: 500; }
-.prompt .detail { font-family: var(--mono); font-size: 13px; color: var(--text-2); white-space: pre-wrap; word-break: break-word; }
-.prompt .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.prompt .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.prompt .title { font-weight: 600; }
+.prompt .detail { color: var(--meta); font-size: 12.5px; }
+.prompt .question { color: var(--text-2); }
+.prompt .target { margin: 0; font-family: var(--mono); font-size: 13px; color: var(--text-2); white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow-y: auto; }
+.prompt .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .prompt .error { color: var(--error); font-size: 12.5px; }
+.prompt .error:empty { display: none; }
+.prompt .options { display: flex; flex-direction: column; gap: 4px; }
+.prompt .option { display: flex; align-items: baseline; gap: 10px; width: 100%; height: auto; min-height: 32px; padding: 6px 10px; text-align: left; border-color: var(--hairline); }
+.prompt .option:hover { border-color: var(--border); background: var(--surface-active); }
+.prompt .option .index { font-family: var(--mono); font-size: 12px; color: var(--meta); width: 1ch; flex: none; }
+.prompt .option .check { width: 10px; height: 10px; border-radius: 3px; border: 1px solid #4a5444; flex: none; align-self: center; }
+.prompt .option[aria-pressed="true"] .check { background: var(--accent); border-color: var(--accent); }
+.prompt .option-text { display: grid; grid-template-columns: minmax(8em, max-content) 1fr; gap: 14px; flex: 1; }
+.prompt .option-label { color: var(--text); }
+.prompt .option-desc { color: var(--meta); font-size: 13px; }
+.answered { color: var(--meta); font-size: 12.5px; }
+.reads > summary { font-size: 13px; }
+.reads-list { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 0 14px; }
+.link-bar { padding: 4px 20px; font-size: 12px; text-align: center; color: var(--bg); background: var(--attention); }
+.link-bar.updated { background: var(--surface-active); color: var(--muted); }
+.link-bar[hidden] { display: none; }
 .status-line { padding: 0 max(24px, calc((100% - 720px) / 2)) 6px; color: var(--meta); font-size: 12.5px; min-height: 0; }
 
 .composer { margin: 0 max(24px, calc((100% - 720px) / 2)) 18px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
@@ -99,6 +118,7 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .button { height: 32px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--border); background: none; color: var(--text-2); cursor: pointer; }
 .button.primary { border: 0; background: var(--accent); color: var(--bg); font-weight: 600; }
 .button.quiet { border: 0; color: var(--muted); }
+.button.quiet:hover:not(:disabled) { color: var(--text); }
 .button:disabled { opacity: .5; cursor: default; }
 :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 

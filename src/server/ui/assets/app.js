@@ -1,13 +1,14 @@
 // Entry point: connection, session selection, event stream, and render loop.
 import { Api, ApiError } from './api.js';
 import { readEvents } from './sse.js';
-import { applyEvent, applySnapshot, emptySession, isRunning } from './store.js';
-import { el, formatCost, formatTokens, renderContext, renderPending, renderTranscript } from './view.js';
+import { applyEvent, applySnapshot, emptySession, isRunning, recordAnswer } from './store.js';
+import { answeredLine, el, formatCost, formatTokens, renderContext, renderPending, renderTranscript } from './view.js';
 
 const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
 const dom = {
   title: $('session-title'),
   conn: $('conn'),
+  linkBar: $('link-bar'),
   usage: $('usage'),
   filter: /** @type {HTMLInputElement} */ ($('filter')),
   newSession: $('new-session'),
@@ -39,7 +40,15 @@ const state = {
   /** @type {AbortController|null} */ stream: null,
   /** @type {Map<string, {node: Element, version: number}>} */ cache: new Map(),
   pendingKey: '',
+  sessionsKey: '',
+  contextKey: '',
   scheduled: false,
+  hintLocked: false,
+  /** Set once the interrupt is accepted, cleared when the run ends. */
+  stopping: false,
+  /** 'live' | 'reconnecting' | 'updated' (SPEC §4.6). */
+  link: 'live',
+  /** @type {ReturnType<typeof setTimeout>|undefined} */ linkTimer: undefined,
 };
 
 // ---------------------------------------------------------------- render loop
@@ -75,16 +84,42 @@ function render() {
   }
   dom.statusLine.textContent = s?.status ?? '';
   const running = isRunning(s);
+  if (!running) state.stopping = false;
+  const offline = state.link === 'reconnecting';
+  dom.linkBar.hidden = state.link === 'live';
+  dom.linkBar.className = `link-bar ${state.link}`;
+  dom.linkBar.textContent = state.link === 'reconnecting' ? 'Reconnecting…' : 'Updated from server';
+  dom.pending.inert = offline;
   dom.stop.hidden = !running || state.readOnly;
-  dom.send.disabled = !s || state.readOnly;
+  dom.stop.disabled = state.stopping || offline;
+  dom.stop.textContent = state.stopping ? 'Stopping…' : 'Stop';
+  dom.send.disabled = !s || state.readOnly || offline;
   dom.message.disabled = !s || state.readOnly;
-  dom.hint.textContent = !running ? '' : s.goal && s.goal.state === 'active' ? 'Running — messages queue for the goal run' : 'Running — Stop to interrupt';
+  if (!state.hintLocked) {
+    dom.hint.textContent = !running || state.stopping
+      ? ''
+      : s.goal && s.goal.state === 'active'
+        ? 'Running — messages queue for the goal run'
+        : 'Running — ⌘. to stop';
+  }
   document.title = pending.length ? `(${pending.length}) bonsai` : 'bonsai';
-  renderContext(dom, s, { goal: goalAction });
+  // Rebuild the side panels only when what they show changed, so streaming
+  // does not churn their DOM (and screen readers) on every frame.
+  const contextKey = s
+    ? JSON.stringify([s.id, s.goal, s.goalElapsedMs, s.todos, s.usage, [...s.files]])
+    : '';
+  if (contextKey !== state.contextKey) {
+    state.contextKey = contextKey;
+    renderContext(dom, s, { goal: goalAction });
+  }
 }
 
 function renderSessions() {
   const query = dom.filter.value.trim().toLowerCase();
+  const s = state.session;
+  const key = JSON.stringify([query, state.sessions, s?.id, s?.pending.length ?? 0, isRunning(s)]);
+  if (key === state.sessionsKey) return;
+  state.sessionsKey = key;
   const rows = state.sessions
     .filter((id) => !query || `session ${id}`.includes(query))
     .map((id) => {
@@ -148,19 +183,31 @@ async function stream(id) {
   state.stream = controller;
   let lastEventId = null;
   let delay = 500;
+  let snapshots = 0;
   while (!controller.signal.aborted) {
     try {
       const body = await state.api.events(id, { lastEventId, signal: controller.signal });
       setConn('');
+      if (state.link === 'reconnecting') setLink('live');
       delay = 500;
       for await (const message of readEvents(body)) {
         if (controller.signal.aborted) return;
         if (message.id) lastEventId = message.id;
         const data = JSON.parse(message.data);
         if (message.event === 'snapshot') {
+          const scroll = dom.transcript.scrollTop;
           state.session = applySnapshot(state.session ?? emptySession(id), data);
           state.cache.clear();
+          state.pendingKey = '';
           dom.transcript.replaceChildren();
+          // A second snapshot on one stream is a resync: say so briefly and
+          // keep the reader where they were.
+          if (snapshots++ > 0) {
+            setLink('updated');
+            requestAnimationFrame(() => {
+              dom.transcript.scrollTop = scroll;
+            });
+          }
         } else if (message.event === 'event') {
           applyEvent(state.session, data);
         } else if (message.event === 'reset') {
@@ -185,7 +232,7 @@ async function stream(id) {
       }
     }
     if (controller.signal.aborted) return;
-    setConn('Reconnecting…');
+    setLink('reconnecting');
     await new Promise((resolve) => setTimeout(resolve, delay));
     delay = Math.min(delay * 2, 5000);
   }
@@ -195,10 +242,47 @@ function setConn(text) {
   dom.conn.textContent = text;
 }
 
+/** @param {'live'|'reconnecting'|'updated'} link */
+function setLink(link) {
+  clearTimeout(state.linkTimer);
+  state.link = link;
+  if (link === 'updated') {
+    state.linkTimer = setTimeout(() => setLink('live'), 2000);
+  }
+  schedule();
+}
+
 async function answer(request, value) {
   const s = state.session;
   if (!s?.runId) throw new Error('no_active_run');
   await state.api.answer(s.id, request.request_id, s.runId, value);
+  if (state.session === s) {
+    recordAnswer(s, request.request_id, answeredLine(request, value));
+    schedule();
+  }
+}
+
+async function stop() {
+  const s = state.session;
+  if (!s || !isRunning(s) || state.stopping || state.readOnly) return;
+  state.stopping = true;
+  schedule();
+  try {
+    await state.api.interrupt(s.id);
+  } catch (e) {
+    state.stopping = false;
+    flashHint(`Stop failed: ${e.code ?? e.message}`);
+  }
+}
+
+/** Shows a composer message that the render loop leaves alone for a while. */
+function flashHint(text) {
+  state.hintLocked = true;
+  dom.hint.textContent = text;
+  setTimeout(() => {
+    state.hintLocked = false;
+    schedule();
+  }, 4000);
 }
 
 async function goalAction(action) {
@@ -218,11 +302,10 @@ async function send() {
   try {
     await state.api.message(s.id, text);
     dom.message.value = '';
-    dom.hint.textContent = '';
   } catch (e) {
-    dom.hint.textContent = e.code === 'message_conflict' ? 'Agent is busy — stop it or wait' : `Not sent: ${e.code ?? e.message}`;
+    flashHint(e.code === 'message_conflict' ? 'Agent is busy — stop it or wait' : `Not sent: ${e.code ?? e.message}`);
   } finally {
-    dom.send.disabled = false;
+    schedule();
   }
 }
 
@@ -246,16 +329,11 @@ function wire() {
       send();
     }
   });
-  dom.stop.addEventListener('click', async () => {
-    if (!state.session) return;
-    dom.stop.disabled = true;
-    try {
-      await state.api.interrupt(state.session.id);
-      dom.hint.textContent = 'Stopping…';
-    } catch (e) {
-      dom.hint.textContent = `Stop failed: ${e.code ?? e.message}`;
-    } finally {
-      dom.stop.disabled = false;
+  dom.stop.addEventListener('click', stop);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === '.' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      stop();
     }
   });
   dom.newSession.addEventListener('click', async () => {

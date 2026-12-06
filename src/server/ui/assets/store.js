@@ -246,6 +246,10 @@ export function applyEvent(session, ev) {
       }
       break;
     case 'interaction_resolved':
+      if (session.pending.some((p) => p.request_id === ev.request_id) && !findAnswered(session, ev.request_id)) {
+        const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        push(session, 'answered', { requestId: ev.request_id, text: `Prompt closed · ${time}` });
+      }
       session.pending = session.pending.filter((p) => p.request_id !== ev.request_id);
       break;
     case 'lifecycle':
@@ -264,6 +268,26 @@ export function applyEvent(session, ev) {
       break;
   }
   return session;
+}
+
+function findAnswered(session, requestId) {
+  return session.items.find((item) => item.kind === 'answered' && item.requestId === requestId) ?? null;
+}
+
+/**
+ * Collapses an answered prompt into one transcript line. The resolution
+ * event may arrive before or after the answer's HTTP response; whichever
+ * comes second updates the same line.
+ */
+export function recordAnswer(session, requestId, text) {
+  session.pending = session.pending.filter((p) => p.request_id !== requestId);
+  const existing = findAnswered(session, requestId);
+  if (existing) {
+    existing.text = text;
+    touch(existing);
+  } else {
+    push(session, 'answered', { requestId, text });
+  }
 }
 
 /** True while a run is executing and can be interrupted. */

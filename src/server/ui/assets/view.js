@@ -23,6 +23,7 @@ export function renderTranscript(container, items, cache) {
     return false;
   }
   container.querySelector('.empty')?.remove();
+  items = groupReads(items);
   const keep = new Set(items.map((item) => item.key));
   for (const [key, entry] of cache) {
     if (!keep.has(key)) {
@@ -51,8 +52,83 @@ export function renderTranscript(container, items, cache) {
   return changed;
 }
 
+/** Tools that only look at the workspace; consecutive runs of them collapse
+ * into one summary line (ui-design/SPEC.md §5.2). */
+const READ_ONLY = {
+  read: ['read', 'file'],
+  read_region: ['read', 'file'],
+  read_symbol: ['read', 'symbol'],
+  read_docs: ['read', 'doc'],
+  project_info: ['read', 'project summary'],
+  glob: ['search', 'pattern'],
+  grep: ['search', 'pattern'],
+  symbol_search: ['search', 'symbol query'],
+  recall: ['recall', 'archived episode'],
+};
+
+const VERBS = { read: ['read', 'reading'], search: ['searched', 'searching'], recall: ['recalled', 'recalling'] };
+
+function isRead(item) {
+  return item.kind === 'tool' && !item.diff && Object.hasOwn(READ_ONLY, item.name) && item.status !== 'failed';
+}
+
+/** Replaces each run of two or more read-only tool items by one group item
+ * whose version changes whenever any member changes. */
+function groupReads(items) {
+  const out = [];
+  for (let i = 0; i < items.length; ) {
+    let j = i;
+    while (j < items.length && isRead(items[j])) j += 1;
+    if (j - i >= 2) {
+      const tools = items.slice(i, j);
+      out.push({ key: `reads-${tools[0].key}`, kind: 'reads', version: tools.map((t) => `${t.key}:${t.version}`).join(','), tools });
+      i = j;
+    } else {
+      out.push(items[i]);
+      i += 1;
+    }
+  }
+  return out;
+}
+
+function plural(n, noun) {
+  if (n === 1) return `1 ${noun}`;
+  return `${n} ${noun.endsWith('y') ? `${noun.slice(0, -1)}ies` : `${noun}s`}`;
+}
+
+/** "Read 2 files, searched 2 patterns", counted per verb and noun. */
+export function summarizeReads(tools) {
+  const running = tools.some((t) => t.status === 'running');
+  const counts = new Map();
+  for (const tool of tools) {
+    const [verb, noun] = READ_ONLY[tool.name];
+    const key = `${verb}|${noun}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const parts = [...counts].map(([key, n], index) => {
+    const [verb, noun] = key.split('|');
+    const word = VERBS[verb][running ? 1 : 0];
+    const cased = index === 0 ? word[0].toUpperCase() + word.slice(1) : word;
+    return `${cased} ${plural(n, noun)}`;
+  });
+  return `${parts.join(', ')}${running ? '…' : ''}`;
+}
+
+function renderReads(item) {
+  const details = el('details', 'item tool reads');
+  details.append(el('summary', '', `${summarizeReads(item.tools)} ›`));
+  const list = el('div', 'reads-list');
+  for (const tool of item.tools) list.append(renderTool(tool));
+  details.append(list);
+  return details;
+}
+
 function renderItem(item) {
   switch (item.kind) {
+    case 'reads':
+      return renderReads(item);
+    case 'answered':
+      return el('div', 'item answered', item.text);
     case 'user':
       return speaker('user', 'You', el('div', 'body', item.text + (item.queued ? ` · ${item.queued}` : '')));
     case 'assistant': {
@@ -167,17 +243,46 @@ export function renderPending(container, pending, onAnswer) {
 const DECISION_LABELS = {
   allow_once: 'Allow once',
   allow_matching: 'Allow matching',
-  allow_for_project: 'Allow for project',
-  allow_for_session: 'Allow for session',
-  deny_for_project: 'Deny for project',
+  allow_for_project: 'Always in this project',
+  allow_for_session: 'For this session',
+  deny_for_project: 'Never in this project',
   deny: 'Deny',
 };
 
+/** What the collapsed card says once the answer went through. */
+const DECISION_DONE = {
+  allow_once: 'Allowed once',
+  allow_matching: 'Allowed matching commands',
+  allow_for_project: 'Allowed in this project',
+  allow_for_session: 'Allowed for this session',
+  deny_for_project: 'Denied in this project',
+  deny: 'Denied',
+};
+
+/** The one line that replaces an answered prompt card in the transcript. */
+export function answeredLine(request, value, now = new Date()) {
+  const time = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (value.kind === 'question') {
+    if (!value.choices) return `Dismissed “${oneLine(request.header || request.prompt || 'question')}” · ${time}`;
+    const labels = value.choices.map((i) => request.options?.[i]?.label ?? `#${i + 1}`);
+    return `Answered ${labels.join(', ')} · ${time}`;
+  }
+  const target = promptTarget(request);
+  return `${DECISION_DONE[value.decision] ?? value.decision} · ${time}${target ? ` · ${oneLine(target)}` : ''}`;
+}
+
+function oneLine(text) {
+  const first = String(text).split('\n')[0];
+  return first.length > 72 ? `${first.slice(0, 72)}…` : first;
+}
+
 function renderPrompt(request, onAnswer) {
   const card = el('div', 'prompt');
+  card.setAttribute('role', 'group');
   const error = el('div', 'error');
   error.setAttribute('role', 'alert');
   const actions = el('div', 'actions');
+  /** @type {HTMLButtonElement[]} */
   const buttons = [];
   const answer = async (value) => {
     for (const b of buttons) b.disabled = true;
@@ -189,27 +294,78 @@ function renderPrompt(request, onAnswer) {
       for (const b of buttons) b.disabled = false;
     }
   };
-  const add = (label, value, primary) => {
-    const button = el('button', `button${primary ? ' primary' : ''}`, label);
-    button.type = 'button';
-    button.addEventListener('click', () => answer(value));
-    buttons.push(button);
-    actions.append(button);
+  const button = (label, style, onClick) => {
+    const b = /** @type {HTMLButtonElement} */ (el('button', `button ${style}`.trim(), label));
+    b.type = 'button';
+    b.addEventListener('click', onClick);
+    buttons.push(b);
+    return b;
   };
+
+  const title = promptTitle(request);
+  const head = el('div', 'head');
+  head.append(el('span', 'title', title));
+  const detail = promptDetail(request);
+  if (detail) head.append(el('span', 'detail', detail));
+  card.append(head);
+  card.setAttribute('aria-label', title);
+
   if (request.kind === 'question') {
-    card.append(el('div', 'title', request.header || 'Question'), el('div', '', request.prompt ?? ''));
-    (request.options ?? []).forEach((option, index) => add(option.label, { kind: 'question', choices: [index] }, index === 0));
-    add('Dismiss', { kind: 'question', choices: null }, false);
+    if (request.header && request.prompt) card.append(el('div', 'question', request.prompt));
+    const options = request.options ?? [];
+    const list = el('div', 'options');
+    if (request.multiple) {
+      const picked = new Set(options.flatMap((o, i) => (o.preselected ? [i] : [])));
+      const submit = button('Answer', 'primary', () => answer({ kind: 'question', choices: [...picked].sort((a, b) => a - b) }));
+      options.forEach((option, index) => {
+        const row = button('', 'option', () => {
+          if (picked.has(index)) picked.delete(index);
+          else picked.add(index);
+          row.setAttribute('aria-pressed', String(picked.has(index)));
+          submit.disabled = picked.size === 0;
+        });
+        row.setAttribute('aria-pressed', String(picked.has(index)));
+        row.append(el('span', 'check'), optionText(option));
+        list.append(row);
+      });
+      submit.disabled = picked.size === 0;
+      card.append(list);
+      actions.append(submit);
+    } else {
+      options.forEach((option, index) => {
+        const row = button('', 'option', () => answer({ kind: 'question', choices: [index] }));
+        row.append(el('span', 'index', String(index + 1)), optionText(option));
+        list.append(row);
+      });
+      card.append(list);
+    }
+    actions.append(button('Dismiss', 'quiet', () => answer({ kind: 'question', choices: null })));
   } else {
+    const target = promptTarget(request);
+    if (target) card.append(el('pre', 'target', target));
     const kind = request.kind === 'sandbox' ? 'sandbox' : 'permission';
-    card.append(el('div', 'title', promptTitle(request)), el('div', 'detail', promptDetail(request)));
-    (request.decisions ?? []).forEach((decision, index) =>
-      add(DECISION_LABELS[decision] ?? decision, { kind, decision }, index === 0),
-    );
+    const decisions = request.decisions ?? [];
+    decisions
+      .filter((d) => !d.startsWith('deny'))
+      .forEach((decision, index) =>
+        actions.append(button(DECISION_LABELS[decision] ?? decision, index === 0 ? 'primary' : '', () => answer({ kind, decision }))),
+      );
+    for (const decision of decisions.filter((d) => d.startsWith('deny'))) {
+      actions.append(button(DECISION_LABELS[decision] ?? decision, 'quiet', () => answer({ kind, decision })));
+    }
   }
   card.append(actions, error);
   return card;
 }
+
+function optionText(option) {
+  const text = el('span', 'option-text');
+  text.append(el('span', 'option-label', option.label ?? ''));
+  if (option.description) text.append(el('span', 'option-desc', option.description));
+  return text;
+}
+
+const TEST_COMMAND = /(^|[\s;&|(])(cargo (nextest run|test)|pytest|python3? -m (pytest|unittest)|go test|jest|vitest|(npm|pnpm|yarn|bun) (run )?test|make test|rspec|mix test)\b/;
 
 function promptTitle(request) {
   switch (request.kind) {
@@ -218,15 +374,44 @@ function promptTitle(request) {
     case 'web_domain':
       return `Fetch from ${request.host}?`;
     case 'extension':
-      return `Use ${request.server} tool?`;
+      return `Use the ${request.server} tool?`;
     case 'hook_trust':
-      return `Trust hook ${request.name}?`;
+      return `Trust the hook “${request.name}”?`;
+    case 'question':
+      return request.header || request.prompt || 'Question';
     default:
-      return 'Permission needed';
+      return TEST_COMMAND.test(request.command ?? '') ? 'Run tests?' : 'Run this command?';
   }
 }
 
+/** The muted detail beside the title: who asks, and under what posture. */
 function promptDetail(request) {
+  const parts = [];
+  if (request.origin) parts.push(`from ${request.origin}`);
+  switch (request.kind) {
+    case 'sandbox':
+      parts.push(request.command_and_sandbox ? 'needs approval and sandbox access' : 'the sandbox blocked it');
+      break;
+    case 'web_domain':
+      if (request.redirected_from) parts.push(`redirected from ${request.redirected_from}`);
+      break;
+    case 'extension':
+      parts.push(request.id);
+      if (request.capabilities?.length) parts.push(request.capabilities.join(', '));
+      break;
+    case 'hook_trust':
+      parts.push(`${request.event} · ${request.action_kind}`);
+      break;
+    case 'question':
+      if (request.multiple) parts.push('pick any');
+      break;
+    default:
+      parts.push('shell command');
+  }
+  return parts.filter(Boolean).join(' · ');
+}
+
+function promptTarget(request) {
   return request.command ?? request.url ?? request.args_preview ?? request.action_preview ?? '';
 }
 
