@@ -3,6 +3,7 @@ import { Api, ApiError } from './api.js';
 import { readEvents } from './sse.js';
 import { MissionView, loadQueue, nextToStart, pruneQueue, rememberBrief, saveQueue, slotBusy } from './mission.js';
 import { Notifier, listAlerts, sessionAlerts } from './notify.js';
+import { fillModelSelect, parseChoice } from './models.js';
 import { Palette, buildCommands } from './palette.js';
 import { ReviewView, collectChanges } from './review.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt, stepSession } from './route.js';
@@ -18,6 +19,8 @@ const dom = {
   paletteOpen: $('palette-open'),
   notify: /** @type {HTMLButtonElement} */ ($('notify')),
   modeWrap: $('mode-wrap'),
+  modelWrap: $('model-wrap'),
+  model: /** @type {HTMLSelectElement} */ ($('model')),
   mode: /** @type {HTMLSelectElement} */ ($('mode')),
   filter: /** @type {HTMLInputElement} */ ($('filter')),
   newSession: $('new-session'),
@@ -69,6 +72,9 @@ const state = {
   link: 'live',
   /** @type {ReturnType<typeof setTimeout>|undefined} */ linkTimer: undefined,
   /** Last `GET /autonomy` answer. @type {any} */ autonomy: null,
+  /** `GET /models`: what may be picked. @type {import('./models.js').Models|null} */ models: null,
+  modelKey: '',
+  switchingModel: false,
   /** The address bar follows the view only once the opening route was applied. */
   routeReady: false,
   /** The open session as last checked for alerts. @type {any} */ alertSeen: null,
@@ -140,6 +146,7 @@ function render() {
   const waiting = s ? pending.length : state.sessions.reduce((n, x) => n + (x.pending_interactions ?? 0), 0);
   document.title = waiting ? `(${waiting}) bonsai` : 'bonsai';
   renderNotifyToggle();
+  renderModelPicker(s, summary, running);
   // Rebuild the side panels only when what they show changed, so streaming
   // does not churn their DOM (and screen readers) on every frame.
   const contextKey = s
@@ -459,6 +466,59 @@ async function send() {
   }
 }
 
+// ------------------------------------------------------------ models
+
+async function refreshModels() {
+  try {
+    state.models = await state.api.models();
+  } catch {
+    state.models = null;
+  }
+  mission.setModels(state.models);
+  state.modelKey = '';
+  schedule();
+}
+
+/** The open session's model; switching needs it idle and owned here. */
+function renderModelPicker(s, summary, running) {
+  const show = !!s && !!state.models && !!summary?.model;
+  const locked = !show || running || state.readOnly || state.stopping || state.switchingModel || state.link !== 'live';
+  const key = JSON.stringify([show, locked, s?.id, summary?.provider_id, summary?.model, !!state.models]);
+  if (key === state.modelKey) return;
+  state.modelKey = key;
+  dom.modelWrap.hidden = !show;
+  if (!show) return;
+  fillModelSelect(dom.model, state.models, { provider_id: summary.provider_id, model: summary.model });
+  dom.model.disabled = locked;
+  dom.modelWrap.title = state.readOnly
+    ? 'Read-only here: the model is changed where the session runs'
+    : running || state.stopping
+      ? 'Switch after the run finishes'
+      : `${summary.model} · switching reloads the session on the new model`;
+}
+
+async function switchModel(providerId, model) {
+  const s = state.session;
+  if (!s || state.readOnly || isRunning(s) || state.switchingModel) return;
+  state.switchingModel = true;
+  state.modelKey = '';
+  schedule();
+  try {
+    await state.api.setModel(s.id, providerId, model);
+    await refreshSessions();
+    // The session was reloaded: reattach to its new runtime.
+    if (state.session?.id === s.id) await select(s.id);
+    flashHint(`Now on ${model}`);
+  } catch (e) {
+    const why = { session_busy: 'Wait for the run to finish', slot_busy: 'Another agent is busy', unknown_model: 'That model is not offered here', model_switch_failed: 'Could not load that model; still on the old one' };
+    flashHint(`Model not changed: ${why[e.code] ?? e.code ?? e.message}`);
+  } finally {
+    state.switchingModel = false;
+    state.modelKey = '';
+    schedule();
+  }
+}
+
 // ------------------------------------------------------- notifications
 
 const notifier = new Notifier({
@@ -613,8 +673,8 @@ async function kickoff(id, text, goal) {
 }
 
 /** Starts a new agent now and opens it, or queues it while the slot is busy. */
-async function spawn(text, goal) {
-  const created = await state.api.createSession();
+async function spawn(text, goal, selection) {
+  const created = await state.api.createSession(selection);
   const id = created.session_id;
   rememberBrief(id, text);
   const level = state.autonomy?.level ?? 'ask';
@@ -695,6 +755,13 @@ function openPalette() {
         level: state.autonomy.level,
         levels: state.autonomy.levels.map((level) => ({ id: level.id, label: MODE_LABELS[level.id] ?? level.id, summary: level.summary })),
       },
+      models: state.models && {
+        current: (() => {
+          const summary = s && state.sessions.find((x) => x.id === s.id);
+          return summary?.model ? { provider_id: summary.provider_id, model: summary.model } : null;
+        })(),
+        choices: state.models.groups.flatMap((g) => g.models.map((model) => ({ provider_id: g.provider_id, label: g.label, model }))),
+      },
       mac: MAC,
     },
     {
@@ -707,6 +774,7 @@ function openPalette() {
       autonomy: setAutonomyLevel,
       select: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
       home: goHome,
+      model: switchModel,
     },
   );
   palette.open(commands);
@@ -778,7 +846,7 @@ async function connect(token) {
   const api = new Api(token);
   await api.listSessions();
   state.api = api;
-  await Promise.all([refreshSessions(), refreshAutonomy()]);
+  await Promise.all([refreshSessions(), refreshAutonomy(), refreshModels()]);
   state.routeReady = true;
   await applyRoute(parseRoute(window.location.pathname));
   setInterval(() => {
@@ -805,6 +873,10 @@ function wire() {
   });
   dom.stop.addEventListener('click', stop);
   dom.mode.addEventListener('change', changeAutonomy);
+  dom.model.addEventListener('change', () => {
+    const choice = parseChoice(dom.model.value);
+    if (choice) switchModel(choice.provider_id, choice.model);
+  });
   dom.goalEditor.addEventListener('submit', (e) => {
     e.preventDefault();
     saveGoal();

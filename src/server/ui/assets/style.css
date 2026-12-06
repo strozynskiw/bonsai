@@ -44,7 +44,11 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .mode select:disabled { cursor: default; opacity: .7; }
 .mode[data-level="auto-accept"] select { color: var(--attention); }
 .mode[data-level="yolo"] select { color: var(--error); }
-.mode option { background: var(--surface); color: var(--text); }
+.mode option, .mode optgroup { background: var(--surface); color: var(--text); }
+.model-pick select { max-width: 220px; text-overflow: ellipsis; }
+.spawn-model { border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text-2); font-size: 12.5px; padding: 3px 6px; max-width: 240px; }
+.spawn-model[hidden] { display: none; }
+.spawn-model option, .spawn-model optgroup { background: var(--surface); color: var(--text); }
 
 .sidebar { border-right: 1px solid var(--hairline); padding: 14px 8px; overflow-y: auto; }
 .sidebar-head { display: flex; gap: 6px; padding: 0 2px 8px; }

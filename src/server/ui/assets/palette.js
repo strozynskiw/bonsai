@@ -17,12 +17,14 @@ const MAX_ROWS = 60;
  *   session: null | { id: number, running: boolean, readOnly: boolean, stopping: boolean, goalState: string|null, hasChanges: boolean },
  *   sessions: { id: number, title: string, meta: string }[],
  *   autonomy: null | { level: string, levels: { id: string, label: string, summary: string }[] },
+ *   models?: null | { current: { provider_id: string, model: string } | null, choices: { provider_id: string, label: string, model: string }[] },
  *   mac: boolean,
  * }} ctx
  * @param {{
  *   stop: () => void, review: () => void, newSession: () => void, focusMessage: () => void,
  *   editGoal: () => void, goal: (action: 'pause'|'resume'|'clear') => void,
  *   autonomy: (level: string) => void, select: (id: number) => void, home: () => void,
+ *   model?: (providerId: string, model: string) => void,
  * }} act
  * @returns {Command[]}
  */
@@ -40,6 +42,21 @@ export function buildCommands(ctx, act) {
     if (goal === 'active') commands.push({ id: 'goal-pause', group: 'Goal', label: 'Pause goal', run: () => act.goal('pause') });
     if (goal === 'paused') commands.push({ id: 'goal-resume', group: 'Goal', label: 'Resume goal', run: () => act.goal('resume') });
     if (goal) commands.push({ id: 'goal-clear', group: 'Goal', label: 'Clear goal', keywords: 'remove delete', run: () => act.goal('clear') });
+  }
+  // Switching reloads the session, so it is offered only while it is idle.
+  if (s && !s.readOnly && !s.running && ctx.models && act.model) {
+    const current = ctx.models.current;
+    for (const choice of ctx.models.choices) {
+      const here = current?.provider_id === choice.provider_id && current?.model === choice.model;
+      commands.push({
+        id: `model-${choice.provider_id}-${choice.model}`,
+        group: 'Model',
+        label: `Model: ${choice.model}`,
+        detail: here ? 'current' : choice.label,
+        keywords: `switch ${choice.provider_id} ${choice.label}`,
+        run: here ? () => {} : () => act.model(choice.provider_id, choice.model),
+      });
+    }
   }
   commands.push({ id: 'new', group: 'Session', label: 'New agent', keywords: 'session create start spawn', run: act.newSession });
   if (s) commands.push({ id: 'home', group: 'Go to', label: 'Mission control', detail: 'g m', keywords: 'home board agents', run: act.home });

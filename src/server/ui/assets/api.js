@@ -64,8 +64,19 @@ export class Api {
     return this.#call('GET', `/sessions/${id}?offset=${offset}&limit=${limit}`);
   }
 
-  createSession() {
-    return this.#call('POST', '/sessions', { request_id: requestId() });
+  /** @param {{provider_id: string, model: string}|null} [selection] the server's default when omitted */
+  createSession(selection = null) {
+    return this.#call('POST', '/sessions', { request_id: requestId(), ...(selection ?? {}) });
+  }
+
+  /** @returns {Promise<import('./models.js').Models>} */
+  models() {
+    return this.#call('GET', '/models');
+  }
+
+  /** @param {number} id @param {string} providerId @param {string} model */
+  setModel(id, providerId, model) {
+    return this.#call('POST', `/sessions/${id}/model`, { request_id: requestId(), provider_id: providerId, model });
   }
 
   /** @param {number} id */

@@ -7,6 +7,7 @@
 // once its tab is gone. A queued agent never starts on its own at a higher
 // autonomy level than the one it was queued at.
 
+import { fillModelSelect, parseChoice } from './models.js';
 import { el, formatCost, sessionMeta, sessionTitle } from './view.js';
 
 const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -145,7 +146,7 @@ const COLUMN_EMPTY = { running: 'Nothing running.', needs: 'Nothing needs you.',
 export class MissionView {
   /**
    * @param {HTMLElement} root
-   * @param {{ spawn: (text: string, goal: boolean) => Promise<void>, open: (id: number) => void, unqueue: (id: number) => void, release: (id: number) => void, rerender: () => void, mac: boolean }} hooks
+   * @param {{ spawn: (text: string, goal: boolean, selection: {provider_id: string, model: string}|null) => Promise<void>, open: (id: number) => void, unqueue: (id: number) => void, release: (id: number) => void, rerender: () => void, mac: boolean }} hooks
    */
   constructor(root, hooks) {
     this.root = root;
@@ -171,13 +172,16 @@ export class MissionView {
     goal.id = 'spawn-goal';
     goalLabel.append(goal, el('span', '', 'Keep working until done'));
     goalLabel.title = 'Sets this as the session goal: the agent keeps going across runs until it is complete, blocked or out of budget.';
+    const model = /** @type {HTMLSelectElement} */ (el('select', 'spawn-model'));
+    model.setAttribute('aria-label', 'Model');
+    model.hidden = true;
     const note = el('span', 'meta spawn-note');
     const error = el('span', 'spawn-error');
     error.setAttribute('role', 'alert');
     const start = /** @type {HTMLButtonElement} */ (el('button', 'button primary', 'Start'));
     start.type = 'submit';
     const actions = el('div', 'spawn-actions');
-    actions.append(goalLabel, note, error, start);
+    actions.append(goalLabel, model, note, error, start);
     form.append(heading, text, actions);
     const submit = async () => {
       const value = text.value.trim();
@@ -185,7 +189,7 @@ export class MissionView {
       start.disabled = true;
       error.textContent = '';
       try {
-        await this.hooks.spawn(value, goal.checked);
+        await this.hooks.spawn(value, goal.checked, parseChoice(model.value));
         text.value = '';
       } catch (e) {
         error.textContent = `Not started: ${e.code ?? e.message}`;
@@ -208,11 +212,22 @@ export class MissionView {
     this.root.replaceChildren(form, this.board);
     this.text = text;
     this.start = start;
+    this.model = model;
     this.note = note;
   }
 
   focus() {
     this.text.focus();
+  }
+
+  /** @param {import('./models.js').Models|null} models */
+  setModels(models) {
+    this.model.hidden = !models || !models.groups.length;
+    if (!models) return;
+    const keep = this.model.value;
+    fillModelSelect(this.model, models, null, `Default · ${models.default.model}`);
+    // Keep a pick across refreshes while it is still offered.
+    if (keep && [...this.model.options].some((o) => o.value === keep)) this.model.value = keep;
   }
 
   /**

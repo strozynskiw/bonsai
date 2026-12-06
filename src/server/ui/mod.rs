@@ -100,6 +100,11 @@ pub(crate) const ASSETS: &[Asset] = &[
         content_type: JS,
         body: include_bytes!("assets/notify.js"),
     },
+    Asset {
+        path: "/ui/models.js",
+        content_type: JS,
+        body: include_bytes!("assets/models.js"),
+    },
 ];
 
 /// Strict policy: own-origin scripts, styles and API calls only. No inline
