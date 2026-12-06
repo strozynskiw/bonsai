@@ -487,16 +487,38 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             )
             .await
             .map_err(|_| Failure::internal())?;
-        let mut items = Vec::new();
+        let mut listed = Vec::new();
         for session in ids {
             if id.token.sessions.is_empty() || id.token.sessions.contains(&session) {
                 authorize(api, id, "read", Some(session)).await?;
-                items.push(json!({"id":session}));
-                if items.len() == limit {
+                listed.push(session);
+                if listed.len() == limit {
                     break;
                 }
             }
         }
+        let summaries = api
+            .0
+            .storage
+            .api_session_summaries(&listed)
+            .await
+            .map_err(|_| Failure::internal())?;
+        let items: Vec<_> = listed
+            .iter()
+            .map(|session| match summaries.get(session) {
+                Some(s) => json!({
+                    "id": session,
+                    "title": s.title,
+                    "updated_at_ms": s.updated_at_ms,
+                    "cost_micros": s.cost_micros,
+                    "live": s.live,
+                    "working": s.working,
+                    "run_started_at_ms": s.run_started_at_ms,
+                    "goal_state": s.goal_state,
+                }),
+                None => json!({"id": session}),
+            })
+            .collect();
         return Ok(response(
             json!({"sessions":items,"next_after":items.last().and_then(|v|v.get("id"))}),
         ));

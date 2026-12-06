@@ -9,6 +9,22 @@ pub(crate) struct ApiToken {
     pub scopes: Vec<String>,
     pub expires_at_ms: i64,
 }
+/// What `GET /sessions` reports per session beside its id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ApiSessionSummary {
+    /// `set_session_title` text, empty when never set.
+    pub title: String,
+    pub updated_at_ms: i64,
+    pub cost_micros: i64,
+    /// Some process heartbeats the session (this server or a peer such as the TUI).
+    pub live: bool,
+    /// A live owner is running a turn.
+    pub working: bool,
+    pub run_started_at_ms: Option<i64>,
+    /// Current goal state (`active`, `paused`, …), if a goal exists.
+    pub goal_state: Option<String>,
+}
+
 impl Storage {
     pub(crate) async fn api_artifact_insert(
         &self,
@@ -123,6 +139,43 @@ impl Storage {
         sqlx::query("UPDATE server_mutations SET result_json=? WHERE workspace=? AND operation=? AND session_id=? AND request_id=?")
             .bind(result).bind(workspace).bind(operation).bind(session).bind(request).execute(&self.pool).await?;
         Ok(())
+    }
+    /// Sidebar metadata for the listed sessions, keyed by id. Liveness follows
+    /// the peer rule (active status plus a fresh heartbeat), so a crashed
+    /// process never reads as working.
+    pub(crate) async fn api_session_summaries(
+        &self,
+        ids: &[i64],
+    ) -> Result<std::collections::HashMap<i64, ApiSessionSummary>> {
+        let live_floor = now_ms().saturating_sub(super::peers::PEER_LIVENESS_THRESHOLD_MS);
+        let rows = sqlx::query(
+            "SELECT sessions.id, sessions.summary, sessions.updated_at_ms, sessions.cost_micros,
+                    sessions.status = ? AND COALESCE(sessions.last_heartbeat_ms, 0) >= ? AS live,
+                    sessions.busy, sessions.active_run_started_at_ms,
+                    (SELECT json_extract(record_json, '$.state') FROM session_goals
+                      WHERE session_goals.session_id = sessions.id AND is_current = 1) AS goal_state
+             FROM sessions WHERE sessions.id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(SessionStatus::Active.as_db_str())
+        .bind(live_floor)
+        .bind(serde_json::to_string(ids)?)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let live: bool = row.try_get("live")?;
+                let summary = ApiSessionSummary {
+                    title: row.try_get("summary")?,
+                    updated_at_ms: row.try_get("updated_at_ms")?,
+                    cost_micros: row.try_get("cost_micros")?,
+                    live,
+                    working: live && row.try_get::<i64, _>("busy")? != 0,
+                    run_started_at_ms: row.try_get("active_run_started_at_ms")?,
+                    goal_state: row.try_get("goal_state")?,
+                };
+                Ok((row.try_get("id")?, summary))
+            })
+            .collect()
     }
     pub(crate) async fn api_session_ids(
         &self,

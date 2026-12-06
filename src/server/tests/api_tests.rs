@@ -443,6 +443,11 @@ async fn scoped_listing_filters_before_pagination_and_idle_switch_is_safe() {
     let h = HttpFixture::new().await;
     h.resume().await;
     let second = h.api.0.controller.create(&h.f.selection).await.unwrap();
+    h.f.db
+        .storage
+        .set_session_summary(second, "fix auth")
+        .await
+        .unwrap();
     let narrow = h.token(&["read"], vec![second.as_i64()], 3600).await;
     let response = h
         .client
@@ -452,7 +457,15 @@ async fn scoped_listing_filters_before_pagination_and_idle_switch_is_safe() {
         .await
         .unwrap();
     let value: Value = response.json().await.unwrap();
-    assert_eq!(value["sessions"], json!([{"id":second.as_i64()}]));
+    let sessions = value["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    let listed = &sessions[0];
+    assert_eq!(listed["id"], json!(second.as_i64()));
+    // Sidebar metadata rides along; a session nobody has resumed is not live.
+    assert_eq!(listed["title"], json!("fix auth"));
+    assert!(listed["updated_at_ms"].as_i64().unwrap() > 0);
+    assert_eq!(listed["working"], json!(false));
+    assert_eq!(listed["goal_state"], Value::Null);
     let result = h
         .post(
             &format!("/sessions/{second}/resume"),

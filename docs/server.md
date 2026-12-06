@@ -112,7 +112,7 @@ correlated to session/run/prompt and consumed once by the engine.
 | Method | Relative path | Body / behavior |
 | --- | --- | --- |
 | POST | `/sessions` | `{request_id}` → 201 + session_id |
-| GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100 |
+| GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros`, `live`, `working`, `run_started_at_ms`, `goal_state` |
 | GET | `/sessions/{id}?offset=0&limit=100` | paginated transcript, state, goal, pending, usage; loaded sessions also plan/todo/budget |
 | GET | `/sessions/{id}/goal` | current goal and elapsed milliseconds, or `null` when none exists |
 | POST | `/sessions/{id}/goal` | `{request_id,action,objective?}`; set, pause, resume, or clear the goal |
