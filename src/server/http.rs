@@ -571,6 +571,15 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             .api_session_summaries(&listed)
             .await
             .map_err(|_| Failure::internal())?;
+        // The execution slot's owner and how many prompts wait on it: the
+        // only session whose pending interactions this server knows.
+        let slot = api
+            .0
+            .controller
+            .snapshot()
+            .await
+            .ok()
+            .map(|(control, _)| (control.session_id.as_i64(), control.pending.len()));
         let items: Vec<_> = listed
             .iter()
             .map(|session| match summaries.get(session) {
@@ -583,6 +592,10 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                     "working": s.working,
                     "run_started_at_ms": s.run_started_at_ms,
                     "goal_state": s.goal_state,
+                    "loaded": slot.is_some_and(|(owner, _)| owner == *session),
+                    "pending_interactions": slot
+                        .filter(|(owner, _)| owner == session)
+                        .map_or(0, |(_, pending)| pending),
                 }),
                 None => json!({"id": session}),
             })

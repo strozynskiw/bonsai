@@ -115,7 +115,7 @@ correlated to session/run/prompt and consumed once by the engine.
 | Method | Relative path | Body / behavior |
 | --- | --- | --- |
 | POST | `/sessions` | `{request_id}` → 201 + session_id |
-| GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros`, `live`, `working`, `run_started_at_ms`, `goal_state` |
+| GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros`, `live`, `working`, `run_started_at_ms`, `goal_state`, `loaded` (this server's execution slot holds it; one at a time) and `pending_interactions` (prompts waiting on the loaded session; 0 for every other) |
 | GET | `/autonomy` | `{level, ceiling, levels}`: the live level and the levels selectable (ask up to the operator's saved level) |
 | POST | `/autonomy` | `{request_id,level}`; workspace-wide `control` token; 403 `above_operator_level` past the ceiling |
 | GET | `/sessions/{id}?offset=0&limit=100` | paginated transcript, state, goal, pending, usage; loaded sessions also plan/todo/budget |

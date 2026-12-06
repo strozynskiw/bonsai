@@ -552,6 +552,25 @@ async fn scoped_listing_filters_before_pagination_and_idle_switch_is_safe() {
     assert!(listed["updated_at_ms"].as_i64().unwrap() > 0);
     assert_eq!(listed["working"], json!(false));
     assert_eq!(listed["goal_state"], Value::Null);
+    assert_eq!(listed["loaded"], json!(false));
+    assert_eq!(listed["pending_interactions"], json!(0));
+    // The full list names the slot owner.
+    let all: Value = h
+        .get("/sessions")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let owner = all["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == json!(h.f.id.as_i64()))
+        .unwrap();
+    assert_eq!(owner["loaded"], json!(true));
+    assert_eq!(owner["pending_interactions"], json!(0));
     let result = h
         .post(
             &format!("/sessions/{second}/resume"),
