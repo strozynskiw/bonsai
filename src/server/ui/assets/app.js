@@ -1,7 +1,8 @@
 // Entry point: connection, session selection, event stream, and render loop.
 import { Api, ApiError } from './api.js';
 import { readEvents } from './sse.js';
-import { ReviewView } from './review.js';
+import { Palette, buildCommands } from './palette.js';
+import { ReviewView, collectChanges } from './review.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, recordAnswer } from './store.js';
 import { answeredLine, el, formatCost, formatTokens, renderContext, renderPending, renderTranscript, sessionMeta, sessionTitle } from './view.js';
 
@@ -11,6 +12,7 @@ const dom = {
   conn: $('conn'),
   linkBar: $('link-bar'),
   usage: $('usage'),
+  paletteOpen: $('palette-open'),
   modeWrap: $('mode-wrap'),
   mode: /** @type {HTMLSelectElement} */ ($('mode')),
   filter: /** @type {HTMLInputElement} */ ($('filter')),
@@ -61,6 +63,7 @@ const state = {
   /** 'live' | 'reconnecting' | 'updated' (SPEC §4.6). */
   link: 'live',
   /** @type {ReturnType<typeof setTimeout>|undefined} */ linkTimer: undefined,
+  /** Last `GET /autonomy` answer. @type {any} */ autonomy: null,
 };
 
 // ---------------------------------------------------------------- render loop
@@ -427,6 +430,63 @@ async function send() {
   }
 }
 
+// ------------------------------------------------------------ palette
+
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+const palette = new Palette(
+  /** @type {HTMLDialogElement} */ ($('palette')),
+  /** @type {HTMLInputElement} */ ($('palette-input')),
+  $('palette-list'),
+);
+
+async function newSession() {
+  try {
+    const created = await state.api.createSession();
+    await refreshSessions();
+    await select(created.session_id);
+  } catch (e) {
+    setConn(`New session failed: ${e.code ?? e.message}`);
+  }
+}
+
+function openPalette() {
+  if (!state.api) return;
+  const s = state.session;
+  const commands = buildCommands(
+    {
+      session: s && {
+        id: s.id,
+        running: isRunning(s),
+        readOnly: state.readOnly,
+        stopping: state.stopping,
+        goalState: s.goal?.state ?? null,
+        hasChanges: collectChanges(s.items).size > 0,
+      },
+      sessions: state.sessions.map((summary) => ({
+        id: summary.id,
+        title: sessionTitle(summary),
+        meta: sessionMeta(summary, null).text,
+      })),
+      autonomy: state.autonomy && {
+        level: state.autonomy.level,
+        levels: state.autonomy.levels.map((level) => ({ id: level.id, label: MODE_LABELS[level.id] ?? level.id, summary: level.summary })),
+      },
+      mac: MAC,
+    },
+    {
+      stop,
+      review: () => openReview(null),
+      newSession,
+      focusMessage: () => dom.message.focus(),
+      editGoal,
+      goal: goalAction,
+      autonomy: setAutonomyLevel,
+      select: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
+    },
+  );
+  palette.open(commands);
+}
+
 // -------------------------------------------------------------- bootstrap
 
 const SESSIONS_POLL_MS = 15000;
@@ -437,6 +497,7 @@ const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balan
  * one are never offered (the server refuses them too). */
 function renderAutonomy(info) {
   if (!info) return;
+  state.autonomy = info;
   const options = info.levels.map((level) => {
     const option = document.createElement('option');
     option.value = level.id;
@@ -463,9 +524,14 @@ async function refreshAutonomy() {
   }
 }
 
-async function changeAutonomy() {
-  const wanted = dom.mode.value;
+function changeAutonomy() {
+  return setAutonomyLevel(dom.mode.value);
+}
+
+/** @param {string} wanted */
+async function setAutonomyLevel(wanted) {
   const previous = dom.modeWrap.dataset.level ?? 'ask';
+  if (wanted === previous) return;
   if (wanted === 'yolo' && !window.confirm('Yolo removes every guardrail: no prompts, no project confinement, no destructive-command floor. Use it?')) {
     dom.mode.value = previous;
     return;
@@ -522,7 +588,16 @@ function wire() {
   dom.transcript.addEventListener('click', (e) => {
     if (/** @type {Element} */ (e.target).closest('.open-review')) openReview(null);
   });
+  dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';
+  dom.paletteOpen.addEventListener('click', openPalette);
   document.addEventListener('keydown', (e) => {
+    if (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      if (palette.isOpen) palette.close();
+      else openPalette();
+      return;
+    }
+    if (palette.isOpen) return;
     if (e.key === '.' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
       e.preventDefault();
       stop();
@@ -531,15 +606,7 @@ function wire() {
       closeReview();
     }
   });
-  dom.newSession.addEventListener('click', async () => {
-    try {
-      const created = await state.api.createSession();
-      await refreshSessions();
-      await select(created.session_id);
-    } catch (e) {
-      setConn(`New session failed: ${e.code ?? e.message}`);
-    }
-  });
+  dom.newSession.addEventListener('click', newSession);
   dom.filter.addEventListener('input', schedule);
   dom.connectForm.addEventListener('submit', async (e) => {
     e.preventDefault();

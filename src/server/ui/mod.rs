@@ -80,6 +80,11 @@ pub(crate) const ASSETS: &[Asset] = &[
         content_type: JS,
         body: include_bytes!("assets/review.js"),
     },
+    Asset {
+        path: "/ui/palette.js",
+        content_type: JS,
+        body: include_bytes!("assets/palette.js"),
+    },
 ];
 
 /// Strict policy: own-origin scripts, styles and API calls only. No inline

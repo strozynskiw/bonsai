@@ -1,0 +1,218 @@
+// Command palette (SPEC §4.3): one input over a filtered list. The selected
+// row is marked with a leading `>` (no background highlight, per the picker
+// rule) and details sit in their own right-aligned column.
+
+/**
+ * @typedef {{ id: string, group: string, label: string, detail?: string, keywords?: string, run: () => void }} Command
+ */
+
+const MAX_ROWS = 60;
+
+/**
+ * Builds the commands that make sense for the current state. Every entry maps
+ * onto an action the server already exposes; nothing here is offered that
+ * would be refused.
+ *
+ * @param {{
+ *   session: null | { id: number, running: boolean, readOnly: boolean, stopping: boolean, goalState: string|null, hasChanges: boolean },
+ *   sessions: { id: number, title: string, meta: string }[],
+ *   autonomy: null | { level: string, levels: { id: string, label: string, summary: string }[] },
+ *   mac: boolean,
+ * }} ctx
+ * @param {{
+ *   stop: () => void, review: () => void, newSession: () => void, focusMessage: () => void,
+ *   editGoal: () => void, goal: (action: 'pause'|'resume'|'clear') => void,
+ *   autonomy: (level: string) => void, select: (id: number) => void,
+ * }} act
+ * @returns {Command[]}
+ */
+export function buildCommands(ctx, act) {
+  /** @type {Command[]} */
+  const commands = [];
+  const mod = ctx.mac ? '⌘' : 'Ctrl+';
+  const s = ctx.session;
+  if (s && !s.readOnly) {
+    if (s.running && !s.stopping) commands.push({ id: 'stop', group: 'Run', label: 'Stop the run', detail: `${mod}.`, keywords: 'interrupt cancel halt', run: act.stop });
+    if (s.hasChanges) commands.push({ id: 'review', group: 'Run', label: 'Open review', detail: 'changed files', keywords: 'diff changes comments', run: act.review });
+    commands.push({ id: 'focus', group: 'Run', label: 'Write a message', detail: `${mod}↵ sends`, keywords: 'composer focus prompt', run: act.focusMessage });
+    const goal = s.goalState;
+    commands.push({ id: 'goal-edit', group: 'Goal', label: goal ? 'Edit goal' : 'Set a goal', detail: goal ?? '', keywords: 'objective new', run: act.editGoal });
+    if (goal === 'active') commands.push({ id: 'goal-pause', group: 'Goal', label: 'Pause goal', run: () => act.goal('pause') });
+    if (goal === 'paused') commands.push({ id: 'goal-resume', group: 'Goal', label: 'Resume goal', run: () => act.goal('resume') });
+    if (goal) commands.push({ id: 'goal-clear', group: 'Goal', label: 'Clear goal', keywords: 'remove delete', run: () => act.goal('clear') });
+  }
+  commands.push({ id: 'new', group: 'Session', label: 'New session', keywords: 'agent create start', run: act.newSession });
+  if (ctx.autonomy && ctx.autonomy.levels.length > 1) {
+    for (const level of ctx.autonomy.levels) {
+      const current = level.id === ctx.autonomy.level;
+      commands.push({
+        id: `autonomy-${level.id}`,
+        group: 'Autonomy',
+        label: `Autonomy: ${level.label}`,
+        detail: current ? 'current' : level.summary,
+        keywords: `mode approval ${level.id}`,
+        run: current ? () => {} : () => act.autonomy(level.id),
+      });
+    }
+  }
+  for (const other of ctx.sessions) {
+    if (other.id === s?.id) continue;
+    commands.push({ id: `session-${other.id}`, group: 'Go to', label: other.title, detail: other.meta, keywords: `session #${other.id}`, run: () => act.select(other.id) });
+  }
+  return commands;
+}
+
+/**
+ * Keeps commands whose text contains every query word, ranking label-prefix
+ * matches first, then word-start matches; ties keep their original order.
+ * @param {Command[]} commands
+ * @param {string} query
+ * @returns {Command[]}
+ */
+export function filterCommands(commands, query) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return commands.slice(0, MAX_ROWS);
+  const scored = [];
+  commands.forEach((command, index) => {
+    const label = command.label.toLowerCase();
+    const haystack = `${label} ${command.group.toLowerCase()} ${(command.keywords ?? '').toLowerCase()}`;
+    if (!words.every((word) => haystack.includes(word))) return;
+    const first = words[0];
+    const rank = label.startsWith(first) ? 0 : new RegExp(`(^|[\\s:#/._-])${escape(first)}`).test(label) ? 1 : 2;
+    scored.push({ command, rank, index });
+  });
+  scored.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  return scored.slice(0, MAX_ROWS).map((entry) => entry.command);
+}
+
+function escape(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** The palette dialog: arrows move, Enter runs, Esc closes. */
+export class Palette {
+  /** @type {Command[]} */ #all = [];
+  /** @type {Command[]} */ #shown = [];
+  #selected = 0;
+  /** @type {Element|null} */ #returnFocus = null;
+
+  /**
+   * @param {HTMLDialogElement} dialog
+   * @param {HTMLInputElement} input
+   * @param {HTMLElement} list
+   */
+  constructor(dialog, input, list) {
+    this.dialog = dialog;
+    this.input = input;
+    this.list = list;
+    input.addEventListener('input', () => {
+      this.#selected = 0;
+      this.#filter();
+    });
+    input.addEventListener('keydown', (e) => this.#key(e));
+    list.addEventListener('click', (e) => {
+      const row = /** @type {Element} */ (e.target).closest('[data-index]');
+      if (row) this.#run(Number(row.getAttribute('data-index')));
+    });
+    dialog.addEventListener('close', () => {
+      const target = this.#returnFocus;
+      this.#returnFocus = null;
+      // `close` fires after the command ran; keep any focus it moved.
+      const active = document.activeElement;
+      const untouched = !active || active === document.body || this.dialog.contains(active);
+      if (untouched && target instanceof HTMLElement && target.isConnected) target.focus();
+    });
+    dialog.addEventListener('click', (e) => {
+      if (e.target === dialog) dialog.close();
+    });
+  }
+
+  get isOpen() {
+    return this.dialog.open;
+  }
+
+  /** @param {Command[]} commands */
+  open(commands) {
+    this.#all = commands;
+    this.#selected = 0;
+    this.input.value = '';
+    this.#filter();
+    if (!this.dialog.open) {
+      this.#returnFocus = document.activeElement;
+      this.dialog.showModal();
+    }
+    this.input.focus();
+  }
+
+  close() {
+    if (this.dialog.open) this.dialog.close();
+  }
+
+  #filter() {
+    this.#shown = filterCommands(this.#all, this.input.value);
+    const rows = this.#shown.map((command, index) => {
+      const row = document.createElement('li');
+      row.id = `palette-row-${index}`;
+      row.setAttribute('role', 'option');
+      row.dataset.index = String(index);
+      const marker = document.createElement('span');
+      marker.className = 'marker';
+      marker.setAttribute('aria-hidden', 'true');
+      const group = document.createElement('span');
+      group.className = 'group';
+      group.textContent = command.group;
+      const label = document.createElement('span');
+      label.className = 'label';
+      label.textContent = command.label;
+      const detail = document.createElement('span');
+      detail.className = 'detail';
+      detail.textContent = command.detail ?? '';
+      row.append(marker, group, label, detail);
+      return row;
+    });
+    if (!rows.length) {
+      const empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'No matching commands';
+      rows.push(empty);
+    }
+    this.list.replaceChildren(...rows);
+    this.#select(this.#selected);
+  }
+
+  #select(index) {
+    if (!this.#shown.length) {
+      this.input.removeAttribute('aria-activedescendant');
+      return;
+    }
+    this.#selected = (index + this.#shown.length) % this.#shown.length;
+    for (const row of this.list.querySelectorAll('[data-index]')) {
+      const on = Number(row.getAttribute('data-index')) === this.#selected;
+      row.setAttribute('aria-selected', String(on));
+      /** @type {HTMLElement} */ (row.querySelector('.marker')).textContent = on ? '>' : '';
+      if (on) row.scrollIntoView({ block: 'nearest' });
+    }
+    this.input.setAttribute('aria-activedescendant', `palette-row-${this.#selected}`);
+  }
+
+  #run(index) {
+    const command = this.#shown[index];
+    if (!command) return;
+    this.close();
+    command.run();
+  }
+
+  /** @param {KeyboardEvent} e */
+  #key(e) {
+    if (e.key === 'ArrowDown' || (e.key === 'n' && e.ctrlKey)) {
+      e.preventDefault();
+      this.#select(this.#selected + 1);
+    } else if (e.key === 'ArrowUp' || (e.key === 'p' && e.ctrlKey)) {
+      e.preventDefault();
+      this.#select(this.#selected - 1);
+    } else if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      this.#run(this.#selected);
+    }
+  }
+}

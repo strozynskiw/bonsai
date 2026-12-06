@@ -15,6 +15,7 @@
     <span class="meta" id="session-title"></span>
     <span class="spacer"></span>
     <span class="conn" id="conn" role="status"></span>
+    <button class="palette-open mono" id="palette-open" type="button" title="Command palette">⌘K</button>
     <label class="mode" id="mode-wrap" hidden>
       <span class="visually-hidden">Autonomy</span>
       <select id="mode" aria-label="Autonomy"></select>
@@ -80,6 +81,11 @@
     </section>
   </aside>
 </div>
+
+<dialog id="palette" class="palette" aria-label="Command palette">
+  <input id="palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Type a command or session">
+  <ul id="palette-list" role="listbox" aria-label="Commands"></ul>
+</dialog>
 
 <dialog id="connect" class="connect">
   <form id="connect-form" method="dialog">
