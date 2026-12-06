@@ -10,6 +10,7 @@
 //! working directory, honored when it is the launch directory or an
 //! already-trusted workspace.
 
+use crate::server::models::{ModelGroup, model_groups};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -56,15 +57,6 @@ pub(crate) struct Handle {
     pub(crate) commands: Arc<CommandRegistry>,
     pub(crate) mcp_hub: Option<Arc<crate::mcp::McpHub>>,
     pub(crate) lifecycle: tokio_util::sync::CancellationToken,
-}
-
-/// One authorized connection and the models it offers.
-#[derive(Debug, Clone)]
-pub(crate) struct ModelGroup {
-    pub(crate) provider_id: String,
-    pub(crate) label: String,
-    pub(crate) models: Vec<String>,
-    reasoning: crate::provider::ReasoningSelection,
 }
 
 impl Handle {
@@ -468,51 +460,6 @@ struct Prepared {
 pub(crate) const MODEL_VALUE_SEPARATOR: &str = "::";
 
 /// Models of authorized connections, in registry order — the TUI `/model` list.
-fn model_groups(runtime: &crate::server::controller::SessionRuntime) -> Vec<ModelGroup> {
-    let mut seen = std::collections::HashSet::new();
-    runtime
-        .registry
-        .all()
-        .iter()
-        // A connection id registered twice (built-in + override) is one choice.
-        .filter(|factory| seen.insert(factory.metadata().id.to_string()))
-        .filter_map(|factory| {
-            let metadata = factory.metadata();
-            let provider_id = metadata.id.as_ref();
-            let provider = runtime.session.providers.get(provider_id)?;
-            if !factory.is_authorized(provider) {
-                return None;
-            }
-            // Canonical catalog ids, as the TUI shows and saves them (sessions
-            // store `deepseek/deepseek-flash`, not the wire name).
-            let mut seen_models = std::collections::HashSet::new();
-            let models: Vec<String> = crate::model_catalog::available_model_ids_for_provider(
-                Some(&runtime.catalog),
-                provider_id,
-                metadata,
-                &provider.model,
-            )
-            .into_iter()
-            .map(|model| {
-                crate::model_resolution::resolved_model_for_provider_model(
-                    Some(&runtime.catalog),
-                    provider_id,
-                    &model,
-                )
-                .map_or(model, |resolved| resolved.model_id.to_string())
-            })
-            .filter(|model| seen_models.insert(model.clone()))
-            .collect();
-            (!models.is_empty()).then(|| ModelGroup {
-                provider_id: provider_id.to_string(),
-                label: metadata.display_name.to_string(),
-                models,
-                reasoning: provider.reasoning,
-            })
-        })
-        .collect()
-}
-
 fn parse_id(acp_id: &AcpSessionId) -> Result<SessionId, Error> {
     acp_id
         .0

@@ -36,6 +36,8 @@ pub(crate) struct ApiState {
     pub launch: super::ui::launch::LaunchCodes,
     /// The runtime's live approval level, shared with every session it builds.
     pub autonomy: crate::yolo::YoloMode,
+    /// Models of authorized connections: the only ones a client may pick.
+    pub models: Vec<super::models::ModelGroup>,
 }
 impl Api {
     pub fn new(state: ApiState) -> Self {
@@ -425,6 +427,20 @@ struct GoalMutation {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CreateSession {
+    request_id: String,
+    provider_id: Option<String>,
+    model: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelMutation {
+    request_id: String,
+    provider_id: String,
+    model: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AutonomyMutation {
     request_id: String,
     level: String,
@@ -592,6 +608,8 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                     "working": s.working,
                     "run_started_at_ms": s.run_started_at_ms,
                     "goal_state": s.goal_state,
+                    "provider_id": s.provider_id,
+                    "model": s.model,
                     "loaded": slot.is_some_and(|(owner, _)| owner == *session),
                     "pending_interactions": slot
                         .filter(|(owner, _)| owner == session)
@@ -605,19 +623,29 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
         ));
     }
     if parts == ["sessions"] && method == Method::POST {
-        let input: Mutation = body(req).await?;
+        let input: CreateSession = body(req).await?;
         request_id(&input.request_id)?;
+        let selection = match (&input.provider_id, &input.model) {
+            (None, None) => api.0.selection.clone(),
+            (Some(provider_id), Some(model)) => offered(api, provider_id, model)?,
+            _ => return Err(Failure(StatusCode::BAD_REQUEST, "unknown_model")),
+        };
+        // An explicit pick is part of the request; the default keeps the old digest.
+        let content = match (&input.provider_id, &input.model) {
+            (Some(provider_id), Some(model)) => format!("{provider_id}\n{model}"),
+            _ => String::new(),
+        };
         let _lock = api.0.mutations.lock().await;
         authorize(api, id, "control", None).await?;
-        if let Some(r) = prior(api, "create", 0, &input.request_id, "").await? {
+        if let Some(r) = prior(api, "create", 0, &input.request_id, &content).await? {
             return Ok(response(r));
         }
-        admit(api, id, "create", 0, &input.request_id, "").await?;
+        admit(api, id, "create", 0, &input.request_id, &content).await?;
         authorize(api, id, "control", None).await?;
         let session = api
             .0
             .controller
-            .create(&api.0.selection)
+            .create(&selection)
             .await
             .map_err(|_| Failure(StatusCode::CONFLICT, "create_failed"))?;
         let result = json!({"session_id":session.as_i64()});
@@ -626,6 +654,19 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
     }
     if parts == ["autonomy"] {
         return autonomy(api, id, &method, req).await;
+    }
+    if parts == ["models"] && method == Method::GET {
+        authorize(api, id, "read", None).await?;
+        let groups: Vec<_> = api
+            .0
+            .models
+            .iter()
+            .map(|g| json!({"provider_id": g.provider_id, "label": g.label, "models": g.models}))
+            .collect();
+        return Ok(response(json!({
+            "default": {"provider_id": api.0.selection.provider_id, "model": api.0.selection.model},
+            "groups": groups,
+        })));
     }
     let session = parts
         .get(1)
@@ -722,6 +763,28 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
     let _lock = api.0.mutations.lock().await;
     authorize(api, id, scope, Some(session)).await?;
     match parts.as_slice() {
+        [_, _, "model"] => {
+            let input: ModelMutation = body(req).await?;
+            request_id(&input.request_id)?;
+            let next = offered(api, &input.provider_id, &input.model)?;
+            let content = format!("{}\n{}", input.provider_id, input.model);
+            if let Some(result) = prior(api, "model", session, &input.request_id, &content).await? {
+                return Ok(response(result));
+            }
+            admit(api, id, "model", session, &input.request_id, &content).await?;
+            authorize(api, id, "control", Some(session)).await?;
+            let current = SessionRunSelection {
+                provider_id: saved.summary.provider_id,
+                model: saved.summary.model,
+                reasoning: saved.summary.reasoning,
+            };
+            if current.provider_id != next.provider_id || current.model != next.model {
+                switch_model(api, sid, &current, &next).await?;
+            }
+            let result = json!({"session_id": session, "provider_id": next.provider_id, "model": next.model});
+            finish(api, "model", session, &input.request_id, &result).await?;
+            Ok(response(result))
+        }
         [_, _, "goal"] => {
             let input: GoalMutation = body(req).await?;
             request_id(&input.request_id)?;
@@ -871,6 +934,52 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
         _ => Err(Failure(StatusCode::NOT_FOUND, "not_found")),
     }
 }
+/// The selection for a model the server offers, or `400 unknown_model`.
+fn offered(api: &Api, provider_id: &str, model: &str) -> Result<SessionRunSelection> {
+    let group = super::models::ModelGroup::find(&api.0.models, provider_id, model)
+        .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_model"))?;
+    Ok(SessionRunSelection {
+        provider_id: provider_id.to_owned(),
+        model: model.to_owned(),
+        reasoning: group.reasoning,
+    })
+}
+
+/// Reloads `sid` on another model the way ACP does: only while idle, by
+/// releasing the slot and claiming the session again with the new
+/// selection. A failed claim puts the session back on its old model.
+async fn switch_model(
+    api: &Api,
+    sid: SessionId,
+    current: &SessionRunSelection,
+    next: &SessionRunSelection,
+) -> Result<()> {
+    let controller = &api.0.controller;
+    let loaded = controller
+        .snapshot()
+        .await
+        .ok()
+        .map(|(control, _)| control.session_id);
+    if let Some(owner) = loaded {
+        let loaded_here = owner == sid;
+        controller.release_idle().await.map_err(|_| {
+            Failure(
+                StatusCode::CONFLICT,
+                if loaded_here {
+                    "session_busy"
+                } else {
+                    "slot_busy"
+                },
+            )
+        })?;
+    }
+    if controller.resume(sid, next).await.is_err() {
+        let _ = controller.resume(sid, current).await;
+        return Err(Failure(StatusCode::CONFLICT, "model_switch_failed"));
+    }
+    Ok(())
+}
+
 async fn prior(
     api: &Api,
     op: &str,

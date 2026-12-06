@@ -6,6 +6,7 @@ pub(crate) mod contract;
 pub(crate) mod controller;
 pub(crate) mod desktop;
 pub(crate) mod http;
+pub(crate) mod models;
 pub(crate) mod sink;
 mod startup;
 pub(crate) mod ui;

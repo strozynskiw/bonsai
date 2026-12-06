@@ -439,6 +439,115 @@ async fn goal_read_is_scoped_and_survives_session_resume() {
         .unwrap();
 }
 #[tokio::test]
+async fn model_switch_offers_only_authorized_models_and_reloads_the_session() {
+    let h = HttpFixture::new().await;
+    let models: Value = h.get("/models").send().await.unwrap().json().await.unwrap();
+    assert_eq!(models["default"]["model"], json!(h.f.selection.model));
+    assert_eq!(
+        models["groups"][0]["models"],
+        json!([h.f.selection.model, "other-model"])
+    );
+    h.resume().await;
+    let path = format!("/sessions/{}/model", h.f.id);
+    let provider = h.f.selection.provider_id.clone();
+
+    // Only offered models; nothing else reaches the selection.
+    let unknown = h
+        .post(
+            &path,
+            json!({"request_id":"m-1","provider_id":provider,"model":"nope"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+
+    // A session-scoped reader cannot switch.
+    let reader = h.token(&["read"], vec![h.f.id.as_i64()], 3600).await;
+    let denied = h
+        .client
+        .post(format!("{}{path}", h.url))
+        .bearer_auth(reader)
+        .json(&json!({"request_id":"m-2","provider_id":provider,"model":"other-model"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+    let body = json!({"request_id":"m-3","provider_id":provider,"model":"other-model"});
+    let switched = h.post(&path, body.clone()).send().await.unwrap();
+    assert_eq!(switched.status(), StatusCode::OK);
+    let saved =
+        h.f.db
+            .storage
+            .load_runtime_session_snapshot(h.f.id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(saved.summary.model, "other-model");
+    // Still loaded, now on the new model; a retry is the same answer.
+    let (control, _) = h.api.0.controller.snapshot().await.unwrap();
+    assert_eq!(control.session_id, h.f.id);
+    let again: Value = h
+        .post(&path, body)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(again["model"], json!("other-model"));
+    let listed: Value = h
+        .get("/sessions")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let row = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == json!(h.f.id.as_i64()))
+        .unwrap()
+        .clone();
+    assert_eq!(row["model"], json!("other-model"));
+    assert_eq!(row["provider_id"], json!(provider));
+
+    // A new session may start on an offered model, never a half-named one.
+    let created: Value = h
+        .post(
+            "/sessions",
+            json!({"request_id":"c-1","provider_id":provider,"model":"other-model"}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let new_id = crate::storage::SessionId::from_raw(created["session_id"].as_i64().unwrap());
+    let fresh =
+        h.f.db
+            .storage
+            .load_runtime_session_snapshot(new_id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(fresh.summary.model, "other-model");
+    let half = h
+        .post(
+            "/sessions",
+            json!({"request_id":"c-2","model":"other-model"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(half.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn autonomy_is_capped_at_the_operator_level_and_needs_a_workspace_control_token() {
     use crate::tool::ApprovalLevel;
     let h = HttpFixture::new().await;
@@ -784,6 +893,12 @@ impl HttpFixture {
             artifacts: Artifacts::new(f.db.storage.home_dir()).unwrap(),
             launch: Default::default(),
             autonomy: crate::yolo::YoloMode::new(),
+            models: vec![crate::server::models::ModelGroup {
+                provider_id: f.selection.provider_id.clone(),
+                label: "Test".into(),
+                models: vec![f.selection.model.clone(), "other-model".into()],
+                reasoning: f.selection.reasoning,
+            }],
         });
         let router = api.router();
         let server = tokio::spawn(async move {

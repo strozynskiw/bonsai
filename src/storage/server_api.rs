@@ -23,6 +23,9 @@ pub(crate) struct ApiSessionSummary {
     pub run_started_at_ms: Option<i64>,
     /// Current goal state (`active`, `paused`, …), if a goal exists.
     pub goal_state: Option<String>,
+    /// The connection and model the session runs on next.
+    pub provider_id: String,
+    pub model: String,
 }
 
 impl Storage {
@@ -150,6 +153,7 @@ impl Storage {
         let live_floor = now_ms().saturating_sub(super::peers::PEER_LIVENESS_THRESHOLD_MS);
         let rows = sqlx::query(
             "SELECT sessions.id, sessions.summary, sessions.updated_at_ms, sessions.cost_micros,
+                    sessions.provider_id, sessions.model,
                     sessions.status = ? AND COALESCE(sessions.last_heartbeat_ms, 0) >= ? AS live,
                     sessions.busy, sessions.active_run_started_at_ms,
                     (SELECT json_extract(record_json, '$.state') FROM session_goals
@@ -172,6 +176,8 @@ impl Storage {
                     working: live && row.try_get::<i64, _>("busy")? != 0,
                     run_started_at_ms: row.try_get("active_run_started_at_ms")?,
                     goal_state: row.try_get("goal_state")?,
+                    provider_id: row.try_get("provider_id")?,
+                    model: row.try_get("model")?,
                 };
                 Ok((row.try_get("id")?, summary))
             })

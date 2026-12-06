@@ -56,6 +56,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
     let owner = workspace_owner(storage.home_dir(), root)?;
     let (factory, selection) = prepare_runtime(root, &storage).await?;
     let autonomy = factory.autonomy.clone();
+    let models = super::models::model_groups(&factory);
     let controller = Arc::new(Controller::new(root, storage.clone(), Arc::new(factory))?);
     let listener = std::net::TcpListener::bind(config.bind)?;
     listener.set_nonblocking(true)?;
@@ -116,6 +117,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
         artifacts: super::artifacts::Artifacts::new(storage.home_dir())?,
         launch,
         autonomy,
+        models,
     });
     let handle = axum_server::Handle::new();
     let shutdown = handle.clone();
