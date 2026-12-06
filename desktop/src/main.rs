@@ -282,15 +282,21 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 fn main() -> Result<()> {
-    let mut builder = tauri::Builder::default()
-        // Must be first: a second launch forwards its folder and exits.
-        .plugin(tauri_plugin_single_instance::init(
-            |app, args, cwd| match workspace_arg(&args, Path::new(&cwd)) {
-                Some(path) => open_workspace(app, &path),
-                None => pick_folder(app),
-            },
-        ))
-        .plugin(tauri_plugin_dialog::init());
+    let mut builder = tauri::Builder::default();
+    // Must be first: a second launch forwards its folder and exits. Debug
+    // builds skip it. They share the installed app's identifier, so a
+    // running installed app would otherwise take over `cargo run -- ui` and
+    // open the folder with its own, older CLI.
+    if !cfg!(debug_assertions) {
+        builder =
+            builder.plugin(tauri_plugin_single_instance::init(
+                |app, args, cwd| match workspace_arg(&args, Path::new(&cwd)) {
+                    Some(path) => open_workspace(app, &path),
+                    None => pick_folder(app),
+                },
+            ));
+    }
+    builder = builder.plugin(tauri_plugin_dialog::init());
     if let Some(pubkey) = update::PUBKEY {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().pubkey(pubkey).build());
     }
