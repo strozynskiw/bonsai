@@ -1,7 +1,7 @@
 // Entry point: connection, session selection, event stream, and render loop.
 import { Api, ApiError } from './api.js';
 import { readEvents } from './sse.js';
-import { MissionView, loadQueue, nextToStart, pruneQueue, rememberBrief, saveQueue, slotBusy } from './mission.js';
+import { MissionView, agentsBusy, loadQueue, nextToStart, pruneQueue, rememberBrief, saveQueue } from './mission.js';
 import { Notifier, listAlerts, sessionAlerts } from './notify.js';
 import { fillModelSelect, parseChoice } from './models.js';
 import { Palette, buildCommands } from './palette.js';
@@ -72,6 +72,7 @@ const state = {
   link: 'live',
   /** @type {ReturnType<typeof setTimeout>|undefined} */ linkTimer: undefined,
   /** Last `GET /autonomy` answer. @type {any} */ autonomy: null,
+  /** How many agents the server runs at once (from the session list). */ agentLimit: 1,
   /** `GET /models`: what may be picked. @type {import('./models.js').Models|null} */ models: null,
   modelKey: '',
   switchingModel: false,
@@ -104,10 +105,14 @@ function render() {
   renderSessions();
   const summary = s && state.sessions.find((x) => x.id === s.id);
   const home = !s && !!state.api;
-  dom.title.textContent = s ? `${sessionTitle(summary ?? { id: s.id })}${state.readOnly ? ' · read-only' : ''}` : home ? 'Mission control' : '';
+  dom.title.textContent = s ? `${sessionTitle(summary ?? { id: s.id })}${summary?.worktree ? ' · worktree' : ''}${state.readOnly ? ' · read-only' : ''}` : home ? 'Mission control' : '';
+  dom.title.title = summary?.worktree ? 'Runs in its own Git worktree; merge, keep or discard its changes from ⌘K or Mission control' : '';
   dom.shell.classList.toggle('home', home);
   dom.mission.hidden = !home;
-  if (home) mission.render(state.sessions, state.queue, state.autonomy?.level ?? null);
+  if (home) {
+    mission.setLimit(state.agentLimit);
+    mission.render(state.sessions, state.queue, state.autonomy?.level ?? null);
+  }
   dom.usage.textContent = s ? `${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tok · ${formatCost(s.usage.cost_micros)}` : '';
   const atBottom = dom.transcript.scrollHeight - dom.transcript.scrollTop - dom.transcript.clientHeight < 40;
   if (s) {
@@ -308,6 +313,7 @@ async function refreshSessions() {
   let after = 0;
   for (;;) {
     const page = await state.api.listSessions(after);
+    if (page.agents?.limit) state.agentLimit = page.agents.limit;
     all.push(...page.sessions);
     if (!page.next_after || page.sessions.length < 100) break;
     after = page.next_after;
@@ -339,7 +345,11 @@ async function select(id) {
     if (!(e instanceof ApiError) || e.status !== 409) throw e;
     state.readOnly = true;
     state.session = applySnapshot(state.session, await state.api.session(id, 0, 100));
-    setConn('Another session holds the runtime; showing a read-only snapshot');
+    setConn(
+      e.code === 'agents_busy'
+        ? 'Every agent slot is working; showing a read-only snapshot until one is free'
+        : 'Another agent is working in this checkout; showing a read-only snapshot until it is idle',
+    );
     schedule();
     return;
   }
@@ -445,6 +455,17 @@ async function stop() {
 }
 
 /** Shows a composer message that the render loop leaves alone for a while. */
+/** A passing confirmation: in the composer when a session is open, else in the top bar. */
+function notice(text) {
+  if (state.session) {
+    flashHint(text);
+    return;
+  }
+  setConn(text);
+  setTimeout(() => {
+    if (dom.conn.textContent === text) setConn('');
+  }, 6000);
+}
 function flashHint(text) {
   state.hintLocked = true;
   dom.hint.textContent = text;
@@ -658,9 +679,35 @@ const mission = new MissionView(dom.mission, {
     setQueue(state.queue.map((entry) => (entry.id === id ? { ...entry, level } : entry)));
     pumpQueue();
   },
+  land: (id, action) => landWorktree(id, action),
   rerender: () => schedule(),
   mac: MAC,
 });
+
+/** Merges, keeps or discards a finished worktree agent's changes. */
+async function landWorktree(id, action) {
+  const summary = state.sessions.find((x) => x.id === id);
+  const name = sessionTitle(summary ?? { id });
+  if (action === 'discard' && !window.confirm(`Discard the changes ${name} made in its worktree? This cannot be undone.`)) return;
+  try {
+    const result = await state.api.landWorktree(id, action);
+    setConn('');
+    notice(result.message);
+  } catch (e) {
+    const why = {
+      session_busy: 'it is still running',
+      slot_busy: 'an agent is working in the checkout; merge when it is idle',
+      no_worktree: 'it has no worktree',
+    };
+    setConn(`${name}: not ${action === 'keep' ? 'kept' : `${action}d`} — ${e.detail ?? why[e.code] ?? e.code ?? e.message}`);
+  } finally {
+    await refreshSessions();
+    if (state.session?.id === id && !state.readOnly && !isRunning(state.session)) {
+      // Landing unloads the session; reattach so the console stays live.
+      await select(id).catch(() => {});
+    }
+  }
+}
 
 function setQueue(queue) {
   state.queue = queue;
@@ -691,7 +738,17 @@ async function spawn(text, goal, selection) {
   rememberBrief(id, text);
   const level = state.autonomy?.level ?? 'ask';
   const queue = () => setQueue([...state.queue, { id, text, goal, queued_at_ms: Date.now(), level }]);
-  if (slotBusy(state.sessions) || state.queue.length) {
+  if (agentsBusy(state.sessions, state.agentLimit) || state.queue.length) {
+    queue();
+    await refreshSessions();
+    return;
+  }
+  // Load it first: the server places it (checkout or worktree) or says
+  // there is no room yet, and then it waits its turn here.
+  try {
+    await state.api.resume(id);
+  } catch (e) {
+    if (!(e instanceof ApiError) || !WAIT_CODES.has(e.code)) throw e;
     queue();
     await refreshSessions();
     return;
@@ -709,11 +766,15 @@ async function spawn(text, goal, selection) {
 }
 
 let pumping = false;
+/** No new start attempt before this time after the server said "not yet". */
+let pumpRetryAt = 0;
+/** Resume answers meaning "no room yet": the agent stays queued. */
+const WAIT_CODES = new Set(['slot_busy', 'agents_busy', 'rate_limit']);
 
 /** Starts the oldest queued agent once the slot is free. Runs only on
  * Mission control, so it never pulls the slot from under an open console. */
 async function pumpQueue() {
-  if (pumping || state.session || !state.api || !state.routeReady) return;
+  if (pumping || state.session || !state.api || !state.routeReady || Date.now() < pumpRetryAt) return;
   const pruned = pruneQueue(state.queue, state.sessions);
   if (pruned.length !== state.queue.length) setQueue(pruned);
   if (!state.queue.length) return;
@@ -722,7 +783,7 @@ async function pumpQueue() {
   try {
     // Read the level now: a raise since the last poll must hold the entry.
     await refreshAutonomy();
-    const next = nextToStart(state.sessions, state.queue, state.autonomy?.level);
+    const next = nextToStart(state.sessions, state.queue, state.autonomy?.level, state.agentLimit);
     if (!next || state.session) return;
     started = true;
     try {
@@ -730,7 +791,13 @@ async function pumpQueue() {
       setQueue(state.queue.filter((entry) => entry.id !== next.id));
       await kickoff(next.id, next.text, next.goal);
     } catch (e) {
-      if (e.code !== 'slot_busy') {
+      if (WAIT_CODES.has(e.code)) {
+        // The server knows more than the list (a checkout that cannot be
+        // isolated, another client's agents): ask again on a later poll
+        // instead of looping on every refresh.
+        started = false;
+        pumpRetryAt = Date.now() + HOME_POLL_MS;
+      } else {
         setQueue(state.queue.filter((entry) => entry.id !== next.id));
         setConn(`Queued agent ${next.id} did not start: ${e.code ?? e.message}`);
       }
@@ -757,6 +824,7 @@ function openPalette() {
         stopping: state.stopping,
         goalState: s.goal?.state ?? null,
         hasChanges: collectChanges(s.items).size > 0,
+        worktree: !!state.sessions.find((x) => x.id === s.id)?.worktree,
       },
       sessions: state.sessions.map((summary) => ({
         id: summary.id,
@@ -787,6 +855,7 @@ function openPalette() {
       select: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
       home: goHome,
       model: switchModel,
+      land: (action) => state.session && landWorktree(state.session.id, action),
     },
   );
   palette.open(commands);

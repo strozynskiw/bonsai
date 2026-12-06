@@ -48,6 +48,9 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .model-pick select { max-width: 220px; text-overflow: ellipsis; }
 .spawn-model { border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text-2); font-size: 12.5px; padding: 3px 6px; max-width: 240px; }
 .spawn-model[hidden] { display: none; }
+.card-worktree { margin: 6px 0 0; font-size: 12px; color: var(--accent, var(--text-2)); }
+.card-land { display: flex; gap: 6px; flex-wrap: wrap; }
+.card-land .card-cancel { flex: 1 1 auto; }
 .spawn-model option, .spawn-model optgroup { background: var(--surface); color: var(--text); }
 
 .sidebar { border-right: 1px solid var(--hairline); padding: 14px 8px; overflow-y: auto; }

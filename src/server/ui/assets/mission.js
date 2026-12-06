@@ -1,8 +1,11 @@
 // Mission control (SPEC §5.1): spawn agents and see every one of them.
 //
-// This server runs one agent at a time (single-workspace mode), so a new
-// agent started while the slot is busy is queued in this tab and started by
-// the page when the slot frees up. The queue is tab-scoped (sessionStorage):
+// The server runs several agents at once, up to its limit (`--agents`); one
+// works in the checkout and the others each in their own Git worktree, whose
+// changes are merged, kept as a branch, or discarded from their card. A new
+// agent started while every slot is busy (or while the checkout is busy and
+// cannot be isolated) is queued in this tab and started by the page when a
+// slot frees up. The queue is tab-scoped (sessionStorage):
 // a later server on the same port never inherits it, and nothing queued runs
 // once its tab is gone. A queued agent never starts on its own at a higher
 // autonomy level than the one it was queued at.
@@ -58,9 +61,18 @@ export function boardColumns(sessions, queue, briefs, { now = Date.now(), showOl
   return { columns, olderDone };
 }
 
-/** The slot is busy while any session runs or waits on a prompt. */
-export function slotBusy(sessions) {
-  return sessions.some((summary) => summary.working || summary.pending_interactions > 0);
+/**
+ * True while every agent slot is taken by a session that runs or waits on
+ * a prompt; idle loaded sessions make room on their own.
+ * @param {any[]} sessions @param {number} [limit] the server's agent limit
+ */
+export function agentsBusy(sessions, limit = 1) {
+  return sessions.filter((summary) => summary.working || summary.pending_interactions > 0).length >= limit;
+}
+
+/** Unlanded work in a worktree that can be landed now (its agent is idle). */
+export function landable(summary) {
+  return !!summary.worktree && !summary.working && !(summary.pending_interactions > 0);
 }
 
 /**
@@ -84,8 +96,8 @@ export function isHeld(entry, level) {
  * @param {QueuedAgent[]} queue
  * @param {string|null|undefined} level the server's current autonomy level
  */
-export function nextToStart(sessions, queue, level) {
-  if (!queue.length || slotBusy(sessions)) return null;
+export function nextToStart(sessions, queue, level, limit = 1) {
+  if (!queue.length || agentsBusy(sessions, limit)) return null;
   const oldest = queue.reduce((first, entry) => (entry.queued_at_ms < first.queued_at_ms ? entry : first));
   return isHeld(oldest, level) ? null : oldest;
 }
@@ -153,6 +165,9 @@ export class MissionView {
     this.hooks = hooks;
     this.showOlder = false;
     this.busy = false;
+    this.limit = 1;
+    /** Sessions whose worktree is being landed. @type {Set<number>} */
+    this.landing = new Set();
     this.key = '';
     this.#build();
   }
@@ -220,6 +235,13 @@ export class MissionView {
     this.text.focus();
   }
 
+  /** @param {number} limit how many agents the server runs at once */
+  setLimit(limit) {
+    if (limit === this.limit) return;
+    this.limit = limit;
+    this.key = '';
+  }
+
   /** @param {import('./models.js').Models|null} models */
   setModels(models) {
     this.model.hidden = !models || !models.groups.length;
@@ -237,18 +259,20 @@ export class MissionView {
    * @param {number} [now]
    */
   render(sessions, queue, level, now = Date.now()) {
-    // A new agent queues while the slot is busy or others wait ahead of it.
-    const busy = slotBusy(sessions);
+    // A new agent queues while every slot works or others wait ahead of it.
+    const busy = agentsBusy(sessions, this.limit);
     const waiting = queue.length > 0;
     const mod = this.hooks.mac ? '⌘' : 'Ctrl+';
     this.start.textContent = busy || waiting ? 'Queue' : 'Start';
     this.note.textContent = busy
-      ? 'Another agent is running. This one starts when it finishes, while this tab stays open.'
+      ? this.limit > 1
+        ? `All ${this.limit} agents are working. This one starts when one finishes, while this tab stays open.`
+        : 'Another agent is running. This one starts when it finishes, while this tab stays open.'
       : waiting
         ? 'Queued agents go first. This one starts after them, while this tab stays open.'
         : `${mod}↵ to start · opens the agent`;
     const briefs = loadBriefs();
-    const key = JSON.stringify([sessions, queue, level, briefs, this.showOlder, Math.floor(now / 60000)]);
+    const key = JSON.stringify([sessions, queue, level, briefs, this.showOlder, this.limit, [...this.landing], Math.floor(now / 60000)]);
     if (key === this.key) return;
     this.key = key;
     const { columns, olderDone } = boardColumns(sessions, queue, briefs, { now, showOlder: this.showOlder, level });
@@ -274,6 +298,36 @@ export class MissionView {
     this.board.replaceChildren(...nodes);
   }
 
+  /** Merge / Keep / Discard for a finished worktree agent. */
+  #landing(id) {
+    const row = el('div', 'card-land');
+    const pending = this.landing.has(id);
+    for (const [action, label, title] of [
+      ['merge', 'Merge', 'Apply its changes to the checkout'],
+      ['keep', 'Keep branch', 'Save its changes as a Git branch'],
+      ['discard', 'Discard', 'Delete its worktree and changes'],
+    ]) {
+      const button = el('button', `card-cancel${action === 'merge' ? ' strong' : ''}`, label);
+      button.type = 'button';
+      button.title = title;
+      button.disabled = pending;
+      button.addEventListener('click', async () => {
+        this.landing.add(id);
+        this.key = '';
+        this.hooks.rerender();
+        try {
+          await this.hooks.land(id, action);
+        } finally {
+          this.landing.delete(id);
+          this.key = '';
+          this.hooks.rerender();
+        }
+      });
+      row.append(button);
+    }
+    return row;
+  }
+
   /** @param {Card} card */
   #card(card, now) {
     const { summary } = card;
@@ -285,6 +339,7 @@ export class MissionView {
     head.append(el('span', `dot${meta.dot ? ` ${meta.dot}` : ''}`), el('span', 'card-title', sessionTitle(summary)), el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
     open.append(head);
     if (card.brief) open.append(el('p', 'card-brief', card.brief));
+    if (summary.worktree) open.append(el('p', 'card-worktree', 'In its own worktree'));
     const foot = el('div', 'card-foot meta');
     const state = card.column === 'paused' ? summary.goal_state : card.column === 'needs' ? `${summary.pending_interactions} waiting` : summary.goal_state === 'complete' ? 'goal complete' : '';
     foot.append(el('span', '', state), el('span', 'mono', formatCost(summary.cost_micros ?? 0)));
@@ -299,6 +354,7 @@ export class MissionView {
       release.addEventListener('click', () => this.hooks.release(summary.id));
       node.append(release);
     }
+    if (landable(summary) && !card.queued) node.append(this.#landing(summary.id));
     if (card.queued) {
       const cancel = el('button', 'card-cancel', 'Remove from queue');
       cancel.type = 'button';

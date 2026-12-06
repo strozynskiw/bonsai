@@ -6,11 +6,12 @@ const VERSION = 'experimental-v0';
 
 /** Error carrying the server's stable error code, never its diagnostic text. */
 export class ApiError extends Error {
-  /** @param {number} status @param {string} code */
-  constructor(status, code) {
+  /** @param {number} status @param {string} code @param {string} [detail] the server's explanation, when it gives more than the code */
+  constructor(status, code, detail) {
     super(code);
     this.status = status;
     this.code = code;
+    this.detail = detail && detail !== code ? detail : null;
   }
 }
 
@@ -50,7 +51,7 @@ export class Api {
     }
     const data = await response.json().catch(() => null);
     if (!response.ok) {
-      throw new ApiError(response.status, data?.error?.code ?? `http_${response.status}`);
+      throw new ApiError(response.status, data?.error?.code ?? `http_${response.status}`, data?.error?.message);
     }
     return data;
   }
@@ -82,6 +83,14 @@ export class Api {
   /** @param {number} id */
   resume(id) {
     return this.#call('POST', `/sessions/${id}/resume`, { request_id: requestId() });
+  }
+
+  /**
+   * Lands a finished worktree agent's changes.
+   * @param {number} id @param {'merge'|'keep'|'discard'} action
+   */
+  landWorktree(id, action) {
+    return this.#call('POST', `/sessions/${id}/worktree`, { request_id: requestId(), action });
   }
 
   /** @param {number} id */
@@ -151,7 +160,7 @@ export class Api {
     });
     if (!response.ok || !response.body) {
       const data = await response.json().catch(() => null);
-      throw new ApiError(response.status, data?.error?.code ?? `http_${response.status}`);
+      throw new ApiError(response.status, data?.error?.code ?? `http_${response.status}`, data?.error?.message);
     }
     return response.body;
   }

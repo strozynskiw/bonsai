@@ -14,7 +14,7 @@ const MAX_ROWS = 60;
  * would be refused.
  *
  * @param {{
- *   session: null | { id: number, running: boolean, readOnly: boolean, stopping: boolean, goalState: string|null, hasChanges: boolean },
+ *   session: null | { id: number, running: boolean, readOnly: boolean, stopping: boolean, goalState: string|null, hasChanges: boolean, worktree?: boolean },
  *   sessions: { id: number, title: string, meta: string }[],
  *   autonomy: null | { level: string, levels: { id: string, label: string, summary: string }[] },
  *   models?: null | { current: { provider_id: string, model: string } | null, choices: { provider_id: string, label: string, model: string }[] },
@@ -25,6 +25,7 @@ const MAX_ROWS = 60;
  *   editGoal: () => void, goal: (action: 'pause'|'resume'|'clear') => void,
  *   autonomy: (level: string) => void, select: (id: number) => void, home: () => void,
  *   model?: (providerId: string, model: string) => void,
+ *   land?: (action: 'merge'|'keep'|'discard') => void,
  * }} act
  * @returns {Command[]}
  */
@@ -42,6 +43,14 @@ export function buildCommands(ctx, act) {
     if (goal === 'active') commands.push({ id: 'goal-pause', group: 'Goal', label: 'Pause goal', run: () => act.goal('pause') });
     if (goal === 'paused') commands.push({ id: 'goal-resume', group: 'Goal', label: 'Resume goal', run: () => act.goal('resume') });
     if (goal) commands.push({ id: 'goal-clear', group: 'Goal', label: 'Clear goal', keywords: 'remove delete', run: () => act.goal('clear') });
+  }
+  // A finished worktree agent's changes: offered only once it is idle.
+  if (s && !s.readOnly && !s.running && s.worktree && act.land) {
+    commands.push(
+      { id: 'worktree-merge', group: 'Worktree', label: 'Merge worktree into the checkout', detail: 'apply its changes', keywords: 'land apply worktree changes', run: () => act.land('merge') },
+      { id: 'worktree-keep', group: 'Worktree', label: 'Keep worktree as a branch', detail: 'save as Git branch', keywords: 'land branch worktree changes', run: () => act.land('keep') },
+      { id: 'worktree-discard', group: 'Worktree', label: 'Discard worktree', detail: 'delete its changes', keywords: 'land drop delete worktree changes', run: () => act.land('discard') },
+    );
   }
   // Switching reloads the session, so it is offered only while it is idle.
   if (s && !s.readOnly && !s.running && ctx.models && act.model) {
