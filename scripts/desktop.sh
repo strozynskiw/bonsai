@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Try and install the bonsai desktop app with the CLI it runs.
 #
-#   scripts/desktop.sh dev [FOLDER]      build both in debug and open FOLDER (default: .)
+#   scripts/desktop.sh dev [--fast] [FOLDER]
+#                                        build both and open FOLDER (default: .): debug,
+#                                        or --fast for near-release speed (profile `fast`)
+#   scripts/desktop.sh web [--fast] [FOLDER]
+#                                        the same UI in your browser (bonsai web)
 #   scripts/desktop.sh install           build from this checkout (release) and install
 #   scripts/desktop.sh install --from-ci [RUN_ID]
 #                                        install the preview CI built from master
@@ -33,12 +37,34 @@ target_triple() {
 }
 
 cmd_dev() {
+  local fast=0
+  [[ "${1:-}" == --fast ]] && { fast=1; shift; }
   local folder="${1:-.}"
   [[ -d "$folder" ]] || die "no folder $folder"
-  # `bonsai ui` in a debug build rebuilds desktop/ and runs it in the
-  # foreground against this debug CLI; Ctrl+C quits it and its servers.
+  folder="$(cd "$folder" && pwd)"
+  if (( fast == 0 )); then
+    # `bonsai ui` in a debug build rebuilds desktop/ and runs it in the
+    # foreground against this debug CLI; Ctrl+C quits it and its servers.
+    cd "$folder"
+    exec cargo run --manifest-path "$REPO/Cargo.toml" -- ui
+  fi
+  say "Building the CLI and the app (profile fast)"
+  cargo build --profile fast --manifest-path "$REPO/Cargo.toml"
+  cargo build --profile fast --manifest-path "$REPO/desktop/Cargo.toml"
+  # Run the app in the foreground on this CLI. BONSAI_DESKTOP_DEV keeps a
+  # running installed app from taking the launch over.
   cd "$folder"
-  exec cargo run --manifest-path "$REPO/Cargo.toml" -- ui
+  BONSAI_DESKTOP_DEV=1 BONSAI_BIN="$REPO/target/fast/bonsai" \
+    exec "$REPO/desktop/target/fast/bonsai-desktop" "$folder"
+}
+
+cmd_web() {
+  local profile=dev
+  [[ "${1:-}" == --fast ]] && { profile=fast; shift; }
+  local folder="${1:-.}"
+  [[ -d "$folder" ]] || die "no folder $folder"
+  cd "$folder"
+  exec cargo run --profile "$profile" --manifest-path "$REPO/Cargo.toml" -- web
 }
 
 install_cli() {
@@ -133,9 +159,10 @@ install_from_ci() {
 
 case "${1:-}" in
   dev) shift; cmd_dev "$@" ;;
+  web) shift; cmd_web "$@" ;;
   install)
     shift
     if [[ "${1:-}" == --from-ci ]]; then shift; install_from_ci "$@"; else install_from_source; fi
     ;;
-  *) sed -n '2,16p' "$0"; exit 2 ;;
+  *) sed -n '2,20p' "$0"; exit 2 ;;
 esac

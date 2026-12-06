@@ -284,10 +284,10 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 fn main() -> Result<()> {
     let mut builder = tauri::Builder::default();
     // Must be first: a second launch forwards its folder and exits. Debug
-    // builds skip it. They share the installed app's identifier, so a
-    // running installed app would otherwise take over `cargo run -- ui` and
-    // open the folder with its own, older CLI.
-    if !cfg!(debug_assertions) {
+    // builds and BONSAI_DESKTOP_DEV runs skip it. They share the installed
+    // app's identifier, so a running installed app would otherwise take
+    // over the launch and open the folder with its own, older CLI.
+    if !cfg!(debug_assertions) && std::env::var_os("BONSAI_DESKTOP_DEV").is_none() {
         builder =
             builder.plugin(tauri_plugin_single_instance::init(
                 |app, args, cwd| match workspace_arg(&args, Path::new(&cwd)) {

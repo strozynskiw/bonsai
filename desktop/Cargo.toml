@@ -30,3 +30,11 @@ anyhow = "1"
 strip = true
 lto = true
 codegen-units = 1
+
+# Local testing at near-release speed (scripts/desktop.sh dev --fast).
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false

@@ -121,9 +121,18 @@ always a question about the CLI.
 
 ```sh
 scripts/desktop.sh dev [FOLDER]        # the same as cargo run -- ui, in FOLDER
+scripts/desktop.sh dev --fast [FOLDER] # near-release speed: profile `fast`, ~10 s rebuilds
+scripts/desktop.sh web --fast [FOLDER] # the same UI in your browser
 scripts/desktop.sh install             # release-build this checkout, install CLI + app
 scripts/desktop.sh install --from-ci   # install the newest master preview from GitHub
 ```
+
+Debug builds are quick to rebuild but slow to run. Release builds run fast but
+take minutes to link (thin LTO, one codegen unit). The `fast` profile sits in
+between: release optimizations without LTO, incremental. The first build
+compiles every dependency once (about 4 minutes); after a UI or server change
+it rebuilds in about 10 seconds. `--fast` runs the app directly with
+`BONSAI_DESKTOP_DEV=1`, so a running installed app can't take the launch over.
 
 The install commands do the following:
 - They put the CLI in `~/.local/bin` (override with `BONSAI_INSTALL_DIR`)

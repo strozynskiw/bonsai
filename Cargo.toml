@@ -45,6 +45,17 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 
+# Local testing at near-release speed: `cargo build --profile fast`.
+# Release optimizations without LTO or a single codegen unit, which is what
+# makes release builds slow to compile; incremental, so rebuilds after a UI
+# or server change take seconds to a minute instead of several minutes.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = "none"
+
 [profile.test]
 # Repeated agent/test builds accumulated multi-gigabyte incremental caches.
 # Cargo still reuses unchanged compiled dependencies without that query cache.
