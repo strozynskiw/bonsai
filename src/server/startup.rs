@@ -1,6 +1,6 @@
 //! One canonical workspace and one non-stealable OS owner through runtime drain.
 use super::{
-    config::{Command, Config},
+    config::{Command, Config, OpenUi},
     controller::{Controller, SessionRuntime},
     http::{Api, ApiState},
 };
@@ -10,6 +10,9 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 pub(crate) async fn run(command: Command) -> Result<()> {
     let root = std::env::current_dir()?.canonicalize()?;
+    if command == Command::Desktop {
+        return open_desktop(&root);
+    }
     let storage = Storage::open().await?;
     match command {
         Command::Mint {
@@ -24,7 +27,62 @@ pub(crate) async fn run(command: Command) -> Result<()> {
         }
         Command::Revoke { id } => storage.api_revoke(&root.to_string_lossy(), &id).await,
         Command::Listen(config) => listen(&root, storage, config).await,
+        Command::Desktop => open_desktop(&root),
     }
+}
+
+/// Name of the Tauri shell binary (`desktop/` in the repository).
+const DESKTOP_BINARY: &str = if cfg!(windows) {
+    "bonsai-desktop.exe"
+} else {
+    "bonsai-desktop"
+};
+
+/// Runs the desktop shell for `root`, pointing it at this very binary.
+///
+/// The shell is looked up next to the running executable first, then on
+/// `PATH`.
+fn open_desktop(root: &Path) -> Result<()> {
+    let current = std::env::current_exe().context("Cannot locate the bonsai binary")?;
+    let sibling = current.with_file_name(DESKTOP_BINARY);
+    let shell = if sibling.is_file() {
+        sibling
+    } else {
+        DESKTOP_BINARY.into()
+    };
+    let status = std::process::Command::new(&shell)
+        .arg(root)
+        .env("BONSAI_BIN", &current)
+        .status()
+        .with_context(|| {
+            format!(
+                "Cannot start {}; build it with `cargo build --release --manifest-path desktop/Cargo.toml` and put it next to bonsai or on PATH",
+                shell.display()
+            )
+        })?;
+    ensure!(status.success(), "Desktop shell exited with {status}");
+    Ok(())
+}
+
+/// Opens `url` in the user's default browser without waiting for it.
+fn open_browser(url: &str) -> Result<()> {
+    let mut command = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else if cfg!(windows) {
+        let mut command = std::process::Command::new("rundll32");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    command
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("Cannot open a browser")?;
+    Ok(())
 }
 async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
     config.validate()?;
@@ -63,6 +121,18 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
         token_path.display()
     );
     eprintln!("Browser UI {scheme}://{address}/ (paste the token from that file)");
+    let launch = super::ui::launch::LaunchCodes::default();
+    if config.open == OpenUi::Browser {
+        let token = std::fs::read_to_string(&token_path)
+            .with_context(|| format!("Cannot read {}", token_path.display()))?;
+        let code = launch.issue(token.trim().to_owned())?;
+        // The code rides in the fragment, which browsers never send to the
+        // server; it is single-use and expires, unlike the token it unlocks.
+        match open_browser(&format!("{scheme}://{address}/#launch={code}")) {
+            Ok(()) => eprintln!("Opened the browser UI; the sign-in link works once"),
+            Err(error) => eprintln!("{error:#}; open the Browser UI address and paste the token"),
+        }
+    }
     let api = Api::new(ApiState {
         controller: controller.clone(),
         storage: storage.clone(),
@@ -76,6 +146,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
         requests: Arc::new(tokio::sync::Semaphore::new(32)),
         rate: std::sync::Mutex::new((std::time::Instant::now(), 0)),
         artifacts: super::artifacts::Artifacts::new(storage.home_dir())?,
+        launch,
     });
     let handle = axum_server::Handle::new();
     let shutdown = handle.clone();

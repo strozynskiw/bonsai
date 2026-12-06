@@ -664,6 +664,7 @@ impl HttpFixture {
             requests: Arc::new(tokio::sync::Semaphore::new(32)),
             rate: std::sync::Mutex::new((std::time::Instant::now(), 0)),
             artifacts: Artifacts::new(f.db.storage.home_dir()).unwrap(),
+            launch: Default::default(),
         });
         let router = api.router();
         let server = tokio::spawn(async move {
@@ -1576,4 +1577,50 @@ async fn own_origin_is_allowed_for_the_built_in_ui_and_others_stay_denied() {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn launch_code_trades_once_for_the_token_on_the_own_origin_only() {
+    let h = HttpFixture::new().await;
+    let own = h.url.trim_end_matches("/api/experimental/v0").to_owned();
+    let launch = format!("{own}/ui/launch");
+    let code = h.api.0.launch.issue(h.token.clone()).unwrap();
+    let post = |origin: &str, code: &str| {
+        h.client
+            .post(&launch)
+            .header("origin", origin)
+            .json(&json!({ "code": code }))
+            .send()
+    };
+    assert_eq!(
+        h.client.get(&launch).send().await.unwrap().status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    // Wrong origins and wrong codes consume nothing.
+    for origin in ["https://evil.test", "null", "http://localhost"] {
+        let r = post(origin, &code).await.unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "{origin}");
+    }
+    let r = h
+        .client
+        .post(&launch)
+        .json(&json!({ "code": code }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN, "missing origin");
+    assert_eq!(
+        post(&own, "not-the-code").await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let r = post(&own, &code).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["cache-control"], "no-store");
+    let body: Value = r.json().await.unwrap();
+    assert_eq!(body["token"], h.token.as_str());
+    // Single use.
+    assert_eq!(
+        post(&own, &code).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
 }

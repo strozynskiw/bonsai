@@ -2,7 +2,10 @@
 //! binary. The assets hold no secrets and are served without a bearer token,
 //! behind the same Host policy as the API. Everything the page does goes
 //! through the authenticated API; this module grants no authority.
+pub(crate) mod launch;
+
 use axum::{
+    body::to_bytes,
     extract::{Request, State},
     http::{HeaderValue, Method, StatusCode, header},
     middleware::Next,
@@ -85,6 +88,10 @@ pub(crate) fn find(path: &str) -> Option<&'static Asset> {
     ASSETS.iter().find(|asset| asset.path == path)
 }
 
+/// Where a page opened by `bonsai ui` exchanges its launch code for a token.
+pub(crate) const LAUNCH_PATH: &str = "/ui/launch";
+const LAUNCH_BODY_LIMIT: usize = 1024;
+
 /// True when a request path belongs to the UI rather than the API.
 pub(crate) fn is_ui_path(path: &str) -> bool {
     path == "/" || path.starts_with("/ui/")
@@ -131,11 +138,54 @@ pub(crate) async fn route(State(api): State<Api>, req: Request, next: Next) -> R
     if !api.host_allowed(req.headers()) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let mut response = serve(req.method(), &path);
+    let mut response = if path == LAUNCH_PATH {
+        redeem(&api, req).await
+    } else {
+        serve(req.method(), &path)
+    };
     response.headers_mut().insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    response
+}
+
+#[derive(serde::Deserialize)]
+struct LaunchRequest {
+    code: String,
+}
+
+/// Exchanges a one-time launch code for the startup token.
+///
+/// Only a same-origin POST from the served page qualifies: the request must
+/// carry the server's own Origin, so another site cannot redeem a code it
+/// learned, and a wrong code consumes nothing.
+async fn redeem(api: &Api, req: Request) -> Response {
+    if req.method() != Method::POST {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let own = api.own_origin();
+    let mut origins = req.headers().get_all(header::ORIGIN).iter();
+    let same_origin = origins
+        .next()
+        .is_some_and(|origin| origin.as_bytes() == own.as_bytes())
+        && origins.next().is_none();
+    if !same_origin {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(body) = to_bytes(req.into_body(), LAUNCH_BODY_LIMIT).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let Ok(request) = serde_json::from_slice::<LaunchRequest>(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(token) = api.0.launch.redeem(&request.code) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let mut response = axum::Json(serde_json::json!({ "token": token })).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 

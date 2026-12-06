@@ -32,6 +32,8 @@ pub(crate) struct ApiState {
     pub requests: Arc<Semaphore>,
     pub rate: std::sync::Mutex<(std::time::Instant, u32)>,
     pub artifacts: super::artifacts::Artifacts,
+    /// One-time code that hands the startup token to a browser `bonsai ui` opened.
+    pub launch: super::ui::launch::LaunchCodes,
 }
 impl Api {
     pub fn new(state: ApiState) -> Self {
@@ -57,7 +59,7 @@ impl Api {
             && (value == self.0.host || self.0.config.hosts.iter().any(|h| h == value))
     }
     /// The server's own origin, which the built-in UI is loaded from.
-    fn own_origin(&self) -> String {
+    pub(crate) fn own_origin(&self) -> String {
         let scheme = if self.0.config.cert.is_some() {
             "https"
         } else {

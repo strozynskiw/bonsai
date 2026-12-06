@@ -15,6 +15,19 @@ pub(crate) enum Command {
     Revoke {
         id: String,
     },
+    /// `bonsai ui --desktop`: hand the workspace to the Tauri shell, which
+    /// starts its own `bonsai serve`.
+    Desktop,
+}
+
+/// What `bonsai serve` opens once it listens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum OpenUi {
+    /// Plain `bonsai serve`: print the address and token file only.
+    #[default]
+    Nothing,
+    /// `bonsai ui`: open the default browser, already signed in.
+    Browser,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +38,7 @@ pub(crate) struct Config {
     pub key: Option<PathBuf>,
     pub origins: Vec<String>,
     pub hosts: Vec<String>,
+    pub open: OpenUi,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -35,6 +49,7 @@ impl Default for Config {
             key: None,
             origins: Vec::new(),
             hosts: Vec::new(),
+            open: OpenUi::Nothing,
         }
     }
 }
@@ -89,6 +104,31 @@ pub(crate) fn parse(args: &[String]) -> Result<Command> {
     }
     config.validate()?;
     Ok(Command::Listen(config))
+}
+/// Parses `bonsai ui [--desktop] [serve options]`.
+///
+/// # Errors
+/// Fails on unknown options, or when `--desktop` is combined with serve
+/// options the shell does not forward.
+pub(crate) fn parse_ui(args: &[String]) -> Result<Command> {
+    if args.iter().any(|arg| arg == "--desktop") {
+        ensure!(
+            args.len() == 1,
+            "bonsai ui --desktop takes no serve options; the desktop shell starts its own loopback server"
+        );
+        return Ok(Command::Desktop);
+    }
+    ensure!(
+        args.first().is_none_or(|arg| arg != "token"),
+        "Use bonsai serve token to manage tokens"
+    );
+    match parse(args)? {
+        Command::Listen(config) => Ok(Command::Listen(Config {
+            open: OpenUi::Browser,
+            ..config
+        })),
+        other => Ok(other),
+    }
 }
 fn parse_token(args: &[String]) -> Result<Command> {
     if let [verb, id] = args
@@ -158,5 +198,30 @@ mod tests {
         assert!(config.validate().is_err());
         config.key = Some("key".into());
         assert!(config.validate().is_ok());
+    }
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn ui_listens_like_serve_and_opens_the_browser() {
+        let Command::Listen(config) = parse_ui(&args(&["--bind", "127.0.0.1:7777"])).unwrap()
+        else {
+            panic!("ui must listen");
+        };
+        assert_eq!(config.open, OpenUi::Browser);
+        assert_eq!(config.bind, "127.0.0.1:7777".parse().unwrap());
+        let Command::Listen(serve) = parse(&[]).unwrap() else {
+            panic!("serve must listen");
+        };
+        assert_eq!(serve.open, OpenUi::Nothing);
+    }
+
+    #[test]
+    fn ui_desktop_stands_alone() {
+        assert_eq!(parse_ui(&args(&["--desktop"])).unwrap(), Command::Desktop);
+        assert!(parse_ui(&args(&["--desktop", "--allow-remote"])).is_err());
+        assert!(parse_ui(&args(&["token", "revoke", "x"])).is_err());
     }
 }

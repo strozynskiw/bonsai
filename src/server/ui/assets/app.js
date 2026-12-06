@@ -281,13 +281,40 @@ function wire() {
   });
 }
 
+/**
+ * `bonsai ui` opens the page on `/#launch=<code>`. Strip the code from the
+ * address bar first, then trade it once for the token.
+ * @returns {Promise<string | null>}
+ */
+async function redeemLaunchCode() {
+  const match = /^#launch=([A-Za-z0-9_-]{43})$/.exec(window.location.hash);
+  if (!match) return null;
+  history.replaceState(null, '', window.location.pathname);
+  try {
+    const response = await fetch('/ui/launch', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: match[1] }),
+      credentials: 'omit',
+      redirect: 'error',
+      cache: 'no-store',
+    });
+    if (!response.ok) return null;
+    const body = await response.json();
+    return typeof body.token === 'string' ? body.token : null;
+  } catch {
+    return null;
+  }
+}
+
 async function main() {
   wire();
   schedule();
   // A desktop shell may hand the token over before the page loads; consume it
   // once and drop the global so later scripts cannot read it.
-  const handed = /** @type {any} */ (window).__BONSAI_SHELL_TOKEN__;
+  const shell = /** @type {any} */ (window).__BONSAI_SHELL_TOKEN__;
   delete (/** @type {any} */ (window).__BONSAI_SHELL_TOKEN__);
+  const handed = typeof shell === 'string' ? shell : await redeemLaunchCode();
   if (typeof handed === 'string' && handed.length === 43) {
     try {
       await connect(handed);
