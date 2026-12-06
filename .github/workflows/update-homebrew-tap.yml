@@ -65,6 +65,8 @@ jobs:
       - name: Verify signed release manifest
         env:
           BONSAI_RELEASE_PUBLIC_KEY: ${{ vars.BONSAI_RELEASE_PUBLIC_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -euo pipefail
           test -n "$BONSAI_RELEASE_PUBLIC_KEY"
@@ -84,6 +86,23 @@ jobs:
             -inkey "$public_key" \
             -in "$RUNNER_TEMP/release/release-manifest.json" \
             -sigfile "$signature"
+          # Releases built with the desktop app also carry a desktop manifest,
+          # signed with the same key; verify it before the cask trusts it.
+          if gh release download "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --pattern desktop-manifest.json \
+              --pattern desktop-manifest.json.sig \
+              --dir "$RUNNER_TEMP/desktop"; then
+            openssl base64 -d -A \
+              -in "$RUNNER_TEMP/desktop/desktop-manifest.json.sig" \
+              -out "$signature"
+            openssl pkeyutl -verify -rawin -pubin \
+              -inkey "$public_key" \
+              -in "$RUNNER_TEMP/desktop/desktop-manifest.json" \
+              -sigfile "$signature"
+          else
+            echo "::notice::$TAG has no desktop app; leaving the cask unchanged."
+          fi
 
       - name: Update formula
         env:
@@ -91,6 +110,16 @@ jobs:
         run: >-
           python3 bonsai/scripts/update-homebrew-tap.py "$TAG" tap
           --manifest "$RUNNER_TEMP/release/release-manifest.json"
+
+      - name: Update desktop cask
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -f "$RUNNER_TEMP/desktop/desktop-manifest.json" ]; then
+            python3 bonsai/scripts/update-homebrew-cask.py "$TAG" tap \
+              --manifest "$RUNNER_TEMP/desktop/desktop-manifest.json"
+          fi
 
       - name: Commit and push formula branch
         id: commit
@@ -107,6 +136,9 @@ jobs:
           remote_sha="$(git ls-remote --heads origin "refs/heads/$branch" | cut -f1)"
           git checkout -B "$branch"
           git add Formula/bonsai.rb
+          if [ -f Casks/bonsai-desktop.rb ]; then
+            git add Casks/bonsai-desktop.rb
+          fi
           if git diff --cached --quiet; then
             echo "Formula already packages $TAG"
             echo "changed=false" >> "$GITHUB_OUTPUT"

@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Tests for build-desktop-manifests.py and update-homebrew-cask.py."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).parent
+
+
+def load(name: str, file: str):
+    spec = importlib.util.spec_from_file_location(name, HERE / file)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+MANIFESTS = load("build_desktop_manifests", "build-desktop-manifests.py")
+CASK = load("update_homebrew_cask", "update-homebrew-cask.py")
+TAG = "v1.2.3"
+NOW = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+
+
+def write_bundles(dist: Path, skip: str | None = None) -> None:
+    for target, (_, update, installers) in MANIFESTS.TARGETS.items():
+        stem = f"bonsai-desktop-{TAG}-{target}"
+        for suffix in (update, *installers):
+            if f"{stem}{suffix}" != skip:
+                (dist / f"{stem}{suffix}").write_bytes(f"{target}{suffix}".encode())
+        (dist / f"{stem}{update}.sig").write_text(f"sig-{target}\n", encoding="utf-8")
+
+
+class DesktopManifestTests(unittest.TestCase):
+    def test_builds_updater_feed_and_signed_manifest_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            write_bundles(dist)
+            latest, manifest = MANIFESTS.build(TAG, "strozynskiw/bonsai", dist, NOW)
+
+        self.assertEqual(latest["version"], "1.2.3")
+        self.assertEqual(latest["pub_date"], "2026-01-02T03:04:05Z")
+        self.assertEqual(
+            set(latest["platforms"]),
+            {"darwin-aarch64", "darwin-x86_64", "linux-x86_64", "linux-aarch64"},
+        )
+        mac = latest["platforms"]["darwin-aarch64"]
+        self.assertEqual(mac["signature"], "sig-aarch64-apple-darwin")
+        self.assertTrue(mac["url"].endswith(f"/{TAG}/bonsai-desktop-{TAG}-aarch64-apple-darwin.app.tar.gz"))
+        self.assertTrue(latest["platforms"]["linux-x86_64"]["url"].endswith(".AppImage"))
+        self.assertEqual(manifest["tag"], TAG)
+        self.assertEqual(len(manifest["assets"]), 8)
+        kinds = {(a["target"], a["kind"]) for a in manifest["assets"]}
+        self.assertIn(("x86_64-apple-darwin", "dmg"), kinds)
+        self.assertIn(("aarch64-unknown-linux-gnu", "deb"), kinds)
+
+    def test_a_missing_bundle_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            write_bundles(dist, skip=f"bonsai-desktop-{TAG}-x86_64-apple-darwin.dmg")
+            with self.assertRaisesRegex(ValueError, "missing desktop asset"):
+                MANIFESTS.build(TAG, "strozynskiw/bonsai", dist, NOW)
+
+    def test_rejects_bad_tags(self) -> None:
+        with self.assertRaises(ValueError):
+            MANIFESTS.version_of("1.2.3")
+
+
+class CaskTests(unittest.TestCase):
+    def manifest(self) -> dict:
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            write_bundles(dist)
+            return MANIFESTS.build(TAG, "strozynskiw/bonsai", dist, NOW)[1]
+
+    def test_renders_both_architectures(self) -> None:
+        manifest = self.manifest()
+        cask = CASK.render(TAG, CASK.dmg_digests(manifest, TAG))
+        self.assertIn('version "1.2.3"', cask)
+        self.assertIn('app "Bonsai.app"', cask)
+        self.assertIn("auto_updates true", cask)
+        for asset in manifest["assets"]:
+            if asset["kind"] == "dmg":
+                self.assertIn(asset["sha256"], cask)
+
+    def test_rejects_a_manifest_for_another_tag_or_repo(self) -> None:
+        manifest = self.manifest()
+        with self.assertRaises(ValueError):
+            CASK.dmg_digests(manifest, "v9.9.9")
+        with self.assertRaises(ValueError):
+            CASK.dmg_digests({**manifest, "repository": "evil/bonsai"}, TAG)
+
+    def test_rejects_missing_architecture(self) -> None:
+        manifest = self.manifest()
+        manifest["assets"] = [a for a in manifest["assets"] if a["target"] != "x86_64-apple-darwin"]
+        with self.assertRaisesRegex(ValueError, "intel"):
+            CASK.dmg_digests(manifest, TAG)
+
+    def test_cli_writes_the_cask_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "desktop-manifest.json").write_text(json.dumps(self.manifest()), encoding="utf-8")
+            sys.argv = ["x", TAG, str(root / "tap"), "--manifest", str(root / "desktop-manifest.json")]
+            self.assertEqual(CASK.main(), 0)
+            self.assertTrue((root / "tap" / "Casks" / "bonsai-desktop.rb").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

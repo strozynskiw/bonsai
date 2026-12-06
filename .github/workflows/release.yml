@@ -54,6 +54,8 @@ jobs:
         run: python3 scripts/test_qualify_artifact.py
       - name: Test Homebrew tap updater
         run: python3 scripts/test_update_homebrew_tap.py
+      - name: Test desktop release manifests and cask
+        run: python3 scripts/test_desktop_release.py
       - name: Run clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - name: Run tests
@@ -215,6 +217,111 @@ jobs:
             dist/bonsai.fish
             !dist/*.txt
 
+  # The desktop app ships beside the CLI as signed native bundles with their
+  # own updater feed. It stays off until the updater key is configured
+  # (docs/desktop.md, "Release setup"), so CLI releases never depend on it.
+  desktop:
+    name: Desktop ${{ matrix.target }}
+    needs: verify
+    if: ${{ vars.BONSAI_DESKTOP_UPDATER_PUBKEY != '' }}
+    runs-on: ${{ matrix.runs_on }}
+    env:
+      BONSAI_DESKTOP_UPDATER_PUBKEY: ${{ vars.BONSAI_DESKTOP_UPDATER_PUBKEY }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      # Optional: Developer ID signing and notarization. Without them the
+      # macOS bundle is ad-hoc signed and Gatekeeper asks on first open.
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runs_on: macos-15
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+          - runs_on: macos-15-intel
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+          - runs_on: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundles: appimage,deb
+          - runs_on: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            bundles: appimage,deb
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate updater signing key
+        run: |
+          test -n "${TAURI_SIGNING_PRIVATE_KEY}"
+          test -n "${BONSAI_DESKTOP_UPDATER_PUBKEY}"
+      - name: Install Linux webview prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf file
+      - name: Add target
+        run: rustup target add ${{ matrix.target }}
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version '^2' --locked
+      - name: Test desktop app
+        run: cargo test --locked --manifest-path desktop/Cargo.toml
+      - name: Write release configuration
+        run: |
+          python3 - "${GITHUB_REF_NAME#v}" > "${RUNNER_TEMP}/desktop-release.json" <<'PY'
+          import json, os, sys
+          print(json.dumps({
+              "version": sys.argv[1],
+              "bundle": {"createUpdaterArtifacts": True},
+              "plugins": {"updater": {
+                  "pubkey": os.environ["BONSAI_DESKTOP_UPDATER_PUBKEY"],
+                  "requireSignedVersion": True,
+              }},
+          }))
+          PY
+      - name: Build signed bundles
+        working-directory: desktop
+        run: >-
+          cargo tauri build --ci --target ${{ matrix.target }}
+          --bundles ${{ matrix.bundles }}
+          --config "${RUNNER_TEMP}/desktop-release.json"
+          -- --locked
+      - name: Collect bundles
+        env:
+          TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bundle="desktop/target/${TARGET}/release/bundle"
+          stem="dist/bonsai-desktop-${TAG}-${TARGET}"
+          mkdir -p dist
+          one() { set -- $1; test "$#" -eq 1 && test -f "$1" && printf '%s' "$1"; }
+          if [ "${RUNNER_OS}" = macOS ]; then
+            cp "$(one "${bundle}/dmg/*.dmg")" "${stem}.dmg"
+            cp "$(one "${bundle}/macos/*.app.tar.gz")" "${stem}.app.tar.gz"
+            cp "$(one "${bundle}/macos/*.app.tar.gz.sig")" "${stem}.app.tar.gz.sig"
+          else
+            cp "$(one "${bundle}/appimage/*.AppImage")" "${stem}.AppImage"
+            cp "$(one "${bundle}/appimage/*.AppImage.sig")" "${stem}.AppImage.sig"
+            cp "$(one "${bundle}/deb/*.deb")" "${stem}.deb"
+          fi
+          (cd dist && for file in bonsai-desktop-*; do
+            case "$file" in *.sig|*.sha256) continue ;; esac
+            shasum -a 256 "$file" > "$file.sha256"
+          done)
+          ls -la dist
+      - name: Upload desktop bundles
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ matrix.target }}
+          path: dist/bonsai-desktop-*
+          if-no-files-found: error
+
   sbom:
     name: Generate release SBOM
     needs: verify
@@ -242,7 +349,12 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [build, sbom]
+    needs: [build, sbom, desktop]
+    # Desktop is skipped until its signing key is configured; a configured
+    # desktop build that fails still blocks the release.
+    if: >-
+      ${{ always() && needs.build.result == 'success' && needs.sbom.result == 'success'
+      && (needs.desktop.result == 'success' || needs.desktop.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -257,6 +369,20 @@ jobs:
           pattern: bonsai-*
           merge-multiple: true
           path: dist
+      - name: Download desktop bundles
+        if: needs.desktop.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: dist
+      - name: Build desktop manifests
+        if: needs.desktop.result == 'success'
+        run: >-
+          python3 scripts/build-desktop-manifests.py
+          --tag "${{ github.ref_name }}"
+          --repository "${{ github.repository }}"
+          --dist dist
       - name: Prepare release assets
         run: |
           (cd dist && sort *.sha256 > SHA256SUMS)
@@ -299,6 +425,19 @@ jobs:
             -inkey "${public_key}" \
             -in dist/release-manifest.json \
             -sigfile "${signature}"
+          # The desktop manifest is trusted the same way: one key, one chain.
+          if [ -f dist/desktop-manifest.json ]; then
+            openssl pkeyutl -sign -rawin \
+              -inkey "${private_key}" \
+              -in dist/desktop-manifest.json \
+              -out "${signature}"
+            openssl base64 -A -in "${signature}" > dist/desktop-manifest.json.sig
+            printf '\n' >> dist/desktop-manifest.json.sig
+            openssl pkeyutl -verify -rawin -pubin \
+              -inkey "${public_key}" \
+              -in dist/desktop-manifest.json \
+              -sigfile "${signature}"
+          fi
       # actions/attest treats subject-path as globs and silently ignores
       # entries that match nothing, so a missing asset surfaces only in the
       # single-file sbom-path check further down — after provenance has already
@@ -322,6 +461,14 @@ jobs:
               missing=1
             fi
           done
+          if [ "${{ needs.desktop.result }}" = success ]; then
+            for asset in dist/latest.json dist/desktop-manifest.json dist/desktop-manifest.json.sig; do
+              if [ ! -f "$asset" ]; then
+                echo "missing release asset: $asset"
+                missing=1
+              fi
+            done
+          fi
           test "$missing" -eq 0
       - name: Attest release provenance
         if: ${{ github.event.repository.visibility == 'public' }}
@@ -338,6 +485,10 @@ jobs:
             dist/_bonsai
             dist/bonsai.fish
             dist/bonsai-${{ github.ref_name }}.spdx.json
+            dist/bonsai-desktop-*
+            dist/latest.json
+            dist/desktop-manifest.json
+            dist/desktop-manifest.json.sig
       - name: Attest release SBOM
         if: ${{ github.event.repository.visibility == 'public' }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
@@ -348,12 +499,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          desktop=()
+          if [ -f dist/latest.json ]; then
+            desktop=(dist/bonsai-desktop-* dist/latest.json \
+              dist/desktop-manifest.json dist/desktop-manifest.json.sig)
+          fi
           gh release create "${{ github.ref_name }}" \
             dist/*.tar.gz dist/*.sha256 dist/SHA256SUMS \
             dist/release-manifest.json dist/release-manifest.json.sig \
             dist/*.performance.json \
             dist/bonsai.bash dist/_bonsai dist/bonsai.fish \
             "dist/bonsai-${{ github.ref_name }}.spdx.json" \
+            "${desktop[@]}" \
             --prerelease --generate-notes
       - name: Record Homebrew release metadata
         env:

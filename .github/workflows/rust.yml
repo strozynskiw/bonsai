@@ -33,6 +33,24 @@ jobs:
     - name: Run tests
       run: cargo test --locked
 
+  desktop:
+    name: Desktop app
+    runs-on: ubuntu-22.04
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install webview prerequisites
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+    - name: Lint
+      run: |
+        cargo fmt --manifest-path desktop/Cargo.toml --check
+        cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
+    - name: Test
+      run: cargo test --locked --manifest-path desktop/Cargo.toml
+    - name: Test desktop release scripts
+      run: python3 scripts/test_desktop_release.py
+
   tui-isolation:
     name: TUI isolation
     runs-on: ubuntu-latest
