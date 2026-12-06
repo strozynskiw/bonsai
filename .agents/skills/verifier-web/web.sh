@@ -3,7 +3,7 @@
 # and the scriptable mock model, so the web UI can be driven without touching
 # the user's sessions, settings or provider credentials.
 #
-#   web.sh start [--release] [--no-build] [--agents N] [--untrusted]
+#   web.sh start [--fast|--release] [--no-build] [--agents N] [--untrusted]
 #   web.sh restart      new one-time sign-in link; sessions and files are kept
 #   web.sh stop
 #   web.sh status
@@ -126,6 +126,7 @@ cmd_start() {
   while (( $# )); do
     case "$1" in
       --release) profile=release ;;
+      --fast) profile=fast ;;
       --no-build) build=0 ;;
       --agents) agents="${2:?--agents needs a number}"; shift ;;
       --untrusted) trusted=0 ;;
@@ -137,8 +138,8 @@ cmd_start() {
     die "a run is active; web.sh stop first"
   fi
   if (( build )); then
-    if [[ $profile == release ]]; then cargo build --release --manifest-path "$REPO/Cargo.toml" >&2
-    else cargo build --manifest-path "$REPO/Cargo.toml" >&2; fi
+    cargo build --profile "$([[ $profile == debug ]] && echo dev || echo "$profile")" \
+      --manifest-path "$REPO/Cargo.toml" >&2
   fi
   local binary="$REPO/target/$profile/bonsai"
   [[ -x "$binary" ]] || die "missing $binary"

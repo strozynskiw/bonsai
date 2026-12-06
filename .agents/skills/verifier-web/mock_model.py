@@ -7,6 +7,8 @@ The last user message picks the behaviour:
                      waits on a permission prompt: an easy way to keep an
                      agent busy while you test parallel agents)
   slow               stream the answer over ~10 seconds (Stop, streaming)
+  burst              stream 1,500 tiny chunks at once (event-stream load)
+  huge               answer with ~24 KB (build long transcripts for paging)
   anything else      answer at once with "Mock reply: <first words>"
 
 After a tool result it answers "Done." so the run ends. Requests without a
@@ -61,22 +63,18 @@ def is_harness_note(text):
 
 
 def current_turn(messages):
-    """The user's request that opened the current turn, and whether a tool
-    already ran in it.
+    """The user's latest request, and whether a tool already ran after it.
 
-    A turn opens with a user message that follows a final answer (an
-    assistant message without tool calls), or with the first one. bonsai's
-    own user-role notes (see `is_harness_note`) never open a turn.
+    bonsai's own user-role notes (see `is_harness_note`) are skipped, so a
+    checkpoint after a tool result does not count as a new request.
     """
-    request, acted, answered = "", False, True
+    request, acted = "", False
     for message in messages:
         role = message.get("role")
         if role == "user":
             text = text_of(message.get("content"))
-            if answered and not is_harness_note(text):
-                request, acted, answered = text, False, False
-        elif role == "assistant":
-            answered = not message.get("tool_calls")
+            if not is_harness_note(text):
+                request, acted = text, False
         elif role == "tool":
             acted = True
     return request, acted
@@ -103,6 +101,13 @@ def plan(payload):
         }
         return [{"content": f"Writing {match.group(1)}."}, {"tool_calls": [call]}], 0
     words = " ".join(user.split()[:12]) or "(empty)"
+    if re.search(r"\bhuge\b", user):
+        # A ~24 KB answer: a few dozen make a transcript longer than one
+        # stream snapshot carries, so the UI pages earlier messages in.
+        return [{"content": "huge " + "lorem ipsum " * 2000}], 0
+    if re.search(r"\bburst\b", user):
+        # Many tiny deltas at once, like a fast model: stresses the event stream.
+        return [{"content": f"w{i} "} for i in range(1500)], 0
     if re.search(r"\bslow\b", user):
         return [{"content": f"Slow reply {i + 1}/20. "} for i in range(20)], 0.5
     return [{"content": f"Mock reply: {words}"}], 0

@@ -32,7 +32,7 @@ Everything lives next to this file:
 3. **Start** a run. This builds the debug binary first, because assets are
    compiled in. A server started before an edit keeps serving the old files.
    ```sh
-   .agents/skills/verifier-web/web.sh start            # --release, --no-build, --agents N, --untrusted
+   .agents/skills/verifier-web/web.sh start            # --fast, --release, --no-build, --agents N, --untrusted
    ```
    It prints the run directory, the scratch project and a **one-time sign-in
    link**.
@@ -78,6 +78,8 @@ The text of the latest user message picks what the model does:
 | --- | --- | --- |
 | `write notes.txt` (any `write <file.ext>`) | Calls the `write` tool on that file, then says "Done." | Permission prompts, edit cards, diffs, review, worktree landing |
 | `slow` | Streams 20 chunks over ~10 s | Streaming, Stop, the running state, reconnects |
+| `burst` | Streams 1,500 tiny chunks at once | Event-stream load |
+| `huge` | Answers with ~24 KB | Long chats: 60 turns are over the 1 MiB stream snapshot, so "Show earlier messages" appears |
 | anything else | Answers "Mock reply: …" at once | Basic turns, titles, the session list |
 
 In the default Ask autonomy, a `write` waits on a permission prompt until
