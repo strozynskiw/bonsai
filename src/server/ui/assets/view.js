@@ -232,6 +232,11 @@ function renderCompletion(report) {
   list.append(el('li', '', report?.verification ? 'Verification ran' : 'No verification recorded'));
   for (const caveat of report?.caveats ?? []) list.append(el('li', '', caveat));
   node.append(list);
+  if (files) {
+    const review = el('button', 'link-button open-review', 'Review changes');
+    review.type = 'button';
+    node.append(review);
+  }
   return node;
 }
 
@@ -252,7 +257,7 @@ const DECISION_LABELS = {
 /** What the collapsed card says once the answer went through. */
 const DECISION_DONE = {
   allow_once: 'Allowed once',
-  allow_matching: 'Allowed matching commands',
+  allow_matching: 'Allowed matching',
   allow_for_project: 'Allowed in this project',
   allow_for_session: 'Allowed for this session',
   deny_for_project: 'Denied in this project',
@@ -367,7 +372,25 @@ function optionText(option) {
 
 const TEST_COMMAND = /(^|[\s;&|(])(cargo (nextest run|test)|pytest|python3? -m (pytest|unittest)|go test|jest|vitest|(npm|pnpm|yarn|bun) (run )?test|make test|rspec|mix test)\b/;
 
+/**
+ * Non-shell tools ask with `tool: target [scope]` (e.g. `write: a.py
+ * [workspace-write]`); shell commands come through verbatim.
+ */
+const TOOL_ACTION = /^([a-z][a-z_]*): (.+?)(?: \[([a-z][a-z-]*)\])?$/s;
+const FILE_TOOLS = new Set(['write', 'edit', 'apply_patch', 'delete', 'move']);
+
+export function toolAction(command) {
+  const match = TOOL_ACTION.exec(command ?? '');
+  if (!match || match[1] === 'bash') return null;
+  return { tool: match[1], target: match[2], scope: match[3] ?? null };
+}
+
 function promptTitle(request) {
+  const action = request.kind === 'permission' ? toolAction(request.command) : null;
+  if (action) {
+    if (FILE_TOOLS.has(action.tool)) return `${action.tool === 'delete' ? 'Delete' : 'Change'} ${action.target.split('/').pop()}?`;
+    return `Allow ${action.tool}?`;
+  }
   switch (request.kind) {
     case 'sandbox':
       return 'Run outside the sandbox?';
@@ -405,34 +428,50 @@ function promptDetail(request) {
     case 'question':
       if (request.multiple) parts.push('pick any');
       break;
-    default:
-      parts.push('shell command');
+    default: {
+      const action = toolAction(request.command);
+      if (action) parts.push(action.tool, action.scope?.replace('-', ' '));
+      else parts.push('shell command');
+    }
   }
   return parts.filter(Boolean).join(' · ');
 }
 
 function promptTarget(request) {
+  const action = request.kind === 'permission' ? toolAction(request.command) : null;
+  if (action) return action.target;
   return request.command ?? request.url ?? request.args_preview ?? request.action_preview ?? '';
 }
 
 /** Goal, todos, usage and changed files in the context panel. */
 export function renderContext(dom, session, actions) {
   const goal = session?.goal;
-  if (!goal) {
-    dom.goal.replaceChildren(el('div', 'meta', 'No goal set.'));
+  const running = session?.state === 'running';
+  const link = (label, onClick, className = '') => {
+    const b = el('button', className, label);
+    b.type = 'button';
+    b.addEventListener('click', onClick);
+    return b;
+  };
+  if (!session) {
+    dom.goal.replaceChildren();
+  } else if (!goal) {
+    const row = el('div', 'actions');
+    row.append(link('Set goal', () => actions.editGoal()));
+    dom.goal.replaceChildren(el('div', 'meta', 'No goal set.'), row);
   } else {
     const box = el('div');
     box.append(el('div', 'objective', goal.objective));
-    box.append(el('div', 'meta', `${goal.state}${session.goalElapsedMs != null ? ` · ${formatDuration(session.goalElapsedMs)}` : ''}`));
+    const elapsed = session.goalElapsedMs != null ? ` · ${formatDuration(session.goalElapsedMs)}` : '';
+    box.append(el('div', 'meta', `${goal.state}${elapsed}${goal.reason ? ` · ${goal.reason}` : ''}`));
     const row = el('div', 'actions');
+    // A goal never starts a run by itself (docs/server.md): offer the start.
+    if (goal.state === 'active' && !running) row.append(link('Start working', () => actions.startWorking(), 'strong'));
     const controls = goal.state === 'active' ? ['pause', 'clear'] : goal.state === 'paused' ? ['resume', 'clear'] : ['clear'];
-    for (const action of controls) {
-      const b = el('button', '', action[0].toUpperCase() + action.slice(1));
-      b.type = 'button';
-      b.addEventListener('click', () => actions.goal(action));
-      row.append(b);
-    }
+    for (const action of controls) row.append(link(action[0].toUpperCase() + action.slice(1), () => actions.goal(action)));
+    if (goal.state !== 'active' && goal.state !== 'paused') row.append(link('New goal', () => actions.editGoal()));
     box.append(row);
+    if (goal.state === 'active' && !running) box.append(el('div', 'meta fine', 'Setting a goal does not start a run.'));
     dom.goal.replaceChildren(box);
   }
   const todos = session?.todos ?? [];
@@ -456,11 +495,19 @@ export function renderContext(dom, session, actions) {
     ...(files.length
       ? files.map(([path, c]) => {
           const li = el('li');
-          li.append(el('span', '', path), el('span', 'counts', `+${c.added} −${c.removed}`));
+          const open = link('', () => actions.review(path), 'file-link');
+          open.title = `Review ${path}`;
+          open.append(el('span', 'path', path), el('span', 'counts', `+${c.added} −${c.removed}`));
+          li.append(open);
           return li;
         })
       : [el('li', 'meta', 'No changes yet.')]),
   );
+  if (files.length) {
+    const li = el('li', 'review-link');
+    li.append(link('Review changes', () => actions.review(null)));
+    dom.files.append(li);
+  }
 }
 
 export function formatCost(micros) {

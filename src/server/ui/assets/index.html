@@ -46,10 +46,21 @@
     </form>
   </main>
 
+  <section class="review" id="review" aria-label="Review" hidden></section>
+
   <aside class="context" aria-label="Run context">
     <section>
       <h2 class="label">Goal</h2>
       <div id="goal" class="goal"></div>
+      <form id="goal-editor" class="goal-editor" hidden>
+        <label class="visually-hidden" for="goal-objective">Objective</label>
+        <textarea id="goal-objective" rows="3" placeholder="What should be true when the work is done?"></textarea>
+        <div class="actions">
+          <button type="submit" class="button primary" id="goal-save">Set goal</button>
+          <button type="button" class="button quiet" id="goal-cancel">Cancel</button>
+        </div>
+        <p class="error" id="goal-error" role="alert"></p>
+      </form>
     </section>
     <section>
       <h2 class="label">Todos <span id="todo-count"></span></h2>

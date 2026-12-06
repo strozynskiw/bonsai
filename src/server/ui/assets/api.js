@@ -83,6 +83,11 @@ export class Api {
     return this.#call('POST', `/sessions/${id}/messages`, { request_id: requestId(), text });
   }
 
+  /** @param {number} id @returns {Promise<{goal: any, elapsed_ms: number|null}>} */
+  goalStatus(id) {
+    return this.#call('GET', `/sessions/${id}/goal`);
+  }
+
   /**
    * @param {number} id
    * @param {'pause'|'resume'|'clear'|'set'} action

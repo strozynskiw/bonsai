@@ -1,6 +1,7 @@
 // Entry point: connection, session selection, event stream, and render loop.
 import { Api, ApiError } from './api.js';
 import { readEvents } from './sse.js';
+import { ReviewView } from './review.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, recordAnswer } from './store.js';
 import { answeredLine, el, formatCost, formatTokens, renderContext, renderPending, renderTranscript, sessionMeta, sessionTitle } from './view.js';
 
@@ -26,6 +27,12 @@ const dom = {
   todos: $('todos'),
   usageDetail: $('usage-detail'),
   files: $('files'),
+  shell: /** @type {HTMLElement} */ (document.querySelector('.shell')),
+  review: $('review'),
+  goalEditor: /** @type {HTMLFormElement} */ ($('goal-editor')),
+  goalObjective: /** @type {HTMLTextAreaElement} */ ($('goal-objective')),
+  goalCancel: $('goal-cancel'),
+  goalError: $('goal-error'),
   connect: /** @type {HTMLDialogElement} */ ($('connect')),
   connectForm: /** @type {HTMLFormElement} */ ($('connect-form')),
   token: /** @type {HTMLInputElement} */ ($('token')),
@@ -45,6 +52,8 @@ const state = {
   contextKey: '',
   scheduled: false,
   hintLocked: false,
+  reviewing: false,
+  /** @type {ReturnType<typeof setInterval>|undefined} */ goalTimer: undefined,
   /** Set once the interrupt is accepted, cleared when the run ends. */
   stopping: false,
   /** 'live' | 'reconnecting' | 'updated' (SPEC §4.6). */
@@ -71,9 +80,7 @@ function render() {
   dom.usage.textContent = s ? `${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tok · ${formatCost(s.usage.cost_micros)}` : '';
   const atBottom = dom.transcript.scrollHeight - dom.transcript.scrollTop - dom.transcript.clientHeight < 40;
   if (s) {
-    if (renderTranscript(dom.transcript, s.items, state.cache) && atBottom) {
-      dom.transcript.scrollTop = dom.transcript.scrollHeight;
-    }
+    renderTranscript(dom.transcript, s.items, state.cache);
   } else {
     state.cache.clear();
     dom.transcript.replaceChildren(el('div', 'empty', 'Pick a session or start a new one.'));
@@ -108,11 +115,94 @@ function render() {
   // Rebuild the side panels only when what they show changed, so streaming
   // does not churn their DOM (and screen readers) on every frame.
   const contextKey = s
-    ? JSON.stringify([s.id, s.goal, s.goalElapsedMs, s.todos, s.usage, [...s.files]])
+    ? JSON.stringify([s.id, s.state, s.goal, s.goalElapsedMs, s.todos, s.usage, [...s.files]])
     : '';
   if (contextKey !== state.contextKey) {
     state.contextKey = contextKey;
-    renderContext(dom, s, { goal: goalAction });
+    renderContext(dom, s, { goal: goalAction, editGoal, startWorking, review: openReview });
+  }
+  syncGoalTimer(s);
+  // Prompt cards and the status line shrink the transcript too: re-pin
+  // after every layout change, not only when items were added.
+  if (s && atBottom) dom.transcript.scrollTop = dom.transcript.scrollHeight;
+  dom.shell.classList.toggle('reviewing', state.reviewing && !!s);
+  dom.review.hidden = !(state.reviewing && s);
+  if (state.reviewing && s) review.render(s, sessionTitle(summary ?? { id: s.id }));
+}
+
+const review = new ReviewView(dom.review, {
+  send: async (text) => {
+    const s = state.session;
+    if (!s || state.readOnly) throw new Error('read_only');
+    await state.api.message(s.id, text);
+  },
+  close: () => closeReview(),
+  rerender: () => schedule(),
+});
+
+function openReview(path) {
+  if (!state.session) return;
+  review.open(state.session.id, path);
+  state.reviewing = true;
+  schedule();
+}
+
+function closeReview() {
+  state.reviewing = false;
+  schedule();
+  dom.message.focus();
+}
+
+/** Polls the goal clock while a goal run is live; events only mark state changes. */
+function syncGoalTimer(s) {
+  const want = !!s && s.goal?.state === 'active' && isRunning(s) && !state.readOnly;
+  if (want && !state.goalTimer) {
+    const id = s.id;
+    state.goalTimer = setInterval(async () => {
+      if (document.hidden || state.session?.id !== id) return;
+      try {
+        const current = await state.api.goalStatus(id);
+        if (state.session?.id === id) {
+          state.session.goalElapsedMs = current.elapsed_ms ?? null;
+          schedule();
+        }
+      } catch {
+        // The next tick retries; the clock is informational.
+      }
+    }, 5000);
+  } else if (!want && state.goalTimer) {
+    clearInterval(state.goalTimer);
+    state.goalTimer = undefined;
+  }
+}
+
+function editGoal() {
+  dom.goalEditor.hidden = false;
+  dom.goalError.textContent = '';
+  dom.goalObjective.value = state.session?.goal?.objective ?? '';
+  dom.goalObjective.focus();
+}
+
+async function saveGoal() {
+  const s = state.session;
+  const objective = dom.goalObjective.value.trim();
+  if (!s || !objective) return;
+  dom.goalError.textContent = '';
+  try {
+    await state.api.goal(s.id, 'set', objective);
+    dom.goalEditor.hidden = true;
+  } catch (e) {
+    dom.goalError.textContent = `Goal not set: ${e.code ?? e.message}`;
+  }
+}
+
+async function startWorking() {
+  const s = state.session;
+  if (!s?.goal || state.readOnly) return;
+  try {
+    await state.api.message(s.id, 'Start working on the current goal.');
+  } catch (e) {
+    flashHint(e.code === 'message_conflict' ? 'Agent is busy — stop it or wait' : `Not started: ${e.code ?? e.message}`);
   }
 }
 
@@ -184,6 +274,8 @@ async function select(id) {
   state.stream = null;
   state.session = emptySession(id);
   state.readOnly = false;
+  state.reviewing = false;
+  dom.goalEditor.hidden = true;
   state.pendingKey = '';
   state.cache.clear();
   dom.transcript.replaceChildren();
@@ -359,10 +451,30 @@ function wire() {
     }
   });
   dom.stop.addEventListener('click', stop);
+  dom.goalEditor.addEventListener('submit', (e) => {
+    e.preventDefault();
+    saveGoal();
+  });
+  dom.goalCancel.addEventListener('click', () => {
+    dom.goalEditor.hidden = true;
+  });
+  dom.goalObjective.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      saveGoal();
+    }
+    if (e.key === 'Escape') dom.goalEditor.hidden = true;
+  });
+  dom.transcript.addEventListener('click', (e) => {
+    if (/** @type {Element} */ (e.target).closest('.open-review')) openReview(null);
+  });
   document.addEventListener('keydown', (e) => {
     if (e.key === '.' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
       e.preventDefault();
       stop();
+    }
+    if (e.key === 'Escape' && state.reviewing && !(/** @type {Element} */ (e.target).closest('textarea, input'))) {
+      closeReview();
     }
   });
   dom.newSession.addEventListener('click', async () => {
