@@ -97,6 +97,9 @@ downloaded binary are diagnostic and do not replace that hosted-runner evidence.
 
 The separately runnable `startup::warm_startup_budget` case records warm TUI
 first-frame latency and a warm ACP `session/new` response over real stdio.
+It uses Python 3 for a local stdio MCP fixture with 20 tools. Cold discovery
+primes the cache; subsequent TUI and ACP launches must reuse it without another
+server spawn, and the report records the spawn counts.
 Both p95 values must be at most 500 ms on the pinned native runner. It writes
 `<report-stem>.startup.performance.json` with the binary and runner identities
 and raw samples. The default budget is 500 ms; `BONSAI_PERF_STARTUP_BUDGET_MS`
