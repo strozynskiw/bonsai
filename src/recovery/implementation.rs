@@ -264,9 +264,56 @@ impl RecoveryWorkspace {
         }) else {
             return Ok(None);
         };
-        let Some(worktree_path) = point.worktree_path.clone() else {
-            return Ok(None);
-        };
+        Self::reactivate(storage, &project_path, point)
+            .await
+            .map(Some)
+    }
+
+    /// The worktree `session_id` works in, if it has one that can still be
+    /// used or landed: active (its owner is gone, which the caller's session
+    /// claim proves), ready, or failed, with the directory still present.
+    /// Reads only; [`Self::reactivate`] puts it back to work.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the path cannot be resolved or storage cannot be read.
+    pub(crate) async fn session_point(
+        storage: &Storage,
+        project_path: &Path,
+        session_id: crate::storage::SessionId,
+    ) -> Result<Option<RecoveryPoint>> {
+        let project_path = canonical_path(project_path)?;
+        let points = storage.list_recovery_points(500).await?;
+        Ok(points.into_iter().find(|point| {
+            point.session_id == Some(session_id)
+                && point.project_path == project_path
+                && matches!(
+                    point.state,
+                    RecoveryState::Active | RecoveryState::Ready | RecoveryState::Failed
+                )
+                && point
+                    .worktree_path
+                    .as_deref()
+                    .is_some_and(std::path::Path::is_dir)
+        }))
+    }
+
+    /// Marks `point` active again and opens it for the run that continues it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the point has no worktree, the project is not inside its
+    /// repository, or storage cannot be updated.
+    pub(crate) async fn reactivate(
+        storage: Storage,
+        project_path: &Path,
+        point: RecoveryPoint,
+    ) -> Result<Self> {
+        let project_path = canonical_path(project_path)?;
+        let worktree_path = point
+            .worktree_path
+            .clone()
+            .context("Recovery worktree is no longer available")?;
         let relative = project_path
             .strip_prefix(&point.repository_path)
             .with_context(|| {
@@ -280,11 +327,11 @@ impl RecoveryWorkspace {
             .mark_recovery_state(&point.id, RecoveryState::Active, None, None, false)
             .await?;
         let point = storage.recovery_point(&point.id).await?;
-        Ok(Some(Self {
+        Ok(Self {
             storage,
             point,
             execution_path: worktree_path.join(relative),
-        }))
+        })
     }
 
     /// The managed worktree root (not the project subdirectory inside it).
@@ -352,9 +399,11 @@ pub(crate) async fn execute(command: RecoveryCommand) -> Result<()> {
     let result = match command {
         RecoveryCommand::List => list(&storage).await,
         RecoveryCommand::Inspect { id } => inspect(&storage, &id).await,
-        RecoveryCommand::Merge { id } => merge(&storage, &id).await,
-        RecoveryCommand::Keep { id, branch } => keep(&storage, &id, branch.as_deref()).await,
-        RecoveryCommand::Discard { id } => discard(&storage, &id).await,
+        RecoveryCommand::Merge { id } => merge(&storage, &id).await.map(|m| println!("{m}")),
+        RecoveryCommand::Keep { id, branch } => keep(&storage, &id, branch.as_deref())
+            .await
+            .map(|m| println!("{m}")),
+        RecoveryCommand::Discard { id } => discard(&storage, &id).await.map(|m| println!("{m}")),
         RecoveryCommand::Diff { id, stat, paths } => diff(&storage, &id, stat, &paths).await,
     };
     storage.close().await;
@@ -669,7 +718,14 @@ async fn recovery_activity(storage: &Storage, point: &RecoveryPoint) -> Result<R
     }
 }
 
-async fn merge(storage: &Storage, id: &RecoveryId) -> Result<()> {
+/// Applies the captured result to the source working tree (three-way when
+/// the source moved on) and removes the worktree. Returns what was done.
+///
+/// # Errors
+///
+/// Fails, applying nothing, when the run is live, the result conflicts with
+/// the source, or Git fails.
+pub(crate) async fn merge(storage: &Storage, id: &RecoveryId) -> Result<String> {
     let point = ensure_result(storage, id).await?;
     ensure_actionable(&point)?;
     let result_ref = point
@@ -718,17 +774,16 @@ async fn merge(storage: &Storage, id: &RecoveryId) -> Result<()> {
     storage
         .mark_recovery_state(id, RecoveryState::Merged, None, None, true)
         .await?;
-    match source_match {
-        SourceMatch::Moved { .. } => println!(
+    Ok(match source_match {
+        SourceMatch::Moved { .. } => format!(
             "Merged recovery {id} into {} on top of changes made since it started.",
             point.project_path.display()
         ),
-        SourceMatch::Baseline | SourceMatch::Result => println!(
+        SourceMatch::Baseline | SourceMatch::Result => format!(
             "Merged recovery {id} into {}.",
             point.project_path.display()
         ),
-    }
-    Ok(())
+    })
 }
 
 /// Three-way merge of the run's result onto the source's current tree, with
@@ -791,7 +846,16 @@ async fn three_way_result(
     }
 }
 
-async fn keep(storage: &Storage, id: &RecoveryId, requested_branch: Option<&str>) -> Result<()> {
+/// Saves the captured result as a branch and removes the worktree.
+///
+/// # Errors
+///
+/// Fails when the run is live, the branch name is invalid or taken, or Git fails.
+pub(crate) async fn keep(
+    storage: &Storage,
+    id: &RecoveryId,
+    requested_branch: Option<&str>,
+) -> Result<String> {
     let point = ensure_result(storage, id).await?;
     ensure_actionable(&point)?;
     let result_ref = point
@@ -820,11 +884,15 @@ async fn keep(storage: &Storage, id: &RecoveryId, requested_branch: Option<&str>
     storage
         .mark_recovery_state(id, RecoveryState::Kept, Some(&branch), None, true)
         .await?;
-    println!("Kept recovery {id} as branch {branch}.");
-    Ok(())
+    Ok(format!("Kept recovery {id} as branch {branch}."))
 }
 
-async fn discard(storage: &Storage, id: &RecoveryId) -> Result<()> {
+/// Removes the worktree and its refs without applying anything.
+///
+/// # Errors
+///
+/// Fails when the run is live or Git fails.
+pub(crate) async fn discard(storage: &Storage, id: &RecoveryId) -> Result<String> {
     let point = storage.recovery_point(id).await?;
     ensure_actionable(&point)?;
     ensure_not_live(storage, &point).await?;
@@ -832,8 +900,7 @@ async fn discard(storage: &Storage, id: &RecoveryId) -> Result<()> {
     storage
         .mark_recovery_state(id, RecoveryState::Discarded, None, None, true)
         .await?;
-    println!("Discarded recovery {id}.");
-    Ok(())
+    Ok(format!("Discarded recovery {id}."))
 }
 
 async fn ensure_result(storage: &Storage, id: &RecoveryId) -> Result<RecoveryPoint> {

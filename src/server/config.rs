@@ -39,6 +39,8 @@ pub(crate) struct Config {
     pub origins: Vec<String>,
     pub hosts: Vec<String>,
     pub open: OpenUi,
+    /// Sessions loaded at once (`--agents`); see `pool`.
+    pub agents: usize,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -50,6 +52,7 @@ impl Default for Config {
             origins: Vec::new(),
             hosts: Vec::new(),
             open: OpenUi::Nothing,
+            agents: super::pool::DEFAULT_AGENTS,
         }
     }
 }
@@ -73,6 +76,11 @@ impl Config {
                 "Origin must be an exact scheme://authority"
             );
         }
+        ensure!(
+            (1..=super::pool::MAX_AGENTS).contains(&self.agents),
+            "--agents must be between 1 and {}",
+            super::pool::MAX_AGENTS
+        );
         for host in &self.hosts {
             let authority: http::uri::Authority = host.parse().context("Invalid allowed Host")?;
             ensure!(!authority.as_str().contains('@'), "Invalid allowed Host");
@@ -99,6 +107,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Command> {
             "--tls-key" => config.key = Some(value.into()),
             "--allow-origin" => config.origins.push(value.clone()),
             "--allow-host" => config.hosts.push(value.clone()),
+            "--agents" => config.agents = value.parse().context("--agents requires a number")?,
             _ => anyhow::bail!("Unknown serve option: {flag}"),
         }
     }
@@ -216,6 +225,21 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn agents_default_to_three_and_stay_within_bounds() {
+        let Command::Listen(config) = parse(&[]).unwrap() else {
+            panic!("serve must listen");
+        };
+        assert_eq!(config.agents, 3);
+        let Command::Listen(config) = parse_web(&args(&["--agents", "5"])).unwrap() else {
+            panic!("web must listen");
+        };
+        assert_eq!(config.agents, 5);
+        for bad in ["0", "9", "two"] {
+            assert!(parse(&args(&["--agents", bad])).is_err(), "--agents {bad}");
+        }
     }
 
     #[test]

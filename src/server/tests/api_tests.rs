@@ -4,6 +4,7 @@ use crate::server::{
     auth,
     config::Config,
     http::{Api, ApiState},
+    pool::AgentPool,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -139,12 +140,7 @@ async fn goal_mutations_are_scoped_idempotent_and_do_not_start_work() {
             .is_null()
     );
     assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 0);
-    h.api
-        .0
-        .controller
-        .shutdown(Duration::from_secs(5))
-        .await
-        .unwrap();
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
 }
 
 #[tokio::test]
@@ -198,7 +194,7 @@ async fn pausing_a_goal_over_http_cancels_the_active_run() {
     );
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let snapshot = h.api.0.controller.snapshot().await.unwrap().0;
+            let snapshot = h.ctl().snapshot().await.unwrap().0;
             if snapshot.state == "idle" {
                 break;
             }
@@ -284,7 +280,7 @@ async fn pausing_a_goal_over_http_cancels_the_active_run() {
     );
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let snapshot = h.api.0.controller.snapshot().await.unwrap().0;
+            let snapshot = h.ctl().snapshot().await.unwrap().0;
             if snapshot.state == "idle" {
                 break;
             }
@@ -304,7 +300,7 @@ async fn pausing_a_goal_over_http_cancels_the_active_run() {
         .await
         .unwrap();
     let final_ms = final_goal["elapsed_ms"].as_u64().unwrap();
-    h.api.0.controller.release_idle().await.unwrap();
+    h.api.0.pool.release_idle(h.f.id).await.unwrap();
     tokio::time::sleep(Duration::from_millis(80)).await;
     let unloaded: Value = h
         .get(&goal_path)
@@ -336,12 +332,7 @@ async fn pausing_a_goal_over_http_cancels_the_active_run() {
         .unwrap();
     assert_eq!(restored["elapsed_ms"].as_u64().unwrap(), final_ms);
     assert_eq!(restored["goal"]["state"], "paused");
-    h.api
-        .0
-        .controller
-        .shutdown(Duration::from_secs(5))
-        .await
-        .unwrap();
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
 }
 
 #[tokio::test]
@@ -431,12 +422,7 @@ async fn goal_read_is_scoped_and_survives_session_resume() {
     assert!(change.contains("\"goal\":null"), "{change}");
     drop(events);
     assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 0);
-    h.api
-        .0
-        .controller
-        .shutdown(Duration::from_secs(5))
-        .await
-        .unwrap();
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
 }
 #[tokio::test]
 async fn model_switch_offers_only_authorized_models_and_reloads_the_session() {
@@ -486,7 +472,7 @@ async fn model_switch_offers_only_authorized_models_and_reloads_the_session() {
             .unwrap();
     assert_eq!(saved.summary.model, "other-model");
     // Still loaded, now on the new model; a retry is the same answer.
-    let (control, _) = h.api.0.controller.snapshot().await.unwrap();
+    let (control, _) = h.ctl().snapshot().await.unwrap();
     assert_eq!(control.session_id, h.f.id);
     let again: Value = h
         .post(&path, body)
@@ -634,10 +620,64 @@ async fn autonomy_is_capped_at_the_operator_level_and_needs_a_workspace_control_
 }
 
 #[tokio::test]
+async fn listing_reports_the_agent_limit_and_worktree_landing_is_checked() {
+    let h = HttpFixture::with_config(Config {
+        agents: 2,
+        ..Config::default()
+    })
+    .await;
+    h.resume().await;
+    let listed: Value = h
+        .get("/sessions")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["agents"], json!({"limit": 2, "loaded": 1}));
+    let row = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == json!(h.f.id.as_i64()))
+        .unwrap()
+        .clone();
+    assert_eq!(row["worktree"], Value::Null);
+    let path = format!("/sessions/{}/worktree", h.f.id);
+    let invalid = h
+        .post(&path, json!({"request_id":"w-1","action":"push"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    // A session-scoped reader cannot land anything.
+    let reader = h.token(&["read"], vec![h.f.id.as_i64()], 3600).await;
+    let denied = h
+        .client
+        .post(format!("{}{path}", h.url))
+        .bearer_auth(reader)
+        .json(&json!({"request_id":"w-2","action":"discard"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let none = h
+        .post(&path, json!({"request_id":"w-3","action":"merge"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(none.status(), StatusCode::CONFLICT);
+    let body: Value = none.json().await.unwrap();
+    assert_eq!(body["error"]["code"], json!("no_worktree"));
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+}
+
+#[tokio::test]
 async fn scoped_listing_filters_before_pagination_and_idle_switch_is_safe() {
     let h = HttpFixture::new().await;
     h.resume().await;
-    let second = h.api.0.controller.create(&h.f.selection).await.unwrap();
+    let second = h.api.0.pool.create(&h.f.selection).await.unwrap();
     h.f.db
         .storage
         .set_session_summary(second, "fix auth")
@@ -689,16 +729,8 @@ async fn scoped_listing_filters_before_pagination_and_idle_switch_is_safe() {
         .await
         .unwrap();
     assert_eq!(result.status(), StatusCode::OK);
-    assert_eq!(
-        h.api.0.controller.snapshot().await.unwrap().0.session_id,
-        second
-    );
-    h.api
-        .0
-        .controller
-        .shutdown(Duration::from_secs(5))
-        .await
-        .unwrap();
+    assert_eq!(h.ctl().snapshot().await.unwrap().0.session_id, second);
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
 }
 
 #[tokio::test]
@@ -723,12 +755,7 @@ async fn slow_sse_reader_releases_slot_and_requires_reconnect() {
     .await
     .unwrap();
     drop(response);
-    h.api
-        .0
-        .controller
-        .shutdown(Duration::from_secs(5))
-        .await
-        .unwrap();
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
 }
 
 #[tokio::test]
@@ -814,12 +841,7 @@ async fn reconnect_after_same_process_session_reload_always_resets_cursor() {
         .to_owned();
     drop(first);
     let old_sequence = cursor.rsplit_once(':').unwrap().1.parse::<u64>().unwrap();
-    h.api
-        .0
-        .controller
-        .release(Duration::from_secs(5))
-        .await
-        .unwrap();
+    h.api.0.pool.release_idle(h.f.id).await.unwrap();
     let resumed = h
         .post(
             &format!("/sessions/{}/resume", h.f.id),
@@ -829,7 +851,7 @@ async fn reconnect_after_same_process_session_reload_always_resets_cursor() {
         .await
         .unwrap();
     assert_eq!(resumed.status(), StatusCode::OK);
-    let (_, sink) = h.api.0.controller.snapshot().await.unwrap();
+    let (_, sink) = h.ctl().snapshot().await.unwrap();
     // Make the old sequence valid numerically in the replacement sink. Only
     // its generation can distinguish this from a legitimate reconnect.
     while sink.subscribe().0 <= old_sequence {
@@ -848,12 +870,7 @@ async fn reconnect_after_same_process_session_reload_always_resets_cursor() {
     let chunk = String::from_utf8(response.chunk().await.unwrap().unwrap().to_vec()).unwrap();
     assert!(chunk.contains("event: snapshot"), "{chunk}");
     drop(response);
-    h.api
-        .0
-        .controller
-        .shutdown(Duration::from_secs(5))
-        .await
-        .unwrap();
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
 }
 
 impl Drop for HttpFixture {
@@ -862,6 +879,12 @@ impl Drop for HttpFixture {
     }
 }
 impl HttpFixture {
+    /// The loaded session's controller; these tests load one at a time.
+    fn ctl(&self) -> Arc<Controller> {
+        let ids = self.api.0.pool.loaded_ids();
+        assert_eq!(ids.len(), 1, "expected exactly one loaded session");
+        self.api.0.pool.get(ids[0]).unwrap()
+    }
     async fn new() -> Self {
         Self::with_config(Config::default()).await
     }
@@ -876,9 +899,14 @@ impl HttpFixture {
                 .to_string_lossy()
                 .into_owned();
         let api = Api::new(ApiState {
-            controller: Arc::new(
-                Controller::new(f.db.project_path(), f.db.storage.clone(), f.factory.clone())
-                    .unwrap(),
+            pool: Arc::new(
+                AgentPool::new(
+                    f.db.project_path(),
+                    f.db.storage.clone(),
+                    f.factory.clone(),
+                    config.agents,
+                )
+                .unwrap(),
             ),
             storage: f.db.storage.clone(),
             root,
@@ -979,12 +1007,7 @@ async fn incomplete_post_never_holds_mutation_lock() {
     .unwrap();
     assert_eq!(response.status(), StatusCode::CREATED);
     drop(socket);
-    h.api
-        .0
-        .controller
-        .shutdown(Duration::from_secs(5))
-        .await
-        .unwrap();
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
 }
 
 #[tokio::test]
@@ -1091,7 +1114,7 @@ async fn http_stream_limits_expiry_and_replay_gap() {
         StatusCode::TOO_MANY_REQUESTS
     );
     drop(streams);
-    let (_, sink) = h.api.0.controller.snapshot().await.unwrap();
+    let (_, sink) = h.ctl().snapshot().await.unwrap();
     for _ in 0..1001 {
         sink.publish(crate::server::sink::SessionEvent::Status("event".into()));
     }
@@ -1125,12 +1148,7 @@ async fn http_stream_limits_expiry_and_replay_gap() {
             .unwrap()
             .is_none()
     );
-    h.api
-        .0
-        .controller
-        .shutdown(Duration::from_secs(5))
-        .await
-        .unwrap();
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
 }
 
 #[tokio::test]
@@ -1220,7 +1238,7 @@ async fn http_all_interaction_types_are_correlated_and_single_use() {
         });
         let pending = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                let snapshot = h.api.0.controller.subscribe().await.unwrap().0;
+                let snapshot = h.ctl().subscribe().await.unwrap().0;
                 if let Some(request) = snapshot.control.pending.first() {
                     break crate::server::contract::interaction(request);
                 }
@@ -1270,12 +1288,7 @@ async fn http_all_interaction_types_are_correlated_and_single_use() {
             StatusCode::CONFLICT
         );
     }
-    h.api
-        .0
-        .controller
-        .shutdown(Duration::from_secs(5))
-        .await
-        .unwrap();
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
 }
 
 #[tokio::test]
@@ -1423,12 +1436,7 @@ async fn http_goal_followup_reports_interruption_on_retry() {
     })
     .await
     .unwrap();
-    h.api
-        .0
-        .controller
-        .shutdown(Duration::from_secs(5))
-        .await
-        .unwrap();
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
 }
 
 #[tokio::test]
@@ -1487,12 +1495,7 @@ async fn http_sessions_dedup_conflicts_and_sensitive_scope() {
         .status(),
         StatusCode::OK
     );
-    h.api
-        .0
-        .controller
-        .shutdown(Duration::from_secs(5))
-        .await
-        .unwrap();
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
 }
 #[tokio::test]
 async fn http_sse_snapshot_replay_reset_and_disconnect_does_not_interrupt() {
@@ -1526,10 +1529,7 @@ async fn http_sse_snapshot_replay_reset_and_disconnect_does_not_interrupt() {
     let event = String::from_utf8(response.chunk().await.unwrap().unwrap().to_vec()).unwrap();
     assert!(event.contains("user_message"), "{event}");
     drop(response);
-    assert_eq!(
-        h.api.0.controller.snapshot().await.unwrap().0.state,
-        "running"
-    );
+    assert_eq!(h.ctl().snapshot().await.unwrap().0.state, "running");
     let mut response = h
         .get(&path)
         .header("last-event-id", "old-epoch:1")
@@ -1539,12 +1539,7 @@ async fn http_sse_snapshot_replay_reset_and_disconnect_does_not_interrupt() {
     let event = String::from_utf8(response.chunk().await.unwrap().unwrap().to_vec()).unwrap();
     assert!(event.contains("reset"), "{event}");
     drop(response);
-    h.api
-        .0
-        .controller
-        .shutdown(Duration::from_secs(5))
-        .await
-        .unwrap();
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
 }
 #[tokio::test]
 async fn completion_artifact_scope_never_exposes_verification_or_review_secrets() {
@@ -1664,7 +1659,7 @@ async fn http_artifact_is_private_copy_attachment_and_scope_bound() {
             .starts_with("attachment;")
     );
     assert!(response.text().await.unwrap().contains("<svg>"));
-    let other = h.api.0.controller.create(&h.f.selection).await.unwrap();
+    let other = h.api.0.pool.create(&h.f.selection).await.unwrap();
     let wrong = h.token(&["artifacts"], vec![other.as_i64()], 3600).await;
     assert_eq!(
         h.client

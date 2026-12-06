@@ -46,6 +46,7 @@ Options:
 | `--tls-cert PATH --tls-key PATH` | PEM certificate/key; both required together |
 | `--allow-origin https://client.example` | Repeatable, exact origin, no trailing slash |
 | `--allow-host api.example:443` | Repeatable exact Host authority |
+| `--agents 3` | Sessions loaded at once, 1–8 (default 3); see Parallel agents |
 
 Non-loopback requires **both** remote opt-in and TLS. Prefer loopback behind a
 trusted tunnel or TLS reverse proxy. Forwarded headers are not identity; configure
@@ -67,6 +68,28 @@ These paths are outside `/api/experimental/v0` and grant no API access:
 The server's own origin is always an allowed Origin, so the page can call the
 API with the Bearer token it holds in memory; other origins still need
 `--allow-origin`.
+
+## Parallel agents
+
+One server runs up to `--agents` sessions at once (default 3). Two agents never
+edit one checkout together:
+
+- One loaded session at a time works in the checkout itself. When a session
+  needs it and the one holding it is idle, that one is unloaded.
+- When the holder is working, a session that has never run gets its own
+  managed Git worktree instead: a recovery point that snapshots the checkout,
+  uncommitted changes included (`bonsai recovery list` shows it). It needs a
+  trusted Git workspace whose bonsai home is outside the repository; otherwise
+  the session waits (409 `slot_busy`).
+- A session that already ran in the checkout is never moved; it waits for the
+  checkout (409 `slot_busy`), and the web UI shows it read-only meanwhile.
+- A session keeps its worktree across reloads until it is landed with
+  `POST /sessions/{id}/worktree` (or `bonsai recovery merge|keep|discard`).
+  A merge applies the result to the checkout, three-way when the checkout has
+  moved on, and refuses (applying nothing) on conflicts or while an agent
+  works in the checkout.
+- Loading never cancels work: only idle sessions are unloaded to make room;
+  with every slot working, a load answers 409 `agents_busy`.
 
 ## Operator tokens
 
@@ -115,15 +138,16 @@ correlated to session/run/prompt and consumed once by the engine.
 | Method | Relative path | Body / behavior |
 | --- | --- | --- |
 | POST | `/sessions` | `{request_id, provider_id?, model?}` → 201 + session_id; a model must be one `GET /models` offers (both fields or neither, else 400 `unknown_model`); omitted, the server's default |
-| GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros`, `live`, `working`, `run_started_at_ms`, `goal_state`, `provider_id`, `model`, `loaded` (this server's execution slot holds it; one at a time) and `pending_interactions` (prompts waiting on the loaded session; 0 for every other) |
+| GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros`, `live`, `working`, `run_started_at_ms`, `goal_state`, `provider_id`, `model`, `loaded` (this server has it loaded), `pending_interactions` (prompts waiting on it; 0 unless loaded) and `worktree` (`{id,state}` of its unlanded worktree, or `null`); the response also carries `agents: {limit, loaded}` |
 | GET | `/models` | `{default:{provider_id,model}, groups:[{provider_id,label,models}]}`: every model of every connection authorized when the server started, the same list `bonsai acp` offers |
 | GET | `/autonomy` | `{level, ceiling, levels}`: the live level and the levels selectable (ask up to the operator's saved level) |
 | POST | `/autonomy` | `{request_id,level}`; workspace-wide `control` token; 403 `above_operator_level` past the ceiling |
 | GET | `/sessions/{id}?offset=0&limit=100` | paginated transcript, state, goal, pending, usage; loaded sessions also plan/todo/budget |
 | GET | `/sessions/{id}/goal` | current goal and elapsed milliseconds, or `null` when none exists |
 | POST | `/sessions/{id}/goal` | `{request_id,action,objective?}`; set, pause, resume, or clear the goal |
-| POST | `/sessions/{id}/model` | `{request_id,provider_id,model}`; reloads the session on a model `GET /models` offers, only while idle (409 `session_busy`, or `slot_busy` when another session is busy); a failed reload restores the old model (409 `model_switch_failed`) |
-| POST | `/sessions/{id}/resume` | `{request_id}`; claims/loads only |
+| POST | `/sessions/{id}/model` | `{request_id,provider_id,model}`; reloads the session on a model `GET /models` offers, only while idle (409 `session_busy`; `slot_busy` or `agents_busy` when it cannot load again yet, the new model then applying on its next load); a failed reload restores the old model (409 `model_switch_failed`) |
+| POST | `/sessions/{id}/resume` | `{request_id}`; claims/loads only, in the checkout or a worktree (see Parallel agents); 409 `slot_busy` while it must wait for the checkout, `agents_busy` while every slot works |
+| POST | `/sessions/{id}/worktree` | `{request_id,action}` with `merge`, `keep` or `discard`; lands an idle session's worktree (`{message}`), unloading it first; 409 `session_busy`, `no_worktree`, `slot_busy` (a merge waits while an agent works in the checkout) or `worktree_failed` with Git's reason (a conflicting merge applies nothing) |
 | POST | `/sessions/{id}/messages` | `{request_id,text}` → 202 + run_id, acceptance not completion |
 | POST | `/sessions/{id}/interrupt` | `{request_id}`; cancellation requested, not yet stopped |
 | GET | `/sessions/{id}/events` | SSE; requires loaded session |

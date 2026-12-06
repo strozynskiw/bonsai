@@ -1,0 +1,342 @@
+//! Parallel agents: placement, isolation, the limit, and landing worktrees.
+use super::*;
+use crate::server::pool::{AgentPool, Landing, PoolError};
+
+fn git(repo: &std::path::Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "Bonsai Test")
+        .env("GIT_AUTHOR_EMAIL", "test@bonsai.local")
+        .env("GIT_COMMITTER_NAME", "Bonsai Test")
+        .env("GIT_COMMITTER_EMAIL", "test@bonsai.local")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A trusted Git workspace whose bonsai home lives outside it, as isolation
+/// requires, served by a pool of `limit` agents on the blocking mock model.
+struct PoolFixture {
+    _dir: tempfile::TempDir,
+    repo: std::path::PathBuf,
+    storage: crate::storage::Storage,
+    pool: AgentPool,
+    mock: Arc<Mock>,
+    selection: SessionRunSelection,
+}
+
+impl PoolFixture {
+    async fn new(limit: usize) -> Self {
+        let dir = tempfile::TempDir::new().unwrap();
+        let repo = dir.path().join("project");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "--quiet"]);
+        std::fs::write(repo.join("tracked.txt"), "committed\n").unwrap();
+        git(&repo, &["add", "tracked.txt"]);
+        git(&repo, &["commit", "--quiet", "-m", "initial"]);
+        let repo = repo.canonicalize().unwrap();
+        let storage = crate::storage::Storage::open_at(dir.path().join("home/bonsai.db"))
+            .await
+            .unwrap();
+        let project = storage.ensure_project(&repo).await.unwrap();
+        crate::permissions::PermissionManager::load_workspace_trust(storage.clone(), project)
+            .await
+            .unwrap()
+            .allow_for_project(crate::workspace_trust::PROJECT_TRUST_PATTERN)
+            .await
+            .unwrap();
+        let trust = crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), project)
+            .await
+            .unwrap();
+        let mock = Arc::new(Mock::default());
+        let mut session = crate::session::SessionStore::default();
+        session.ensure_provider("opencode");
+        session.session_mut("opencode").api_key = "mock-key".into();
+        session.set_current_kind_id("opencode");
+        let model = session.session_mut("opencode").model.clone();
+        let factory = Arc::new(Factory {
+            runtime: SessionRuntime {
+                root: repo.clone(),
+                storage: storage.clone(),
+                catalog: Arc::new(crate::model_catalog::ModelCatalog::load_builtin().unwrap()),
+                registry: Arc::new(crate::provider::ProviderRegistry::new(vec![Arc::new(
+                    MockFactory(mock.clone()),
+                )])),
+                session,
+                budget: crate::run_budget::RunBudget::default(),
+                autonomy: crate::yolo::YoloMode::new(),
+                trust,
+            },
+            builds: AtomicUsize::new(0),
+            handles: Mutex::new(Handles::default()),
+        });
+        let pool = AgentPool::new(&repo, storage.clone(), factory, limit).unwrap();
+        Self {
+            _dir: dir,
+            repo,
+            storage,
+            pool,
+            mock,
+            selection: SessionRunSelection {
+                provider_id: "opencode".into(),
+                model,
+                reasoning: Default::default(),
+            },
+        }
+    }
+
+    async fn session(&self) -> SessionId {
+        self.pool.create(&self.selection).await.unwrap()
+    }
+
+    async fn resume(&self, id: SessionId) -> Result<(), PoolError> {
+        self.pool.resume(id, &self.selection).await
+    }
+
+    /// Starts a turn; the mock model holds it until [`Self::finish_all`].
+    async fn start(&self, id: SessionId) {
+        let before = self.mock.calls.load(Ordering::SeqCst);
+        self.pool
+            .get(id)
+            .unwrap()
+            .message(id, &format!("m-{}-{before}", id.as_i64()), "Work on it.")
+            .await
+            .unwrap();
+        tokio::time::timeout(STATE_WAIT, async {
+            while self.mock.calls.load(Ordering::SeqCst) <= before {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn finish_all(&self, ids: &[SessionId]) {
+        self.mock.immediate.store(true, Ordering::SeqCst);
+        self.mock.release.notify_waiters();
+        for id in ids {
+            let controller = self.pool.get(*id).unwrap();
+            tokio::time::timeout(STATE_WAIT, async {
+                while controller.is_busy().await {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        self.mock.immediate.store(false, Ordering::SeqCst);
+    }
+
+    async fn worktree_of(&self, id: SessionId) -> Option<crate::storage::RecoveryPoint> {
+        crate::recovery::RecoveryWorkspace::session_point(&self.storage, &self.repo, id)
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn agents_run_at_once_and_a_new_one_gets_its_own_worktree() {
+    let f = PoolFixture::new(3).await;
+    let (first, second) = (f.session().await, f.session().await);
+    f.resume(first).await.unwrap();
+    f.start(first).await;
+    // The checkout is busy, so the fresh session is isolated, not refused.
+    f.resume(second).await.unwrap();
+    f.start(second).await;
+    assert_eq!(f.mock.calls.load(Ordering::SeqCst), 2, "both run at once");
+    assert!(f.pool.get(first).unwrap().is_busy().await);
+    assert!(f.pool.get(second).unwrap().is_busy().await);
+    assert_eq!(f.pool.worktree(first), None);
+    let worktree = f.pool.worktree(second).unwrap();
+    assert!(worktree.is_dir());
+    assert!(!worktree.starts_with(&f.repo));
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("tracked.txt")).unwrap(),
+        "committed\n"
+    );
+    // The second agent is told it works in the worktree, never the checkout.
+    let requests = f.mock.requests.lock().unwrap().clone();
+    let (repo, isolated) = (
+        f.repo.to_string_lossy().into_owned(),
+        worktree.to_string_lossy().into_owned(),
+    );
+    assert!(requests[0].contains(&repo) && !requests[0].contains(&isolated));
+    assert!(requests[1].contains(&isolated));
+    assert!(f.worktree_of(second).await.is_some());
+    assert!(f.worktree_of(first).await.is_none());
+    f.finish_all(&[first, second]).await;
+    f.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_session_that_ran_in_the_checkout_waits_instead_of_moving() {
+    let f = PoolFixture::new(3).await;
+    let (old, busy) = (f.session().await, f.session().await);
+    f.resume(old).await.unwrap();
+    f.start(old).await;
+    f.finish_all(&[old]).await;
+    f.pool.release_idle(old).await.unwrap();
+    f.resume(busy).await.unwrap();
+    f.start(busy).await;
+    // It has history in the checkout: no silent move to a worktree.
+    assert!(matches!(f.resume(old).await, Err(PoolError::CheckoutBusy)));
+    assert!(f.worktree_of(old).await.is_none());
+    f.finish_all(&[busy]).await;
+    // Once the holder is idle the checkout changes hands.
+    f.resume(old).await.unwrap();
+    assert_eq!(f.pool.loaded_ids(), vec![old]);
+    assert_eq!(f.pool.worktree(old), None);
+    f.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_limit_holds_while_agents_work_and_idle_ones_make_room() {
+    let f = PoolFixture::new(2).await;
+    let (a, b, c) = (f.session().await, f.session().await, f.session().await);
+    f.resume(a).await.unwrap();
+    f.start(a).await;
+    f.resume(b).await.unwrap();
+    f.start(b).await;
+    assert!(matches!(f.resume(c).await, Err(PoolError::Full)));
+    // Refusing left nothing behind: no worktree was made for it.
+    assert!(f.worktree_of(c).await.is_none());
+    assert_eq!(f.pool.loaded_ids().len(), 2);
+    f.finish_all(&[a, b]).await;
+    f.resume(c).await.unwrap();
+    let loaded = f.pool.loaded_ids();
+    assert_eq!(loaded.len(), 2);
+    assert!(loaded.contains(&c));
+    f.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn worktree_work_survives_reloads_and_lands_only_when_safe() {
+    let f = PoolFixture::new(3).await;
+    let (main, side, scrap) = (f.session().await, f.session().await, f.session().await);
+    f.resume(main).await.unwrap();
+    f.start(main).await;
+    f.resume(side).await.unwrap();
+    f.resume(scrap).await.unwrap();
+    let side_tree = f.pool.worktree(side).unwrap();
+    std::fs::write(side_tree.join("feature.txt"), "from the side agent\n").unwrap();
+    let scrap_tree = f.pool.worktree(scrap).unwrap();
+    std::fs::write(scrap_tree.join("scrap.txt"), "throwaway\n").unwrap();
+    f.start(side).await;
+    assert!(matches!(
+        f.pool.land(side, Landing::Merge).await,
+        Err(PoolError::SessionBusy)
+    ));
+    // Releasing the mock model ends every held turn: start the main agent's
+    // next one so the checkout stays busy.
+    f.finish_all(&[side, main]).await;
+    f.start(main).await;
+
+    // Unloading keeps the worktree; the session comes back to it, even
+    // though it would now be refused the busy checkout.
+    f.pool.release_idle(side).await.unwrap();
+    assert!(f.worktree_of(side).await.is_some());
+    f.resume(side).await.unwrap();
+    assert_eq!(f.pool.worktree(side).unwrap(), side_tree);
+
+    // A merge writes into the checkout, so it waits for the agent there.
+    assert!(matches!(
+        f.pool.land(side, Landing::Merge).await,
+        Err(PoolError::CheckoutBusy)
+    ));
+    assert!(!f.repo.join("feature.txt").exists());
+    f.finish_all(&[main]).await;
+    f.pool.land(side, Landing::Merge).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("feature.txt")).unwrap(),
+        "from the side agent\n"
+    );
+    assert!(!side_tree.exists());
+    assert!(!f.pool.loaded_ids().contains(&side));
+    assert!(matches!(
+        f.pool.land(side, Landing::Merge).await,
+        Err(PoolError::NoWorktree)
+    ));
+
+    f.pool.land(scrap, Landing::Discard).await.unwrap();
+    assert!(!f.repo.join("scrap.txt").exists());
+    assert!(!scrap_tree.exists());
+    f.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn keep_saves_a_worktree_as_a_branch() {
+    let f = PoolFixture::new(3).await;
+    let (main, side) = (f.session().await, f.session().await);
+    f.resume(main).await.unwrap();
+    f.start(main).await;
+    f.resume(side).await.unwrap();
+    std::fs::write(f.pool.worktree(side).unwrap().join("kept.txt"), "kept\n").unwrap();
+    // Keeping never touches the checkout, so a busy one does not block it.
+    let message = f.pool.land(side, Landing::Keep).await.unwrap();
+    let branch = message.rsplit(' ').next().unwrap().trim_end_matches('.');
+    git(&f.repo, &["rev-parse", "--verify", branch]);
+    assert!(!f.repo.join("kept.txt").exists());
+    f.finish_all(&[main]).await;
+    f.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_workspace_that_cannot_isolate_keeps_one_agent_at_a_time() {
+    // The default fixture's workspace holds the bonsai home: never isolated.
+    let f = Fixture::new().await;
+    let pool = AgentPool::new(
+        f.db.project_path(),
+        f.db.storage.clone(),
+        f.factory.clone(),
+        3,
+    )
+    .unwrap();
+    let other = pool.create(&f.selection).await.unwrap();
+    pool.resume(f.id, &f.selection).await.unwrap();
+    pool.get(f.id)
+        .unwrap()
+        .message(f.id, "m-1", "Work on it.")
+        .await
+        .unwrap();
+    f.wait_calls(1).await;
+    assert!(matches!(
+        pool.resume(other, &f.selection).await,
+        Err(PoolError::CheckoutBusy)
+    ));
+    f.mock.release.notify_waiters();
+    pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn simultaneous_loads_never_double_book_a_session_or_the_checkout() {
+    let f = PoolFixture::new(4).await;
+    let (main, x, y) = (f.session().await, f.session().await, f.session().await);
+    // Two callers race for the same idle checkout: one session gets it.
+    let (first, second) = tokio::join!(f.resume(main), f.resume(main));
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(f.pool.loaded_ids(), vec![main]);
+    f.start(main).await;
+    // Fresh sessions racing while it works each get their own worktree.
+    let (rx, ry, rx_again) = tokio::join!(f.resume(x), f.resume(y), f.resume(x));
+    rx.unwrap();
+    ry.unwrap();
+    rx_again.unwrap();
+    let (tx, ty) = (f.pool.worktree(x).unwrap(), f.pool.worktree(y).unwrap());
+    assert_ne!(tx, ty);
+    assert_eq!(f.pool.loaded_ids().len(), 3);
+    let points = f.storage.list_recovery_points(50).await.unwrap();
+    assert_eq!(
+        points.iter().filter(|p| p.session_id == Some(x)).count(),
+        1,
+        "one worktree per session"
+    );
+    f.finish_all(&[main]).await;
+    f.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}

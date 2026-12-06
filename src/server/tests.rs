@@ -159,9 +159,13 @@ impl SessionFactory for Factory {
         id: SessionId,
         interaction: Arc<InteractionService>,
         active: crate::tool::SharedActiveSessionId,
+        execution_root: &std::path::Path,
     ) -> anyhow::Result<RuntimeCore> {
         self.builds.fetch_add(1, Ordering::SeqCst);
-        let core = self.runtime.build(id, interaction.clone(), active).await?;
+        let core = self
+            .runtime
+            .build(id, interaction.clone(), active, execution_root)
+            .await?;
         *self.handles.lock().await = Handles {
             interaction: Some(interaction),
             background: Some(core.background_tasks.clone()),
@@ -174,6 +178,7 @@ impl SessionFactory for Factory {
 }
 
 mod api_tests;
+mod pool_tests;
 
 struct Fixture {
     db: crate::storage::test_utils::TestStorage,

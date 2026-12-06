@@ -1,7 +1,7 @@
 //! One canonical workspace and one non-stealable OS owner through runtime drain.
 use super::{
     config::{Command, Config, OpenUi},
-    controller::{Controller, SessionRuntime},
+    controller::SessionRuntime,
     http::{Api, ApiState},
 };
 use crate::storage::{SessionRunSelection, Storage};
@@ -57,7 +57,12 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
     let (factory, selection) = prepare_runtime(root, &storage).await?;
     let autonomy = factory.autonomy.clone();
     let models = super::models::model_groups(&factory);
-    let controller = Arc::new(Controller::new(root, storage.clone(), Arc::new(factory))?);
+    let pool = Arc::new(super::pool::AgentPool::new(
+        root,
+        storage.clone(),
+        Arc::new(factory),
+        config.agents,
+    )?);
     let listener = std::net::TcpListener::bind(config.bind)?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
@@ -103,7 +108,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
         }
     }
     let api = Api::new(ApiState {
-        controller: controller.clone(),
+        pool: pool.clone(),
         storage: storage.clone(),
         root: root.to_string_lossy().into_owned(),
         selection,
@@ -121,7 +126,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
     });
     let handle = axum_server::Handle::new();
     let shutdown = handle.clone();
-    let shutting_down = controller.clone();
+    let shutting_down = pool.clone();
     let signal = tokio::spawn(async move {
         let _ = tokio::signal::ctrl_c().await;
         shutdown.graceful_shutdown(Some(Duration::from_secs(30)));
@@ -144,9 +149,9 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
         signal.await.context("Shutdown supervisor failed")?
     } else {
         signal.abort();
-        controller.shutdown(Duration::from_secs(30)).await
+        pool.shutdown(Duration::from_secs(30)).await
     };
-    // A failed drain keeps the workspace lock alongside the controller until
+    // A failed drain keeps the workspace lock alongside the sessions until
     // process exit; do not expose a false successful shutdown or unlock early.
     if let Err(error) = drained {
         std::mem::forget(owner);

@@ -1,5 +1,11 @@
 //! Authenticated experimental HTTP boundary. No client-controlled runtime policy.
-use super::{auth, config::Config, contract, controller::Controller};
+use super::{
+    auth,
+    config::Config,
+    contract,
+    controller::Controller,
+    pool::{AgentPool, Landing, PoolError},
+};
 use crate::storage::{SessionId, SessionRunSelection, Storage};
 use axum::{
     Router,
@@ -20,7 +26,8 @@ pub(crate) const BODY_LIMIT: usize = 1024 * 1024;
 #[derive(Clone)]
 pub(crate) struct Api(pub(super) Arc<ApiState>);
 pub(crate) struct ApiState {
-    pub controller: Arc<Controller>,
+    /// Loaded sessions, one controller each (parallel agents).
+    pub pool: Arc<AgentPool>,
     pub storage: Storage,
     pub root: String,
     pub selection: SessionRunSelection,
@@ -93,6 +100,14 @@ fn error(status: StatusCode, code: &str, request: &str) -> Response {
     (
         status,
         axum::Json(json!({"error":{"code":code,"message":code,"request_id":request}})),
+    )
+        .into_response()
+}
+/// An error whose message says more than its code (a Git conflict's files).
+fn error_with(status: StatusCode, code: &str, message: &str, request: &str) -> Response {
+    (
+        status,
+        axum::Json(json!({"error":{"code":code,"message":message,"request_id":request}})),
     )
         .into_response()
 }
@@ -441,6 +456,12 @@ struct ModelMutation {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct WorktreeMutation {
+    request_id: String,
+    action: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AutonomyMutation {
     request_id: String,
     level: String,
@@ -587,15 +608,17 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             .api_session_summaries(&listed)
             .await
             .map_err(|_| Failure::internal())?;
-        // The execution slot's owner and how many prompts wait on it: the
-        // only session whose pending interactions this server knows.
-        let slot = api
+        // Loaded sessions and their waiting prompts: the only pending
+        // interactions this server knows.
+        let loaded: std::collections::HashMap<i64, usize> = api
             .0
-            .controller
-            .snapshot()
+            .pool
+            .loaded()
             .await
-            .ok()
-            .map(|(control, _)| (control.session_id.as_i64(), control.pending.len()));
+            .into_iter()
+            .map(|agent| (agent.id.as_i64(), agent.pending))
+            .collect();
+        let worktrees = worktrees(api, &listed).await?;
         let items: Vec<_> = listed
             .iter()
             .map(|session| match summaries.get(session) {
@@ -610,17 +633,18 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                     "goal_state": s.goal_state,
                     "provider_id": s.provider_id,
                     "model": s.model,
-                    "loaded": slot.is_some_and(|(owner, _)| owner == *session),
-                    "pending_interactions": slot
-                        .filter(|(owner, _)| owner == session)
-                        .map_or(0, |(_, pending)| pending),
+                    "loaded": loaded.contains_key(session),
+                    "pending_interactions": loaded.get(session).copied().unwrap_or(0),
+                    "worktree": worktrees.get(session),
                 }),
                 None => json!({"id": session}),
             })
             .collect();
-        return Ok(response(
-            json!({"sessions":items,"next_after":items.last().and_then(|v|v.get("id"))}),
-        ));
+        return Ok(response(json!({
+            "sessions": items,
+            "next_after": items.last().and_then(|v| v.get("id")),
+            "agents": {"limit": api.0.pool.limit(), "loaded": loaded.len()},
+        })));
     }
     if parts == ["sessions"] && method == Method::POST {
         let input: CreateSession = body(req).await?;
@@ -644,7 +668,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
         authorize(api, id, "control", None).await?;
         let session = api
             .0
-            .controller
+            .pool
             .create(&selection)
             .await
             .map_err(|_| Failure(StatusCode::CONFLICT, "create_failed"))?;
@@ -695,7 +719,8 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
         .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
     if parts.len() == 2 && method == Method::GET {
         let page = page(query.as_deref())?;
-        if let Ok((snapshot, _)) = api.0.controller.subscribe().await
+        if let Some(controller) = api.0.pool.get(sid)
+            && let Ok((snapshot, _)) = controller.subscribe().await
             && snapshot.control.session_id == sid
         {
             return Ok(response(contract::snapshot(
@@ -713,7 +738,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
         let goal_elapsed_ms = match &goal {
             Some(goal) => Some(
                 api.0
-                    .controller
+                    .pool
                     .goal_elapsed_ms(sid, &goal.id)
                     .await
                     .map_err(|_| Failure::internal())?,
@@ -734,7 +759,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
         let elapsed_ms = match &goal {
             Some(goal) => Some(
                 api.0
-                    .controller
+                    .pool
                     .goal_elapsed_ms(sid, &goal.id)
                     .await
                     .map_err(|_| Failure::internal())?,
@@ -807,8 +832,8 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             }
             admit(api, id, "goal", session, &input.request_id, &content).await?;
             authorize(api, id, "control", Some(session)).await?;
-            api.0
-                .controller
+            loaded(api, sid)
+                .map_err(|_| Failure(StatusCode::CONFLICT, "goal_conflict"))?
                 .control_goal(sid, action)
                 .await
                 .map_err(|_| Failure(StatusCode::CONFLICT, "goal_conflict"))?;
@@ -835,9 +860,8 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                 .await
                 .map_err(|_| Failure::internal())?;
             authorize(api, id, "control", Some(session)).await?;
-            let command = api
-                .0
-                .controller
+            let command = loaded(api, sid)
+                .map_err(|_| Failure(StatusCode::CONFLICT, "message_conflict"))?
                 .message(sid, &input.request_id, &input.text)
                 .await
                 .map_err(|_| Failure(StatusCode::CONFLICT, "message_conflict"))?;
@@ -857,29 +881,21 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             admit(api, id, op, session, &input.request_id, "").await?;
             authorize(api, id, "control", Some(session)).await?;
             if *op == "resume" {
-                // Never cancel another session as a side effect of a target's resume.
-                if let Ok((current, _)) = api.0.controller.snapshot().await
-                    && current.session_id != sid
-                {
-                    api.0
-                        .controller
-                        .release_idle()
-                        .await
-                        .map_err(|_| Failure(StatusCode::CONFLICT, "slot_busy"))?;
-                }
+                // Loading never cancels another session's work: only idle
+                // sessions are released to make room.
                 let selection = SessionRunSelection {
                     provider_id: saved.summary.provider_id,
                     model: saved.summary.model,
                     reasoning: saved.summary.reasoning,
                 };
                 api.0
-                    .controller
+                    .pool
                     .resume(sid, &selection)
                     .await
-                    .map_err(|_| Failure(StatusCode::CONFLICT, "resume_conflict"))?;
+                    .map_err(pool_failure)?;
             } else {
-                api.0
-                    .controller
+                loaded(api, sid)
+                    .map_err(|_| Failure(StatusCode::CONFLICT, "interrupt_conflict"))?
                     .interrupt(sid)
                     .await
                     .map_err(|_| Failure(StatusCode::CONFLICT, "interrupt_conflict"))?;
@@ -922,8 +938,8 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                 .await
                 .map_err(|_| Failure::internal())?;
             authorize(api, id, "respond", Some(session)).await?;
-            api.0
-                .controller
+            loaded(api, sid)
+                .map_err(|_| Failure(StatusCode::CONFLICT, "stale_interaction"))?
                 .respond(sid, &input.run_id, pending, outcome)
                 .await
                 .map_err(|_| Failure(StatusCode::CONFLICT, "stale_interaction"))?;
@@ -931,8 +947,100 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             finish(api, &operation, session, &input.request_id, &result).await?;
             Ok(response(result))
         }
+        [_, _, "worktree"] => {
+            let input: WorktreeMutation = body(req).await?;
+            request_id(&input.request_id)?;
+            let landing = Landing::parse(&input.action)
+                .ok_or(Failure(StatusCode::BAD_REQUEST, "invalid_worktree_action"))?;
+            if let Some(result) =
+                prior(api, "worktree", session, &input.request_id, &input.action).await?
+            {
+                return Ok(response(result));
+            }
+            admit(
+                api,
+                id,
+                "worktree",
+                session,
+                &input.request_id,
+                &input.action,
+            )
+            .await?;
+            authorize(api, id, "control", Some(session)).await?;
+            let message = match api.0.pool.land(sid, landing).await {
+                Ok(message) => message,
+                Err(PoolError::Failed(error)) => {
+                    // Git's reason (a conflict names the files) is the answer.
+                    let detail = format!("{error:#}");
+                    let reason = crate::redact::redact(&detail);
+                    return Ok(error_with(
+                        StatusCode::CONFLICT,
+                        "worktree_failed",
+                        &reason,
+                        &id.request,
+                    ));
+                }
+                Err(error) => return Err(pool_failure(error)),
+            };
+            let result = json!({"session_id": session, "action": input.action, "message": message});
+            finish(api, "worktree", session, &input.request_id, &result).await?;
+            Ok(response(result))
+        }
         _ => Err(Failure(StatusCode::NOT_FOUND, "not_found")),
     }
+}
+
+/// The controller of a loaded session, or `409 resume_required`.
+fn loaded(api: &Api, sid: SessionId) -> Result<Arc<Controller>> {
+    api.0
+        .pool
+        .get(sid)
+        .ok_or(Failure(StatusCode::CONFLICT, "resume_required"))
+}
+
+fn pool_failure(error: PoolError) -> Failure {
+    Failure(
+        StatusCode::CONFLICT,
+        match error {
+            PoolError::CheckoutBusy => "slot_busy",
+            PoolError::Full => "agents_busy",
+            PoolError::SessionBusy => "session_busy",
+            PoolError::NoWorktree => "no_worktree",
+            PoolError::Failed(_) => "resume_conflict",
+        },
+    )
+}
+
+/// Each listed session's worktree that still holds unlanded work.
+async fn worktrees(api: &Api, sessions: &[i64]) -> Result<std::collections::HashMap<i64, Value>> {
+    use crate::storage::RecoveryState;
+    let points = api
+        .0
+        .storage
+        .list_recovery_points(500)
+        .await
+        .map_err(|_| Failure::internal())?;
+    let mut found = std::collections::HashMap::new();
+    for point in points {
+        let Some(session) = point.session_id.map(|s| s.as_i64()) else {
+            continue;
+        };
+        if !sessions.contains(&session)
+            || point.project_path.to_string_lossy() != api.0.root
+            || !matches!(
+                point.state,
+                RecoveryState::Active | RecoveryState::Ready | RecoveryState::Failed
+            )
+            || found.contains_key(&session)
+        {
+            continue;
+        }
+        found.insert(
+            session,
+            json!({"id": point.id.as_str(), "state": point.state.as_db_str()}),
+        );
+    }
+    Ok(found)
 }
 /// The selection for a model the server offers, or `400 unknown_model`.
 fn offered(api: &Api, provider_id: &str, model: &str) -> Result<SessionRunSelection> {
@@ -954,27 +1062,14 @@ async fn switch_model(
     current: &SessionRunSelection,
     next: &SessionRunSelection,
 ) -> Result<()> {
-    let controller = &api.0.controller;
-    let loaded = controller
-        .snapshot()
-        .await
-        .ok()
-        .map(|(control, _)| control.session_id);
-    if let Some(owner) = loaded {
-        let loaded_here = owner == sid;
-        controller.release_idle().await.map_err(|_| {
-            Failure(
-                StatusCode::CONFLICT,
-                if loaded_here {
-                    "session_busy"
-                } else {
-                    "slot_busy"
-                },
-            )
-        })?;
-    }
-    if controller.resume(sid, next).await.is_err() {
-        let _ = controller.resume(sid, current).await;
+    let pool = &api.0.pool;
+    pool.release_idle(sid).await.map_err(pool_failure)?;
+    if let Err(error) = pool.resume(sid, next).await {
+        if matches!(error, PoolError::CheckoutBusy | PoolError::Full) {
+            // Saved for its next load; nothing ran on the old model meanwhile.
+            return Err(pool_failure(error));
+        }
+        let _ = pool.resume(sid, current).await;
         return Err(Failure(StatusCode::CONFLICT, "model_switch_failed"));
     }
     Ok(())
@@ -1043,9 +1138,7 @@ async fn stream(api: &Api, id: &Identity, sid: SessionId, headers: &HeaderMap) -
         .clone()
         .try_acquire_owned()
         .map_err(|_| Failure(StatusCode::TOO_MANY_REQUESTS, "stream_limit"))?;
-    let (snapshot, receiver, sink) = api
-        .0
-        .controller
+    let (snapshot, receiver, sink) = loaded(api, sid)?
         .subscribe_stream()
         .await
         .map_err(|_| Failure(StatusCode::CONFLICT, "resume_required"))?;

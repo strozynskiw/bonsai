@@ -16,11 +16,15 @@ use crate::storage::{SessionId, SessionRunSelection, Storage};
 /// Operator-owned construction. Requests cannot change workspace or authority.
 #[async_trait]
 pub(crate) trait SessionFactory: Send + Sync {
+    /// Builds the runtime for `id`. Tools act in `execution_root`: the
+    /// workspace itself, or a managed worktree of it for a parallel agent.
+    /// The session stays recorded under the workspace either way.
     async fn build(
         &self,
         id: SessionId,
         interaction: Arc<InteractionService>,
         active: crate::tool::SharedActiveSessionId,
+        execution_root: &Path,
     ) -> Result<RuntimeCore>;
 }
 
@@ -42,6 +46,7 @@ impl SessionFactory for SessionRuntime {
         id: SessionId,
         interaction: Arc<InteractionService>,
         active: crate::tool::SharedActiveSessionId,
+        execution_root: &Path,
     ) -> Result<RuntimeCore> {
         let snapshot = self
             .storage
@@ -57,7 +62,7 @@ impl SessionFactory for SessionRuntime {
         RuntimeBuilder::new(RuntimeBuildRequest {
             surface: SurfaceKind::Server,
             storage: self.storage.clone(),
-            project_root: self.root.clone(),
+            project_root: execution_root.to_path_buf(),
             session_project_root: self.root.clone(),
             model_catalog: self.catalog.clone(),
             registry: self.registry.clone(),
@@ -243,6 +248,8 @@ struct State {
 /// A loaded session retains ownership until explicit drain, including children.
 pub(crate) struct Controller {
     root: PathBuf,
+    /// Where tools act; `root` unless this session runs in a worktree.
+    execution_root: PathBuf,
     storage: Storage,
     factory: Arc<dyn SessionFactory>,
     state: Mutex<State>,
@@ -254,8 +261,10 @@ impl Controller {
         storage: Storage,
         factory: Arc<dyn SessionFactory>,
     ) -> Result<Self> {
+        let root = root.canonicalize()?;
         Ok(Self {
-            root: root.canonicalize()?,
+            execution_root: root.clone(),
+            root,
             storage,
             factory,
             state: Mutex::new(State {
@@ -265,23 +274,19 @@ impl Controller {
         })
     }
 
+    /// Runs this controller's session in `path` (a managed worktree of the
+    /// workspace) instead of the workspace itself.
+    #[must_use]
+    pub(crate) fn in_worktree(mut self, path: &Path) -> Self {
+        self.execution_root = path.to_path_buf();
+        self
+    }
+
     /// Create durable state only. It does not acquire an execution slot or run a model.
     pub(crate) async fn create(&self, selection: &SessionRunSelection) -> Result<SessionId> {
         let state = self.state.lock().await;
         anyhow::ensure!(!state.closed, "Controller is shut down");
-        let id = self
-            .storage
-            .start_session(
-                &self.root,
-                &selection.provider_id,
-                &selection.model,
-                selection.reasoning,
-            )
-            .await?;
-        self.storage
-            .mark_session_status(id, crate::storage::SessionStatus::Interrupted)
-            .await?;
-        Ok(id)
+        create_session(&self.storage, &self.root, selection).await
     }
 
     /// Claim and restore without calling the model. Another loaded session must
@@ -425,7 +430,12 @@ impl Controller {
         });
         let mut core = self
             .factory
-            .build(id, interaction.clone(), active.clone())
+            .build(
+                id,
+                interaction.clone(),
+                active.clone(),
+                &self.execution_root,
+            )
             .await?;
         crate::runtime::session::restore(
             &mut core.agent,
@@ -712,8 +722,13 @@ impl Controller {
         self.storage.goal_elapsed_ms(id, goal_id, live).await
     }
 
-    /// Release only an actually idle runtime; never cancel another token's work.
-    pub(crate) async fn release_idle(&self) -> Result<()> {
+    /// True while the loaded session or any of its children still runs, or
+    /// a prompt waits on it.
+    pub(crate) async fn is_busy(&self) -> bool {
+        self.ensure_idle().await.is_err()
+    }
+
+    async fn ensure_idle(&self) -> Result<()> {
         {
             let state = self.state.lock().await;
             if let Some(loaded) = &state.loaded {
@@ -735,6 +750,12 @@ impl Controller {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// Release only an actually idle runtime; never cancel another token's work.
+    pub(crate) async fn release_idle(&self) -> Result<()> {
+        self.ensure_idle().await?;
         self.release(Duration::from_secs(5)).await
     }
 
@@ -945,6 +966,26 @@ impl Controller {
         state.loaded = None;
         Ok(())
     }
+}
+
+/// Durable state for a new session of `root`; it stays unloaded and idle.
+pub(crate) async fn create_session(
+    storage: &Storage,
+    root: &Path,
+    selection: &SessionRunSelection,
+) -> Result<SessionId> {
+    let id = storage
+        .start_session(
+            root,
+            &selection.provider_id,
+            &selection.model,
+            selection.reasoning,
+        )
+        .await?;
+    storage
+        .mark_session_status(id, crate::storage::SessionStatus::Interrupted)
+        .await?;
+    Ok(id)
 }
 
 async fn deny_pending(loaded: &Loaded) {

@@ -1,0 +1,458 @@
+//! Parallel agents for `bonsai serve`: one [`Controller`] per loaded session,
+//! up to an operator-set limit.
+//!
+//! Two agents must never edit one checkout at once, so at most one loaded
+//! session runs in the workspace itself. When that one is working, a new
+//! session (one that has never run) gets its own managed Git worktree: a
+//! recovery point snapshotting the checkout, uncommitted changes included.
+//! A session keeps its worktree across reloads until its work is merged,
+//! kept as a branch, or discarded. A session that already ran in the
+//! workspace is never moved; it waits for the workspace instead.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use anyhow::Context;
+
+use super::controller::{Controller, SessionFactory};
+use crate::recovery::{RecoveryMode, RecoveryWorkspace};
+use crate::storage::{RecoveryPoint, SessionId, SessionRunSelection, Storage};
+
+/// Loaded sessions when the operator does not choose.
+pub(crate) const DEFAULT_AGENTS: usize = 3;
+/// The most `--agents` accepts: each loaded agent holds a runtime, and each
+/// working one a model stream and its child processes.
+pub(crate) const MAX_AGENTS: usize = 8;
+
+/// Why a session could not be loaded or landed.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PoolError {
+    /// Another agent works in the checkout and this session cannot move to a
+    /// worktree (it already ran there, or isolation is unavailable).
+    #[error("Another agent is working in this checkout")]
+    CheckoutBusy,
+    /// Every slot holds a working agent.
+    #[error("Every agent slot is in use")]
+    Full,
+    /// The session itself still runs.
+    #[error("The session is still running")]
+    SessionBusy,
+    /// The session has no worktree to land.
+    #[error("The session has no worktree")]
+    NoWorktree,
+    #[error(transparent)]
+    Failed(#[from] anyhow::Error),
+}
+
+/// What to do with a finished worktree's changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Landing {
+    /// Apply them to the checkout.
+    Merge,
+    /// Save them as a branch.
+    Keep,
+    /// Drop them.
+    Discard,
+}
+
+impl Landing {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "merge" => Some(Self::Merge),
+            "keep" => Some(Self::Keep),
+            "discard" => Some(Self::Discard),
+            _ => None,
+        }
+    }
+}
+
+/// A loaded session as the session list reports it.
+#[derive(Debug, Clone)]
+pub(crate) struct LoadedAgent {
+    pub(crate) id: SessionId,
+    pub(crate) pending: usize,
+}
+
+struct Slot {
+    controller: Arc<Controller>,
+    /// `None`: the session runs in the workspace itself.
+    workspace: Option<RecoveryWorkspace>,
+    used: u64,
+}
+
+/// Where a session about to load will run.
+enum Placement {
+    Checkout,
+    Existing(Box<RecoveryPoint>),
+    NewWorktree,
+}
+
+pub(crate) struct AgentPool {
+    root: PathBuf,
+    storage: Storage,
+    factory: Arc<dyn SessionFactory>,
+    limit: usize,
+    slots: std::sync::Mutex<HashMap<SessionId, Slot>>,
+    /// Serializes loading, releasing and landing, so placement decisions and
+    /// the limit are checked against a stable set of slots.
+    admission: tokio::sync::Mutex<()>,
+    closed: AtomicBool,
+    clock: AtomicU64,
+}
+
+impl std::fmt::Debug for AgentPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentPool")
+            .field("root", &self.root)
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AgentPool {
+    /// # Errors
+    ///
+    /// Fails when `root` cannot be resolved.
+    pub(crate) fn new(
+        root: &Path,
+        storage: Storage,
+        factory: Arc<dyn SessionFactory>,
+        limit: usize,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            root: root.canonicalize()?,
+            storage,
+            factory,
+            limit: limit.clamp(1, MAX_AGENTS),
+            slots: std::sync::Mutex::new(HashMap::new()),
+            admission: tokio::sync::Mutex::new(()),
+            closed: AtomicBool::new(false),
+            clock: AtomicU64::new(0),
+        })
+    }
+
+    pub(crate) fn limit(&self) -> usize {
+        self.limit
+    }
+
+    fn slots(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Slot>> {
+        self.slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn tick(&self) -> u64 {
+        self.clock.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Durable state for a new session; it loads on its first resume.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the pool is shut down or storage fails.
+    pub(crate) async fn create(
+        &self,
+        selection: &SessionRunSelection,
+    ) -> anyhow::Result<SessionId> {
+        anyhow::ensure!(
+            !self.closed.load(Ordering::Acquire),
+            "Server is shutting down"
+        );
+        super::controller::create_session(&self.storage, &self.root, selection).await
+    }
+
+    /// The controller of a loaded session.
+    pub(crate) fn get(&self, id: SessionId) -> Option<Arc<Controller>> {
+        let tick = self.tick();
+        let mut slots = self.slots();
+        let slot = slots.get_mut(&id)?;
+        slot.used = tick;
+        Some(slot.controller.clone())
+    }
+
+    /// The sessions loaded now.
+    pub(crate) fn loaded_ids(&self) -> Vec<SessionId> {
+        self.slots().keys().copied().collect()
+    }
+
+    /// The worktree a loaded session runs in, if any.
+    pub(crate) fn worktree(&self, id: SessionId) -> Option<PathBuf> {
+        self.slots()
+            .get(&id)
+            .and_then(|slot| slot.workspace.as_ref())
+            .map(|w| w.execution_path().to_path_buf())
+    }
+
+    /// Every loaded session and how many prompts wait on it.
+    pub(crate) async fn loaded(&self) -> Vec<LoadedAgent> {
+        let controllers: Vec<_> = self
+            .slots()
+            .iter()
+            .map(|(id, slot)| (*id, slot.controller.clone()))
+            .collect();
+        let mut agents = Vec::with_capacity(controllers.len());
+        for (id, controller) in controllers {
+            let pending = controller
+                .snapshot()
+                .await
+                .map_or(0, |(control, _)| control.pending.len());
+            agents.push(LoadedAgent { id, pending });
+        }
+        agents
+    }
+
+    /// Recorded goal time, plus the live run when the session is loaded.
+    ///
+    /// # Errors
+    ///
+    /// Fails when storage cannot be read.
+    pub(crate) async fn goal_elapsed_ms(
+        &self,
+        id: SessionId,
+        goal_id: &str,
+    ) -> anyhow::Result<u64> {
+        match self.get(id) {
+            Some(controller) => controller.goal_elapsed_ms(id, goal_id).await,
+            None => self.storage.goal_elapsed_ms(id, goal_id, None).await,
+        }
+    }
+
+    /// Loads `id` (idempotent), placing it in the checkout or a worktree.
+    ///
+    /// # Errors
+    ///
+    /// [`PoolError::CheckoutBusy`] when it must wait for the checkout,
+    /// [`PoolError::Full`] when every slot holds a working agent, and
+    /// [`PoolError::Failed`] when the claim or the runtime fails.
+    pub(crate) async fn resume(
+        &self,
+        id: SessionId,
+        selection: &SessionRunSelection,
+    ) -> Result<(), PoolError> {
+        let _admission = self.admission.lock().await;
+        if self.closed.load(Ordering::Acquire) {
+            return Err(anyhow::anyhow!("Server is shutting down").into());
+        }
+        if let Some(controller) = self.get(id) {
+            return Ok(controller.resume(id, selection).await?);
+        }
+        let placement = self.place(id).await?;
+        if self.slots().len() >= self.limit && !self.evict_idle().await {
+            return Err(PoolError::Full);
+        }
+        let workspace = match placement {
+            Placement::Checkout => None,
+            Placement::Existing(point) => {
+                Some(RecoveryWorkspace::reactivate(self.storage.clone(), &self.root, *point).await?)
+            }
+            Placement::NewWorktree => Some(self.new_worktree(id).await?),
+        };
+        let mut controller =
+            Controller::new(&self.root, self.storage.clone(), self.factory.clone())?;
+        if let Some(workspace) = &workspace {
+            controller = controller.in_worktree(workspace.execution_path());
+        }
+        let controller = Arc::new(controller);
+        if let Err(error) = controller.resume(id, selection).await {
+            if let Some(mut workspace) = workspace {
+                // Back to ready, so the next attempt (or a landing) finds it.
+                if let Err(finalize) = workspace.finalize().await {
+                    tracing::warn!(error = %format!("{finalize:#}"), "worktree not finalized after a failed load");
+                }
+            }
+            return Err(error.into());
+        }
+        let used = self.tick();
+        self.slots().insert(
+            id,
+            Slot {
+                controller,
+                workspace,
+                used,
+            },
+        );
+        Ok(())
+    }
+
+    /// Decides where `id` runs. May release an idle session that holds the
+    /// checkout, so the checkout goes to whoever needs it now.
+    async fn place(&self, id: SessionId) -> Result<Placement, PoolError> {
+        if let Some(point) = RecoveryWorkspace::session_point(&self.storage, &self.root, id).await?
+        {
+            return Ok(Placement::Existing(Box::new(point)));
+        }
+        let holder = self
+            .slots()
+            .iter()
+            .find(|(_, slot)| slot.workspace.is_none())
+            .map(|(holder, slot)| (*holder, slot.controller.clone()));
+        let Some((holder, controller)) = holder else {
+            return Ok(Placement::Checkout);
+        };
+        if controller.release_idle().await.is_ok() {
+            self.forget(holder).await;
+            return Ok(Placement::Checkout);
+        }
+        if self.is_fresh(id).await? {
+            Ok(Placement::NewWorktree)
+        } else {
+            Err(PoolError::CheckoutBusy)
+        }
+    }
+
+    /// A session that never ran can start anywhere; one that did has its
+    /// files and history in the checkout.
+    async fn is_fresh(&self, id: SessionId) -> anyhow::Result<bool> {
+        Ok(self
+            .storage
+            .load_runtime_session_snapshot(id)
+            .await?
+            .is_some_and(|snapshot| snapshot.transcript.is_empty()))
+    }
+
+    async fn new_worktree(&self, id: SessionId) -> Result<RecoveryWorkspace, PoolError> {
+        let level = crate::tool::ApprovalLevel::Ask;
+        let workspace = match RecoveryWorkspace::prepare(
+            self.storage.clone(),
+            &self.root,
+            RecoveryMode::Worktree,
+            level,
+        )
+        .await
+        {
+            Ok(Some(workspace)) => workspace,
+            Ok(None) => return Err(PoolError::CheckoutBusy),
+            Err(error) => {
+                // Not a Git repository, an untrusted workspace, or a
+                // conflicted index: the agent waits for the checkout.
+                tracing::info!(error = %format!("{error:#}"), "parallel agent cannot get a worktree");
+                return Err(PoolError::CheckoutBusy);
+            }
+        };
+        self.storage
+            .attach_recovery_session(workspace.id(), id)
+            .await
+            .context("Failed to link the worktree to its session")?;
+        Ok(workspace)
+    }
+
+    /// Releases the least recently used idle session. False when every
+    /// loaded session is working.
+    async fn evict_idle(&self) -> bool {
+        let mut candidates: Vec<_> = self
+            .slots()
+            .iter()
+            .map(|(id, slot)| (slot.used, *id, slot.controller.clone()))
+            .collect();
+        candidates.sort_by_key(|(used, _, _)| *used);
+        for (_, id, controller) in candidates {
+            if controller.release_idle().await.is_ok() {
+                self.forget(id).await;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Drops a released slot; its worktree's state is captured as ready.
+    async fn forget(&self, id: SessionId) {
+        let slot = self.slots().remove(&id);
+        if let Some(mut workspace) = slot.and_then(|slot| slot.workspace)
+            && let Err(error) = workspace.finalize().await
+        {
+            tracing::warn!(error = %format!("{error:#}"), "worktree result not captured on release");
+        }
+    }
+
+    /// Unloads `id` if it is idle; a session that is not loaded is fine.
+    ///
+    /// # Errors
+    ///
+    /// [`PoolError::SessionBusy`] while it or its children run.
+    pub(crate) async fn release_idle(&self, id: SessionId) -> Result<(), PoolError> {
+        let _admission = self.admission.lock().await;
+        self.release_locked(id).await
+    }
+
+    async fn release_locked(&self, id: SessionId) -> Result<(), PoolError> {
+        let Some(controller) = self.slots().get(&id).map(|slot| slot.controller.clone()) else {
+            return Ok(());
+        };
+        controller
+            .release_idle()
+            .await
+            .map_err(|_| PoolError::SessionBusy)?;
+        self.forget(id).await;
+        Ok(())
+    }
+
+    /// Merges, keeps or discards the worktree of a finished session. The
+    /// session is unloaded first; a merge also waits until no agent works in
+    /// the checkout it writes to.
+    ///
+    /// # Errors
+    ///
+    /// [`PoolError::SessionBusy`], [`PoolError::CheckoutBusy`],
+    /// [`PoolError::NoWorktree`], or [`PoolError::Failed`] with Git's reason
+    /// (a merge conflict applies nothing).
+    pub(crate) async fn land(&self, id: SessionId, landing: Landing) -> Result<String, PoolError> {
+        let _admission = self.admission.lock().await;
+        self.release_locked(id).await?;
+        let point = RecoveryWorkspace::session_point(&self.storage, &self.root, id)
+            .await?
+            .ok_or(PoolError::NoWorktree)?;
+        if landing == Landing::Merge {
+            let checkout: Vec<_> = self
+                .slots()
+                .values()
+                .filter(|slot| slot.workspace.is_none())
+                .map(|slot| slot.controller.clone())
+                .collect();
+            for controller in checkout {
+                if controller.is_busy().await {
+                    return Err(PoolError::CheckoutBusy);
+                }
+            }
+        }
+        let message = match landing {
+            Landing::Merge => crate::recovery::merge(&self.storage, &point.id).await?,
+            Landing::Keep => crate::recovery::keep(&self.storage, &point.id, None).await?,
+            Landing::Discard => crate::recovery::discard(&self.storage, &point.id).await?,
+        };
+        Ok(message)
+    }
+
+    /// Drains every session. Ownership of any that fails to drain is kept.
+    ///
+    /// # Errors
+    ///
+    /// The first session that did not drain in time.
+    pub(crate) async fn shutdown(&self, timeout: Duration) -> anyhow::Result<()> {
+        self.closed.store(true, Ordering::Release);
+        let _admission = self.admission.lock().await;
+        let controllers: Vec<_> = self
+            .slots()
+            .iter()
+            .map(|(id, slot)| (*id, slot.controller.clone()))
+            .collect();
+        let results = futures::future::join_all(
+            controllers
+                .iter()
+                .map(|(_, controller)| controller.shutdown(timeout)),
+        )
+        .await;
+        let mut first = None;
+        for ((id, _), result) in controllers.into_iter().zip(results) {
+            match result {
+                Ok(()) => self.forget(id).await,
+                Err(error) => {
+                    first.get_or_insert(error);
+                }
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
+}

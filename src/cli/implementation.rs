@@ -1143,7 +1143,7 @@ Usage:
   bonsai bug --description <text> [--include-log]
   bonsai recovery list|inspect <id>|diff <id> [--stat] [--path <file>]...|merge <id>|keep <id> [branch]|discard <id>
   bonsai completions bash|zsh|fish
-  bonsai serve [--bind <addr>] [--tls-cert <pem> --tls-key <pem>] [--allow-host <host>] [--allow-origin <origin>] [--allow-remote]
+  bonsai serve [--bind <addr>] [--tls-cert <pem> --tls-key <pem>] [--allow-host <host>] [--allow-origin <origin>] [--allow-remote] [--agents <1-8>]
   bonsai ui                    desktop app (Tauri shell) for this workspace
   bonsai web [--no-open] [serve options]   serve the web UI and open the browser already signed in
   bonsai serve token mint --output <path> [--ttl <secs>] [--scope read|control|respond|artifacts] [--session <id>] | token revoke <id>
