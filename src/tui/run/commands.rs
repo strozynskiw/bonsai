@@ -1370,6 +1370,9 @@ pub(in crate::tui::run) fn resolve_custom_command_submit(
     submission: &crate::tui::app::ComposerSubmission,
     input: &str,
 ) -> CustomCommandSubmit {
+    if input.trim_start().starts_with("/mcp:") {
+        return CustomCommandSubmit::NotCustom;
+    }
     let Some(name) = slash_command_name(input) else {
         return CustomCommandSubmit::NotCustom;
     };

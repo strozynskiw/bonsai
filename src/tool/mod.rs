@@ -1,5 +1,5 @@
 mod deferred;
-pub(crate) use deferred::DeferredTools;
+pub(crate) use deferred::{DeferredTools, ToolPublication};
 mod action_policy;
 mod agent;
 pub(crate) mod apply_patch;
@@ -1435,18 +1435,18 @@ impl ToolRegistry {
         self.tools.get(canonical).cloned()
     }
 
-    pub fn names(&self) -> impl Iterator<Item = &str> {
+    pub fn names(&self) -> impl Iterator<Item = String> {
         let mut seen = std::collections::HashSet::new();
         self.order
             .iter()
-            .map(String::as_str)
+            .cloned()
             .chain(
                 self.deferred
                     .iter()
                     .flat_map(|view| view.names())
-                    .filter(|name| !self.tools.contains_key(*name)),
+                    .filter(|name| !self.tools.contains_key(name)),
             )
-            .filter(move |name| seen.insert(*name))
+            .filter(move |name| seen.insert(name.clone()))
     }
 
     /// Add one run-scoped tool without modifying the shared registry or
@@ -1544,7 +1544,7 @@ impl ToolRegistry {
 
     /// Cheapest useful name match, no dependency: case-insensitive equality or
     /// substring containment either way. Returns the first registered hit.
-    fn closest_name(&self, requested: &str) -> Option<&str> {
+    fn closest_name(&self, requested: &str) -> Option<String> {
         let needle = requested.to_ascii_lowercase();
         if needle.is_empty() {
             return None;
@@ -1576,7 +1576,7 @@ impl ToolRegistry {
 
     fn build_openai_tools(&self) -> Vec<ChatCompletionTool> {
         self.names()
-            .filter_map(|name| self.get(name))
+            .filter_map(|name| self.get(&name))
             .map(|tool| ChatCompletionTool {
                 function: FunctionObjectArgs::default()
                     .name(tool.name())
@@ -1666,7 +1666,7 @@ mod registry_tests {
         });
         let projected = base.with_extra(extra.clone()).unwrap();
         assert!(base.get("goal_complete").is_none());
-        assert_eq!(projected.names().last(), Some("goal_complete"));
+        assert_eq!(projected.names().last().as_deref(), Some("goal_complete"));
         assert!(projected.with_extra(extra).is_err());
     }
 

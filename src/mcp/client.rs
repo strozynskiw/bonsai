@@ -10,13 +10,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, CallToolResult, Tool as RmcpTool};
+use rmcp::service::NotificationContext;
 use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::auth::AuthClient;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
+use rmcp::{ClientHandler, ServiceExt};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::Notify;
 
 use super::auth::McpOAuthStore;
 use crate::sandbox::CommandSandbox;
@@ -31,11 +34,40 @@ const STDERR_LINE_CHARS: usize = 2_000;
 /// exited by then (its stdout reached EOF), so this is a cap, not a delay.
 const STDERR_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
-/// One connection's `rmcp` peer. A bare `()` client handler: bonsai never
-/// receives server-initiated requests (sampling, roots) in v1, so the no-op
-/// `ClientHandler` impl is all this needs.
+/// Bounded, coalescing change signal shared by legacy callbacks and listen streams.
+#[derive(Default)]
+pub(super) struct CatalogEvents {
+    pub dirty: AtomicBool,
+    pub generation: AtomicU64,
+    pub applied: AtomicU64,
+    pub notify: Notify,
+}
+impl CatalogEvents {
+    pub(super) fn changed(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.dirty.store(true, Ordering::Release);
+        self.notify.notify_one();
+    }
+}
+#[derive(Default)]
+pub(super) struct McpClient(pub Arc<CatalogEvents>);
+impl ClientHandler for McpClient {
+    async fn on_tool_list_changed(&self, _: NotificationContext<RoleClient>) {
+        self.0.changed();
+    }
+    async fn on_resource_list_changed(&self, _: NotificationContext<RoleClient>) {
+        self.0.changed();
+    }
+    async fn on_prompt_list_changed(&self, _: NotificationContext<RoleClient>) {
+        self.0.changed();
+    }
+}
+
+/// One connection's peer and catalog notifications. Sampling, roots and
+/// elicitation retain the SDK's unsupported defaults.
 pub(crate) struct McpConnection {
-    peer: RunningService<RoleClient, ()>,
+    peer: RunningService<RoleClient, McpClient>,
+    pub(super) events: Arc<CatalogEvents>,
 }
 
 impl McpConnection {
@@ -44,8 +76,9 @@ impl McpConnection {
     /// `src/mcp/tests.rs` uses to drive the client against an in-process fake
     /// server instead of a real stdio/HTTP transport.
     #[cfg(test)]
-    pub(crate) fn from_peer(peer: RunningService<RoleClient, ()>) -> Self {
-        Self { peer }
+    pub(super) fn from_peer(peer: RunningService<RoleClient, McpClient>) -> Self {
+        let events = peer.service().0.clone();
+        Self { peer, events }
     }
 
     pub(crate) async fn connect_stdio(
@@ -80,7 +113,8 @@ impl McpConnection {
             .context("failed to spawn the MCP server process")?;
         let tail = StderrTail::default();
         let drain = stderr.map(|stderr| drain_stderr(stderr, command.to_string(), tail.clone()));
-        let peer = match ().serve(transport).await {
+        let events = Arc::new(CatalogEvents::default());
+        let peer = match McpClient(events.clone()).serve(transport).await {
             Ok(peer) => peer,
             Err(err) => {
                 // The child is gone (its stdout hit EOF), so the drain finishes
@@ -95,7 +129,7 @@ impl McpConnection {
                 return Err(anyhow::Error::new(err).context(context));
             }
         };
-        Ok(Self { peer })
+        Ok(Self { peer, events })
     }
 
     pub(crate) async fn connect_http(
@@ -105,8 +139,12 @@ impl McpConnection {
         let config = http_transport_config(url, headers)?;
         let transport =
             StreamableHttpClientTransport::with_client(crate::provider::http_client(), config);
-        let peer = ().serve(transport).await.context("MCP HTTP handshake failed")?;
-        Ok(Self { peer })
+        let events = Arc::new(CatalogEvents::default());
+        let peer = McpClient(events.clone())
+            .serve(transport)
+            .await
+            .context("MCP HTTP handshake failed")?;
+        Ok(Self { peer, events })
     }
 
     pub(super) async fn connect_http_authorized(
@@ -121,17 +159,121 @@ impl McpConnection {
         let client = AuthClient::new(http_client, manager);
         let config = http_transport_config(url, headers)?;
         let transport = StreamableHttpClientTransport::with_client(client, config);
-        let peer = ().serve(transport).await.context(
+        let events = Arc::new(CatalogEvents::default());
+        let peer = McpClient(events.clone()).serve(transport).await.context(
             "MCP OAuth handshake failed; the login may be expired or revoked — authorize again",
         )?;
-        Ok(Self { peer })
+        Ok(Self { peer, events })
     }
 
     pub(crate) async fn list_tools(&self) -> Result<Vec<RmcpTool>> {
-        self.peer
-            .list_all_tools()
+        if self
+            .peer
+            .peer_info()
+            .is_some_and(|info| info.capabilities.tools.is_none())
+        {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .peer
+            .list_all_tools_with_max_pages(32)
             .await
-            .context("failed to list MCP tools")
+            .context("failed to list MCP tools")?
+            .items)
+    }
+
+    pub(super) async fn list_resources(&self) -> Result<Vec<rmcp::model::Resource>> {
+        if self
+            .peer
+            .peer_info()
+            .is_none_or(|info| info.capabilities.resources.is_none())
+        {
+            return Ok(Vec::new());
+        }
+        Ok(self.peer.list_all_resources_with_max_pages(32).await?.items)
+    }
+    pub(super) async fn list_prompts(&self) -> Result<Vec<rmcp::model::Prompt>> {
+        if self
+            .peer
+            .peer_info()
+            .is_none_or(|info| info.capabilities.prompts.is_none())
+        {
+            return Ok(Vec::new());
+        }
+        Ok(self.peer.list_all_prompts_with_max_pages(32).await?.items)
+    }
+    pub(super) async fn read_resource(&self, uri: &str) -> Result<rmcp::model::ReadResourceResult> {
+        Ok(self
+            .peer
+            .read_resource(rmcp::model::ReadResourceRequestParams::new(uri))
+            .await?)
+    }
+    pub(super) async fn get_prompt(
+        &self,
+        name: &str,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<rmcp::model::GetPromptResult> {
+        let mut params = rmcp::model::GetPromptRequestParams::new(name);
+        params.arguments = Some(arguments);
+        Ok(self.peer.get_prompt(params).await?)
+    }
+    pub(super) async fn listen(&self) -> Result<Option<rmcp::service::Subscription>> {
+        use rmcp::model::{ProtocolVersion, SubscriptionFilter};
+        if self
+            .peer
+            .peer_info()
+            .is_none_or(|info| info.protocol_version < ProtocolVersion::V_2026_07_28)
+        {
+            return Ok(None);
+        }
+        let Some(info) = self.peer.peer_info() else {
+            return Ok(None);
+        };
+        if !info
+            .capabilities
+            .tools
+            .as_ref()
+            .is_some_and(|cap| cap.list_changed == Some(true))
+            && !info
+                .capabilities
+                .resources
+                .as_ref()
+                .is_some_and(|cap| cap.list_changed == Some(true))
+            && !info
+                .capabilities
+                .prompts
+                .as_ref()
+                .is_some_and(|cap| cap.list_changed == Some(true))
+        {
+            return Ok(None);
+        }
+        let mut filter = SubscriptionFilter::builder();
+        if info
+            .capabilities
+            .tools
+            .as_ref()
+            .is_some_and(|cap| cap.list_changed == Some(true))
+        {
+            filter = filter.tools_list_changed();
+        }
+        if info
+            .capabilities
+            .resources
+            .as_ref()
+            .is_some_and(|cap| cap.list_changed == Some(true))
+        {
+            filter = filter.resources_list_changed();
+        }
+        if info
+            .capabilities
+            .prompts
+            .as_ref()
+            .is_some_and(|cap| cap.list_changed == Some(true))
+        {
+            filter = filter.prompts_list_changed();
+        }
+        let filter = filter.build();
+        Ok(Some(self.peer.listen(filter).await?))
     }
 
     pub(crate) async fn call_tool(

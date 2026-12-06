@@ -29,13 +29,35 @@ impl Agent {
         } else {
             &[]
         };
-        let expansion = expand_mentions_for_context_with_evidence(
+        let mut expansion = expand_mentions_for_context_with_evidence(
             &self.project_root,
             &self.read_tracker,
             &input.text,
             external_dirs,
         )
         .await?;
+        if let Some(hub) = &self.mcp_hub {
+            let resources = if let Some(token) = &self.input_cancellation {
+                tokio::select! { _ = token.cancelled() => anyhow::bail!("MCP attachment loading cancelled"), result = hub.expand_resources(&input.text) => result? }
+            } else {
+                hub.expand_resources(&input.text).await?
+            };
+            anyhow::ensure!(
+                expansion
+                    .text
+                    .len()
+                    .saturating_sub(input.text.len())
+                    .saturating_add(resources.len())
+                    <= 256 * 1024,
+                "Combined file and MCP context exceeds the 256 KiB turn limit"
+            );
+            expansion.text.push_str(&resources);
+        } else {
+            anyhow::ensure!(
+                crate::mention::qualified_mentions(&input.text).is_empty(),
+                "MCP resources are unavailable in this session"
+            );
+        }
         let target_dirs = expansion
             .read_evidence
             .iter()

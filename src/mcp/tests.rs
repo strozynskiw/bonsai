@@ -40,7 +40,7 @@ async fn discovery_registers_namespaced_tools_appended_last() {
     registry.register(Arc::new(FakeNamed("webfetch")) as Arc<dyn BonsaiTool>);
     register_mcp_tools(&mut registry, &tools, &extensions);
 
-    let names: Vec<&str> = registry.names().collect();
+    let names: Vec<String> = registry.names().collect();
     assert_eq!(
         names,
         vec![
@@ -105,7 +105,7 @@ async fn tool_name_collision_marks_server_degraded_and_keeps_builtin() {
     register_mcp_tools(&mut registry, &tools, &extensions);
 
     // The builtin is untouched; the other two mcp tools still registered.
-    let names: Vec<&str> = registry.names().collect();
+    let names: Vec<String> = registry.names().collect();
     assert_eq!(
         names,
         vec![
@@ -244,6 +244,7 @@ async fn server_spawn_failure_degrades_visibly() {
         bogus.clone(),
         ConfigSource::Project,
         McpRuntime {
+            changes: tokio::sync::watch::channel(0).0,
             gate,
             extensions: extensions.clone(),
             sandbox: sandbox.clone(),
@@ -338,6 +339,7 @@ async fn expired_oauth_login_degrades_only_that_server_at_startup() {
         server.clone(),
         ConfigSource::Global,
         McpRuntime {
+            changes: tokio::sync::watch::channel(0).0,
             gate,
             extensions: extensions.clone(),
             sandbox: sandbox.clone(),
@@ -948,9 +950,15 @@ async fn cached_inventory_connects_once_after_approval_and_rejects_schema_drift(
             serde_json::json!({"text":{"type":"string"}}),
         );
     }
-    let error = hub.reload("fake").await.unwrap_err();
-    assert!(error.to_string().contains("restart Bonsai"), "{error:#}");
-    assert!(hub.servers["fake"].connection().await.is_none());
+    hub.reload("fake").await.unwrap();
+    assert!(
+        echo.execute(serde_json::json!({}))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("schema changed")
+    );
+    assert!(hub.servers["fake"].connection().await.is_some());
     assert_eq!(
         calls.load(Ordering::SeqCst),
         2,

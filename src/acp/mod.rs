@@ -7,6 +7,7 @@
 //! dispatch loop is blocked while a handler runs and `session/cancel` must
 //! still get through mid-turn.
 
+mod mcp;
 mod permission;
 pub(crate) mod projection;
 mod session;
@@ -244,7 +245,7 @@ fn initialize(request: &InitializeRequest) -> InitializeResponse {
                         .audio(false)
                         .embedded_context(true),
                 )
-                .mcp_capabilities(McpCapabilities::new().http(false).sse(false))
+                .mcp_capabilities(McpCapabilities::new().http(true).sse(false))
                 .session_capabilities(
                     SessionCapabilities::new().list(SessionListCapabilities::new()),
                 ),

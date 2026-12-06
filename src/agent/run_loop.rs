@@ -427,18 +427,48 @@ impl Agent {
         queued_messages: Option<&mut mpsc::UnboundedReceiver<QueuedUserMessageCommand>>,
         input: Option<&UserInput>,
     ) -> Result<AgentRunResult> {
-        crate::tool::read_docs::during_turn(async {
+        let foreground = cancellation.foreground_token();
+        if let Some(input) = input
+            && input.text.trim_start().starts_with("/mcp:")
+        {
+            let hub = self
+                .mcp_hub
+                .clone()
+                .context("MCP is unavailable in this session")?;
+            let draft = tokio::select! {
+                _ = foreground.cancelled() => return Ok(AgentRunResult::Interrupted(String::new())),
+                result = hub.prompt_draft(&input.text) => result?,
+            };
+            sink.assistant_delta(&format!(
+                "Review this MCP prompt before submitting it as your next message:\n\n{draft}"
+            ));
+            sink.assistant_done();
+            return Ok(AgentRunResult::Completed(draft));
+        }
+        self.input_cancellation = Some(foreground.clone());
+        if input.is_some_and(|input| !crate::mention::qualified_mentions(&input.text).is_empty()) {
+            sink.thinking("Loading MCP resources…");
+        }
+        let result = crate::tool::read_docs::during_turn(async {
             let session_title_policy = match input {
-                Some(input) => self.begin_run(input, &sink).await?,
+                Some(input) => tokio::select! {
+                    _ = foreground.cancelled() => return Ok(AgentRunResult::Interrupted(String::new())),
+                    result = self.begin_run(input, &sink) => result?,
+                },
                 None => SessionTitleRunPolicy::ContinuationOrAutomatic,
             };
-            let result = self
-                .run_with_turn_context(cancellation, sink, queued_messages, session_title_policy)
-                .await;
-            self.finish_verification_run(&result).await;
-            result
+            self.run_with_turn_context(cancellation, sink, queued_messages, session_title_policy)
+                .await
         })
-        .await
+        .await;
+        self.input_cancellation = None;
+        let result = if foreground.is_cancelled() && result.is_err() {
+            Ok(AgentRunResult::Interrupted(String::new()))
+        } else {
+            result
+        };
+        self.finish_verification_run(&result).await;
+        result
     }
 
     async fn run_with_turn_context(

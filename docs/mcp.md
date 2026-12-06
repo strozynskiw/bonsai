@@ -75,8 +75,8 @@ enabled = false
   scoped to the workspace, server configuration, provenance and allowlist.
   Warm launches register those schemas without starting a process or making
   an MCP network request; the first approved tool call connects and checks
-  the live inventory. A changed inventory refreshes the cache and requires a
-  restart before any stale tool can execute. Broken or incompatible cache
+  the live inventory. A changed inventory refreshes the cache and the next turn
+  receives its new schemas. Calls using removed or changed schemas fail closed. Broken or incompatible cache
   files fall back to discovery; deleting the directory forces rediscovery.
   Tools register in sorted `(server, tool)` order so the prompt suffix stays
   byte-stable. Cache files contain tool metadata, never transport config or
@@ -110,6 +110,46 @@ enabled = false
   (`mcp.filesystem.*`) — a separate namespace from bash and domain rules.
 - Stdio servers spawn inside the [sandbox](sandbox.md) wrapper when active.
 
+## Resources and prompt templates
+
+Attach text resources with `@server:uri`, for example
+`Summarize @docs:docs://getting-started`. Use `@{docs:docs://a path}` for a URI
+containing spaces. Completion uses the discovered resource list; `/mcp resources
+docs` connects a cached server on demand. Resources pass the server's declared
+capability and permission gate (`mcp.<server>.resource`) and remain inside an
+untrusted-content frame. A URI never grants local filesystem access. Mentions
+inside fetched content are not expanded. Loading is cancellable and displays
+progress; it does not block Bonsai startup. Text is limited to 64 KiB per resource
+and 256 KiB combined file/MCP attachments per turn; binary resources are refused.
+
+Prompt templates appear as `/mcp:<server>:<prompt>` commands. Supply arguments
+as `subject=Rust` or, for values containing spaces, a JSON object:
+
+```text
+/mcp:docs:review {"subject":"Rust ownership"}
+```
+
+Required, unknown and non-string arguments are checked before fetching. Prompt
+fetches use `mcp.<server>.prompt` permission gating. In the TUI the result is
+shown in the transcript and placed in an empty composer for editing: **review it
+and press Enter to submit**. Fetching alone never calls the model. In headless
+and ACP surfaces it returns a preview for a subsequent user submission. Remote
+roles are rendered as template text, never inserted as system or assistant
+history. Templates are text-only and limited to 64 KiB.
+
+## Live catalogs
+
+Servers advertising list changes refresh tools, resources and prompts without
+`/mcp reload`. Older protocol versions use list-changed notifications; MCP
+2026-07-28 uses the negotiated subscription stream. Notifications are coalesced,
+refreshes are bounded, and failed refreshes retry while stale tools are blocked.
+Resource/prompt discovery failures are reported independently. Each model turn
+keeps an immutable tool snapshot; replacements and removals affect the next
+turn, and stale calls fail before dispatch. Schema changes invalidate remembered
+tool approvals. Disabling a server still blocks every surface immediately.
+Warm startup remains offline: resource and prompt metadata load at the first
+connection, while cached tool schemas are available immediately.
+
 ## OAuth
 
 `/mcp auth <server> [file|keyring|session]` runs the MCP
@@ -140,6 +180,9 @@ protected-resource/authorization-server discovery flow:
 - **`/mcp`** — status for every configured server (state, provenance,
   capabilities, tool count), as an interactive modal in the TUI.
 - **`/mcp tools <server>`** — discovered tool names and descriptions.
+- **`/mcp resources <server>`** — list text resource attachments.
+- **`/mcp prompts <server>`** — list prompt templates and required arguments.
+- **`/mcp:<server>:<prompt> [name=value ...]`** — fetch a draft to review.
 - **`/mcp enable|disable <server>`** — turn a server off **for good** (see
   [Turning a server off for good](#turning-a-server-off-for-good));
   `--session` keeps the old session-only toggle.
@@ -188,6 +231,7 @@ from `/mcp` entirely, while a listed server stays visible as
 | --- | --- |
 | Hub, discovery, registration | `src/mcp/mod.rs` |
 | Persisted disable list | `src/mcp/disabled.rs` |
+| Resources, prompts and live catalog refresh | `src/mcp/surface.rs` |
 | Transport clients | `src/mcp/client.rs` |
 | The dynamic tool wrapper | `src/mcp/tool.rs` |
 | OAuth | `src/mcp/auth.rs` |

@@ -54,6 +54,8 @@ pub(crate) struct Handle {
     /// Custom slash commands for this workspace, loaded within its trust
     /// boundary and advertised as `available_commands_update`.
     pub(crate) commands: Arc<CommandRegistry>,
+    pub(crate) mcp_hub: Option<Arc<crate::mcp::McpHub>>,
+    pub(crate) lifecycle: tokio_util::sync::CancellationToken,
 }
 
 /// One authorized connection and the models it offers.
@@ -97,8 +99,8 @@ impl Sessions {
         mcp_servers: &[McpServer],
     ) -> Result<Handle, Error> {
         let mut startup = crate::startup::StartupTimer::new("acp-session/new");
-        reject_client_mcp(mcp_servers)?;
         let root = self.resolve_root(cwd).await?;
+        self.validate_client_mcp(&root, mcp_servers).await?;
         let prepared = self.controller(&root).await?;
         let id = prepared
             .controller
@@ -118,9 +120,9 @@ impl Sessions {
         cwd: &Path,
         mcp_servers: &[McpServer],
     ) -> Result<Handle, Error> {
-        reject_client_mcp(mcp_servers)?;
         let id = parse_id(acp_id)?;
         let root = self.resolve_root(cwd).await?;
+        self.validate_client_mcp(&root, mcp_servers).await?;
         if let Ok(handle) = self.handle(acp_id).await {
             if handle.root != root {
                 return Err(invalid("session belongs to a different workspace"));
@@ -153,6 +155,22 @@ impl Sessions {
         )
         .await;
         results.into_iter().collect()
+    }
+
+    async fn validate_client_mcp(&self, root: &Path, servers: &[McpServer]) -> Result<(), Error> {
+        if servers.is_empty() {
+            return Ok(());
+        }
+        let project = self.storage.ensure_project(root).await.map_err(internal)?;
+        let trust = WorkspaceTrustGate::load(self.storage.clone(), project)
+            .await
+            .map_err(internal)?;
+        let config = if matches!(trust.state(), WorkspaceTrust::Trusted) {
+            crate::config::load(root, self.storage.home_dir())
+        } else {
+            crate::config::load_without_project_config(root, self.storage.home_dir())
+        };
+        super::mcp::validate(servers, &config).map_err(|error| invalid(&error.to_string()))
     }
 
     /// A fresh controller built from bonsai's own config for `root`.
@@ -226,7 +244,10 @@ impl Sessions {
                 }
             }
         }
+        let (mcp_hub, lifecycle) = controller.mcp_state().await.map_err(internal)?;
         let handle = Handle {
+            mcp_hub,
+            lifecycle,
             controller,
             id,
             acp_id: AcpSessionId::new(id.as_i64().to_string()),
@@ -490,18 +511,6 @@ fn model_groups(runtime: &crate::server::controller::SessionRuntime) -> Vec<Mode
             })
         })
         .collect()
-}
-
-/// Client-supplied MCP servers would run client-chosen processes under
-/// bonsai's authority. Refused until there is an explicit trust story.
-fn reject_client_mcp(servers: &[McpServer]) -> Result<(), Error> {
-    if servers.is_empty() {
-        return Ok(());
-    }
-    Err(invalid(
-        "bonsai does not start client-supplied MCP servers; configure MCP servers in bonsai \
-         (see docs/mcp.md) and remove them from the editor's agent settings",
-    ))
 }
 
 fn parse_id(acp_id: &AcpSessionId) -> Result<SessionId, Error> {

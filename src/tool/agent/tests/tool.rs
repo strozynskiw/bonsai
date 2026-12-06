@@ -548,7 +548,7 @@ async fn mutating_custom_agent_returns_unscoped_effect() {
 
 #[test]
 fn pending_mcp_grants_cannot_launch_a_read_only_delegation() {
-    let slot = Arc::new(std::sync::OnceLock::new());
+    let slot = Arc::new(crate::tool::ToolPublication::default());
     let mut full = ToolRegistry::new();
     full.set_deferred_tools(Arc::new(crate::tool::DeferredTools {
         servers: vec![slot.clone()],

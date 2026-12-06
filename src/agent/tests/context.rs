@@ -1217,7 +1217,6 @@ async fn restored_bare_continuation_recovers_mutation_tool_authority() {
     let names = agent
         .tool_registry_for_current_task()
         .names()
-        .map(str::to_string)
         .collect::<Vec<_>>();
 
     assert_eq!(
@@ -2953,4 +2952,39 @@ async fn followup_context_uses_compact_write_arguments() {
         !arguments.contains("secret payload line"),
         "follow-up context should not keep raw write content: {arguments}"
     );
+}
+
+#[tokio::test]
+async fn live_catalog_versions_do_not_accumulate_schema_cache_entries() {
+    let fixture = TestFixture::new();
+    let slot = Arc::new(crate::tool::ToolPublication::default());
+    let mut registry = ToolRegistry::new();
+    registry.set_deferred_tools(Arc::new(crate::tool::DeferredTools {
+        servers: vec![slot.clone()],
+        ..Default::default()
+    }));
+    let registry = Arc::new(registry);
+    let agent = Agent::new(
+        MockProvider::empty(),
+        registry.clone(),
+        empty_registry(),
+        fixture.read_tracker,
+        String::new(),
+        fixture.project_root,
+    )
+    .unwrap();
+    agent.clear_tool_schema_cache();
+    let mut previous = None;
+    for _ in 0..96 {
+        let mut inventory = ToolRegistry::new();
+        inventory.register(Arc::new(MockTool::new("mcp__fixture__echo", "ok")));
+        assert!(slot.set(inventory).is_ok());
+        let payload = agent.tool_schema_for_registry(&registry);
+        assert_eq!(payload.names(), ["mcp__fixture__echo"]);
+        if let Some(previous) = previous {
+            assert!(!Arc::ptr_eq(&previous, &payload.tools));
+        }
+        previous = Some(payload.tools.clone());
+        assert!(agent.tool_schema_cache().len() <= 32);
+    }
 }

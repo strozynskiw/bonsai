@@ -562,6 +562,13 @@ fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'stati
     if app.mcp_loading > 0 {
         left.push(view::mcp_loading_span(app));
     }
+    if app.task_state.is_busy()
+        && let Some(phase) = &app.current_phase
+        && phase.starts_with("Loading MCP ")
+    {
+        push_sep(&mut left, " · ");
+        left.push(Span::styled(phase.clone(), theme::dim()));
+    }
     // Reasoning is only worth a token when it deviates from the model default —
     // attach it to the model so a terse value like `thinking` has context.
     if app.reasoning != crate::provider::ReasoningSelection::Default {
@@ -1202,6 +1209,21 @@ mod tests {
         assert!(!text.contains("/ popup"));
         assert!(!text.contains("/sessions"));
         assert!(!text.contains("/resume"));
+    }
+
+    #[test]
+    fn mcp_attachment_progress_is_visible_only_while_busy() {
+        let mut app = AppState::new(
+            "deepseek",
+            "deepseek-flash".into(),
+            "workspace".into(),
+            None,
+        );
+        app.task_state = crate::tui::event::TaskState::Running;
+        app.current_phase = Some("Loading MCP resources…".into());
+        assert!(line_text(&meta_line(&app, 130, false)).contains("Loading MCP resources"));
+        app.task_state = crate::tui::event::TaskState::Idle;
+        assert!(!line_text(&meta_line(&app, 130, false)).contains("Loading MCP resources"));
     }
 
     #[test]

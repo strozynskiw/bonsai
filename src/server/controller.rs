@@ -618,6 +618,19 @@ impl Controller {
         })
     }
 
+    /// Share MCP metadata with the ACP command menu, without a second runtime.
+    pub(crate) async fn mcp_state(
+        &self,
+    ) -> Result<(Option<Arc<crate::mcp::McpHub>>, CancellationToken)> {
+        let (core, ownership) = {
+            let state = self.state.lock().await;
+            let loaded = state.loaded.as_ref().context("No loaded session")?;
+            (loaded.core.clone(), loaded.ownership.clone())
+        };
+        let core = core.lock().await;
+        Ok((core.agent.mcp_hub().cloned(), ownership))
+    }
+
     pub(crate) async fn snapshot(&self) -> Result<(ControlSnapshot, Arc<SessionSink>)> {
         let state = self.state.lock().await;
         let loaded = state.loaded.as_ref().context("No loaded session")?;

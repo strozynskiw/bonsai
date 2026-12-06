@@ -660,6 +660,7 @@ pub struct Agent {
     /// The connected MCP hub, for `/mcp enable|disable|reload`. `None`
     /// in evals (no MCP surface exists there).
     mcp_hub: Option<Arc<crate::mcp::McpHub>>,
+    input_cancellation: Option<CancellationToken>,
     /// Shared extension status store, read by `/mcp`/`/hooks`.
     extensions: Arc<crate::extension::status::ExtensionRegistry>,
     /// The hooks engine, fired around tool calls by the run loop and
@@ -1280,13 +1281,7 @@ impl Agent {
 
     fn refresh_project_info_runtime(&self) {
         if let Some(runtime) = &self.project_info_runtime {
-            runtime.set_active_tools(
-                self.persona_label(),
-                self.tool_registry
-                    .names()
-                    .map(ToString::to_string)
-                    .collect(),
-            );
+            runtime.set_active_tools(self.persona_label(), self.tool_registry.names().collect());
         }
     }
 
@@ -1311,7 +1306,7 @@ impl Agent {
         }
 
         let tools = registry.to_openai_tools();
-        let names = registry.names().map(str::to_string).collect::<Vec<_>>();
+        let names = registry.names().collect::<Vec<_>>();
         let serialized_bytes = match serde_json::to_vec(&tools) {
             Ok(bytes) => bytes,
             Err(err) => {
@@ -1351,7 +1346,18 @@ impl Agent {
             report_tool_schema_tokens = payload.report_tool_schema_tokens(),
             "cached tool schema payload"
         );
-        self.tool_schema_cache().insert(key, payload.clone());
+        // Live MCP catalogs introduce an unbounded sequence of registry IDs.
+        // Retain a small working set, including at most one oversized payload.
+        let mut cache = self.tool_schema_cache();
+        let bytes = cache
+            .values()
+            .fold(payload.serialized_bytes_len(), |total, entry| {
+                total.saturating_add(entry.serialized_bytes_len())
+            });
+        if cache.len() >= 32 || bytes > 4 * 1024 * 1024 {
+            cache.clear();
+        }
+        cache.insert(key, payload.clone());
         payload
     }
 
@@ -1715,7 +1721,9 @@ impl Agent {
         let mut registry = ToolRegistry::new();
         registry.set_authorization_ledger(self.registries.coding.authorization_ledger().clone());
         for name in tools {
-            if let Some(tool) = crate::tool::grantable_agent_tool(&self.registries.coding, name) {
+            if let Some(tool) = crate::tool::grantable_agent_tool(&self.registries.coding, name)
+                && !self.registries.coding.is_live_extension(tool.name())
+            {
                 registry.register(tool);
             }
         }
@@ -1727,7 +1735,8 @@ impl Agent {
         let allowed = tools
             .iter()
             .map(|name| {
-                crate::extension::dotted_alias_to_wire(name).unwrap_or_else(|| name.clone())
+                crate::extension::dotted_alias_to_wire(name.trim())
+                    .unwrap_or_else(|| name.trim().to_string())
             })
             .collect::<HashSet<_>>();
         registry
@@ -1748,7 +1757,7 @@ impl Agent {
         let mut registry = base.filtered(|_| true);
         for name in self.registries.planning.names() {
             if name.starts_with("plan_")
-                && let Some(tool) = self.registries.planning.get(name)
+                && let Some(tool) = self.registries.planning.get(&name)
             {
                 registry.register(tool);
             }

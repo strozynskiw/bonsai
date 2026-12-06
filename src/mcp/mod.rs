@@ -7,6 +7,9 @@ mod auth;
 mod cache;
 mod client;
 pub(crate) mod disabled;
+mod surface;
+#[cfg(test)]
+pub(crate) mod surface_tests;
 mod tool;
 
 #[cfg(test)]
@@ -55,6 +58,12 @@ const MAX_CALLBACK_REQUEST_BYTES: usize = 16 * 1024;
 /// the hub and every [`McpTool`] the server contributed.
 pub(crate) struct McpServerHandle {
     config: McpServerConfig,
+    gate: Arc<ExtensionGate>,
+    runtime_deps: McpRuntime,
+    source: ConfigSource,
+    publication: std::sync::Mutex<std::sync::Weak<crate::tool::ToolPublication>>,
+    catalog: std::sync::RwLock<surface::Catalog>,
+    monitor: std::sync::Mutex<Option<surface::Monitor>>,
     sandbox: CommandSandbox,
     project_root: PathBuf,
     extension_id: ExtensionId,
@@ -78,8 +87,25 @@ struct McpHttpTransport<'a> {
 }
 
 impl McpServerHandle {
+    fn publication(&self) -> Arc<crate::tool::ToolPublication> {
+        let mut slot = self
+            .publication
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(publication) = slot.upgrade() {
+            return publication;
+        }
+        let publication = Arc::new(crate::tool::ToolPublication::default());
+        *slot = Arc::downgrade(&publication);
+        publication
+    }
+
+    fn runtime(&self) -> McpRuntime {
+        self.runtime_deps.clone()
+    }
     fn new(
         config: McpServerConfig,
+        source: ConfigSource,
         runtime: &McpRuntime,
         extension_id: ExtensionId,
         oauth_store: Arc<McpOAuthStore>,
@@ -87,6 +113,12 @@ impl McpServerHandle {
     ) -> Self {
         Self {
             config,
+            source,
+            gate: runtime.gate.clone(),
+            runtime_deps: runtime.clone(),
+            publication: std::sync::Mutex::new(std::sync::Weak::new()),
+            catalog: std::sync::RwLock::new(surface::Catalog::default()),
+            monitor: std::sync::Mutex::new(None),
             sandbox: runtime.sandbox.clone(),
             project_root: runtime.project_root.clone(),
             extension_id,
@@ -112,27 +144,12 @@ impl McpServerHandle {
             &self.oauth_store,
         )
         .await?;
-        self.validate_inventory(&tools)?;
+        let _ = tools;
         Ok(connection)
     }
 
-    fn validate_inventory(&self, tools: &[rmcp::model::Tool]) -> Result<()> {
-        if let Some(expected) = self.cached_inventory.get() {
-            let actual = allowed_tools(&self.config, tools.to_vec());
-            if serde_json::to_value(&actual)? != serde_json::to_value(&expected.tools)? {
-                if let Err(error) = cache::save(&expected.path, &actual) {
-                    tracing::warn!(%error, "failed to refresh MCP tool inventory cache");
-                }
-                anyhow::bail!(
-                    "MCP tool inventory changed; restart Bonsai to load the new schemas before calling tools"
-                );
-            }
-        }
-        Ok(())
-    }
-
     /// Connect only after the tool's normal permission gate has approved it.
-    async fn connection_for_tool(&self) -> Result<Arc<McpConnection>> {
+    async fn connection_for_tool(self: &Arc<Self>) -> Result<Arc<McpConnection>> {
         let mut current = self.connection.lock().await;
         if let Some(connection) = current.as_ref() {
             return Ok(connection.clone());
@@ -152,6 +169,8 @@ impl McpServerHandle {
             Ok(connection) => {
                 self.ensure_active()?;
                 let connection = Arc::new(connection);
+                surface::refresh(self, &connection, None).await?;
+                surface::start_monitor(self, connection.clone());
                 *current = Some(connection.clone());
                 Ok(connection)
             }
@@ -169,6 +188,8 @@ impl McpServerHandle {
 }
 
 pub(crate) struct McpHub {
+    _publications: Arc<crate::tool::DeferredTools>,
+    pub(crate) changes: tokio::sync::watch::Sender<u64>,
     servers: BTreeMap<String, Arc<McpServerHandle>>,
     _discovery_tasks: tokio::task::JoinSet<()>,
     credential_persistence: std::sync::RwLock<CredentialPersistence>,
@@ -218,6 +239,7 @@ pub(crate) enum McpRevocationOutcome {
 /// root that the session was initialized with.
 #[derive(Clone)]
 pub(crate) struct McpRuntime {
+    changes: tokio::sync::watch::Sender<u64>,
     gate: Arc<ExtensionGate>,
     extensions: Arc<ExtensionRegistry>,
     sandbox: CommandSandbox,
@@ -236,6 +258,7 @@ impl McpRuntime {
         credential_persistence: CredentialPersistence,
     ) -> Self {
         Self {
+            changes: tokio::sync::watch::channel(0).0,
             gate,
             extensions,
             sandbox,
@@ -294,6 +317,8 @@ impl McpHub {
                 }
                 return (
                     Arc::new(McpHub {
+                        _publications: Arc::new(crate::tool::DeferredTools::default()),
+                        changes: runtime.changes.clone(),
                         servers: BTreeMap::new(),
                         _discovery_tasks: tokio::task::JoinSet::new(),
                         credential_persistence: std::sync::RwLock::new(
@@ -349,8 +374,6 @@ impl McpHub {
                 mcp_credential_resource(&server_config),
                 runtime.credential_persistence,
             ));
-            let slot = Arc::new(OnceLock::new());
-            deferred.servers.push(slot.clone());
             if let Some(inventory) = cache::load(cache_path.clone()) {
                 let ((name, handle), tools) = register_discovered(
                     name,
@@ -361,6 +384,8 @@ impl McpHub {
                     DiscoveredServer::Cached(inventory),
                 )
                 .await;
+                let slot = handle.publication();
+                deferred.servers.push(slot.clone());
                 let mut registry = ToolRegistry::new();
                 register_mcp_tools(&mut registry, &tools, &runtime.extensions);
                 let _ = slot.set(registry);
@@ -378,24 +403,30 @@ impl McpHub {
             });
             let handle = Arc::new(McpServerHandle::new(
                 server_config,
+                source,
                 &runtime,
                 id,
                 oauth_store,
                 None,
             ));
+            let slot = handle.publication();
+            deferred.servers.push(slot.clone());
             servers.insert(name.clone(), handle.clone());
             let runtime = runtime.clone();
             discovery_tasks.spawn(async move {
                 discover_in_background(name, source, runtime, handle, cache_path, slot).await;
             });
         }
+        let deferred = Arc::new(deferred);
         (
             Arc::new(McpHub {
+                _publications: deferred.clone(),
+                changes: runtime.changes.clone(),
                 servers,
                 _discovery_tasks: discovery_tasks,
                 credential_persistence: std::sync::RwLock::new(runtime.credential_persistence),
             }),
-            Arc::new(deferred),
+            deferred,
         )
     }
 
@@ -490,13 +521,7 @@ impl McpHub {
         true
     }
 
-    /// Drop and reconnect one server (`/mcp reload <server>`). Refreshes the
-    /// connection only — a schema change on the remote side still needs a
-    /// restart to reach the (frozen) advertised tool array. For the same
-    /// reason we deliberately leave the `ExtensionStatus` tool inventory
-    /// untouched (`set_state` mutates only `state`): it must keep reflecting
-    /// the startup-registered set, which is what `/mcp tools` reports as
-    /// actually callable.
+    /// Reconnect one server and publish its latest catalog for the next turn.
     pub(crate) async fn reload(&self, server: &str) -> Result<()> {
         let Some(handle) = self.servers.get(server) else {
             anyhow::bail!("unknown MCP server '{server}'");
@@ -507,30 +532,37 @@ impl McpHub {
             handle.cached_inventory.get().is_some(),
             "MCP discovery failed; restart Bonsai to retry loading tools"
         );
+        if let Ok(mut monitor) = handle.monitor.lock() {
+            *monitor = None;
+        }
         *handle.connection.lock().await = None;
-        let outcome = tokio::time::timeout(STARTUP_TIMEOUT, handle.connect_validated())
-            .await
-            .unwrap_or_else(|_| {
-                Err(anyhow::anyhow!(
-                    "did not respond within {STARTUP_TIMEOUT:?}"
-                ))
-            });
-        match outcome {
-            Ok(connection) => {
-                *handle.connection.lock().await = Some(Arc::new(connection));
-                handle
-                    .extensions
-                    .set_state(&handle.extension_id, ExtensionState::Enabled);
+        let result = tokio::time::timeout(
+            STARTUP_TIMEOUT,
+            connect_and_list(
+                &handle.config,
+                &handle.sandbox,
+                &handle.project_root,
+                &handle.oauth_store,
+            ),
+        )
+        .await
+        .context("MCP reload timed out")?;
+        match result {
+            Ok((connection, tools)) => {
+                let connection = Arc::new(connection);
+                surface::refresh(handle, &connection, Some(tools)).await?;
+                *handle.connection.lock().await = Some(connection.clone());
+                surface::start_monitor(handle, connection);
                 Ok(())
             }
-            Err(err) => {
+            Err(error) => {
                 handle.extensions.set_state(
                     &handle.extension_id,
                     ExtensionState::Failed {
-                        error: format!("{err:#}"),
+                        error: redacted_error(&error),
                     },
                 );
-                Err(err)
+                Err(error)
             }
         }
     }
@@ -659,6 +691,9 @@ impl McpHub {
             .fetch_add(1, Ordering::Relaxed);
         handle.authorization_cancellation.lock().await.cancel();
         *handle.pending_authorization.lock().await = None;
+        if let Ok(mut monitor) = handle.monitor.lock() {
+            *monitor = None;
+        }
         *handle.connection.lock().await = None;
         handle.extensions.set_state(
             &handle.extension_id,
@@ -793,7 +828,7 @@ impl McpServerHandle {
     }
 
     async fn complete_authorization(
-        &self,
+        self: &Arc<Self>,
         generation: u64,
         callback_url: &str,
     ) -> Result<McpAuthorizationCompletion> {
@@ -835,7 +870,7 @@ impl McpServerHandle {
     }
 
     async fn reconnect_after_authorization(
-        &self,
+        self: &Arc<Self>,
         storage: CredentialStorageOutcome,
     ) -> Result<McpAuthorizationCompletion> {
         self.ensure_active()?;
@@ -870,16 +905,10 @@ impl McpServerHandle {
                 return Err(error).context("MCP OAuth login succeeded but reconnect failed");
             }
         };
-        if let Err(error) = self.validate_inventory(&discovered) {
-            self.extensions.set_state(
-                &self.extension_id,
-                ExtensionState::Failed {
-                    error: redacted_error(&error),
-                },
-            );
-            return Err(error);
-        }
-        *self.connection.lock().await = Some(Arc::new(connection));
+        let connection = Arc::new(connection);
+        surface::refresh(self, &connection, Some(discovered.clone())).await?;
+        *self.connection.lock().await = Some(connection.clone());
+        surface::start_monitor(self, connection);
 
         let registered_tools = self
             .extensions
@@ -1164,6 +1193,7 @@ async fn attempt_and_register(
             });
             let handle = Arc::new(McpServerHandle::new(
                 server_config,
+                source,
                 &runtime,
                 extension_id,
                 oauth_store,
@@ -1217,6 +1247,7 @@ async fn register_discovered(
     };
     let handle = McpServerHandle::new(
         server_config.clone(),
+        source,
         &runtime,
         extension_id.clone(),
         oauth_store.clone(),
@@ -1242,14 +1273,10 @@ async fn publish_tools(
     runtime: &McpRuntime,
     handle: &Arc<McpServerHandle>,
 ) -> Vec<Arc<McpTool>> {
-    let discovered = handle
-        .cached_inventory
-        .get()
-        .map(|inventory| inventory.tools.as_slice())
-        .unwrap_or_default();
+    let discovered = handle.current_tools();
     let mut tools = Vec::new();
     let mut inventory = Vec::new();
-    for remote_tool in discovered {
+    for remote_tool in &discovered {
         inventory.push(DiscoveredTool {
             name: remote_tool.name.to_string(),
             description: remote_tool
@@ -1269,7 +1296,10 @@ async fn publish_tools(
             runtime.gate.clone(),
         )));
     }
-    let deferred = handle.connection.lock().await.is_none();
+    let deferred = handle
+        .catalog
+        .read()
+        .map_or(true, |catalog| catalog.tools.is_none());
     let auth_detail = match &handle.config.transport {
         McpTransportConfig::Http { headers, .. } if has_authorization_header(headers) => {
             ", static auth".to_string()
@@ -1290,8 +1320,16 @@ async fn publish_tools(
         capabilities: handle.config.declared.clone(),
         state: ExtensionState::Enabled,
         detail: format!(
-            "{} tool(s){auth_detail}{}",
+            "{} tool(s), {} resource(s), {} prompt(s){auth_detail}{}",
             discovered.len(),
+            handle
+                .catalog
+                .read()
+                .map_or(0, |catalog| catalog.resources.len()),
+            handle
+                .catalog
+                .read()
+                .map_or(0, |catalog| catalog.prompts.len()),
             if deferred {
                 ", connection deferred until first approved tool call"
             } else {
@@ -1305,11 +1343,11 @@ async fn publish_tools(
 
 async fn discover_in_background(
     name: String,
-    source: ConfigSource,
+    _source: ConfigSource,
     runtime: McpRuntime,
     handle: Arc<McpServerHandle>,
     cache_path: PathBuf,
-    slot: Arc<OnceLock<ToolRegistry>>,
+    slot: Arc<crate::tool::ToolPublication>,
 ) {
     let outcome = tokio::time::timeout(STARTUP_TIMEOUT, async {
         handle.ensure_active()?;
@@ -1337,20 +1375,35 @@ async fn discover_in_background(
             "did not respond within {STARTUP_TIMEOUT:?}"
         ))
     });
-    let mut registry = ToolRegistry::new();
     match outcome {
         Ok(()) => {
-            let tools = publish_tools(&name, source, &runtime, &handle).await;
-            register_mcp_tools(&mut registry, &tools, &runtime.extensions);
+            let connection = handle.connection().await;
+            if let Some(connection) = connection {
+                if let Err(error) =
+                    surface::refresh(&handle, &connection, Some(handle.current_tools())).await
+                {
+                    handle.extensions.set_state(
+                        &handle.extension_id,
+                        ExtensionState::Failed {
+                            error: redacted_error(&error),
+                        },
+                    );
+                    let _ = slot.set(ToolRegistry::new());
+                } else {
+                    surface::start_monitor(&handle, connection);
+                }
+            }
         }
-        Err(error) => runtime.extensions.set_state(
-            &handle.extension_id,
-            ExtensionState::Failed {
-                error: connection_failure_message(&name, &handle.config, &error),
-            },
-        ),
+        Err(error) => {
+            runtime.extensions.set_state(
+                &handle.extension_id,
+                ExtensionState::Failed {
+                    error: connection_failure_message(&name, &handle.config, &error),
+                },
+            );
+            let _ = slot.set(ToolRegistry::new());
+        }
     }
-    let _ = slot.set(registry);
 }
 
 async fn connect_and_list(

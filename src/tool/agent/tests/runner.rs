@@ -993,14 +993,8 @@ async fn scoped_project_info_runtime_is_per_subagent_run() {
         .registry_for_run(&searcher.registry, ReadTracker::new())
         .unwrap();
 
-    reader_runtime.set_active_tools(
-        "coding",
-        reader_registry.names().map(ToString::to_string).collect(),
-    );
-    searcher_runtime.set_active_tools(
-        "coding",
-        searcher_registry.names().map(ToString::to_string).collect(),
-    );
+    reader_runtime.set_active_tools("coding", reader_registry.names().collect());
+    searcher_runtime.set_active_tools("coding", searcher_registry.names().collect());
 
     assert_eq!(
         project_info_tools(&reader_registry).await,
@@ -1022,7 +1016,7 @@ async fn subagent_run_registries_do_not_share_read_evidence() {
         Arc::new(move |source, runtime, read_tracker| {
             let mut registry = ToolRegistry::new();
             for name in source.names() {
-                let tool: Arc<dyn Tool> = match name {
+                let tool: Arc<dyn Tool> = match name.as_str() {
                     "project_info" => Arc::new(crate::tool::ProjectInfoTool::new(
                         project_root_path.clone(),
                         runtime.clone(),
@@ -1036,7 +1030,7 @@ async fn subagent_run_registries_do_not_share_read_evidence() {
                         read_tracker.clone(),
                         crate::yolo::YoloMode::new(),
                     )),
-                    _ => source.get(name).ok_or_else(|| {
+                    _ => source.get(&name).ok_or_else(|| {
                         anyhow!(
                             "subagent registry entry '{name}' disappeared while preparing a run"
                         )

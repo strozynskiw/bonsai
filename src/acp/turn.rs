@@ -25,6 +25,9 @@ type Connection = ConnectionTo<Client>;
 /// command's expanded body. Anything else passes through unchanged; bonsai's
 /// built-in slash commands are not offered over ACP.
 pub(crate) fn expand_custom_command(handle: &Handle, text: String) -> Result<String, Error> {
+    if text.trim_start().starts_with("/mcp:") {
+        return Ok(text);
+    }
     match handle.commands.resolve(&text) {
         Ok(Some(expansion)) => Ok(expansion.prompt),
         Ok(None) => Ok(text),
@@ -35,10 +38,15 @@ pub(crate) fn expand_custom_command(handle: &Handle, text: String) -> Result<Str
 /// The workspace's custom commands as an `available_commands_update`, or
 /// `None` when there are none to offer.
 pub(crate) fn available_commands(handle: &Handle) -> Option<SessionUpdate> {
-    if handle.commands.is_empty() {
+    let remote = handle
+        .mcp_hub
+        .as_ref()
+        .map(|hub| hub.prompt_candidates())
+        .unwrap_or_default();
+    if handle.commands.is_empty() && remote.is_empty() {
         return None;
     }
-    let commands = handle
+    let mut commands: Vec<AvailableCommand> = handle
         .commands
         .iter()
         .map(|def| {
@@ -51,6 +59,13 @@ pub(crate) fn available_commands(handle: &Handle) -> Option<SessionUpdate> {
             }
         })
         .collect();
+    commands.extend(remote.into_iter().map(|(name, description)| {
+        AvailableCommand::new(name.trim_start_matches('/'), description).input(
+            AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(
+                "name=value ... or JSON argument object",
+            )),
+        )
+    }));
     Some(SessionUpdate::AvailableCommandsUpdate(
         AvailableCommandsUpdate::new(commands),
     ))
@@ -59,11 +74,32 @@ pub(crate) fn available_commands(handle: &Handle) -> Option<SessionUpdate> {
 /// Send the command list after `session/new` or `session/load` responded.
 /// A failed send only costs the editor its command menu, so it is logged.
 pub(crate) fn announce_commands(connection: &Connection, handle: &Handle) {
+    let changes = handle.mcp_hub.as_ref().map(|hub| hub.changes.subscribe());
     if let Some(update) = available_commands(handle)
         && let Err(error) = notify(connection, handle, update)
     {
-        tracing::debug!(%error, "failed to announce ACP custom commands");
+        tracing::debug!(%error, "failed to announce ACP commands");
     }
+    let Some(mut changes) = changes else {
+        return;
+    };
+    let handle = handle.clone();
+    let connection = connection.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = handle.lifecycle.cancelled() => break,
+                result = changes.changed() => if result.is_err() { break; },
+            }
+            // An empty update removes previously advertised remote commands.
+            let update = available_commands(&handle).unwrap_or_else(|| {
+                SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(Vec::new()))
+            });
+            if notify(&connection, &handle, update).is_err() {
+                break;
+            }
+        }
+    });
 }
 
 /// Flatten ACP prompt blocks into the user turn bonsai runs. Only text and

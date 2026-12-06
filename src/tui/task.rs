@@ -1219,6 +1219,7 @@ impl TaskController {
             }
             .await;
 
+            let mut mcp_draft = None;
             let event = match result {
                 Ok((outcome, context_report, memory_modal)) => {
                     let session = session_store.lock().await;
@@ -1254,6 +1255,7 @@ impl TaskController {
                             ));
                         }
                     }
+                    mcp_draft = outcome.mcp_prompt_draft.clone();
                     let perf_report_title = perf_report_title(&input);
                     let perf_report = perf_report_title.and_then(|title| {
                         outcome
@@ -1394,6 +1396,9 @@ impl TaskController {
                 }
             };
             let _ = sender.send(event);
+            if let Some(text) = mcp_draft {
+                let _ = sender.send(RuntimeEvent::McpPromptDraft { generation, text });
+            }
         });
 
         self.active = Some(ActiveTask {
