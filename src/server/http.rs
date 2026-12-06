@@ -34,6 +34,8 @@ pub(crate) struct ApiState {
     pub artifacts: super::artifacts::Artifacts,
     /// One-time code that hands the startup token to a browser `bonsai web` opened.
     pub launch: super::ui::launch::LaunchCodes,
+    /// The runtime's live approval level, shared with every session it builds.
+    pub autonomy: crate::yolo::YoloMode,
 }
 impl Api {
     pub fn new(state: ApiState) -> Self {
@@ -423,6 +425,12 @@ struct GoalMutation {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AutonomyMutation {
+    request_id: String,
+    level: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Answer {
     request_id: String,
     run_id: String,
@@ -445,6 +453,66 @@ fn request_id(value: &str) -> Result<()> {
     }
     Ok(())
 }
+/// `GET`/`POST /autonomy`: the server's approval level, selectable from `ask`
+/// up to the level the operator saved in bonsai (the same ceiling `bonsai acp`
+/// applies). The level is shared by every session this server runs, so only a
+/// workspace-wide token with `control` may change it; reading needs `read`.
+async fn autonomy(api: &Api, id: &Identity, method: &Method, req: Request) -> Result<Response> {
+    use crate::tool::ApprovalLevel;
+    let ceiling = api
+        .0
+        .storage
+        .approval_level()
+        .await
+        .map_err(|_| Failure::internal())?
+        .unwrap_or_default();
+    // The operator may have lowered the saved level since it was raised here.
+    if api.0.autonomy.level() > ceiling {
+        api.0.autonomy.set_level(ceiling);
+    }
+    let describe = |current: ApprovalLevel| {
+        let levels: Vec<_> = ApprovalLevel::ALL
+            .iter()
+            .filter(|level| **level <= ceiling)
+            .map(|level| json!({"id": level.label(), "summary": level.summary()}))
+            .collect();
+        json!({"level": current.label(), "ceiling": ceiling.label(), "levels": levels})
+    };
+    if *method == Method::GET {
+        authorize(api, id, "read", None).await?;
+        return Ok(response(describe(api.0.autonomy.level())));
+    }
+    if *method != Method::POST {
+        return Err(Failure(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+        ));
+    }
+    let input: AutonomyMutation = body(req).await?;
+    request_id(&input.request_id)?;
+    authorize(api, id, "control", None).await?;
+    let level = ApprovalLevel::parse(&input.level)
+        .filter(|level| level.label() == input.level)
+        .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_level"))?;
+    if level > ceiling {
+        return Err(Failure(StatusCode::FORBIDDEN, "above_operator_level"));
+    }
+    api.0.autonomy.set_level(level);
+    api.0
+        .storage
+        .api_audit(
+            Some(&id.token.id),
+            None,
+            None,
+            &id.request,
+            &format!("autonomy:{}", level.label()),
+            "allow",
+        )
+        .await
+        .map_err(|_| Failure::internal())?;
+    Ok(response(describe(level)))
+}
+
 async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
     let path = req
         .uri()
@@ -542,6 +610,9 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
         let result = json!({"session_id":session.as_i64()});
         finish(api, "create", 0, &input.request_id, &result).await?;
         return Ok((StatusCode::CREATED, axum::Json(result)).into_response());
+    }
+    if parts == ["autonomy"] {
+        return autonomy(api, id, &method, req).await;
     }
     let session = parts
         .get(1)

@@ -439,6 +439,92 @@ async fn goal_read_is_scoped_and_survives_session_resume() {
         .unwrap();
 }
 #[tokio::test]
+async fn autonomy_is_capped_at_the_operator_level_and_needs_a_workspace_control_token() {
+    use crate::tool::ApprovalLevel;
+    let h = HttpFixture::new().await;
+    h.f.db
+        .storage
+        .set_approval_level(ApprovalLevel::AutoAccept)
+        .await
+        .unwrap();
+    let read: Value = h
+        .get("/autonomy")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read["level"], json!("ask"));
+    assert_eq!(read["ceiling"], json!("auto-accept"));
+    let offered: Vec<_> = read["levels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(offered, ["ask", "conservative", "balanced", "auto-accept"]);
+
+    // Above the operator's saved level: refused, level unchanged.
+    let above = h
+        .post("/autonomy", json!({"request_id":"a-1","level":"yolo"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(above.status(), StatusCode::FORBIDDEN);
+    assert_eq!(h.api.0.autonomy.level(), ApprovalLevel::Ask);
+
+    // A session-scoped token cannot change a server-wide setting.
+    let narrow = h.token(&["read", "control"], vec![1], 3600).await;
+    let scoped = h
+        .client
+        .post(format!("{}/autonomy", h.url))
+        .bearer_auth(narrow)
+        .json(&json!({"request_id":"a-2","level":"balanced"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(scoped.status(), StatusCode::FORBIDDEN);
+    assert_eq!(h.api.0.autonomy.level(), ApprovalLevel::Ask);
+
+    let unknown = h
+        .post("/autonomy", json!({"request_id":"a-3","level":"auto"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+
+    let set = h
+        .post(
+            "/autonomy",
+            json!({"request_id":"a-4","level":"auto-accept"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(set.status(), StatusCode::OK);
+    assert_eq!(h.api.0.autonomy.level(), ApprovalLevel::AutoAccept);
+
+    // Once the operator lowers the saved level, nothing above it is offered.
+    h.f.db
+        .storage
+        .set_approval_level(ApprovalLevel::Ask)
+        .await
+        .unwrap();
+    let read: Value = h
+        .get("/autonomy")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read["levels"].as_array().unwrap().len(), 1);
+    assert_eq!(read["level"], json!("ask"));
+    assert_eq!(h.api.0.autonomy.level(), ApprovalLevel::Ask);
+}
+
+#[tokio::test]
 async fn scoped_listing_filters_before_pagination_and_idle_switch_is_safe() {
     let h = HttpFixture::new().await;
     h.resume().await;
@@ -678,6 +764,7 @@ impl HttpFixture {
             rate: std::sync::Mutex::new((std::time::Instant::now(), 0)),
             artifacts: Artifacts::new(f.db.storage.home_dir()).unwrap(),
             launch: Default::default(),
+            autonomy: crate::yolo::YoloMode::new(),
         });
         let router = api.router();
         let server = tokio::spawn(async move {

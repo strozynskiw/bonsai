@@ -261,7 +261,8 @@ next agent doesn't have to relearn them:
   (`http.rs`, `controller.rs`, `sink.rs`, `auth.rs`, `artifacts.rs`,
   `contract.rs`) drives the same `RuntimeBuilder`/`Agent`, workspace trust,
   sandbox, budgets, and storage as the TUI. API authentication does not grant
-  repository trust and autonomy cannot be raised over HTTP; every interaction,
+  repository trust and autonomy cannot be raised over HTTP past the level the
+  operator saved in bonsai (the same ceiling `bonsai acp` uses); every interaction,
   including sandbox escalation, re-enters the normal permission path. The wire
   contract is `docs/server.md` plus the fixtures in `docs/server-contract.json`,
   and `event_kind()` in `contract.rs` is an exhaustive match whose test fails

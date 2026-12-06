@@ -25,7 +25,10 @@ can select an authorized provider at startup; normal provider environment
 variables apply. Credentials cannot be supplied or edited through HTTP.
 Project-owned hooks/MCP/config run only when the workspace was trusted locally
 in the TUI. An untrusted workspace remains restricted: API authentication does
-not grant repository trust. Server autonomy starts at Ask; HTTP cannot change it.
+not grant repository trust. Server autonomy starts at Ask. A workspace-wide
+`control` token may select a level up to the one the operator saved in bonsai
+(`/mode` in the TUI), never above it; the level applies to every session the
+server runs, and the server lowers it again if the saved level drops.
 Create and resume never start a model or restore a goal into execution.
 
 A second server for the same canonical workspace fails fast. The OS owner lock
@@ -113,6 +116,8 @@ correlated to session/run/prompt and consumed once by the engine.
 | --- | --- | --- |
 | POST | `/sessions` | `{request_id}` → 201 + session_id |
 | GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros`, `live`, `working`, `run_started_at_ms`, `goal_state` |
+| GET | `/autonomy` | `{level, ceiling, levels}`: the live level and the levels selectable (ask up to the operator's saved level) |
+| POST | `/autonomy` | `{request_id,level}`; workspace-wide `control` token; 403 `above_operator_level` past the ceiling |
 | GET | `/sessions/{id}?offset=0&limit=100` | paginated transcript, state, goal, pending, usage; loaded sessions also plan/todo/budget |
 | GET | `/sessions/{id}/goal` | current goal and elapsed milliseconds, or `null` when none exists |
 | POST | `/sessions/{id}/goal` | `{request_id,action,objective?}`; set, pause, resume, or clear the goal |
