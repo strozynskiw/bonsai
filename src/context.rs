@@ -251,6 +251,21 @@ impl ProjectContextSnapshot {
         self.memory_index = memory_index;
         self
     }
+
+    /// Tell an agent that runs in an isolated Git worktree of `source` where
+    /// its edits land, so it neither expects them in the user's checkout nor
+    /// treats other agents' work there as its own.
+    pub(crate) fn with_isolated_worktree(mut self, source: &Path) -> Self {
+        self.environment.push_str(&format!(
+            "\n- worktree: you run in an isolated Git worktree of {}. Your edits, \
+             commands and builds stay here; they reach the user's checkout only when \
+             the user merges this worktree, and other agents may be working in the \
+             checkout or their own worktrees meanwhile. Commit nothing and switch no \
+             branch unless asked; leave the work in the tree for the user to land.",
+            source.display()
+        ));
+        self
+    }
 }
 
 /// One steering file discovered for the project-context block.
@@ -1137,6 +1152,19 @@ mod tests {
         assert!(!project.path().join("fsmonitor-ran").exists());
     }
     use super::*;
+
+    #[test]
+    fn worktree_agents_are_told_their_edits_stay_isolated() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let source = Path::new("/work/project");
+        let plain = minimal_project_context_snapshot(dir.path()).render();
+        assert!(!plain.contains("worktree"));
+        let isolated = minimal_project_context_snapshot(dir.path())
+            .with_isolated_worktree(source)
+            .render();
+        assert!(isolated.contains("isolated Git worktree of /work/project"));
+        assert!(isolated.contains("only when the user merges"));
+    }
 
     #[test]
     fn project_type_detects_rust_and_node() {

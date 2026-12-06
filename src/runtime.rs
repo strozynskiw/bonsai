@@ -314,6 +314,9 @@ impl RuntimeBuilder {
                 &builtin_subagent_settings.snapshot(),
             ))
             .with_memory_index(memory.index_section());
+        if project_root != session_project_root {
+            project_context = project_context.with_isolated_worktree(&session_project_root);
+        }
         if capabilities.repo_map == RepoMapMode::Eager {
             project_context =
                 project_context.with_repo_map(crate::tool::build_repo_map(&project_root));
