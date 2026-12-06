@@ -52,7 +52,7 @@ const state = {
   readOnly: false,
   /** @type {AbortController|null} */ stream: null,
   /** @type {Map<string, {node: Element, version: number}>} */ cache: new Map(),
-  pendingKey: '',
+  /** Prompt ids drawn last; null forces a redraw. @type {string|null} */ pendingKey: null,
   sessionsKey: '',
   contextKey: '',
   scheduled: false,
@@ -286,7 +286,7 @@ async function select(id) {
   state.readOnly = false;
   state.reviewing = false;
   dom.goalEditor.hidden = true;
-  state.pendingKey = '';
+  state.pendingKey = null;
   state.cache.clear();
   dom.transcript.replaceChildren();
   schedule();
@@ -323,7 +323,7 @@ async function stream(id) {
           const scroll = dom.transcript.scrollTop;
           state.session = applySnapshot(state.session ?? emptySession(id), data);
           state.cache.clear();
-          state.pendingKey = '';
+          state.pendingKey = null;
           dom.transcript.replaceChildren();
           // A second snapshot on one stream is a resync: say so briefly and
           // keep the reader where they were.
@@ -474,7 +474,7 @@ function goHome() {
   state.session = null;
   state.readOnly = false;
   state.reviewing = false;
-  state.pendingKey = '';
+  state.pendingKey = null;
   dom.goalEditor.hidden = true;
   schedule();
 }
