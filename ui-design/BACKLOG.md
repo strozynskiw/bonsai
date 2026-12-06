@@ -1,0 +1,456 @@
+# Web UI and parallel agents: task backlog
+
+Work that is left after the web UI (#237) and parallel agents
+(`189b2b21`, `c9432a7a`, `bc3556f8`). Each task is meant to be picked up on its own.
+It says why the task matters, what to build, where to start, and how to know it
+is done. Read [`SPEC.md`](SPEC.md) for the product intent and
+[`docs/server.md`](../docs/server.md) for the wire contract before starting.
+
+Build, run and verify with the `verifier-web` skill
+(`.agents/skills/verifier-web/SKILL.md`). Every UI change ships with a
+`node` check next to the existing ones, and every server change with a test in
+`src/server/tests/`.
+
+**Size:** S is under a day, M is one to three days, L is more.
+**Priority:** P1 is the next to pick up, P2 can wait, P3 is nice to have.
+
+## Overview
+
+| # | Task | Area | Size | Priority |
+| --- | --- | --- | --- | --- |
+| 0 | [Unknown cost shows as a negative amount](#0-unknown-cost-shows-as-a-negative-amount) | server, ui | S | P1 |
+| 1 | [Continue a busy-checkout session in its own worktree](#1-continue-a-busy-checkout-session-in-its-own-worktree) | server, ui | M | P1 |
+| 2 | [Preview a worktree before landing it](#2-preview-a-worktree-before-landing-it) | server, ui | M | P1 |
+| 3 | [Run the UI checks in CI](#3-run-the-ui-checks-in-ci) | ci | S | P1 |
+| 4 | [Check the embedded module graph in a test](#4-check-the-embedded-module-graph-in-a-test) | server | S | P1 |
+| 5 | [Investigate "Completion report · failed" on read-only answers](#5-investigate-completion-report--failed-on-read-only-answers) | agent | S | P1 |
+| 6 | [Choose isolation, mode and autonomy for a new agent](#6-choose-isolation-mode-and-autonomy-for-a-new-agent) | server, ui | M | P2 |
+| 7 | [Mark isolated peers in the agent's peer status](#7-mark-isolated-peers-in-the-agents-peer-status) | agent, storage | S | P2 |
+| 8 | [Keep the start queue on the server](#8-keep-the-start-queue-on-the-server) | server, ui | M | P2 |
+| 9 | [Quiet reconnect after landing](#9-quiet-reconnect-after-landing) | ui | S | P2 |
+| 10 | [Tidy landed sessions on Mission control](#10-tidy-landed-sessions-on-mission-control) | ui | S | P2 |
+| 11 | [Export a session transcript](#11-export-a-session-transcript) | server, ui | S | P2 |
+| 12 | [Image paste and attachments](#12-image-paste-and-attachments) | server, ui | M | P2 |
+| 13 | [Phone layout](#13-phone-layout) | ui | M | P2 |
+| 14 | [Settings page](#14-settings-page) | server, ui | M | P2 |
+| 15 | [Plan canvas](#15-plan-canvas) | agent, server, ui | L | P2 |
+| 16 | [Rewind and fork a session](#16-rewind-and-fork-a-session) | agent, storage, ui | L | P3 |
+| 17 | [Desktop shell: native notifications, tray, hotkey](#17-desktop-shell-native-notifications-tray-hotkey) | desktop | M | P3 |
+| 18 | [Light theme](#18-light-theme) | ui | S | P3 |
+| 19 | [Split `app.js`](#19-split-appjs) | ui | M | P3 |
+
+---
+
+## 0. Unknown cost shows as a negative amount
+
+**Why:** `GET /sessions` returns `cost_micros: -1` for a session whose model
+has no pricing (for example the verifier's mock model). The storage
+sentinel leaks into the API, while `docs/server.md` promises `null` for
+unknown pricing (the `usage` event). The UI's `formatCost` only checks for
+`null`, so cards show "$-0.00" instead of "cost unknown".
+
+**What:**
+- Map the sentinel to `null` in the session list. Check the unloaded
+  `GET /sessions/{id}` `usage` the same way.
+- Make `formatCost` treat any negative value as unknown, as a
+  belt-and-braces guard.
+
+**Where:**
+- `src/server/http.rs` (the list builder around `"cost_micros": s.cost_micros`
+  and the unloaded session body).
+- `src/server/ui/assets/view.js` (`formatCost`).
+- `docs/server-contract.json` fixtures.
+
+**Done when:** an API test lists an unpriced session with
+`cost_micros: null`, and a node check covers `formatCost(-1)`.
+
+## 1. Continue a busy-checkout session in its own worktree
+
+**Why:** If the checkout is busy, a session that has already run gets 409
+`slot_busy` and the UI shows it read-only until the checkout frees up. The
+user cannot keep talking to it, even with free agent slots.
+
+**What:**
+- Add an explicit "Continue in a worktree" action for a session that waits
+  for the checkout. It snapshots the checkout (uncommitted changes included)
+  into a new recovery worktree, the same way a fresh session gets one, and
+  binds the session to it.
+- Never move a session silently. Its history refers to files in the checkout.
+  The snapshot keeps those files as they are now, but the user must choose
+  the move.
+- Tell the agent once, at the next turn, that its working directory changed.
+  The environment note from `bc3556f8` already covers the rest.
+
+**Where:**
+- `src/server/pool.rs`: `place`, `is_fresh`, `new_worktree`, `Placement`.
+  Add a `resume_isolated` path, or a `Placement` choice passed from the API.
+- `src/server/http.rs`: the resume handler. Add an option such as
+  `{"isolation": "worktree"}` and document it in `docs/server.md`
+  ("Parallel agents").
+- `src/server/ui/assets/app.js`: the read-only message for `slot_busy`.
+  Add the action there and in `palette.js`.
+
+**Done when:**
+- A pool test shows a session with history continuing in a worktree while
+  the checkout holder works, with the holder unaffected.
+- Live: the read-only banner offers the action and the session continues
+  with " · worktree".
+
+## 2. Preview a worktree before landing it
+
+**Why:** Merge, Keep branch and Discard act blind. The user cannot see what
+an agent changed in its worktree before merging. A merge that conflicts is
+refused and leaves only a message.
+
+**What:**
+- Add `GET /sessions/{id}/worktree`. It returns the diff of the result
+  against the baseline (the review view's format) and a dry-run merge status
+  against the current checkout: clean, needs three-way, or conflicts (with
+  file names).
+- In the review view, a worktree session reviews its worktree diff and shows
+  the landing buttons with that status. Merge is disabled when there are
+  conflicts, and the conflicting files are listed (SPEC gap G13).
+
+**Where:**
+- `src/recovery/implementation.rs`: `merge`, the three-way path, baseline
+  and result refs. Factor out a non-mutating check.
+- `src/server/http.rs`: `worktrees()` and the `POST /sessions/{id}/worktree`
+  handler.
+- `src/server/ui/assets/review.js` and `mission.js` (`#landing`).
+- SPEC §5.3 and gap G13.
+
+**Done when:**
+- A server test covers a conflicting merge: the preview reports the
+  conflicting file and the POST still refuses without changing the checkout.
+- A node check covers the button state.
+
+## 3. Run the UI checks in CI
+
+**Why:** The UI's pure modules are checked by `node` scripts that live in the
+`verifier-web` skill (`checks/*.mjs`). CI never runs them, so a regression
+in `mission.js` or `palette.js` passes `cargo test`.
+
+**What:**
+- Add a CI step that runs `.agents/skills/verifier-web/checks/run.sh`. It is
+  Node 20+ only, with no npm dependencies.
+- Or move the checks to `src/server/ui/checks/` and have a `#[test]` shell
+  out to `node` when it is present, skipping with a message when it is not.
+  Pick one and update the skill.
+
+**Where:** `.github/workflows/rust.yml`,
+`.agents/skills/verifier-web/checks/`.
+
+**Done when:** a broken assertion in any check fails CI.
+
+## 4. Check the embedded module graph in a test
+
+**Why:** Assets are listed by hand in `src/server/ui/mod.rs`
+(`include_bytes!`). Without an entry for a new `import './x.js'`, the page
+loads blank in release, and nothing fails before a manual run.
+
+**What:** Add a unit test that parses every `import … from './…'` in the
+embedded JS and asserts that each target is served, with a JavaScript MIME
+type, under the CSP.
+
+**Where:** `src/server/ui/mod.rs` (the asset table) and its tests.
+
+**Done when:** removing an asset entry makes the test fail with the missing
+module's name.
+
+## 5. Investigate "Completion report · failed" on read-only answers
+
+**Why:** In a live run (deepseek-flash, worktree session), the agent answered
+a question with no tool calls. The transcript ended with
+"Completion report · failed — Run finished with unresolved tool or
+verification failures". Nothing had failed. The agent also mentioned a
+"harness completion note referencing leftover work". This may be a
+completion-classifier false positive for worktree sessions: the worktree
+snapshot holds the checkout's uncommitted files, which may look like
+unfinished work from this run.
+
+**What:**
+- Reproduce with the `verifier-web` mock provider. Ask a question in a
+  worktree session whose checkout has uncommitted changes.
+- Find what marks the run failed. Changes the run inherited in its
+  snapshot must not count as its own work.
+
+**Where:** `src/agent/completion.rs` (and its tests),
+`src/agent/run_loop.rs`, the recovery baseline (`RecoveryWorkspace`).
+
+**Done when:** a regression test shows a no-tool answer in a worktree with
+inherited changes ends as completed, not failed.
+
+## 6. Choose isolation, mode and autonomy for a new agent
+
+**Why:** The New agent form only takes a task, a goal toggle and a model.
+SPEC §5.6 also asks for isolation (own worktree or checkout), plan or coding
+mode, and autonomy. Today a new agent gets a worktree only when the checkout
+is busy, so two agents started in a row on an idle checkout do not both get
+one.
+
+**What:**
+- Add an `isolation` field to session creation, honoured by
+  `AgentPool::place`. "Own worktree" isolates even when the checkout is free.
+- Add plan mode and an autonomy choice capped at the operator level, reusing
+  the existing autonomy endpoint's cap.
+- The form gets compact selectors; the defaults stay as today.
+
+**Where:**
+- `src/server/http.rs`: the create and resume handlers.
+- `src/server/pool.rs`: `place`.
+- `src/server/ui/assets/app.js`: `spawn`, the New agent form markup in
+  `index.html`.
+- SPEC §5.6.
+
+**Done when:** pool tests cover a forced worktree and a forced checkout, and
+the form round-trips the choices.
+
+## 7. Mark isolated peers in the agent's peer status
+
+**Why:** Each agent sees the other sessions in its project
+("### Other bonsai sessions in this project") and is told to avoid
+duplicating claimed work. It cannot tell which peers edit the checkout and
+which edit their own worktree. Same-file overlap with a worktree peer only
+matters at merge time.
+
+**What:**
+- Store each peer's execution root, or just an "isolated" flag, with its
+  registration.
+- Render ` (own worktree)` after the peer's state.
+- Keep the line stable during a run. The block is in the cached prompt
+  prefix, and changes cost cache hits (see the comment in
+  `render_peer_status`).
+
+**Where:** `src/peer.rs` (`PeerBus`, `PeerOverview`),
+`src/agent/controls/outgoing.rs` (`render_peer_status`),
+`src/runtime.rs` (where `PeerBus::new` is built; `project_root` differs from
+`session_project_root` for worktrees).
+
+**Done when:** a unit test renders a mixed list with the marker only on
+worktree peers.
+
+## 8. Keep the start queue on the server
+
+**Why:** Queued agents ("starts when a slot frees up") live in the tab's
+`sessionStorage`. The page's pump (`pumpQueue` in `app.js`) starts them.
+Close the tab and they never start; two tabs keep two queues.
+
+**What:**
+- Add a server-side queue in `AgentPool`. Its entries are a session, a first
+  message and an optional goal.
+- When a slot frees, the pool starts the next entry. Expose the queue in the
+  session list and add `POST`/`DELETE` endpoints.
+- The UI renders the server queue and drops its own pump and the backoff
+  logic (`pumpRetryAt`).
+
+**Where:**
+- `src/server/pool.rs` (`release_locked`, `forget`: the points where a slot
+  frees).
+- `src/server/http.rs`.
+- `src/server/ui/assets/mission.js` (`readQueue`, `nextToStart`,
+  `pruneQueue`) and `app.js` (`spawn`, `pumpQueue`).
+- `docs/server.md`.
+
+**Done when:**
+- A pool test fills every slot, queues a third agent, finishes one run and
+  sees the queued agent start with no client involved.
+- The UI shows the same queue in two tabs.
+
+## 9. Quiet reconnect after landing
+
+**Why:** Landing a worktree unloads its session. The event stream drops and
+the top bar flashes "Reconnecting…" before the session reattaches. It looks
+like an error.
+
+**What:** When the client caused the unload (landing, model switch), close
+the stream on purpose and reattach without the reconnecting state.
+
+**Where:** `src/server/ui/assets/app.js` (`landWorktree`, `select`,
+`state.link`), `sse.js`.
+
+**Done when:** live, Merge or Discard on an open worktree session shows no
+"Reconnecting…".
+
+## 10. Tidy landed sessions on Mission control
+
+**Why:** After a merge or discard, the card stays in Done like any other
+session, so Done fills with finished worktree runs (SPEC §11, open question
+on auto-archive).
+
+**What:**
+- Show the landing outcome on the card: merged, kept as `<branch>`, or
+  discarded.
+- Collapse landed sessions under "Show older".
+- Do not delete anything.
+
+**Where:** `src/server/ui/assets/mission.js` (`boardColumns`, the card
+render). The list API already returns `worktree.state`.
+
+**Done when:** a node check covers the grouping and the outcome label.
+
+## 11. Export a session transcript
+
+**Why:** Issue #247. Users want to share a run, or keep one outside bonsai.
+
+**What:**
+- Add `GET /sessions/{id}/export?format=markdown|json`. It is read-scope
+  only and reuses the stored transcript.
+- Add a palette command and a console menu entry that download the file.
+
+**Where:** `src/server/http.rs`, the storage transcript loaders,
+`src/server/ui/assets/palette.js`, `docs/server.md`.
+
+**Done when:** the server contract fixtures include the endpoint, and the
+UI downloads a Markdown file with the expected headings.
+
+## 12. Image paste and attachments
+
+**Why:** SPEC gap G6. The composer accepts text only, although
+`ToolOutput::Image` and providers with vision exist.
+
+**What:**
+- Accept pasted or dropped images, size-capped, sent with the message as
+  base64 parts.
+- Show thumbnails in the composer and the transcript.
+- Refuse them for models without image input, using the models.dev
+  capability.
+
+**Where:** `src/server/http.rs` (the message handler and its body limit),
+`src/protocol/`, `src/server/ui/assets/app.js` (the composer), `view.js`.
+
+**Done when:** a server test posts an image message to a mock provider
+that records it, and the UI shows the thumbnail.
+
+## 13. Phone layout
+
+**Why:** SPEC §5.5: answer and steer away from the desk. There are
+breakpoints at 1,100 and 760 px, but no phone layout: no 44 px targets,
+and Mission control is still a board.
+
+**What:**
+- Below 600 px:
+  - a single column;
+  - Mission control as a "Needs you / Running / Recent" list;
+  - large prompt buttons;
+  - a sticky "Steer the run…" composer with Stop.
+- No hover-only controls.
+
+**Where:** `src/server/ui/assets/style.css`, `mission.js`, `app.js`. The
+mockup is `ui-design/mockups/e-mobile.png`.
+
+**Done when:** verified at 390×844 with the browser pane's mobile preset.
+Every control is reachable and at least 44 px.
+
+## 14. Settings page
+
+**Why:** SPEC §5.7. The agent limit (`--agents`), notification choices and
+project trust state are only visible from the CLI or scattered in the UI.
+
+**What:**
+- A settings view with:
+  - projects and their trust (read-only, D2);
+  - limits (agents, read-only unless the server allows changing them);
+  - notifications per event kind;
+  - appearance;
+  - versions (`Bonsai-API-Version`).
+- No credential fields.
+
+**Where:** `src/server/ui/assets/` (a new `settings.js` plus a route in
+`route.js`), `src/server/http.rs` (a status/about endpoint if one is
+missing).
+
+**Done when:** `/settings` deep-links and a node check covers the route.
+
+## 15. Plan canvas
+
+**Why:** SPEC §5.4. The plan agent and the plan model exist (`src/plan.rs`,
+`plan` events are already published), but the browser cannot see or shape a
+plan.
+
+**What:**
+- Start with a read-only Document view rendered from `plan` events, plus
+  "Start coding →" (the TUI's `/start`).
+- Then add task-status toggles.
+- Board and Graph views need task dependencies in the plan model first (gap
+  G9).
+- Selection comments need structured planner input (gap G10).
+
+**Where:**
+- `src/plan.rs`.
+- `src/server/contract.rs` (`SessionEvent::Plan`).
+- `src/server/ui/assets/store.js` (apply `plan` events).
+- A new `plan.js`.
+- The mockup is `ui-design/mockups/f-plan-canvas.png`.
+
+**Done when:** a plan-mode session shows its plan live in the browser, and
+"Start coding" switches the session to coding mode.
+
+## 16. Rewind and fork a session
+
+**Why:** SPEC gap G8, issues #9 and #34. Undoing a bad turn means starting
+over. Forking would also let a session with history move to a worktree
+cleanly (compare task 1).
+
+**What:**
+- Fork a session at a message: a new session with the prefix transcript in
+  its own worktree.
+- Rewind restores the files to that point through the recovery baseline.
+
+**Where:** `src/storage/` (session snapshots), `src/recovery/`,
+`src/agent/` (history), `src/server/http.rs`, the UI transcript.
+
+**Done when:** a forked session keeps the parent's cached prefix and edits
+its own worktree, and the parent is unchanged.
+
+## 17. Desktop shell: native notifications, tray, hotkey
+
+**Why:** SPEC phase 8. The desktop app wraps the web UI, but notifications
+go through the browser `Notification` API and need a permission the webview
+may not grant. There is no tray and no global hotkey.
+
+**What:**
+- Route `notify.js` alerts to a Tauri command when it runs inside the app.
+- Add a tray icon with the count of sessions waiting on you.
+- Add a global hotkey that focuses the app.
+
+**Where:** `desktop/src/main.rs`, `desktop/tauri.conf.json`,
+`src/server/ui/assets/notify.js`. Build and run with `cargo run -- ui` (see
+the skill).
+
+**Done when:** on macOS, an approval in a background session raises a
+native notification that opens the session.
+
+## 18. Light theme
+
+**Why:** SPEC §11 open question; the tokens are dark only.
+
+**What:**
+- Add a light token set in `style.css` that follows
+  `prefers-color-scheme`, with a manual override in settings (task 14).
+- Keep contrast at WCAG AA.
+
+**Where:** `src/server/ui/assets/style.css` (the `:root` tokens).
+
+**Done when:** both schemes look right in the browser pane's light and dark
+emulation, on Mission control, the console and review.
+
+## 19. Split `app.js`
+
+**Why:** `app.js` is about 1,100 lines and mixes the session console,
+spawning and queue, landing, autonomy, the palette wiring and the boot
+sequence. That makes tasks 1, 6, 8 and 9 conflict-prone for parallel
+agents.
+
+**What:** Move the code into modules along the existing seams, with no
+behaviour change:
+- `console.js` (select, render, composer);
+- `spawn.js` (spawn, queue);
+- `landing.js` (landWorktree, confirmInPage);
+- `app.js` keeps only the boot sequence and the state.
+
+Add each new file to the asset table in `src/server/ui/mod.rs`.
+
+**Where:** `src/server/ui/assets/app.js`, `src/server/ui/mod.rs`.
+
+**Done when:** every check passes, task 4's module-graph test passes, and
+a live smoke through the skill shows no change.
