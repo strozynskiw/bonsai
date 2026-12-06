@@ -46,6 +46,7 @@ const dom = {
   goalCancel: $('goal-cancel'),
   goalError: $('goal-error'),
   connect: /** @type {HTMLDialogElement} */ ($('connect')),
+  confirm: /** @type {HTMLDialogElement} */ ($('confirm')),
   connectForm: /** @type {HTMLFormElement} */ ($('connect-form')),
   token: /** @type {HTMLInputElement} */ ($('token')),
   connectError: $('connect-error'),
@@ -684,11 +685,29 @@ const mission = new MissionView(dom.mission, {
   mac: MAC,
 });
 
+/**
+ * Asks in the page, not a browser dialog: Cancel has focus, Esc cancels.
+ * @param {string} title @param {string} text @param {string} ok label of the risky choice
+ * @returns {Promise<boolean>}
+ */
+function confirmInPage(title, text, ok) {
+  const dialog = dom.confirm;
+  if (dialog.open) return Promise.resolve(false);
+  $('confirm-title').textContent = title;
+  $('confirm-text').textContent = text;
+  $('confirm-ok').textContent = ok;
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok'), { once: true });
+  });
+}
+
 /** Merges, keeps or discards a finished worktree agent's changes. */
 async function landWorktree(id, action) {
   const summary = state.sessions.find((x) => x.id === id);
   const name = sessionTitle(summary ?? { id });
-  if (action === 'discard' && !window.confirm(`Discard the changes ${name} made in its worktree? This cannot be undone.`)) return;
+  if (action === 'discard' && !(await confirmInPage('Discard worktree?', `The changes ${name} made in its worktree are deleted with it. This cannot be undone.`, 'Discard'))) return;
   try {
     const result = await state.api.landWorktree(id, action);
     setConn('');
@@ -909,7 +928,7 @@ function changeAutonomy() {
 async function setAutonomyLevel(wanted) {
   const previous = dom.modeWrap.dataset.level ?? 'ask';
   if (wanted === previous) return;
-  if (wanted === 'yolo' && !window.confirm('Yolo removes every guardrail: no prompts, no project confinement, no destructive-command floor. Use it?')) {
+  if (wanted === 'yolo' && !(await confirmInPage('Switch to yolo?', 'Yolo removes every guardrail: no prompts, no project confinement, no destructive-command floor.', 'Use yolo'))) {
     dom.mode.value = previous;
     return;
   }
@@ -989,7 +1008,7 @@ function wire() {
       else openPalette();
       return;
     }
-    if (palette.isOpen) return;
+    if (palette.isOpen || dom.confirm.open) return;
     if (state.api && !state.reviewing && isPlainKey(e)) {
       const step = { j: 1, k: -1 }[e.key];
       if (step) {

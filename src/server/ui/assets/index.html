@@ -93,6 +93,17 @@
   <ul id="palette-list" role="listbox" aria-label="Commands"></ul>
 </dialog>
 
+<dialog id="confirm" class="connect confirm" aria-labelledby="confirm-title">
+  <form method="dialog">
+    <h1 id="confirm-title"></h1>
+    <p id="confirm-text"></p>
+    <div class="confirm-actions">
+      <button class="button" value="cancel" autofocus>Cancel</button>
+      <button class="button danger" value="ok" id="confirm-ok"></button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="connect" class="connect">
   <form id="connect-form" method="dialog">
     <h1>Connect to bonsai</h1>
