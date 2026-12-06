@@ -76,6 +76,11 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 const TOKIO_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+/// Stack for tokio worker threads, matching the main thread's 8 MiB. A turn
+/// polled on a worker (`bonsai serve`, `bonsai acp`) nests the agent's async
+/// state machines deeply; unoptimized builds keep each one's locals on the
+/// stack and outgrew tokio's 2 MiB default.
+const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 fn main() -> anyhow::Result<()> {
     startup::process_started();
@@ -295,6 +300,7 @@ where
 {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        .thread_stack_size(WORKER_STACK_BYTES)
         .build()?;
     let output = runtime.block_on(future);
     let started_at = Instant::now();
