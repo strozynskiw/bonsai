@@ -1,52 +1,99 @@
-//! Thin desktop shell for the bonsai built-in web UI.
+//! bonsai desktop: a native window per workspace around the built-in web UI.
 //!
-//! The shell owns no agent logic. It starts `bonsai serve` in a workspace,
-//! waits for the server's announcement line on stderr, reads the scoped token
-//! from the file the server names, and opens a window on the server's own
-//! origin with the token handed over through a native initialization script.
-//! The page consumes and deletes `window.__BONSAI_SHELL_TOKEN__` on load, so
-//! the token never appears in a URL, in storage, or in a paste dialog.
+//! The app owns no agent logic. For each opened folder it starts
+//! `bonsai serve` with the installed CLI ([`engine`]), reads the scoped token
+//! from the file the server names ([`server`]), and opens a window on the
+//! server's own origin with the token handed over by an origin-bound native
+//! initialization script. The page consumes and deletes
+//! `window.__BONSAI_SHELL_TOKEN__`, so the token never reaches a URL, storage
+//! or a paste dialog.
 //!
-//! Usage: `bonsai-desktop [WORKSPACE]`. `BONSAI_BIN` overrides the `bonsai`
-//! binary found on `PATH`.
+//! Launch: `bonsai ui` (opens the current folder), the app icon (reopens the
+//! last folder or asks for one), or `bonsai-desktop [FOLDER]`. A second launch
+//! hands its folder to the running app instead of starting another one.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::io::{BufRead, BufReader};
+mod engine;
+mod recent;
+mod server;
+mod update;
+
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use anyhow::{Context, Result, anyhow, bail};
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use anyhow::{Context, Result};
+use tauri::menu::{Menu, MenuItem, Submenu};
+use tauri::window::Color;
+use tauri::{
+    AppHandle, Manager, RunEvent, Theme, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
+};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-/// How long `bonsai serve` may take to prepare the runtime before the shell
-/// gives up on it.
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(90);
-/// How long the server may drain running sessions after SIGINT.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(35);
+use engine::Engine;
+use recent::Recent;
+use server::Server;
 
-/// Where the started server listens and how to authenticate to it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Announcement {
-    origin: String,
-    token_path: PathBuf,
+const OPEN_FOLDER: &str = "open-folder";
+const WORKSPACE_PREFIX: &str = "workspace-";
+
+/// Open workspaces by window label, plus the engine resolved once per run.
+#[derive(Debug, Default)]
+struct Shell {
+    engine: Mutex<Option<Engine>>,
+    open: Mutex<HashMap<String, Workspace>>,
+    next: AtomicU64,
 }
 
-/// Parses `Experimental server {origin}; token {id} in {path}`.
-fn parse_announcement(line: &str) -> Option<Announcement> {
-    let rest = line.strip_prefix("Experimental server ")?;
-    let (origin, rest) = rest.split_once("; token ")?;
-    let (_id, path) = rest.split_once(" in ")?;
-    if !(origin.starts_with("http://") || origin.starts_with("https://")) || path.is_empty() {
-        return None;
+#[derive(Debug)]
+struct Workspace {
+    path: PathBuf,
+    server: Option<Server>,
+}
+
+impl Shell {
+    fn engine(&self) -> Result<Engine> {
+        let mut slot = self
+            .engine
+            .lock()
+            .map_err(|_| anyhow::anyhow!("state poisoned"))?;
+        if let Some(engine) = slot.as_ref() {
+            return Ok(engine.clone());
+        }
+        let engine = engine::locate()?;
+        *slot = Some(engine.clone());
+        Ok(engine)
     }
-    Some(Announcement {
-        origin: origin.to_owned(),
-        token_path: PathBuf::from(path),
-    })
+
+    fn label_for(&self, path: &Path) -> Option<String> {
+        self.open
+            .lock()
+            .ok()?
+            .iter()
+            .find_map(|(label, workspace)| (workspace.path == path).then(|| label.clone()))
+    }
+
+    fn take_server(&self, label: &str) -> Option<Server> {
+        self.open.lock().ok()?.remove(label)?.server
+    }
+
+    fn drain(&self) -> Vec<Server> {
+        self.open
+            .lock()
+            .map(|mut open| open.drain().filter_map(|(_, w)| w.server).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// The folder named on a command line, resolved against that launch's cwd.
+/// Ignores flags such as the `-psn_…` macOS may pass.
+fn workspace_arg(args: &[String], cwd: &Path) -> Option<PathBuf> {
+    args.iter()
+        .skip(1)
+        .find(|arg| !arg.starts_with('-'))
+        .map(|arg| cwd.join(arg))
 }
 
 /// A script that hands the token to the page only on the server's origin.
@@ -58,157 +105,242 @@ fn initialization_script(origin: &str, token: &str) -> Result<String> {
     ))
 }
 
-/// The running `bonsai serve` child, stopped when the app exits.
-#[derive(Debug, Default)]
-struct Sidecar(Mutex<Option<Child>>);
+fn folder_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
 
-impl Sidecar {
-    fn stop(&self) {
-        let Ok(mut slot) = self.0.lock() else { return };
-        let Some(mut child) = slot.take() else { return };
-        interrupt(&child);
-        let deadline = std::time::Instant::now() + SHUTDOWN_GRACE;
-        while std::time::Instant::now() < deadline {
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
+/// Opens `path` in its own window, or focuses the window that has it.
+fn open_workspace(app: &AppHandle, path: &Path) {
+    let path = match path.canonicalize() {
+        Ok(path) if path.is_dir() => path,
+        _ => {
+            report(app, &format!("{} is not a folder.", path.display()));
+            return;
         }
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
-/// Asks the server for a graceful shutdown: it drains sessions on SIGINT.
-#[cfg(unix)]
-fn interrupt(child: &Child) {
-    let _ = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status();
-}
-
-#[cfg(not(unix))]
-fn interrupt(_child: &Child) {}
-
-fn bonsai_binary() -> PathBuf {
-    std::env::var_os("BONSAI_BIN").map_or_else(|| PathBuf::from("bonsai"), PathBuf::from)
-}
-
-fn workspace() -> Result<PathBuf> {
-    let dir = match std::env::args_os().nth(1) {
-        Some(arg) => PathBuf::from(arg),
-        None => std::env::current_dir()?,
     };
-    dir.canonicalize()
-        .with_context(|| format!("workspace {} is not accessible", dir.display()))
-}
+    let shell = app.state::<Shell>();
+    if let Some(label) = shell.label_for(&path)
+        && let Some(window) = app.get_webview_window(&label)
+    {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return;
+    }
+    let n = shell.next.fetch_add(1, Ordering::Relaxed);
+    let label = format!("{WORKSPACE_PREFIX}{n}");
+    let loading = format!("loading-{n}");
+    if let Ok(mut open) = shell.open.lock() {
+        open.insert(
+            label.clone(),
+            Workspace {
+                path: path.clone(),
+                server: None,
+            },
+        );
+    }
+    let _ = chrome(WebviewWindowBuilder::new(
+        app,
+        &loading,
+        WebviewUrl::App("index.html".into()),
+    ))
+    .title(format!("bonsai — opening {}", folder_name(&path)))
+    .inner_size(380.0, 240.0)
+    .resizable(false)
+    .center()
+    .build();
 
-/// Starts `bonsai serve`, waits for its announcement and reads the token.
-///
-/// Stderr keeps being forwarded after the announcement so the pipe never
-/// fills and the server's own diagnostics stay visible.
-fn launch(binary: &Path, workspace: &Path) -> Result<(Child, Announcement, String)> {
-    let mut child = Command::new(binary)
-        .arg("serve")
-        .current_dir(workspace)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("could not start {} serve", binary.display()))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| anyhow!("serve stderr was not captured"))?;
-
-    let (found, ready) = mpsc::channel();
+    let app = app.clone();
     std::thread::spawn(move || {
-        let mut found = Some(found);
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            eprintln!("[bonsai] {line}");
-            if let Some(announcement) = parse_announcement(&line)
-                && let Some(sender) = found.take()
-            {
-                let _ = sender.send(announcement);
+        let started = app
+            .state::<Shell>()
+            .engine()
+            .and_then(|engine| Server::start(&engine.path, &path));
+        let opener = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = opener.get_webview_window(&loading) {
+                let _ = window.close();
             }
-        }
-    });
-
-    let announcement = match ready.recv_timeout(STARTUP_TIMEOUT) {
-        Ok(announcement) => announcement,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("bonsai serve did not become ready: {error}");
-        }
-    };
-    let token = std::fs::read_to_string(&announcement.token_path)
-        .with_context(|| format!("could not read {}", announcement.token_path.display()))?
-        .trim()
-        .to_owned();
-    if token.is_empty() {
-        bail!("token file {} is empty", announcement.token_path.display());
-    }
-    Ok((child, announcement, token))
-}
-
-fn open_console(app: &tauri::AppHandle, announcement: &Announcement, token: &str) -> Result<()> {
-    let url = format!("{}/", announcement.origin).parse()?;
-    WebviewWindowBuilder::new(app, "console", WebviewUrl::External(url))
-        .title("bonsai")
-        .inner_size(1360.0, 860.0)
-        .min_inner_size(720.0, 480.0)
-        .initialization_script(initialization_script(&announcement.origin, token)?)
-        .build()?;
-    if let Some(loading) = app.get_webview_window("loading") {
-        let _ = loading.close();
-    }
-    Ok(())
-}
-
-fn main() -> Result<()> {
-    let workspace = workspace()?;
-    let binary = bonsai_binary();
-
-    let app = tauri::Builder::default()
-        .manage(Sidecar::default())
-        .setup(move |app| {
-            WebviewWindowBuilder::new(app, "loading", WebviewUrl::App("index.html".into()))
-                .title("bonsai")
-                .inner_size(420.0, 200.0)
-                .resizable(false)
-                .build()?;
-            let handle = app.handle().clone();
-            std::thread::spawn(move || match launch(&binary, &workspace) {
-                Ok((child, announcement, token)) => {
-                    if let Ok(mut slot) = handle.state::<Sidecar>().0.lock() {
-                        *slot = Some(child);
-                    }
-                    let opener = handle.clone();
-                    let opened = handle.run_on_main_thread(move || {
-                        if let Err(error) = open_console(&opener, &announcement, &token) {
-                            eprintln!("bonsai-desktop: {error:#}");
-                            opener.exit(1);
+            let shell = opener.state::<Shell>();
+            let result = started.and_then(|server| {
+                if let Err(error) = build_window(&opener, &label, &path, &server) {
+                    std::thread::spawn(move || server.stop());
+                    return Err(error);
+                }
+                let unclaimed = match shell.open.lock() {
+                    Ok(mut open) => match open.get_mut(&label) {
+                        Some(slot) => {
+                            slot.server = Some(server);
+                            None
                         }
-                    });
-                    if let Err(error) = opened {
-                        eprintln!("bonsai-desktop: {error:#}");
-                        handle.exit(1);
+                        None => Some(server),
+                    },
+                    Err(_) => Some(server),
+                };
+                if let Some(server) = unclaimed {
+                    std::thread::spawn(move || server.stop());
+                }
+                Ok(())
+            });
+            match result {
+                Ok(()) => {
+                    if let Ok(dir) = opener.path().app_config_dir() {
+                        Recent::remember(&dir, &path);
                     }
                 }
                 Err(error) => {
-                    eprintln!("bonsai-desktop: {error:#}");
-                    handle.exit(1);
+                    if let Some(server) = shell.take_server(&label) {
+                        std::thread::spawn(move || server.stop());
+                    }
+                    report(
+                        &opener,
+                        &format!("Could not open {}.\n\n{error:#}", path.display()),
+                    );
                 }
-            });
+            }
+        });
+    });
+}
+
+/// The UI's background, so windows never flash white while loading.
+const BACKGROUND: Color = Color(14, 17, 14, 255);
+
+/// Dark native chrome that blends into the UI: on macOS the title bar takes
+/// the window's own background instead of the system grey.
+fn chrome<'a, M: Manager<Wry>>(
+    builder: WebviewWindowBuilder<'a, Wry, M>,
+) -> WebviewWindowBuilder<'a, Wry, M> {
+    let builder = builder
+        .theme(Some(Theme::Dark))
+        .background_color(BACKGROUND);
+    #[cfg(target_os = "macos")]
+    let builder = builder.title_bar_style(tauri::TitleBarStyle::Transparent);
+    builder
+}
+
+fn build_window(app: &AppHandle, label: &str, path: &Path, server: &Server) -> Result<()> {
+    let url = format!("{}/", server.origin).parse()?;
+    chrome(WebviewWindowBuilder::new(
+        app,
+        label,
+        WebviewUrl::External(url),
+    ))
+    .title(format!("bonsai — {}", folder_name(path)))
+    .inner_size(1360.0, 860.0)
+    .min_inner_size(720.0, 480.0)
+    .initialization_script(initialization_script(&server.origin, &server.token)?)
+    .build()
+    .context("could not open the window")?;
+    Ok(())
+}
+
+/// Shows an error; quits afterwards when no workspace window is left.
+fn report(app: &AppHandle, message: &str) {
+    eprintln!("bonsai-desktop: {message}");
+    let handle = app.clone();
+    app.dialog()
+        .message(message)
+        .title("bonsai")
+        .kind(MessageDialogKind::Error)
+        .show(move |_| {
+            if !has_workspace_window(&handle) {
+                handle.exit(1);
+            }
+        });
+}
+
+fn has_workspace_window(app: &AppHandle) -> bool {
+    app.webview_windows()
+        .keys()
+        .any(|label| label.starts_with(WORKSPACE_PREFIX) || label.starts_with("loading-"))
+}
+
+/// Asks for a folder; quitting when cancelled with nothing else open.
+fn pick_folder(app: &AppHandle) {
+    let handle = app.clone();
+    app.dialog()
+        .file()
+        .set_title("Open a folder in bonsai")
+        .pick_folder(
+            move |folder| match folder.and_then(|folder| folder.into_path().ok()) {
+                Some(path) => open_workspace(&handle, &path),
+                None if !has_workspace_window(&handle) => handle.exit(0),
+                None => {}
+            },
+        );
+}
+
+fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::default(app)?;
+    let open = MenuItem::with_id(app, OPEN_FOLDER, "Open Folder…", true, Some("CmdOrCtrl+O"))?;
+    let file = Submenu::with_items(app, "Folder", true, &[&open])?;
+    let position = if cfg!(target_os = "macos") { 1 } else { 0 };
+    menu.insert(&file, position)?;
+    Ok(menu)
+}
+
+fn main() -> Result<()> {
+    let mut builder = tauri::Builder::default()
+        // Must be first: a second launch forwards its folder and exits.
+        .plugin(tauri_plugin_single_instance::init(
+            |app, args, cwd| match workspace_arg(&args, Path::new(&cwd)) {
+                Some(path) => open_workspace(app, &path),
+                None => pick_folder(app),
+            },
+        ))
+        .plugin(tauri_plugin_dialog::init());
+    if let Some(pubkey) = update::PUBKEY {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().pubkey(pubkey).build());
+    }
+
+    let app = builder
+        .manage(Shell::default())
+        .menu(menu)
+        .on_menu_event(|app, event| {
+            if event.id() == OPEN_FOLDER {
+                pick_folder(app);
+            }
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::Destroyed = event
+                && window.label().starts_with(WORKSPACE_PREFIX)
+                && let Some(server) = window.state::<Shell>().take_server(window.label())
+            {
+                std::thread::spawn(move || server.stop());
+            }
+        })
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let args: Vec<String> = std::env::args().collect();
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let last = handle
+                .path()
+                .app_config_dir()
+                .ok()
+                .and_then(|dir| Recent::load(&dir).last_existing().map(Path::to_owned));
+            match workspace_arg(&args, &cwd).or(last) {
+                Some(path) => open_workspace(&handle, &path),
+                None => pick_folder(&handle),
+            }
+            update::spawn_check(handle);
             Ok(())
         })
         .build(tauri::generate_context!())
-        .context("could not build the desktop shell")?;
+        .context("could not start bonsai desktop")?;
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
-            handle.state::<Sidecar>().stop();
+            let stopping: Vec<_> = handle
+                .state::<Shell>()
+                .drain()
+                .into_iter()
+                .map(|server| std::thread::spawn(move || server.stop()))
+                .collect();
+            for stop in stopping {
+                let _ = stop.join();
+            }
         }
     });
     Ok(())
@@ -219,28 +351,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn announcement_line_is_parsed() {
-        let line = "Experimental server http://127.0.0.1:51234; token tok_abc in /home/u/.bonsai/server-token-xyz";
+    fn the_first_non_flag_argument_is_the_folder() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let cwd = Path::new("/work");
         assert_eq!(
-            parse_announcement(line),
-            Some(Announcement {
-                origin: "http://127.0.0.1:51234".into(),
-                token_path: PathBuf::from("/home/u/.bonsai/server-token-xyz"),
-            })
-        );
-    }
-
-    #[test]
-    fn unrelated_lines_are_ignored() {
-        assert_eq!(parse_announcement("Browser UI http://127.0.0.1:1/"), None);
-        assert_eq!(
-            parse_announcement("Experimental server ftp://x; token a in /p"),
-            None
+            workspace_arg(&args(&["app", "-psn_0_1", "repo"]), cwd),
+            Some(PathBuf::from("/work/repo"))
         );
         assert_eq!(
-            parse_announcement("Experimental server http://x; token a in "),
-            None
+            workspace_arg(&args(&["app", "/abs"]), cwd),
+            Some(PathBuf::from("/abs"))
         );
+        assert_eq!(workspace_arg(&args(&["app"]), cwd), None);
     }
 
     #[test]
@@ -248,5 +370,10 @@ mod tests {
         let script = initialization_script("http://127.0.0.1:1", "a\"b</script>").unwrap();
         assert!(script.starts_with("if (window.location.origin === \"http://127.0.0.1:1\")"));
         assert!(script.contains(r#""a\"b</script>""#));
+    }
+
+    #[test]
+    fn folder_names_title_windows() {
+        assert_eq!(folder_name(Path::new("/code/bonsai")), "bonsai");
     }
 }

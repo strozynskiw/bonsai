@@ -1,13 +1,15 @@
 [package]
 name = "bonsai-desktop"
-version = "0.1.0"
+# Release builds take the tag's version through tauri.conf.json overrides.
+version = "0.7.4"
 edition = "2024"
-description = "Thin Tauri shell around the bonsai built-in web UI"
+description = "bonsai desktop app: native windows around the built-in web UI"
 license = "MIT"
 publish = false
 
-# Standalone on purpose: the shell is not part of the bonsai binary's build,
-# lockfile or release. It launches `bonsai serve` and never links the engine.
+# Standalone on purpose: the app is not part of the bonsai binary's build,
+# lockfile or release archive. It runs the installed `bonsai` CLI and never
+# links the engine.
 [workspace]
 
 [build-dependencies]
@@ -15,8 +17,16 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
 
 [profile.release]
 strip = true
+lto = true
+codegen-units = 1
