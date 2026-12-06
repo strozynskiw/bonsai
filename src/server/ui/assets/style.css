@@ -155,6 +155,10 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .connect::backdrop { background: rgba(6, 8, 6, .7); }
 .palette-open { border: 1px solid var(--border); border-radius: 6px; background: none; color: var(--meta); font-size: 11.5px; padding: 2px 7px; cursor: pointer; }
 .palette-open:hover { color: var(--text-2); }
+.notify-toggle { border: 1px solid transparent; border-radius: 6px; background: none; color: var(--meta); font-size: 12px; padding: 2px 7px; cursor: pointer; }
+.notify-toggle:hover { border-color: var(--border); color: var(--text-2); }
+.notify-toggle[aria-pressed="true"] { color: var(--accent); }
+.notify-toggle[hidden] { display: none; }
 .palette { margin: 12vh auto auto; padding: 0; width: min(620px, 92vw); border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); overflow: hidden; }
 .palette::backdrop { background: rgba(6, 8, 6, .55); }
 .palette input { width: 100%; height: 46px; border: 0; border-bottom: 1px solid var(--hairline); background: none; padding: 0 16px; font-size: 15px; outline: none; }

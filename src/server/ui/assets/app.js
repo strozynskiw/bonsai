@@ -2,6 +2,7 @@
 import { Api, ApiError } from './api.js';
 import { readEvents } from './sse.js';
 import { MissionView, loadQueue, nextToStart, pruneQueue, rememberBrief, saveQueue, slotBusy } from './mission.js';
+import { Notifier, listAlerts, sessionAlerts } from './notify.js';
 import { Palette, buildCommands } from './palette.js';
 import { ReviewView, collectChanges } from './review.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt, stepSession } from './route.js';
@@ -15,6 +16,7 @@ const dom = {
   linkBar: $('link-bar'),
   usage: $('usage'),
   paletteOpen: $('palette-open'),
+  notify: /** @type {HTMLButtonElement} */ ($('notify')),
   modeWrap: $('mode-wrap'),
   mode: /** @type {HTMLSelectElement} */ ($('mode')),
   filter: /** @type {HTMLInputElement} */ ($('filter')),
@@ -69,6 +71,9 @@ const state = {
   /** Last `GET /autonomy` answer. @type {any} */ autonomy: null,
   /** The address bar follows the view only once the opening route was applied. */
   routeReady: false,
+  /** The open session as last checked for alerts. @type {any} */ alertSeen: null,
+  /** Whether the session list has loaded once (the first load alerts nothing). */
+  listLoaded: false,
   /** When `g` was pressed, for the `g m` chord. */
   leader: 0,
   /** Agents waiting for the execution slot, oldest first. */
@@ -78,6 +83,8 @@ const state = {
 // ---------------------------------------------------------------- render loop
 
 function schedule() {
+  // Hidden tabs get no animation frames: check for alerts here, not in render.
+  checkOpenAlerts();
   if (state.scheduled) return;
   state.scheduled = true;
   requestAnimationFrame(() => {
@@ -129,7 +136,10 @@ function render() {
         ? 'Running — messages queue for the goal run'
         : 'Running — ⌘. to stop';
   }
-  document.title = pending.length ? `(${pending.length}) bonsai` : 'bonsai';
+  // On Mission control the list knows the loaded session's prompts.
+  const waiting = s ? pending.length : state.sessions.reduce((n, x) => n + (x.pending_interactions ?? 0), 0);
+  document.title = waiting ? `(${waiting}) bonsai` : 'bonsai';
+  renderNotifyToggle();
   // Rebuild the side panels only when what they show changed, so streaming
   // does not churn their DOM (and screen readers) on every frame.
   const contextKey = s
@@ -283,7 +293,10 @@ async function refreshSessions() {
     if (!page.next_after || page.sessions.length < 100) break;
     after = page.next_after;
   }
-  state.sessions = all.sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0) || b.id - a.id);
+  all.sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0) || b.id - a.id);
+  notifier.fire(listAlerts(state.listLoaded ? state.sessions : null, all, state.session?.id));
+  state.listLoaded = true;
+  state.sessions = all;
   schedule();
   if (!state.session) pumpQueue();
 }
@@ -444,6 +457,40 @@ async function send() {
   } finally {
     schedule();
   }
+}
+
+// ------------------------------------------------------- notifications
+
+const notifier = new Notifier({
+  open: (id) => {
+    if (state.session?.id !== id) select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`));
+  },
+  title: (id) => sessionTitle(state.sessions.find((x) => x.id === id) ?? { id }),
+});
+
+/** Compares the open session with what was last seen and notifies. */
+function checkOpenAlerts() {
+  const s = state.session;
+  if (!s || state.readOnly) {
+    state.alertSeen = null;
+    return;
+  }
+  const completions = s.items.filter((item) => item.kind === 'completion');
+  const now = { id: s.id, pending: s.pending, running: isRunning(s), outcome: completions.at(-1)?.report?.status ?? null };
+  notifier.fire(sessionAlerts(state.alertSeen, now));
+  state.alertSeen = { id: now.id, pending: now.pending.map((p) => p.request_id), running: now.running };
+}
+
+function renderNotifyToggle() {
+  dom.notify.hidden = !notifier.supported || !state.api;
+  const on = notifier.enabled;
+  dom.notify.textContent = on ? 'Alerts on' : 'Alerts off';
+  dom.notify.setAttribute('aria-pressed', String(on));
+  dom.notify.title = notifier.blocked
+    ? 'Notifications are blocked for this page in the browser settings'
+    : on
+      ? 'Notifying when an agent needs you or finishes while this tab is in the background. Click to turn off.'
+      : 'Notify me when an agent needs approval, asks a question or finishes while this tab is in the background';
 }
 
 // ------------------------------------------------------------- routes
@@ -777,6 +824,11 @@ function wire() {
   });
   dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';
   dom.paletteOpen.addEventListener('click', openPalette);
+  dom.notify.addEventListener('click', async () => {
+    await notifier.toggle();
+    if (notifier.blocked) setConn('Notifications are blocked for this page in the browser settings');
+    schedule();
+  });
   document.addEventListener('keydown', (e) => {
     if (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
       e.preventDefault();
