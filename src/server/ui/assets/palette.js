@@ -22,7 +22,7 @@ const MAX_ROWS = 60;
  * @param {{
  *   stop: () => void, review: () => void, newSession: () => void, focusMessage: () => void,
  *   editGoal: () => void, goal: (action: 'pause'|'resume'|'clear') => void,
- *   autonomy: (level: string) => void, select: (id: number) => void,
+ *   autonomy: (level: string) => void, select: (id: number) => void, home: () => void,
  * }} act
  * @returns {Command[]}
  */
@@ -41,7 +41,8 @@ export function buildCommands(ctx, act) {
     if (goal === 'paused') commands.push({ id: 'goal-resume', group: 'Goal', label: 'Resume goal', run: () => act.goal('resume') });
     if (goal) commands.push({ id: 'goal-clear', group: 'Goal', label: 'Clear goal', keywords: 'remove delete', run: () => act.goal('clear') });
   }
-  commands.push({ id: 'new', group: 'Session', label: 'New session', keywords: 'agent create start', run: act.newSession });
+  commands.push({ id: 'new', group: 'Session', label: 'New agent', keywords: 'session create start spawn', run: act.newSession });
+  if (s) commands.push({ id: 'home', group: 'Go to', label: 'Mission control', detail: 'g m', keywords: 'home board agents', run: act.home });
   if (ctx.autonomy && ctx.autonomy.levels.length > 1) {
     for (const level of ctx.autonomy.levels) {
       const current = level.id === ctx.autonomy.level;

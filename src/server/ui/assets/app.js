@@ -1,6 +1,7 @@
 // Entry point: connection, session selection, event stream, and render loop.
 import { Api, ApiError } from './api.js';
 import { readEvents } from './sse.js';
+import { MissionView, loadQueue, nextToStart, pruneQueue, rememberBrief, saveQueue, slotBusy } from './mission.js';
 import { Palette, buildCommands } from './palette.js';
 import { ReviewView, collectChanges } from './review.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt, stepSession } from './route.js';
@@ -34,6 +35,7 @@ const dom = {
   files: $('files'),
   shell: /** @type {HTMLElement} */ (document.querySelector('.shell')),
   review: $('review'),
+  mission: $('mission'),
   goalEditor: /** @type {HTMLFormElement} */ ($('goal-editor')),
   goalObjective: /** @type {HTMLTextAreaElement} */ ($('goal-objective')),
   goalCancel: $('goal-cancel'),
@@ -67,6 +69,10 @@ const state = {
   /** Last `GET /autonomy` answer. @type {any} */ autonomy: null,
   /** The address bar follows the view only once the opening route was applied. */
   routeReady: false,
+  /** When `g` was pressed, for the `g m` chord. */
+  leader: 0,
+  /** Agents waiting for the execution slot, oldest first. */
+  queue: loadQueue(),
 };
 
 // ---------------------------------------------------------------- render loop
@@ -84,7 +90,11 @@ function render() {
   const s = state.session;
   renderSessions();
   const summary = s && state.sessions.find((x) => x.id === s.id);
-  dom.title.textContent = s ? `${sessionTitle(summary ?? { id: s.id })}${state.readOnly ? ' · read-only' : ''}` : '';
+  const home = !s && !!state.api;
+  dom.title.textContent = s ? `${sessionTitle(summary ?? { id: s.id })}${state.readOnly ? ' · read-only' : ''}` : home ? 'Mission control' : '';
+  dom.shell.classList.toggle('home', home);
+  dom.mission.hidden = !home;
+  if (home) mission.render(state.sessions, state.queue);
   dom.usage.textContent = s ? `${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tok · ${formatCost(s.usage.cost_micros)}` : '';
   const atBottom = dom.transcript.scrollHeight - dom.transcript.scrollTop - dom.transcript.clientHeight < 40;
   if (s) {
@@ -275,6 +285,7 @@ async function refreshSessions() {
   }
   state.sessions = all.sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0) || b.id - a.id);
   schedule();
+  if (!state.session) pumpQueue();
 }
 
 /** Opens a session: resume (claims the runtime) and stream; falls back to a
@@ -510,14 +521,93 @@ const palette = new Palette(
   $('palette-list'),
 );
 
-async function newSession() {
-  try {
-    const created = await state.api.createSession();
-    await refreshSessions();
-    await select(created.session_id);
-  } catch (e) {
-    setConn(`New session failed: ${e.code ?? e.message}`);
+// ------------------------------------------------------- mission control
+
+const START_GOAL = 'Start working on the current goal.';
+
+const mission = new MissionView(dom.mission, {
+  spawn,
+  open: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
+  unqueue: (id) => {
+    setQueue(state.queue.filter((entry) => entry.id !== id));
+  },
+  rerender: () => schedule(),
+  mac: MAC,
+});
+
+function setQueue(queue) {
+  state.queue = queue;
+  saveQueue(queue);
+  schedule();
+}
+
+/** "+", ⌘K → New agent, and g m: Mission control with the composer ready. */
+function newAgent() {
+  goHome();
+  requestAnimationFrame(() => mission.focus());
+}
+
+/** Sends the agent its first message, or sets its goal and starts it. */
+async function kickoff(id, text, goal) {
+  if (goal) {
+    await state.api.goal(id, 'set', text);
+    await state.api.message(id, START_GOAL);
+  } else {
+    await state.api.message(id, text);
   }
+}
+
+/** Starts a new agent now and opens it, or queues it while the slot is busy. */
+async function spawn(text, goal) {
+  const created = await state.api.createSession();
+  const id = created.session_id;
+  rememberBrief(id, text);
+  const queue = () => setQueue([...state.queue, { id, text, goal, queued_at_ms: Date.now() }]);
+  if (slotBusy(state.sessions) || state.queue.length) {
+    queue();
+    await refreshSessions();
+    return;
+  }
+  await select(id);
+  if (state.readOnly) {
+    // Someone took the slot in between (a TUI or another tab): queue it.
+    goHome();
+    queue();
+    await refreshSessions();
+    return;
+  }
+  await kickoff(id, text, goal);
+  refreshSessions().catch(() => {});
+}
+
+let pumping = false;
+
+/** Starts the oldest queued agent once the slot is free. Runs only on
+ * Mission control, so it never pulls the slot from under an open console. */
+async function pumpQueue() {
+  if (pumping || state.session || !state.api || !state.routeReady) return;
+  const pruned = pruneQueue(state.queue, state.sessions);
+  if (pruned.length !== state.queue.length) setQueue(pruned);
+  const next = nextToStart(state.sessions, state.queue);
+  if (!next) return;
+  pumping = true;
+  try {
+    await state.api.resume(next.id);
+    setQueue(state.queue.filter((entry) => entry.id !== next.id));
+    await kickoff(next.id, next.text, next.goal);
+  } catch (e) {
+    if (e.code !== 'slot_busy') {
+      setQueue(state.queue.filter((entry) => entry.id !== next.id));
+      setConn(`Queued agent ${next.id} did not start: ${e.code ?? e.message}`);
+    }
+  } finally {
+    pumping = false;
+  }
+  refreshSessions().catch(() => {});
+}
+
+async function newSession() {
+  newAgent();
 }
 
 function openPalette() {
@@ -553,6 +643,7 @@ function openPalette() {
       goal: goalAction,
       autonomy: setAutonomyLevel,
       select: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
+      home: goHome,
     },
   );
   palette.open(commands);
@@ -561,6 +652,7 @@ function openPalette() {
 // -------------------------------------------------------------- bootstrap
 
 const SESSIONS_POLL_MS = 15000;
+const HOME_POLL_MS = 4000;
 
 const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
 
@@ -629,6 +721,10 @@ async function connect(token) {
     refreshSessions().catch(() => {});
     refreshAutonomy();
   }, SESSIONS_POLL_MS);
+  // The board and the queue need fresher state than the sidebar.
+  setInterval(() => {
+    if (!document.hidden && !state.session) refreshSessions().catch(() => {});
+  }, HOME_POLL_MS);
 }
 
 function wire() {
@@ -676,6 +772,16 @@ function wire() {
       if (step) {
         e.preventDefault();
         stepSidebar(step);
+        return;
+      }
+      if (e.key === 'g') {
+        state.leader = Date.now();
+        return;
+      }
+      if (e.key === 'm' && Date.now() - state.leader < 1000) {
+        e.preventDefault();
+        state.leader = 0;
+        goHome();
         return;
       }
       const prompt = { ']': 1, '[': -1 }[e.key];

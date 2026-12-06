@@ -204,6 +204,42 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .review { grid-column: 2 / -1; grid-row: 2; display: grid; grid-template-columns: 220px minmax(0, 1fr) 320px; grid-template-rows: 52px minmax(0, 1fr); min-height: 0; }
 .review[hidden] { display: none; }
 .shell.reviewing .main, .shell.reviewing .context { display: none; }
+.shell.home .main, .shell.home .context { display: none; }
+
+/* Mission control */
+.mission { grid-column: 2 / -1; grid-row: 2; overflow-y: auto; padding: 28px 32px 40px; display: flex; flex-direction: column; gap: 28px; min-height: 0; }
+.mission[hidden] { display: none; }
+.spawn { max-width: 760px; width: 100%; margin: 0 auto; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.spawn-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-2); }
+.spawn textarea { resize: vertical; min-height: 64px; border: 0; background: none; outline: none; font-size: 15px; line-height: 1.5; }
+.spawn-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.spawn-goal { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); cursor: pointer; }
+.spawn-goal input { accent-color: var(--accent); }
+.spawn-note { flex: 1; min-width: 160px; }
+.spawn-error { color: var(--error); font-size: 12.5px; }
+.spawn-error:empty { display: none; }
+.board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.column { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.column .label { margin: 0 0 4px; }
+.column-empty { margin: 0; }
+.card { border: 1px solid var(--hairline); border-radius: 10px; background: var(--surface); }
+.card.attention { border-color: var(--attention); }
+.card-open { all: unset; box-sizing: border-box; display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 10px 12px; cursor: pointer; border-radius: 10px; }
+.card-open:hover { background: var(--surface-active); }
+.card-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.card-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.card-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.card-brief { margin: 0; color: var(--muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.card-foot { display: flex; justify-content: space-between; gap: 8px; }
+.card-cancel { all: unset; display: block; padding: 0 12px 10px; color: var(--meta); font-size: 12px; cursor: pointer; }
+.card-cancel:hover { color: var(--text-2); text-decoration: underline; }
+@media (max-width: 1100px) {
+  .board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .mission { grid-column: 1; grid-row: 3; padding: 16px; }
+  .board { grid-template-columns: minmax(0, 1fr); }
+}
 .review-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; padding: 0 20px; border-bottom: 1px solid var(--hairline); }
 .review-head h1 { margin: 0; font-size: 14.5px; font-weight: 600; }
 .review-head .link-button { color: var(--muted); font-size: 13.5px; }
