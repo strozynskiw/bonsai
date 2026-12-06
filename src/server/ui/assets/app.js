@@ -11,6 +11,8 @@ const dom = {
   conn: $('conn'),
   linkBar: $('link-bar'),
   usage: $('usage'),
+  modeWrap: $('mode-wrap'),
+  mode: /** @type {HTMLSelectElement} */ ($('mode')),
   filter: /** @type {HTMLInputElement} */ ($('filter')),
   newSession: $('new-session'),
   sessions: $('sessions'),
@@ -429,13 +431,64 @@ async function send() {
 
 const SESSIONS_POLL_MS = 15000;
 
+const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
+
+/** Shows the server's approval level; levels above the operator's saved
+ * one are never offered (the server refuses them too). */
+function renderAutonomy(info) {
+  if (!info) return;
+  const options = info.levels.map((level) => {
+    const option = document.createElement('option');
+    option.value = level.id;
+    option.textContent = MODE_LABELS[level.id] ?? level.id;
+    option.title = level.summary;
+    return option;
+  });
+  dom.mode.replaceChildren(...options);
+  dom.mode.value = info.level;
+  dom.mode.disabled = info.levels.length < 2;
+  const current = info.levels.find((level) => level.id === info.level);
+  dom.modeWrap.title = info.levels.length < 2
+    ? 'Only Ask is allowed here. Raise the level in bonsai (/mode) to offer more.'
+    : `${current?.summary ?? ''} · up to ${MODE_LABELS[info.ceiling] ?? info.ceiling}, the level saved in bonsai`;
+  dom.modeWrap.dataset.level = info.level;
+  dom.modeWrap.hidden = false;
+}
+
+async function refreshAutonomy() {
+  try {
+    renderAutonomy(await state.api.autonomy());
+  } catch {
+    dom.modeWrap.hidden = true;
+  }
+}
+
+async function changeAutonomy() {
+  const wanted = dom.mode.value;
+  const previous = dom.modeWrap.dataset.level ?? 'ask';
+  if (wanted === 'yolo' && !window.confirm('Yolo removes every guardrail: no prompts, no project confinement, no destructive-command floor. Use it?')) {
+    dom.mode.value = previous;
+    return;
+  }
+  dom.mode.disabled = true;
+  try {
+    renderAutonomy(await state.api.setAutonomy(wanted));
+  } catch (e) {
+    dom.mode.value = previous;
+    dom.mode.disabled = false;
+    setConn(e.code === 'above_operator_level' ? 'That level is above the one saved in bonsai' : `Mode not changed: ${e.code ?? e.message}`);
+  }
+}
+
 async function connect(token) {
   const api = new Api(token);
   await api.listSessions();
   state.api = api;
-  await refreshSessions();
+  await Promise.all([refreshSessions(), refreshAutonomy()]);
   setInterval(() => {
-    if (!document.hidden) refreshSessions().catch(() => {});
+    if (document.hidden) return;
+    refreshSessions().catch(() => {});
+    refreshAutonomy();
   }, SESSIONS_POLL_MS);
 }
 
@@ -451,6 +504,7 @@ function wire() {
     }
   });
   dom.stop.addEventListener('click', stop);
+  dom.mode.addEventListener('change', changeAutonomy);
   dom.goalEditor.addEventListener('submit', (e) => {
     e.preventDefault();
     saveGoal();

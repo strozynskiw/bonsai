@@ -36,6 +36,15 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .brand { display: flex; align-items: center; gap: 8px; color: var(--text); text-decoration: none; font-weight: 600; }
 .conn { font-size: 12px; color: var(--attention); }
 .conn:empty { display: none; }
+.mode[hidden] { display: none; }
+.mode select { appearance: none; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--text-2); font-size: 13px; padding: 3px 18px 3px 8px; cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, var(--meta) 50%), linear-gradient(135deg, var(--meta) 50%, transparent 50%);
+  background-position: calc(100% - 9px) 55%, calc(100% - 5px) 55%; background-size: 4px 4px; background-repeat: no-repeat; }
+.mode select:hover:not(:disabled) { border-color: var(--border); }
+.mode select:disabled { cursor: default; opacity: .7; }
+.mode[data-level="auto-accept"] select { color: var(--attention); }
+.mode[data-level="yolo"] select { color: var(--error); }
+.mode option { background: var(--surface); color: var(--text); }
 
 .sidebar { border-right: 1px solid var(--hairline); padding: 14px 8px; overflow-y: auto; }
 .sidebar-head { display: flex; gap: 6px; padding: 0 2px 8px; }

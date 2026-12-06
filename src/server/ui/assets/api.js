@@ -83,6 +83,16 @@ export class Api {
     return this.#call('POST', `/sessions/${id}/messages`, { request_id: requestId(), text });
   }
 
+  /** @returns {Promise<{level: string, ceiling: string, levels: {id: string, summary: string}[]}>} */
+  autonomy() {
+    return this.#call('GET', '/autonomy');
+  }
+
+  /** @param {string} level */
+  setAutonomy(level) {
+    return this.#call('POST', '/autonomy', { request_id: requestId(), level });
+  }
+
   /** @param {number} id @returns {Promise<{goal: any, elapsed_ms: number|null}>} */
   goalStatus(id) {
     return this.#call('GET', `/sessions/${id}/goal`);
