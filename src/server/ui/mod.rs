@@ -85,6 +85,11 @@ pub(crate) const ASSETS: &[Asset] = &[
         content_type: JS,
         body: include_bytes!("assets/palette.js"),
     },
+    Asset {
+        path: "/ui/route.js",
+        content_type: JS,
+        body: include_bytes!("assets/route.js"),
+    },
 ];
 
 /// Strict policy: own-origin scripts, styles and API calls only. No inline
@@ -104,7 +109,21 @@ const LAUNCH_BODY_LIMIT: usize = 1024;
 
 /// True when a request path belongs to the UI rather than the API.
 pub(crate) fn is_ui_path(path: &str) -> bool {
-    path == "/" || path.starts_with("/ui/")
+    path == "/" || path.starts_with("/ui/") || path.starts_with(SESSION_ROUTE)
+}
+
+const SESSION_ROUTE: &str = "/s/";
+
+/// The page's own deep links (`/s/<id>` and `/s/<id>/review`) serve the
+/// page; the script reads the path. Anything else under `/s/` is not found.
+fn is_page_route(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix(SESSION_ROUTE) else {
+        return false;
+    };
+    let id = rest.strip_suffix("/review").unwrap_or(rest);
+    (1..=16).contains(&id.len())
+        && !id.starts_with('0')
+        && id.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Serves the asset for the request path with the UI security headers.
@@ -112,6 +131,7 @@ pub(crate) fn serve(method: &Method, path: &str) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
+    let path = if is_page_route(path) { "/" } else { path };
     let Some(asset) = find(path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -218,6 +238,44 @@ mod tests {
         assert!(!is_ui_path("/api/experimental/v0/sessions"));
         assert!(!is_ui_path("/unknown"));
         assert!(!is_ui_path("/uix/app.js"));
+    }
+
+    #[test]
+    fn session_deep_links_serve_the_page() {
+        let index = find("/").unwrap().body;
+        for path in ["/s/1", "/s/592", "/s/592/review"] {
+            assert!(is_ui_path(path), "{path}");
+            let response = serve(&Method::GET, path);
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                find("/").unwrap().content_type,
+                "{path}"
+            );
+            assert!(
+                response
+                    .headers()
+                    .contains_key(header::CONTENT_SECURITY_POLICY)
+            );
+        }
+        assert!(!index.is_empty());
+        for path in [
+            "/s/",
+            "/s/0",
+            "/s/01",
+            "/s/x",
+            "/s/1/",
+            "/s/1/reviews",
+            "/s/1/review/2",
+            "/s/12345678901234567",
+            "/s/../ui/app.js",
+        ] {
+            assert_eq!(
+                serve(&Method::GET, path).status(),
+                StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
     }
 
     #[test]

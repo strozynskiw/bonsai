@@ -3,6 +3,7 @@ import { Api, ApiError } from './api.js';
 import { readEvents } from './sse.js';
 import { Palette, buildCommands } from './palette.js';
 import { ReviewView, collectChanges } from './review.js';
+import { isPlainKey, parseRoute, routePath, stepPrompt, stepSession } from './route.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, recordAnswer } from './store.js';
 import { answeredLine, el, formatCost, formatTokens, renderContext, renderPending, renderTranscript, sessionMeta, sessionTitle } from './view.js';
 
@@ -64,6 +65,8 @@ const state = {
   link: 'live',
   /** @type {ReturnType<typeof setTimeout>|undefined} */ linkTimer: undefined,
   /** Last `GET /autonomy` answer. @type {any} */ autonomy: null,
+  /** The address bar follows the view only once the opening route was applied. */
+  routeReady: false,
 };
 
 // ---------------------------------------------------------------- render loop
@@ -132,6 +135,7 @@ function render() {
   if (s && atBottom) dom.transcript.scrollTop = dom.transcript.scrollHeight;
   dom.shell.classList.toggle('reviewing', state.reviewing && !!s);
   dom.review.hidden = !(state.reviewing && s);
+  syncUrl();
   if (state.reviewing && s) review.render(s, sessionTitle(summary ?? { id: s.id }));
 }
 
@@ -234,6 +238,7 @@ function renderSessions() {
     const button = el('button', 'session');
     button.type = 'button';
     button.setAttribute('aria-current', String(current));
+    button.dataset.id = String(summary.id);
     button.title = `${sessionTitle(summary)} · session ${summary.id}`;
     button.append(el('span', `dot${meta.dot ? ` ${meta.dot}` : ''}`), el('span', 'title', sessionTitle(summary)));
     button.append(el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
@@ -430,6 +435,72 @@ async function send() {
   }
 }
 
+// ------------------------------------------------------------- routes
+
+/** Pushes the address of what is on screen; history entries per view. */
+function syncUrl() {
+  if (!state.routeReady) return;
+  const path = routePath({ session: state.session?.id ?? null, review: state.reviewing && !!state.session });
+  if (path !== window.location.pathname) history.pushState(null, '', path);
+}
+
+/** Shows what an address names: on load, and on back/forward. */
+async function applyRoute(route) {
+  if (route.session == null) {
+    goHome();
+    return;
+  }
+  if (state.session?.id !== route.session) {
+    try {
+      await select(route.session);
+    } catch (e) {
+      setConn(e instanceof ApiError && e.status === 404 ? `Session ${route.session} not found` : `Could not open session: ${e.code ?? e.message}`);
+      state.session = null;
+      history.replaceState(null, '', '/');
+      schedule();
+      return;
+    }
+  }
+  if (route.review && !state.reviewing) openReview(null);
+  if (!route.review && state.reviewing) {
+    state.reviewing = false;
+    schedule();
+  }
+}
+
+function goHome() {
+  state.stream?.abort();
+  state.stream = null;
+  state.session = null;
+  state.readOnly = false;
+  state.reviewing = false;
+  state.pendingKey = '';
+  dom.goalEditor.hidden = true;
+  schedule();
+}
+
+/** j / k: next / previous session in sidebar order. */
+function stepSidebar(delta) {
+  const ids = [...dom.sessions.querySelectorAll('button.session')].map((b) => Number(/** @type {HTMLElement} */ (b).dataset.id));
+  const id = stepSession(ids, state.session?.id, delta);
+  if (id != null && id !== state.session?.id) select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`));
+}
+
+/** [ / ]: move focus between pending cards. Focus only: answering still
+ * takes an explicit press on a decision button. */
+function stepPending(delta) {
+  const cards = [...dom.pending.children];
+  const current = cards.findIndex((card) => card.contains(document.activeElement));
+  const index = stepPrompt(cards.length, current, delta);
+  if (index < 0) {
+    flashHint('Nothing is waiting for you');
+    return;
+  }
+  const target = /** @type {HTMLElement|null} */ (cards[index].querySelector('button:not(:disabled), input:not(:disabled)'));
+  target?.focus();
+  cards[index].scrollIntoView({ block: 'nearest' });
+}
+
 // ------------------------------------------------------------ palette
 
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -551,6 +622,8 @@ async function connect(token) {
   await api.listSessions();
   state.api = api;
   await Promise.all([refreshSessions(), refreshAutonomy()]);
+  state.routeReady = true;
+  await applyRoute(parseRoute(window.location.pathname));
   setInterval(() => {
     if (document.hidden) return;
     refreshSessions().catch(() => {});
@@ -598,6 +671,20 @@ function wire() {
       return;
     }
     if (palette.isOpen) return;
+    if (state.api && !state.reviewing && isPlainKey(e)) {
+      const step = { j: 1, k: -1 }[e.key];
+      if (step) {
+        e.preventDefault();
+        stepSidebar(step);
+        return;
+      }
+      const prompt = { ']': 1, '[': -1 }[e.key];
+      if (prompt) {
+        e.preventDefault();
+        stepPending(prompt);
+        return;
+      }
+    }
     if (e.key === '.' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
       e.preventDefault();
       stop();
@@ -607,6 +694,15 @@ function wire() {
     }
   });
   dom.newSession.addEventListener('click', newSession);
+  window.addEventListener('popstate', () => {
+    if (state.api) applyRoute(parseRoute(window.location.pathname));
+  });
+  /** @type {HTMLElement} */ (document.querySelector('.brand')).addEventListener('click', (e) => {
+    // A reload would drop the in-memory token; stay in the page.
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    goHome();
+  });
   dom.filter.addEventListener('input', schedule);
   dom.connectForm.addEventListener('submit', async (e) => {
     e.preventDefault();

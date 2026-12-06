@@ -61,7 +61,7 @@ These paths are outside `/api/experimental/v0` and grant no API access:
 
 | Path | Purpose |
 | --- | --- |
-| `GET /`, `GET /ui/*` | Embedded static assets, no token; Host policy applies; strict CSP (`script-src 'self'`, no framing) |
+| `GET /`, `GET /ui/*`, `GET /s/<id>[/review]` | Embedded static assets, no token; Host policy applies; strict CSP (`script-src 'self'`, no framing). `/s/<id>` and `/s/<id>/review` are the page's deep links and serve the page itself |
 | `POST /ui/launch` | Trades the one-time code `bonsai web` put in the opened URL's fragment for the startup token. Own-origin `Origin` required; single use; expires after 120 s; `Cache-Control: no-store` |
 
 The server's own origin is always an allowed Origin, so the page can call the
