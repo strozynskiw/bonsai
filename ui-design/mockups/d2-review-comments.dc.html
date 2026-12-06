@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>bonsai — Review with comments</title>
+<script src="./dc-lite.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0e110e}
+a{color:#a9c9d1}a:hover{color:#cfe2e7}
+.m{font-family:'JetBrains Mono',ui-monospace,monospace}
+button{font:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width: 100%; height: 960px; display: flex; flex-direction: column; background: #0e110e; color: #e6e2d6; font-family: Inter, system-ui, sans-serif; font-size: 14px">
+
+<header style="height: 52px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 20px; border-bottom: 1px solid #1f251e; flex-wrap: wrap">
+<a href="a2-console-calm.dc.html" style="text-decoration: none; color: #a8ae98">← fix-auth</a>
+<span style="font-weight: 500">Review</span>
+<span style="font-size: 13px; color: #8e9a7c">4 comments · 1 being fixed · 1 answered · 1 draft</span>
+<div style="flex: 1"></div>
+<button style="height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid #2c3429; background: none; color: #cfd3c4">Accept all fixes</button>
+<button style="height: 34px; padding: 0 16px; border-radius: 6px; border: 0; background: #80b66c; color: #0e110e; font-weight: 600">Send 2 open comments</button>
+</header>
+
+<div style="flex: 1; min-height: 0; display: flex; flex-wrap: wrap">
+
+<nav aria-label="Files" style="flex: 0 0 220px; border-right: 1px solid #1f251e; padding: 18px 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px">
+<div style="font-size: 12px; color: #8e9a7c; padding: 0 10px 8px">Changed files</div>
+<a href="#" class="m" style="display: flex; justify-content: space-between; text-decoration: none; font-size: 12.5px; padding: 7px 10px; border-radius: 6px; background: #161c16; color: #e6e2d6"><span>auth/refresh.rs</span><span style="color: #d9b26a">3</span></a>
+<a href="#" class="m" style="display: flex; justify-content: space-between; text-decoration: none; font-size: 12.5px; padding: 7px 10px; border-radius: 6px; color: #b9bea9"><span>auth/clock.rs</span><span style="color: #8e9a7c">1</span></a>
+<a href="#" class="m" style="display: flex; justify-content: space-between; text-decoration: none; font-size: 12.5px; padding: 7px 10px; border-radius: 6px; color: #b9bea9"><span>tests/refresh.rs</span><span style="color: #8e9a7c"></span></a>
+</nav>
+
+<main style="flex: 999 1 600px; min-width: 0; padding: 18px 28px; box-sizing: border-box; display: flex; flex-direction: column; gap: 0; overflow: hidden">
+<div style="display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px"><span class="m" style="color: #cfd3c4">src/auth/refresh.rs</span><span class="m" style="font-size: 12px; color: #8e9a7c">+3 −1</span></div>
+
+<div class="m" style="font-size: 12.5px; line-height: 1.8; border: 1px solid #1f251e; border-radius: 8px; overflow: hidden">
+<div style="display: flex; gap: 14px; padding: 0 12px; color: #8e9a7c"><span style="width: 26px; text-align: right">42</span><span>    let now = clock.now();</span></div>
+<div style="display: flex; gap: 14px; padding: 0 12px; color: #e5a08c; background: #241a17"><span style="width: 26px; text-align: right">43</span><span>−   if token.expires_at &lt; now + CLOCK_SKEW {</span></div>
+<div style="display: flex; gap: 14px; padding: 0 12px; color: #98cc91; background: #18261b"><span style="width: 26px; text-align: right">43</span><span>+   let deadline = token.expires_at - CLOCK_SKEW;</span></div>
+</div>
+
+<div style="margin: 10px 0 14px 40px; border: 1px solid #2c3429; border-radius: 8px; background: #131813; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; gap: 10px; align-items: baseline"><span style="font-size: 12.5px; color: #a8ae98">You</span><span style="font-size: 11.5px; color: #8e9a7c; border: 1px solid #2c3429; border-radius: 99px; padding: 0 8px">fix</span><div style="flex: 1"></div><span style="font-size: 12px; color: #98cc91">fixed · waiting for you</span></div>
+<div style="line-height: 1.5">Use <span class="m" style="color: #cfd3c4">saturating_sub</span> — <span class="m" style="color: #cfd3c4">expires_at</span> can be below CLOCK_SKEW in tests.</div>
+<div style="border-left: 2px solid #3a4535; padding-left: 12px; display: flex; flex-direction: column; gap: 6px">
+<div style="font-size: 12.5px; color: #a8ae98">bonsai · fix agent · 9 s · $0.02</div>
+<div class="m" style="font-size: 12px; line-height: 1.7"><div style="color: #e5a08c; background: #241a17; padding: 0 8px">− let deadline = token.expires_at - CLOCK_SKEW;</div><div style="color: #98cc91; background: #18261b; padding: 0 8px">+ let deadline = token.expires_at.saturating_sub(CLOCK_SKEW);</div></div>
+<div style="font-size: 12.5px; color: #8e9a7c">cargo test -p auth refresh_ · 6 passed</div>
+</div>
+<div style="display: flex; gap: 14px; font-size: 13px"><button style="border: 0; background: none; padding: 0; color: #98cc91">Accept</button><button style="border: 0; background: none; padding: 0; color: #a8ae98">Undo fix</button><button style="border: 0; background: none; padding: 0; color: #a8ae98">Reply</button></div>
+</div>
+
+<div class="m" style="font-size: 12.5px; line-height: 1.8; border: 1px solid #1f251e; border-radius: 8px; overflow: hidden">
+<div style="display: flex; gap: 14px; padding: 0 12px; color: #98cc91; background: #18261b"><span style="width: 26px; text-align: right">44</span><span>+   if now &gt;= deadline {</span></div>
+<div style="display: flex; gap: 14px; padding: 0 12px; color: #8e9a7c"><span style="width: 26px; text-align: right">45</span><span>        return true;</span></div>
+</div>
+
+<div style="margin: 10px 0 14px 40px; border: 1px solid #2c3429; border-radius: 8px; background: #131813; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; gap: 10px; align-items: baseline"><span style="font-size: 12.5px; color: #a8ae98">You</span><span style="font-size: 11.5px; color: #8e9a7c; border: 1px solid #2c3429; border-radius: 99px; padding: 0 8px">ask</span><div style="flex: 1"></div><span style="font-size: 12px; color: #d9b26a">answering…</span></div>
+<div style="line-height: 1.5">Why <span class="m" style="color: #cfd3c4">&gt;=</span> and not <span class="m" style="color: #cfd3c4">&gt;</span>? Is the boundary tested?</div>
+<div style="border-left: 2px solid #3a4535; padding-left: 12px; font-size: 13px; color: #a8ae98">bonsai · read-only agent · reading tests/refresh.rs</div>
+</div>
+
+<div style="margin: 0 0 0 40px; border: 1px solid #4a5a42; border-radius: 8px; background: #131813; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px">
+<div style="font-size: 12.5px; color: #a8ae98">New comment · line 45</div>
+<label for="nc" style="position: absolute; left: -9999px">Comment</label>
+<textarea id="nc" rows="2" style="resize: none; border: 1px solid #232a22; border-radius: 6px; background: #0e110e; color: #e6e2d6; font: inherit; padding: 8px">Log the skew window at debug level so we can see it in prod traces.</textarea>
+<div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+<div role="radiogroup" aria-label="Comment intent" style="display: flex; border: 1px solid #2c3429; border-radius: 6px; overflow: hidden; font-size: 13px">
+<button role="radio" aria-checked="false" style="height: 30px; padding: 0 12px; border: 0; background: none; color: #a8ae98">Ask</button>
+<button role="radio" aria-checked="true" style="height: 30px; padding: 0 12px; border: 0; background: #1f281d; color: #e6e2d6">Fix</button>
+<button role="radio" aria-checked="false" style="height: 30px; padding: 0 12px; border: 0; background: none; color: #a8ae98">Note</button>
+</div>
+<div style="flex: 1"></div>
+<button style="height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid #2c3429; background: none; color: #cfd3c4">Add to review</button>
+<button style="height: 30px; padding: 0 12px; border-radius: 6px; border: 0; background: #80b66c; color: #0e110e; font-weight: 600">Send now</button>
+</div>
+</div>
+</main>
+
+<aside aria-label="Review queue" style="flex: 0 0 300px; border-left: 1px solid #1f251e; padding: 22px 20px; box-sizing: border-box; display: flex; flex-direction: column; gap: 24px">
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 12px; color: #8e9a7c">Comments</div>
+<sc-for list="{{comments}}" as="c" hint-placeholder-count="4">
+<div style="display: flex; gap: 10px; align-items: baseline; font-size: 13px"><span style="{{c.dot}}"></span><div style="flex: 1; min-width: 0"><div style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{c.text}}</div><div class="m" style="font-size: 11.5px; color: #8e9a7c">{{c.where}}</div></div><span style="font-size: 12px; color: #8e9a7c">{{c.state}}</span></div>
+</sc-for>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 10px">
+<div style="font-size: 12px; color: #8e9a7c">Send open comments as</div>
+<label style="display: flex; gap: 10px; align-items: flex-start; line-height: 1.4; font-size: 13px"><input type="radio" name="mode" style="margin-top: 3px; accent-color: #80b66c"><span>One follow-up in this session<br><span style="color: #8e9a7c">agent sees all comments together</span></span></label>
+<label style="display: flex; gap: 10px; align-items: flex-start; line-height: 1.4; font-size: 13px"><input type="radio" name="mode" checked style="margin-top: 3px; accent-color: #80b66c"><span>An agent per comment<br><span style="color: #8e9a7c">parallel, each write-scoped to its file; same-file fixes run in order</span></span></label>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 12px; color: #8e9a7c">Agents</div>
+<sc-for list="{{agents}}" as="a" hint-placeholder-count="2">
+<div style="display: flex; gap: 10px; align-items: baseline; font-size: 13px"><span style="{{a.dot}}"></span><span style="flex: 1">{{a.name}}</span><span class="m" style="font-size: 11.5px; color: #8e9a7c">{{a.meta}}</span></div>
+</sc-for>
+<div style="font-size: 12px; color: #8e9a7c; line-height: 1.5">Each runs under the session's permissions and budget. Fixes land as reviewable diffs, never auto-accepted.</div>
+</section>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":960}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const color = { fixed: '#98cc91', working: '#d9b26a', answered: '#a9c9d1', open: '#4a5444', draft: '#4a5444' };
+    const dot = (s) => 'width:7px;height:7px;border-radius:4px;flex:none;background:' + color[s];
+    const comments = [
+      { text: 'Use saturating_sub here', where: 'refresh.rs:43 · fix', state: 'fixed', k: 'fixed' },
+      { text: 'Why >= and not >?', where: 'refresh.rs:44 · ask', state: 'answering', k: 'working' },
+      { text: 'Rename now() to monotonic_now()?', where: 'clock.rs:12 · ask', state: 'answered', k: 'answered' },
+      { text: 'Log the skew window at debug', where: 'refresh.rs:45 · fix', state: 'draft', k: 'draft' }
+    ].map((c) => ({ ...c, dot: dot(c.k) }));
+    const agents = [
+      { name: 'fix · refresh.rs:43', meta: 'done 9 s', k: 'fixed' },
+      { name: 'ask · refresh.rs:44', meta: 'running 4 s', k: 'working' }
+    ].map((a) => ({ ...a, dot: dot(a.k) }));
+    return { comments, agents };
+  }
+}
+</script>
+</body>
+</html>

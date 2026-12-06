@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>bonsai — Focus layout</title>
+<script src="./dc-lite.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0c0f0c}
+a{color:#8db8c4}a:hover{color:#b6d6de}
+.m{font-family:'JetBrains Mono',ui-monospace,monospace}
+button{font:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="position: relative; width: 100%; height: 900px; display: flex; background: #0c0f0c; color: #ebe6d8; font-family: Inter, system-ui, sans-serif; font-size: 14px; overflow: hidden">
+
+<nav aria-label="Rail" style="width: 56px; flex: none; border-right: 1px solid #2a3327; background: #121812; display: flex; flex-direction: column; align-items: center; gap: 8px; padding-top: 12px">
+<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#80b66c" stroke-width="2" aria-hidden="true"><path d="M12 22V12"></path><path d="M12 12c-4 0-7-2-7-6 4 0 7 2 7 6z"></path><path d="M12 14c4 0 7-2 7-6-4 0-7 2-7 6z"></path></svg>
+<button aria-label="Sessions" style="width: 40px; height: 40px; margin-top: 12px; border-radius: 8px; border: 0; background: #232b22; color: #ebe6d8"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"></path></svg></button>
+<button aria-label="Approvals, 1 pending" style="position: relative; width: 40px; height: 40px; border-radius: 8px; border: 0; background: none; color: #bac0a8"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"></path></svg><span style="position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: 4px; background: #ec8c7b"></span></button>
+<button aria-label="Review" style="width: 40px; height: 40px; border-radius: 8px; border: 0; background: none; color: #bac0a8"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M8 4v16M16 4v16M4 9h8M12 15h8"></path></svg></button>
+<button aria-label="Context" style="width: 40px; height: 40px; border-radius: 8px; border: 0; background: none; color: #bac0a8"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle><path d="M12 8v4l3 2"></path></svg></button>
+</nav>
+
+<main style="flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center">
+<div style="width: 100%; max-width: 820px; padding: 14px 24px 0; box-sizing: border-box; display: flex; align-items: center; gap: 10px; font-size: 13px">
+<span style="font-weight: 600">fix-auth</span>
+<span class="m" style="color: #80bc82; font-size: 12px; border: 1px solid #2f4a33; border-radius: 99px; padding: 2px 10px">goal active · 14:02</span>
+<span class="m" style="color: #8e9a7c; font-size: 12px">todos 2/5 · $0.41</span>
+<div style="flex: 1"></div>
+<span class="m" style="color: #8e9a7c; font-size: 12px">⌘K</span>
+</div>
+
+<div style="flex: 1; min-height: 0; width: 100%; max-width: 820px; padding: 28px 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 22px; overflow: hidden">
+<div style="color: #c2de84; font-weight: 500">You</div>
+<div style="margin-top: -16px; line-height: 1.6">Refresh tokens expire too early after the clock-skew change. Find the cause, fix it, and prove it with a test.</div>
+
+<div style="color: #bac0a8; font-weight: 500">bonsai</div>
+<div style="margin-top: -16px; line-height: 1.65">The skew constant was subtracted on the wrong side of the comparison, so every token was treated as expiring <em>30 s early</em> on top of the server's own margin. I moved it into an explicit deadline and added a regression test that pins the window.</div>
+
+<details style="border-left: 2px solid #2f4a33; padding-left: 12px">
+<summary class="m" style="cursor: pointer; color: #80bc82; font-size: 12.5px">7 tool calls · 2 edits · 1 command — 38 s</summary>
+</details>
+
+<div style="border: 1px solid #2a3327; border-radius: 10px; padding: 14px 16px; background: #121812; display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; gap: 10px; align-items: baseline"><span style="font-weight: 600">Completion report</span><span class="m" style="font-size: 12px; color: #80ac84">verified</span></div>
+<div class="m" style="font-size: 12.5px; line-height: 1.8; color: #bac0a8">
+<div><span style="color: #80ac84">✓</span> cargo test -p auth — 48 passed</div>
+<div><span style="color: #80ac84">✓</span> new test refresh_respects_skew_window fails before, passes after</div>
+<div><span style="color: #ccb170">–</span> integration suite not run (needs network)</div>
+</div>
+<a href="d-review.dc.html" style="font-size: 13px">Review 2 files, +11 −3 →</a>
+</div>
+</div>
+
+<div style="width: 100%; max-width: 820px; padding: 0 24px 20px; box-sizing: border-box">
+<div style="border: 1px solid #485442; border-radius: 14px; background: #171e18; padding: 12px 14px; display: flex; align-items: flex-end; gap: 10px">
+<label for="msg2" style="position: absolute; left: -9999px">Message</label>
+<textarea id="msg2" rows="1" placeholder="Follow up, or / for commands" style="flex: 1; resize: none; border: 0; outline: none; background: none; color: #ebe6d8; font: inherit"></textarea>
+<button style="height: 34px; padding: 0 14px; border-radius: 8px; border: 0; background: #80b66c; color: #0c0f0c; font-weight: 600">Send</button>
+</div>
+</div>
+</main>
+
+<div style="position: absolute; inset: 0; background: rgba(6,8,6,.62)"></div>
+<div role="dialog" aria-label="Command palette" style="position: absolute; top: 120px; left: 50%; transform: translateX(-50%); width: 600px; border: 1px solid #485442; border-radius: 12px; background: #171e18; box-shadow: 0 24px 64px rgba(0,0,0,.5); overflow: hidden">
+<div style="display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid #2a3327">
+<span class="m" style="color: #80b66c">&gt;</span>
+<label for="pal" style="position: absolute; left: -9999px">Command</label>
+<input id="pal" value="mod" style="flex: 1; border: 0; outline: none; background: none; color: #ebe6d8; font: inherit; font-size: 15px">
+</div>
+<sc-for list="{{cmds}}" as="c" hint-placeholder-count="5">
+<div style="{{c.row}}"><span class="m" style="width: 12px; color: #80b66c">{{c.mark}}</span><span style="flex: 1">{{c.label}}</span><span class="m" style="font-size: 12px; color: #8e9a7c">{{c.detail}}</span></div>
+</sc-for>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const cmds = [
+      { label: 'Model: anthropic · claude-sonnet-5-5', detail: 'current', sel: true },
+      { label: 'Model: openai · gpt-5.5', detail: '400k ctx' },
+      { label: 'Model: zai · glm-5', detail: 'coding plan' },
+      { label: 'Mode: plan', detail: 'read-only + canvas' },
+      { label: 'Autonomy: balanced', detail: 'cap: balanced' }
+    ].map((c) => ({ ...c,
+      mark: c.sel ? '>' : '',
+      row: 'display:flex;align-items:center;gap:10px;padding:10px 16px;' + (c.sel ? 'color:#ebe6d8' : 'color:#bac0a8') }));
+    return { cmds };
+  }
+}
+</script>
+</body>
+</html>

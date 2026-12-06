@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>bonsai — Plan canvas</title>
+<script src="./dc-lite.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0e110e}
+a{color:#a9c9d1}a:hover{color:#cfe2e7}
+.m{font-family:'JetBrains Mono',ui-monospace,monospace}
+button{font:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width: 100%; height: 960px; display: flex; flex-direction: column; background: #0e110e; color: #e6e2d6; font-family: Inter, system-ui, sans-serif; font-size: 14px">
+
+<header style="height: 52px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 20px; border-bottom: 1px solid #1f251e; flex-wrap: wrap">
+<a href="a2-console-calm.dc.html" style="text-decoration: none; color: #a8ae98">← gemini spike</a>
+<span style="font-size: 12px; color: #a9c9d1; border: 1px solid #2d3f45; border-radius: 99px; padding: 2px 10px">Plan mode · read-only</span>
+<span style="font-weight: 500">Gemini transport</span>
+<div role="tablist" aria-label="Canvas view" style="display: flex; gap: 2px; margin-left: 12px; font-size: 13px">
+<button role="tab" aria-selected="true" style="height: 30px; padding: 0 12px; border-radius: 6px; border: 0; background: #1a201a; color: #e6e2d6">Document</button>
+<button role="tab" aria-selected="false" style="height: 30px; padding: 0 12px; border-radius: 6px; border: 0; background: none; color: #a8ae98">Board</button>
+<button role="tab" aria-selected="false" style="height: 30px; padding: 0 12px; border-radius: 6px; border: 0; background: none; color: #a8ae98">Graph</button>
+</div>
+<div style="flex: 1"></div>
+<button style="height: 34px; padding: 0 12px; border-radius: 6px; border: 0; background: none; color: #a8ae98">Export</button>
+<button style="height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid #2c3429; background: none; color: #cfd3c4">Save</button>
+<button style="height: 34px; padding: 0 16px; border-radius: 6px; border: 0; background: #80b66c; color: #0e110e; font-weight: 600">Start coding →</button>
+</header>
+
+<div style="flex: 1; min-height: 0; display: flex; flex-wrap: wrap">
+
+<nav aria-label="Outline" style="flex: 0 0 200px; border-right: 1px solid #1f251e; padding: 22px 14px; box-sizing: border-box; display: flex; flex-direction: column; gap: 4px; font-size: 13px">
+<div style="font-size: 12px; color: #8e9a7c; padding-bottom: 6px">Outline</div>
+<a href="#" style="text-decoration: none; color: #b9bea9; padding: 4px 0">Goal</a>
+<a href="#" style="text-decoration: none; color: #b9bea9; padding: 4px 0">Context</a>
+<a href="#" style="text-decoration: none; color: #b9bea9; padding: 4px 0">Approach</a>
+<a href="#" style="text-decoration: none; color: #e6e2d6; padding: 4px 0">Phase 1 · Wire format</a>
+<a href="#" style="text-decoration: none; color: #b9bea9; padding: 4px 0; display: flex; gap: 8px; align-items: center">Phase 2 · Streaming <span style="width: 6px; height: 6px; border-radius: 3px; background: #a9c9d1"></span></a>
+<a href="#" style="text-decoration: none; color: #b9bea9; padding: 4px 0">Phase 3 · Catalog</a>
+<a href="#" style="text-decoration: none; color: #b9bea9; padding: 4px 0">Risks</a>
+<div style="font-size: 12px; color: #8e9a7c; padding: 18px 0 6px">Saved plans</div>
+<a href="#" style="text-decoration: none; color: #8e9a7c; padding: 3px 0">ledger migration</a>
+<a href="#" style="text-decoration: none; color: #8e9a7c; padding: 3px 0">acp model picker</a>
+</nav>
+
+<main style="flex: 999 1 560px; min-width: 0; display: flex; justify-content: center; overflow: hidden">
+<article style="width: 100%; max-width: 700px; padding: 32px 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px">
+<h1 style="margin: 0; font-size: 26px; font-weight: 600">Gemini transport</h1>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<h2 style="margin: 0; font-size: 13px; font-weight: 500; color: #8e9a7c">Goal</h2>
+<p style="margin: 0; line-height: 1.65">Add Gemini as a fourth wire transport so Google models are a config entry like every other provider.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px; position: relative">
+<h2 style="margin: 0; font-size: 13px; font-weight: 500; color: #8e9a7c">Approach</h2>
+<p style="margin: 0; line-height: 1.65">New <span class="m" style="font-size: 13px; color: #cfd3c4">Protocol::GeminiGenerate</span> variant with its own factory; reuse <span class="m" style="font-size: 13px; color: #cfd3c4">provider/sse.rs</span>. <span style="background: #2b3a22; border-bottom: 1px solid #80b66c">Tool calls map to functionDeclarations.</span></p>
+<div style="position: absolute; right: -14px; top: 30px; transform: translateX(100%); width: 0"></div>
+</div>
+
+<section style="display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; align-items: baseline; gap: 10px"><h2 style="margin: 0; font-size: 16px; font-weight: 600">Phase 1 · Wire format</h2><span style="font-size: 12px; color: #8e9a7c">3 tasks</span></div>
+<sc-for list="{{p1}}" as="t" hint-placeholder-count="3">
+<div style="display: flex; gap: 12px; align-items: flex-start; padding: 10px 12px; border: 1px solid #1f251e; border-radius: 8px">
+<span style="{{t.box}}"></span>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px"><div style="line-height: 1.45">{{t.title}}</div><div class="m" style="font-size: 11.5px; color: #8e9a7c">{{t.files}}</div></div>
+<span style="font-size: 12px; color: #8e9a7c; white-space: nowrap">{{t.dep}}</span>
+</div>
+</sc-for>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 10px; border: 1px dashed #2d3f45; border-radius: 10px; padding: 12px 14px; background: #10161a">
+<div style="display: flex; align-items: baseline; gap: 10px"><h2 style="margin: 0; font-size: 16px; font-weight: 600">Phase 2 · Streaming</h2><span style="font-size: 12px; color: #a9c9d1">bonsai is drafting…</span></div>
+<div style="display: flex; gap: 12px; align-items: flex-start; padding: 8px 0"><span style="width: 14px; height: 14px; border: 1px solid #4a5444; border-radius: 4px; flex: none; margin-top: 2px"></span><div style="line-height: 1.45">Parse <span class="m" style="font-size: 13px; color: #cfd3c4">streamGenerateContent</span> chunks through the shared SSE reader</div></div>
+<div style="display: flex; gap: 12px; align-items: flex-start; padding: 0 0 4px"><span style="width: 14px; height: 14px; border: 1px solid #4a5444; border-radius: 4px; flex: none; margin-top: 2px"></span><div style="line-height: 1.45; color: #8e9a7c">Map finishReason and safety blocks to Provider▍</div></div>
+</section>
+</article>
+</main>
+
+<aside aria-label="Planner" style="flex: 0 0 340px; border-left: 1px solid #1f251e; box-sizing: border-box; display: flex; flex-direction: column">
+<div style="padding: 20px 20px 0; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; justify-content: space-between; font-size: 12px; color: #8e9a7c"><span>Findings</span><span>2 open</span></div>
+<sc-for list="{{findings}}" as="f" hint-placeholder-count="3">
+<div style="display: flex; gap: 10px; align-items: baseline; font-size: 13px; line-height: 1.45"><span style="{{f.dot}}"></span><span style="{{f.text}}">{{f.title}}</span><span style="font-size: 11.5px; color: #8e9a7c; white-space: nowrap">{{f.sev}}</span></div>
+</sc-for>
+</div>
+
+<div style="margin: 18px 20px 0; border: 1px solid #2c3429; border-radius: 8px; background: #131813; padding: 12px; display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 12px; color: #8e9a7c">On “Tool calls map to functionDeclarations.”</div>
+<div style="line-height: 1.5; font-size: 13.5px">Gemini rejects some JSON Schema keywords. Note which ones we strip.</div>
+<div style="display: flex; gap: 14px; font-size: 13px"><button style="border: 0; background: none; padding: 0; color: #98cc91">Revise section</button><button style="border: 0; background: none; padding: 0; color: #a8ae98">Add as finding</button></div>
+</div>
+
+<div style="flex: 1; min-height: 0; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; overflow: hidden; border-top: 1px solid #1f251e; margin-top: 18px">
+<div style="font-size: 12px; color: #8e9a7c">Planner chat</div>
+<div style="font-size: 13.5px; line-height: 1.55"><span style="color: #a8ae98">You:</span> Keep phase 3 small, catalog only, no new auth.</div>
+<div style="font-size: 13.5px; line-height: 1.55; color: #cfd3c4"><span style="color: #a8ae98">bonsai:</span> Done. Phase 3 now only adds the connection entry and a models.dev mapping. Drafting streaming next.</div>
+<div style="font-size: 12.5px; color: #8e9a7c">Read 4 files · updated 2 sections</div>
+</div>
+<div style="padding: 0 20px 20px">
+<div style="border: 1px solid #2c3429; border-radius: 10px; padding: 10px 12px; background: #131813">
+<label for="pc" style="position: absolute; left: -9999px">Message the planner</label>
+<textarea id="pc" rows="2" placeholder="Shape the plan…" style="width: 100%; resize: none; border: 0; outline: none; background: none; color: #e6e2d6; font: inherit"></textarea>
+</div>
+</div>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":960}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const p1 = [
+      { title: 'Add Protocol::GeminiGenerate and request DTOs', files: 'provider/metadata.rs · provider/gemini.rs', dep: '' , s: 'done' },
+      { title: 'Translate messages, system prompt and images', files: 'provider/gemini.rs · provider/transforms.rs', dep: 'after 1', s: 'todo' },
+      { title: 'Fixture tests against recorded responses', files: 'provider/gemini.rs (tests)', dep: 'after 2', s: 'todo' }
+    ].map((t) => ({ ...t, box: 'width:14px;height:14px;border-radius:4px;flex:none;margin-top:2px;box-sizing:border-box;' + (t.s === 'done' ? 'background:#4f6b45' : 'border:1px solid #4a5444') }));
+    const sevC = { high: '#e5a08c', medium: '#d9b26a', resolved: '#4a5444' };
+    const findings = [
+      { title: 'No plan for usage/token reporting', sev: 'high' },
+      { title: 'Safety-block errors need a typed ProviderError', sev: 'medium' },
+      { title: 'Confirm image MIME limits', sev: 'resolved' }
+    ].map((f) => ({ ...f,
+      dot: 'width:7px;height:7px;border-radius:4px;flex:none;background:' + sevC[f.sev],
+      text: 'flex:1;' + (f.sev === 'resolved' ? 'color:#8e9a7c;text-decoration:line-through' : 'color:#e6e2d6') }));
+    return { p1, findings };
+  }
+}
+</script>
+</body>
+</html>

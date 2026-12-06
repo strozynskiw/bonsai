@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>bonsai — Console, calm</title>
+<script src="./dc-lite.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0e110e}
+a{color:#a9c9d1}a:hover{color:#cfe2e7}
+.m{font-family:'JetBrains Mono',ui-monospace,monospace}
+button{font:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width: 100%; height: 900px; display: flex; flex-direction: column; background: #0e110e; color: #e6e2d6; font-family: Inter, system-ui, sans-serif; font-size: 14.5px; box-sizing: border-box">
+
+<header style="height: 44px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 20px; border-bottom: 1px solid #1f251e">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#80b66c" stroke-width="2" aria-hidden="true"><path d="M12 22V12"></path><path d="M12 12c-4 0-7-2-7-6 4 0 7 2 7 6z"></path><path d="M12 14c4 0 7-2 7-6-4 0-7 2-7 6z"></path></svg>
+<span style="color: #e6e2d6">payments-api</span>
+<span class="m" style="font-size: 12px; color: #8e9a7c">fix/token-refresh</span>
+<div style="flex: 1"></div>
+<button style="border: 0; background: none; color: #a8ae98; font-size: 13px">claude-sonnet-5-5 ▾</button>
+<button style="border: 0; background: none; color: #a8ae98; font-size: 13px">Ask ▾</button>
+</header>
+
+<div style="flex: 1; min-height: 0; display: flex; flex-wrap: wrap">
+
+<nav aria-label="Projects and sessions" style="flex: 0 0 248px; border-right: 1px solid #1f251e; background: #0e110e; padding: 14px 8px; box-sizing: border-box; display: flex; flex-direction: column; gap: 1px; font-size: 13px">
+<a href="c-mission-control.dc.html" style="text-decoration: none; color: #a8ae98; padding: 6px 8px 10px; font-size: 13px">← All sessions</a>
+<div style="display: flex; align-items: center; gap: 6px; padding: 0 2px 8px">
+<label for="sf" style="position: absolute; left: -9999px">Filter sessions</label>
+<input id="sf" placeholder="Filter sessions" style="flex: 1; min-width: 0; height: 30px; border-radius: 6px; border: 1px solid #232a22; background: #0e110e; color: #e6e2d6; font: inherit; font-size: 12.5px; padding: 0 9px">
+<button aria-label="New session" style="width: 30px; height: 30px; border-radius: 6px; border: 1px solid #232a22; background: none; color: #a8ae98; font-size: 16px; line-height: 1">+</button>
+</div>
+<sc-for list="{{projects}}" as="p" hint-placeholder-count="4">
+<div style="display: flex; flex-direction: column; gap: 1px">
+<button title="{{p.path}}" style="{{p.head}}"><span style="width: 10px; flex: none; color: #8e9a7c; font-size: 10px">{{p.chev}}</span><span style="flex: 1; min-width: 0; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{p.name}}</span><span style="font-size: 11.5px; font-weight: 400; color: #8e9a7c">{{p.badge}}</span></button>
+<sc-if value="{{p.open}}" hint-placeholder-val="{{true}}">
+<sc-for list="{{p.sessions}}" as="s" hint-placeholder-count="3">
+<a href="#" style="{{s.row}}"><span style="{{s.dot}}"></span><span style="flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{s.title}}</span><span style="{{s.metaStyle}}">{{s.meta}}</span></a>
+</sc-for>
+<sc-if value="{{p.hasMore}}" hint-placeholder-val="{{false}}"><a href="#" style="text-decoration: none; padding: 2px 8px 6px 24px; font-size: 12px; color: #8e9a7c">{{p.more}}</a></sc-if>
+</sc-if>
+</div>
+</sc-for>
+</nav>
+
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; align-items: center">
+<div style="flex: 1; min-height: 0; width: 100%; max-width: 720px; padding: 36px 32px 16px; box-sizing: border-box; display: flex; flex-direction: column; gap: 26px; overflow: hidden">
+
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="font-size: 12px; color: #8e9a7c">You</div>
+<div style="line-height: 1.65">Refresh tokens expire too early after the clock-skew change. Find the cause, fix it, and prove it with a test.</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 12px">
+<div style="font-size: 12px; color: #8e9a7c">bonsai</div>
+<div style="line-height: 1.65">The skew constant is added on the wrong side of the comparison, so every token is treated as expiring early. I'll move it into an explicit deadline.</div>
+<button style="align-self: flex-start; border: 0; background: none; padding: 0; color: #8e9a7c; font-size: 13px">Read 2 files, searched 2 patterns ›</button>
+
+<div style="border: 1px solid #232a22; border-radius: 8px; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 10px; padding: 9px 12px; font-size: 13px">
+<span class="m" style="color: #cfd3c4">src/auth/refresh.rs</span>
+<span class="m" style="font-size: 12px; color: #8e9a7c"><span style="color: #98cc91">+3</span> <span style="color: #e5a08c">−1</span></span>
+<div style="flex: 1"></div>
+<button style="border: 0; background: none; color: #8e9a7c; font-size: 12.5px">Open diff</button>
+</div>
+<div class="m" style="font-size: 12.5px; line-height: 1.75; border-top: 1px solid #1f251e; padding: 6px 0">
+<div style="padding: 0 12px; color: #8e9a7c">  let now = clock.now();</div>
+<div style="padding: 0 12px; color: #e5a08c; background: #241a17">− if token.expires_at &lt; now + CLOCK_SKEW {</div>
+<div style="padding: 0 12px; color: #98cc91; background: #18261b">+ let deadline = token.expires_at - CLOCK_SKEW;</div>
+<div style="padding: 0 12px; color: #98cc91; background: #18261b">+ if now &gt;= deadline {</div>
+</div>
+</div>
+</div>
+
+<div role="group" aria-label="Pending permission" style="border: 1px solid #3a4535; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; background: #131813">
+<div style="display: flex; align-items: baseline; gap: 10px"><span style="font-weight: 500">Run tests?</span><span style="font-size: 12.5px; color: #8e9a7c">sandboxed, no network</span></div>
+<div class="m" style="font-size: 13px; color: #cfd3c4">cargo test -p auth refresh_</div>
+<div style="display: flex; gap: 8px; flex-wrap: wrap">
+<button style="height: 34px; padding: 0 16px; border-radius: 6px; border: 0; background: #80b66c; color: #0e110e; font-weight: 600">Allow once</button>
+<button style="height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid #2c3429; background: none; color: #cfd3c4">For this session</button>
+<button style="height: 34px; padding: 0 14px; border-radius: 6px; border: 0; background: none; color: #a8ae98">Deny</button>
+</div>
+</div>
+</div>
+
+<div style="width: 100%; max-width: 720px; padding: 0 32px 20px; box-sizing: border-box">
+<div style="border: 1px solid #2c3429; border-radius: 10px; padding: 12px 14px; display: flex; align-items: flex-end; gap: 10px; background: #131813">
+<label for="cc" style="position: absolute; left: -9999px">Message</label>
+<textarea id="cc" rows="2" placeholder="Reply, @ a file, / for commands" style="flex: 1; resize: none; border: 0; outline: none; background: none; color: #e6e2d6; font: inherit"></textarea>
+<button style="height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid #2c3429; background: none; color: #a8ae98; font-size: 13px">Stop</button>
+</div>
+</div>
+</main>
+
+<aside aria-label="Run context" style="flex: 0 0 288px; border-left: 1px solid #1f251e; padding: 24px 22px; box-sizing: border-box; display: flex; flex-direction: column; gap: 28px">
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; justify-content: space-between; font-size: 12px; color: #8e9a7c"><span>Goal</span><span class="m">14:02</span></div>
+<div style="line-height: 1.5">Fix early refresh-token expiry and prove it with a regression test</div>
+<div style="display: flex; gap: 14px; font-size: 13px"><button style="border: 0; background: none; padding: 0; color: #a8ae98">Pause</button><button style="border: 0; background: none; padding: 0; color: #a8ae98">Clear</button></div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between; font-size: 12px; color: #8e9a7c"><span>Todos</span><span>2 of 5</span></div>
+<sc-for list="{{todos}}" as="t" hint-placeholder-count="5">
+<div style="display: flex; gap: 10px; line-height: 1.45; font-size: 13.5px"><span style="{{t.mark}}"></span><span style="{{t.text}}">{{t.label}}</span></div>
+</sc-for>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; justify-content: space-between; font-size: 12px; color: #8e9a7c"><span>Context</span><span class="m">82k / 200k</span></div>
+<div style="height: 4px; border-radius: 2px; background: #1f251e; overflow: hidden"><div style="width: 41%; height: 100%; background: #6f9a5e"></div></div>
+<div style="font-size: 12px; color: #8e9a7c">$0.41 this session</div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 6px">
+<div style="font-size: 12px; color: #8e9a7c">Changed files</div>
+<div class="m" style="display: flex; justify-content: space-between; font-size: 12.5px"><span style="color: #cfd3c4">auth/refresh.rs</span><span style="color: #8e9a7c">+3 −1</span></div>
+<div class="m" style="display: flex; justify-content: space-between; font-size: 12.5px"><span style="color: #cfd3c4">auth/clock.rs</span><span style="color: #8e9a7c">+8 −2</span></div>
+<a href="d2-review-comments.dc.html" style="font-size: 13px; text-decoration: none; margin-top: 4px">Review changes</a>
+</section>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const row = (s) => ({ ...s,
+      row: 'display:flex;align-items:center;gap:8px;height:28px;padding:0 8px 0 24px;border-radius:6px;text-decoration:none;color:' + (s.active ? '#e6e2d6;background:#1a201a' : '#b9bea9'),
+      dot: 'width:6px;height:6px;border-radius:3px;flex:none;background:' + (s.attn ? '#d9b26a' : s.running ? '#80b66c' : 'transparent'),
+      metaStyle: 'font-size:11.5px;white-space:nowrap;color:' + (s.attn ? '#d9b26a' : '#8e9a7c') });
+    const proj = (p) => ({ ...p,
+      chev: p.open ? '▾' : '▸', badge: p.open ? '' : String(p.count), hasMore: !!p.more,
+      head: 'display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;margin-top:6px;border:0;border-radius:6px;background:none;font:inherit;font-weight:500;cursor:pointer;color:' + (p.current ? '#e6e2d6' : '#cfd3c4'),
+      sessions: (p.sessions || []).map(row) });
+    const projects = [
+      { name: 'payments-api', path: '~/code/payments-api', open: true, current: true, more: 'Show 4 older', sessions: [
+        { title: 'fix-auth', meta: '1 approval', attn: true, active: true },
+        { title: 'lint sweep', meta: '3m', running: true },
+        { title: 'refactor storage', meta: '2h' } ] },
+      { name: 'bonsai', path: '~/code/bonsai', open: true, sessions: [
+        { title: 'gemini spike', meta: 'paused' },
+        { title: 'docs pass', meta: '2d' } ] },
+      { name: 'infra', path: '~/ops/infra', open: false, count: 3 },
+      { name: 'dotfiles', path: '~/dotfiles', open: false, count: 1 }
+    ].map(proj);
+    const todos = [
+      { label: 'Locate skew handling', done: true },
+      { label: 'Fix deadline arithmetic', done: true },
+      { label: 'Add regression test', now: true },
+      { label: 'Run auth tests' },
+      { label: 'Self-review the diff' }
+    ].map((t) => ({ ...t,
+      mark: 'width:12px;height:12px;margin-top:3px;flex:none;border-radius:6px;box-sizing:border-box;' + (t.done ? 'background:#4f6b45' : t.now ? 'border:2px solid #d9b26a' : 'border:1px solid #4a5444'),
+      text: t.done ? 'color:#8e9a7c' : 'color:#e6e2d6' }));
+    return { projects, todos };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>bonsai — Change-set review</title>
+<script src="./dc-lite.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0c0f0c}
+a{color:#8db8c4}a:hover{color:#b6d6de}
+.m{font-family:'JetBrains Mono',ui-monospace,monospace}
+button{font:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width: 100%; height: 960px; display: flex; flex-direction: column; background: #0c0f0c; color: #ebe6d8; font-family: Inter, system-ui, sans-serif; font-size: 14px">
+
+<header style="height: 56px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 20px; border-bottom: 1px solid #2a3327; background: #121812; flex-wrap: wrap">
+<a href="a-console.dc.html" style="text-decoration: none; color: #bac0a8">← fix-auth</a>
+<span style="font-weight: 600">Review run #4</span>
+<span class="m" style="font-size: 12px; color: #8e9a7c">2 files · <span style="color: #98cc91">+11</span> <span style="color: #ec9680">−3</span> · 38 s · $0.41</span>
+<div style="flex: 1"></div>
+<button style="height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid #485442; background: none; color: #ebe6d8">Rewind to before run</button>
+<button style="height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid #485442; background: none; color: #ebe6d8">Fork from here</button>
+<button style="height: 34px; padding: 0 16px; border-radius: 6px; border: 0; background: #80b66c; color: #0c0f0c; font-weight: 600">Accept</button>
+</header>
+
+<div style="flex: 1; min-height: 0; display: flex; flex-wrap: wrap">
+
+<nav aria-label="Files" style="flex: 0 0 240px; border-right: 1px solid #2a3327; background: #121812; padding: 14px; box-sizing: border-box; display: flex; flex-direction: column; gap: 6px">
+<div style="font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: #8e9a7c; margin-bottom: 4px">Changed files</div>
+<a href="#" class="m" style="display: flex; justify-content: space-between; text-decoration: none; font-size: 12.5px; padding: 6px 8px; border-radius: 6px; background: #232b22; color: #8db8c4"><span>auth/refresh.rs</span><span><span style="color: #98cc91">+3</span> <span style="color: #ec9680">−1</span></span></a>
+<a href="#" class="m" style="display: flex; justify-content: space-between; text-decoration: none; font-size: 12.5px; padding: 6px 8px; border-radius: 6px; color: #8db8c4"><span>auth/clock.rs</span><span><span style="color: #98cc91">+8</span> <span style="color: #ec9680">−2</span></span></a>
+<div style="font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: #8e9a7c; margin: 14px 0 4px">Not touched by run</div>
+<div class="m" style="font-size: 12px; color: #8e9a7c; line-height: 1.6">README.md (yours, unstaged)</div>
+</nav>
+
+<main style="flex: 999 1 600px; min-width: 0; display: flex; flex-direction: column; padding: 14px 18px; box-sizing: border-box; gap: 10px">
+<div style="display: flex; align-items: center; gap: 10px"><span class="m" style="color: #8db8c4">src/auth/refresh.rs</span><span style="font-size: 12px; color: #8e9a7c">modified</span><div style="flex: 1"></div><span style="font-size: 12px; color: #bac0a8">Split · <span style="color: #8e9a7c">Unified</span></span></div>
+<div style="border: 1px solid #2a3327; border-radius: 8px; overflow: hidden; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr))">
+<div class="m" style="font-size: 12.5px; line-height: 1.75; border-right: 1px solid #2a3327">
+<sc-for list="{{left}}" as="l" hint-placeholder-count="9"><div style="{{l.s}}"><span style="width: 32px; flex: none; color: #7a866c; text-align: right">{{l.n}}</span><span style="white-space: pre">{{l.t}}</span></div></sc-for>
+</div>
+<div class="m" style="font-size: 12.5px; line-height: 1.75">
+<sc-for list="{{right}}" as="r" hint-placeholder-count="9"><div style="{{r.s}}"><span style="width: 32px; flex: none; color: #7a866c; text-align: right">{{r.n}}</span><span style="white-space: pre">{{r.t}}</span></div></sc-for>
+</div>
+</div>
+
+<div style="margin-left: 50%; border: 1px solid #485442; border-radius: 8px; background: #171e18; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 12px; color: #8e9a7c">Comment on line 43 → sent to bonsai as a follow-up</div>
+<label for="rc" style="position: absolute; left: -9999px">Review comment</label>
+<textarea id="rc" rows="2" style="resize: none; border: 1px solid #2a3327; border-radius: 6px; background: #0c0f0c; color: #ebe6d8; font: inherit; padding: 8px">Use saturating_sub here; expires_at can be below CLOCK_SKEW in tests.</textarea>
+<div style="display: flex; gap: 8px; justify-content: flex-end"><button style="height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid #485442; background: none; color: #bac0a8">Cancel</button><button style="height: 30px; padding: 0 12px; border-radius: 6px; border: 0; background: #80b66c; color: #0c0f0c; font-weight: 600">Ask for change</button></div>
+</div>
+</main>
+
+<aside aria-label="Completion report" style="flex: 1 1 300px; max-width: 340px; border-left: 1px solid #2a3327; background: #121812; padding: 16px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; justify-content: space-between; align-items: baseline"><span style="font-weight: 600">Completion report</span><span class="m" style="font-size: 12px; color: #80ac84">verified</span></div>
+<div style="font-size: 12px; color: #8e9a7c; line-height: 1.5">Built from bonsai's ledgers, not the model's summary.</div>
+<sc-for list="{{evidence}}" as="e" hint-placeholder-count="5">
+<div style="display: flex; gap: 10px; line-height: 1.45"><span class="m" style="{{e.c}}">{{e.i}}</span><div><div>{{e.t}}</div><div class="m" style="font-size: 11.5px; color: #8e9a7c">{{e.d}}</div></div></div>
+</sc-for>
+<div style="border-top: 1px solid #2a3327; padding-top: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13px">
+<div style="display: flex; justify-content: space-between"><span style="color: #bac0a8">Permissions</span><span class="m">3 asked · 3 allowed</span></div>
+<div style="display: flex; justify-content: space-between"><span style="color: #bac0a8">Sandbox</span><span class="m">write-confined · no net</span></div>
+<div style="display: flex; justify-content: space-between"><span style="color: #bac0a8">Self-review</span><span class="m" style="color: #80ac84">passed</span></div>
+</div>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":960}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const row = (k) => 'display:flex;gap:12px;padding:0 10px;' + (k === '-' ? 'background:#40241e;color:#ec9680' : k === '+' ? 'background:#1e3a26;color:#98cc91' : k === 'x' ? 'background:#0f130f' : 'color:#bac0a8');
+    const L = [['38','pub fn needs_refresh(',' '],['39','    token: &Token,',' '],['40','    clock: &dyn Clock,',' '],['41',') -> bool {',' '],['42','    let now = clock.now();',' '],['43','    if token.expires_at < now + CLOCK_SKEW {','-'],['','','x'],['','','x'],['44','        return true;',' '],['45','    }',' '],['46','    false',' ']];
+    const R = [['38','pub fn needs_refresh(',' '],['39','    token: &Token,',' '],['40','    clock: &dyn Clock,',' '],['41',') -> bool {',' '],['42','    let now = clock.now();',' '],['43','    // skew widens the window, never shortens it','+'],['44','    let deadline = token.expires_at - CLOCK_SKEW;','+'],['45','    if now >= deadline {','+'],['46','        return true;',' '],['47','    }',' '],['48','    false',' ']];
+    const map = (a) => a.map(([n, t, k]) => ({ n, t, s: row(k) }));
+    const evidence = [
+      { i: '✓', t: 'cargo test -p auth', d: '48 passed · 0 failed · 6.2 s', ok: 1 },
+      { i: '✓', t: 'Regression test fails before fix', d: 'refresh_respects_skew_window', ok: 1 },
+      { i: '✓', t: 'cargo clippy -D warnings', d: 'clean', ok: 1 },
+      { i: '–', t: 'Integration suite not run', d: 'needs network; sandbox denies it', ok: 0 },
+      { i: '✓', t: 'No writes outside workspace', d: 'write scope: src/auth/**', ok: 1 }
+    ].map((e) => ({ ...e, c: 'width:14px;flex:none;color:' + (e.ok ? '#80ac84' : '#ccb170') }));
+    return { left: map(L), right: map(R), evidence };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>bonsai — Mission control</title>
+<script src="./dc-lite.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0c0f0c}
+a{color:#8db8c4}a:hover{color:#b6d6de}
+.m{font-family:'JetBrains Mono',ui-monospace,monospace}
+button{font:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width: 100%; height: 900px; display: flex; flex-direction: column; background: #0c0f0c; color: #ebe6d8; font-family: Inter, system-ui, sans-serif; font-size: 14px">
+
+<header style="height: 56px; flex: none; display: flex; align-items: center; gap: 20px; padding: 0 20px; border-bottom: 1px solid #2a3327; background: #121812; flex-wrap: wrap">
+<div style="display: flex; align-items: center; gap: 8px; font-weight: 600"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#80b66c" stroke-width="2" aria-hidden="true"><path d="M12 22V12"></path><path d="M12 12c-4 0-7-2-7-6 4 0 7 2 7 6z"></path><path d="M12 14c4 0 7-2 7-6-4 0-7 2-7 6z"></path></svg>bonsai</div>
+<nav aria-label="Workspaces" style="display: flex; gap: 4px">
+<a href="#" style="text-decoration: none; padding: 6px 12px; border-radius: 6px; background: #232b22; color: #ebe6d8">payments-api</a>
+<a href="#" style="text-decoration: none; padding: 6px 12px; border-radius: 6px; color: #bac0a8">bonsai</a>
+<a href="#" style="text-decoration: none; padding: 6px 12px; border-radius: 6px; color: #bac0a8">infra</a>
+</nav>
+<div style="flex: 1"></div>
+<div class="m" style="font-size: 12px; color: #bac0a8">today: 6 runs · 1.9M tok · <span style="color: #ebe6d8">$3.84</span></div>
+<button style="height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid #80b66c; background: #283722; color: #c2de84; font-weight: 500">+ New goal</button>
+</header>
+
+<div style="flex: 1; min-height: 0; display: flex; flex-wrap: wrap">
+
+<aside aria-label="Approvals inbox" style="flex: 1 1 300px; max-width: 340px; border-right: 1px solid #2a3327; background: #121812; padding: 16px; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; justify-content: space-between; align-items: baseline"><span style="font-weight: 600">Needs you</span><span class="m" style="font-size: 12px; color: #ec8c7b">2 pending</span></div>
+
+<div style="border: 1px solid #80b66c; border-radius: 8px; background: #171e18; padding: 12px; display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; justify-content: space-between; font-size: 12px; color: #8e9a7c"><span>fix-auth · bash</span><span class="m">12 s ago</span></div>
+<div class="m" style="font-size: 12.5px; color: #d4b77c; background: #0c0f0c; padding: 6px 8px; border-radius: 4px">cargo test -p auth refresh_</div>
+<div style="display: flex; gap: 6px"><button style="flex: 1; height: 32px; border-radius: 6px; border: 0; background: #80b66c; color: #0c0f0c; font-weight: 600">Allow once</button><button style="height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid #485442; background: none; color: #ec8c7b">Deny</button></div>
+</div>
+
+<div style="border: 1px solid #485442; border-radius: 8px; background: #171e18; padding: 12px; display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; justify-content: space-between; font-size: 12px; color: #8e9a7c"><span>migrate-ledger · question</span><span class="m">3 min ago</span></div>
+<div style="line-height: 1.5">Keep the legacy <span class="m" style="color: #d4b77c">amount_cents</span> column during the migration?</div>
+<div style="display: flex; gap: 6px; flex-wrap: wrap"><button style="height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid #485442; background: none; color: #ebe6d8">Keep, drop in v3</button><button style="height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid #485442; background: none; color: #ebe6d8">Drop now</button></div>
+</div>
+
+<div style="font-size: 12px; color: #8e9a7c; line-height: 1.5">No approve-all. Each answer is bound to its run and consumed once.</div>
+</aside>
+
+<main style="flex: 999 1 640px; min-width: 0; padding: 16px 20px; box-sizing: border-box; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; align-content: start">
+<sc-for list="{{cols}}" as="col" hint-placeholder-count="4">
+<section style="display: flex; flex-direction: column; gap: 10px; min-width: 0">
+<div style="display: flex; justify-content: space-between; align-items: baseline; padding: 0 2px"><span style="{{col.head}}">{{col.title}}</span><span class="m" style="font-size: 12px; color: #8e9a7c">{{col.count}}</span></div>
+<sc-for list="{{col.cards}}" as="k" hint-placeholder-count="2">
+<a href="a2-console-calm.dc.html" style="{{k.box}}">
+<div style="display: flex; justify-content: space-between; gap: 8px"><span style="font-weight: 600">{{k.title}}</span><span class="m" style="font-size: 11.5px; color: #8e9a7c">{{k.time}}</span></div>
+<div style="font-size: 13px; color: #bac0a8; line-height: 1.45">{{k.goal}}</div>
+<div style="height: 4px; border-radius: 2px; background: #232b22; overflow: hidden"><div style="{{k.bar}}"></div></div>
+<div class="m" style="font-size: 11.5px; color: #8e9a7c; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{k.last}}</div>
+<div class="m" style="display: flex; justify-content: space-between; font-size: 11.5px"><span style="color: #bac0a8">{{k.model}}</span><span style="color: #ebe6d8">{{k.cost}}</span></div>
+</a>
+</sc-for>
+</section>
+</sc-for>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const card = (k, c) => ({ ...k,
+      box: 'display:flex;flex-direction:column;gap:8px;text-decoration:none;color:#ebe6d8;padding:12px;border-radius:8px;background:#171e18;border:1px solid ' + (k.hot ? '#80b66c' : '#2a3327'),
+      bar: 'height:100%;width:' + k.pct + '%;background:' + c });
+    const cols = [
+      { title: 'Running', c: '#80b66c', cards: [
+        { title: 'fix-auth', time: '14:02', goal: 'Fix early refresh-token expiry with a regression test', pct: 40, last: '▸ waiting: cargo test -p auth', model: 'claude-sonnet-5-5', cost: '$0.41', hot: true },
+        { title: 'lint-sweep', time: '03:17', goal: 'Clear clippy pedantic warnings in storage/', pct: 65, last: '▸ edit src/storage/sessions.rs', model: 'glm-5', cost: '$0.08' } ] },
+      { title: 'Needs you', c: '#ccb170', cards: [
+        { title: 'migrate-ledger', time: '22:40', goal: 'Move ledger to integer cents with a reversible migration', pct: 55, last: '? question: keep legacy column', model: 'gpt-5.5', cost: '$1.12', hot: true } ] },
+      { title: 'Paused · blocked', c: '#ec8c7b', cards: [
+        { title: 'flaky e2e', time: '41:09', goal: 'Find why checkout e2e fails 1 in 20', pct: 30, last: 'budget-limited · $2.00 cap', model: 'kimi-k2', cost: '$2.00' },
+        { title: 'gemini spike', time: '08:55', goal: 'Prototype a Gemini transport', pct: 20, last: 'paused by you', model: 'claude-sonnet-5-5', cost: '$1.20' } ] },
+      { title: 'Done', c: '#80ac84', cards: [
+        { title: 'refactor storage', time: '1h 12m', goal: 'Split storage/mod.rs by table', pct: 100, last: '✓ verified · 212 tests', model: 'claude-sonnet-5-5', cost: '$2.31' },
+        { title: 'docs pass', time: '18:30', goal: 'Document server SSE reconnect', pct: 100, last: '– partially verified', model: 'glm-5', cost: '$0.14' } ] }
+    ].map((col) => ({ ...col, count: String(col.cards.length),
+      head: 'font-weight:600;color:' + col.c,
+      cards: col.cards.map((k) => card(k, col.c)) }));
+    return { cols };
+  }
+}
+</script>
+</body>
+</html>
