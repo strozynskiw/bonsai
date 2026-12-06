@@ -380,8 +380,23 @@ async fn dispatch(State(api): State<Api>, req: Request) -> Response {
 struct Page {
     after: Option<i64>,
     offset: Option<usize>,
+    /// `tail=true`: the last `limit` entries, for clients that do not know
+    /// the transcript's length yet.
+    #[serde(default)]
+    tail: bool,
     limit: Option<usize>,
 }
+impl Page {
+    /// First transcript entry of the page in a transcript of `total` entries.
+    fn start(&self, total: usize, limit: usize) -> usize {
+        if self.tail {
+            total.saturating_sub(limit)
+        } else {
+            self.offset.unwrap_or(0)
+        }
+    }
+}
+
 fn page(query: Option<&str>) -> Result<Page> {
     let mut page = Page::default();
     for pair in query
@@ -406,6 +421,13 @@ fn page(query: Option<&str>) -> Result<Page> {
                         .parse()
                         .map_err(|_| Failure(StatusCode::BAD_REQUEST, "invalid_page"))?,
                 )
+            }
+            "tail" => {
+                page.tail = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(Failure(StatusCode::BAD_REQUEST, "invalid_page")),
+                }
             }
             "limit" => {
                 page.limit = Some(
@@ -709,13 +731,16 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
         "control"
     };
     authorize(api, id, scope, Some(session)).await?;
-    let saved = api
+    // The summary row is enough to scope the session to this workspace. The
+    // full saved session (context, transcript, replay) can be very large and
+    // is only loaded by the one route that serves it.
+    let summary = api
         .0
         .storage
-        .load_runtime_session_snapshot(sid)
+        .session_summary(sid)
         .await
         .map_err(|_| Failure::internal())?
-        .filter(|s| s.summary.project_path == api.0.root)
+        .filter(|s| s.project_path == api.0.root)
         .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
     if parts.len() == 2 && method == Method::GET {
         let page = page(query.as_deref())?;
@@ -723,12 +748,22 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             && let Ok((snapshot, _)) = controller.subscribe().await
             && snapshot.control.session_id == sid
         {
+            let limit = page.limit.unwrap_or(100);
             return Ok(response(contract::snapshot(
                 &snapshot,
-                page.offset.unwrap_or(0),
-                page.limit.unwrap_or(100),
+                page.start(snapshot.transcript.len(), limit),
+                limit,
             )));
         }
+        let saved = api
+            .0
+            .storage
+            .load_runtime_session_snapshot(sid)
+            .await
+            .map_err(|_| Failure::internal())?
+            .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
+        let limit = page.limit.unwrap_or(100);
+        let start = page.start(saved.transcript.len(), limit);
         let goal = api
             .0
             .storage
@@ -746,7 +781,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             None => None,
         };
         return Ok(response(
-            json!({"session_id":session,"state":"unloaded","pending":[],"transcript":saved.transcript.iter().skip(page.offset.unwrap_or(0)).take(page.limit.unwrap_or(100)).collect::<Vec<_>>(),"total":saved.transcript.len(),"plan":saved.plan,"todos":saved.todos,"goal":goal,"goal_elapsed_ms":goal_elapsed_ms,"usage":{"prompt_tokens":saved.summary.prompt_token_count,"completion_tokens":saved.summary.completion_token_count,"cost_micros":saved.summary.cost_micros}}),
+            json!({"session_id":session,"state":"unloaded","pending":[],"transcript":saved.transcript.iter().skip(start).take(limit).collect::<Vec<_>>(),"total":saved.transcript.len(),"offset":start,"plan":saved.plan,"todos":saved.todos,"goal":goal,"goal_elapsed_ms":goal_elapsed_ms,"usage":{"prompt_tokens":saved.summary.prompt_token_count,"completion_tokens":saved.summary.completion_token_count,"cost_micros":saved.summary.cost_micros}}),
         ));
     }
     if parts.len() == 3 && parts[2] == "goal" && method == Method::GET {
@@ -799,9 +834,9 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             admit(api, id, "model", session, &input.request_id, &content).await?;
             authorize(api, id, "control", Some(session)).await?;
             let current = SessionRunSelection {
-                provider_id: saved.summary.provider_id,
-                model: saved.summary.model,
-                reasoning: saved.summary.reasoning,
+                provider_id: summary.provider_id,
+                model: summary.model,
+                reasoning: summary.reasoning,
             };
             if current.provider_id != next.provider_id || current.model != next.model {
                 switch_model(api, sid, &current, &next).await?;
@@ -884,9 +919,9 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                 // Loading never cancels another session's work: only idle
                 // sessions are released to make room.
                 let selection = SessionRunSelection {
-                    provider_id: saved.summary.provider_id,
-                    model: saved.summary.model,
-                    reasoning: saved.summary.reasoning,
+                    provider_id: summary.provider_id,
+                    model: summary.model,
+                    reasoning: summary.reasoning,
                 };
                 api.0
                     .pool
@@ -1167,10 +1202,15 @@ async fn stream(api: &Api, id: &Identity, sid: SessionId, headers: &HeaderMap) -
                 json!({"reason":"cursor_unavailable"}),
             ));
         }
+        let offset = contract::tail_offset(
+            &snapshot.transcript,
+            contract::SNAPSHOT_ENTRIES,
+            contract::SNAPSHOT_BYTES,
+        );
         initial.push_back((
             "snapshot",
             snapshot.watermark,
-            contract::snapshot(&snapshot, 0, snapshot.transcript.len()),
+            contract::snapshot(&snapshot, offset, snapshot.transcript.len()),
         ));
     }
     struct StreamState {
@@ -1242,7 +1282,7 @@ async fn stream(api: &Api, id: &Identity, sid: SessionId, headers: &HeaderMap) -
                 Ok::<_, std::convert::Infallible>(
                     Event::default()
                         .event("reset")
-                        .data("{\"reason\":\"event_too_large\"}"),
+                        .data("{\"reason\":\"event_too_large\",\"resync_required\":true}"),
                 ),
                 s,
             ));

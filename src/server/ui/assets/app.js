@@ -7,7 +7,7 @@ import { fillModelSelect, parseChoice } from './models.js';
 import { Palette, buildCommands } from './palette.js';
 import { ReviewView, collectChanges, composeMessage } from './review.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt, stepSession } from './route.js';
-import { applyEvent, applySnapshot, emptySession, isRunning, recordAnswer } from './store.js';
+import { applyEvent, applySnapshot, emptySession, isRunning, prependTranscript, recordAnswer } from './store.js';
 import { answeredLine, el, formatCost, formatTokens, renderContext, renderPending, renderTranscript, sessionMeta, sessionTitle } from './view.js';
 
 const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
@@ -71,6 +71,7 @@ const state = {
   stopping: false,
   /** 'live' | 'reconnecting' | 'updated' (SPEC §4.6). */
   link: 'live',
+  loadingEarlier: false,
   /** @type {ReturnType<typeof setTimeout>|undefined} */ linkTimer: undefined,
   /** Last `GET /autonomy` answer. @type {any} */ autonomy: null,
   /** How many agents the server runs at once (from the session list). */ agentLimit: 1,
@@ -117,7 +118,10 @@ function render() {
   dom.usage.textContent = s ? `${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tok · ${formatCost(s.usage.cost_micros)}` : '';
   const atBottom = dom.transcript.scrollHeight - dom.transcript.scrollTop - dom.transcript.clientHeight < 40;
   if (s) {
-    renderTranscript(dom.transcript, s.items, state.cache);
+    const earlier = s.offset > 0
+      ? [{ key: 'earlier', kind: 'earlier', version: `${s.offset}:${state.loadingEarlier}`, count: s.offset, loading: state.loadingEarlier }]
+      : [];
+    renderTranscript(dom.transcript, earlier.length ? [...earlier, ...s.items] : s.items, state.cache);
   } else {
     state.cache.clear();
     dom.transcript.replaceChildren(el('div', 'empty', 'Pick a session or start a new one.'));
@@ -345,7 +349,7 @@ async function select(id) {
   } catch (e) {
     if (!(e instanceof ApiError) || e.status !== 409) throw e;
     state.readOnly = true;
-    state.session = applySnapshot(state.session, await state.api.session(id, 0, 100));
+    state.session = applySnapshot(state.session, await state.api.sessionTail(id));
     setConn(
       e.code === 'agents_busy'
         ? 'Every agent slot is working; showing a read-only snapshot until one is free'
@@ -355,6 +359,31 @@ async function select(id) {
     return;
   }
   stream(id);
+}
+
+/** Pages the next 100 older transcript entries in, keeping the reader's place. */
+async function loadEarlier() {
+  const s = state.session;
+  if (!s || s.offset <= 0 || state.loadingEarlier) return;
+  state.loadingEarlier = true;
+  schedule();
+  try {
+    const limit = Math.min(100, s.offset);
+    const start = s.offset - limit;
+    const page = await state.api.session(s.id, start, limit);
+    if (state.session !== s) return;
+    const height = dom.transcript.scrollHeight;
+    const top = dom.transcript.scrollTop;
+    prependTranscript(s, page.transcript ?? [], start);
+    state.loadingEarlier = false;
+    render();
+    dom.transcript.scrollTop = top + (dom.transcript.scrollHeight - height);
+  } catch (e) {
+    setConn(`Could not load earlier messages: ${e.code ?? e.message}`);
+  } finally {
+    state.loadingEarlier = false;
+    schedule();
+  }
 }
 
 async function stream(id) {
@@ -993,6 +1022,7 @@ function wire() {
   });
   dom.transcript.addEventListener('click', (e) => {
     if (/** @type {Element} */ (e.target).closest('.open-review')) openReview(null);
+    if (/** @type {Element} */ (e.target).closest('.load-earlier')) loadEarlier();
   });
   dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';
   dom.paletteOpen.addEventListener('click', openPalette);

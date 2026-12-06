@@ -67,6 +67,8 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .session .meta-field.attention { color: var(--attention); }
 .show-older { border: 0; background: none; color: var(--meta); font-size: 12.5px; padding: 4px 8px 4px 24px; cursor: pointer; }
 .show-older:hover { color: var(--text); }
+.load-earlier { display: block; margin: 0 auto 18px; border: 1px solid var(--border); border-radius: 6px; background: none; color: var(--meta); font-size: 12.5px; padding: 5px 12px; cursor: pointer; }
+.load-earlier:hover:not(:disabled) { color: var(--text); border-color: var(--text-2); }
 .empty-list { padding: 4px 8px 4px 24px; }
 .dot { width: 6px; height: 6px; border-radius: 3px; flex: none; }
 .dot.running { background: var(--accent); }

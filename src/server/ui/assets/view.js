@@ -125,6 +125,12 @@ function renderReads(item) {
 
 function renderItem(item) {
   switch (item.kind) {
+    case 'earlier': {
+      const button = el('button', 'load-earlier', item.loading ? 'Loading…' : `Show earlier messages (${item.count} more)`);
+      button.type = 'button';
+      button.disabled = item.loading;
+      return button;
+    }
     case 'reads':
       return renderReads(item);
     case 'answered':

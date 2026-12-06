@@ -189,9 +189,75 @@ pub(crate) fn snapshot(
         "plan":s.plan,"todos":s.todos,"goal":s.goal,"goal_elapsed_ms":s.goal_elapsed_ms,"budget":s.budget,"usage":{"prompt_tokens":s.usage.0,"completion_tokens":s.usage.1,"cost_micros":s.usage.2}})
 }
 
+/// Newest transcript entries a stream snapshot carries.
+pub(crate) const SNAPSHOT_ENTRIES: usize = 200;
+/// Serialized bytes of transcript a stream snapshot carries: well under the
+/// 8 MiB SSE payload bound, and quick to build even in a debug server.
+pub(crate) const SNAPSHOT_BYTES: usize = 1024 * 1024;
+/// A single newest entry is still sent when it is at most this large.
+const SNAPSHOT_SINGLE_BYTES: usize = 6 * 1024 * 1024;
+
+/// Where a stream snapshot's transcript page starts: the newest entries
+/// that fit in `budget` serialized bytes, at most `max` of them. Older
+/// entries are paged in with `GET /sessions/{id}?offset=&limit=`. Sending
+/// whole transcripts made long sessions exceed the SSE payload bound, and
+/// the stream reset and reconnected forever.
+pub(crate) fn tail_offset<T: serde::Serialize>(
+    transcript: &[T],
+    max: usize,
+    budget: usize,
+) -> usize {
+    let mut used = 0usize;
+    let mut start = transcript.len();
+    for (index, entry) in transcript.iter().enumerate().rev() {
+        if transcript.len() - index > max {
+            break;
+        }
+        let size = serde_json::to_vec(entry).map_or(usize::MAX, |bytes| bytes.len());
+        let first = start == transcript.len();
+        if used.saturating_add(size) > budget && !(first && size <= SNAPSHOT_SINGLE_BYTES) {
+            break;
+        }
+        used = used.saturating_add(size);
+        start = index;
+    }
+    start
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn stream_snapshots_carry_only_the_newest_entries_that_fit() {
+        let small: Vec<String> = (0..500).map(|i| format!("entry {i}")).collect();
+        assert_eq!(tail_offset(&small, SNAPSHOT_ENTRIES, SNAPSHOT_BYTES), 300);
+        assert_eq!(
+            tail_offset(&small[..10], SNAPSHOT_ENTRIES, SNAPSHOT_BYTES),
+            0
+        );
+        let empty: Vec<String> = Vec::new();
+        assert_eq!(tail_offset(&empty, SNAPSHOT_ENTRIES, SNAPSHOT_BYTES), 0);
+
+        // Bulky tool output: only what fits in the byte budget.
+        let bulky: Vec<String> = (0..40).map(|_| "x".repeat(100 * 1024)).collect();
+        let start = tail_offset(&bulky, SNAPSHOT_ENTRIES, SNAPSHOT_BYTES);
+        assert_eq!(bulky.len() - start, 10);
+
+        // One huge newest entry is still shown when it fits the hard bound...
+        let mut huge = small.clone();
+        huge.push("y".repeat(3 * 1024 * 1024));
+        assert_eq!(
+            tail_offset(&huge, SNAPSHOT_ENTRIES, SNAPSHOT_BYTES),
+            huge.len() - 1
+        );
+        // ...and left to paging when it does not.
+        huge.push("z".repeat(7 * 1024 * 1024));
+        assert_eq!(
+            tail_offset(&huge, SNAPSHOT_ENTRIES, SNAPSHOT_BYTES),
+            huge.len()
+        );
+    }
 
     #[test]
     fn published_contract_fixtures_match_real_projections_and_decisions() {

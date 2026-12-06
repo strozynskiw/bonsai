@@ -65,6 +65,11 @@ export class Api {
     return this.#call('GET', `/sessions/${id}?offset=${offset}&limit=${limit}`);
   }
 
+  /** The newest `limit` transcript entries. @param {number} id */
+  sessionTail(id, limit = 100) {
+    return this.#call('GET', `/sessions/${id}?tail=true&limit=${limit}`);
+  }
+
   /** @param {{provider_id: string, model: string}|null} [selection] the server's default when omitted */
   createSession(selection = null) {
     return this.#call('POST', '/sessions', { request_id: requestId(), ...(selection ?? {}) });

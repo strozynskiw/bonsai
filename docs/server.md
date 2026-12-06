@@ -280,7 +280,10 @@ example is the `tool_result` entry in
 ## SSE, persistence and bounds
 
 First connection sends a consistent snapshot with watermark, then ordered newer
-events. Keep Last-Event-ID opaque: it includes process epoch, sink/load generation
+events. The snapshot's `transcript` is the newest entries that fit 1 MiB and 200
+entries; `offset` is where they start in the full transcript (`total` entries).
+Page older entries with `GET /sessions/{id}?offset=&limit=`, or the newest with
+`?tail=true&limit=`, so long sessions never exceed the SSE payload bound. Keep Last-Event-ID opaque: it includes process epoch, sink/load generation
 and sequence. Reconnect with that header. Valid cursors replay within a bounded
 in-memory window; gaps, replacement sink or restart cause explicit reset + snapshot.
 Heartbeat/reset do not advance the event cursor. A resync-required reset ends a
@@ -292,8 +295,9 @@ Body 1 MiB; pages ≤100; SSE clients 8; replay ≤1000 events/8 MiB;
 download ≤64 MiB; requests 30 s; shutdown 30 s; concurrent requests 32;
 request rate 120/s (process-wide fixed window); blocked SSE handoff 5 s.
 Oversize/overload yields 413/429 or explicit resync, not an unbounded queue.
-Existing cumulative session/child budgets still apply. Large snapshots exceeding
-the SSE payload bound require paginated GET; never treat reset as complete history.
+Existing cumulative session/child budgets still apply. A single event over the
+SSE payload bound ends the stream with `reset` `{reason: "event_too_large",
+resync_required: true}`; never treat reset as complete history.
 
 Artifacts are immutable private copies with opaque ID, hash and size. Only trusted
 backend qualification can publish; no filesystem browsing or model/HTTP arbitrary

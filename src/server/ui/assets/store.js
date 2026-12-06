@@ -21,6 +21,9 @@ export function emptySession(id) {
     /** @type {Map<string, {added: number, removed: number}>} */ files: new Map(),
     seq: 0,
     attemptStart: 0,
+    // Index of the first durable transcript entry shown. Long sessions
+    // arrive as their newest entries; older ones are paged in on request.
+    offset: 0,
   };
 }
 
@@ -34,8 +37,28 @@ export function applySnapshot(session, snap) {
   next.goal = snap.goal ?? null;
   next.goalElapsedMs = snap.goal_elapsed_ms ?? null;
   next.usage = snap.usage ?? next.usage;
+  next.offset = snap.offset ?? 0;
   for (const entry of snap.transcript ?? []) fromTranscript(next, entry);
   return next;
+}
+
+/**
+ * Puts an older page of the durable transcript in front of what is shown.
+ * @param {ReturnType<typeof emptySession>} session
+ * @param {any[]} entries the page, oldest first
+ * @param {number} offset index of the page's first entry
+ */
+export function prependTranscript(session, entries, offset) {
+  const older = emptySession(session.id);
+  older.seq = session.seq;
+  for (const entry of entries) fromTranscript(older, entry);
+  session.items = older.items.concat(session.items);
+  session.seq = older.seq;
+  for (const [path, count] of older.files) {
+    const known = session.files.get(path);
+    session.files.set(path, known ? { added: known.added + count.added, removed: known.removed + count.removed } : count);
+  }
+  session.offset = offset;
 }
 
 function push(session, kind, data) {
