@@ -5,6 +5,7 @@ on:
     branches: [ "master" ]
   pull_request:
     branches: [ "master" ]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -50,6 +51,63 @@ jobs:
       run: cargo test --locked --manifest-path desktop/Cargo.toml
     - name: Test desktop release scripts
       run: python3 scripts/test_desktop_release.py
+
+  web-ui:
+    name: Web UI checks
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - name: Check verifier shell syntax
+      run: bash -n .agents/skills/verifier-web/web.sh .agents/skills/verifier-web/checks/run.sh scripts/desktop.sh
+    - name: Check UI modules
+      run: .agents/skills/verifier-web/checks/run.sh
+
+  # A macOS build of the CLI and the desktop app from master, for trying the
+  # newest UI without a release: scripts/desktop.sh install --from-ci
+  desktop-preview:
+    name: Desktop preview (macOS)
+    if: github.event_name != 'pull_request'
+    needs: [ci, desktop, web-ui]
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+    - uses: actions/checkout@v7
+    - name: Cache the Tauri CLI
+      id: tauri-cli
+      uses: actions/cache@v4
+      with:
+        path: ~/.cargo/bin/cargo-tauri
+        key: tauri-cli-2-${{ runner.os }}-${{ runner.arch }}
+    - name: Install the Tauri CLI
+      if: steps.tauri-cli.outputs.cache-hit != 'true'
+      run: cargo install tauri-cli --version '^2' --locked
+    - name: Build the CLI
+      run: cargo build --release --locked
+    - name: Build the app
+      working-directory: desktop
+      run: cargo tauri build --ci --bundles app -- --locked
+    - name: Package
+      run: |
+        set -euo pipefail
+        name=bonsai-desktop-preview-aarch64-apple-darwin
+        mkdir -p preview
+        ditto desktop/target/release/bundle/macos/Bonsai.app preview/Bonsai.app
+        cp target/release/bonsai preview/bonsai
+        git rev-parse HEAD > preview/COMMIT
+        # A tarball inside the artifact keeps the executable bits.
+        tar -czf "$name.tar.gz" -C preview .
+        echo "NAME=$name" >> "$GITHUB_ENV"
+    - name: Upload
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ env.NAME }}
+        path: ${{ env.NAME }}.tar.gz
+        if-no-files-found: error
+        retention-days: 14
 
   tui-isolation:
     name: TUI isolation

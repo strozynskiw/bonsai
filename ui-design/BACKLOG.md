@@ -21,7 +21,7 @@ Build, run and verify with the `verifier-web` skill
 | 0 | [Unknown cost shows as a negative amount](#0-unknown-cost-shows-as-a-negative-amount) | server, ui | S | P1 |
 | 1 | [Continue a busy-checkout session in its own worktree](#1-continue-a-busy-checkout-session-in-its-own-worktree) | server, ui | M | P1 |
 | 2 | [Preview a worktree before landing it](#2-preview-a-worktree-before-landing-it) | server, ui | M | P1 |
-| 3 | [Run the UI checks in CI](#3-run-the-ui-checks-in-ci) | ci | S | P1 |
+| 3 | ~~[Run the UI checks in CI](#3-run-the-ui-checks-in-ci)~~ (done: `web-ui` job) | ci | S | — |
 | 4 | [Check the embedded module graph in a test](#4-check-the-embedded-module-graph-in-a-test) | server | S | P1 |
 | 5 | [Investigate "Completion report · failed" on read-only answers](#5-investigate-completion-report--failed-on-read-only-answers) | agent | S | P1 |
 | 6 | [Choose isolation, mode and autonomy for a new agent](#6-choose-isolation-mode-and-autonomy-for-a-new-agent) | server, ui | M | P2 |
@@ -125,6 +125,9 @@ refused and leaves only a message.
 - A node check covers the button state.
 
 ## 3. Run the UI checks in CI
+
+**Done:** the `web-ui` job in `.github/workflows/rust.yml` runs
+`checks/run.sh` on every push and pull request.
 
 **Why:** The UI's pure modules are checked by `node` scripts that live in the
 `verifier-web` skill (`checks/*.mjs`). CI never runs them, so a regression
