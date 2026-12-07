@@ -41,6 +41,9 @@ desktop app, or headless command.
 
 ## Install
 
+These methods install the agent CLI, including the browser UI. For the native
+desktop app and its matching CLI, follow the [UI instructions](#ui) below.
+
 ### Homebrew
 
 ```sh
@@ -64,17 +67,147 @@ cargo install --git https://github.com/strozynskiw/bonsai.git --locked bonsai
 Prebuilt releases support macOS 13+ and Ubuntu 22.04+ on Apple Silicon,
 x86-64, and Linux arm64 where applicable.
 
-### Desktop app and web UI (preview)
+## UI
 
-`bonsai web` opens the built-in web UI in your browser; `bonsai ui` opens the
-current folder in the desktop app, which installs separately:
+Bonsai offers a **desktop app** (`bonsai ui`) and a **browser UI**
+(`bonsai web`). Both run the agent locally and share the terminal UI's
+provider settings, sessions, and history. The browser UI is included in the
+CLI; the native desktop app is a separate executable.
+
+From a Bonsai checkout with the prerequisites below installed:
+
+| Goal | Command |
+| --- | --- |
+| Build and launch the optimized GUI | `cargo run --release ui` |
+| Build and install the optimized GUI + agent | `scripts/desktop.sh install` |
+
+### Install the optimized desktop app and agent
+
+This is the source-install workflow for macOS and Linux. It builds and
+installs **both products in release mode**, ready to use from any project.
+
+**1. Install build prerequisites.** You need current stable Rust/Cargo,
+Git, and a C compiler/linker. There is no separate Node.js or npm build step.
+Install Rust with [rustup](https://rustup.rs/) if Cargo is not available yet.
+
+On **macOS**, install the Xcode Command Line Tools if needed:
 
 ```sh
-brew install --cask strozynskiw/bonsai/bonsai-desktop
+xcode-select --install
 ```
 
-Both use the installed CLI as their engine. Downloads for macOS and Linux,
-updates and build steps are in [docs/desktop.md](docs/desktop.md).
+On **Debian/Ubuntu Linux**, install the native GUI libraries and build tools:
+
+```sh
+sudo apt update
+sudo apt install build-essential git pkg-config curl wget file libxdo-dev \
+  libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+  librsvg2-dev patchelf
+```
+
+The Linux desktop app needs a graphical X11 or Wayland session. See the
+[Linux guide](docs/desktop.md#linux-prerequisites) for distribution details.
+
+**2. Clone the repository and install both products.** If you already have
+the checkout, skip the first two commands and run the installer from its root:
+
+```sh
+git clone https://github.com/strozynskiw/bonsai.git
+cd bonsai
+scripts/desktop.sh install
+```
+
+The installer builds the optimized agent and GUI with locked dependencies,
+and installs the pinned Tauri build tool automatically when needed. The first
+release build can take several minutes; later builds reuse compiled dependencies.
+
+| Installed component | Location |
+| --- | --- |
+| Agent CLI, including browser UI | `~/.local/bin/bonsai` |
+| macOS desktop app | `~/Applications/Bonsai.app`, or `/Applications/Bonsai.app` when replacing an existing copy there |
+| Linux desktop app | `~/.local/bin/bonsai-desktop`, with an application menu entry |
+
+Linux source installs use the system WebKitGTK libraries and do not need
+FUSE. Installed copies run without Rust or the source checkout.
+
+**3. Put the installed CLI on your PATH.** Run this in the current terminal,
+and add the same line to your shell startup file (`~/.zshrc` or `~/.bashrc`)
+so it also applies to new terminals:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+command -v bonsai
+bonsai --version
+```
+
+`command -v bonsai` should show the copy in your home directory's
+`.local/bin`. Installation paths can be overridden with `BONSAI_INSTALL_DIR`
+and, on macOS, `BONSAI_APP_DIR`; see the [desktop guide](docs/desktop.md).
+
+### Open a project and work in the UI
+
+Start in the project you want the agent to work on. Run the terminal UI once
+to complete provider/model authorization, exit it, then open the desktop app:
+
+```sh
+cd /path/to/your-project
+bonsai       # first run: complete provider setup, then exit
+bonsai ui    # open this project in the desktop app
+```
+
+To use the browser UI in that project instead:
+
+```sh
+bonsai web
+```
+
+The browser opens through a one-time sign-in link. Keep that terminal running;
+press `Ctrl+C` to stop the browser UI's server. The installed desktop app runs
+independently of the terminal; closing a workspace window stops its server.
+You can also open the desktop app from the macOS Applications folder or the
+Linux application menu and choose a project folder.
+
+In either UI:
+
+1. In **Mission control**, describe a task under **New agent**.
+2. Choose **Code** to make changes or **Plan** to draft a plan, select the
+   model and isolation mode, and start with **Ask** approval level.
+3. Click **Start** and open the agent's session to follow its work and send
+   follow-up instructions. More agents can run or queue alongside it.
+4. Answer permission prompts in **Needs you** and review the resulting diffs.
+   For agents in isolated worktrees, choose **Merge**, **Keep branch**, or
+   **Discard** when their work is finished.
+
+### Build and run the optimized GUI without installing
+
+After installing the prerequisites above, work from the Bonsai checkout.
+For first-time provider setup, run `cargo run --release` once and exit the
+terminal UI. Then build and launch the GUI:
+
+```sh
+cargo run --release ui
+```
+
+This builds the optimized CLI **and** desktop app, then opens the checkout
+folder in that GUI. It runs in the foreground; `Ctrl+C` stops it. To use the
+optimized browser UI from the checkout, run `cargo run --release web`.
+
+For faster optimized rebuilds while developing on another project, use
+`scripts/desktop.sh dev --fast /path/to/your-project`. See
+[Development](#development) for debug builds and checks.
+
+### Update a source installation
+
+From your Bonsai checkout:
+
+```sh
+git pull --ff-only
+scripts/desktop.sh install
+```
+
+Re-run the installer after your own Rust or UI changes too: the UI assets
+are compiled into the CLI. For prebuilt downloads, Homebrew desktop installs,
+native bundles, and platform notes, see [docs/desktop.md](docs/desktop.md).
 
 ## Get started
 
@@ -179,6 +312,8 @@ The documentation source also lives in [`docs/`](docs/README.md).
 
 ## Development
 
+For an optimized desktop app and agent installation, use the [UI guide](#ui).
+
 Requires current stable Rust/Cargo, Git, and a C compiler/linker (on macOS,
 install the Xcode Command Line Tools with `xcode-select --install`). The web
 UI is embedded in the Rust binary; it needs no Node.js or frontend build step.
@@ -194,7 +329,6 @@ Run the checkout without installing it:
 ```sh
 cargo run --locked            # terminal UI
 cargo run --locked -- web     # browser UI
-cargo run --release ui        # builds and starts the optimized CLI + GUI
 cargo run --locked -- ui      # debug CLI + GUI for faster recompilation
 ```
 
@@ -213,7 +347,7 @@ Add `--fast` before the project path for an optimized, incremental development
 build. Re-run after changing Rust or the embedded UI assets; there is no hot
 reload. Desktop builds also need the [native prerequisites](docs/desktop.md#build-from-source).
 
-### Install this checkout locally
+### Install the development CLI only
 
 Install an optimized development CLI, including its web UI:
 
@@ -227,22 +361,8 @@ directory is on `PATH`. Re-run the install command to pick up local changes.
 Omit `--profile fast` for the standard release build, or use `--debug` for a
 debug installation. `--force` replaces an earlier Cargo-installed copy.
 
-To build and install the native desktop app and its matching CLI:
-
-```sh
-scripts/desktop.sh install
-export PATH="$HOME/.local/bin:$PATH"   # add to your shell config once
-bonsai ui
-```
-
-That helper puts the CLI in `~/.local/bin` (override with
-`BONSAI_INSTALL_DIR`) and keeps the previous CLI as `bonsai.previous`. Put
-that directory first on `PATH` when using this installation. It builds both
-release binaries and installs the Tauri build tool automatically if needed.
-Installed copies run without Rust or the source checkout. Linux installs
-include an application menu entry and use the system WebKitGTK libraries.
-On macOS, `BONSAI_APP_DIR` overrides the app installation directory. App locations
-and platform prerequisites are covered in the [desktop guide](docs/desktop.md).
+To install the optimized desktop app and CLI together, follow
+[Install the optimized desktop app and agent](#install-the-optimized-desktop-app-and-agent).
 
 ### Checks
 
