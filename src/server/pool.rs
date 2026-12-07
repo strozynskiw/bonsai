@@ -80,6 +80,7 @@ struct Slot {
     controller: Arc<Controller>,
     /// `None`: the session runs in the workspace itself.
     workspace: Option<RecoveryWorkspace>,
+    _checkout_lock: Option<std::fs::File>,
     used: u64,
 }
 
@@ -239,10 +240,23 @@ impl AgentPool {
         if let Some(controller) = self.get(id) {
             return Ok(controller.resume(id, selection).await?);
         }
-        let placement = self.place(id).await?;
+        let mut placement = self.place(id).await?;
         if self.slots().len() >= self.limit && !self.evict_idle().await {
             return Err(PoolError::Full);
         }
+        let checkout_lock = if matches!(placement, Placement::Checkout) {
+            match crate::recovery::try_checkout_lock(&self.storage, &self.root).await? {
+                crate::recovery::CheckoutLock::Owned(guard) => Some(guard),
+                crate::recovery::CheckoutLock::Unmanaged => None,
+                crate::recovery::CheckoutLock::Busy if self.is_fresh(id).await? => {
+                    placement = Placement::NewWorktree;
+                    None
+                }
+                crate::recovery::CheckoutLock::Busy => return Err(PoolError::CheckoutBusy),
+            }
+        } else {
+            None
+        };
         let workspace = match placement {
             Placement::Checkout => None,
             Placement::Existing(point) => {
@@ -271,6 +285,7 @@ impl AgentPool {
             Slot {
                 controller,
                 workspace,
+                _checkout_lock: checkout_lock,
                 used,
             },
         );

@@ -3014,9 +3014,16 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
     )
     .await;
     if let Some(recovery_id) = recovery_id.as_ref() {
-        storage
-            .attach_recovery_session(recovery_id, current_session_id)
-            .await?;
+        if storage
+            .recovery_point(recovery_id)
+            .await?
+            .session_id
+            .is_none()
+        {
+            storage
+                .attach_recovery_session(recovery_id, current_session_id)
+                .await?;
+        }
         app.reduce(AppAction::Agent(UiEvent::Status(format!(
             "Recovery {recovery_id}: isolated worktree; finish with `bonsai recovery inspect {recovery_id}`."
         ))));

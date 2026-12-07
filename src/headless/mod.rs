@@ -514,13 +514,24 @@ async fn run_with_recovery(
     // init_headless_tracing; the persisted preference just opens the gate.
     crate::logging::set_support_log_enabled(storage.support_log_enabled().await.unwrap_or(false));
     let source_path = std::env::current_dir().context("Failed to determine current directory")?;
-    let mut recovery = match reopen_resumed_recovery(&storage, &source_path, &config, autonomy)
-        .await?
-    {
+    let mut mode = config.isolation;
+    let mut _checkout_lock = None;
+    let mut recovery = match reopen_resumed_recovery(&storage, &source_path, &config).await? {
         Some(workspace) => Some(workspace),
         None => {
-            RecoveryWorkspace::prepare(storage.clone(), &source_path, config.isolation, autonomy)
-                .await?
+            if mode != crate::recovery::RecoveryMode::Off && !mode.should_isolate(autonomy) {
+                match crate::recovery::try_checkout_lock(&storage, &source_path).await? {
+                    crate::recovery::CheckoutLock::Owned(guard) => _checkout_lock = Some(guard),
+                    crate::recovery::CheckoutLock::Unmanaged => {}
+                    crate::recovery::CheckoutLock::Busy if config.resume.is_none() => {
+                        mode = crate::recovery::RecoveryMode::Worktree;
+                    }
+                    crate::recovery::CheckoutLock::Busy => {
+                        return Err(anyhow::anyhow!("Another Bonsai session is using this checkout. Finish it before resuming checkout history.").into());
+                    }
+                }
+            }
+            RecoveryWorkspace::prepare(storage.clone(), &source_path, mode, autonomy).await?
         }
     };
     if let Some(workspace) = recovery.as_ref() {
@@ -576,12 +587,11 @@ async fn reopen_resumed_recovery(
     storage: &Storage,
     source_path: &std::path::Path,
     config: &HeadlessConfig,
-    autonomy: ApprovalLevel,
 ) -> Result<Option<RecoveryWorkspace>, HeadlessError> {
     let Some(target) = config.resume else {
         return Ok(None);
     };
-    if !config.isolation.should_isolate(autonomy) {
+    if config.isolation == crate::recovery::RecoveryMode::Off {
         return Ok(None);
     }
     let session_id = match target {

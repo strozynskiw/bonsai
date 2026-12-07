@@ -1307,6 +1307,40 @@ pub(in crate::tui) async fn resume_session(
         );
         return Ok(());
     }
+    let expected_worktree = crate::recovery::RecoveryWorkspace::session_point(
+        deps.storage,
+        deps.project_root,
+        session_id,
+    )
+    .await?
+    .and_then(|point| {
+        let relative = point
+            .project_path
+            .strip_prefix(&point.repository_path)
+            .ok()?;
+        point.worktree_path.as_ref().map(|path| path.join(relative))
+    });
+    let execution_root = expected_worktree.as_deref().unwrap_or(deps.project_root);
+    if (expected_worktree.is_some()
+        || crate::recovery::RecoveryWorkspace::session_point(
+            deps.storage,
+            deps.project_root,
+            *state.current_session_id,
+        )
+        .await?
+        .is_some())
+        && crate::storage::canonical_project_path(execution_root)
+            != crate::storage::canonical_project_path(&app.project_root)
+    {
+        push_command_message(
+            app,
+            CommandOutputKind::Error,
+            &format!(
+                "Session #{session_id} uses a different checkout. Run bonsai --continue {session_id} from the project directory."
+            ),
+        );
+        return Ok(());
+    }
     if deps.storage.is_session_live(session_id).await? {
         push_command_message(
             app,

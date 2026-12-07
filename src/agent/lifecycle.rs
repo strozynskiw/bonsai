@@ -61,7 +61,6 @@ impl Agent {
         self.caches.last_sent_prompt_estimate = None;
         self.caches.last_perf_report = None;
         self.caches.previous_request_body = None;
-        self.run_start_dirty_paths = None;
         self.rebuild_project_system_context();
     }
 

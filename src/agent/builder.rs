@@ -260,7 +260,6 @@ impl Agent {
             },
             project_root: builder.project_root,
             refresh_volatile: false,
-            run_start_dirty_paths: None,
             usage: SessionUsage::default(),
             timing: Arc::new(crate::timing::TimingLedger::system(
                 crate::timing::TimingPolicy::from_env(),

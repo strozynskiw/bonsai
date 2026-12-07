@@ -20,6 +20,7 @@ use agent_client_protocol::v1::schema::{McpServer, SessionId as AcpSessionId};
 use agent_client_protocol::{Error, ErrorCode};
 use tokio::sync::Mutex;
 
+use crate::recovery::{CheckoutLock, RecoveryMode, RecoveryWorkspace, try_checkout_lock};
 use crate::resource::command::CommandRegistry;
 use crate::server::controller::{ClaimError, Controller};
 use crate::storage::{SessionId, SessionRunSelection, Storage};
@@ -57,6 +58,8 @@ pub(crate) struct Handle {
     pub(crate) commands: Arc<CommandRegistry>,
     pub(crate) mcp_hub: Option<Arc<crate::mcp::McpHub>>,
     pub(crate) lifecycle: tokio_util::sync::CancellationToken,
+    _checkout_lock: Option<Arc<std::fs::File>>,
+    workspace: Option<Arc<Mutex<RecoveryWorkspace>>>,
 }
 
 impl Handle {
@@ -65,6 +68,14 @@ impl Handle {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    async fn shutdown(&self, timeout: Duration) -> anyhow::Result<()> {
+        self.controller.shutdown(timeout).await?;
+        if let Some(workspace) = &self.workspace {
+            workspace.lock().await.finalize().await?;
+        }
+        Ok(())
     }
 }
 
@@ -143,7 +154,7 @@ impl Sessions {
         let results = futures::future::join_all(
             loaded
                 .iter()
-                .map(|handle| handle.controller.shutdown(Duration::from_secs(30))),
+                .map(|handle| handle.shutdown(Duration::from_secs(30))),
         )
         .await;
         results.into_iter().collect()
@@ -187,7 +198,7 @@ impl Sessions {
         let controller =
             Controller::new(root, self.storage.clone(), Arc::new(factory)).map_err(internal)?;
         Ok(Prepared {
-            controller: Arc::new(controller),
+            controller,
             selection,
             models,
             autonomy,
@@ -211,6 +222,47 @@ impl Sessions {
             autonomy_ceiling,
             commands,
         } = prepared;
+        let mut workspace = RecoveryWorkspace::reopen_for_session(self.storage.clone(), &root, id)
+            .await
+            .map_err(internal)?;
+        let checkout = if workspace.is_none() {
+            match try_checkout_lock(&self.storage, &root)
+                .await
+                .map_err(internal)?
+            {
+                CheckoutLock::Owned(guard) => Some(Arc::new(guard)),
+                CheckoutLock::Unmanaged => None,
+                CheckoutLock::Busy => {
+                    let fresh = self
+                        .storage
+                        .load_runtime_session_snapshot(id)
+                        .await
+                        .map_err(internal)?
+                        .is_some_and(|snapshot| snapshot.transcript.is_empty());
+                    if !fresh {
+                        return Err(invalid(
+                            "Another Bonsai session is using this checkout. Finish it before loading checkout history.",
+                        ));
+                    }
+                    workspace = RecoveryWorkspace::prepare(
+                        self.storage.clone(),
+                        &root,
+                        RecoveryMode::Worktree,
+                        autonomy_ceiling,
+                    )
+                    .await
+                    .map_err(internal)?;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let controller = Arc::new(if let Some(workspace) = &workspace {
+            controller.in_worktree(workspace.execution_path())
+        } else {
+            controller
+        });
         // An owner that died without draining (an editor killed on quit)
         // leaves a fresh heartbeat; the session becomes claimable once it
         // goes stale. Wait that fence out instead of failing the reopen.
@@ -225,6 +277,11 @@ impl Sessions {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
                 Err(error) => {
+                    if let Some(workspace) = &mut workspace
+                        && let Err(finalize) = workspace.finalize().await
+                    {
+                        tracing::warn!(%finalize, "failed to finalize ACP worktree after a failed claim");
+                    }
                     return Err(Error::new(
                         ErrorCode::RESOURCE_NOT_FOUND,
                         format!(
@@ -236,7 +293,17 @@ impl Sessions {
                 }
             }
         }
+        if let Some(workspace) = &workspace {
+            self.storage
+                .attach_recovery_session(workspace.id(), id)
+                .await
+                .map_err(internal)?;
+        }
         let (mcp_hub, lifecycle) = controller.mcp_state().await.map_err(internal)?;
+        let display_root = workspace.as_ref().map_or_else(
+            || cwd.to_path_buf(),
+            |workspace| workspace.execution_path().to_path_buf(),
+        );
         let handle = Handle {
             mcp_hub,
             lifecycle,
@@ -244,13 +311,15 @@ impl Sessions {
             id,
             acp_id: AcpSessionId::new(id.as_i64().to_string()),
             root,
-            display_root: cwd.to_path_buf(),
+            display_root,
             cancelled: Arc::new(AtomicBool::new(false)),
             models: Arc::new(models),
             selection: Arc::new(std::sync::Mutex::new(selection)),
             autonomy,
             autonomy_ceiling,
             commands,
+            _checkout_lock: checkout,
+            workspace: workspace.map(|workspace| Arc::new(Mutex::new(workspace))),
         };
         let mut loaded = self.loaded.lock().await;
         loaded.push(handle.clone());
@@ -359,7 +428,7 @@ impl Sessions {
         while loaded.len() > MAX_LOADED && index + 1 < loaded.len() {
             if loaded[index].controller.release_idle().await.is_ok() {
                 let evicted = loaded.remove(index);
-                if let Err(error) = evicted.controller.shutdown(Duration::from_secs(5)).await {
+                if let Err(error) = evicted.shutdown(Duration::from_secs(5)).await {
                     tracing::warn!(%error, "failed to drain an evicted ACP session");
                 }
             } else {
@@ -447,7 +516,7 @@ fn rfc3339_utc(ms: i64) -> String {
 
 /// A runtime built from bonsai's config, before a session is claimed on it.
 struct Prepared {
-    controller: Arc<Controller>,
+    controller: Controller,
     selection: SessionRunSelection,
     models: Vec<ModelGroup>,
     autonomy: crate::yolo::YoloMode,

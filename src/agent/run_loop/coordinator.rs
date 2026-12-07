@@ -252,7 +252,6 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         if !self.cancellation_token.is_cancelled() {
             self.accept_queued_steering().await?;
         }
-        self.snapshot_run_start_dirty_paths().await;
         let _subagent_cancel_watcher = SubagentCancelWatcher::spawn(
             self.agent.subagent_runner.clone(),
             self.detached_subagent_cancellation.clone(),
@@ -279,21 +278,6 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
                 limit: max_iterations,
             },
         ))
-    }
-
-    async fn snapshot_run_start_dirty_paths(&mut self) {
-        // Snapshot before the first volatile refresh so the git block can
-        // distinguish baseline WIP from this run's own edits. A new run gets a
-        // new baseline; eval/headless prompts remain deterministic when the
-        // volatile context is disabled.
-        if !self.agent.refresh_volatile {
-            return;
-        }
-        let root = self.agent.project_root.clone();
-        self.agent.run_start_dirty_paths =
-            tokio::task::spawn_blocking(move || crate::context::dirty_worktree_paths(&root))
-                .await
-                .ok();
     }
 
     async fn advance_turn(&mut self) -> Result<TurnOutcome> {

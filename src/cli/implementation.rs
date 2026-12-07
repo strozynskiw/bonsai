@@ -95,7 +95,7 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
     if args.len() == 1 {
         return Ok(CliMode::Run {
             resume: None,
-            isolation: RecoveryMode::Off,
+            isolation: RecoveryMode::Parallel,
             accessibility: crate::tui::accessibility::TuiAccessibility::default(),
         });
     }
@@ -609,7 +609,7 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
 
     Ok(CliMode::Run {
         resume,
-        isolation: isolation.unwrap_or(RecoveryMode::Off),
+        isolation: isolation.unwrap_or(RecoveryMode::Parallel),
         accessibility: crate::tui::accessibility::TuiAccessibility::new(
             reduced_motion,
             screen_reader,
@@ -1191,11 +1191,10 @@ Self-update:
   optional `pin = \"X.Y.Z\"` to hold a version.
 
 Interactive recovery isolation:
-  `bonsai --isolation worktree` runs the TUI in a managed Git worktree while
-  keeping sessions, permissions, and resume history attached to the source
-  project. `auto` follows the saved autonomy level; interactive isolation is
-  off when the flag is omitted. On exit, inspect, merge, keep, or discard the
-  printed recovery id with `bonsai recovery ...`.
+  A second interactive session in a Git checkout opens in a managed worktree.
+  `--isolation worktree` always opens a worktree, `auto` follows the saved
+  autonomy level, and `off` opts out. Sessions and permissions stay attached
+  to the source project. Use the printed recovery id with `bonsai recovery`.
 
 Interactive accessibility:
   --reduced-motion freezes spinners and shimmer while preserving timers.
@@ -1414,7 +1413,7 @@ mod tests {
             parse_cli_args(&args).unwrap(),
             CliMode::Run {
                 resume: None,
-                isolation: RecoveryMode::Off,
+                isolation: RecoveryMode::Parallel,
                 accessibility: Default::default(),
             }
         );
@@ -1447,7 +1446,7 @@ mod tests {
             parse_cli_args(&args).unwrap(),
             CliMode::Run {
                 resume: Some(ResumeTarget::Latest),
-                isolation: RecoveryMode::Off,
+                isolation: RecoveryMode::Parallel,
                 accessibility: Default::default(),
             }
         );
@@ -1460,7 +1459,7 @@ mod tests {
             parse_cli_args(&args).unwrap(),
             CliMode::Run {
                 resume: Some(ResumeTarget::Session(52)),
-                isolation: RecoveryMode::Off,
+                isolation: RecoveryMode::Parallel,
                 accessibility: Default::default(),
             }
         );
@@ -1495,7 +1494,7 @@ mod tests {
             parse_cli_args(&args).unwrap(),
             CliMode::Run {
                 resume: None,
-                isolation: RecoveryMode::Off,
+                isolation: RecoveryMode::Parallel,
                 accessibility: crate::tui::accessibility::TuiAccessibility::new(true, true),
             }
         );

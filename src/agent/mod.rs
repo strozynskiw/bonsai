@@ -555,12 +555,6 @@ pub struct Agent {
     /// frozen session-start snapshot. Enabled only on the interactive path
     /// (`bootstrap`); eval/headless leave it off to stay deterministic.
     refresh_volatile: bool,
-    /// Dirty worktree paths at run start. The per-turn volatile git block marks
-    /// these as pre-existing baseline WIP so the model edits on top of them
-    /// instead of auditing/reconciling them (observed live: a wall of unrelated
-    /// dirty files sent the model into a long merge-risk assessment spiral).
-    /// Snapshotted per run; `None` until the first guarded run begins.
-    run_start_dirty_paths: Option<BTreeSet<String>>,
     /// Real token usage and provider-priced cost, last-turn and session totals.
     usage: SessionUsage,
     /// Typed intervals for the active task run: what the run spent its time on,
@@ -2064,9 +2058,17 @@ impl Agent {
             return false;
         }
         let root = self.project_root.clone();
-        let baseline = self.run_start_dirty_paths.clone();
+        let owned_paths = match &self.peer_bus {
+            Some(bus) => bus
+                .own_recent_file_changes(4096)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            None => BTreeSet::new(),
+        };
         let new_volatile = tokio::task::spawn_blocking(move || {
-            crate::context::recompute_volatile_state_with_baseline(&root, baseline.as_ref())
+            crate::context::recompute_volatile_state(&root, Some(&owned_paths))
         })
         .await
         .unwrap_or_default();

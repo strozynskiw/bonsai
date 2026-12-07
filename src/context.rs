@@ -963,27 +963,9 @@ fn isolated_project_context_with_environment(
     }
 }
 
-/// Recompute the volatile project-state section (git branch/status) for `root`.
-/// Byte-comparable to `project_context_snapshot(root).volatile_state` when
-/// `baseline` is `None`, so a live session can refresh the frozen session-start
-/// snapshot without changing the cacheable prefix. Paths already present in a
-/// supplied baseline are annotated as pre-existing WIP the model must edit on
-/// top of rather than reconcile. Returns an empty string outside a git
-/// repository (see [`git_summary`]).
-pub fn recompute_volatile_state_with_baseline(
-    root: &Path,
-    baseline: Option<&BTreeSet<String>>,
-) -> String {
-    volatile_state_section(git_summary(root, baseline))
-}
-
-/// The set of paths `git status --porcelain` reports as dirty in `root`.
-/// Empty outside a git repository. Used to snapshot the run-start baseline
-/// for [`recompute_volatile_state_with_baseline`].
-pub fn dirty_worktree_paths(root: &Path) -> BTreeSet<String> {
-    git(root, &["status", "--porcelain"])
-        .map(|status| porcelain_dirty_paths(&status).into_iter().collect())
-        .unwrap_or_default()
+/// Recompute Git state, attributing dirty paths to the current session's persisted tool changes.
+pub fn recompute_volatile_state(root: &Path, owned: Option<&BTreeSet<String>>) -> String {
+    volatile_state_section(git_summary(root, owned))
 }
 
 /// Parse the paths out of `git status --porcelain` output. Rename lines
@@ -1072,14 +1054,8 @@ fn project_type(root: &Path) -> Option<String> {
 /// Summarize git state as prompt lines: branch, uncommitted-change count, and
 /// the most recent commit ID. Empty when `root` is not a git repo.
 ///
-/// When `baseline` is set (the dirty paths at run start), the uncommitted-change
-/// line splits pre-existing WIP from changes made during this run and tells the
-/// model the baseline is not its concern. A session looped for a long time
-/// "assessing uncommitted peer changes" because a bare count gave it no way to
-/// tell unrelated WIP from its own edits. `None` treats every dirty path as
-/// baseline, keeping the snapshot constructors byte-identical to a
-/// baseline-free recompute.
-fn git_summary(root: &Path, baseline: Option<&BTreeSet<String>>) -> Vec<String> {
+/// A dirty path is attributed only when this session recorded a change to it.
+fn git_summary(root: &Path, owned: Option<&BTreeSet<String>>) -> Vec<String> {
     let branch =
         git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| !b.is_empty() && b != "HEAD");
     let Some(branch) = branch else {
@@ -1088,9 +1064,9 @@ fn git_summary(root: &Path, baseline: Option<&BTreeSet<String>>) -> Vec<String> 
 
     let mut lines = vec![format!("- git branch: {branch}")];
 
-    if let Some(status) = git(root, &["status", "--porcelain"]) {
+    if let Some(status) = git(root, &["status", "--porcelain", "--untracked-files=all"]) {
         let dirty_paths = porcelain_dirty_paths(&status);
-        lines.push(uncommitted_changes_line(&dirty_paths, baseline));
+        lines.push(uncommitted_changes_line(&dirty_paths, owned));
     }
     // Commit messages are repository-controlled data and must not become
     // instructions in the system context. A validated object ID still gives
@@ -1103,31 +1079,20 @@ fn git_summary(root: &Path, baseline: Option<&BTreeSet<String>>) -> Vec<String> 
     lines
 }
 
-const BASELINE_WIP_NOTE: &str = "pre-existing baseline WIP: present before this run, \
-     not produced by it — edit on top; do not reconcile, protect, or re-verify them";
-
-fn uncommitted_changes_line(dirty_paths: &[String], baseline: Option<&BTreeSet<String>>) -> String {
+fn uncommitted_changes_line(dirty_paths: &[String], owned: Option<&BTreeSet<String>>) -> String {
     let dirty = dirty_paths.len();
     let plural = if dirty == 1 { "" } else { "s" };
-    if dirty == 0 {
+    let Some(owned) = owned.filter(|_| dirty > 0) else {
         return format!("- git: {dirty} uncommitted change{plural}");
-    }
-    let baseline_count = match baseline {
-        None => dirty,
-        Some(baseline) => dirty_paths
-            .iter()
-            .filter(|path| baseline.contains(*path))
-            .count(),
     };
-    let new_count = dirty - baseline_count;
-    match (baseline_count, new_count) {
-        (0, _) => format!("- git: {dirty} uncommitted change{plural} (all made during this run)"),
-        (_, 0) => format!("- git: {dirty} uncommitted change{plural} (all {BASELINE_WIP_NOTE})"),
-        _ => format!(
-            "- git: {dirty} uncommitted change{plural} ({baseline_count} {BASELINE_WIP_NOTE}; \
-             {new_count} changed during this run)"
-        ),
-    }
+    let own_count = dirty_paths
+        .iter()
+        .filter(|path| owned.contains(*path))
+        .count();
+    let unattributed = dirty - own_count;
+    format!(
+        "- git: {dirty} uncommitted change{plural} ({own_count} attributed to this session, {unattributed} unattributed)"
+    )
 }
 
 /// Run a git subcommand in `root`, returning trimmed stdout on success.
@@ -1540,7 +1505,7 @@ mod tests {
         // resolve to an empty volatile section; the point is that they agree.
         let dir = tempfile::TempDir::new().unwrap();
         assert_eq!(
-            recompute_volatile_state_with_baseline(dir.path(), None),
+            recompute_volatile_state(dir.path(), None),
             project_context_snapshot(dir.path()).volatile_state,
         );
     }
@@ -1571,7 +1536,7 @@ mod tests {
         let id = super::git(dir.path(), &["rev-parse", "--verify", "HEAD"]).unwrap();
         assert!(context.contains(&format!("- last commit: {}", &id[..12])));
         assert_eq!(
-            recompute_volatile_state_with_baseline(dir.path(), None),
+            recompute_volatile_state(dir.path(), None),
             project_context_snapshot(dir.path()).volatile_state
         );
     }
@@ -1592,29 +1557,27 @@ mod tests {
     }
 
     #[test]
-    fn uncommitted_changes_line_splits_baseline_and_new() {
+    fn uncommitted_changes_line_attributes_only_recorded_session_changes() {
         let dirty = vec![
             "src/a.rs".to_string(),
             "src/b.rs".to_string(),
             "src/c.rs".to_string(),
         ];
-        // No baseline (snapshot constructors, plain recompute): all-baseline.
         let line = uncommitted_changes_line(&dirty, None);
-        assert!(
-            line.starts_with("- git: 3 uncommitted changes (all pre-existing"),
-            "{line}"
-        );
+        assert_eq!(line, "- git: 3 uncommitted changes");
 
         // A baseline covering a subset: split render.
         let baseline: BTreeSet<String> = ["src/a.rs".to_string(), "src/b.rs".to_string()].into();
         let line = uncommitted_changes_line(&dirty, Some(&baseline));
         assert!(line.contains("3 uncommitted changes"), "{line}");
-        assert!(line.contains("2 pre-existing baseline WIP"), "{line}");
-        assert!(line.contains("1 changed during this run"), "{line}");
+        assert!(line.contains("2 attributed to this session"), "{line}");
+        assert!(line.contains("1 unattributed"), "{line}");
 
-        // An empty baseline (clean tree at run start): everything is this run's.
         let line = uncommitted_changes_line(&dirty, Some(&BTreeSet::new()));
-        assert!(line.ends_with("(all made during this run)"), "{line}");
+        assert!(
+            line.contains("(0 attributed to this session, 3 unattributed)"),
+            "{line}"
+        );
 
         // A clean tree renders exactly the historical line.
         assert_eq!(
@@ -1648,22 +1611,19 @@ mod tests {
         std::fs::write(root.join("baseline.rs"), "old wip").unwrap();
 
         assert_eq!(
-            recompute_volatile_state_with_baseline(root, None),
+            recompute_volatile_state(root, None),
             project_context_snapshot(root).volatile_state,
         );
 
-        // With the run-start baseline captured, a file dirtied afterwards renders
-        // as this run's change — and the annotation lives under the volatile
-        // heading, never in the cacheable prefix.
-        let baseline = dirty_worktree_paths(root);
+        let baseline = BTreeSet::from(["fresh.rs".to_string()]);
         std::fs::write(root.join("fresh.rs"), "new edit").unwrap();
-        let volatile = recompute_volatile_state_with_baseline(root, Some(&baseline));
+        let volatile = recompute_volatile_state(root, Some(&baseline));
         assert!(volatile.starts_with(VOLATILE_STATE_HEADING), "{volatile}");
         assert!(
-            volatile.contains("1 pre-existing baseline WIP"),
+            volatile.contains("1 attributed to this session"),
             "{volatile}"
         );
-        assert!(volatile.contains("1 changed during this run"), "{volatile}");
+        assert!(volatile.contains("1 unattributed"), "{volatile}");
     }
 
     #[test]

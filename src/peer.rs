@@ -195,6 +195,10 @@ impl PeerBus {
             .await
     }
 
+    pub(crate) async fn own_recent_file_changes(&self, limit: i64) -> Result<Vec<String>> {
+        self.recent_file_changes(self.self_id().await?, limit).await
+    }
+
     /// Notify live sessions that one persistent memory tier changed. This is
     /// deliberately separate from user-facing sends: it has no echo, rate
     /// accounting, wake behavior, or model-visible body.
