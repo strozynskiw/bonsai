@@ -653,7 +653,7 @@ async fn goal_followup_wakes_a_parked_background_wait() {
         .message(f.id, "first", "Wait for the task")
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(STATE_WAIT, async {
         loop {
             if matches!(events.recv().await.unwrap().event, super::sink::SessionEvent::ToolResult { id, .. } if id == "wait-call") {
                 break;
@@ -665,27 +665,10 @@ async fn goal_followup_wakes_a_parked_background_wait() {
         .message(f.id, "followup", "Stop waiting and summarize now")
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while f.mock.calls.load(Ordering::SeqCst) < 2 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    f.wait_calls(2).await;
     let requests = f.mock.requests.lock().unwrap().clone();
     assert!(requests[1].contains("Stop waiting and summarize now"));
-    tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            let (snapshot, _) = f.controller.snapshot().await.unwrap();
-            assert!(snapshot.failure.is_none(), "{snapshot:?}");
-            if snapshot.state == "idle" {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    f.wait_idle().await;
     assert_eq!(
         f.db.storage
             .server_command(f.id, "followup", "Stop waiting and summarize now")
