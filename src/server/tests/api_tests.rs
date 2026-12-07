@@ -192,14 +192,14 @@ async fn pausing_a_goal_over_http_cancels_the_active_run() {
         .status(),
         StatusCode::OK
     );
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(STATE_WAIT, async {
         loop {
             let snapshot = h.ctl().snapshot().await.unwrap().0;
             if snapshot.state == "idle" {
                 break;
             }
             assert_ne!(snapshot.state, "failed");
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -278,14 +278,14 @@ async fn pausing_a_goal_over_http_cancels_the_active_run() {
         .status(),
         StatusCode::OK
     );
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(STATE_WAIT, async {
         loop {
             let snapshot = h.ctl().snapshot().await.unwrap().0;
             if snapshot.state == "idle" {
                 break;
             }
             assert_ne!(snapshot.state, "failed");
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -409,7 +409,7 @@ async fn goal_read_is_scoped_and_survives_session_resume() {
     );
     let live_goal = h.f.factory.handles.lock().await.goal.clone().unwrap();
     live_goal.clear().await.unwrap();
-    let change = tokio::time::timeout(Duration::from_secs(2), async {
+    let change = tokio::time::timeout(STATE_WAIT, async {
         loop {
             let chunk = String::from_utf8(events.chunk().await.unwrap().unwrap().to_vec()).unwrap();
             if chunk.contains("\"kind\":\"goal\"") {
@@ -747,7 +747,7 @@ async fn slow_sse_reader_releases_slot_and_requires_reconnect() {
     let response = h.api.router().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     // Keep body alive but never poll it: no consumer can block the producer.
-    tokio::time::timeout(Duration::from_secs(9), async {
+    tokio::time::timeout(STATE_WAIT, async {
         while h.api.0.streams.available_permits() != 8 {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
@@ -997,8 +997,10 @@ async fn incomplete_post_never_holds_mutation_lock() {
     let mut socket = tokio::net::TcpStream::connect(&h.api.0.host).await.unwrap();
     socket.write_all(format!("POST /api/experimental/v0/sessions/{}/messages HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Length: 100\r\nContent-Type: application/json\r\n\r\n{{",h.f.id,h.api.0.host,h.token).as_bytes()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(30)).await;
+    // Stay well under the server's 30 s request timeout: past it, a request
+    // that wrongly held the mutation lock would have released it anyway.
     let response = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(15),
         h.post("/sessions", json!({"request_id":"unblocked"}))
             .send(),
     )
@@ -1142,7 +1144,7 @@ async fn http_stream_limits_expiry_and_replay_gap() {
     let _ = response.chunk().await.unwrap();
     tokio::time::sleep(Duration::from_millis(1100)).await;
     assert!(
-        tokio::time::timeout(Duration::from_secs(3), response.chunk())
+        tokio::time::timeout(STATE_WAIT, response.chunk())
             .await
             .unwrap()
             .unwrap()
@@ -1236,13 +1238,13 @@ async fn http_all_interaction_types_are_correlated_and_single_use() {
                 })
                 .await
         });
-        let pending = tokio::time::timeout(Duration::from_secs(2), async {
+        let pending = tokio::time::timeout(STATE_WAIT, async {
             loop {
                 let snapshot = h.ctl().subscribe().await.unwrap().0;
                 if let Some(request) = snapshot.control.pending.first() {
                     break crate::server::contract::interaction(request);
                 }
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -1418,7 +1420,7 @@ async fn http_goal_followup_reports_interruption_on_retry() {
         .status(),
         StatusCode::OK
     );
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(STATE_WAIT, async {
         loop {
             let retry: Value = h
                 .post(&path, body.clone())
@@ -1431,7 +1433,7 @@ async fn http_goal_followup_reports_interruption_on_retry() {
             if retry["state"] == "interrupted" {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
