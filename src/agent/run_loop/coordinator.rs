@@ -264,7 +264,12 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             self.state.begin_turn();
             match self.advance_turn().await? {
                 TurnOutcome::Continue => {}
-                TurnOutcome::Finished(result) => return Ok(result),
+                TurnOutcome::Finished(result) => {
+                    if matches!(result, AgentRunResult::Completed(_)) {
+                        self.agent.apply_episode_completion_boundary();
+                    }
+                    return Ok(result);
+                }
             }
         }
 

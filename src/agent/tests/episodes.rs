@@ -323,7 +323,7 @@ async fn steering_does_not_close_active_episode() {
 }
 
 #[tokio::test]
-async fn completed_or_cancelled_todos_close_at_the_next_complete_group_boundary() {
+async fn completed_or_cancelled_todos_keep_the_request_live_until_the_final_answer() {
     let (mut agent, store, _fixture) = episode_agent();
     push_user_turn(&mut agent, "finish the task list");
     let todo_store = Arc::new(tokio::sync::Mutex::new(crate::todo::TodoStore::new()));
@@ -358,9 +358,15 @@ async fn completed_or_cancelled_todos_close_at_the_next_complete_group_boundary(
     assert_eq!(
         episodes_of(&store)[0].status(),
         EpisodeStatus::Active,
-        "the boundary waits for the result that completes the group"
+        "the task stays active during its last todo tool call"
     );
     agent.push_message(tool_result_message("call-todo", "Todo list updated"));
+    agent.apply_episode_completion_boundary();
+    assert_eq!(episodes_of(&store)[0].status(), EpisodeStatus::Active);
+
+    agent.push_message(assistant_text_message_for_tests(
+        "Done. The task list is resolved.",
+    ));
     agent.apply_episode_completion_boundary();
 
     let episode = &episodes_of(&store)[0];

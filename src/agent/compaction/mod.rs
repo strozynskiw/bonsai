@@ -206,7 +206,6 @@ impl Agent {
         // advisories are computed against the post-eviction rows and never
         // point into a removed span.
         self.apply_pending_episode_title_signal();
-        self.apply_episode_completion_boundary();
         self.apply_episode_size_boundary(tool_schema);
         self.apply_episode_evictions(
             sink,

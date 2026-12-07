@@ -107,10 +107,10 @@ impl Agent {
         }
     }
 
-    /// Close an episode whose todo list reached a terminal state. The final
-    /// todowrite group remains part of the closed span, so its card and archive
-    /// contain the evidence that work completed. No successor opens until a
-    /// later human turn starts a new task.
+    /// Close a completable episode after the final answer is committed. A
+    /// terminal todo list is evidence of progress; another model reply may still
+    /// be necessary to verify or deliver the current task. Keep that request
+    /// live until completion, and archive only in a later request preflight.
     pub(in crate::agent) fn apply_episode_completion_boundary(&mut self) {
         let active = self
             .episode_ledger()
@@ -118,6 +118,13 @@ impl Agent {
         let Some(active) = active.filter(|episode| episode.is_completable()) else {
             return;
         };
+        if !matches!(
+            self.messages.last(),
+            Some(ChatCompletionRequestMessage::Assistant(message))
+                if message.tool_calls.as_ref().is_none_or(Vec::is_empty)
+        ) {
+            return;
+        }
         let Some(start_index) = self
             .message_ids
             .iter()
