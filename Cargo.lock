@@ -705,6 +705,7 @@ dependencies = [
  "http",
  "ignore",
  "image",
+ "jiff 0.2.46",
  "keyring",
  "model2vec-rs",
  "nix 0.32.0",

@@ -2032,6 +2032,13 @@ impl Agent {
     /// Codex emits immutable snapshots; all other transports retain their
     /// established mutable system-tail/breakpoint path.
     pub(crate) async fn refresh_volatile_project_state(&mut self) -> bool {
+        if self
+            .project_context
+            .as_mut()
+            .is_some_and(|context| context.refresh_environment_date())
+        {
+            self.rebuild_project_system_context();
+        }
         if !self.refresh_volatile || self.project_context.is_none() {
             return false;
         }

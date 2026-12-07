@@ -106,6 +106,22 @@ pub struct ProjectContextSnapshot {
 }
 
 impl ProjectContextSnapshot {
+    pub(crate) fn refresh_environment_date(&mut self) -> bool {
+        const DATE_LINE: &str = "\n- date: ";
+        let Some((before, rest)) = self.environment.split_once(DATE_LINE) else {
+            return false;
+        };
+        let current = crate::util::time::local_date_label();
+        let line_length = rest.find('\n').unwrap_or(rest.len());
+        if rest[..line_length] == current {
+            return false;
+        }
+        let start = before.len() + DATE_LINE.len();
+        self.environment
+            .replace_range(start..start + line_length, &current);
+        true
+    }
+
     pub fn render(&self) -> String {
         self.render_with_resources(true, true)
     }
@@ -866,7 +882,11 @@ pub(crate) fn portable_project_context_snapshot(
 ) -> ProjectContextSnapshot {
     let environment = project_environment_lines(root)
         .into_iter()
-        .filter(|line| !line.starts_with("- local data:") && !line.starts_with("- shell:"))
+        .filter(|line| {
+            !["- local data:", "- shell:", "- date:"]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+        })
         .map(|line| {
             if line.starts_with("- platform:") {
                 format!("- platform: {platform}")
@@ -961,6 +981,7 @@ fn project_environment_lines(root: &Path) -> Vec<String> {
             "- shell: {}",
             crate::util::shell::shell_name(&crate::util::shell::model_shell())
         ),
+        format!("- date: {}", crate::util::time::local_date_label()),
     ];
     if let Some(kind) = project_type(root) {
         env.push(format!("- project: {kind}"));
