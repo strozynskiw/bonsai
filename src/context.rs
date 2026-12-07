@@ -58,6 +58,7 @@ const SMOL_STEERING_BYTES: usize = 2 * 1024;
 const MAX_STEERING_REFERENCE_PREFLIGHTS: usize = 128;
 /// Cap how far up the tree we walk looking for steering files.
 const MAX_PARENT_DEPTH: usize = 16;
+const MAX_STEERING_SCAN_DEPTH: usize = 12;
 
 /// Structured project-context pieces used by prompt construction and `/ctx`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -340,6 +341,7 @@ pub(crate) struct ScopedSteeringState {
     canonical_root: PathBuf,
     enabled: bool,
     scopes: BTreeMap<PathBuf, ScopedSteeringCoverage>,
+    broad_root_warning_pending: bool,
 }
 
 #[derive(Debug)]
@@ -368,10 +370,16 @@ pub(crate) struct ScopedSteeringUpdate {
 impl ScopedSteeringState {
     pub(crate) fn new(root: &Path, enabled: bool) -> Self {
         let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let broad_root_warning_pending = enabled
+            && (canonical_root.parent().is_none()
+                || directories::BaseDirs::new()
+                    .and_then(|dirs| dirs.home_dir().canonicalize().ok())
+                    .is_some_and(|home| home == canonical_root));
         let mut state = Self {
             canonical_root,
             enabled,
             scopes: BTreeMap::new(),
+            broad_root_warning_pending,
         };
         if enabled {
             // Root steering is already present in the startup system prefix.
@@ -387,6 +395,12 @@ impl ScopedSteeringState {
             );
         }
         state
+    }
+
+    pub(crate) fn take_broad_root_warning(&mut self) -> Option<&'static str> {
+        std::mem::take(&mut self.broad_root_warning_pending).then_some(
+            "The project is your home or filesystem root. Recursive instruction discovery is depth-limited and skips inaccessible directories. Explicit paths still use their parent instructions.",
+        )
     }
 
     /// Refresh every directory from the project root through `target_dir`.
@@ -451,6 +465,7 @@ impl ScopedSteeringState {
             .hidden(false)
             .follow_links(false)
             .require_git(false)
+            .max_depth(Some(MAX_STEERING_SCAN_DEPTH))
             .filter_entry(|entry| {
                 entry.depth() == 0
                     || !entry
@@ -460,12 +475,22 @@ impl ScopedSteeringState {
             })
             .build()
         {
-            let entry = entry.map_err(|error| {
-                anyhow::anyhow!(
-                    "could not establish scoped instruction coverage under {}: {error}",
-                    target_dir.display()
-                )
-            })?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error)
+                    if error
+                        .io_error()
+                        .is_some_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied) =>
+                {
+                    continue;
+                }
+                Err(error) => {
+                    return Err(anyhow::anyhow!(
+                        "could not establish scoped instruction coverage under {}: {error}",
+                        target_dir.display()
+                    ));
+                }
+            };
             if !entry
                 .file_type()
                 .is_some_and(|file_type| file_type.is_file())
@@ -1239,6 +1264,40 @@ mod tests {
         assert!(context.contains("platform:"));
         assert!(context.contains("local data:"));
         assert!(context.contains("usage_turns"));
+    }
+
+    #[test]
+    fn scoped_scan_bounds_discovery_but_loads_an_explicit_deep_path() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let nested =
+            (0..MAX_STEERING_SCAN_DEPTH + 1).fold(PathBuf::new(), |path, _| path.join("nested"));
+        let deep = dir.path().join(&nested);
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("AGENTS.md"), "Use this deep instruction.").unwrap();
+
+        let mut steering = ScopedSteeringState::new(dir.path(), true);
+        assert!(steering.refresh_subtree(Path::new(".")).unwrap().is_empty());
+        assert_eq!(steering.refresh_target_dir(&nested).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scoped_scan_can_read_other_directories_after_permission_denial() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let blocked = dir.path().join("blocked");
+        let docs = dir.path().join("docs");
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::create_dir(&docs).unwrap();
+        std::fs::write(docs.join("AGENTS.md"), "Use the docs instructions.").unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut steering = ScopedSteeringState::new(dir.path(), true);
+        let updates = steering.refresh_subtree(Path::new(""));
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let updates = updates.unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].scope(), Path::new("docs"));
     }
 
     #[test]

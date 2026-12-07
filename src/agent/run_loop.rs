@@ -1001,6 +1001,9 @@ impl Agent {
         cancellation_token: CancellationToken,
         mut queued_messages: QueuedMessageState<'_, '_>,
     ) -> Result<ToolExecutionOutcome> {
+        if let Some(warning) = self.scoped_steering.take_broad_root_warning() {
+            sink.status(warning);
+        }
         // The batcher and executor must see the same capabilities even when
         // a custom-agent definition changes while a turn is in flight.
         let frozen_registry =
