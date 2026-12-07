@@ -14,7 +14,7 @@ jobs:
     continue-on-error: true
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Run mock eval suite
         run: cargo run --locked -- eval --mode mock --json --out target/eval
       - name: Publish mock eval summary
@@ -27,7 +27,7 @@ jobs:
             echo "No mock eval summary generated." >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Upload eval report
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: bonsai-eval-mock
@@ -39,7 +39,7 @@ jobs:
     if: vars.BONSAI_EVAL_LIVE == '1'
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Run live eval suite
         env:
           BONSAI_PROVIDER: ${{ vars.BONSAI_EVAL_PROVIDER }}
@@ -57,7 +57,7 @@ jobs:
             echo "No live eval summary generated." >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Upload live eval report
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: bonsai-eval-live

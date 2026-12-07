@@ -17,7 +17,7 @@ jobs:
     name: Verify release
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
       - name: Test migration immutability guard
@@ -31,18 +31,18 @@ jobs:
           fi
           bash scripts/check-migrations-immutable.sh --history "$PREVIOUS_TAG" HEAD
       - name: Set up Node.js for TypeScript acceptance
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
-          node-version: 22.18.0
+          node-version: '26.14.0'
           package-manager-cache: false
       - name: Set up Python acceptance runtime
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
-          python-version: "3.12"
+          python-version: '3.15.2'
       - name: Set up Go acceptance runtime
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@v7.1.0
         with:
-          go-version: "1.23.x"
+          go-version: '1.27.4'
           cache: false
       - name: Check formatting
         run: cargo fmt --all --check
@@ -100,15 +100,15 @@ jobs:
             macos_deployment_target: "13.0"
             include_completions: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Validate release verification key
         run: |
           test -n "${BONSAI_RELEASE_PUBLIC_KEY}"
           test "$(printf '%s' "${BONSAI_RELEASE_PUBLIC_KEY}" | openssl base64 -d -A | wc -c | tr -d ' ')" = "32"
       - name: Set up qualification Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
-          python-version: "3.12"
+          python-version: '3.15.2'
       - name: Install native sandbox prerequisites
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y bubblewrap curl
@@ -154,7 +154,7 @@ jobs:
           done)
       - name: Upload performance evidence
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: performance-${{ matrix.target }}
           path: dist/*.performance.json
@@ -198,13 +198,13 @@ jobs:
           --timeout 5400
       - name: Upload qualification summary
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: qualification-${{ matrix.target }}
           path: qualification/${{ matrix.target }}/qualification.json
           if-no-files-found: error
       - name: Upload release artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: bonsai-${{ matrix.target }}
           path: |
@@ -255,7 +255,7 @@ jobs:
             target: aarch64-unknown-linux-gnu
             bundles: appimage,deb
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Validate updater signing key
         run: |
           test -n "${TAURI_SIGNING_PRIVATE_KEY}"
@@ -268,7 +268,7 @@ jobs:
       - name: Add target
         run: rustup target add ${{ matrix.target }}
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version '^2' --locked
+        run: cargo install tauri-cli --version "=$(cat desktop/tauri-cli.version)" --locked
       - name: Test desktop app
         run: cargo test --locked --manifest-path desktop/Cargo.toml
       - name: Write release configuration
@@ -300,6 +300,8 @@ jobs:
           bundle="desktop/target/${TARGET}/release/bundle"
           stem="dist/bonsai-desktop-${TAG}-${TARGET}"
           mkdir -p dist
+          # Expand each bundle glob, then require exactly one file.
+          # shellcheck disable=SC2086
           one() { set -- $1; test "$#" -eq 1 && test -f "$1" && printf '%s' "$1"; }
           if [ "${RUNNER_OS}" = macOS ]; then
             cp "$(one "${bundle}/dmg/*.dmg")" "${stem}.dmg"
@@ -316,7 +318,7 @@ jobs:
           done)
           ls -la dist
       - name: Upload desktop bundles
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: desktop-${{ matrix.target }}
           path: dist/bonsai-desktop-*
@@ -329,13 +331,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Generate SPDX SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: .
           format: spdx-json
-          syft-version: v1.46.0
+          syft-version: v1.57.2
           # artifact-name, not output-file, determines the filename inside the
           # uploaded artifact — output-file only names it on the sbom job's
           # filesystem, which is gone by the time publish downloads it. These
@@ -362,16 +364,16 @@ jobs:
       attestations: write
       artifact-metadata: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Download all artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: bonsai-*
           merge-multiple: true
           path: dist
       - name: Download desktop bundles
         if: needs.desktop.result == 'success'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: desktop-*
           merge-multiple: true
@@ -385,7 +387,7 @@ jobs:
           --dist dist
       - name: Prepare release assets
         run: |
-          (cd dist && sort *.sha256 > SHA256SUMS)
+          (cd dist && sort -- *.sha256 > SHA256SUMS)
           echo "SHA256SUMS:"
           cat dist/SHA256SUMS
           if ! command -v gh >/dev/null; then
@@ -472,7 +474,7 @@ jobs:
           test "$missing" -eq 0
       - name: Attest release provenance
         if: ${{ github.event.repository.visibility == 'public' }}
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             dist/*.tar.gz
@@ -491,7 +493,7 @@ jobs:
             dist/desktop-manifest.json.sig
       - name: Attest release SBOM
         if: ${{ github.event.repository.visibility == 'public' }}
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/*.tar.gz
           sbom-path: dist/bonsai-${{ github.ref_name }}.spdx.json
@@ -521,7 +523,7 @@ jobs:
           printf '%s\n' "$TAG" > homebrew-release-metadata/tag
           printf '%s\n' "$RELEASE_SHA" > homebrew-release-metadata/sha
       - name: Upload Homebrew release metadata
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: homebrew-release-metadata
           path: homebrew-release-metadata

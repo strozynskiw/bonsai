@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       with:
         fetch-depth: 0
     - name: Verify migrations are immutable
@@ -35,31 +35,43 @@ jobs:
       run: cargo test --locked
 
   desktop:
-    name: Desktop app
-    runs-on: ubuntu-22.04
+    name: Desktop app (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: -Dwarnings
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
     - name: Install webview prerequisites
+      if: runner.os == 'Linux'
       run: |
         sudo apt-get update
-        sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+        sudo apt-get install -y build-essential pkg-config libxdo-dev libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf desktop-file-utils
     - name: Lint
       run: |
         cargo fmt --manifest-path desktop/Cargo.toml --check
         cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
     - name: Test
       run: cargo test --locked --manifest-path desktop/Cargo.toml
+    - name: Build native app
+      run: cargo build --locked --manifest-path desktop/Cargo.toml
     - name: Test desktop release scripts
-      run: python3 scripts/test_desktop_release.py
+      run: |
+        python3 scripts/test_desktop_release.py
+        python3 scripts/test_desktop_install.py
 
   web-ui:
     name: Web UI checks
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v7
-    - uses: actions/setup-node@v4
+    - uses: actions/checkout@v7.0.1
+    - uses: actions/setup-node@v7.2.0
       with:
-        node-version: 22
+        node-version: '26.14.0'
     - name: Check verifier shell syntax
       run: bash -n .agents/skills/verifier-web/web.sh .agents/skills/verifier-web/checks/run.sh scripts/desktop.sh
     - name: Check UI modules
@@ -75,16 +87,16 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
     - name: Cache the Tauri CLI
       id: tauri-cli
-      uses: actions/cache@v4
+      uses: actions/cache@v6.1.0
       with:
         path: ~/.cargo/bin/cargo-tauri
-        key: tauri-cli-2-${{ runner.os }}-${{ runner.arch }}
+        key: tauri-cli-${{ hashFiles('desktop/tauri-cli.version') }}-${{ runner.os }}-${{ runner.arch }}
     - name: Install the Tauri CLI
       if: steps.tauri-cli.outputs.cache-hit != 'true'
-      run: cargo install tauri-cli --version '^2' --locked
+      run: cargo install tauri-cli --version "=$(cat desktop/tauri-cli.version)" --locked
     - name: Build the CLI
       run: cargo build --release --locked
     - name: Build the app
@@ -102,7 +114,7 @@ jobs:
         tar -czf "$name.tar.gz" -C preview .
         echo "NAME=$name" >> "$GITHUB_ENV"
     - name: Upload
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: ${{ env.NAME }}
         path: ${{ env.NAME }}.tar.gz
@@ -113,7 +125,7 @@ jobs:
     name: TUI isolation
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
     - name: Install TUI test driver
       run: sudo apt-get update && sudo apt-get install -y tmux
     - name: Check verifier shell syntax
@@ -126,7 +138,7 @@ jobs:
       run: ./e2e/run.sh cases/00_startup.sh cases/08_state_isolation.sh
     - name: Retain TUI replay evidence
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7.0.2
       with:
         name: tui-isolation-evidence
         path: target/tui-verification/e2e/

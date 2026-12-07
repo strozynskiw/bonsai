@@ -20,24 +20,24 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '24.4.1'
-      - uses: actions/setup-python@v7
+          node-version: '26.14.0'
+      - uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.12.11'
-      - uses: actions/setup-go@v5
+          python-version: '3.15.2'
+      - uses: actions/setup-go@v7.1.0
         with:
-          go-version: '1.24.5'
+          go-version: '1.27.4'
       - name: Focused eval tests
         run: 'cargo test --locked eval::'
       - name: Eight-cell mock matrix (no provider credentials)
         run: cargo run --locked -- eval --suite eval/suites/language_acceptance.toml --qualification --mode mock --out target/qualification
       - name: Upload allowlisted mock snapshots only
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: mock-qualification-not-live-evidence
           path: target/qualification/*/qualification.json

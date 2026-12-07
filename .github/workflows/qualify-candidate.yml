@@ -32,10 +32,10 @@ jobs:
             target: x86_64-apple-darwin
             macos_deployment_target: "13.0"
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
-          python-version: "3.12"
+          python-version: '3.15.2'
       - name: Test qualification failure controls
         run: python3 scripts/test_qualify_artifact.py
       - name: Install native sandbox prerequisites
@@ -60,13 +60,13 @@ jobs:
           --evidence 'qualification/${{ matrix.target }}'
       - name: Retain qualification summary
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: qualification-${{ matrix.target }}
           path: qualification/${{ matrix.target }}/qualification.json
           if-no-files-found: error
       - name: Retain qualified candidate
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: candidate-${{ matrix.target }}
           path: dist/*
