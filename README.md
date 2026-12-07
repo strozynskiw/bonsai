@@ -194,7 +194,8 @@ Run the checkout without installing it:
 ```sh
 cargo run --locked            # terminal UI
 cargo run --locked -- web     # browser UI
-cargo run --locked -- ui      # desktop app; builds desktop/ too
+cargo run --release ui        # builds and starts the optimized CLI + GUI
+cargo run --locked -- ui      # debug CLI + GUI for faster recompilation
 ```
 
 Complete provider authorization in the terminal UI first; the browser and
@@ -229,13 +230,18 @@ debug installation. `--force` replaces an earlier Cargo-installed copy.
 To build and install the native desktop app and its matching CLI:
 
 ```sh
-cargo install tauri-cli --version '^2' --locked
 scripts/desktop.sh install
+export PATH="$HOME/.local/bin:$PATH"   # add to your shell config once
+bonsai ui
 ```
 
 That helper puts the CLI in `~/.local/bin` (override with
 `BONSAI_INSTALL_DIR`) and keeps the previous CLI as `bonsai.previous`. Put
-that directory first on `PATH` when using this installation. App locations
+that directory first on `PATH` when using this installation. It builds both
+release binaries and installs the Tauri build tool automatically if needed.
+Installed copies run without Rust or the source checkout. Linux installs
+include an application menu entry and use the system WebKitGTK libraries.
+On macOS, `BONSAI_APP_DIR` overrides the app installation directory. App locations
 and platform prerequisites are covered in the [desktop guide](docs/desktop.md).
 
 ### Checks

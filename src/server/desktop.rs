@@ -63,7 +63,7 @@ fn candidates(
 /// app cannot be started.
 pub(crate) fn open(root: &Path) -> Result<()> {
     let current = std::env::current_exe().context("Cannot locate the bonsai binary")?;
-    if let Some(app) = dev_build()? {
+    if let Some(app) = source_build(&current)? {
         return run_dev(&app, &current, root);
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -99,26 +99,91 @@ pub(crate) fn open(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Debug builds of a source checkout: build `desktop/` incrementally and use
-/// it, so `cargo run -- ui` is the whole development loop. Release builds and
-/// an explicit `BONSAI_DESKTOP` never take this path.
-fn dev_build() -> Result<Option<PathBuf>> {
-    if !cfg!(debug_assertions) || std::env::var_os("BONSAI_DESKTOP").is_some() {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceProfile {
+    Dev,
+    Release,
+    Fast,
+}
+impl SourceProfile {
+    fn directory(self) -> &'static str {
+        match self {
+            Self::Dev => "debug",
+            Self::Release => "release",
+            Self::Fast => "fast",
+        }
+    }
+    fn cargo_name(self) -> &'static str {
+        match self {
+            Self::Dev => "dev",
+            Self::Release => "release",
+            Self::Fast => "fast",
+        }
+    }
+}
+
+/// Only binaries in this checkout's build output bootstrap a matching GUI.
+/// Installed copies retain the ordinary app-discovery path.
+fn source_profile(current: &Path, target: &Path) -> Option<SourceProfile> {
+    let relative = current.strip_prefix(target).ok()?;
+    relative
+        .components()
+        .find_map(|part| match part.as_os_str().to_str()? {
+            "debug" => Some(SourceProfile::Dev),
+            "release" => Some(SourceProfile::Release),
+            "fast" => Some(SourceProfile::Fast),
+            _ => None,
+        })
+}
+
+/// Source builds, including `cargo run --release ui`, build the desktop crate
+/// with the same profile before launching it with this CLI.
+fn source_build(current: &Path) -> Result<Option<PathBuf>> {
+    if std::env::var_os("BONSAI_DESKTOP").is_some() {
         return Ok(None);
     }
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("desktop/Cargo.toml");
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let custom_target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .map(|path| {
+            if path.is_absolute() {
+                Ok(path)
+            } else {
+                std::env::current_dir().map(|cwd| cwd.join(path))
+            }
+        })
+        .transpose()?;
+    let target = custom_target
+        .clone()
+        .unwrap_or_else(|| checkout.join("target"));
+    let target = target.canonicalize().unwrap_or(target);
+    let Some(profile) = source_profile(current, &target) else {
+        return Ok(None);
+    };
+    let manifest = checkout.join("desktop/Cargo.toml");
     if !manifest.is_file() {
         return Ok(None);
     }
-    eprintln!("Building the desktop app from {}", manifest.display());
+    eprintln!(
+        "Building the desktop app ({}) from {}",
+        profile.cargo_name(),
+        manifest.display()
+    );
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let status = Command::new(cargo)
-        .args(["build", "--locked", "--manifest-path"])
+        .args([
+            "build",
+            "--locked",
+            "--profile",
+            profile.cargo_name(),
+            "--manifest-path",
+        ])
         .arg(&manifest)
         .status()
         .context("Cannot run cargo to build the desktop app")?;
     ensure!(status.success(), "Building the desktop app failed");
-    Ok(Some(manifest.with_file_name("target/debug").join(BINARY)))
+    let desktop_target = custom_target.unwrap_or_else(|| checkout.join("desktop/target"));
+    Ok(Some(desktop_target.join(profile.directory()).join(BINARY)))
 }
 
 /// Runs the development app in the foreground with its logs in this
@@ -127,6 +192,7 @@ fn run_dev(app: &Path, cli: &Path, root: &Path) -> Result<()> {
     let status = Command::new(app)
         .arg(root)
         .env("BONSAI_BIN", cli)
+        .env("BONSAI_DESKTOP_DEV", "1")
         .stdin(Stdio::null())
         .status()
         .with_context(|| format!("Cannot start {}", app.display()))?;
@@ -137,6 +203,31 @@ fn run_dev(app: &Path, cli: &Path, root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkout_builds_select_the_matching_desktop_profile() {
+        let target = Path::new("/repo/target");
+        for (path, expected) in [
+            ("debug/bonsai", SourceProfile::Dev),
+            ("release/bonsai", SourceProfile::Release),
+            ("fast/bonsai", SourceProfile::Fast),
+            (
+                "aarch64-apple-darwin/release/bonsai",
+                SourceProfile::Release,
+            ),
+            ("debug/build/bonsai/hash/out/bonsai", SourceProfile::Dev),
+        ] {
+            assert_eq!(source_profile(&target.join(path), target), Some(expected));
+        }
+        assert_eq!(
+            source_profile(Path::new("/home/user/.cargo/bin/bonsai"), target),
+            None
+        );
+        assert_eq!(
+            source_profile(Path::new("/repo/target/local-install/bin/bonsai"), target),
+            None
+        );
+    }
 
     #[test]
     fn explicit_override_is_the_only_candidate() {

@@ -33,6 +33,7 @@ brew install --cask strozynskiw/bonsai/bonsai-desktop
 
 ```sh
 chmod +x bonsai-desktop-*.AppImage
+mkdir -p ~/.local/bin
 mv bonsai-desktop-*.AppImage ~/.local/bin/bonsai-desktop
 ```
 
@@ -97,19 +98,21 @@ is too old for the UI.
 
 ## Develop
 
-One command builds both crates in debug and runs the app on the current
-folder, with the app's and the server's logs in your terminal:
+One command builds both crates and runs the app on the current folder, with
+the app's and the server's logs in your terminal:
 
 ```sh
 cargo run --locked -- ui        # desktop app; Ctrl+C quits it and stops its servers
+cargo run --release ui          # same workflow with optimized release builds
 cargo run --locked -- web       # same UI in the browser
 ```
 
-In a debug build, `bonsai ui` rebuilds `desktop/` incrementally and runs it in
-the foreground against the debug CLI (set `BONSAI_DESKTOP` to use another app
-instead). Release builds never do this. The web UI's files live in
+When run from this checkout's build output, `bonsai ui` builds `desktop/`
+with the matching debug, release or fast profile and runs it in the foreground
+against that CLI (set `BONSAI_DESKTOP` to use another app instead). Installed
+copies use the installed app. The web UI's files live in
 `src/server/ui/assets/` and are embedded at compile time, so `cargo run`
-picks up changes to them. Debug builds of the app also skip the
+picks up changes to them. Source launches of the app also skip the
 single-instance handoff. Otherwise a running installed Bonsai app would take
 over the launch and show the folder through its own, older CLI.
 
@@ -138,8 +141,16 @@ The install commands do the following:
 - They put the CLI in `~/.local/bin` (override with `BONSAI_INSTALL_DIR`)
   and keep the old one as `bonsai.previous`.
 - They put the app in `/Applications` if it is already there, else in
-  `~/Applications`, quitting a running copy first.
-- `install` needs the Tauri CLI (below).
+  `~/Applications`, quitting a running copy first (override with
+  `BONSAI_APP_DIR`). On Linux source installs put the native executable at
+  `~/.local/bin/bonsai-desktop` (also follows `BONSAI_INSTALL_DIR`).
+  This uses the system WebKitGTK libraries and does not require FUSE.
+  A replaced macOS bundle is kept as `Bonsai.previous.app` beside the app.
+- `install` installs the required Tauri CLI automatically if it is missing
+  or a different version is installed.
+  Its version is pinned in `desktop/tauri-cli.version`, shared with CI.
+- Linux installations also add the app and icon to the user's application
+  menu under `${XDG_DATA_HOME:-~/.local/share}`.
 - `--from-ci` needs `gh`. It downloads the `bonsai-desktop-preview-*`
   artifact that the Rust workflow builds on every push to master (macOS on
   Apple Silicon, kept 14 days).
@@ -161,13 +172,49 @@ Put `desktop/target/release/bonsai-desktop` next to `target/release/bonsai`
 (`.app`, `.dmg`, `.deb`, AppImage) come from the Tauri CLI:
 
 ```sh
-cargo install tauri-cli --version '^2' --locked
+cargo install tauri-cli --version "=$(cat desktop/tauri-cli.version)" --locked
 cd desktop
 cargo tauri build -- --locked
 ```
 
-On Linux the build needs `libwebkit2gtk-4.1-dev`,
-`libayatana-appindicator3-dev` and `librsvg2-dev`.
+### Linux prerequisites
+
+Use a graphical Linux session with WebKitGTK 4.1. On Debian 12+ or Ubuntu
+22.04+, install the native build and packaging tools first:
+
+```sh
+sudo apt update
+sudo apt install build-essential pkg-config curl wget file libxdo-dev \
+  libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+  librsvg2-dev patchelf
+cargo run --release ui
+# Or install both products for use outside this checkout:
+scripts/desktop.sh install
+export PATH="$HOME/.local/bin:$PATH"
+bonsai ui
+```
+
+For other distributions, use the equivalent packages from the
+[Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux).
+The CLI and browser UI also work without a graphical session; the desktop
+app needs X11 or Wayland. Choose the release asset matching your CPU
+(`x86_64` or `aarch64`).
+
+Downloaded AppImages require working FUSE support. If your system does not provide it,
+use the [AppImage extraction fallback](https://docs.appimage.org/user-guide/troubleshooting/fuse.html):
+
+```sh
+APPIMAGE_EXTRACT_AND_RUN=1 bonsai ui
+```
+
+This extracts a temporary copy at each launch and cleans it up on exit.
+Installing the `.deb` release or using `scripts/desktop.sh install` avoids
+the AppImage/FUSE requirement.
+
+The Linux renderer follows Wry's current WebKitGTK defaults: WebKit's
+optional process sandbox is not enabled. This is tracked in
+[wry#935](https://github.com/tauri-apps/wry/issues/935). The server enforces
+the same workspace trust and agent permissions as the TUI and browser UI.
 
 ## Release setup
 

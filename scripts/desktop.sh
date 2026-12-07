@@ -16,12 +16,13 @@
 #   CLI  -> $BONSAI_INSTALL_DIR/bonsai (default ~/.local/bin; the old one is
 #           kept as bonsai.previous)
 #   app  -> /Applications/Bonsai.app if it is there, else ~/Applications (macOS),
-#           or $BONSAI_INSTALL_DIR/bonsai-desktop as an AppImage (Linux)
+#           or $BONSAI_INSTALL_DIR/bonsai-desktop as a native executable (Linux)
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALL_DIR="${BONSAI_INSTALL_DIR:-$HOME/.local/bin}"
 GITHUB_REPO="${BONSAI_GITHUB_REPO:-strozynskiw/bonsai}"
+TAURI_CLI_VERSION="$(cat "$REPO/desktop/tauri-cli.version")"
 
 die() { echo "error: $*" >&2; exit 1; }
 say() { echo "==> $*" >&2; }
@@ -82,53 +83,101 @@ install_cli() {
   found="$(command -v bonsai || true)"
   if [[ -n "$found" && "$found" != "$INSTALL_DIR/bonsai" ]]; then
     echo "note: \`bonsai\` on your PATH is $found, not this one; put $INSTALL_DIR first" >&2
+  elif [[ -z "$found" ]]; then
+    # shellcheck disable=SC2016 # Print the literal $PATH for the user's shell.
+    printf 'Add the CLI to your shell PATH: export PATH="%s:$PATH"\n' "$INSTALL_DIR" >&2
   fi
 }
 
 install_mac_app() {
-  local app="$1" dest=/Applications
-  [[ -d /Applications/Bonsai.app ]] || dest="$HOME/Applications"
+  local app="$1" dest="${BONSAI_APP_DIR:-}"
+  if [[ -z "$dest" ]]; then
+    dest=/Applications
+    [[ -d /Applications/Bonsai.app ]] || dest="$HOME/Applications"
+  fi
   mkdir -p "$dest"
-  if pgrep -xq bonsai-desktop; then
+  if pgrep -fq "$dest/Bonsai.app/Contents/MacOS/bonsai-desktop"; then
     say "Quitting the running Bonsai app"
     osascript -e 'quit app "Bonsai"' >/dev/null 2>&1 || true
-    for _ in $(seq 1 50); do pgrep -xq bonsai-desktop || break; sleep 0.2; done
+    for _ in $(seq 1 50); do pgrep -fq "$dest/Bonsai.app/Contents/MacOS/bonsai-desktop" || break; sleep 0.2; done
   fi
-  rm -rf "$dest/Bonsai.app"
-  ditto "$app" "$dest/Bonsai.app"
+  # Stage the complete bundle before replacing an existing installation.
+  local staged
+  staged="$(mktemp -d "$dest/.bonsai-install.XXXXXX")"
+  ditto "$app" "$staged/Bonsai.app"
   # Builds without a Developer ID are ad-hoc signed; re-sign after copying
   # and drop the download quarantine so Gatekeeper does not block it.
-  codesign --force --deep --sign - "$dest/Bonsai.app" >/dev/null 2>&1 || true
-  xattr -dr com.apple.quarantine "$dest/Bonsai.app" 2>/dev/null || true
+  codesign --force --deep --sign - "$staged/Bonsai.app" >/dev/null 2>&1 || true
+  xattr -dr com.apple.quarantine "$staged/Bonsai.app" 2>/dev/null || true
+  rm -rf "$dest/Bonsai.previous.app"
+  [[ ! -d "$dest/Bonsai.app" ]] || mv "$dest/Bonsai.app" "$dest/Bonsai.previous.app"
+  mv "$staged/Bonsai.app" "$dest/Bonsai.app"
+  rmdir "$staged"
   say "App: $dest/Bonsai.app (open a folder with \`bonsai ui\`)"
 }
 
 install_linux_app() {
-  local appimage="$1"
+  local binary="$1"
   mkdir -p "$INSTALL_DIR"
-  cp "$appimage" "$INSTALL_DIR/bonsai-desktop.new"
+  cp "$binary" "$INSTALL_DIR/bonsai-desktop.new"
   chmod 755 "$INSTALL_DIR/bonsai-desktop.new"
   mv -f "$INSTALL_DIR/bonsai-desktop.new" "$INSTALL_DIR/bonsai-desktop"
+  # XDG user installation: the app appears in GNOME/KDE launchers too.
+  local data="${XDG_DATA_HOME:-$HOME/.local/share}" executable
+  [[ "$data" == /* ]] || data="$HOME/.local/share"
+  executable="$(cd "$INSTALL_DIR" && pwd)/bonsai-desktop"
+  # Desktop Entry values are unescaped once, then Exec quoting is undone.
+  executable="${executable//\\/\\\\\\\\}"
+  executable="${executable//\"/\\\\\"}"
+  executable="${executable//\$/\\\\\$}"
+  executable="${executable//\`/\\\\\`}"
+  executable="${executable//%/%%}"
+  mkdir -p "$data/applications" "$data/icons/hicolor/128x128/apps"
+  cp "$REPO/desktop/icons/128x128.png" "$data/icons/hicolor/128x128/apps/dev.bonsai.desktop.png"
+  # GIO can probe env even when the real executable path contains %% escapes.
+  cat > "$data/applications/dev.bonsai.desktop.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Bonsai
+Comment=AI coding agent
+Exec=env "$executable" %f
+Icon=dev.bonsai.desktop
+Terminal=false
+Categories=Development;
+EOF
+  if command -v update-desktop-database >/dev/null; then
+    update-desktop-database "$data/applications" || true
+  fi
   say "App: $INSTALL_DIR/bonsai-desktop (open a folder with \`bonsai ui\`)"
 }
 
 install_from_source() {
   command -v cargo >/dev/null || die "cargo is needed"
-  cargo tauri --version >/dev/null 2>&1 \
-    || die "the Tauri CLI is needed: cargo install tauri-cli --version '^2' --locked"
+  if [[ "$(uname -s)" == Linux ]]; then
+    if ! command -v pkg-config >/dev/null \
+      || ! pkg-config --exists gtk+-3.0 webkit2gtk-4.1 ayatana-appindicator3-0.1 librsvg-2.0; then
+      die "install the Linux native prerequisites first; see $REPO/docs/desktop.md#linux-prerequisites"
+    fi
+  fi
+  if [[ "$(cargo tauri --version 2>/dev/null || true)" != "tauri-cli $TAURI_CLI_VERSION" ]]; then
+    say "Installing the Tauri $TAURI_CLI_VERSION build tool"
+    cargo install tauri-cli --version "=$TAURI_CLI_VERSION" --locked
+  fi
   say "Building the CLI (release)"
   cargo build --release --locked --manifest-path "$REPO/Cargo.toml"
   say "Building the desktop app (release)"
-  local bundles=app
-  [[ "$(uname -s)" == Linux ]] && bundles=appimage
-  (cd "$REPO/desktop" && cargo tauri build --bundles "$bundles" -- --locked)
+  if [[ "$(uname -s)" == Darwin ]]; then
+    (cd "$REPO/desktop" && cargo tauri build --ci --bundles app -- --locked)
+  else
+    # A local native install uses the system WebKitGTK already needed to
+    # build it. Reserve AppImages for distributable release bundles.
+    (cd "$REPO/desktop" && cargo tauri build --ci --no-bundle -- --locked)
+  fi
   install_cli "$REPO/target/release/bonsai"
   if [[ "$(uname -s)" == Darwin ]]; then
     install_mac_app "$REPO/desktop/target/release/bundle/macos/Bonsai.app"
   else
-    local image
-    image="$(ls "$REPO"/desktop/target/release/bundle/appimage/*.AppImage | head -1)"
-    install_linux_app "$image"
+    install_linux_app "$REPO/desktop/target/release/bonsai-desktop"
   fi
 }
 
@@ -143,7 +192,9 @@ install_from_ci() {
     [[ -n "$run" ]] || die "no successful CI run on master yet"
   fi
   work="$(mktemp -d)"
-  trap 'rm -rf "$work"' EXIT
+  # Capture the local variable now; it is out of scope when EXIT runs.
+  # shellcheck disable=SC2064
+  trap "$(printf 'rm -rf %q' "$work")" EXIT
   say "Downloading $name from run $run"
   gh run download "$run" --repo "$GITHUB_REPO" --name "$name" --dir "$work" \
     || die "run $run has no $name artifact (previews are built for macOS on Apple Silicon, from master)"
@@ -157,6 +208,7 @@ install_from_ci() {
   echo "Installed the master preview from https://github.com/$GITHUB_REPO/actions/runs/$run" >&2
 }
 
+main() {
 case "${1:-}" in
   dev) shift; cmd_dev "$@" ;;
   web) shift; cmd_web "$@" ;;
@@ -166,3 +218,8 @@ case "${1:-}" in
     ;;
   *) sed -n '2,20p' "$0"; exit 2 ;;
 esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
