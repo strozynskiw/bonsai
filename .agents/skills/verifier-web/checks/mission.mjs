@@ -70,3 +70,26 @@ assert.equal(isHeld({ id: 1 }, 'conservative'), true);
 const held = boardColumns(idle, leveled, {}, { now, level: 'auto-accept' }).columns.running;
 assert.deepEqual(held.map((c) => [c.summary.id, c.held]), [[8, true], [9, false]]);
 console.log('mission hold checks passed');
+
+// Card details: the activity line, the model label and today's totals.
+{
+  const { cardActivity, modelLabel, todayUsage } = await import(`${dir}/mission.js`);
+  const card = (column, summary, extra = {}) => ({ column, summary: s(9, summary), queued: false, held: false, brief: '', ...extra });
+  assert.equal(cardActivity(card('needs', { pending_interactions: 2 })), '? waiting on you · 2 prompts');
+  assert.equal(cardActivity(card('paused', { goal_state: 'paused' })), 'paused by you');
+  assert.equal(cardActivity(card('paused', { goal_state: 'budget-limited' })), 'budget-limited');
+  assert.equal(cardActivity(card('running', { working: true })), '▸ working');
+  assert.equal(cardActivity(card('running', {}, { queued: true })), 'queued · starts when a slot frees');
+  assert.equal(cardActivity(card('done', { goal_state: 'complete' })), '✓ goal complete');
+  assert.equal(cardActivity(card('done', { worktree: { id: 1, state: 'ready' } })), 'changes wait in its worktree');
+  assert.equal(cardActivity(card('done', {})), '');
+
+  assert.equal(modelLabel('mimo-coding-plan/mimo-v2.5'), 'mimo-v2.5');
+  assert.equal(modelLabel('gpt-5.5'), 'gpt-5.5');
+  assert.equal(modelLabel(null), '');
+
+  const noon = new Date(2026, 11, 7, 12).getTime();
+  const today = todayUsage([s(1, { updated_at_ms: noon - 60_000, cost_micros: 410000 }), s(2, { updated_at_ms: noon - 1000, cost_micros: null }), s(3, { updated_at_ms: noon - 86_400_000 })], noon);
+  assert.deepEqual(today, { agents: 2, cost_micros: 410000, unpriced: 1 });
+  assert.deepEqual(todayUsage([s(2, { updated_at_ms: noon, cost_micros: null })], noon), { agents: 1, cost_micros: null, unpriced: 1 });
+}

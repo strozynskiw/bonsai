@@ -150,6 +150,51 @@ export function rememberBrief(id, text) {
   localStorage.setItem(BRIEFS_KEY, JSON.stringify(briefs));
 }
 
+/**
+ * The card's state line (SPEC §5.1 "last activity"): what it waits on, why
+ * it stopped, or how it ended. Empty when the column already says it.
+ * @param {Card} card
+ */
+export function cardActivity(card) {
+  const { summary } = card;
+  if (card.held) return '';
+  if (card.queued) return 'queued · starts when a slot frees';
+  switch (card.column) {
+    case 'needs': {
+      const n = summary.pending_interactions;
+      return `? waiting on you · ${n} prompt${n === 1 ? '' : 's'}`;
+    }
+    case 'paused':
+      return summary.goal_state === 'paused' ? 'paused by you' : summary.goal_state;
+    case 'running':
+      return '▸ working';
+    default:
+      // The list only names unlanded worktrees.
+      if (summary.worktree) return 'changes wait in its worktree';
+      return summary.goal_state === 'complete' ? '✓ goal complete' : '';
+  }
+}
+
+/** A model id without its provider path: `vendor/model` → `model`. */
+export function modelLabel(model) {
+  if (!model) return '';
+  return String(model).split('/').pop() ?? '';
+}
+
+/**
+ * Today's totals for the top bar: sessions active since local midnight and
+ * what they cost. Unknown prices are counted, not summed.
+ * @param {any[]} sessions @param {number} [now]
+ */
+export function todayUsage(sessions, now = Date.now()) {
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  const today = sessions.filter((s) => (s.updated_at_ms ?? 0) >= midnight.getTime());
+  const priced = today.filter((s) => typeof s.cost_micros === 'number' && s.cost_micros >= 0);
+  const cost = priced.reduce((sum, s) => sum + s.cost_micros, 0);
+  return { agents: today.length, cost_micros: priced.length || !today.length ? cost : null, unpriced: today.length - priced.length };
+}
+
 // ------------------------------------------------------------------- view
 
 const COLUMN_TITLES = { running: 'Running', needs: 'Needs you', paused: 'Paused · blocked', done: 'Done' };
@@ -224,7 +269,12 @@ export class MissionView {
       }
     });
     this.board = el('div', 'board');
-    this.root.replaceChildren(form, this.board);
+    // Left rail: the approvals inbox (filled by InboxView); right: new agent and the board.
+    this.inboxRoot = el('aside', 'inbox');
+    this.inboxRoot.setAttribute('aria-label', 'Needs you');
+    const content = el('div', 'mission-main');
+    content.append(form, this.board);
+    this.root.replaceChildren(this.inboxRoot, content);
     this.text = text;
     this.start = start;
     this.model = model;
@@ -340,9 +390,10 @@ export class MissionView {
     open.append(head);
     if (card.brief) open.append(el('p', 'card-brief', card.brief));
     if (summary.worktree) open.append(el('p', 'card-worktree', 'In its own worktree'));
+    const activity = cardActivity(card);
+    if (activity) open.append(el('p', `card-activity mono${card.column === 'needs' ? ' attention' : ''}`, activity));
     const foot = el('div', 'card-foot meta');
-    const state = card.column === 'paused' ? summary.goal_state : card.column === 'needs' ? `${summary.pending_interactions} waiting` : summary.goal_state === 'complete' ? 'goal complete' : '';
-    foot.append(el('span', '', state), el('span', 'mono', formatCost(summary.cost_micros)));
+    foot.append(el('span', 'card-model mono', modelLabel(summary.model)), el('span', 'mono', formatCost(summary.cost_micros)));
     open.append(foot);
     open.addEventListener('click', () => this.hooks.open(summary.id));
     node.append(open);

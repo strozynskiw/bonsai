@@ -318,7 +318,8 @@ function oneLine(text) {
   return first.length > 72 ? `${first.slice(0, 72)}…` : first;
 }
 
-function renderPrompt(request, onAnswer) {
+/** One interaction card with only the advertised decisions. */
+export function renderPrompt(request, onAnswer) {
   const card = el('div', 'prompt');
   card.setAttribute('role', 'group');
   const error = el('div', 'error');

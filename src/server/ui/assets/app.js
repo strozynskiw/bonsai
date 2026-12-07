@@ -1,7 +1,8 @@
 // Entry point: connection, session selection, event stream, and render loop.
 import { Api, ApiError } from './api.js';
 import { readEvents } from './sse.js';
-import { MissionView, agentsBusy, loadQueue, nextToStart, pruneQueue, rememberBrief, saveQueue } from './mission.js';
+import { MissionView, agentsBusy, loadQueue, nextToStart, pruneQueue, rememberBrief, saveQueue, todayUsage } from './mission.js';
+import { InboxView, inboxEntries } from './inbox.js';
 import { Notifier, listAlerts, sessionAlerts } from './notify.js';
 import { fillModelSelect, parseChoice } from './models.js';
 import { Palette, buildCommands } from './palette.js';
@@ -93,6 +94,12 @@ const state = {
   leader: 0,
   /** Agents waiting for the execution slot, oldest first. */
   queue: loadQueue(),
+  /** Prompts waiting on loaded sessions, for the inbox. @type {Map<number, {runId: string|null, pending: any[]}>} */
+  waiting: new Map(),
+  /** When this page first saw each inbox prompt. @type {Map<string, number>} */
+  seen: new Map(),
+  /** Bumped per inbox refresh; an older refresh never overwrites a newer one. */
+  inboxGeneration: 0,
 };
 
 // ---------------------------------------------------------------- render loop
@@ -120,8 +127,13 @@ function render() {
   if (home) {
     mission.setLimit(state.agentLimit);
     mission.render(state.sessions, state.queue, state.autonomy?.level ?? null);
+    inbox.render(inboxEntries(state.sessions, state.waiting, state.seen));
   }
-  dom.usage.textContent = s ? `${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tok · ${formatCost(s.usage.cost_micros)}` : '';
+  dom.usage.textContent = s
+    ? `${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tok · ${formatCost(s.usage.cost_micros)}`
+    : home
+      ? todayLine(todayUsage(state.sessions))
+      : '';
   const atBottom = dom.transcript.scrollHeight - dom.transcript.scrollTop - dom.transcript.clientHeight < 40;
   if (s) {
     const earlier = s.offset > 0
@@ -180,6 +192,14 @@ function render() {
   dom.review.hidden = !(state.reviewing && s);
   syncUrl();
   if (state.reviewing && s) review.render(s, sessionTitle(summary ?? { id: s.id }));
+}
+
+/** "today: 3 agents · $1.20" for Mission control's top bar. */
+function todayLine(today) {
+  if (!today.agents) return '';
+  const cost = today.cost_micros == null ? 'cost unknown' : formatCost(today.cost_micros);
+  const partial = today.cost_micros != null && today.unpriced ? ` + ${today.unpriced} unpriced` : '';
+  return `today: ${today.agents} agent${today.agents === 1 ? '' : 's'} · ${cost}${partial}`;
 }
 
 const review = new ReviewView(dom.review, {
@@ -343,7 +363,41 @@ async function refreshSessions() {
     ensureLive().catch(() => {});
   }
   schedule();
-  if (!state.session) pumpQueue();
+  if (!state.session) {
+    refreshInbox().catch(() => {});
+    pumpQueue();
+  }
+}
+
+/** Reads the prompts of every session the list says is waiting on you. */
+async function refreshInbox() {
+  const generation = ++state.inboxGeneration;
+  const ids = state.sessions.filter((x) => x.pending_interactions > 0).map((x) => x.id);
+  const results = await Promise.all(
+    ids.map((id) =>
+      state.api
+        .sessionTail(id, 1)
+        .then((snap) => [id, { runId: snap.run_id ?? null, pending: snap.pending ?? [] }])
+        .catch(() => null),
+    ),
+  );
+  if (generation !== state.inboxGeneration) return;
+  state.waiting = new Map(/** @type {[number, any][]} */ (results.filter(Boolean)).filter(([, w]) => w.pending.length));
+  schedule();
+}
+
+/** Answers a prompt from the inbox, bound to the run that asked. */
+async function answerFromInbox(entry, value) {
+  if (!entry.runId) throw new Error('no_active_run');
+  await state.api.answer(entry.sessionId, entry.request.request_id, entry.runId, value);
+  const waiting = state.waiting.get(entry.sessionId);
+  if (waiting) {
+    const pending = waiting.pending.filter((p) => p.request_id !== entry.request.request_id);
+    if (pending.length) state.waiting.set(entry.sessionId, { ...waiting, pending });
+    else state.waiting.delete(entry.sessionId);
+  }
+  schedule();
+  refreshSessions().catch(() => {});
 }
 
 /**
@@ -740,7 +794,7 @@ function stepSidebar(delta) {
 /** [ / ]: move focus between pending cards. Focus only: answering still
  * takes an explicit press on a decision button. */
 function stepPending(delta) {
-  const cards = [...dom.pending.children];
+  const cards = state.session ? [...dom.pending.children] : inbox.cardNodes;
   const current = cards.findIndex((card) => card.contains(document.activeElement));
   const index = stepPrompt(cards.length, current, delta);
   if (index < 0) {
@@ -826,6 +880,11 @@ async function landWorktree(id, action) {
     }
   }
 }
+
+const inbox = new InboxView(mission.inboxRoot, {
+  answer: answerFromInbox,
+  open: (id) => select(id, { live: true }).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
+});
 
 function setQueue(queue) {
   state.queue = queue;
