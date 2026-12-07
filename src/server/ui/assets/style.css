@@ -247,7 +247,21 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 }
 .edit-card { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .edit-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; font-size: 13px; }
-.edit-head .path { font-family: var(--mono); color: var(--text-2); font-size: 12.5px; }
+.edit-head .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); color: var(--text-2); font-size: 12.5px; }
+.edit-head .mono, .edit-head .open-review { flex-shrink: 0; }
+.edit-status { color: var(--meta); font-size: 11px; }
+.edit-file { border-top: 1px solid var(--border); }
+.edit-extra > summary { cursor: pointer; color: var(--meta); padding: 8px 12px; font-size: 12px; overflow-wrap: anywhere; list-style: none; }
+.edit-extra > summary::-webkit-details-marker { display: none; }
+.edit-extra > summary::before { content: '›'; display: inline-block; margin-right: 6px; }
+.edit-extra[open] > summary::before { transform: rotate(90deg); }
+.edit-preview .more { white-space: normal; }
+@media (max-width: 520px) {
+  .edit-head { flex-wrap: wrap; gap: 8px; }
+  .edit-head .path { flex-basis: calc(100% - 80px); }
+  .edit-head .open-review { min-height: 44px; margin-left: auto; }
+  .edit-extra > summary { min-height: 44px; display: flex; align-items: center; }
+}
 .diff { font-family: var(--mono); font-size: 12.5px; line-height: 1.7; border-top: 1px solid var(--hairline); padding: 4px 0; overflow-x: auto; }
 .diff div { padding: 0 12px; white-space: pre; color: var(--meta); }
 .diff .added { color: var(--added); background: var(--added-bg); }

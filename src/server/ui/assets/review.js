@@ -72,6 +72,12 @@ export function previewChanges(preview) {
   return files;
 }
 
+/** Explicit file links survive an empty/loading preview and missing files. */
+export function selectReviewPath(files, path, explicit) {
+  if (path && (explicit || files.has(path))) return path;
+  return files.keys().next().value ?? null;
+}
+
 const MERGE_STATUS = {
   clean: ['Merges cleanly into the checkout', 'ok'],
   three_way: ['The checkout moved on; merges three-way without conflicts', 'ok'],
@@ -150,6 +156,8 @@ export class ReviewView {
     this.sessionId = null;
     /** @type {Comment[]} */ this.comments = [];
     this.path = null;
+    this.explicitPath = false;
+    this.focusTarget = null;
     /** @type {{anchor: string, path: string, line: number|null, code: string, text: string, intent: Intent}|null} */
     this.composing = null;
     this.error = '';
@@ -168,6 +176,8 @@ export class ReviewView {
       this.worktree = null;
     }
     this.path = path;
+    this.explicitPath = !!path;
+    this.focusTarget = 'heading';
     this.error = '';
     this.key = '';
     // Fetch again on open: the checkout may have moved since the last look.
@@ -185,7 +195,7 @@ export class ReviewView {
     const inWorktree = !!summary?.worktree;
     if (inWorktree) this.syncWorktree(summary, edits);
     const files = inWorktree ? previewChanges(this.worktree?.preview) : edits;
-    if (!this.path || !files.has(this.path)) this.path = files.keys().next().value ?? null;
+    this.path = selectReviewPath(files, this.path, this.explicitPath);
     const report = [...session.items].reverse().find((item) => item.kind === 'completion')?.report ?? null;
     const idle = !!summary && !summary.working && !(summary.pending_interactions > 0);
     const key = JSON.stringify([
@@ -201,6 +211,10 @@ export class ReviewView {
     ]);
     if (key === this.key) return;
     this.key = key;
+    const active = this.root.contains(document.activeElement) ? document.activeElement : null;
+    const focusKey = this.focusTarget ?? active?.dataset.reviewFocus;
+    const selection = active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : null;
+    this.focusTarget = null;
     const omitted = inWorktree ? (this.worktree?.preview?.omitted ?? []) : [];
     this.root.replaceChildren(
       this.header(title),
@@ -208,7 +222,9 @@ export class ReviewView {
       this.diffPane(files, inWorktree),
       this.side(report, inWorktree ? landingState(this.worktree, { idle, busy: this.landing }) : null),
     );
-    this.root.querySelector('.composer-box textarea')?.focus();
+    const target = [...this.root.querySelectorAll('[data-review-focus]')].find(node => node.dataset.reviewFocus === focusKey);
+    target?.focus({ preventScroll: true });
+    if (selection && target instanceof HTMLTextAreaElement) target.setSelectionRange(...selection);
   }
 
   /**
@@ -278,7 +294,11 @@ export class ReviewView {
       counts.draft && `${counts.draft} draft${counts.draft === 1 ? '' : 's'}`,
       counts.note && `${counts.note} note${counts.note === 1 ? '' : 's'}`,
     ].filter(Boolean);
-    head.append(back, el('h1', '', 'Review'), el('span', 'meta', summary.join(' · ')), el('span', 'spacer'));
+    const heading = el('h1', '', 'Review');
+    heading.tabIndex = -1;
+    heading.dataset.reviewFocus = 'heading';
+    back.dataset.reviewFocus = 'back';
+    head.append(back, heading, el('span', 'meta', summary.join(' · ')), el('span', 'spacer'));
     if (this.error) {
       const error = el('span', 'review-error', this.error);
       error.setAttribute('role', 'alert');
@@ -309,12 +329,15 @@ export class ReviewView {
       const li = el('li');
       const button = el('button', 'review-file');
       button.type = 'button';
+      button.dataset.reviewFocus = `file:${file.path}`;
       button.setAttribute('aria-current', String(file.path === this.path));
       const open = this.comments.filter((c) => c.path === file.path && c.state !== 'sent').length;
       button.append(el('span', 'path', file.path), el('span', 'count', open ? String(open) : ''));
       button.title = `${file.path} · +${file.added} −${file.removed}`;
       button.addEventListener('click', () => {
         this.path = file.path;
+        this.explicitPath = true;
+        this.focusTarget = `file:${file.path}`;
         this.composing = null;
         this.invalidate();
         this.actions.rerender();
@@ -339,7 +362,10 @@ export class ReviewView {
     const pane = el('section', 'review-diff');
     const file = this.path ? files.get(this.path) : null;
     if (!file) {
-      pane.append(el('div', 'empty', inWorktree && !this.worktree?.preview ? '' : 'Nothing to review yet.'));
+      if (this.path) pane.append(el('div', 'review-file-head path', this.path));
+      const loading = inWorktree && !this.worktree?.preview && !this.worktree?.error;
+      pane.append(el('div', 'empty', loading ? 'Loading the worktree’s changes…'
+        : this.path ? 'This file has no text diff in the current change set. It may have been reverted, omitted, or changed outside this session.' : 'Nothing to review yet.'));
       return pane;
     }
     const head = el('div', 'review-file-head');
@@ -369,6 +395,7 @@ export class ReviewView {
   lineRow(path, anchor, line) {
     const row = el('button', `diff-row ${line.kind}`);
     row.type = 'button';
+    row.dataset.reviewFocus = `line:${anchor}`;
     const number = line.new_line ?? line.old_line ?? null;
     row.title = 'Comment on this line';
     const sign = line.kind === 'added' ? '+' : line.kind === 'removed' ? '−' : ' ';
@@ -379,6 +406,7 @@ export class ReviewView {
     );
     row.addEventListener('click', () => {
       this.composing = { anchor, path, line: number, code: line.content, text: this.composing?.text ?? '', intent: this.composing?.intent ?? 'fix' };
+      this.focusTarget = 'composer';
       this.invalidate();
       this.actions.rerender();
     });
@@ -416,6 +444,7 @@ export class ReviewView {
     text.rows = 3;
     text.placeholder = 'What should change, or what do you want to know?';
     text.setAttribute('aria-label', 'Comment');
+    text.dataset.reviewFocus = 'composer';
     text.value = draft.text;
     text.addEventListener('input', () => {
       draft.text = text.value;
@@ -429,6 +458,7 @@ export class ReviewView {
     for (const intent of INTENTS) {
       const option = el('button', '', INTENT_LABEL[intent]);
       option.type = 'button';
+      option.dataset.reviewFocus = `intent:${intent}`;
       option.setAttribute('role', 'radio');
       option.setAttribute('aria-checked', String(draft.intent === intent));
       option.addEventListener('click', () => {
@@ -555,6 +585,7 @@ export class ReviewView {
       button.append(el('span', `dot ${comment.state}`), text, el('span', 'state', STATE_LABEL[comment.state]));
       button.addEventListener('click', () => {
         this.path = comment.path;
+        this.explicitPath = true;
         this.invalidate();
         this.actions.rerender();
         requestAnimationFrame(() => document.getElementById(`comment-${comment.id}`)?.scrollIntoView({ block: 'center' }));

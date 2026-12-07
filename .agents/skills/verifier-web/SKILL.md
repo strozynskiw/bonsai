@@ -87,6 +87,7 @@ The text of the latest user message picks what the model does:
 | `showcase stream log` | Prints 60 lines over nine seconds | Expanded output, keyboard focus and follow mode during live tool updates |
 | `activity showcase` | Background command, detached explorer, task output and a wait | Typed activity cards and read-only inspection, live and recorded |
 | `progress showcase` | Updates todos, streams for 15 s, then resolves the list | Live Mission control progress, cancelled counts and absent verification |
+| `edit showcase` | Creates `review-example.py` and `review-notes.md` in one patch | Eight-line chat preview, additional files, safe source text and file-specific Review links |
 | anything else | Answers "Mock reply: …" at once | Basic turns, titles, the session list |
 
 In the default Ask autonomy, a `write` waits on a permission prompt until

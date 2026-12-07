@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
+const { editFiles, editPreview } = await import(`${dir}/view.js`);
+const lines = Array.from({ length: 12 }, (_, i) => ({ kind: 'added', content: `<script>${i}</script>` }));
+const extra = { path: '<button>inert</button>.md', status: 'deleted', hunks: [] };
+const root = { path: 'src/main.rs', hunks: [{ lines }, { lines: [{ kind: 'removed', content: 'other hunk' }] }], additional_files: [extra] };
+assert.deepEqual(editFiles(root), [root, extra]);
+assert.deepEqual(editFiles(null), []);
+assert.deepEqual(editFiles({ path: '', additional_files: [null, { path: 3 }] }), []);
+assert.deepEqual(editPreview(root), { lines: lines.slice(0, 8), hidden: 5 });
+assert.deepEqual(editPreview({ hunks: [{ lines: lines.slice(0, 2) }, { lines }] }), { lines: lines.slice(0, 2), hidden: 12 }, 'never fill the first preview with a second hunk');
+assert.deepEqual(editPreview(extra), { lines: [], hidden: 0 });
+assert.equal(editPreview({ ...root, truncated: true }).lines.length, 8);
+assert.equal(editPreview(root).lines[0].content, '<script>0</script>', 'source remains inert text for the DOM renderer');
+console.log('multi-file edit and first-hunk preview checks passed');

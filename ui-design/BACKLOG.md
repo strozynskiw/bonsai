@@ -41,6 +41,7 @@ Build, run and verify with the `verifier-web` skill
 | 20 | ~~[Chat and Mission control polish](#20-chat-and-mission-control-polish)~~ (done) | ui | M | — |
 | 21 | ~~[Present structured tool results distinctly](#21-present-structured-tool-results-distinctly)~~ (done) | server, ui | M | — |
 | 22 | ~~[Mission control progress and verification](#22-mission-control-progress-and-verification)~~ (done) | server, ui | M | — |
+| 23 | ~~[Chat edit cards and Review navigation](#23-chat-edit-cards-and-review-navigation)~~ (done) | ui | S | — |
 
 ---
 
@@ -701,3 +702,30 @@ Separate seeded display fixtures cover fresh, partial, stale, failed and blocked
 verification; they are visual fixtures, not claims that a real check ran.
 Server tests cover bounded metadata, privacy, latest-report replacement and live
 reads while the engine is busy; Node checks cover classification and counts.
+
+## 23. Chat edit cards and Review navigation
+
+**Why:** SPEC §5.2 calls for eight lines from the first hunk, additional files
+and an Open diff action. Chat showed twelve lines across hunks, hid extra file
+names, and offered no file-specific Review link. Worktree Review also reset a
+requested path while its asynchronous preview loaded.
+
+**What:** list each changed file with its status and counts, keep the first
+preview short, load additional previews on expansion, and open the chosen file
+in Review. Preserve explicit file selection while fetching and explain missing
+text diffs. Move keyboard focus into Review on entry and back to the originating
+action on close, retaining review text selection during refreshes.
+
+**Done when:** Node checks cover multi-file and first-hunk selection, pending
+previews and missing paths. The isolated mock-model app demonstrates real patch
+results, both file links, inert source text, comment entry and keyboard return
+on desktop and phone, including a worktree preview.
+
+**Implemented and verified:** real two-file patches in the checkout and an own
+worktree show eight preview lines, lazily expanded additional changes, per-file
+counts and file-specific links. Desktop and 390 px phone checks cover both file
+links, inline notes, preserved drafts and disclosure state, focus on entry and
+return, 44 px actions, the bottom composer and no horizontal page overflow.
+Worktree checks cover the second file surviving the initial asynchronous fetch
+and a reverted file displaying an explicit missing-diff message. Source markup
+stays inert, and neither run produced browser errors.

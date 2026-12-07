@@ -14,6 +14,7 @@ The last user message picks the behaviour:
   showcase           reasoning, a Git command and a formatted answer (chat styles)
   activity showcase  background command, delegated agent, context and wait cards
   progress showcase  todo progress, a slow update, then resolved work
+  edit showcase      create two files in one patch (multi-file edit cards)
   anything else      answer at once with "Mock reply: <first words>"
 
 After a tool result it answers "Done." so the run ends. Requests without a
@@ -94,6 +95,14 @@ def plan(payload):
     """Return (chunks, delay_seconds) for one request."""
     messages = payload.get("messages") or []
     user, acted = current_turn(messages)
+    if "edit showcase" in user.lower() and (has_tool(payload, "apply_patch") or has_tool(payload, "discover_tools")):
+        if acted:
+            return [{"content": "## Changes ready\n\nCreated two files in one patch. Open either diff to review the recorded changes."}], 0
+        if not has_tool(payload, "apply_patch"):
+            return [{"tool_calls": [{"index": 0, "id": f"discover-edits-{time.time_ns()}", "type": "function", "function": {"name": "discover_tools", "arguments": json.dumps({"query": "apply_patch"})}}]}], 0
+        prefix = "worktree-" if "worktree" in user.lower() else ""
+        patch = f"*** Begin Patch\n*** Add File: {prefix}review-example.py\n" + "\n".join(f"+print('review line {n}: <script>inert</script>')" for n in range(1, 21)) + f"\n*** Add File: {prefix}review-notes.md\n+# Review notes\n+\n+Second file from the same patch.\n+<button>Plain text, never an action</button>\n*** End Patch"
+        return [{"tool_calls": [{"index": 0, "id": f"edit-showcase-{time.time_ns()}", "type": "function", "function": {"name": "apply_patch", "arguments": json.dumps({"input": patch})}}]}], 0
     if "progress showcase" in user.lower() and (has_tool(payload, "todowrite") or has_tool(payload, "discover_tools")):
         start = max((i for i, message in enumerate(messages) if message.get("role") == "user" and not is_harness_note(text_of(message.get("content")))), default=0)
         calls = [call for message in messages[start:] for call in message.get("tool_calls") or []]

@@ -2,8 +2,9 @@
 // safe markdown renderer; nothing is assigned as HTML.
 import { patchMarkdown } from './markdown.js';
 
-const DIFF_PREVIEW_LINES = 12;
+const DIFF_PREVIEW_LINES = 8;
 const commandOutputLoaders = new WeakMap();
+const editPreviewLoaders = new WeakMap();
 const inspectionViews = new WeakMap();
 
 /** @param {string} tag @param {string} [className] @param {string} [text] */
@@ -53,11 +54,24 @@ export function renderTranscript(container, items, cache, inspect) {
             // Restored output needs real geometry before the app follows it.
             if (nextOutput.open) commandOutputLoaders.get(nextOutput)?.();
           }
+          for (const previous of entry.node.querySelectorAll('.edit-extra')) {
+            const next = [...node.querySelectorAll('.edit-extra')].find(row => row.dataset.path === previous.dataset.path);
+            if (next && previous.open) {
+              next.open = true;
+              editPreviewLoaders.get(next)?.();
+            }
+          }
           const focused = document.activeElement;
+          const editFocus = focused?.closest?.('[data-review-path], .edit-extra > summary');
           const focusSelector = previousOutput?.querySelector('summary') === focused ? '.command-overflow > summary'
             : entry.node.querySelector(':scope > summary') === focused ? ':scope > summary' : null;
           entry.node.replaceWith(node);
           if (focusSelector) (node.querySelector(focusSelector) ?? node.querySelector(':scope > summary'))?.focus({ preventScroll: true });
+          if (editFocus && entry.node.contains(editFocus)) {
+            const candidates = node.querySelectorAll(editFocus.matches('[data-review-path]') ? '[data-review-path]' : '.edit-extra > summary');
+            const path = editFocus.dataset.reviewPath ?? editFocus.parentElement.dataset.path;
+            [...candidates].find(candidate => (candidate.dataset.reviewPath ?? candidate.parentElement.dataset.path) === path)?.focus({ preventScroll: true });
+          }
         }
         entry = { node, version: item.version };
         cache.set(item.key, entry);
@@ -413,28 +427,64 @@ function summarizeArgs(raw) {
   return '';
 }
 
+/** Files recorded by one mutation, in the tool's order. Paths stay inert text. */
+export function editFiles(diff) {
+  return [diff, ...(diff?.additional_files ?? [])].filter(file => typeof file?.path === 'string' && file.path.length);
+}
+
+/** Only the first hunk belongs in the chat preview; Review holds the rest. */
+export function editPreview(diff) {
+  const hunks = diff.hunks ?? [];
+  const lines = (hunks[0]?.lines ?? []).slice(0, DIFF_PREVIEW_LINES);
+  return { lines, hidden: hunks.reduce((total, hunk) => total + (hunk.lines?.length ?? 0), 0) - lines.length };
+}
+
+function renderEditPreview(file) {
+  const preview = el('div', 'diff edit-preview');
+  const { lines, hidden } = editPreview(file);
+  for (const line of lines) {
+    const kind = ['added', 'removed', 'context'].includes(line.kind) ? line.kind : 'context';
+    const sign = kind === 'added' ? '+' : kind === 'removed' ? '−' : ' ';
+    preview.append(el('div', `edit-preview-row ${kind}`, `${sign} ${line.content}`));
+  }
+  if (!lines.length) preview.append(el('div', 'more', file.status === 'deleted' ? 'File deleted' : 'No line changes'));
+  if (hidden) preview.append(el('div', 'more', `${hidden} more lines in Review`));
+  if (file.truncated) preview.append(el('div', 'more', 'Diff truncated by the server'));
+  return preview;
+}
+
+function editHead(file) {
+  const head = el('div', 'edit-head');
+  const path = el('span', 'path', file.path);
+  path.title = file.path;
+  const status = { added: 'Created', created: 'Created', deleted: 'Deleted', modified: 'Modified' }[file.status] ?? 'Changed';
+  const review = el('button', 'link-button open-review', 'Open diff');
+  review.type = 'button';
+  review.dataset.reviewPath = file.path;
+  review.setAttribute('aria-label', `Open diff for ${file.path}`);
+  head.append(path, el('span', 'edit-status', status), counts(file.added_lines, file.removed_lines), review);
+  return head;
+}
+
 function renderEdit(item) {
   const card = el('div', 'item edit-card');
-  const head = el('div', 'edit-head');
-  head.append(el('span', 'path', item.diff.path), counts(item.diff.added_lines, item.diff.removed_lines));
-  const extra = item.diff.additional_files?.length;
-  if (extra) head.append(el('span', 'meta', `+${extra} more file${extra > 1 ? 's' : ''}`));
-  card.append(head);
-  const diff = el('div', 'diff');
-  let shown = 0;
-  let total = 0;
-  for (const hunk of item.diff.hunks ?? []) {
-    for (const line of hunk.lines ?? []) {
-      total += 1;
-      if (shown >= DIFF_PREVIEW_LINES) continue;
-      const sign = line.kind === 'added' ? '+' : line.kind === 'removed' ? '−' : ' ';
-      diff.append(el('div', line.kind, `${sign} ${line.content}`));
-      shown += 1;
+  for (const [index, file] of editFiles(item.diff).entries()) {
+    if (!index) {
+      card.append(editHead(file), renderEditPreview(file));
+      continue;
     }
+    const section = el('div', 'edit-file');
+    const details = el('details', 'edit-extra');
+    details.dataset.path = file.path;
+    details.append(el('summary', '', `Preview ${file.path}`));
+    const load = () => {
+      if (!details.querySelector('.edit-preview')) details.append(renderEditPreview(file));
+    };
+    editPreviewLoaders.set(details, load);
+    details.addEventListener('toggle', () => { if (details.open) load(); });
+    section.append(editHead(file), details);
+    card.append(section);
   }
-  if (total > shown) diff.append(el('div', 'more', `${total - shown} more lines`));
-  if (item.diff.truncated) diff.append(el('div', 'more', 'Diff truncated by the server'));
-  card.append(diff);
   return card;
 }
 

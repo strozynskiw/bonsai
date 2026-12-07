@@ -343,8 +343,10 @@ const review = new ReviewView(dom.review, {
   rerender: () => schedule(),
 });
 
-function openReview(path) {
+let reviewOrigin = null;
+function openReview(path, origin = null) {
   if (!state.session) return;
+  reviewOrigin = { node: origin ?? document.activeElement, sessionId: state.session.id };
   review.open(state.session.id, path);
   state.reviewing = true;
   state.planning = false;
@@ -452,7 +454,12 @@ function download(blob, name) {
 function closeReview() {
   state.reviewing = false;
   schedule();
-  dom.message.focus();
+  const origin = reviewOrigin;
+  reviewOrigin = null;
+  requestAnimationFrame(() => {
+    if (state.reviewing || state.session?.id !== origin?.sessionId) return;
+    (origin.node?.isConnected ? origin.node : dom.message).focus({ preventScroll: true });
+  });
 }
 
 /** Polls the goal clock while a goal run is live; events only mark state changes. */
@@ -1626,7 +1633,8 @@ function wire() {
     if (e.key === 'Escape') dom.goalEditor.hidden = true;
   });
   dom.transcript.addEventListener('click', (e) => {
-    if (/** @type {Element} */ (e.target).closest('.open-review')) openReview(null);
+    const button = /** @type {Element} */ (e.target).closest('.open-review');
+    if (button) openReview(button.dataset.reviewPath ?? null, button);
     if (/** @type {Element} */ (e.target).closest('.load-earlier')) loadEarlier();
   });
   dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';
