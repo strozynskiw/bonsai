@@ -140,7 +140,7 @@ async fn goal_mutations_are_scoped_idempotent_and_do_not_start_work() {
             .is_null()
     );
     assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 0);
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
 #[tokio::test]
@@ -332,7 +332,7 @@ async fn pausing_a_goal_over_http_cancels_the_active_run() {
         .unwrap();
     assert_eq!(restored["elapsed_ms"].as_u64().unwrap(), final_ms);
     assert_eq!(restored["goal"]["state"], "paused");
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
 #[tokio::test]
@@ -422,7 +422,7 @@ async fn goal_read_is_scoped_and_survives_session_resume() {
     assert!(change.contains("\"goal\":null"), "{change}");
     drop(events);
     assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 0);
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 #[tokio::test]
 async fn model_switch_offers_only_authorized_models_and_reloads_the_session() {
@@ -670,7 +670,7 @@ async fn listing_reports_the_agent_limit_and_worktree_landing_is_checked() {
     assert_eq!(none.status(), StatusCode::CONFLICT);
     let body: Value = none.json().await.unwrap();
     assert_eq!(body["error"]["code"], json!("no_worktree"));
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
 #[tokio::test]
@@ -730,7 +730,7 @@ async fn scoped_listing_filters_before_pagination_and_idle_switch_is_safe() {
         .unwrap();
     assert_eq!(result.status(), StatusCode::OK);
     assert_eq!(h.ctl().snapshot().await.unwrap().0.session_id, second);
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
 #[tokio::test]
@@ -755,7 +755,7 @@ async fn slow_sse_reader_releases_slot_and_requires_reconnect() {
     .await
     .unwrap();
     drop(response);
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
 #[tokio::test]
@@ -870,7 +870,7 @@ async fn reconnect_after_same_process_session_reload_always_resets_cursor() {
     let chunk = String::from_utf8(response.chunk().await.unwrap().unwrap().to_vec()).unwrap();
     assert!(chunk.contains("event: snapshot"), "{chunk}");
     drop(response);
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
 impl Drop for HttpFixture {
@@ -1007,7 +1007,7 @@ async fn incomplete_post_never_holds_mutation_lock() {
     .unwrap();
     assert_eq!(response.status(), StatusCode::CREATED);
     drop(socket);
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
 #[tokio::test]
@@ -1148,7 +1148,7 @@ async fn http_stream_limits_expiry_and_replay_gap() {
             .unwrap()
             .is_none()
     );
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
 #[tokio::test]
@@ -1288,7 +1288,7 @@ async fn http_all_interaction_types_are_correlated_and_single_use() {
             StatusCode::CONFLICT
         );
     }
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
 #[tokio::test]
@@ -1436,7 +1436,7 @@ async fn http_goal_followup_reports_interruption_on_retry() {
     })
     .await
     .unwrap();
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
 #[tokio::test]
@@ -1495,7 +1495,7 @@ async fn http_sessions_dedup_conflicts_and_sensitive_scope() {
         .status(),
         StatusCode::OK
     );
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 #[tokio::test]
 async fn http_sse_snapshot_replay_reset_and_disconnect_does_not_interrupt() {
@@ -1539,7 +1539,7 @@ async fn http_sse_snapshot_replay_reset_and_disconnect_does_not_interrupt() {
     let event = String::from_utf8(response.chunk().await.unwrap().unwrap().to_vec()).unwrap();
     assert!(event.contains("reset"), "{event}");
     drop(response);
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 #[tokio::test]
 async fn completion_artifact_scope_never_exposes_verification_or_review_secrets() {
