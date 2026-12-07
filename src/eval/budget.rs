@@ -79,6 +79,8 @@ pub(crate) struct EvalMetricsReport {
     pub inspection_rejected: usize,
     pub inspection_returned_chars: usize,
     pub inspection_avoided_chars: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bash_for_reading_percent: Option<usize>,
     pub read_paths: Vec<EvalReadPathReport>,
 }
 
@@ -165,6 +167,7 @@ impl EvalMetricsReport {
                 .map(|turn| turn.inspection_returned_chars)
                 .sum(),
             inspection_avoided_chars: turns.iter().map(|turn| turn.inspection_avoided_chars).sum(),
+            bash_for_reading_percent: None,
             read_paths,
         }
     }
@@ -710,6 +713,7 @@ mod tests {
             inspection_rejected: 0,
             inspection_returned_chars: 0,
             inspection_avoided_chars: 0,
+            bash_for_reading_percent: None,
             read_paths: Vec::new(),
         };
         let usage = UsageReport {

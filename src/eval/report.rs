@@ -495,6 +495,7 @@ mod tests {
             inspection_rejected: 0,
             inspection_returned_chars: 0,
             inspection_avoided_chars: 0,
+            bash_for_reading_percent: None,
             read_paths: Vec::new(),
         };
         TaskReport {

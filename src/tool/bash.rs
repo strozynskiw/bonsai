@@ -27,6 +27,7 @@ use crate::yolo::YoloMode;
 
 pub(in crate::tool) mod command;
 use command::{CommandAnalysis, analyze_command, extract_read_paths};
+pub(in crate::tool) mod inspection;
 
 mod planning;
 use planning::classify_planning_command_in;
@@ -796,6 +797,19 @@ impl BashTool {
             anyhow::bail!(reason);
         }
 
+        if !interactive
+            && !run_in_background
+            && !escape_sandbox
+            && args.timeout.is_none()
+            && planning_command.is_none()
+            && let Some(context) = &context
+            && let Some(result) = self
+                .execute_native_inspection(&command, &cwd, parallel, context)
+                .await?
+        {
+            return Ok(result);
+        }
+
         let cacheable_command = canonical_check.as_ref().or_else(|| {
             direct_verification
                 .as_ref()
@@ -954,21 +968,8 @@ impl BashTool {
             stderr.clear();
         }
 
-        let post_excerpt = crate::hooks::truncate_excerpt(&body);
-        let post_outcome = self
-            .hooks
-            .fire(
-                crate::hooks::HookEvent::PostBash,
-                crate::hooks::HookContext {
-                    tool_name: Some("bash"),
-                    command: Some(&command),
-                    exit_code,
-                    output_excerpt: Some(&post_excerpt),
-                    ..Default::default()
-                },
-            )
+        self.run_post_bash_hooks(&command, exit_code, &body, context.as_ref())
             .await;
-        emit_hook_warnings(context.as_ref(), &post_outcome.warnings);
 
         // Remember sandbox-shaped confined failures so a follow-up
         // escape_sandbox=true retry for this exact command reaches the real
@@ -1080,6 +1081,30 @@ impl BashTool {
             timed_out,
             truncation,
         })
+    }
+
+    async fn run_post_bash_hooks(
+        &self,
+        command: &str,
+        exit_code: Option<i32>,
+        body: &str,
+        context: Option<&ToolExecutionContext>,
+    ) {
+        let excerpt = crate::hooks::truncate_excerpt(body);
+        let outcome = self
+            .hooks
+            .fire(
+                crate::hooks::HookEvent::PostBash,
+                crate::hooks::HookContext {
+                    tool_name: Some("bash"),
+                    command: Some(command),
+                    exit_code,
+                    output_excerpt: Some(&excerpt),
+                    ..Default::default()
+                },
+            )
+            .await;
+        emit_hook_warnings(context, &outcome.warnings);
     }
 
     /// Assemble the model-visible rendering of a finished foreground command:
@@ -3134,6 +3159,44 @@ mod tests {
         assert!(
             diagnostic.contains("bonsai_missing_test_command"),
             "{diagnostic}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_model_shell_range_read_returns_native_read_evidence() {
+        let fixture = TestFixture::new();
+        let content = (1..=600)
+            .map(|line| format!("line {line}\n"))
+            .collect::<String>();
+        let path = fixture.create_file("sample.txt", &content);
+        let tool = BashTool::new(
+            fixture.project_root.clone(),
+            fixture.permissions.clone(),
+            fixture.read_tracker.clone(),
+            fixture.interaction.clone(),
+        );
+        let output = tool
+            .execute_with_context(
+                json!({"command": "sed -n '400,401p' sample.txt"}),
+                ToolExecutionContext::new(
+                    "shell-read".to_string(),
+                    Arc::new(crate::output::StdoutSink),
+                ),
+            )
+            .await
+            .unwrap();
+        let ToolOutput::Read { text, evidence } = output else {
+            panic!("expected native read evidence");
+        };
+        assert!(text.contains("Routed to read"), "{text}");
+        assert!(
+            text.contains("line 400") && text.contains("line 401"),
+            "{text}"
+        );
+        assert_eq!(evidence.window().start_line, 400);
+        assert_eq!(
+            evidence.freshness_baseline().canonical_path(),
+            path.canonicalize().unwrap()
         );
     }
 

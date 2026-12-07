@@ -1486,7 +1486,7 @@ async fn run_task(
         .iter()
         .map(|run| u64::from(run.repair_attempts))
         .sum();
-    let budget_metrics = EvalMetricsReport::from_run(
+    let mut budget_metrics = EvalMetricsReport::from_run(
         &usage_turns,
         provider_stats.logical_turns.load(Ordering::Relaxed),
         provider_stats.attempts.load(Ordering::Relaxed),
@@ -1495,6 +1495,7 @@ async fn run_task(
         eval_sink.read_path_reports(),
         budgets.cache_warmup_turns.unwrap_or(1),
     );
+    budget_metrics.bash_for_reading_percent = eval_sink.bash_for_reading_percent();
     let budget = EvalBudgetReport::evaluate(budgets, budget_metrics, usage);
     let task_effects = eval_sink.task_effects();
     let primary_changed_files = task_effects.changed_files.clone();
@@ -2526,6 +2527,8 @@ struct EvalSinkState {
     visible_events: Vec<EvalVisibleEvent>,
     attempt_event_floor: usize,
     capture_visible: bool,
+    inspections_started: usize,
+    bash_inspections_started: usize,
 }
 
 #[derive(Debug)]
@@ -2553,6 +2556,17 @@ enum EvalReadOutcome {
 }
 
 impl EvalSink {
+    fn bash_for_reading_percent(&self) -> Option<usize> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state
+            .bash_inspections_started
+            .saturating_mul(100)
+            .checked_div(state.inspections_started)
+    }
+
     fn set_capture_visible(&self, enabled: bool) {
         let mut state = self
             .state
@@ -2681,6 +2695,11 @@ impl EvalSink {
             state.pending_effects.remove(id)
         };
         let effect = effect_hint.or(pending_effect);
+        if effect_hint == Some(EvalToolEffect::Inspection)
+            && pending_effect == Some(EvalToolEffect::CommandExecution)
+        {
+            state.pending.remove(id);
+        }
         if let Some(effect) = effect {
             if success {
                 state.observed_tool_effects.insert(effect);
@@ -2887,8 +2906,16 @@ impl OutputSink for EvalSink {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let hint = (command_result && result.status != crate::output::ToolExecutionStatus::Skipped)
-            .then_some(EvalToolEffect::CommandExecution);
+        let hint = if command_result && result.status != crate::output::ToolExecutionStatus::Skipped
+        {
+            Some(EvalToolEffect::CommandExecution)
+        } else if result.preview.starts_with("[Routed to read]")
+            || result.preview.starts_with("[Routed to grep]")
+        {
+            Some(EvalToolEffect::Inspection)
+        } else {
+            None
+        };
         self.finish_tool(id, &result.preview, result.status, &paths, reached, hint);
     }
 
@@ -2907,6 +2934,21 @@ impl OutputSink for EvalSink {
             state.attempted_tool_effects.insert(effect);
             state.pending_effects.insert(call.id.clone(), effect);
             let arguments = serde_json::from_str::<serde_json::Value>(&call.arguments).ok();
+            if call.name == "bash"
+                && arguments
+                    .as_ref()
+                    .and_then(|value| value.get("command"))
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(crate::tool::is_shell_inspection)
+            {
+                state.bash_inspections_started += 1;
+                state.inspections_started += 1;
+            } else if matches!(
+                call.name.as_str(),
+                "read" | "read_region" | "read_symbol" | "grep" | "glob" | "symbol_search"
+            ) {
+                state.inspections_started += 1;
+            }
             let path = arguments
                 .as_ref()
                 .and_then(|value| value.get("path"))
@@ -3117,6 +3159,17 @@ mod tests {
         assert!(events.contains(&EvalVisibleEvent::ToolAttempt(
             EvalToolEffect::WorkspaceMutation
         )));
+    }
+
+    #[test]
+    fn eval_measures_shell_selection_for_file_inspection() {
+        let sink = EvalSink::default();
+        sink.tool_calls_started(&[
+            ToolCallStart::new("shell-read", "bash", r#"{"command":"cat README.md"}"#),
+            ToolCallStart::new("native-read", "read", r#"{"path":"README.md"}"#),
+            ToolCallStart::new("build", "bash", r#"{"command":"cargo build"}"#),
+        ]);
+        assert_eq!(sink.bash_for_reading_percent(), Some(50));
     }
 
     #[tokio::test]
