@@ -10028,6 +10028,7 @@ fn snapshot_agent() -> Arc<Mutex<Agent>> {
         memory_index: String::new(),
         stale_read_advisory: String::new(),
         peer_status: String::new(),
+        steering_reference_advisory: String::new(),
     };
     Arc::new(Mutex::new(
         Agent::builder(

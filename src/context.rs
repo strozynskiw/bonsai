@@ -101,6 +101,8 @@ pub struct ProjectContextSnapshot {
     /// rationale as the stale-read advisory; rendered without timestamps so it
     /// only changes when coordination state changes. Empty when no live peers.
     pub peer_status: String,
+    /// Validated dead steering references in the current worktree.
+    pub(crate) steering_reference_advisory: String,
 }
 
 impl ProjectContextSnapshot {
@@ -195,11 +197,15 @@ impl ProjectContextSnapshot {
     /// so the provider transports can split it out of the cached region no
     /// matter which parts are present.
     pub fn volatile_tail(&self) -> String {
-        let extras = [&self.stale_read_advisory, &self.peer_status]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .cloned()
-            .collect::<Vec<_>>();
+        let extras = [
+            &self.stale_read_advisory,
+            &self.peer_status,
+            &self.steering_reference_advisory,
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .cloned()
+        .collect::<Vec<_>>();
         match (self.volatile_state.is_empty(), extras.is_empty()) {
             (true, true) => String::new(),
             (false, true) => self.volatile_state.clone(),
@@ -656,6 +662,7 @@ pub fn project_context_snapshot(root: &Path) -> ProjectContextSnapshot {
         memory_index: String::new(),
         stale_read_advisory: String::new(),
         peer_status: String::new(),
+        steering_reference_advisory: String::new(),
     }
 }
 
@@ -680,6 +687,7 @@ fn minimal_project_context_snapshot(root: &Path) -> ProjectContextSnapshot {
         memory_index: String::new(),
         stale_read_advisory: String::new(),
         peer_status: String::new(),
+        steering_reference_advisory: String::new(),
     }
 }
 
@@ -710,12 +718,8 @@ pub(crate) fn trusted_project_context_snapshot(
     path_evidence: &crate::tool::PathEvidence,
 ) -> ProjectContextSnapshot {
     let mut snapshot = project_context_snapshot(root);
-    let contradictions =
+    snapshot.steering_reference_advisory =
         steering_reference_contradictions(root, &snapshot.steering_files, path_evidence);
-    if !contradictions.is_empty() {
-        snapshot.environment.push_str("\n\n");
-        snapshot.environment.push_str(&contradictions);
-    }
     snapshot
 }
 
@@ -895,6 +899,7 @@ fn isolated_project_context_with_environment(
         memory_index: String::new(),
         stale_read_advisory: String::new(),
         peer_status: String::new(),
+        steering_reference_advisory: String::new(),
     }
 }
 
@@ -1214,6 +1219,18 @@ mod tests {
         assert_eq!(rendered.matches("`docs/missing.md`").count(), 1);
         assert!(rendered.contains("AGENTS.md"));
         assert!(evidence.reused_missing("docs/missing.md", false).is_some());
+
+        std::fs::create_dir(dir.path().join("docs")).unwrap();
+        std::fs::write(dir.path().join("docs/missing.md"), "available").unwrap();
+        let mut next = trusted_project_context_snapshot(dir.path(), &evidence);
+        next.peer_status = "### Other bonsai sessions in this project\n- #2".to_string();
+        assert_eq!(snapshot.cacheable_prefix(), next.cacheable_prefix());
+        assert!(
+            !next
+                .volatile_tail()
+                .contains("Steering reference contradictions")
+        );
+        assert!(next.volatile_tail().contains("Other bonsai sessions"));
     }
 
     #[test]
@@ -1332,6 +1349,7 @@ mod tests {
             memory_index: String::new(),
             stale_read_advisory: String::new(),
             peer_status: String::new(),
+            steering_reference_advisory: String::new(),
         };
         let changed = ProjectContextSnapshot {
             volatile_state:
@@ -1402,6 +1420,7 @@ mod tests {
                 "### Files changed since you read them\n- src/foo.rs — changed after your read"
                     .to_string(),
             peer_status: String::new(),
+            steering_reference_advisory: String::new(),
         };
 
         let tail = snapshot.volatile_tail();
@@ -1563,6 +1582,7 @@ mod tests {
             memory_index: String::new(),
             stale_read_advisory: String::new(),
             peer_status: String::new(),
+            steering_reference_advisory: String::new(),
         }
         .with_repo_map("## Repository map\nsrc/lib.rs\n  fn entry".to_string());
 
@@ -1584,6 +1604,7 @@ mod tests {
             memory_index: String::new(),
             stale_read_advisory: String::new(),
             peer_status: String::new(),
+            steering_reference_advisory: String::new(),
         }
         .with_skills_index("## Skills\n- deploy — ship it".to_string())
         .with_agents_index("## Subagents\n- explore — orient".to_string())
@@ -1624,6 +1645,7 @@ mod tests {
             memory_index: "## Memory\n- fact".to_string(),
             stale_read_advisory: String::new(),
             peer_status: String::new(),
+            steering_reference_advisory: String::new(),
         };
 
         let rendered = snapshot.render_smol();
@@ -1651,6 +1673,7 @@ mod tests {
             memory_index: String::new(),
             stale_read_advisory: String::new(),
             peer_status: String::new(),
+            steering_reference_advisory: String::new(),
         };
 
         let rendered = snapshot.render_smol();
@@ -1678,6 +1701,7 @@ mod tests {
             memory_index: String::new(),
             stale_read_advisory: String::new(),
             peer_status: String::new(),
+            steering_reference_advisory: String::new(),
         };
 
         let rendered = snapshot.render_smol();
@@ -1699,6 +1723,7 @@ mod tests {
             memory_index: String::new(),
             stale_read_advisory: String::new(),
             peer_status: String::new(),
+            steering_reference_advisory: String::new(),
         };
         let with_empty = base
             .clone()
