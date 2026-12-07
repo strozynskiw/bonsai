@@ -757,7 +757,7 @@ async fn export_downloads_the_transcript_for_a_reader() {
         .await
         .unwrap();
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
 #[tokio::test]
@@ -888,7 +888,7 @@ async fn plan_mode_switches_and_start_hands_the_plan_to_the_coding_agent() {
             .as_deref(),
         Some("coding")
     );
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
 #[tokio::test]
@@ -975,7 +975,7 @@ async fn plan_task_toggles_are_positional_revision_checked_and_saved() {
             .unwrap();
     assert!(saved.plan.phases[0].tasks[1].done);
     assert!(!saved.plan.phases[0].tasks[0].done);
-    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
 #[tokio::test]
