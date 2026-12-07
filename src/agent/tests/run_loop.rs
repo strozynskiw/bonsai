@@ -4952,6 +4952,61 @@ async fn nested_steering_is_injected_before_a_planned_mutation_and_requires_retr
     }));
 }
 
+#[tokio::test]
+async fn grep_loads_steering_for_a_directory_with_spaces_before_the_first_write() {
+    let fixture = TestFixture::new();
+    fixture.create_file("project docs/AGENTS.md", "Use the documentation rules.");
+    fixture.create_file("project docs/existing.md", "existing content");
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(crate::tool::grep::GrepTool::new(
+        fixture.project_root.clone(),
+        fixture.read_tracker.clone(),
+    )));
+    registry.register(Arc::new(WriteFileTool {
+        root: fixture.project_root.clone(),
+    }));
+    let provider = MockProvider::new(vec![
+        Ok(StreamedResponse {
+            tool_calls: vec![test_tool_call(
+                "grep-docs",
+                "grep",
+                r#"{"path":"project docs","pattern":"existing content"}"#,
+            )],
+            ..StreamedResponse::default()
+        }),
+        write_file_response("write-docs", "project docs/new.md", "new content\n"),
+        finished_response("done"),
+    ]);
+    let requests = provider.requests();
+    let mut agent = Agent::new(
+        Box::new(provider),
+        Arc::new(registry),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    agent
+        .run(
+            "Search the project docs for existing content and write project docs/new.md",
+            CancellationToken::new(),
+            Arc::new(StdoutSink),
+        )
+        .await
+        .unwrap();
+
+    let requests = requests.lock().await;
+    assert!(requests[1].iter().any(|message| {
+        matches!(message, ChatCompletionRequestMessage::System(_))
+            && message_content(message).contains("Use the documentation rules.")
+    }));
+    assert_eq!(
+        std::fs::read_to_string(fixture.project_root.join("project docs/new.md")).unwrap(),
+        "new content\n"
+    );
+}
+
 /// Returns an image attachment — the tool-result shape that used to interleave
 /// a `user` message between the results of its own batch.
 struct ImageAttachmentTool;

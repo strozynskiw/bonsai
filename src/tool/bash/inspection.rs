@@ -105,6 +105,12 @@ pub(crate) fn is_shell_inspection(command: &str) -> bool {
     Inspection::parse(command).is_some()
 }
 
+pub(crate) fn shell_inspection_target(command: &str) -> Option<(String, bool)> {
+    let inspection = Inspection::parse(command)?;
+    let recursive = matches!(inspection.operation, InspectionOperation::Grep { .. });
+    Some((inspection.path, recursive))
+}
+
 impl BashTool {
     pub(super) async fn execute_native_inspection(
         &self,

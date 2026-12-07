@@ -1621,33 +1621,10 @@ impl Agent {
     ) {
         let mut scoped_target_dirs = HashMap::<String, Vec<PathBuf>>::new();
         for tool_call in batch {
-            for raw_path in scoped_instruction_paths(tool_call) {
-                let target_dir = if tool_call.name == "bash" {
-                    let Ok(args) = serde_json::from_str::<serde_json::Value>(&tool_call.arguments)
-                    else {
-                        continue;
-                    };
-                    let Some(tool) = tool_registry.get("bash") else {
-                        continue;
-                    };
-                    let Some(cwd) = tool.execution_cwd(&args).await else {
-                        continue;
-                    };
-                    let canonical_root = self
-                        .project_root
-                        .canonicalize()
-                        .unwrap_or_else(|_| self.project_root.clone());
-                    let Ok(relative) = cwd.strip_prefix(&canonical_root) else {
-                        continue;
-                    };
-                    relative.to_path_buf()
-                } else {
-                    let Some(target_dir) = scoped_target_dir(&self.project_root, &raw_path) else {
-                        continue;
-                    };
-                    target_dir
-                };
-                let updates = if scoped_instruction_recurses(tool_call) {
+            for (target_dir, recursive) in
+                scoped_instruction_targets(tool_call, tool_registry, &self.project_root).await
+            {
+                let updates = if recursive {
                     match self.scoped_steering.refresh_subtree(&target_dir) {
                         Ok(updates) => updates,
                         Err(error) => {
@@ -1910,11 +1887,7 @@ pub(super) fn scoped_instruction_paths(tool_call: &ToolCall) -> Vec<String> {
         // These operations may inspect or mutate files outside the source
         // path. Resolve the entire explicit workspace before they run.
         "diagnostics" => vec![".".to_string()],
-        "grep" => path_arg(&args)
-            .unwrap_or(".")
-            .split_whitespace()
-            .map(str::to_string)
-            .collect(),
+        "grep" => vec![path_arg(&args).unwrap_or(".").to_string()],
         "git" => vec![path_arg(&args).unwrap_or(".").to_string()],
         // Shell effects are intentionally unscoped. `workdir` is the narrowest
         // trustworthy bound; without one the full project may be inspected or
@@ -1942,7 +1915,56 @@ fn scoped_instruction_recurses(tool_call: &ToolCall) -> bool {
     )
 }
 
-fn scoped_target_dir(project_root: &Path, raw_path: &str) -> Option<PathBuf> {
+async fn scoped_instruction_targets(
+    call: &ToolCall,
+    registry: &ToolRegistry,
+    project_root: &Path,
+) -> Vec<(PathBuf, bool)> {
+    let recursive = scoped_instruction_recurses(call);
+    if call.name == "bash" {
+        let Ok(args) = serde_json::from_str::<serde_json::Value>(&call.arguments) else {
+            return Vec::new();
+        };
+        let Some(tool) = registry.get("bash") else {
+            return Vec::new();
+        };
+        let Some(cwd) = tool.execution_cwd(&args).await else {
+            return Vec::new();
+        };
+        if let Some((path, recursive)) = args
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .and_then(crate::tool::shell_inspection_target)
+            && let Some(target) = cwd
+                .join(path)
+                .to_str()
+                .and_then(|path| scoped_target_dir(project_root, path))
+        {
+            return vec![(target, recursive)];
+        }
+        return cwd
+            .to_str()
+            .and_then(|path| scoped_target_dir(project_root, path))
+            .map(|target| (target, recursive))
+            .into_iter()
+            .collect();
+    }
+
+    let mut paths = scoped_instruction_paths(call);
+    if call.name == "grep" {
+        paths = paths
+            .iter()
+            .flat_map(|path| crate::tool::grep::scoped_search_roots(project_root, path))
+            .collect();
+    }
+    paths
+        .iter()
+        .filter_map(|path| scoped_target_dir(project_root, path))
+        .map(|path| (path, recursive))
+        .collect()
+}
+
+pub(super) fn scoped_target_dir(project_root: &Path, raw_path: &str) -> Option<PathBuf> {
     let resolved = crate::tool::ProjectPathResolver::new(project_root)
         .action("resolve scoped project instructions for")
         .resolve(raw_path)

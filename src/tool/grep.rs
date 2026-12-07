@@ -471,6 +471,19 @@ struct ResolvedSearchRoots {
 /// spaces still works. If that fails, every existing whitespace-separated token
 /// becomes a search root and missing tokens are reported in the tool output. If
 /// no token resolves, the original single-path error is surfaced.
+/// Use the same path grammar for scoped instructions as the actual search.
+pub(crate) fn scoped_search_roots(project_root: &Path, raw: &str) -> Vec<String> {
+    resolve_search_roots(project_root, None, Some(raw), false)
+        .map(|resolved| {
+            resolved
+                .roots
+                .into_iter()
+                .filter_map(|root| root.canonical_path().to_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn resolve_search_roots(
     project_root: &Path,
     path_evidence: Option<&PathEvidence>,

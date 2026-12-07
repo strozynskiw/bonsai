@@ -73,7 +73,7 @@ pub(crate) use bash::command::{
     VerificationShellSegment, normalize_verification_command, verification_shell_segments,
 };
 pub(crate) use bash::direct_verification_is_cacheable;
-pub(crate) use bash::inspection::is_shell_inspection;
+pub(crate) use bash::inspection::{is_shell_inspection, shell_inspection_target};
 pub(crate) use bash::{BashExecutionPolicy, BashOutputBudget, BashRuntimeDeps};
 pub(crate) use bash::{COMMAND_SUMMARY_MARKER, command_summary_footer_start};
 pub use edit::EditTool;

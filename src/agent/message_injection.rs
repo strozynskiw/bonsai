@@ -63,15 +63,7 @@ impl Agent {
             .iter()
             .filter_map(|evidence| {
                 let canonical = evidence.observation().canonical_path();
-                let relative = canonical.strip_prefix(&self.project_root).ok()?;
-                Some(if canonical.is_dir() {
-                    relative.to_path_buf()
-                } else {
-                    relative
-                        .parent()
-                        .unwrap_or_else(|| Path::new(""))
-                        .to_path_buf()
-                })
+                super::run_loop::scoped_target_dir(&self.project_root, canonical.to_str()?)
             })
             .collect::<Vec<_>>();
         let scoped_updates = target_dirs
