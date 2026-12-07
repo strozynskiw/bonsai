@@ -1,0 +1,227 @@
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use serde::Deserialize;
+
+use super::schema::{object, parse_args, string_property};
+use super::{
+    ParallelPolicy, Tool, ToolEffectPolicy, ToolOutput, ToolRegistry, ToolRegistryCacheKey,
+};
+
+const DISCOVERY_NAME: &str = "discover_tools";
+const MAX_MATCHES: usize = 8;
+
+fn is_discoverable(name: &str) -> bool {
+    name.starts_with("mcp__")
+        || name.starts_with("plan_")
+        || matches!(name, "peers" | "recall" | "memory_write")
+}
+
+#[derive(Debug, Deserialize)]
+struct DiscoverArgs {
+    query: String,
+}
+
+/// Run-scoped opt-in to additional schemas. Dispatch still uses the original
+/// registry and permission rules, including for previously known tool names.
+#[derive(Default)]
+pub(crate) struct ToolDiscovery {
+    enabled: Arc<Mutex<BTreeSet<String>>>,
+    projection: Option<DiscoveryProjection>,
+}
+
+struct DiscoveryProjection {
+    base: ToolRegistryCacheKey,
+    enabled: BTreeSet<String>,
+    dispatch: Arc<ToolRegistry>,
+    advertised: Arc<ToolRegistry>,
+}
+
+struct DiscoverTools {
+    available: Vec<String>,
+    enabled: Arc<Mutex<BTreeSet<String>>>,
+}
+
+impl ToolDiscovery {
+    pub(crate) fn project(
+        &mut self,
+        base: Arc<ToolRegistry>,
+    ) -> anyhow::Result<(Arc<ToolRegistry>, Arc<ToolRegistry>)> {
+        let enabled = self
+            .enabled
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone();
+        let key = base.cache_key();
+        if let Some(projection) = &self.projection
+            && projection.base == key
+            && projection.enabled == enabled
+        {
+            return Ok((projection.dispatch.clone(), projection.advertised.clone()));
+        }
+
+        let available: Vec<_> = base.names().filter(|name| is_discoverable(name)).collect();
+        if available.is_empty() || base.get(DISCOVERY_NAME).is_some() {
+            return Ok((base.clone(), base));
+        }
+        let dispatch = base.with_extra(Arc::new(DiscoverTools {
+            available,
+            enabled: self.enabled.clone(),
+        }))?;
+        let selection = enabled.clone();
+        let advertised = Arc::new(
+            dispatch.filtered(move |name| !is_discoverable(name) || selection.contains(name)),
+        );
+        self.projection = Some(DiscoveryProjection {
+            base: key,
+            enabled,
+            dispatch: dispatch.clone(),
+            advertised: advertised.clone(),
+        });
+        Ok((dispatch, advertised))
+    }
+}
+
+#[async_trait]
+impl Tool for DiscoverTools {
+    fn name(&self) -> &str {
+        DISCOVERY_NAME
+    }
+
+    fn description(&self) -> &str {
+        "Find and load additional tools for the current task. Search by namespace or capability, such as browser, desktop, plan, peers, recall, or memory. Matching tool schemas become available in the next model turn."
+    }
+
+    fn parameters_schema(&self) -> serde_json::Value {
+        object(
+            [(
+                "query",
+                string_property("Tool name, namespace, or words from a tool name"),
+            )],
+            &["query"],
+        )
+    }
+
+    fn effect_policy(&self) -> ToolEffectPolicy {
+        ToolEffectPolicy::LocalState
+    }
+
+    fn parallel_policy(&self) -> ParallelPolicy {
+        ParallelPolicy::Serialized
+    }
+
+    async fn execute(&self, args: serde_json::Value) -> anyhow::Result<ToolOutput> {
+        let args: DiscoverArgs = parse_args(DISCOVERY_NAME, args)?;
+        let query = args.query.to_ascii_lowercase();
+        let terms: Vec<_> = query
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|part| !part.is_empty())
+            .collect();
+        anyhow::ensure!(
+            !terms.is_empty(),
+            "Give a tool name or capability to search for."
+        );
+        let mut matches: Vec<_> = self
+            .available
+            .iter()
+            .filter(|name| terms.iter().all(|term| name.contains(term)))
+            .collect();
+        matches.sort_by(|left, right| {
+            (left.as_str() != query, left.len(), left.as_str()).cmp(&(
+                right.as_str() != query,
+                right.len(),
+                right.as_str(),
+            ))
+        });
+        let total = matches.len();
+        matches.truncate(MAX_MATCHES);
+        if matches.is_empty() {
+            let namespaces: BTreeSet<_> = self
+                .available
+                .iter()
+                .map(|name| {
+                    name.strip_prefix("mcp__")
+                        .and_then(|tail| tail.split_once("__"))
+                        .map_or_else(
+                            || {
+                                if name.starts_with("plan_") {
+                                    "plan"
+                                } else {
+                                    name
+                                }
+                            },
+                            |(server, _)| server,
+                        )
+                })
+                .collect();
+            return Ok(ToolOutput::Text(format!(
+                "No tool matched that search. Available namespaces and capabilities: {}.",
+                namespaces.into_iter().collect::<Vec<_>>().join(", ")
+            )));
+        }
+        self.enabled
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .extend(matches.iter().map(|name| (*name).clone()));
+        let names = matches
+            .into_iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = if total > MAX_MATCHES {
+            " Narrow the query for more matches."
+        } else {
+            ""
+        };
+        Ok(ToolOutput::Text(format!(
+            "Tool schemas loaded for the next turn: {names}.{more}"
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct OptionalTool;
+
+    #[async_trait]
+    impl Tool for OptionalTool {
+        fn name(&self) -> &str {
+            "peers"
+        }
+
+        fn description(&self) -> &str {
+            "List peers"
+        }
+
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+
+        async fn execute(&self, _: serde_json::Value) -> anyhow::Result<ToolOutput> {
+            Ok(ToolOutput::Text("No peers".to_string()))
+        }
+    }
+
+    #[tokio::test]
+    async fn discovers_optional_schema_without_disabling_direct_dispatch() {
+        let mut base = ToolRegistry::new();
+        base.register(Arc::new(OptionalTool));
+        let base = Arc::new(base);
+        let mut discovery = ToolDiscovery::default();
+        let (dispatch, advertised) = discovery.project(base.clone()).unwrap();
+        assert!(dispatch.get("peers").is_some());
+        assert!(advertised.get("peers").is_none());
+        let tool = dispatch.get(DISCOVERY_NAME).unwrap();
+        assert_eq!(tool.parallel_policy(), ParallelPolicy::Serialized);
+        tool.execute(serde_json::json!({"query":"peers"}))
+            .await
+            .unwrap();
+        let (_, updated) = discovery.project(base.clone()).unwrap();
+        assert!(updated.get("peers").is_some());
+        let (_, stable) = discovery.project(base).unwrap();
+        assert!(Arc::ptr_eq(&updated, &stable));
+    }
+}

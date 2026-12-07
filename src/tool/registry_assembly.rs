@@ -955,6 +955,25 @@ mod tests {
         });
 
         let websearch_configured = coding.get("websearch").is_some();
+        const TOOL_SCHEMA_TOKEN_BUDGET: usize = 1_500;
+        let estimator = crate::provider::PromptEstimator::for_tests(
+            "gpt-4o",
+            crate::provider::TokenCounterKind::Tiktoken,
+            None,
+        );
+        for schema in coding
+            .to_openai_tools()
+            .into_iter()
+            .chain(planning.to_openai_tools())
+        {
+            let bytes = serde_json::to_vec(&schema).unwrap();
+            let tokens = estimator.estimate_tool_schema_tokens_for_report_from_bytes(&bytes);
+            assert!(
+                tokens <= TOOL_SCHEMA_TOKEN_BUDGET,
+                "{} grew to {tokens} schema tokens (budget {TOOL_SCHEMA_TOKEN_BUDGET})",
+                schema.function.name,
+            );
+        }
         let mut expected_coding = vec![
             "project_info",
             "read",

@@ -1128,7 +1128,11 @@ async fn new_session_does_not_wait_for_first_mcp_discovery_and_publishes_tools_l
         };
         ResponseTemplate::new(200).set_delay(delay).set_body_json(json!({"jsonrpc":"2.0","id":message["id"],"result":result}))
     }).mount(&mcp).await;
-    let (model, _) = provider(|_| sse(DONE)).await;
+    let (model, _) = provider(|turn| match turn {
+        1 => sse(&tool("discover_tools", json!({"query":"slow echo"}), turn)),
+        _ => sse(DONE),
+    })
+    .await;
     std::fs::create_dir_all(home.path().join("state"))?;
     std::fs::write(
         home.path().join("state/config.toml"),
@@ -1184,18 +1188,30 @@ async fn new_session_does_not_wait_for_first_mcp_discovery_and_publishes_tools_l
     // Cache persistence precedes publication; allow the task to finish before
     // starting another model turn, without starting a second ACP session.
     tokio::time::sleep(Duration::from_millis(50)).await;
-    acp.prompt(&session, "Reply after MCP is ready").await?;
-    let request = model
+    acp.prompt(&session, "Find the slow echo capability and reply.")
+        .await?;
+    let requests = model
         .received_requests()
         .await
         .context("model requests")?
         .into_iter()
-        .rev()
-        .find(|request| request.url.path() == "/v1/chat/completions")
-        .context("second prompt")?;
-    let request: Value = serde_json::from_slice(&request.body)?;
+        .filter(|request| request.url.path() == "/v1/chat/completions")
+        .map(|request| serde_json::from_slice::<Value>(&request.body))
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    assert_eq!(requests.len(), 3);
+    let discovery = requests[1]["tools"].as_array().context("discovery tools")?;
     assert!(
-        request["tools"]
+        discovery
+            .iter()
+            .any(|tool| tool["function"]["name"] == "discover_tools")
+    );
+    assert!(
+        !discovery
+            .iter()
+            .any(|tool| tool["function"]["name"] == "mcp__slow__echo")
+    );
+    assert!(
+        requests[2]["tools"]
             .as_array()
             .context("tools")?
             .iter()

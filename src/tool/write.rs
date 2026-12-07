@@ -102,9 +102,7 @@ impl Tool for WriteTool {
         let bytes = args.content.len();
         Ok(build_mutation_output(diff, |stats| {
             format!(
-                "File successfully written: {}\nSize: {} bytes\nLines added: {}, Lines removed: {}\n\
-                     (The file is saved. Later turns may show this content collapsed to save space \
-                     — the file on disk is unchanged.)",
+                "File successfully written: {}\nSize: {} bytes\nLines added: {}, Lines removed: {}",
                 args.path, bytes, stats.added, stats.removed
             )
         }))
@@ -191,12 +189,7 @@ mod tests {
 
         assert!(output.contains("File successfully written"));
         assert!(output.contains("Lines added: 1, Lines removed: 0"));
-        // Preempt the misread with positive framing: the success
-        // result tells the model the disk file remains saved after elision.
-        assert!(
-            output.contains("the file on disk is unchanged"),
-            "write result must preempt the elision misread: {output}"
-        );
+        assert!(output.contains("Size: 13 bytes"));
 
         let file_path = fixture.project_root.join("new.txt");
         assert!(file_path.exists());

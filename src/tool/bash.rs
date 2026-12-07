@@ -1184,7 +1184,16 @@ impl BashTool {
                 );
             }
         }
-        Self::push_paragraph(&mut rendered, &summary.footer(command));
+        const SHORT_OUTPUT_LINES: usize = 10;
+        if exit_code != Some(0)
+            || timed_out
+            || summary.saved_output.is_some()
+            || summary.masked_shell_error.is_some()
+            || summary.stderr_bytes != 0
+            || body.lines().nth(SHORT_OUTPUT_LINES).is_some()
+        {
+            Self::push_paragraph(&mut rendered, &summary.footer(command));
+        }
         rendered
     }
 }
@@ -1637,10 +1646,12 @@ mod tests {
     }
 
     fn command_body(rendered: &str) -> &str {
-        rendered
+        let body = rendered
             .rsplit_once("[Command summary]")
             .map(|(body, _)| body.trim_end())
-            .unwrap_or(rendered)
+            .unwrap_or(rendered);
+        body.rsplit_once("\n[shell cwd is ")
+            .map_or(body, |(output, _)| output.trim_end())
     }
 
     fn command_summary(rendered: &str) -> &str {
@@ -2705,7 +2716,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn successful_command_output_includes_summary_footer() {
+    async fn short_successful_command_omits_summary_footer() {
         let fixture = TestFixture::new();
         let tool = BashTool::new(
             fixture.project_root.clone(),
@@ -2720,19 +2731,7 @@ mod tests {
                 .unwrap(),
         );
 
-        assert!(command_body(&rendered).contains("alpha\nbeta"));
-        assert_summary_value(&rendered, "command", "printf 'alpha\\nbeta\\n'");
-        assert_summary_value(&rendered, "exit_code", "0");
-        assert_summary_value(&rendered, "timed_out", "false");
-        assert_summary_value(&rendered, "stdout_bytes", "11");
-        assert_summary_value(&rendered, "stderr_bytes", "0");
-        assert_summary_value(&rendered, "combined_output_chars", "11");
-        assert_duration_summary(&rendered);
-        assert!(
-            command_summary(&rendered).contains("last_output:\nalpha\nbeta"),
-            "summary should include useful tail lines:\n{}",
-            command_summary(&rendered)
-        );
+        assert_eq!(rendered.trim(), "alpha\nbeta");
     }
 
     #[tokio::test]
@@ -2775,7 +2774,6 @@ mod tests {
             first.contains("[Executed command: cargo check --offline"),
             "{first}"
         );
-        assert_summary_value(&first, "command", "cargo check --offline 2>&1 | head -30");
 
         let cached = rendered_command_output(
             tool.execute(json!({"command": "cargo check --offline | head -80"}))
@@ -2791,7 +2789,7 @@ mod tests {
             cached.contains("No command ran for this request"),
             "{cached}"
         );
-        assert_summary_value(&cached, "command", "cargo check --offline 2>&1 | head -30");
+        assert!(cached.ends_with(&first), "{cached}");
 
         std::fs::write(&source, "pub fn value() -> u8 { missing }\n").unwrap();
         let invalidated = rendered_command_output(
@@ -2921,7 +2919,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn successful_no_output_command_still_includes_summary_footer() {
+    async fn successful_no_output_command_uses_one_line() {
         let fixture = TestFixture::new();
         let tool = BashTool::new(
             fixture.project_root.clone(),
@@ -2933,15 +2931,7 @@ mod tests {
         let rendered =
             rendered_command_output(tool.execute(json!({"command": "true"})).await.unwrap());
 
-        assert!(command_body(&rendered).contains("Command completed successfully"));
-        assert_summary_value(&rendered, "exit_code", "0");
-        assert_summary_value(&rendered, "stdout_bytes", "0");
-        assert_summary_value(&rendered, "stderr_bytes", "0");
-        assert!(
-            command_summary(&rendered).contains("last_output:\n(no output)"),
-            "summary should report empty output:\n{}",
-            command_summary(&rendered)
-        );
+        assert_eq!(rendered, "Command completed successfully (no output)");
     }
 
     #[tokio::test]
@@ -3247,7 +3237,7 @@ mod tests {
             "Cargo.toml",
             "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
         );
-        fixture.create_file("src/lib.rs", "pub fn fixture() {}\n");
+        fixture.create_file("src/lib.rs", "pub fn fixture(){}\n");
         let tool = BashTool::with_background_tasks_and_yolo_mode(
             fixture.project_root.clone(),
             fixture.permissions.clone(),
@@ -3262,8 +3252,14 @@ mod tests {
         let output =
             rendered_command_output(tool.execute(json!({"command": command})).await.unwrap());
 
-        assert_summary_value(&output, "command", "cargo fmt");
-        assert_summary_value(&output, "exit_code", "0");
+        assert!(
+            output.contains("Command completed successfully"),
+            "{output}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(fixture.project_root.join("src/lib.rs")).unwrap(),
+            "pub fn fixture() {}\n"
+        );
     }
 
     #[tokio::test]
@@ -3289,10 +3285,6 @@ mod tests {
         );
 
         assert_eq!(command_body(&output).trim(), expected.display().to_string());
-        assert!(
-            summary_value(&output, "command").is_some_and(|command| command.starts_with("cd ")),
-            "meaningful cd should remain visible in the command summary: {output}"
-        );
     }
 
     #[tokio::test]
@@ -3537,10 +3529,19 @@ mod tests {
             .await
             .unwrap();
 
-        let output = rendered_command_output(result);
-
-        assert_summary_value(&output, "timed_out", "false");
-        assert!(output.contains("Command completed successfully"));
+        assert!(matches!(
+            result,
+            ToolOutput::Command {
+                exit_code: Some(0),
+                timed_out: false,
+                ..
+            }
+        ));
+        assert!(
+            result
+                .rendered_summary()
+                .contains("Command completed successfully")
+        );
     }
 
     #[tokio::test]

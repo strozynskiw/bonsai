@@ -332,6 +332,16 @@ impl Agent {
         } else {
             model_content
         };
+        let model_content = if matches!(&result, ToolOutput::UntrustedContext { .. })
+            && self.messages.iter().any(|message| {
+                matches!(message, ChatCompletionRequestMessage::Tool(_))
+                    && try_message_content_string(message)
+                        .is_some_and(|text| crate::tool::is_untrusted_frame(&text))
+            }) {
+            crate::tool::compact_untrusted_frame(&model_content).unwrap_or(model_content)
+        } else {
+            model_content
+        };
         let tool_message = ChatCompletionRequestMessage::Tool(
             ChatCompletionRequestToolMessageArgs::default()
                 .content(model_content.as_str())

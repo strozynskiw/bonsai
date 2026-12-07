@@ -34,6 +34,7 @@ struct TurnCoordinator<'agent, 'receiver> {
     cancelled_queued_message_ids: HashSet<u64>,
     tool_schema: ToolSchemaPayload,
     tool_registry: Arc<ToolRegistry>,
+    tool_discovery: crate::tool::discovery::ToolDiscovery,
     goal_tool: Option<Arc<dyn crate::tool::Tool>>,
     goal_registry_cache: HashMap<crate::tool::ToolRegistryCacheKey, Arc<ToolRegistry>>,
     state: TurnState,
@@ -175,10 +176,10 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             &mut goal_registry_cache,
         )?;
         let tool_registry = state.policies.session_title.project_registry(base);
-        let tool_schema = agent.tool_schema_for_registry(&tool_registry);
-        if goal_tool.is_some() {
-            agent.active_goal_tool_schema = Some(tool_schema.clone());
-        }
+        let mut tool_discovery = crate::tool::discovery::ToolDiscovery::default();
+        let (tool_registry, advertised) = tool_discovery.project(tool_registry)?;
+        let tool_schema = agent.tool_schema_for_registry(&advertised);
+        agent.active_run_tool_schema = Some(tool_schema.clone());
         Ok(Self {
             agent,
             cancellation_token: cancellation.foreground_token(),
@@ -189,6 +190,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             cancelled_queued_message_ids: HashSet::new(),
             tool_schema,
             tool_registry,
+            tool_discovery,
             goal_tool,
             goal_registry_cache,
             state,
@@ -220,11 +222,11 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             self.goal_tool.as_ref(),
             &mut self.goal_registry_cache,
         )?;
-        self.tool_registry = self.state.policies.session_title.project_registry(base);
-        self.tool_schema = self.agent.tool_schema_for_registry(&self.tool_registry);
-        if self.goal_tool.is_some() {
-            self.agent.active_goal_tool_schema = Some(self.tool_schema.clone());
-        }
+        let registry = self.state.policies.session_title.project_registry(base);
+        let (dispatch, advertised) = self.tool_discovery.project(registry)?;
+        self.tool_registry = dispatch;
+        self.tool_schema = self.agent.tool_schema_for_registry(&advertised);
+        self.agent.active_run_tool_schema = Some(self.tool_schema.clone());
         Ok(())
     }
 
