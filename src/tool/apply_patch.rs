@@ -990,7 +990,7 @@ impl Tool for ApplyPatchTool {
                         },
                         *parent_dirs,
                     )
-                    .with_workspace_lock(workspace_lock.as_ref())
+                    .with_workspace_lock(workspace_lock.as_deref())
                     .with_project_relative_path(resolved.project_relative_path.as_deref())
                     .with_read_tracking_path(resolved.canonical_path.as_deref());
                     let write = write_guard.commit_write_content(preflighted, request).await;
@@ -1025,7 +1025,7 @@ impl Tool for ApplyPatchTool {
                     let delete = write_guard
                         .commit_delete_file(
                             preflighted,
-                            workspace_lock.as_ref(),
+                            workspace_lock.as_deref(),
                             canonical,
                             project_relative_path.as_deref(),
                             WritePrecondition::Exact(old_content),

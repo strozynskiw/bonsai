@@ -80,7 +80,7 @@ impl<'a> FileMutationGuard<'a> {
         self.yolo_mode.is_enabled()
     }
 
-    pub(crate) async fn acquire_write_lock(&self) -> Result<Option<WorkspaceLockGuard>> {
+    pub(crate) async fn acquire_write_lock(&self) -> Result<Option<Arc<WorkspaceLockGuard>>> {
         self.workspace_locks.acquire_write().await
     }
 

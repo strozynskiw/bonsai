@@ -92,7 +92,7 @@ impl Tool for WriteTool {
             WriteContentContext::WriteFile,
             ParentDirs::Create,
         )
-        .with_workspace_lock(workspace_lock.as_ref())
+        .with_workspace_lock(workspace_lock.as_deref())
         .with_project_relative_path(resolved_path.project_relative_path.as_deref())
         .with_read_tracking_path(resolved_path.canonical_path.as_deref());
         guard

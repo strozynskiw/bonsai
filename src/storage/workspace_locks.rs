@@ -103,7 +103,7 @@ impl WorkspaceLeaseState {
 
     fn confirm_until(&self, expires_at_ms: i64) {
         self.confirmed_until_ms
-            .store(expires_at_ms, std::sync::atomic::Ordering::Release);
+            .fetch_max(expires_at_ms, std::sync::atomic::Ordering::Release);
     }
 
     fn remaining_before_safety_margin(&self, now: i64) -> Option<Duration> {
@@ -369,6 +369,11 @@ impl Storage {
                 && let Some((session_id, held_mode)) =
                     self.live_workspace_lock_conflict(project_id, now).await?
             {
+                if session_id == owner_session_id {
+                    anyhow::bail!(
+                        "Workspace write lock is busy: another operation in this session holds a {held_mode} lock. Wait for it to finish, then retry."
+                    );
+                }
                 anyhow::bail!(
                     "Workspace write lock is busy: live Bonsai session #{session_id} holds a {held_mode} lock. Wait for that run to finish or coordinate with it via peers, then retry; stopped waiting after {}s instead of blocking for the full lease.",
                     timing.live_wait.as_secs_f32(),
@@ -376,7 +381,7 @@ impl Storage {
             }
             if waited >= timing.stale_wait {
                 anyhow::bail!(
-                    "Timed out waiting for workspace write lock after {}s; another Bonsai session is still mutating this project.",
+                    "Timed out waiting for workspace write lock after {}s; another operation still holds the lease.",
                     timing.stale_wait.as_secs(),
                 );
             }

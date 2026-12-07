@@ -481,7 +481,7 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
                     return self
                         .create_file(
                             &guard,
-                            workspace_lock.as_ref(),
+                            workspace_lock.as_deref(),
                             CreateFileTarget {
                                 path: &resolved_path.path,
                                 project_relative_path: resolved_path
@@ -560,7 +560,7 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
             WriteContentContext::WriteFile,
             ParentDirs::Keep,
         )
-        .with_workspace_lock(workspace_lock.as_ref())
+        .with_workspace_lock(workspace_lock.as_deref())
         .with_project_relative_path(resolved_path.project_relative_path.as_deref())
         .with_read_tracking_path(Some(canonical));
         guard
