@@ -27,10 +27,6 @@ pub(crate) enum TaskIntent {
 }
 
 impl TaskIntent {
-    const fn requires_action(self) -> bool {
-        !matches!(self, Self::Informational)
-    }
-
     const fn merge(self, other: Self) -> Self {
         if other.precedence() > self.precedence() {
             other
@@ -129,13 +125,39 @@ impl TaskCompletionContract {
     }
 
     fn inferred(prompt: &str) -> Self {
-        let normalized = normalized_words(prompt);
-        let directive = action_directive(&normalized);
+        if let Some(contract) = review_comment_contract(prompt) {
+            return contract;
+        }
+        let clauses = completion_prose(prompt);
+        if clauses.first().is_some_and(|clause| {
+            starts_with_command(
+                action_directive(clause),
+                &["just answer", "only answer", "just reply", "only reply"],
+            )
+        }) || contains_directive_clause(
+            &clauses,
+            &[
+                "without using any tools",
+                "without using tools",
+                "do not use tools",
+                "do not use any tools",
+                "don t use tools",
+                "don t use any tools",
+                "no tools",
+                "nie używaj narzędzi",
+            ],
+        ) {
+            return Self::informational();
+        }
         let continuation = TaskPromptKind::classify(prompt).is_continuation();
-        let explicit_read_only = contains_any_phrase(
-            &normalized,
+        let explicit_read_only = contains_directive_clause(
+            &clauses,
             &[
                 "read only",
+                "no edits",
+                "no changes",
+                "create nothing",
+                "change nothing",
                 "do not modify",
                 "don t modify",
                 "do not change",
@@ -150,10 +172,12 @@ impl TaskCompletionContract {
                 "without editing",
                 "do not run commands",
                 "don t run commands",
+                "nie zmieniaj",
+                "nie edytuj",
             ],
         );
         let workspace_mutation = contains_directive_clause(
-            directive,
+            &clauses,
             &[
                 "fix",
                 "implement",
@@ -193,7 +217,7 @@ impl TaskCompletionContract {
         let mutation = continuation
             || workspace_mutation
             || contains_directive_clause(
-                directive,
+                &clauses,
                 &[
                     "build",
                     "close",
@@ -217,7 +241,7 @@ impl TaskCompletionContract {
                 ],
             );
         let verification = contains_directive_clause(
-            directive,
+            &clauses,
             &[
                 "run tests",
                 "run the tests",
@@ -236,26 +260,9 @@ impl TaskCompletionContract {
                 "uruchom testy",
             ],
         );
-        let generic_action = contains_directive_clause(directive, &["run", "uruchom"]);
-        let explicit_broad_effect = mutation
-            || verification
-            || generic_action
-            || contains_any_phrase(
-                directive,
-                &[
-                    "ask ",
-                    "delegate ",
-                    "fetch ",
-                    "search the web",
-                    "browse ",
-                    "download ",
-                    "call ",
-                    "finish it",
-                    "complete it",
-                ],
-            );
+        let generic_action = contains_directive_clause(&clauses, &["run", "uruchom"]);
         let monitoring = contains_directive_clause(
-            directive,
+            &clauses,
             &[
                 "monitor",
                 "watch",
@@ -268,9 +275,9 @@ impl TaskCompletionContract {
             ],
         );
         let review =
-            contains_directive_clause(directive, &["audit", "review", "przejrzyj", "zrecenzuj"]);
+            contains_directive_clause(&clauses, &["audit", "review", "przejrzyj", "zrecenzuj"]);
         let diagnosis = contains_directive_clause(
-            directive,
+            &clauses,
             &[
                 "analyze",
                 "check",
@@ -285,8 +292,26 @@ impl TaskCompletionContract {
                 "zbadaj",
             ],
         );
+        let inspection = contains_directive_clause(&clauses, &["read", "grep"]);
 
-        let explicit_broad_effect = explicit_broad_effect || monitoring;
+        let explicit_broad_effect = mutation
+            || verification
+            || generic_action
+            || monitoring
+            || contains_directive_clause(
+                &clauses,
+                &[
+                    "ask",
+                    "delegate",
+                    "fetch",
+                    "search the web",
+                    "browse",
+                    "download",
+                    "call",
+                    "finish it",
+                    "complete it",
+                ],
+            );
 
         let intent = if mutation {
             TaskIntent::Mutation
@@ -296,16 +321,27 @@ impl TaskCompletionContract {
             TaskIntent::Monitoring
         } else if review {
             TaskIntent::Review
-        } else if diagnosis {
+        } else if diagnosis || inspection {
             TaskIntent::Diagnosis
         } else if generic_action {
             TaskIntent::Mutation
         } else {
             TaskIntent::Informational
         };
+        let inspection_requires_action = (review || diagnosis)
+            && !prompt
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .any(|snippet| snippet.split_whitespace().nth(1).is_some());
         let effect = if workspace_mutation {
             CompletionEffectRequirement::WorkspaceMutation
-        } else if mutation || verification || monitoring || review || diagnosis || generic_action {
+        } else if mutation
+            || verification
+            || monitoring
+            || generic_action
+            || inspection_requires_action
+        {
             CompletionEffectRequirement::AnyAction
         } else {
             CompletionEffectRequirement::None
@@ -927,6 +963,18 @@ impl Agent {
         let signals = response_signals(response);
         let evidence = self.completion_decision_evidence(signals).await;
         let mut gaps = completion_gaps(&evidence);
+        if matches!(
+            evidence.contract.intent,
+            TaskIntent::Review | TaskIntent::Diagnosis
+        ) && evidence.contract.effect == CompletionEffectRequirement::None
+            && (signals.promises_future_action || self.goal_run_id.is_some())
+            && !evidence.action_observed
+        {
+            // Inspection may already be available through snippets, mentions
+            // or prior turns. Require progress for an explicit goal or when
+            // the response itself says the inspection is still ahead of it.
+            gaps.push(CompletionGap::RequestedActionMissing);
+        }
         if let Some(lease) = self.goal_run_lease.as_ref()
             && self.execution_lane.kind == ExecutionLaneKind::Parent
             && !self.goal.completion_claimed(lease).await
@@ -1337,7 +1385,6 @@ fn completion_gaps(evidence: &CompletionDecisionEvidence) -> Vec<CompletionGap> 
     push_check_gap(&mut gaps, &evidence.verification, true);
     push_check_gap(&mut gaps, &evidence.review, false);
     let structured_work = evidence.contract.goal_kind == CompletionGoalKind::Action
-        || evidence.contract.intent.requires_action()
         || evidence.pending_work_started
         || evidence.todos.pending > 0
         || evidence.todos.in_progress > 0;
@@ -1565,14 +1612,128 @@ fn inherited_continuation_contract(
         .unwrap_or_else(TaskCompletionContract::action)
 }
 
-fn contains_directive_clause(text: &str, commands: &[&str]) -> bool {
-    if starts_with_command(text, commands) {
+// The web review composer sends numbered Ask/Fix entries. The explanatory
+// bullet for Fix is present even when the user sent only questions.
+fn review_comment_contract(prompt: &str) -> Option<TaskCompletionContract> {
+    let mut lines = prompt.trim_start().lines();
+    let heading = lines.next()?;
+    if !heading.starts_with("Review comments on ")
+        || !heading.ends_with("Handle each one:")
+        || lines.next()? != "- Ask: answer the question; do not edit files for it."
+        || lines.next()? != "- Fix: make the change, editing only the file named."
+    {
+        return None;
+    }
+
+    let mut entries = lines.filter_map(|line| {
+        let (index, entry) = line.split_once(". ")?;
+        if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let (kind, path) = entry.split_once(" — ")?;
+        (!path.is_empty() && matches!(kind, "Ask" | "Fix" | "Note")).then_some(kind)
+    });
+    let has_fix = entries.next()? == "Fix" || entries.any(|entry| entry == "Fix");
+    Some(TaskCompletionContract {
+        intent: TaskIntent::Review,
+        ..if has_fix {
+            TaskCompletionContract::workspace_action()
+        } else {
+            TaskCompletionContract {
+                bounded_read_only: true,
+                ..TaskCompletionContract::informational()
+            }
+        }
+    })
+}
+
+// Keep quoted examples and command arguments opaque to the directive scan.
+// Punctuation inside paths such as calc.py does not end a clause.
+fn completion_prose(prompt: &str) -> Vec<String> {
+    let mut prose = String::with_capacity(prompt.len());
+    let mut quoted_until = None;
+    let mut previous_is_word = false;
+    let mut characters = prompt.chars().peekable();
+    while let Some(character) = characters.next() {
+        if let Some(delimiter) = quoted_until {
+            if character == delimiter {
+                quoted_until = None;
+            } else if character == '\\' {
+                characters.next();
+            }
+            continue;
+        }
+
+        quoted_until = match character {
+            '"' | '\x60' => Some(character),
+            '\'' if !previous_is_word => Some(character),
+            '“' => Some('”'),
+            '‘' => Some('’'),
+            _ => None,
+        };
+        if quoted_until.is_some() {
+            prose.push_str(" quoted ");
+        } else if matches!(character, ';' | '\n')
+            || matches!(character, '.' | '?' | '!')
+                && characters.peek().is_none_or(|next| next.is_whitespace())
+        {
+            prose.push('\n');
+        } else {
+            prose.push(character);
+        }
+        previous_is_word = character.is_alphanumeric();
+    }
+    prose.lines().map(normalized_words).collect()
+}
+
+fn contains_directive_clause(clauses: &[String], commands: &[&str]) -> bool {
+    clauses
+        .iter()
+        .any(|clause| clause_requests_command(clause, commands))
+}
+
+fn clause_requests_command(text: &str, commands: &[&str]) -> bool {
+    let text = action_directive(text);
+    if starts_with_command(
+        text,
+        &[
+            "if",
+            "when",
+            "unless",
+            "suppose",
+            "what",
+            "why",
+            "how",
+            "should i",
+            "should we",
+        ],
+    ) {
+        return false;
+    }
+
+    let affirmative = |clause: &str| {
+        let clause = action_directive(clause);
+        commands.iter().any(|command| {
+            clause == *command
+                || clause
+                    .strip_prefix(command)
+                    .and_then(|tail| tail.strip_prefix(' '))
+                    .is_some_and(|tail| {
+                        !starts_with_command(
+                            tail,
+                            &["nothing", "no", "not", "neither", "if", "only if"],
+                        )
+                    })
+        })
+    };
+    if affirmative(text) {
         return true;
     }
     [
         " and ",
         " then ",
         " also ",
+        " but ",
         " oraz ",
         " potem ",
         " następnie ",
@@ -1581,7 +1742,7 @@ fn contains_directive_clause(text: &str, commands: &[&str]) -> bool {
     .any(|connector| {
         let mut remainder = text;
         while let Some((_, tail)) = remainder.split_once(connector) {
-            if starts_with_command(tail, commands) {
+            if affirmative(tail) {
                 return true;
             }
             remainder = tail;
@@ -1935,6 +2096,58 @@ mod tests {
         assert_eq!(execution.intent, TaskIntent::Mutation);
         assert_eq!(execution.effect, CompletionEffectRequirement::AnyAction);
         assert!(!execution.verification_required);
+    }
+
+    #[test]
+    fn negated_and_quoted_instructions_do_not_require_workspace_mutations() {
+        for prompt in [
+            "Without using any tools: does your Environment say you run in an isolated Git worktree? Quote that line exactly, then create nothing.",
+            "Quote “read the file and create an example” verbatim, then create nothing.",
+            "Just answer whether we should change the file and commit.",
+            "What would you edit and commit?",
+            "If the parser is broken, fix it.",
+        ] {
+            let contract = TaskCompletionContract::inferred(prompt);
+            assert_eq!(contract.intent, TaskIntent::Informational, "{prompt}");
+            assert_eq!(
+                contract.effect,
+                CompletionEffectRequirement::None,
+                "{prompt}"
+            );
+            assert!(!contract.verification_required, "{prompt}");
+        }
+
+        let inspection = TaskCompletionContract::inferred(
+            "Read calc.py and grep the project for 'def ', then run \x60python3 -c \"import calc; print(calc.add(2, 3))\"\x60 with bash. Don't edit anything.",
+        );
+        assert_eq!(inspection.intent, TaskIntent::Diagnosis);
+        assert_eq!(inspection.effect, CompletionEffectRequirement::AnyAction);
+
+        let attached_excerpt = TaskCompletionContract::inferred("Read @calc.py and summarize it.");
+        assert_eq!(attached_excerpt.intent, TaskIntent::Diagnosis);
+        assert_eq!(attached_excerpt.effect, CompletionEffectRequirement::None);
+
+        assert_eq!(
+            TaskCompletionContract::inferred("Don't edit calc.py. Update README.md.").effect,
+            CompletionEffectRequirement::WorkspaceMutation
+        );
+    }
+
+    #[test]
+    fn review_comments_require_edits_only_when_a_fix_entry_is_present() {
+        let intro = "Review comments on changes another agent made in session 598 (Session 598); they are in the working tree now. Read each file before you change it. Handle each one:\n- Ask: answer the question; do not edit files for it.\n- Fix: make the change, editing only the file named.\n\n";
+        let fix = TaskCompletionContract::inferred(&format!(
+            "{intro}1. Fix — c.txt:1\n   Line: \x60c\x60\n   Comment: Change the line to 'cc'."
+        ));
+        assert_eq!(fix.intent, TaskIntent::Review);
+        assert_eq!(fix.effect, CompletionEffectRequirement::WorkspaceMutation);
+
+        let ask = TaskCompletionContract::inferred(&format!(
+            "{intro}1. Ask — c.txt:1\n   Comment: Why does it say 'cc'?"
+        ));
+        assert_eq!(ask.intent, TaskIntent::Review);
+        assert_eq!(ask.effect, CompletionEffectRequirement::None);
+        assert!(completion_gaps(&evidence(ask)).is_empty());
     }
 
     #[test]

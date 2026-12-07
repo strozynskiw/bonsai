@@ -203,7 +203,7 @@ impl ManagedChecks {
     /// The follow-up prompt that sends the agent back to fix failures.
     pub(crate) fn retry_prompt(&self, attempt: usize, retries: usize) -> String {
         let mut prompt = format!(
-            "Managed checks failed after your last attempt (retry {attempt} of {retries}). Fix the problems below without widening the change, then end with the report template again.\n"
+            "Managed checks failed after your last attempt (retry {attempt} of {retries}). If an edit is needed, fix the problems below without widening the change. End with the report template again.\n"
         );
         for check in self.verification.iter().filter(|check| !check.passed()) {
             let exit = check.exit.map_or_else(

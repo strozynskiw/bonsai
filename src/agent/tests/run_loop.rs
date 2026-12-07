@@ -1832,6 +1832,58 @@ async fn completion_guard_blocks_on_the_first_user_denial() {
 }
 
 #[tokio::test]
+async fn completion_guard_delivers_a_no_tool_quote_on_the_first_attempt() {
+    let fixture = TestFixture::new();
+    let answer = "isolation: none";
+    let provider = MockProvider::new(vec![finished_response(answer)]);
+    let requests = provider.requests();
+    let mut agent = Agent::new(
+        Box::new(provider),
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    let result = agent
+        .run(
+            "Without using any tools: does your Environment say you run in an isolated Git worktree? Quote that line exactly, then create nothing.",
+            CancellationToken::new(),
+            Arc::new(StdoutSink),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(result, AgentRunResult::Completed(output) if output == answer));
+    assert_eq!(requests.lock().await.len(), 1);
+}
+
+#[tokio::test]
+async fn completion_guard_delivers_analysis_of_inline_evidence_without_tools() {
+    let fixture = TestFixture::new();
+    let answer = "The assertion compares the string with an integer.";
+    let provider = MockProvider::new(vec![finished_response(answer)]);
+    let mut agent = Agent::new(
+        Box::new(provider),
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    let result = agent
+        .run(
+            "Analyze this assertion: `assert '2' == 2`.",
+            CancellationToken::new(),
+            Arc::new(StdoutSink),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(result, AgentRunResult::Completed(output) if output == answer));
+}
+
+#[tokio::test]
 async fn completion_guard_retries_once_then_rejects_open_todos() {
     let fixture = TestFixture::new();
     let provider = MockProvider::new(vec![
