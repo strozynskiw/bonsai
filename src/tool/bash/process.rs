@@ -99,6 +99,7 @@ impl CommandResult {
             combined_output_chars,
             saved_output: None,
             last_output_lines,
+            masked_shell_error: None,
         };
         Self {
             stdout,
@@ -151,6 +152,7 @@ pub(super) struct CommandSummary {
     pub(super) combined_output_chars: usize,
     pub(super) saved_output: Option<String>,
     pub(super) last_output_lines: Vec<String>,
+    pub(super) masked_shell_error: Option<String>,
 }
 
 #[cfg(unix)]
@@ -202,6 +204,9 @@ impl CommandSummary {
         ));
         if let Some(path) = &self.saved_output {
             footer.push_str(&format!("saved_output: {path}\n"));
+        }
+        if let Some(error) = &self.masked_shell_error {
+            footer.push_str(&format!("shell_error_before_success: {error}\n"));
         }
         footer.push_str("last_output:\n");
         if self.last_output_lines.is_empty() {
@@ -257,11 +262,12 @@ impl BashTool {
         // the shell — so the `kill_on_drop` / process-group handling below still
         // reaches the shell. An approved `escape` spawns the same command
         // unconfined for this one run (the shared sandbox stays active).
+        let script = crate::util::shell::model_shell_script(&self.shell, command);
         let (mut cmd, decision) = if escape {
-            self.sandbox.command_unconfined(&self.shell, command, cwd)
+            self.sandbox.command_unconfined(&self.shell, &script, cwd)
         } else {
             self.sandbox
-                .command_with_network(&self.shell, command, cwd, allow_network)
+                .command_with_network(&self.shell, &script, cwd, allow_network)
         };
         let confined = decision.confined;
         decision.log();
@@ -374,6 +380,12 @@ impl BashTool {
             .truncation
             .as_ref()
             .map(|truncation| truncation.path.clone());
+        let masked_shell_error = if process_exit.exit_code == Some(0) {
+            crate::util::shell::shell_error_line(&self.shell, &collected.stderr)
+                .map(compact_summary_line)
+        } else {
+            None
+        };
         let summary = CommandSummary {
             exit_code: process_exit.exit_code,
             signal: process_exit.signal,
@@ -385,6 +397,7 @@ impl BashTool {
             combined_output_chars: collected.total_chars,
             saved_output,
             last_output_lines: collected.last_output_lines,
+            masked_shell_error,
         };
         let mut body = collected.body;
         if cancelled {

@@ -323,7 +323,7 @@ impl BashTool {
         let canonical_project_root = project_root
             .canonicalize()
             .unwrap_or_else(|_| project_root.clone());
-        let shell = crate::util::shell::user_shell();
+        let shell = crate::util::shell::model_shell();
         Self {
             project_root,
             canonical_project_root: canonical_project_root.clone(),
@@ -1782,6 +1782,7 @@ mod tests {
             combined_output_chars: 3,
             saved_output: None,
             last_output_lines: vec!["out".to_string()],
+            masked_shell_error: None,
         }
     }
 
@@ -3068,6 +3069,72 @@ mod tests {
 
         assert_summary_value(&rendered, "exit_code", "none");
         assert_summary_value(&rendered, "signal", "9");
+    }
+
+    #[tokio::test]
+    async fn model_bash_uses_bash_syntax_and_propagates_pipeline_failure() {
+        if !Path::new("/bin/bash").is_file() {
+            return;
+        }
+        let fixture = TestFixture::new();
+        let tool = BashTool::new(
+            fixture.project_root.clone(),
+            fixture.permissions.clone(),
+            fixture.read_tracker.clone(),
+            fixture.interaction.clone(),
+        );
+        let output = tool
+            .execute(json!({"command": "echo ===; false | true"}))
+            .await
+            .unwrap();
+        assert!(matches!(
+            output,
+            ToolOutput::Command { stdout, exit_code: Some(1), .. } if stdout.contains("===")
+        ));
+
+        let output = tool
+            .execute(json!({"command": "false | true", "run_in_background": true}))
+            .await
+            .unwrap();
+        let ToolOutput::BackgroundTaskStarted { task_id, .. } = output else {
+            panic!("expected a background task");
+        };
+        let task = tool
+            .background_tasks
+            .wait_for_task(&task_id, std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(task.command, "false | true");
+        assert_eq!(task.exit_code, Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_shell_error_is_visible_when_a_later_command_succeeds() {
+        let fixture = TestFixture::new();
+        let tool = BashTool::new(
+            fixture.project_root.clone(),
+            fixture.permissions.clone(),
+            fixture.read_tracker.clone(),
+            fixture.interaction.clone(),
+        );
+        let output = tool
+            .execute(json!({"command": "bonsai_missing_test_command; true"}))
+            .await
+            .unwrap();
+        let ToolOutput::Command {
+            rendered,
+            exit_code,
+            ..
+        } = output
+        else {
+            panic!("expected command output");
+        };
+        assert_eq!(exit_code, Some(0));
+        let diagnostic = summary_value(&rendered, "shell_error_before_success").unwrap();
+        assert!(
+            diagnostic.contains("bonsai_missing_test_command"),
+            "{diagnostic}"
+        );
     }
 
     #[tokio::test]

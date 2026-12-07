@@ -312,7 +312,8 @@ impl BackgroundTaskRegistry {
         // TODO: background-task sandbox escape — requires threading
         // the escalation prompt + session grant through here; foreground rejects
         // `escape_sandbox + run_in_background` for now.
-        let (mut process, decision) = self.sandbox.command(shell, command, cwd);
+        let script = crate::util::shell::model_shell_script(shell, command);
+        let (mut process, decision) = self.sandbox.command(shell, &script, cwd);
         decision.log();
         process
             .kill_on_drop(true)

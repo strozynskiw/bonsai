@@ -853,7 +853,8 @@ pub fn isolated_project_context_snapshot(root: &Path) -> ProjectContextSnapshot 
     isolated_project_context_with_environment(root, project_environment_lines(root))
 }
 
-/// Build an isolated eval context using the fixture's platform and no user data path.
+/// Build an isolated eval context using the fixture's platform and omitting
+/// machine-specific process and data paths.
 /// Recorded platform semantics remain stable when replay runs on another host.
 pub(crate) fn portable_project_context_snapshot(
     root: &Path,
@@ -861,7 +862,7 @@ pub(crate) fn portable_project_context_snapshot(
 ) -> ProjectContextSnapshot {
     let environment = project_environment_lines(root)
         .into_iter()
-        .filter(|line| !line.starts_with("- local data:"))
+        .filter(|line| !line.starts_with("- local data:") && !line.starts_with("- shell:"))
         .map(|line| {
             if line.starts_with("- platform:") {
                 format!("- platform: {platform}")
@@ -950,6 +951,10 @@ fn project_environment_lines(root: &Path) -> Vec<String> {
             "- platform: {} ({})",
             std::env::consts::OS,
             std::env::consts::ARCH
+        ),
+        format!(
+            "- shell: {}",
+            crate::util::shell::shell_name(&crate::util::shell::model_shell())
         ),
     ];
     if let Some(kind) = project_type(root) {

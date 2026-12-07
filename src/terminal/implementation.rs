@@ -481,7 +481,8 @@ impl TerminalRegistry {
             id
         };
 
-        let (process, decision) = self.sandbox.command(shell, command, cwd);
+        let script = crate::util::shell::model_shell_script(shell, command);
+        let (process, decision) = self.sandbox.command(shell, &script, cwd);
         decision.log();
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -1963,7 +1964,13 @@ mod tests {
     async fn output_flood_keeps_only_the_bounded_tail() {
         let registry = Arc::new(TerminalRegistry::new());
         let started = registry
-            .start("/bin/sh", "yes x | head -c 100000", Path::new("/"), 5, None)
+            .start(
+                "/bin/sh",
+                "head -c 100000 /dev/zero | tr '\\000' x",
+                Path::new("/"),
+                5,
+                None,
+            )
             .await
             .expect("PTY fixture should start");
 

@@ -1,5 +1,8 @@
 //! Shell resolution for command execution.
 
+use std::borrow::Cow;
+use std::path::Path;
+
 /// The shell used when `$SHELL` is unset — and by every test.
 pub(crate) const POSIX_SHELL: &str = "/bin/sh";
 
@@ -33,6 +36,70 @@ pub(crate) fn user_shell() -> String {
 #[cfg(test)]
 pub(crate) fn user_shell() -> String {
     POSIX_SHELL.to_string()
+}
+
+/// Model-issued shell commands default to Bash. The operator can opt into
+/// their own shell with BONSAI_TOOL_SHELL=user.
+pub(crate) fn model_shell() -> String {
+    #[cfg(not(test))]
+    if std::env::var("BONSAI_TOOL_SHELL").as_deref() == Ok("user") {
+        return user_shell();
+    }
+
+    const BASH: &str = "/bin/bash";
+    if Path::new(BASH).is_file() {
+        BASH.to_string()
+    } else {
+        POSIX_SHELL.to_string()
+    }
+}
+
+/// Short interpreter name suitable for the model environment and diagnostics.
+pub(crate) fn shell_name(shell: &str) -> &str {
+    shell
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        })
+        .unwrap_or("custom")
+}
+
+/// Configure the spawned shell without changing the displayed or authorized
+/// command. A fallback sh may lack pipefail, depending on its implementation.
+pub(crate) fn model_shell_script<'a>(shell: &str, command: &'a str) -> Cow<'a, str> {
+    match shell_name(shell) {
+        "bash" | "bash.exe" | "zsh" | "ksh" => Cow::Owned(format!("set -o pipefail\n{command}")),
+        "sh" | "sh.exe" => Cow::Owned(format!(
+            "if (set -o pipefail) 2>/dev/null; then set -o pipefail; fi\n{command}"
+        )),
+        _ => Cow::Borrowed(command),
+    }
+}
+
+/// Look for diagnostics emitted by the shell itself, even if a later command
+/// made the enclosing script exit successfully.
+pub(crate) fn shell_error_line<'a>(shell: &str, stderr: &'a str) -> Option<&'a str> {
+    let name = shell_name(shell);
+    stderr.lines().map(str::trim).find(|line| {
+        line.strip_prefix(shell)
+            .or_else(|| line.strip_prefix(name))
+            .and_then(|message| message.strip_prefix(':'))
+            .is_some_and(|message| {
+                [
+                    "not found",
+                    "No such file",
+                    "no matches found",
+                    "bad pattern",
+                    "syntax error",
+                ]
+                .iter()
+                .any(|diagnostic| message.contains(diagnostic))
+            })
+    })
 }
 
 #[cfg(test)]
