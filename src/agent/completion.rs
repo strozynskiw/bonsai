@@ -144,7 +144,14 @@ impl TaskCompletionContract {
                 "don t use tools",
                 "don t use any tools",
                 "no tools",
+                "without any tools",
+                "without tools",
+                "without tool calls",
                 "nie używaj narzędzi",
+                "bez uzywania narzedzi",
+                "bez używania narzędzi",
+                "bez narzedzi",
+                "bez narzędzi",
             ],
         ) {
             return Self::informational();
@@ -1768,10 +1775,17 @@ fn clause_requests_command(text: &str, commands: &[&str]) -> bool {
 fn starts_with_command(text: &str, commands: &[&str]) -> bool {
     commands.iter().any(|command| {
         text == *command
-            || text
-                .strip_prefix(command)
-                .is_some_and(|remainder| remainder.starts_with(' '))
+            || text.strip_prefix(command).is_some_and(|remainder| {
+                remainder.starts_with(' ') && !negated_object(&remainder[1..])
+            })
     })
+}
+
+/// "create nothing", "change nothing", "zmień nic": the verb is named only
+/// to rule it out, so it is not a request for that action.
+fn negated_object(remainder: &str) -> bool {
+    let object = remainder.split(' ').next().unwrap_or_default();
+    matches!(object, "nothing" | "nic")
 }
 
 fn contains_any_phrase(text: &str, phrases: &[&str]) -> bool {
@@ -2046,6 +2060,41 @@ mod tests {
 
         progress.reset();
         assert!(progress.observe_inspection_turn(&[inspection()]).is_none());
+    }
+
+    /// BACKLOG #5: a live run answered "Without using any tools: … Quote
+    /// that line exactly, then create nothing." with no tool calls and was
+    /// reported failed ("requested workspace mutation not observed"): the
+    /// classifier read "create" and missed both negations.
+    #[test]
+    fn negated_or_tool_free_requests_demand_no_action() {
+        let live = "Without using any tools: does your Environment say you run in an \
+                    isolated Git worktree? Quote that line exactly, then create nothing.";
+        assert_eq!(
+            TaskCompletionContract::inferred(live),
+            TaskCompletionContract::informational()
+        );
+        for prompt in [
+            "Quote the README title, then create nothing.",
+            "Summarize the diff and change nothing.",
+            "Do not use any tools. Fix the typo in your head and tell me.",
+            "Bez narzędzi: co robi ten moduł?",
+        ] {
+            assert_eq!(
+                TaskCompletionContract::inferred(prompt).effect,
+                CompletionEffectRequirement::None,
+                "{prompt}"
+            );
+        }
+        // A real request still is one, with or without "nothing" nearby.
+        assert_eq!(
+            TaskCompletionContract::inferred("Create the file, nothing else."),
+            TaskCompletionContract::workspace_action()
+        );
+        assert_eq!(
+            TaskCompletionContract::inferred("Read the notes, then create a summary file."),
+            TaskCompletionContract::workspace_action()
+        );
     }
 
     #[test]

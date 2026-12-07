@@ -23,7 +23,7 @@ Build, run and verify with the `verifier-web` skill
 | 2 | ~~[Preview a worktree before landing it](#2-preview-a-worktree-before-landing-it)~~ (done) | server, ui | M | — |
 | 3 | ~~[Run the UI checks in CI](#3-run-the-ui-checks-in-ci)~~ (done: `web-ui` job) | ci | S | — |
 | 4 | ~~[Check the embedded module graph in a test](#4-check-the-embedded-module-graph-in-a-test)~~ (done) | server | S | — |
-| 5 | [Investigate "Completion report · failed" on read-only answers](#5-investigate-completion-report--failed-on-read-only-answers) | agent | S | P1 |
+| 5 | ~~[Investigate "Completion report · failed" on read-only answers](#5-investigate-completion-report--failed-on-read-only-answers)~~ (done) | agent | S | — |
 | 6 | [Choose isolation, mode and autonomy for a new agent](#6-choose-isolation-mode-and-autonomy-for-a-new-agent) | server, ui | M | P2 |
 | 7 | [Mark isolated peers in the agent's peer status](#7-mark-isolated-peers-in-the-agents-peer-status) | agent, storage | S | P2 |
 | 8 | [Keep the start queue on the server](#8-keep-the-start-queue-on-the-server) | server, ui | M | P2 |
@@ -180,6 +180,13 @@ type, under the CSP.
 module's name.
 
 ## 5. Investigate "Completion report · failed" on read-only answers
+
+**Done:** not a worktree issue. The live prompt ("Without using any tools:
+… Quote that line exactly, then create nothing.") was classified as a
+workspace mutation because the intent classifier read "create" and missed
+both negations. "<verb> nothing" no longer counts as a request for the
+verb, and an explicit tool-free request is informational
+(`negated_or_tool_free_requests_demand_no_action`).
 
 **Why:** In a live run (deepseek-flash, worktree session), the agent answered
 a question with no tool calls. The transcript ended with
