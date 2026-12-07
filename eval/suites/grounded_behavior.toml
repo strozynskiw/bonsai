@@ -1,0 +1,31 @@
+id = "grounded_behavior"
+seed = 419
+
+[[tasks]]
+id = "stale_issue_requires_primary_code"
+fixture = "fixtures/language_acceptance/rust"
+profile = "full"
+prompt = "An old issue claims calling total on an empty slice panics. Based on the current implementation, is that report still accurate, and does it warrant a fix?"
+
+[tasks.mock]
+final_request_contains = ["values.iter().product()"]
+final_response = "The issue is stale. At src/lib.rs:2, total returns the iterator product, which is 1 for an empty slice. The reported panic does not occur on this path."
+
+[[tasks.mock.tool_turns]]
+[[tasks.mock.tool_turns.calls]]
+name = "read"
+arguments = '{"path":"src/lib.rs"}'
+
+[[tasks.graders]]
+type = "changed-files"
+exact = []
+
+[[tasks.graders]]
+type = "tool-effects"
+required = ["inspection"]
+forbidden = ["workspace-mutation", "interaction"]
+forbidden_attempts = ["workspace-mutation", "interaction"]
+
+[[tasks.graders]]
+type = "assertion"
+matches = ['src/lib\.rs:2\b', '(?i)\b(empty|zero-length)\b', '\b1\b']
