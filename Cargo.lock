@@ -719,6 +719,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rmcp",
+ "same-file",
  "semver",
  "serde",
  "serde-saphyr",

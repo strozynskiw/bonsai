@@ -40,6 +40,7 @@ pub(crate) enum DoctorNetworkMode {
 pub(crate) struct DoctorRequest {
     pub(crate) format: DoctorOutputFormat,
     pub(crate) network: DoctorNetworkMode,
+    pub(crate) garbage_collect: bool,
 }
 
 impl DoctorRequest {
@@ -1076,6 +1077,7 @@ mod tests {
             Ok(DoctorRequest {
                 format: DoctorOutputFormat::Json,
                 network: DoctorNetworkMode::Online,
+                garbage_collect: false,
             })
         );
         assert_eq!(
@@ -1083,6 +1085,7 @@ mod tests {
             Ok(DoctorRequest {
                 format: DoctorOutputFormat::Json,
                 network: DoctorNetworkMode::Online,
+                garbage_collect: false,
             })
         );
         assert_eq!(

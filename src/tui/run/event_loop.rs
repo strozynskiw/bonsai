@@ -2467,9 +2467,6 @@ async fn drain_runtime_events_for_frame(
             // invoking the agent, so timeout selection sees canonical usage.
             continue;
         }
-        // AgentFinished closes one turn, not the TUI process. Keep the durable
-        // session Active while its heartbeat writer owns it; shutdown, /clear,
-        // and /resume are the only paths that terminate or transfer the row.
         if let RuntimeEvent::RepoMapReady(map) = event {
             state.repo_map.stash(map);
             continue;
@@ -3232,8 +3229,10 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
 }
 
 fn prepare_termination_shutdown(app: &mut AppState) {
-    app.current_session_status = SessionStatus::Interrupted;
-    app.current_terminal_reason = None;
+    if !app.current_session_status.is_terminal() {
+        app.current_session_status = SessionStatus::Interrupted;
+        app.current_terminal_reason = None;
+    }
     app.reduce(AppAction::SetTaskState(TaskState::Exiting));
 }
 

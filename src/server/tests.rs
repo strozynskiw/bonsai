@@ -803,7 +803,21 @@ async fn repeated_turns_reuse_runtime_and_persist_transcript() {
         2
     );
     assert_eq!(f.mock.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        saved.summary.status,
+        crate::storage::SessionStatus::Completed
+    );
     f.controller.shutdown(DRAIN_BUDGET).await.unwrap();
+    let after_unload =
+        f.db.storage
+            .load_runtime_session_snapshot(f.id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        after_unload.summary.status,
+        crate::storage::SessionStatus::Completed
+    );
 }
 
 #[tokio::test]

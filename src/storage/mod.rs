@@ -42,6 +42,7 @@ mod context;
 mod episodes;
 mod goals;
 pub(crate) use episodes::content_snippet as episode_content_snippet;
+mod garbage_collection;
 mod inspection_stats;
 mod memory;
 mod peers;
@@ -58,6 +59,7 @@ pub(crate) mod server_api;
 mod server_commands;
 mod session_kind;
 mod session_owner;
+pub(crate) use garbage_collection::collect_garbage;
 pub(crate) use server_commands::ServerCommand;
 pub(crate) use session_owner::SessionOwnerGuard;
 mod sessions;
@@ -485,6 +487,15 @@ impl Storage {
 
         #[cfg(unix)]
         harden_storage_permissions(&paths)?;
+
+        if let Err(error) = session_owner::remove_stale_session_owner_locks(paths.db_path()) {
+            tracing::warn!(%error, "stale session owner lock cleanup failed");
+        }
+        if backup.is_some()
+            && let Err(error) = garbage_collection::prune_migration_backups(paths.home_dir())
+        {
+            tracing::warn!(%error, "migration backup retention failed");
+        }
 
         Ok(Self { pool, paths })
     }

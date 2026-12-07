@@ -183,9 +183,14 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
                     saw_online = true;
                     request.network = DoctorNetworkMode::Online;
                 }
-                _ => anyhow::bail!("Usage: bonsai doctor [--json] [--online]"),
+                "--gc" if !request.garbage_collect => request.garbage_collect = true,
+                _ => anyhow::bail!("Usage: bonsai doctor [--json] [--online | --gc]"),
             }
         }
+        anyhow::ensure!(
+            !saw_online || !request.garbage_collect,
+            "--gc performs local cleanup and cannot be combined with --online"
+        );
         return Ok(CliMode::Doctor { request });
     }
 
@@ -1138,7 +1143,7 @@ Usage:
   bonsai eval adapter import-harbor --result <path> --out <path> [--json]
   bonsai model-catalog check <models-dev.json>
   bonsai model-catalog refresh
-  bonsai doctor [--json] [--online]
+  bonsai doctor [--json] [--online | --gc]
   bonsai update [--check]
   bonsai bug --description <text> [--include-log]
   bonsai recovery list|inspect <id>|diff <id> [--stat] [--path <file>]...|merge <id>|keep <id> [branch]|discard <id>
@@ -1175,6 +1180,8 @@ Release diagnostics:
   `bonsai doctor` runs offline checks for storage, configuration, provider auth,
   sandbox, Git, language tooling, MCP configuration, and terminal support.
   Use `bonsai doctor --json` for the redacted machine-readable support form.
+  Use `bonsai doctor --gc` to retain two migration backups and remove stale locks
+  and generated tool output and invalid session backups older than 30 days.
 
 Self-update:
   Official builds check GitHub for newer signed releases at startup and stage
@@ -1872,6 +1879,22 @@ mod tests {
                 request: DoctorRequest::default(),
             }
         );
+        assert_eq!(
+            parse_cli_args(&[
+                "bonsai".into(),
+                "doctor".into(),
+                "--gc".into(),
+                "--json".into()
+            ])
+            .unwrap(),
+            CliMode::Doctor {
+                request: DoctorRequest {
+                    garbage_collect: true,
+                    format: DoctorOutputFormat::Json,
+                    ..DoctorRequest::default()
+                },
+            }
+        );
 
         let json = vec![
             "bonsai".to_string(),
@@ -1884,6 +1907,7 @@ mod tests {
                 request: DoctorRequest {
                     format: DoctorOutputFormat::Json,
                     network: DoctorNetworkMode::Offline,
+                    garbage_collect: false,
                 },
             }
         );
@@ -1900,6 +1924,7 @@ mod tests {
                 request: DoctorRequest {
                     format: DoctorOutputFormat::Json,
                     network: DoctorNetworkMode::Online,
+                    garbage_collect: false,
                 },
             }
         );
@@ -1914,7 +1939,7 @@ mod tests {
         ];
         assert_eq!(
             parse_cli_args(&args).unwrap_err().to_string(),
-            "Usage: bonsai doctor [--json] [--online]"
+            "Usage: bonsai doctor [--json] [--online | --gc]"
         );
 
         let duplicate = vec![
@@ -1925,7 +1950,7 @@ mod tests {
         ];
         assert_eq!(
             parse_cli_args(&duplicate).unwrap_err().to_string(),
-            "Usage: bonsai doctor [--json] [--online]"
+            "Usage: bonsai doctor [--json] [--online | --gc]"
         );
     }
 

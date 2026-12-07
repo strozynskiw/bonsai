@@ -29,6 +29,16 @@ pub(crate) enum CompletionStatus {
 }
 
 impl CompletionStatus {
+    pub(crate) const fn session_status(self) -> crate::storage::SessionStatus {
+        use crate::storage::SessionStatus;
+        match self {
+            Self::Completed => SessionStatus::Completed,
+            Self::Unverified => SessionStatus::Unverified,
+            Self::Blocked | Self::Failed => SessionStatus::Failed,
+            Self::Interrupted | Self::BudgetExhausted => SessionStatus::Interrupted,
+        }
+    }
+
     const fn headline(self) -> &'static str {
         match self {
             Self::Completed => "Completed",

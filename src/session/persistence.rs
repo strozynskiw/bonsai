@@ -322,6 +322,10 @@ impl SessionStore {
 
         let content =
             toml::to_string_pretty(&store).context("Failed to serialize session store")?;
+        // Check the legacy format before replacement. The active runtime store
+        // already lives in SQLite, but explicit TOML writes must round-trip.
+        toml::from_str::<Self>(&content)
+            .context("Serialized session store could not be read back")?;
         write_private_file_atomically(path, &content)?;
 
         info!(
@@ -597,6 +601,7 @@ fn backup_existing_session_file(path: &Path) -> Result<PathBuf> {
     let backup_path = path.with_file_name(format!("{file_name}.invalid-{timestamp}.bak"));
     std::fs::copy(path, &backup_path)
         .with_context(|| format!("Failed to copy {:?} to {:?}", path, backup_path))?;
+    harden_private_file(&backup_path)?;
     Ok(backup_path)
 }
 

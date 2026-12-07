@@ -210,7 +210,10 @@ impl Drop for Loaded {
                 }
                 let _ = storage.finish_session_run(id).await;
                 let _ = storage
-                    .mark_session_status(id, crate::storage::SessionStatus::Interrupted)
+                    .finish_active_session_at_disconnect(
+                        id,
+                        crate::storage::SessionStatus::Interrupted,
+                    )
                     .await;
                 drop(services);
             });
@@ -950,9 +953,30 @@ impl Controller {
                 "final session snapshot was not persisted while draining"
             );
         }
+        let last_completed = loaded
+            .sink
+            .transcript()
+            .iter()
+            .rev()
+            .find(|item| {
+                matches!(
+                    item,
+                    crate::protocol::TranscriptItem::CompletionReport(_)
+                        | crate::protocol::TranscriptItem::UserMessage { .. }
+                )
+            })
+            .and_then(|item| match item {
+                crate::protocol::TranscriptItem::CompletionReport(report) => Some(report.status),
+                _ => None,
+            });
         if let Err(error) = self
             .storage
-            .mark_session_status(loaded.id, crate::storage::SessionStatus::Interrupted)
+            .finish_active_session_at_disconnect(
+                loaded.id,
+                last_completed.map_or(crate::storage::SessionStatus::Interrupted, |status| {
+                    status.session_status()
+                }),
+            )
             .await
         {
             tracing::warn!(
@@ -975,7 +999,7 @@ pub(crate) async fn create_session(
     selection: &SessionRunSelection,
 ) -> Result<SessionId> {
     let id = storage
-        .start_session(
+        .start_lifecycle_session(
             root,
             &selection.provider_id,
             &selection.model,
@@ -1484,6 +1508,9 @@ async fn execute_turn(
     }
     storage
         .finish_task_run(task.id, outcome, reason.as_ref())
+        .await?;
+    storage
+        .mark_session_termination(id, report.status.session_status(), exhaustion)
         .await?;
     storage.finish_server_commands(id, run, &delivered).await?;
     for request_id in pending {

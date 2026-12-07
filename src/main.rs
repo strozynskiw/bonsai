@@ -183,6 +183,22 @@ fn main() -> anyhow::Result<()> {
         CliMode::Doctor { request } => {
             logging::init_headless_tracing();
             let project_root = std::env::current_dir()?;
+            if request.garbage_collect {
+                let result = block_on_with_shutdown(storage::collect_garbage(&project_root))??;
+                let output = match request.format {
+                    doctor::DoctorOutputFormat::Json => serde_json::to_string_pretty(&result)?,
+                    doctor::DoctorOutputFormat::Text => format!(
+                        "Removed {} stale session locks, {} migration backups, {} invalid session backups, and {} tool outputs. Empty legacy database removed: {}.",
+                        result.session_locks,
+                        result.migration_backups,
+                        result.invalid_session_backups,
+                        result.tool_outputs,
+                        result.empty_legacy_database,
+                    ),
+                };
+                println!("{output}");
+                return Ok(());
+            }
             let report =
                 block_on_with_shutdown(doctor::collect_standalone(&project_root, request.network))?;
             println!("{}", report.render(request.format)?);

@@ -176,7 +176,7 @@ impl Storage {
                     THEN last_heartbeat_ms - active_run_started_at_ms
                   ELSE 0
                 END,
-                active_run_started_at_ms = ?, status = ?, terminal_reason = NULL, kind = 'task',
+                active_run_started_at_ms = ?, status = ?, terminal_reason = NULL,
                 updated_at_ms = ?, ended_at_ms = NULL
             WHERE id = ?
             RETURNING active_run_ms
@@ -282,6 +282,30 @@ impl Storage {
     ) -> Result<()> {
         self.mark_session_termination(session_id, status, None)
             .await
+    }
+
+    /// Do not overwrite an already persisted terminal outcome during unload.
+    pub(crate) async fn finish_active_session_at_disconnect(
+        &self,
+        session_id: SessionId,
+        status: SessionStatus,
+    ) -> Result<()> {
+        let now = now_ms();
+        let changed = sqlx::query(
+            "UPDATE sessions SET status = ?, updated_at_ms = ?, ended_at_ms = ?, busy = 0 \
+             WHERE id = ? AND status = 'active'",
+        )
+        .bind(status.as_db_str())
+        .bind(now)
+        .bind(now)
+        .bind(session_id.as_i64())
+        .execute(&self.pool)
+        .await
+        .context("Failed to finish active session during disconnect")?;
+        if changed.rows_affected() != 0 {
+            self.release_all_peer_claims(session_id).await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn mark_session_termination(
@@ -461,7 +485,16 @@ impl Storage {
         let completed = sqlx::query(
             r#"
             UPDATE sessions
-            SET status = ?, updated_at_ms = ?, ended_at_ms = COALESCE(ended_at_ms, ?),
+            SET status = CASE
+                  WHEN active_run_started_at_ms IS NULL AND (
+                    SELECT outcome FROM task_runs
+                    WHERE session_id = sessions.id
+                    ORDER BY started_at_ms DESC, id DESC
+                    LIMIT 1
+                  ) = 'succeeded' THEN 'completed'
+                  ELSE ?
+                END,
+                busy = 0, updated_at_ms = ?, ended_at_ms = COALESCE(ended_at_ms, ?),
                 active_run_ms = active_run_ms + CASE
                   WHEN active_run_started_at_ms IS NOT NULL AND ? > active_run_started_at_ms
                     THEN ? - active_run_started_at_ms
@@ -687,7 +720,9 @@ impl Storage {
 
         let placeholders = vec!["?"; promoted_ids.len()].join(", ");
         let query = session_summary_query(
-            &format!("sessions.kind = 'task' AND sessions.id IN ({placeholders})"),
+            &format!(
+                "sessions.kind = 'task' AND sessions.status = 'interrupted' AND sessions.id IN ({placeholders})"
+            ),
             "ORDER BY sessions.updated_at_ms DESC\n            LIMIT ?",
         );
         let mut select = sqlx::query(sqlx::AssertSqlSafe(query));

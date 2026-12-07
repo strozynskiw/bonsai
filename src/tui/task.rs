@@ -772,6 +772,27 @@ impl TaskController {
                 }
             }
             if let Some(report) = completion_report {
+                if let (Some(runtime), Some(timing)) =
+                    (session_runtime_budget.as_ref(), session_timing)
+                {
+                    let reason = match &outcome {
+                        crate::tui::event::AgentRunOutcome::BudgetExhausted(reason) => {
+                            Some(*reason)
+                        }
+                        _ => None,
+                    };
+                    if let Err(error) = runtime
+                        .storage
+                        .mark_session_termination(
+                            timing.session_id,
+                            report.status.session_status(),
+                            reason,
+                        )
+                        .await
+                    {
+                        tracing::warn!(%error, "failed to persist completion report status");
+                    }
+                }
                 let _ = sender.send(RuntimeEvent::CompletionReport(Box::new(report)));
             }
             let _ = sender.send(RuntimeEvent::AgentFinished(Ok(outcome)));
