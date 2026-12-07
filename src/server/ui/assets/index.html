@@ -57,6 +57,10 @@
     <div class="transcript" id="transcript" aria-label="Transcript"></div>
     <div class="pending" id="pending" aria-live="polite"></div>
     <div class="status-line" id="status-line" aria-live="off"></div>
+    <div class="wait-bar" id="wait-bar" role="status" hidden>
+      <span id="wait-text"></span>
+      <button type="button" class="button" id="continue-worktree" hidden>Continue in a worktree</button>
+    </div>
     <form class="composer" id="composer">
       <label class="visually-hidden" for="message">Message</label>
       <textarea id="message" rows="2" placeholder="Message bonsai — Ctrl/⌘+Enter to send"></textarea>

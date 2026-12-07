@@ -548,6 +548,23 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
   }
 }
 
+/**
+ * What the read-only bar says for the server's reason, and whether the
+ * session may continue in its own worktree instead of waiting.
+ * @param {string|null} code the 409 code from resume
+ * @returns {{text: string, canMove: boolean}}
+ */
+export function waitNotice(code) {
+  if (code === 'slot_busy') {
+    return {
+      text: 'Another agent is working in this checkout, where this session ran. Read-only until it is idle — or continue in a worktree made from the checkout as it is now.',
+      canMove: true,
+    };
+  }
+  if (code === 'agents_busy') return { text: 'Every agent slot is working. Read-only until one is free.', canMove: false };
+  return { text: 'Read-only: this session cannot be loaded right now.', canMove: false };
+}
+
 export function formatCost(micros) {
   // A negative amount is the storage sentinel for unknown pricing.
   return micros == null || micros < 0 ? 'cost unknown' : `$${(micros / 1e6).toFixed(2)}`;

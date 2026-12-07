@@ -14,7 +14,7 @@ const MAX_ROWS = 60;
  * would be refused.
  *
  * @param {{
- *   session: null | { id: number, running: boolean, readOnly: boolean, stopping: boolean, goalState: string|null, hasChanges: boolean, worktree?: boolean },
+ *   session: null | { id: number, running: boolean, readOnly: boolean, stopping: boolean, goalState: string|null, hasChanges: boolean, worktree?: boolean, canMoveToWorktree?: boolean },
  *   sessions: { id: number, title: string, meta: string }[],
  *   autonomy: null | { level: string, levels: { id: string, label: string, summary: string }[] },
  *   models?: null | { current: { provider_id: string, model: string } | null, choices: { provider_id: string, label: string, model: string }[] },
@@ -26,6 +26,7 @@ const MAX_ROWS = 60;
  *   autonomy: (level: string) => void, select: (id: number) => void, home: () => void,
  *   model?: (providerId: string, model: string) => void,
  *   land?: (action: 'merge'|'keep'|'discard') => void,
+ *   continueInWorktree?: () => void,
  * }} act
  * @returns {Command[]}
  */
@@ -43,6 +44,10 @@ export function buildCommands(ctx, act) {
     if (goal === 'active') commands.push({ id: 'goal-pause', group: 'Goal', label: 'Pause goal', run: () => act.goal('pause') });
     if (goal === 'paused') commands.push({ id: 'goal-resume', group: 'Goal', label: 'Resume goal', run: () => act.goal('resume') });
     if (goal) commands.push({ id: 'goal-clear', group: 'Goal', label: 'Clear goal', keywords: 'remove delete', run: () => act.goal('clear') });
+  }
+  // Waiting for the busy checkout: move to a worktree, on the user's word only.
+  if (s?.readOnly && s.canMoveToWorktree && act.continueInWorktree) {
+    commands.push({ id: 'worktree-continue', group: 'Worktree', label: 'Continue in a worktree', detail: 'stop waiting for the checkout', keywords: 'isolate move busy checkout parallel', run: act.continueInWorktree });
   }
   // A finished worktree agent's changes: offered only once it is idle.
   if (s && !s.readOnly && !s.running && s.worktree && act.land) {

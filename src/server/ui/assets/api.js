@@ -86,8 +86,13 @@ export class Api {
   }
 
   /** @param {number} id */
-  resume(id) {
-    return this.#call('POST', `/sessions/${id}/resume`, { request_id: requestId() });
+  /**
+   * Loads a session. `isolation: 'worktree'` moves one that waits for the
+   * busy checkout into its own worktree (the user's explicit choice).
+   * @param {number} id @param {{isolation?: 'worktree'}} [options]
+   */
+  resume(id, { isolation } = {}) {
+    return this.#call('POST', `/sessions/${id}/resume`, { request_id: requestId(), ...(isolation ? { isolation } : {}) });
   }
 
   /**

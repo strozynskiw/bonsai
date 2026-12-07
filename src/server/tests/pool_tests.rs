@@ -196,6 +196,45 @@ async fn a_session_that_ran_in_the_checkout_waits_instead_of_moving() {
 }
 
 #[tokio::test]
+async fn a_waiting_session_continues_in_a_worktree_when_asked() {
+    use crate::server::pool::Isolation;
+    let f = PoolFixture::new(3).await;
+    let (old, busy) = (f.session().await, f.session().await);
+    f.resume(old).await.unwrap();
+    f.start(old).await;
+    f.finish_all(&[old]).await;
+    f.pool.release_idle(old).await.unwrap();
+    f.resume(busy).await.unwrap();
+    f.start(busy).await;
+    // Uncommitted work in the checkout goes with the session.
+    std::fs::write(f.repo.join("tracked.txt"), "uncommitted\n").unwrap();
+    assert!(matches!(f.resume(old).await, Err(PoolError::CheckoutBusy)));
+    f.pool
+        .resume_in(old, &f.selection, Isolation::Worktree)
+        .await
+        .unwrap();
+    let worktree = f.pool.worktree(old).unwrap();
+    assert!(!worktree.starts_with(&f.repo));
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("tracked.txt")).unwrap(),
+        "uncommitted\n"
+    );
+    assert!(f.worktree_of(old).await.is_some());
+    // It runs beside the holder, which keeps the checkout and its turn.
+    f.start(old).await;
+    assert!(f.pool.get(busy).unwrap().is_busy().await);
+    assert!(f.pool.get(old).unwrap().is_busy().await);
+    assert_eq!(f.pool.worktree(busy), None);
+    assert!(f.worktree_of(busy).await.is_none());
+    // It is told where it runs now, and how to read the checkout's paths.
+    let last = f.mock.requests.lock().unwrap().last().cloned().unwrap();
+    assert!(last.contains(&*worktree.to_string_lossy()));
+    assert!(last.contains("in earlier messages name the same files here"));
+    f.finish_all(&[old, busy]).await;
+    f.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn the_limit_holds_while_agents_work_and_idle_ones_make_room() {
     let f = PoolFixture::new(2).await;
     let (a, b, c) = (f.session().await, f.session().await, f.session().await);

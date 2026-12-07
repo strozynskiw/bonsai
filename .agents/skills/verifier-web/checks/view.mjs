@@ -37,3 +37,13 @@ const { formatCost } = await import(`${dir}/view.js`);
 assert.equal(formatCost(-1), 'cost unknown');
 assert.equal(formatCost(null), 'cost unknown');
 assert.equal(formatCost(410000), '$0.41');
+
+{
+  const { waitNotice } = await import(`${dir}/view.js`);
+  // Only a session waiting for the checkout may move; full slots just wait.
+  assert.equal(waitNotice('slot_busy').canMove, true);
+  assert.match(waitNotice('slot_busy').text, /worktree/);
+  assert.equal(waitNotice('agents_busy').canMove, false);
+  assert.equal(waitNotice(null).canMove, false);
+  console.log('wait notice ok');
+}

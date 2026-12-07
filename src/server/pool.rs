@@ -43,6 +43,10 @@ pub(crate) enum PoolError {
     /// The session has no worktree to land.
     #[error("The session has no worktree")]
     NoWorktree,
+    /// A worktree was asked for and cannot be made here (not a Git
+    /// repository, an untrusted workspace, or a conflicted index).
+    #[error("This workspace cannot give the session a worktree")]
+    WorktreeUnavailable,
     #[error(transparent)]
     Failed(#[from] anyhow::Error),
 }
@@ -82,6 +86,17 @@ struct Slot {
     workspace: Option<RecoveryWorkspace>,
     _checkout_lock: Option<std::fs::File>,
     used: u64,
+}
+
+/// Where the caller wants a session to run when it loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Isolation {
+    /// The checkout when it is free; a worktree for a fresh session when it
+    /// is not; otherwise wait for the checkout.
+    Auto,
+    /// Its own new worktree, snapshotting the checkout as it is now. The
+    /// user's explicit choice for a session that has run in the checkout.
+    Worktree,
 }
 
 /// Where a session about to load will run.
@@ -233,6 +248,23 @@ impl AgentPool {
         id: SessionId,
         selection: &SessionRunSelection,
     ) -> Result<(), PoolError> {
+        self.resume_in(id, selection, Isolation::Auto).await
+    }
+
+    /// [`Self::resume`] with an explicit placement. With
+    /// [`Isolation::Worktree`] a session that is not loaded and has no
+    /// worktree yet moves into a new one; a loaded session stays where it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resume`], plus [`PoolError::WorktreeUnavailable`] when a
+    /// worktree was asked for and cannot be made.
+    pub(crate) async fn resume_in(
+        &self,
+        id: SessionId,
+        selection: &SessionRunSelection,
+        isolation: Isolation,
+    ) -> Result<(), PoolError> {
         let _admission = self.admission.lock().await;
         if self.closed.load(Ordering::Acquire) {
             return Err(anyhow::anyhow!("Server is shutting down").into());
@@ -240,7 +272,7 @@ impl AgentPool {
         if let Some(controller) = self.get(id) {
             return Ok(controller.resume(id, selection).await?);
         }
-        let mut placement = self.place(id).await?;
+        let mut placement = self.place(id, isolation).await?;
         if self.slots().len() >= self.limit && !self.evict_idle().await {
             return Err(PoolError::Full);
         }
@@ -262,7 +294,12 @@ impl AgentPool {
             Placement::Existing(point) => {
                 Some(RecoveryWorkspace::reactivate(self.storage.clone(), &self.root, *point).await?)
             }
-            Placement::NewWorktree => Some(self.new_worktree(id).await?),
+            Placement::NewWorktree => Some(match self.new_worktree(id).await {
+                Err(PoolError::CheckoutBusy) if isolation == Isolation::Worktree => {
+                    return Err(PoolError::WorktreeUnavailable);
+                }
+                other => other?,
+            }),
         };
         let mut controller =
             Controller::new(&self.root, self.storage.clone(), self.factory.clone())?;
@@ -294,10 +331,13 @@ impl AgentPool {
 
     /// Decides where `id` runs. May release an idle session that holds the
     /// checkout, so the checkout goes to whoever needs it now.
-    async fn place(&self, id: SessionId) -> Result<Placement, PoolError> {
+    async fn place(&self, id: SessionId, isolation: Isolation) -> Result<Placement, PoolError> {
         if let Some(point) = RecoveryWorkspace::session_point(&self.storage, &self.root, id).await?
         {
             return Ok(Placement::Existing(Box::new(point)));
+        }
+        if isolation == Isolation::Worktree {
+            return Ok(Placement::NewWorktree);
         }
         let holder = self
             .slots()

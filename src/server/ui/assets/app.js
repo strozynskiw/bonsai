@@ -9,13 +9,16 @@ import { Palette, buildCommands } from './palette.js';
 import { ReviewView, collectChanges, composeMessage } from './review.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt, stepSession } from './route.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, prependTranscript, recordAnswer } from './store.js';
-import { answeredLine, el, formatCost, formatTokens, renderContext, renderPending, renderTranscript, sessionMeta, sessionTitle } from './view.js';
+import { answeredLine, el, formatCost, waitNotice, formatTokens, renderContext, renderPending, renderTranscript, sessionMeta, sessionTitle } from './view.js';
 
 const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
 const dom = {
   title: $('session-title'),
   conn: $('conn'),
   linkBar: $('link-bar'),
+  waitBar: $('wait-bar'),
+  waitText: $('wait-text'),
+  continueWorktree: $('continue-worktree'),
   usage: $('usage'),
   paletteOpen: $('palette-open'),
   notify: /** @type {HTMLButtonElement} */ ($('notify')),
@@ -59,6 +62,9 @@ const state = {
   showOlder: false,
   /** @type {ReturnType<typeof emptySession>|null} */ session: null,
   readOnly: false,
+  /** Why the open session is read-only: the server's 409 code, or null. */
+  waitCode: null,
+  movingToWorktree: false,
   /** Opened from storage without a runtime; loaded on first use. */
   dormant: false,
   /** Bumped by every `select`, so a superseded one stops at its next await. */
@@ -157,6 +163,14 @@ function render() {
   dom.linkBar.hidden = state.link === 'live';
   dom.linkBar.className = `link-bar ${state.link}`;
   dom.linkBar.textContent = state.link === 'reconnecting' ? 'Reconnecting…' : 'Updated from server';
+  const wait = s && state.readOnly ? waitNotice(state.waitCode) : null;
+  dom.waitBar.hidden = !wait;
+  if (wait) {
+    dom.waitText.textContent = wait.text;
+    dom.continueWorktree.hidden = !wait.canMove;
+    dom.continueWorktree.disabled = state.movingToWorktree;
+    dom.continueWorktree.textContent = state.movingToWorktree ? 'Moving…' : 'Continue in a worktree';
+  }
   dom.pending.inert = offline;
   dom.stop.hidden = !running || state.readOnly;
   dom.stop.disabled = state.stopping || offline;
@@ -423,6 +437,7 @@ async function select(id, { live = false } = {}) {
   state.stream = null;
   state.session = emptySession(id);
   state.readOnly = false;
+  state.waitCode = null;
   state.dormant = false;
   state.reviewing = false;
   dom.goalEditor.hidden = true;
@@ -458,19 +473,51 @@ async function attach(id, generation) {
     const tail = await state.api.sessionTail(id);
     if (!current(generation)) return;
     state.readOnly = true;
+    state.waitCode = e.code;
     state.dormant = false;
     state.session = applySnapshot(state.session ?? emptySession(id), tail);
-    setConn(
-      e.code === 'agents_busy'
-        ? 'Every agent slot is working; showing a read-only snapshot until one is free'
-        : 'Another agent is working in this checkout; showing a read-only snapshot until it is idle',
-    );
     schedule();
     return;
   }
   if (!current(generation)) return;
+  state.readOnly = false;
+  state.waitCode = null;
   state.dormant = false;
   stream(id);
+}
+
+/**
+ * Moves the open session, which waits for the busy checkout, into its own
+ * worktree: a snapshot of the checkout as it is now. Only on the user's
+ * click; a session is never moved silently (BACKLOG #1).
+ */
+async function continueInWorktree() {
+  const s = state.session;
+  if (!s || state.waitCode !== 'slot_busy' || state.movingToWorktree) return;
+  const generation = state.selectGeneration;
+  state.movingToWorktree = true;
+  schedule();
+  try {
+    await state.api.resume(s.id, { isolation: 'worktree' });
+    if (!current(generation)) return;
+    state.readOnly = false;
+    state.waitCode = null;
+    state.dormant = false;
+    setConn('');
+    stream(s.id);
+    await refreshSessions();
+    dom.message.focus();
+  } catch (e) {
+    if (!current(generation)) return;
+    const why = {
+      worktree_unavailable: 'this workspace cannot make a worktree (not a trusted Git repository?)',
+      agents_busy: 'every agent slot is working',
+    };
+    setConn(`Not moved — ${why[e.code] ?? e.code ?? e.message}`);
+  } finally {
+    state.movingToWorktree = false;
+    schedule();
+  }
 }
 
 /**
@@ -1009,6 +1056,7 @@ function openPalette() {
         goalState: s.goal?.state ?? null,
         hasChanges: collectChanges(s.items).size > 0,
         worktree: !!state.sessions.find((x) => x.id === s.id)?.worktree,
+        canMoveToWorktree: state.readOnly && waitNotice(state.waitCode).canMove,
       },
       sessions: state.sessions.map((summary) => ({
         id: summary.id,
@@ -1040,6 +1088,7 @@ function openPalette() {
       home: goHome,
       model: switchModel,
       land: (action) => state.session && landWorktree(state.session.id, action),
+      continueInWorktree,
     },
   );
   palette.open(commands);
@@ -1137,6 +1186,7 @@ function wire() {
     }
   });
   dom.stop.addEventListener('click', stop);
+  dom.continueWorktree.addEventListener('click', continueInWorktree);
   dom.mode.addEventListener('change', changeAutonomy);
   dom.model.addEventListener('change', () => {
     const choice = parseChoice(dom.model.value);

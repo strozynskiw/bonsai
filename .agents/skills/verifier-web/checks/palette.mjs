@@ -57,4 +57,11 @@ assert.equal(filterCommands(idle, '').length, idle.length);
 assert.deepEqual(ids(filterCommands(running, 'st')).slice(0, 1), ['stop']);
 // Regex metacharacters in the query are literal.
 assert.deepEqual(ids(filterCommands(idle, '(')), []);
+// Waiting for the busy checkout: the move is offered, and only then.
+const waiting = buildCommands(ctx({ id: 2, running: false, readOnly: true, stopping: false, goalState: null, hasChanges: false, canMoveToWorktree: true }), act);
+assert.equal(ids(waiting)[0], 'worktree-continue');
+waiting[0].run();
+assert.deepEqual(calls.at(-1), ['continueInWorktree']);
+assert.ok(!ids(ro).includes('worktree-continue'));
+assert.ok(!ids(idle).includes('worktree-continue'));
 console.log('palette checks passed');

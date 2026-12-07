@@ -670,6 +670,24 @@ async fn listing_reports_the_agent_limit_and_worktree_landing_is_checked() {
     assert_eq!(none.status(), StatusCode::CONFLICT);
     let body: Value = none.json().await.unwrap();
     assert_eq!(body["error"]["code"], json!("no_worktree"));
+    // Resume takes only the worktree isolation; interrupt takes none.
+    let resume = format!("/sessions/{}/resume", h.f.id);
+    let odd = h
+        .post(&resume, json!({"request_id":"r-1","isolation":"container"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(odd.status(), StatusCode::BAD_REQUEST);
+    let interrupt = format!("/sessions/{}/interrupt", h.f.id);
+    let odd = h
+        .post(
+            &interrupt,
+            json!({"request_id":"r-2","isolation":"worktree"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(odd.status(), StatusCode::BAD_REQUEST);
     // The preview is a read: a session reader may ask, and a session in the
     // checkout has nothing to preview.
     let preview = h

@@ -19,7 +19,7 @@ Build, run and verify with the `verifier-web` skill
 | # | Task | Area | Size | Priority |
 | --- | --- | --- | --- | --- |
 | 0 | ~~[Unknown cost shows as a negative amount](#0-unknown-cost-shows-as-a-negative-amount)~~ (done) | server, ui | S | — |
-| 1 | [Continue a busy-checkout session in its own worktree](#1-continue-a-busy-checkout-session-in-its-own-worktree) | server, ui | M | P1 |
+| 1 | ~~[Continue a busy-checkout session in its own worktree](#1-continue-a-busy-checkout-session-in-its-own-worktree)~~ (done) | server, ui | M | — |
 | 2 | ~~[Preview a worktree before landing it](#2-preview-a-worktree-before-landing-it)~~ (done) | server, ui | M | — |
 | 3 | ~~[Run the UI checks in CI](#3-run-the-ui-checks-in-ci)~~ (done: `web-ui` job) | ci | S | — |
 | 4 | ~~[Check the embedded module graph in a test](#4-check-the-embedded-module-graph-in-a-test)~~ (done) | server | S | — |
@@ -68,6 +68,12 @@ unknown pricing (the `usage` event). The UI's `formatCost` only checks for
 `cost_micros: null`, and a node check covers `formatCost(-1)`.
 
 ## 1. Continue a busy-checkout session in its own worktree
+
+**Done:** `POST /sessions/{id}/resume` takes `isolation: "worktree"`; the
+read-only bar and ⌘K offer "Continue in a worktree" while the session waits
+for the checkout. Instead of a one-off message, the worktree environment
+note tells the agent how its history's checkout paths map to the worktree,
+in a line that stays stable for prompt caching.
 
 **Why:** If the checkout is busy, a session that has already run gets 409
 `slot_busy` and the UI shows it read-only until the checkout frees up. The

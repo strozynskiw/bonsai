@@ -449,6 +449,20 @@ fn page(query: Option<&str>) -> Result<Page> {
 struct Mutation {
     request_id: String,
 }
+/// `POST /sessions/{id}/resume`. `isolation: "worktree"` moves a session
+/// that waits for the busy checkout into its own worktree.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Resume {
+    request_id: String,
+    #[serde(default)]
+    isolation: Option<ResumeIsolation>,
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum ResumeIsolation {
+    Worktree,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Message {
@@ -911,13 +925,25 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                 .into_response())
         }
         [_, _, op @ ("resume" | "interrupt")] => {
-            let input: Mutation = body(req).await?;
+            let input: Resume = body(req).await?;
             request_id(&input.request_id)?;
+            if *op == "interrupt" && input.isolation.is_some() {
+                return Err(Failure(StatusCode::BAD_REQUEST, "invalid_json"));
+            }
+            let isolation = match input.isolation {
+                Some(ResumeIsolation::Worktree) => super::pool::Isolation::Worktree,
+                None => super::pool::Isolation::Auto,
+            };
+            let content = if isolation == super::pool::Isolation::Worktree {
+                "worktree"
+            } else {
+                ""
+            };
             authorize(api, id, "control", Some(session)).await?;
-            if let Some(r) = prior(api, op, session, &input.request_id, "").await? {
+            if let Some(r) = prior(api, op, session, &input.request_id, content).await? {
                 return Ok(response(r));
             }
-            admit(api, id, op, session, &input.request_id, "").await?;
+            admit(api, id, op, session, &input.request_id, content).await?;
             authorize(api, id, "control", Some(session)).await?;
             if *op == "resume" {
                 // Loading never cancels another session's work: only idle
@@ -929,7 +955,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                 };
                 api.0
                     .pool
-                    .resume(sid, &selection)
+                    .resume_in(sid, &selection, isolation)
                     .await
                     .map_err(pool_failure)?;
             } else {
@@ -1045,6 +1071,7 @@ fn pool_failure(error: PoolError) -> Failure {
             PoolError::Full => "agents_busy",
             PoolError::SessionBusy => "session_busy",
             PoolError::NoWorktree => "no_worktree",
+            PoolError::WorktreeUnavailable => "worktree_unavailable",
             PoolError::Failed(_) => "resume_conflict",
         },
     )

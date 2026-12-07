@@ -293,7 +293,10 @@ impl ProjectContextSnapshot {
              commands and builds stay here; they reach the user's checkout only when \
              the user merges this worktree, and other agents may be working in the \
              checkout or their own worktrees meanwhile. Commit nothing and switch no \
-             branch unless asked; leave the work in the tree for the user to land.",
+             branch unless asked; leave the work in the tree for the user to land. \
+             Paths under {} in earlier messages name the same files here, under your \
+             working directory.",
+            source.display(),
             source.display()
         ));
         self
@@ -1202,6 +1205,8 @@ mod tests {
             .render();
         assert!(isolated.contains("isolated Git worktree of /work/project"));
         assert!(isolated.contains("only when the user merges"));
+        // A session moved here from the checkout reads old paths correctly.
+        assert!(isolated.contains("Paths under /work/project in earlier messages"));
     }
 
     #[test]

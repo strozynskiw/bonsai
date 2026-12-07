@@ -81,8 +81,12 @@ edit one checkout together:
   uncommitted changes included (`bonsai recovery list` shows it). It needs a
   trusted Git workspace whose bonsai home is outside the repository; otherwise
   the session waits (409 `slot_busy`).
-- A session that already ran in the checkout is never moved; it waits for the
-  checkout (409 `slot_busy`), and the web UI shows it read-only meanwhile.
+- A session that already ran in the checkout is never moved silently; it
+  waits for the checkout (409 `slot_busy`), and the web UI shows it read-only
+  meanwhile. Resuming it with `isolation: "worktree"` is the explicit move: it
+  continues in a new worktree snapshotted from the checkout as it is then
+  (uncommitted changes included), and its environment note maps the
+  checkout's paths in its history to the worktree.
 - A session keeps its worktree across reloads until it is landed with
   `POST /sessions/{id}/worktree` (or `bonsai recovery merge|keep|discard`).
   A merge applies the result to the checkout, three-way when the checkout has
@@ -147,7 +151,7 @@ correlated to session/run/prompt and consumed once by the engine.
 | GET | `/sessions/{id}/goal` | current goal and elapsed milliseconds, or `null` when none exists |
 | POST | `/sessions/{id}/goal` | `{request_id,action,objective?}`; set, pause, resume, or clear the goal |
 | POST | `/sessions/{id}/model` | `{request_id,provider_id,model}`; reloads the session on a model `GET /models` offers, only while idle (409 `session_busy`; `slot_busy` or `agents_busy` when it cannot load again yet, the new model then applying on its next load); a failed reload restores the old model (409 `model_switch_failed`) |
-| POST | `/sessions/{id}/resume` | `{request_id}`; claims/loads only, in the checkout or a worktree (see Parallel agents); 409 `slot_busy` while it must wait for the checkout, `agents_busy` while every slot works |
+| POST | `/sessions/{id}/resume` | `{request_id, isolation?}`; claims/loads only, in the checkout or a worktree (see Parallel agents); `isolation: "worktree"` moves a session that is not loaded and has no worktree into a new one instead of waiting; 409 `slot_busy` while it must wait for the checkout, `agents_busy` while every slot works, `worktree_unavailable` when a worktree was asked for and cannot be made |
 | GET | `/sessions/{id}/worktree` | preview of landing, read-only (safe while the agent works): `{session_id, merge: {status, conflicts}, files, omitted}`; `files` are per-file diffs of the worktree (live, or its saved result) against its baseline, in the tool-diff format with secrets redacted; `omitted` lists `{path,added,removed,kind}` shown without content (binary, over 512 KiB, or past 200 files); `merge.status` is `clean` (the checkout still holds the baseline), `three_way`, `applied` (the checkout already holds the result) or `conflicts` with the conflicting paths, as a dry run against the checkout as it is now; 404 `no_worktree`, 409 `worktree_failed` |
 | POST | `/sessions/{id}/worktree` | `{request_id,action}` with `merge`, `keep` or `discard`; lands an idle session's worktree (`{message}`), unloading it first; 409 `session_busy`, `no_worktree`, `slot_busy` (a merge waits while an agent works in the checkout) or `worktree_failed` with Git's reason (a conflicting merge applies nothing) |
 | POST | `/sessions/{id}/messages` | `{request_id,text}` → 202 + run_id, acceptance not completion |

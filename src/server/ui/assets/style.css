@@ -136,6 +136,10 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .link-bar.updated { background: var(--surface-active); color: var(--muted); }
 .link-bar[hidden] { display: none; }
 .status-line { padding: 0 max(24px, calc((100% - 720px) / 2)) 6px; color: var(--meta); font-size: 12.5px; min-height: 0; }
+.wait-bar { display: flex; align-items: center; gap: 14px; margin: 0 max(24px, calc((100% - 720px) / 2)) 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; color: var(--muted); font-size: 13px; }
+.wait-bar > span { flex: 1; }
+.wait-bar .button { flex: none; }
+.wait-bar[hidden] { display: none; }
 
 .composer { margin: 0 max(24px, calc((100% - 720px) / 2)) 18px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 .composer textarea { resize: none; border: 0; outline: none; background: none; min-height: 44px; }
