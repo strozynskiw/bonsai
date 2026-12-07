@@ -1750,6 +1750,88 @@ async fn completion_guard_unverified_keeps_the_retry_and_non_success_contract() 
 }
 
 #[tokio::test]
+async fn completion_guard_blocks_on_the_first_user_denial() {
+    use crate::interaction::{
+        InteractionOutcome, InteractionRequest, InteractionService, PermissionDecision,
+    };
+
+    let fixture = TestFixture::new();
+    let (interaction, mut prompts) = InteractionService::new();
+    let interaction = Arc::new(interaction);
+    let yolo_mode = crate::yolo::YoloMode::with_level(crate::tool::ApprovalLevel::Ask);
+    let policy = crate::tool::ActionPolicy::new(
+        crate::permissions::PermissionManager::memory_only(),
+        interaction.clone(),
+        yolo_mode.clone(),
+    );
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(crate::tool::WriteTool::with_hooks_and_locks(
+        fixture.project_root.clone(),
+        fixture.read_tracker.clone(),
+        yolo_mode,
+        Arc::new(crate::hooks::HookEngine::disabled()),
+        crate::tool::WorkspaceLockContext::disabled(fixture.project_root.clone()),
+        policy,
+    )));
+    let provider = MockProvider::new(vec![
+        write_file_response("first", "notes.txt", "a reminder"),
+        finished_response("The file remains absent."),
+        write_file_response("retry", "notes.txt", "a reminder"),
+        finished_response("The file remains absent."),
+    ]);
+    let requests = provider.requests();
+    let mut agent = Agent::new(
+        Box::new(provider),
+        Arc::new(registry),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    let respond = tokio::spawn(async move {
+        let Some(InteractionRequest::Permission { request_id, .. }) = prompts.recv().await else {
+            panic!("write must ask the user for permission");
+        };
+        interaction
+            .respond(
+                request_id,
+                InteractionOutcome::Permission(PermissionDecision::Deny),
+            )
+            .await
+            .unwrap();
+    });
+
+    let result = agent
+        .run(
+            "Create notes.txt containing a reminder.",
+            CancellationToken::new(),
+            Arc::new(StdoutSink),
+        )
+        .await
+        .unwrap();
+    respond.await.unwrap();
+
+    let AgentRunResult::Incomplete { failure, .. } = result else {
+        panic!("a declined workspace mutation must block the run");
+    };
+    assert_eq!(
+        failure.outcome,
+        crate::agent::CompletionFailureOutcome::Blocked
+    );
+    assert!(matches!(
+        failure.gaps.first(),
+        Some(crate::agent::CompletionGap::PermissionDenied(subject))
+            if subject.contains("notes.txt")
+    ));
+    assert_eq!(requests.lock().await.len(), 2);
+    assert!(!fixture.project_root.join("notes.txt").exists());
+    let trace = agent.completion_guard_trace().unwrap();
+    assert_eq!(trace.attempts.len(), 1);
+    assert!(trace.render_compact().starts_with("blocked · 1 attempt ·"));
+}
+
+#[tokio::test]
 async fn completion_guard_retries_once_then_rejects_open_todos() {
     let fixture = TestFixture::new();
     let provider = MockProvider::new(vec![

@@ -427,6 +427,8 @@ pub(crate) struct CompletionDecisionEvidence {
     pub(crate) action_observed: bool,
     pub(crate) workspace_mutated: bool,
     pub(crate) mutation_declared_unnecessary: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) permission_denials: Vec<String>,
     #[serde(default)]
     pub(crate) pending_work_started: bool,
     pub(crate) verification: CompletionCheckEvidence,
@@ -442,6 +444,7 @@ pub enum CompletionGap {
     InProgressTodos(usize),
     RequestedActionMissing,
     WorkspaceMutationMissing,
+    PermissionDenied(String),
     VerificationMissing,
     VerificationStale,
     VerificationBlocked(String),
@@ -467,6 +470,7 @@ impl CompletionGap {
             Self::WorkspaceMutationMissing => {
                 "requested workspace mutation not observed or declared unnecessary".to_string()
             }
+            Self::PermissionDenied(subject) => format!("permission denied by user for {subject}"),
             Self::VerificationMissing => "required verification is missing".to_string(),
             Self::VerificationStale => "verification is stale".to_string(),
             Self::VerificationBlocked(reason) => format!("verification blocked: {reason}"),
@@ -493,7 +497,8 @@ impl CompletionGap {
     fn is_external_blocker(&self) -> bool {
         matches!(
             self,
-            Self::VerificationBlocked(_)
+            Self::PermissionDenied(_)
+                | Self::VerificationBlocked(_)
                 | Self::ReviewBlocked(_)
                 | Self::InteractionPending(_)
                 | Self::SubagentPending(_)
@@ -636,6 +641,7 @@ impl CompletionGuardTrace {
 
     pub(crate) fn render_compact(&self) -> String {
         let attempts = self.attempts.len();
+        let attempt_label = if attempts == 1 { "attempt" } else { "attempts" };
         let disposition = match self.disposition {
             CompletionGuardDisposition::Accepted => "accepted",
             CompletionGuardDisposition::Continued => "continued",
@@ -650,14 +656,14 @@ impl CompletionGuardTrace {
             .map(|attempt| attempt.gaps.as_slice())
             .unwrap_or_default();
         if final_gaps.is_empty() {
-            return format!("{disposition} · {attempts} attempt(s)");
+            return format!("{disposition} · {attempts} {attempt_label}");
         }
         let detail = final_gaps
             .iter()
             .map(CompletionGap::label)
             .collect::<Vec<_>>()
             .join("; ");
-        format!("{disposition} · {attempts} attempt(s) · unresolved: {detail}",)
+        format!("{disposition} · {attempts} {attempt_label} · unresolved: {detail}")
     }
 }
 
@@ -675,6 +681,7 @@ pub(super) struct CompletionGuardState {
     review_baseline: usize,
     action_observed: bool,
     workspace_mutated: bool,
+    permission_denials: Vec<String>,
     /// Set only for mutations a configured or observed check can observe.
     verification_relevant_mutation: bool,
     pending_work_started: bool,
@@ -851,6 +858,18 @@ impl Agent {
         self.completion.action_observed = true;
     }
 
+    pub(super) fn note_completion_permission_denials(&mut self, denials: Vec<String>) {
+        for denial in denials {
+            if !self.completion.permission_denials.contains(&denial) {
+                self.completion.permission_denials.push(denial);
+            }
+        }
+    }
+
+    pub(super) fn completion_has_permission_denial(&self) -> bool {
+        !self.completion.permission_denials.is_empty()
+    }
+
     pub(super) fn note_goal_progress(&mut self) {
         self.completion.goal_progress_revision =
             self.completion.goal_progress_revision.saturating_add(1);
@@ -929,6 +948,10 @@ impl Agent {
             gaps: gaps.clone(),
         });
 
+        if self.completion_has_permission_denial() {
+            let failure = CompletionGuardFailure::from_gaps(gaps);
+            return self.reject_reported_completion(failure.outcome, failure.gaps, &failure.detail);
+        }
         if signals.explicit_cancellation {
             return self.reject_reported_completion(
                 CompletionFailureOutcome::Cancelled,
@@ -1082,6 +1105,7 @@ impl Agent {
             action_observed: self.completion.action_observed,
             workspace_mutated: self.completion.workspace_mutated,
             mutation_declared_unnecessary: signals.mutation_unnecessary,
+            permission_denials: self.completion.permission_denials.clone(),
             pending_work_started: self.completion.pending_work_started,
             verification: self.completion_verification_evidence(),
             review: self.completion_review_evidence(),
@@ -1285,7 +1309,12 @@ impl Agent {
 }
 
 fn completion_gaps(evidence: &CompletionDecisionEvidence) -> Vec<CompletionGap> {
-    let mut gaps = Vec::new();
+    let mut gaps: Vec<_> = evidence
+        .permission_denials
+        .iter()
+        .cloned()
+        .map(CompletionGap::PermissionDenied)
+        .collect();
     if evidence.todos.pending > 0 {
         gaps.push(CompletionGap::PendingTodos(evidence.todos.pending));
     }
@@ -1646,6 +1675,7 @@ mod tests {
             action_observed: false,
             workspace_mutated: false,
             mutation_declared_unnecessary: false,
+            permission_denials: Vec::new(),
             pending_work_started: false,
             verification: CompletionCheckEvidence::NotRequired,
             review: CompletionCheckEvidence::NotRequired,

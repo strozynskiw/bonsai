@@ -1314,7 +1314,7 @@ impl Agent {
             let mut results = if interrupted_mid_tools {
                 interrupted_tool_results(batch)
             } else {
-                Self::run_tool_batch(
+                self.run_tool_batch(
                     batch,
                     &ToolCallEnv {
                         background_wakes: self.background_wakes.clone(),

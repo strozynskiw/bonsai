@@ -154,6 +154,26 @@ pub enum InteractionOutcome {
     Question(Option<InteractionAnswer>),
 }
 
+tokio::task_local! {
+    static USER_PERMISSION_DENIALS: std::cell::RefCell<Vec<String>>;
+}
+
+/// Return explicit refusals observed by the interactions in this tool batch.
+/// The scope keeps a response from one tool batch out of other runs.
+pub(crate) async fn observe_permission_denials<T>(
+    operation: impl std::future::Future<Output = T>,
+) -> (T, Vec<String>) {
+    USER_PERMISSION_DENIALS
+        .scope(std::cell::RefCell::default(), async {
+            let result = operation.await;
+            (
+                result,
+                USER_PERMISSION_DENIALS.with(|denials| denials.take()),
+            )
+        })
+        .await
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InteractionStatus {
     Cancelled,
@@ -501,6 +521,20 @@ impl InteractionService {
         // one wait interval, attributed to the prompt rather than to the tool
         // call that asked for it.
         let wait = record_wait.then(|| self.begin_wait(&request)).flatten();
+        let permission_subject = USER_PERMISSION_DENIALS
+            .try_with(|_| {
+                let subject = match &request {
+                    InteractionRequest::Permission { command, .. }
+                    | InteractionRequest::SandboxEscalation { command, .. } => command,
+                    InteractionRequest::WebDomain { host, .. } => host,
+                    InteractionRequest::ExtensionTool { id, .. } => id,
+                    InteractionRequest::HookTrust { name, .. } => name,
+                    InteractionRequest::Question { .. } => return None,
+                };
+                Some(crate::redact::redact(subject).chars().take(160).collect())
+            })
+            .ok()
+            .flatten();
         let outcome = if self.sender.send(request).is_err() {
             self.remove_pending(request_id).await;
             Err(InteractionStatus::Cancelled)
@@ -534,6 +568,15 @@ impl InteractionService {
         };
         self.remove_pending(request_id).await;
         drop(wait);
+        if matches!(
+            outcome,
+            Ok(InteractionOutcome::Permission(
+                PermissionDecision::Deny | PermissionDecision::DenyForProject
+            ) | InteractionOutcome::SandboxEscalation(EscalationDecision::Deny))
+        ) && let Some(subject) = permission_subject
+        {
+            USER_PERMISSION_DENIALS.with(|denials| denials.borrow_mut().push(subject));
+        }
         outcome
     }
 

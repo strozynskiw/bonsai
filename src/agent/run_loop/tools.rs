@@ -34,6 +34,7 @@ impl Agent {
     /// waiting out the slowest call. `*interrupted_mid_tools` is set on that
     /// path so the caller stops issuing further batches this turn.
     pub(super) async fn run_tool_batch(
+        &mut self,
         batch: Vec<ToolCall>,
         env: &ToolCallEnv,
         interrupted_mid_tools: &mut bool,
@@ -67,14 +68,19 @@ impl Agent {
                 Self::execute_single_tool_call(env.clone(), tool_call, batch_is_parallel),
             )
         }));
-        tokio::select! {
-            biased;
-            _ = cancellation_token.cancelled() => {
-                *interrupted_mid_tools = true;
-                interrupted_tool_results(batch)
+        let (results, denials) = crate::interaction::observe_permission_denials(async {
+            tokio::select! {
+                biased;
+                _ = cancellation_token.cancelled() => {
+                    *interrupted_mid_tools = true;
+                    interrupted_tool_results(batch)
+                }
+                results = pending => results,
             }
-            results = pending => results,
-        }
+        })
+        .await;
+        self.note_completion_permission_denials(denials);
+        results
     }
 
     /// Run one tool call to completion: reject it outright (planning-research

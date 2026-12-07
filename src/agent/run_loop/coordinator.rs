@@ -597,12 +597,14 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             self.agent.emit_context_updated(&self.sink);
             return Ok(TurnOutcome::Continue);
         }
+        let permission_denied = self.agent.completion_has_permission_denial();
         match self.agent.finalization_step() {
             FinalizationStep::Review => {
-                let injected = self
-                    .agent
-                    .maybe_self_review(&self.sink, self.cancellation_token.clone())
-                    .await;
+                let injected = !permission_denied
+                    && self
+                        .agent
+                        .maybe_self_review(&self.sink, self.cancellation_token.clone())
+                        .await;
                 self.agent.resolve_finalization_review(injected);
                 if injected {
                     deferred_sink.discard();
@@ -628,10 +630,11 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         if self.agent.finalization_step() == FinalizationStep::FinalGate {
             let already_running = self.agent.verification_is_active();
             let injected = already_running
-                || self
-                    .agent
-                    .maybe_verify_after_edit(&self.sink, self.cancellation_token.clone())
-                    .await;
+                || !permission_denied
+                    && self
+                        .agent
+                        .maybe_verify_after_edit(&self.sink, self.cancellation_token.clone())
+                        .await;
             self.agent.resolve_finalization_gate(injected);
             if injected && !already_running {
                 deferred_sink.discard();
