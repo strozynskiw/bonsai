@@ -137,6 +137,20 @@ impl ReadTracker {
     pub async fn clear(&self) {
         self.files.lock().await.clear();
     }
+
+    /// Currently tracked paths under a command workspace.
+    pub(crate) async fn paths_within(&self, root: &std::path::Path) -> Vec<PathBuf> {
+        let mut paths: Vec<_> = self
+            .files
+            .lock()
+            .await
+            .keys()
+            .filter(|path| path.starts_with(root))
+            .cloned()
+            .collect();
+        paths.sort_unstable();
+        paths
+    }
 }
 
 impl Default for ReadTracker {

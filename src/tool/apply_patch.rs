@@ -149,6 +149,8 @@ struct Hunk {
     /// Optional `@@ <text>` locator naming a line near the hunk (e.g. a fn
     /// signature). A hint for placement, not a hard requirement.
     locator: Option<String>,
+    /// A later Update section starts its own forward search.
+    restart_search: bool,
     lines: Vec<HunkLine>,
 }
 
@@ -324,6 +326,9 @@ fn apply_hunks(
     let mut relaxed_matches = Vec::new();
 
     for (hunk_index, hunk) in hunks.iter().enumerate() {
+        if hunk.restart_search {
+            cursor = 0;
+        }
         if let Some(locator) = &hunk.locator
             && let Some(pos) = lines[cursor..]
                 .iter()
@@ -404,6 +409,58 @@ fn apply_hunks(
         content: result,
         relaxed_matches,
     })
+}
+
+fn merge_patch_sections(ops: Vec<PatchOp>) -> Result<Vec<PatchOp>> {
+    let mut merged = Vec::<PatchOp>::new();
+    for op in ops {
+        let Some(existing) = merged
+            .iter_mut()
+            .find(|existing| existing.path() == op.path())
+        else {
+            merged.push(op);
+            continue;
+        };
+        let path = op.path().to_string();
+        match (existing, op) {
+            (
+                PatchOp::Update { move_to, hunks, .. },
+                PatchOp::Update {
+                    move_to: moved,
+                    hunks: mut next,
+                    ..
+                },
+            ) => {
+                if let Some(destination) = moved {
+                    anyhow::ensure!(
+                        move_to
+                            .as_ref()
+                            .is_none_or(|current| *current == destination),
+                        "apply_patch: '{path}' has conflicting move destinations."
+                    );
+                    *move_to = Some(destination);
+                }
+                if let Some(first) = next.first_mut() {
+                    first.restart_search = true;
+                }
+                hunks.append(&mut next);
+            }
+            (
+                PatchOp::Add { content, .. },
+                PatchOp::Update {
+                    move_to: None,
+                    hunks,
+                    ..
+                },
+            ) => {
+                *content = apply_hunks(content, &hunks, &path, false)?.content;
+            }
+            _ => anyhow::bail!(
+                "apply_patch: '{path}' appears in more than one section with incompatible operations."
+            ),
+        }
+    }
+    Ok(merged)
 }
 
 fn hunk_new_lines(hunk: &Hunk) -> Vec<String> {
@@ -747,22 +804,10 @@ impl Tool for ApplyPatchTool {
             args
         };
         let args: ApplyPatchArgs = parse_args("apply_patch", args)?;
-        let ops = parse_patch(&args.input)?;
+        let ops = merge_patch_sections(parse_patch(&args.input)?)?;
         let allow_fuzzy_edit_fallback =
             matches!(ops.as_slice(), [PatchOp::Update { hunks, .. }] if hunks.len() == 1);
 
-        {
-            let mut seen = std::collections::HashSet::new();
-            for op in &ops {
-                if !seen.insert(op.path()) {
-                    anyhow::bail!(
-                        "apply_patch: '{}' appears in more than one section. Combine the changes \
-                         for a file into a single '*** Update File:' section.",
-                        op.path()
-                    );
-                }
-            }
-        }
         let patch_guard = self.ctx.guard(FileMutationAction::Write);
         let workspace_lock = patch_guard.acquire_write_lock().await?;
 
@@ -778,17 +823,19 @@ impl Tool for ApplyPatchTool {
                     let resolved = guard.resolve_path(path)?;
                     if let Some(canonical) = resolved.canonical_path.as_deref() {
                         guard.ensure_not_directory(canonical, path)?;
-                        let existing = tokio::fs::read_to_string(canonical).await.ok();
-                        if existing.as_deref() == Some(content.as_str()) {
+                        let existing = tokio::fs::read(canonical).await?;
+                        if existing == content.as_bytes() {
                             planned.push(Planned::Unchanged);
                             summary_lines
                                 .push(format!("= {path} (already contained this content)"));
                             continue;
                         }
                         anyhow::bail!(
-                            "apply_patch: '*** Add File: {path}' targets a file that already \
-                             exists with different content. Use '*** Update File: {path}' with \
-                             hunks (after reading it), or the edit tool."
+                            "apply_patch: '{path}' already exists with different content (BLAKE3: {}). \
+                             Read the file, then fill in the exact old and new lines in this patch:\n\
+                             *** Begin Patch\n*** Update File: {path}\n@@\n\
+                             -<existing line from read>\n+<replacement line>\n*** End Patch",
+                            crate::tool::digest_content(&existing).to_hex()
                         );
                     }
                     let added = content.lines().count();
@@ -1674,6 +1721,14 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("already exists"), "{err}");
+        assert!(
+            err.contains(
+                &crate::tool::digest_content(b"original\n")
+                    .to_hex()
+                    .to_string()
+            )
+        );
+        assert!(err.contains("*** Update File: taken.txt\n@@"));
         assert_eq!(
             std::fs::read_to_string(fixture.project_root.join("taken.txt")).unwrap(),
             "original\n"
@@ -1730,6 +1785,26 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("more than one section"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn repeated_update_sections_apply_in_order_and_can_return_to_earlier_lines() {
+        let fixture = TestFixture::new();
+        fixture.create_file("order.txt", "before\nlater\n");
+        let path = fixture
+            .project_root
+            .join("order.txt")
+            .canonicalize()
+            .unwrap();
+        fixture.read_tracker.mark_read(&path).await;
+        tool(&fixture)
+            .execute(json!({"input":
+                "*** Begin Patch\n*** Update File: order.txt\n@@\n-later\n+second\n\
+                 *** Update File: order.txt\n@@\n-before\n+first\n*** End Patch"
+            }))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "first\nsecond\n");
     }
 
     #[tokio::test]

@@ -498,6 +498,28 @@ pub(crate) struct VerificationShellSegment {
     pub(crate) status_masked: bool,
 }
 
+/// Recognize common formatter invocations for post-command freshness checks.
+pub(super) fn may_format_files(command: &str) -> bool {
+    verification_shell_segments(command).is_some_and(|segments| {
+        segments.iter().any(|segment| {
+            let words: Vec<_> = segment.arguments.iter().map(String::as_str).collect();
+            let words = match words.as_slice() {
+                ["npx" | "bunx" | "uvx", rest @ ..]
+                | ["npm" | "pnpm" | "yarn", "exec", rest @ ..] => rest,
+                _ => words.as_slice(),
+            };
+            match words {
+                ["cargo" | "go", "fmt", ..]
+                | ["ruff" | "biome", "format", ..]
+                | ["rustfmt" | "gofmt" | "black" | "stylua", ..]
+                | ["python" | "python3", "-m", "black", ..] => true,
+                ["prettier", flags @ ..] => flags.contains(&"--write") || flags.contains(&"-w"),
+                _ => false,
+            }
+        })
+    })
+}
+
 /// Parse shell sequences and pipelines for verification observation only.
 /// Short-circuit alternatives, substitutions and in-shell background jobs
 /// are ambiguous without individual process results.

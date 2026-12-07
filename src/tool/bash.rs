@@ -912,6 +912,19 @@ impl BashTool {
             });
         }
 
+        let mut formatter_reads = Vec::new();
+        if command::may_format_files(&command) {
+            for path in self
+                .read_tracker
+                .paths_within(&self.canonical_project_root)
+                .await
+            {
+                if self.read_tracker.is_unchanged_since_read(&path).await {
+                    formatter_reads.push(path);
+                }
+            }
+        }
+
         // A recognized, single Cargo verification command may be coordinated
         // with other Bonsai processes; everything else keeps ordinary execution.
         let schedulable = self.verification_scheduler.is_some()
@@ -996,6 +1009,39 @@ impl BashTool {
             rendered = format!(
                 "[Executed command: {}]\nThe requested command was adjusted before execution.\n\n{rendered}",
                 compact_summary_line(&command)
+            );
+        }
+
+        let mut stale = Vec::new();
+        for path in formatter_reads {
+            if !self.read_tracker.is_unchanged_since_read(&path).await {
+                stale.push(
+                    path.strip_prefix(&self.canonical_project_root)
+                        .unwrap_or(&path)
+                        .display()
+                        .to_string(),
+                );
+            }
+        }
+        if !stale.is_empty() {
+            const MAX_LISTED: usize = 10;
+            let shown = stale
+                .iter()
+                .take(MAX_LISTED)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            let omitted = stale.len().saturating_sub(MAX_LISTED);
+            let extra = if omitted > 0 {
+                format!(" and {omitted} more")
+            } else {
+                String::new()
+            };
+            Self::push_paragraph(
+                &mut rendered,
+                &format!(
+                    "Read evidence is stale after formatting: {shown}{extra}. Re-read these files before editing them."
+                ),
             );
         }
 
@@ -2732,6 +2778,39 @@ mod tests {
         );
 
         assert_eq!(rendered.trim(), "alpha\nbeta");
+    }
+
+    #[tokio::test]
+    async fn formatter_output_identifies_previously_read_files_that_changed() {
+        let fixture = TestFixture::new();
+        fixture.create_file(
+            "Cargo.toml",
+            "[package]\nname = \"formatter\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        );
+        fixture.create_file("src/lib.rs", "pub fn example(){}\n");
+        let path = fixture
+            .project_root
+            .join("src/lib.rs")
+            .canonicalize()
+            .unwrap();
+        fixture
+            .read_tracker
+            .mark_read_with_content(&path, b"pub fn example(){}\n", true)
+            .await;
+        let tool = BashTool::new(
+            fixture.project_root.clone(),
+            fixture.permissions.clone(),
+            fixture.read_tracker.clone(),
+            fixture.interaction.clone(),
+        );
+
+        let result = tool.execute(json!({"command": "cargo fmt"})).await.unwrap();
+        assert!(
+            result
+                .rendered_summary()
+                .contains("Read evidence is stale after formatting: src/lib.rs")
+        );
+        assert!(!fixture.read_tracker.is_unchanged_since_read(&path).await);
     }
 
     #[tokio::test]
