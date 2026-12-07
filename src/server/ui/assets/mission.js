@@ -342,7 +342,7 @@ export class MissionView {
     if (summary.worktree) open.append(el('p', 'card-worktree', 'In its own worktree'));
     const foot = el('div', 'card-foot meta');
     const state = card.column === 'paused' ? summary.goal_state : card.column === 'needs' ? `${summary.pending_interactions} waiting` : summary.goal_state === 'complete' ? 'goal complete' : '';
-    foot.append(el('span', '', state), el('span', 'mono', formatCost(summary.cost_micros ?? 0)));
+    foot.append(el('span', '', state), el('span', 'mono', formatCost(summary.cost_micros)));
     open.append(foot);
     open.addEventListener('click', () => this.hooks.open(summary.id));
     node.append(open);

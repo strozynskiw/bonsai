@@ -58,10 +58,16 @@ const state = {
   showOlder: false,
   /** @type {ReturnType<typeof emptySession>|null} */ session: null,
   readOnly: false,
+  /** Opened from storage without a runtime; loaded on first use. */
+  dormant: false,
+  /** Bumped by every `select`, so a superseded one stops at its next await. */
+  selectGeneration: 0,
   /** @type {AbortController|null} */ stream: null,
   /** @type {Map<string, {node: Element, version: number}>} */ cache: new Map(),
   /** Prompt ids drawn last; null forces a redraw. @type {string|null} */ pendingKey: null,
   sessionsKey: '',
+  /** Bumped whenever `sessions` is replaced, so renders can key on it. */
+  sessionsVersion: 0,
   contextKey: '',
   scheduled: false,
   hintLocked: false,
@@ -247,6 +253,7 @@ async function saveGoal() {
   if (!s || !objective) return;
   dom.goalError.textContent = '';
   try {
+    if (!(await ensureLive())) return;
     await state.api.goal(s.id, 'set', objective);
     dom.goalEditor.hidden = true;
   } catch (e) {
@@ -258,6 +265,7 @@ async function startWorking() {
   const s = state.session;
   if (!s?.goal || state.readOnly) return;
   try {
+    if (!(await ensureLive())) return;
     await state.api.message(s.id, 'Start working on the current goal.');
   } catch (e) {
     flashHint(e.code === 'message_conflict' ? 'Agent is busy — stop it or wait' : `Not started: ${e.code ?? e.message}`);
@@ -272,7 +280,7 @@ function renderSessions() {
   const now = Date.now();
   const live = s ? { pending: s.pending, running: isRunning(s), goal: s.goal?.state ?? null } : null;
   // Minute resolution is enough for the relative times in the meta column.
-  const key = JSON.stringify([query, state.sessions, s?.id, live, state.showOlder, Math.floor(now / 60000)]);
+  const key = JSON.stringify([query, state.sessionsVersion, s?.id, live, state.showOlder, Math.floor(now / 60000)]);
   if (key === state.sessionsKey) return;
   state.sessionsKey = key;
   const matching = state.sessions.filter((summary) => !query || sessionTitle(summary).toLowerCase().includes(query));
@@ -291,7 +299,7 @@ function renderSessions() {
     button.title = `${sessionTitle(summary)} · session ${summary.id}`;
     button.append(el('span', `dot${meta.dot ? ` ${meta.dot}` : ''}`), el('span', 'title', sessionTitle(summary)));
     button.append(el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
-    button.addEventListener('click', () => select(summary.id));
+    button.addEventListener('click', () => select(summary.id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)));
     li.append(button);
     return li;
   });
@@ -326,30 +334,76 @@ async function refreshSessions() {
   all.sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0) || b.id - a.id);
   notifier.fire(listAlerts(state.listLoaded ? state.sessions : null, all, state.session?.id));
   state.listLoaded = true;
-  state.sessions = all;
+  if (JSON.stringify(all) !== JSON.stringify(state.sessions)) {
+    state.sessions = all;
+    state.sessionsVersion += 1;
+  }
+  const open = state.dormant && state.session && all.find((x) => x.id === state.session?.id);
+  if (open && (open.working || open.pending_interactions > 0)) {
+    ensureLive().catch(() => {});
+  }
   schedule();
   if (!state.session) pumpQueue();
 }
 
-/** Opens a session: resume (claims the runtime) and stream; falls back to a
- * read-only snapshot when another session holds the runtime. */
-async function select(id) {
+/**
+ * Opens a session.
+ *
+ * A session the server has loaded (running, waiting on you, or just used)
+ * is resumed and streamed. An idle session that is not loaded opens from its
+ * stored transcript instead, without a runtime: loading one costs a runtime
+ * build and can unload whichever session holds the checkout, which made
+ * browsing sessions slow and knocked other views into reconnecting. It is
+ * loaded the moment it is needed (`ensureLive`): a message, a goal change.
+ *
+ * Every await re-checks that this is still the selection, so clicking
+ * through sessions quickly never leaves a stale stream behind.
+ * @param {number} id
+ * @param {{live?: boolean}} [options] live: load it now (new agents, reattach)
+ */
+async function select(id, { live = false } = {}) {
+  const generation = ++state.selectGeneration;
   state.stream?.abort();
   state.stream = null;
   state.session = emptySession(id);
   state.readOnly = false;
+  state.dormant = false;
   state.reviewing = false;
   dom.goalEditor.hidden = true;
   state.pendingKey = null;
   state.cache.clear();
   dom.transcript.replaceChildren();
   schedule();
+  const summary = state.sessions.find((x) => x.id === id);
+  const needsRuntime = live || !summary || summary.loaded || summary.working || summary.pending_interactions > 0;
+  if (!needsRuntime) {
+    const tail = await state.api.sessionTail(id);
+    if (generation !== state.selectGeneration) return;
+    state.session = applySnapshot(state.session, tail);
+    state.dormant = true;
+    schedule();
+    return;
+  }
+  await attach(id, generation);
+}
+
+/** True while `generation` is still the open selection. */
+function current(generation) {
+  return generation === state.selectGeneration;
+}
+
+/** Resumes `id` and streams it; read-only when the server has no room. */
+async function attach(id, generation) {
   try {
     await state.api.resume(id);
   } catch (e) {
+    if (!current(generation)) return;
     if (!(e instanceof ApiError) || e.status !== 409) throw e;
+    const tail = await state.api.sessionTail(id);
+    if (!current(generation)) return;
     state.readOnly = true;
-    state.session = applySnapshot(state.session, await state.api.sessionTail(id));
+    state.dormant = false;
+    state.session = applySnapshot(state.session ?? emptySession(id), tail);
     setConn(
       e.code === 'agents_busy'
         ? 'Every agent slot is working; showing a read-only snapshot until one is free'
@@ -358,7 +412,20 @@ async function select(id) {
     schedule();
     return;
   }
+  if (!current(generation)) return;
+  state.dormant = false;
   stream(id);
+}
+
+/**
+ * Loads the open session if it was opened from storage. Returns false when
+ * it could not be loaded (the server has no room: it is then read-only).
+ */
+async function ensureLive() {
+  const s = state.session;
+  if (!s || !state.dormant) return !!s && !state.readOnly;
+  await attach(s.id, state.selectGeneration);
+  return state.session?.id === s.id && !state.dormant && !state.readOnly;
 }
 
 /** Pages the next 100 older transcript entries in, keeping the reader's place. */
@@ -399,7 +466,7 @@ async function stream(id) {
       if (state.link === 'reconnecting') setLink('live');
       delay = 500;
       for await (const message of readEvents(body)) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || state.session?.id !== id) return;
         if (message.id) lastEventId = message.id;
         const data = JSON.parse(message.data);
         if (message.event === 'snapshot') {
@@ -508,6 +575,7 @@ function flashHint(text) {
 async function goalAction(action) {
   if (!state.session) return;
   try {
+    if (!(await ensureLive())) return;
     await state.api.goal(state.session.id, action);
   } catch (e) {
     setConn(`Goal ${action} failed: ${e.code ?? e.message}`);
@@ -520,6 +588,7 @@ async function send() {
   if (!s || !text || state.readOnly) return;
   dom.send.disabled = true;
   try {
+    if (!(await ensureLive())) return;
     await state.api.message(s.id, text);
     dom.message.value = '';
   } catch (e) {
@@ -570,7 +639,7 @@ async function switchModel(providerId, model) {
     await state.api.setModel(s.id, providerId, model);
     await refreshSessions();
     // The session was reloaded: reattach to its new runtime.
-    if (state.session?.id === s.id) await select(s.id);
+    if (state.session?.id === s.id) await select(s.id, { live: true });
     flashHint(`Now on ${model}`);
   } catch (e) {
     const why = { session_busy: 'Wait for the run to finish', slot_busy: 'Another agent is busy', unknown_model: 'That model is not offered here', model_switch_failed: 'Could not load that model; still on the old one' };
@@ -598,8 +667,7 @@ function checkOpenAlerts() {
     state.alertSeen = null;
     return;
   }
-  const completions = s.items.filter((item) => item.kind === 'completion');
-  const now = { id: s.id, pending: s.pending, running: isRunning(s), outcome: completions.at(-1)?.report?.status ?? null };
+  const now = { id: s.id, pending: s.pending, running: isRunning(s), outcome: s.outcome };
   notifier.fire(sessionAlerts(state.alertSeen, now));
   state.alertSeen = { id: now.id, pending: now.pending.map((p) => p.request_id), running: now.running };
 }
@@ -650,6 +718,8 @@ async function applyRoute(route) {
 }
 
 function goHome() {
+  state.selectGeneration += 1;
+  state.dormant = false;
   state.stream?.abort();
   state.stream = null;
   state.session = null;
@@ -752,7 +822,7 @@ async function landWorktree(id, action) {
     await refreshSessions();
     if (state.session?.id === id && !state.readOnly && !isRunning(state.session)) {
       // Landing unloads the session; reattach so the console stays live.
-      await select(id).catch(() => {});
+      await select(id, { live: true }).catch(() => {});
     }
   }
 }
@@ -801,7 +871,7 @@ async function spawn(text, goal, selection) {
     await refreshSessions();
     return;
   }
-  await select(id);
+  await select(id, { live: true });
   if (state.readOnly) {
     // Someone took the slot in between (a TUI or another tab): queue it.
     goHome();

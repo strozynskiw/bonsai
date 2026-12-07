@@ -32,3 +32,8 @@ for (const order of ['event-first', 'answer-first']) {
   assert.equal(s.pending.length, 0);
 }
 console.log('view checks passed');
+
+const { formatCost } = await import(`${dir}/view.js`);
+assert.equal(formatCost(-1), 'cost unknown');
+assert.equal(formatCost(null), 'cost unknown');
+assert.equal(formatCost(410000), '$0.41');

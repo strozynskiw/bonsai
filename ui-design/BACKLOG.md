@@ -18,7 +18,7 @@ Build, run and verify with the `verifier-web` skill
 
 | # | Task | Area | Size | Priority |
 | --- | --- | --- | --- | --- |
-| 0 | [Unknown cost shows as a negative amount](#0-unknown-cost-shows-as-a-negative-amount) | server, ui | S | P1 |
+| 0 | ~~[Unknown cost shows as a negative amount](#0-unknown-cost-shows-as-a-negative-amount)~~ (done) | server, ui | S | — |
 | 1 | [Continue a busy-checkout session in its own worktree](#1-continue-a-busy-checkout-session-in-its-own-worktree) | server, ui | M | P1 |
 | 2 | [Preview a worktree before landing it](#2-preview-a-worktree-before-landing-it) | server, ui | M | P1 |
 | 3 | ~~[Run the UI checks in CI](#3-run-the-ui-checks-in-ci)~~ (done: `web-ui` job) | ci | S | — |
@@ -42,6 +42,9 @@ Build, run and verify with the `verifier-web` skill
 ---
 
 ## 0. Unknown cost shows as a negative amount
+
+**Done:** the list and the unloaded session body report `null`, and
+`formatCost` treats a negative amount as unknown.
 
 **Why:** `GET /sessions` returns `cost_micros: -1` for a session whose model
 has no pricing (for example the verifier's mock model). The storage

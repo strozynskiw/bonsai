@@ -683,6 +683,12 @@ async fn scoped_listing_filters_before_pagination_and_idle_switch_is_safe() {
         .set_session_summary(second, "fix auth")
         .await
         .unwrap();
+    // A model without pricing: usage is stored with an unknown cost.
+    h.f.db
+        .storage
+        .update_session_usage(second, 123, 45, None, None)
+        .await
+        .unwrap();
     let narrow = h.token(&["read"], vec![second.as_i64()], 3600).await;
     let response = h
         .client
@@ -703,6 +709,8 @@ async fn scoped_listing_filters_before_pagination_and_idle_switch_is_safe() {
     assert_eq!(listed["goal_state"], Value::Null);
     assert_eq!(listed["loaded"], json!(false));
     assert_eq!(listed["pending_interactions"], json!(0));
+    // Unknown pricing is null, never the storage sentinel.
+    assert_eq!(listed["cost_micros"], Value::Null);
     // The full list names the slot owner.
     let all: Value = h
         .get("/sessions")

@@ -648,7 +648,8 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                     "id": session,
                     "title": s.title,
                     "updated_at_ms": s.updated_at_ms,
-                    "cost_micros": s.cost_micros,
+                    // Unknown pricing is stored as a negative sentinel; the API says null.
+                    "cost_micros": crate::storage::decode_cost_micros(s.cost_micros),
                     "live": s.live,
                     "working": s.working,
                     "run_started_at_ms": s.run_started_at_ms,
@@ -781,7 +782,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             None => None,
         };
         return Ok(response(
-            json!({"session_id":session,"state":"unloaded","pending":[],"transcript":saved.transcript.iter().skip(start).take(limit).collect::<Vec<_>>(),"total":saved.transcript.len(),"offset":start,"plan":saved.plan,"todos":saved.todos,"goal":goal,"goal_elapsed_ms":goal_elapsed_ms,"usage":{"prompt_tokens":saved.summary.prompt_token_count,"completion_tokens":saved.summary.completion_token_count,"cost_micros":saved.summary.cost_micros}}),
+            json!({"session_id":session,"state":"unloaded","pending":[],"transcript":saved.transcript.iter().skip(start).take(limit).collect::<Vec<_>>(),"total":saved.transcript.len(),"offset":start,"plan":saved.plan,"todos":saved.todos,"goal":goal,"goal_elapsed_ms":goal_elapsed_ms,"usage":{"prompt_tokens":saved.summary.prompt_token_count,"completion_tokens":saved.summary.completion_token_count,"cost_micros":crate::storage::decode_cost_micros(saved.summary.cost_micros)}}),
         ));
     }
     if parts.len() == 3 && parts[2] == "goal" && method == Method::GET {

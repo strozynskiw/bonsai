@@ -24,6 +24,11 @@ export function emptySession(id) {
     // Index of the first durable transcript entry shown. Long sessions
     // arrive as their newest entries; older ones are paged in on request.
     offset: 0,
+    // Indexes that keep per-event work independent of transcript length.
+    /** Tool items by call id. @type {Map<string, Item>} */ tools: new Map(),
+    /** Items still streaming. @type {Item[]} */ open: [],
+    /** Tool items still running. @type {Set<Item>} */ running: new Set(),
+    /** Status of the newest completion report, if any. @type {string|null} */ outcome: null,
   };
 }
 
@@ -54,6 +59,8 @@ export function prependTranscript(session, entries, offset) {
   for (const entry of entries) fromTranscript(older, entry);
   session.items = older.items.concat(session.items);
   session.seq = older.seq;
+  for (const [id, tool] of older.tools) if (!session.tools.has(id)) session.tools.set(id, tool);
+  if (session.outcome === null) session.outcome = older.outcome;
   for (const [path, count] of older.files) {
     const known = session.files.get(path);
     session.files.set(path, known ? { added: known.added + count.added, removed: known.removed + count.removed } : count);
@@ -64,6 +71,12 @@ export function prependTranscript(session, entries, offset) {
 function push(session, kind, data) {
   const item = { key: `${kind}-${session.seq++}`, kind, version: 0, ...data };
   session.items.push(item);
+  if (item.streaming) session.open.push(item);
+  if (kind === 'tool') {
+    if (item.id != null) session.tools.set(item.id, item);
+    if (item.status === 'running') session.running.add(item);
+  }
+  if (kind === 'completion') session.outcome = item.report?.status ?? 'unknown';
   return item;
 }
 
@@ -141,11 +154,7 @@ function recordFiles(session, diff) {
 }
 
 function findTool(session, id) {
-  for (let i = session.items.length - 1; i >= 0; i -= 1) {
-    const item = session.items[i];
-    if (item.kind === 'tool' && item.id === id) return item;
-  }
-  return null;
+  return session.tools.get(id) ?? null;
 }
 
 function streaming(session, kind) {
@@ -155,12 +164,13 @@ function streaming(session, kind) {
 }
 
 function finishStreaming(session) {
-  for (const item of session.items) {
+  for (const item of session.open) {
     if (item.streaming) {
       item.streaming = false;
       touch(item);
     }
   }
+  session.open = [];
 }
 
 /**
@@ -168,12 +178,13 @@ function finishStreaming(session) {
  * executing; one that never reported a result was cut off with the run.
  */
 function settleTools(session) {
-  for (const item of session.items) {
-    if (item.kind === 'tool' && item.status === 'running') {
+  for (const item of session.running) {
+    if (item.status === 'running') {
       item.status = 'interrupted';
       touch(item);
     }
   }
+  session.running.clear();
 }
 
 /** Applies one live event (docs/server.md event table). Mutates `session`. */
@@ -206,6 +217,7 @@ export function applyEvent(session, ev) {
       session.items = session.items.filter(
         (item, index) => index < session.attemptStart || !(item.kind === 'assistant' || item.kind === 'reasoning'),
       );
+      session.open = session.open.filter((item) => session.items.includes(item));
       break;
     case 'tool_started':
       finishStreaming(session);
@@ -232,6 +244,7 @@ export function applyEvent(session, ev) {
       const item = findTool(session, ev.id);
       if (!item) break;
       item.status = ev.result?.status ?? item.status;
+      if (item.status !== 'running') session.running.delete(item);
       item.preview = ev.result?.preview ?? '';
       item.content = ev.result?.content ?? null;
       if (item.content?.type === 'edit') {

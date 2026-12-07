@@ -142,7 +142,38 @@ fn is_page_route(path: &str) -> bool {
 }
 
 /// Serves the asset for the request path with the UI security headers.
+#[cfg(test)]
 pub(crate) fn serve(method: &Method, path: &str) -> Response {
+    serve_conditional(method, path, None)
+}
+
+/// Strong validator for an embedded body: FNV-1a over its bytes. Assets are
+/// compiled in, so the tag changes exactly when a build changes the file.
+fn etag(body: &[u8]) -> String {
+    let hash = body.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("\"{hash:016x}\"")
+}
+
+/// True when an `If-None-Match` header names `tag` (or is `*`).
+fn matches_etag(if_none_match: Option<&HeaderValue>, tag: &str) -> bool {
+    let Some(value) = if_none_match.and_then(|value| value.to_str().ok()) else {
+        return false;
+    };
+    value.split(',').map(str::trim).any(|candidate| {
+        candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == tag
+    })
+}
+
+/// Serves the asset like [`serve`], answering `304 Not Modified` when the
+/// browser's cached copy (`If-None-Match`) is current. Pages reload from the
+/// cache after one round trip per file instead of re-downloading the bundle.
+pub(crate) fn serve_conditional(
+    method: &Method,
+    path: &str,
+    if_none_match: Option<&HeaderValue>,
+) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
@@ -150,12 +181,18 @@ pub(crate) fn serve(method: &Method, path: &str) -> Response {
     let Some(asset) = find(path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let mut response = if method == Method::HEAD {
+    let tag = etag(asset.body);
+    let mut response = if matches_etag(if_none_match, &tag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else if method == Method::HEAD {
         StatusCode::OK.into_response()
     } else {
         asset.body.into_response()
     };
     let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&tag) {
+        headers.insert(header::ETAG, value);
+    }
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static(asset.content_type),
@@ -186,7 +223,11 @@ pub(crate) async fn route(State(api): State<Api>, req: Request, next: Next) -> R
     let mut response = if path == LAUNCH_PATH {
         redeem(&api, req).await
     } else {
-        serve(req.method(), &path)
+        serve_conditional(
+            req.method(),
+            &path,
+            req.headers().get(header::IF_NONE_MATCH),
+        )
     };
     response.headers_mut().insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -294,6 +335,31 @@ mod tests {
     }
 
     #[test]
+    fn a_current_cached_copy_is_not_sent_again() {
+        let first = serve(&Method::GET, "/ui/app.js");
+        assert_eq!(first.status(), StatusCode::OK);
+        let tag = first.headers()[header::ETAG].clone();
+        let again = serve_conditional(&Method::GET, "/ui/app.js", Some(&tag));
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(again.headers()[header::ETAG], tag);
+        assert!(
+            again
+                .headers()
+                .contains_key(header::CONTENT_SECURITY_POLICY)
+        );
+        let stale = HeaderValue::from_static("\"0000000000000000\"");
+        assert_eq!(
+            serve_conditional(&Method::GET, "/ui/app.js", Some(&stale)).status(),
+            StatusCode::OK
+        );
+        // Each file has its own validator.
+        assert_ne!(
+            serve(&Method::GET, "/ui/view.js").headers()[header::ETAG],
+            tag
+        );
+    }
+
+    #[test]
     fn unknown_ui_paths_and_traversal_are_not_found() {
         for path in ["/ui/", "/ui/../Cargo.toml", "/ui/missing.js", "/ui/app.js/"] {
             assert_eq!(serve(&Method::GET, path).status(), StatusCode::NOT_FOUND);
@@ -318,6 +384,22 @@ mod tests {
         // Every <script> must load a same-origin module; CSP would block inline.
         for chunk in index.split("<script").skip(1) {
             assert!(chunk.trim_start().starts_with("type=\"module\" src=\"/ui/"));
+        }
+    }
+
+    #[test]
+    fn index_preloads_every_module() {
+        let index = std::str::from_utf8(find("/").unwrap().body).unwrap();
+        for asset in ASSETS
+            .iter()
+            .filter(|a| a.content_type == JS && a.path != "/ui/app.js")
+        {
+            let link = format!("<link rel=\"modulepreload\" href=\"{}\">", asset.path);
+            assert!(
+                index.contains(&link),
+                "index.html does not preload {}",
+                asset.path
+            );
         }
     }
 

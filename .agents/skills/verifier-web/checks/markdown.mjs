@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+// The assets under test; defaults to this repository's embedded UI.
+const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
+
+// Just enough DOM for the renderer: elements, fragments, text, append/remove.
+class Node {
+  constructor(tag) { this.tag = tag; this.childNodes = []; this.parent = null; this.className = ''; this._text = ''; }
+  append(...items) {
+    for (const item of items) {
+      const nodes = item instanceof Fragment ? item.childNodes.splice(0) : [typeof item === 'string' ? new Text(item) : item];
+      for (const n of nodes) { n.parent = this; this.childNodes.push(n); }
+    }
+  }
+  remove() { if (this.parent) this.parent.childNodes.splice(this.parent.childNodes.indexOf(this), 1); this.parent = null; }
+  set textContent(v) { this.childNodes = [new Text(String(v))]; }
+  get textContent() { return this.childNodes.map((n) => n.textContent).join(''); }
+}
+class Text extends Node { constructor(t) { super('#text'); this._text = t; } get textContent() { return this._text; } }
+class Fragment extends Node { constructor() { super('#fragment'); } }
+globalThis.document = { createElement: (tag) => new Node(tag), createDocumentFragment: () => new Fragment() };
+
+const { markdownBlocks, renderMarkdown, patchMarkdown } = await import(`${dir}/markdown.js`);
+const tags = (node) => node.childNodes.map((n) => n.tag);
+
+// Blocks split at blank lines, never inside a fence.
+assert.deepEqual(markdownBlocks('a\nb\n\n- x\n\n```\n1\n\n2\n```\nc'), ['a\nb', '- x', '```\n1\n\n2\n```\nc']);
+// An unterminated fence runs to the end (a reply still streaming its code).
+assert.deepEqual(markdownBlocks('p\n\n```rust\nfn a() {}\n\nfn b() {}'), ['p', '```rust\nfn a() {}\n\nfn b() {}']);
+
+// Fence lines with an info string after the language, or four backticks,
+// used to loop forever. They must render as code.
+for (const fence of ['```rust title="a.rs"', '````', '```js {1,3}']) {
+  const out = renderMarkdown(`${fence}\nlet x = 1;\n${fence.startsWith('````') ? '````' : '```'}\nafter`);
+  assert.deepEqual(tags(out), ['pre', 'p'], fence);
+  assert.equal(out.childNodes[0].textContent, 'let x = 1;');
+}
+// A whole line of ```inline``` stays a paragraph.
+assert.deepEqual(tags(renderMarkdown('```x``` y')), ['p']);
+
+// Streaming: only the last block is rebuilt; finished blocks keep their nodes.
+const body = document.createElement('div');
+patchMarkdown(body, 'First paragraph.\n\nSecond');
+const first = body.childNodes[0];
+patchMarkdown(body, 'First paragraph.\n\nSecond grows\n\n- item');
+assert.equal(body.childNodes[0], first, 'a finished block is not re-rendered');
+assert.deepEqual(tags(body), ['p', 'p', 'ul']);
+assert.equal(body.childNodes[1].textContent, 'Second grows');
+// Matches a one-shot render of the same text.
+assert.deepEqual(tags(body), tags(renderMarkdown('First paragraph.\n\nSecond grows\n\n- item')));

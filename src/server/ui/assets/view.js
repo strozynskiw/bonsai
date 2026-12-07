@@ -1,6 +1,6 @@
 // DOM rendering. Every text from the server goes through textContent or the
 // safe markdown renderer; nothing is assigned as HTML.
-import { renderMarkdown } from './markdown.js';
+import { patchMarkdown } from './markdown.js';
 
 const DIFF_PREVIEW_LINES = 12;
 
@@ -36,10 +36,18 @@ export function renderTranscript(container, items, cache) {
   for (const item of items) {
     let entry = cache.get(item.key);
     if (!entry || entry.version !== item.version) {
-      const node = renderItem(item);
-      if (entry) entry.node.replaceWith(node);
-      entry = { node, version: item.version };
-      cache.set(item.key, entry);
+      if (entry && updateItem(entry.node, item)) {
+        entry.version = item.version;
+      } else {
+        const node = renderItem(item);
+        if (entry) {
+          // A rebuilt card stays open if the reader had opened it.
+          if (entry.node instanceof HTMLDetailsElement && node instanceof HTMLDetailsElement) node.open = entry.node.open;
+          entry.node.replaceWith(node);
+        }
+        entry = { node, version: item.version };
+        cache.set(item.key, entry);
+      }
       changed = true;
     }
     const expected = previous ? previous.nextSibling : container.firstChild;
@@ -50,6 +58,29 @@ export function renderTranscript(container, items, cache) {
     previous = entry.node;
   }
   return changed;
+}
+
+/**
+ * Updates a node in place when only its text grew, which is what streaming
+ * does many times a second. Returns false when the node must be rebuilt.
+ */
+function updateItem(node, item) {
+  if (item.kind === 'assistant') {
+    const body = /** @type {HTMLElement|null} */ (node.querySelector(':scope > .body'));
+    if (!body) return false;
+    patchMarkdown(body, item.text);
+    body.classList.toggle('streaming', !!item.streaming);
+    return true;
+  }
+  if (item.kind === 'reasoning' && node instanceof HTMLDetailsElement) {
+    const summary = node.querySelector(':scope > summary');
+    const body = node.querySelector(':scope > .body');
+    if (!summary || !body) return false;
+    summary.textContent = item.streaming ? 'Thinking…' : 'Thought';
+    body.textContent = item.text;
+    return true;
+  }
+  return false;
 }
 
 /** Tools that only look at the workspace; consecutive runs of them collapse
@@ -139,7 +170,7 @@ function renderItem(item) {
       return speaker('user', 'You', el('div', 'body', item.text + (item.queued ? ` · ${item.queued}` : '')));
     case 'assistant': {
       const body = el('div', `body md${item.streaming ? ' streaming' : ''}`);
-      body.append(renderMarkdown(item.text));
+      patchMarkdown(body, item.text);
       return speaker('assistant', 'bonsai', body);
     }
     case 'reasoning': {
@@ -517,7 +548,8 @@ export function renderContext(dom, session, actions) {
 }
 
 export function formatCost(micros) {
-  return micros == null ? 'cost unknown' : `$${(micros / 1e6).toFixed(2)}`;
+  // A negative amount is the storage sentinel for unknown pricing.
+  return micros == null || micros < 0 ? 'cost unknown' : `$${(micros / 1e6).toFixed(2)}`;
 }
 
 export function formatTokens(n) {
