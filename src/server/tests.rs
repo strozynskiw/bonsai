@@ -27,6 +27,8 @@ const STATE_WAIT: Duration = Duration::from_secs(60);
 #[derive(Default)]
 struct Mock {
     calls: AtomicUsize,
+    /// Provider calls that ended because the run's cancellation token fired.
+    cancelled: AtomicUsize,
     immediate: AtomicBool,
     ignore_cancel: AtomicBool,
     late_tool_call: AtomicBool,
@@ -72,7 +74,10 @@ impl Provider for MockProvider {
         } else if !self.0.immediate.load(Ordering::SeqCst) && !(goal_active && claimed) {
             tokio::select! {
                 () = self.0.release.notified() => {},
-                () = cancel.cancelled() => return Ok(StreamedResponse::interrupted()),
+                () = cancel.cancelled() => {
+                    self.0.cancelled.fetch_add(1, Ordering::SeqCst);
+                    return Ok(StreamedResponse::interrupted());
+                }
             }
         }
         sink.assistant_delta("Test answer.");
@@ -1539,8 +1544,22 @@ async fn wall_time_budget_cancels_server_work_and_publishes_terminal_evidence() 
     f.resume().await;
     let (_, mut events, _) = f.controller.subscribe_stream().await.unwrap();
     f.controller.message(f.id, "timed", "Hello").await.unwrap();
-    f.wait_calls(1).await;
+    // The one-second budget is armed when the turn starts, before the agent's
+    // preflight, so where it lands depends on how fast this machine reaches
+    // the provider: a loaded run can spend the whole second in preflight and
+    // never call it. The mock never answers on its own, so the budget is the
+    // only way the turn can end; the evidence must be the same either way.
     f.wait_idle().await;
+    let calls = f.mock.calls.load(Ordering::SeqCst);
+    assert!(
+        calls <= 1,
+        "a budget-cancelled turn must not retry: {calls}"
+    );
+    assert_eq!(
+        f.mock.cancelled.load(Ordering::SeqCst),
+        calls,
+        "a provider call that started must end through cancellation"
+    );
     let (snapshot, _) = f.controller.subscribe().await.unwrap();
     assert!(snapshot.control.pending.is_empty());
     let report = snapshot
