@@ -100,8 +100,8 @@ pub(crate) struct ControlSnapshot {
     pub(crate) state: String,
     pub(crate) pending: Vec<InteractionRequest>,
     pub(crate) failure: Option<String>,
-    /// The persona a loaded session runs. It starts at coding on every load;
-    /// only the mode and start commands change it.
+    /// The persona a loaded session runs, kept with the session so a reload
+    /// brings it back; only the mode and start commands change it.
     pub(crate) mode: SessionMode,
 }
 
@@ -118,6 +118,15 @@ impl SessionMode {
         match self {
             Self::Coding => "coding",
             Self::Planning => "planning",
+        }
+    }
+
+    /// Reads a stored mode; anything unknown is the coding agent.
+    pub(crate) fn parse(value: &str) -> Self {
+        if value == "planning" {
+            Self::Planning
+        } else {
+            Self::Coding
         }
     }
 
@@ -518,6 +527,15 @@ impl Controller {
             Some(&snapshot),
         )
         .await?;
+        let mode = self
+            .storage
+            .session_agent_mode(id)
+            .await?
+            .map_or(SessionMode::Coding, |mode| SessionMode::parse(&mode));
+        if mode != SessionMode::Coding {
+            core.agent.set_mode(mode.agent());
+            control.lock().await.mode = mode;
+        }
         // Reattach the durable goal before exposing this runtime. Binding
         // pauses an interrupted active goal; it never starts autonomous work.
         core.agent.goal.bind(self.storage.clone(), id).await?;
@@ -661,6 +679,9 @@ impl Controller {
             loaded.worker.as_ref().is_none_or(|w| w.is_finished()),
             "Session is busy"
         );
+        self.storage
+            .set_session_agent_mode(id, mode.as_str())
+            .await?;
         let mut core = loaded.core.lock().await;
         core.agent.set_mode(mode.agent());
         loaded.sink.context_updated(core.agent.context_report());
@@ -812,6 +833,9 @@ impl Controller {
         let mut control = loaded.control.lock().await;
         if matches!(input, TurnInput::Plan { .. }) {
             // The handoff switches to the coding agent before the run.
+            self.storage
+                .set_session_agent_mode(id, SessionMode::Coding.as_str())
+                .await?;
             control.mode = SessionMode::Coding;
         }
         let run = uuid::Uuid::now_v7().to_string();

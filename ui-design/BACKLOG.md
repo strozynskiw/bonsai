@@ -422,9 +422,8 @@ the planner chat and its composer, Markdown export, and "Start coding →".
 The New agent form starts a Plan agent; the palette opens the canvas,
 switches agents and starts. Task checkboxes toggle through
 `POST /sessions/{id}/plan/tasks` (by position, revision-checked, saved).
+The mode is kept with the session and comes back on reload.
 Still open:
-- The mode resets to coding when a session is reloaded; persist it with
-  the session if that turns out to matter.
 - Save and Saved plans (the `/plans` library) have no API yet.
 - Board, Graph (G9) and selection comments (G10), as below.
 

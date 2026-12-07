@@ -29,6 +29,26 @@ pub(crate) struct ApiSessionSummary {
 }
 
 impl Storage {
+    /// The built-in agent `bonsai serve` last left the session in
+    /// (`coding` or `planning`).
+    pub(crate) async fn session_agent_mode(&self, id: SessionId) -> Result<Option<String>> {
+        let row = sqlx::query("SELECT agent_mode FROM sessions WHERE id = ?")
+            .bind(id.as_i64())
+            .fetch_optional(&self.pool)
+            .await
+            .with_context(|| format!("Failed to read agent mode for session #{id}"))?;
+        row.map(|row| row.try_get("agent_mode").map_err(Into::into))
+            .transpose()
+    }
+    pub(crate) async fn set_session_agent_mode(&self, id: SessionId, mode: &str) -> Result<()> {
+        sqlx::query("UPDATE sessions SET agent_mode = ? WHERE id = ?")
+            .bind(mode)
+            .bind(id.as_i64())
+            .execute(&self.pool)
+            .await
+            .with_context(|| format!("Failed to save agent mode for session #{id}"))?;
+        Ok(())
+    }
     pub(crate) async fn api_artifact_insert(
         &self,
         workspace: &str,

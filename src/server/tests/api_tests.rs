@@ -808,6 +808,22 @@ async fn plan_mode_switches_and_start_hands_the_plan_to_the_coding_agent() {
         h.ctl().agent_mode_for_test().await,
         Some(crate::agent::AgentMode::Planning)
     );
+    // The mode is kept with the session: a reload brings the planner back.
+    h.api.0.pool.release_idle(h.f.id).await.unwrap();
+    let reload = |request: &'static str| {
+        h.post(
+            &format!("/sessions/{}/resume", h.f.id),
+            json!({ "request_id": request }),
+        )
+        .send()
+    };
+    assert_eq!(reload("resume-2").await.unwrap().status(), StatusCode::OK);
+    let snapshot: Value = session(&h).await.unwrap().json().await.unwrap();
+    assert_eq!(snapshot["mode"], json!("planning"));
+    assert_eq!(
+        h.ctl().agent_mode_for_test().await,
+        Some(crate::agent::AgentMode::Planning)
+    );
     // Nothing to start yet.
     let empty = h
         .post(&start, json!({"request_id":"s-1"}))
@@ -863,6 +879,15 @@ async fn plan_mode_switches_and_start_hands_the_plan_to_the_coding_agent() {
         .await
         .unwrap();
     assert_eq!(again["run_id"], started["run_id"]);
+    assert_eq!(
+        h.f.db
+            .storage
+            .session_agent_mode(h.f.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("coding")
+    );
     h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
 }
 
