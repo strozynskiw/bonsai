@@ -323,7 +323,7 @@ cannot drift apart.
 | `attempt_started` | `{}` | A provider attempt began; a retry starts another one. |
 | `attempt_discarded` | `{}` | Output from the current attempt was discarded and must be dropped. |
 | `tool_started` | `{id, name, arguments}` | A tool call began; `arguments` stays a raw JSON string. |
-| `tool_output` | `{id, text}` | Incremental output from a running call. |
+| `tool_output` | `{id, text}` | Current output preview from a running call. Replace the previous preview; `text` is not a delta. Large output uses a rolling head/tail window with a truncation notice. |
 | `tool_result` | `{id, result}` | Terminal result carrying the typed envelope, including file diffs. |
 | `usage` | `{prompt_tokens, completion_tokens, cost_micros}` | Cumulative session usage; `cost_micros` is null when pricing is unknown. |
 | `plan` | `{plan}` | Plan-canvas document replacement. |

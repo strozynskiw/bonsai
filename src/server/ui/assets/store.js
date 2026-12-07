@@ -242,8 +242,11 @@ export function applyEvent(session, ev) {
       break;
     case 'tool_output': {
       const item = findTool(session, ev.id);
-      if (item && item.output.length < OUTPUT_LIMIT) {
-        item.output = (item.output + ev.text).slice(0, OUTPUT_LIMIT);
+      // The sink publishes the current bounded preview, including its rolling
+      // head/tail window. It is a replacement, not another stdout delta.
+      const output = ev.text.slice(0, OUTPUT_LIMIT);
+      if (item && item.output !== output) {
+        item.output = output;
         touch(item);
       }
       break;
