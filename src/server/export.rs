@@ -71,7 +71,7 @@ pub(crate) fn json(summary: &SessionSummary, transcript: &[TranscriptItem]) -> V
             "completion_tokens": summary.completion_token_count,
             "cost_micros": crate::storage::decode_cost_micros(summary.cost_micros),
         },
-        "transcript": transcript,
+        "transcript": transcript.iter().map(super::contract::without_error_diagnostics).collect::<Vec<_>>(),
     })
 }
 
@@ -100,6 +100,8 @@ pub(crate) fn markdown(summary: &SessionSummary, transcript: &[TranscriptItem]) 
     // Consecutive tool calls share one heading.
     let mut in_tools = false;
     for item in transcript {
+        let projected = super::contract::without_error_diagnostics(item);
+        let item = projected.as_ref();
         let tools = matches!(
             item,
             TranscriptItem::ToolActivity(_) | TranscriptItem::ExecutionGroup(_)
@@ -357,7 +359,10 @@ mod tests {
         assert!(md.contains("- **bash** — failed"));
         // A result holding a fence gets a longer one.
         assert!(md.contains("  ````\n  has ``` fence\n  ````"));
-        assert!(md.contains("> Error: Provider\n>\n> rate limited"));
+        assert!(md.contains(
+            "> Error: execution_failed\n>\n> Execution failed; inspect local diagnostics"
+        ));
+        assert!(!md.contains("rate limited"));
         assert!(markdown(&summary(" "), &[]).starts_with("# Session 7\n"));
     }
 
@@ -381,5 +386,30 @@ mod tests {
         assert_eq!(keys(&exported["usage"]), keys(&sample["usage"]));
         assert_eq!(exported["transcript"], sample["transcript"]);
         assert_eq!(fixture["export"]["formats"], json!(["markdown", "json"]));
+    }
+
+    #[test]
+    fn downloads_omit_internal_error_diagnostics_in_both_formats() {
+        let transcript = [
+            TranscriptItem::Error {
+                error: crate::protocol::TranscriptError {
+                    title: "private-title".into(),
+                    detail: "private-diagnostic-marker".into(),
+                },
+            },
+            TranscriptItem::CommandOutput {
+                kind: CommandOutputKind::Error,
+                text: "private-diagnostic-marker".into(),
+            },
+        ];
+        let summary = summary("Failure");
+        for exported in [
+            json(&summary, &transcript).to_string(),
+            markdown(&summary, &transcript),
+        ] {
+            assert!(!exported.contains("private-diagnostic-marker"));
+            assert!(!exported.contains("private-title"));
+            assert!(exported.contains(super::super::contract::EXECUTION_FAILED_CODE));
+        }
     }
 }

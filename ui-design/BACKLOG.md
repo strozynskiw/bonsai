@@ -42,6 +42,8 @@ Build, run and verify with the `verifier-web` skill
 | 21 | ~~[Present structured tool results distinctly](#21-present-structured-tool-results-distinctly)~~ (done) | server, ui | M | — |
 | 22 | ~~[Mission control progress and verification](#22-mission-control-progress-and-verification)~~ (done) | server, ui | M | — |
 | 23 | ~~[Chat edit cards and Review navigation](#23-chat-edit-cards-and-review-navigation)~~ (done) | ui | S | — |
+| 24 | ~~[Consistent run errors and recovery](#24-consistent-run-errors-and-recovery)~~ (done) | server, ui | M | — |
+| 25 | [Restore the embedded asset budget](#25-restore-the-embedded-asset-budget) | build, server, ui | M | P1 |
 
 ---
 
@@ -729,3 +731,44 @@ return, 44 px actions, the bottom composer and no horizontal page overflow.
 Worktree checks cover the second file surviving the initial asynchronous fetch
 and a reverted file displaying an explicit missing-diff message. Source markup
 stays inert, and neither run produced browser errors.
+
+## 24. Consistent run errors and recovery
+
+**Why:** SPEC §5.2 calls for a sanitized error line with Retry once its run
+ends. Live errors dropped their class code, stored error command output became
+an ordinary notice, and snapshots/downloads could expose local diagnostics.
+Provider failures also produced a failed recap without publishing an error.
+
+**What:** give live, archived and exported errors the same fixed class and
+message; publish provider execution errors before persisting completion. Show a
+distinct error row with a recovery action only on the latest failed turn. Retry
+continues the conversation from completed work, retains the draft and reuses an
+idempotency key after uncertain delivery. The server fences recovery to the
+displayed run, idle execution and a failed outcome; it never queues into a goal.
+
+**Done when:** server tests cover safe projections and downloads, resume,
+duplicate requests, stale/finished runs and busy goals. Node checks cover
+terminal-only actions, lifecycle fallback and receipt reuse. The real mock-model
+app demonstrates a completed write followed by failure, safe error styling,
+preserved draft/work, keyboard recovery and no historical Retry after success
+on desktop and phone, including a server restart.
+
+**Implemented and verified:** real writes followed by provider failure retain
+their edit cards and show a distinct error row. Keyboard Retry starts a normal
+continuation that reads the existing file, keeps the composer draft and focuses
+it again. Desktop and 390 px phone checks cover live and archived recovery after
+a server restart, 44 px retry targets, the bottom composer, no stale historical
+action after success, no leaked diagnostics and no browser errors. Controller
+or persistence failures still require local recovery and offer no Retry.
+The fixture reads the file before completing, preserving the completion guard
+and checking that the write is not replayed. All 5,153 Rust tests and 25 Node
+check groups pass, with formatting and strict Clippy clean.
+
+## 25. Restore the embedded asset budget
+
+SPEC and issue #237 set a budget below 100 KB gzipped. The expanded application
+currently measures 105,837 bytes across 22 text assets when each is compressed
+with gzip level 9. Restore the budget without introducing a required frontend
+toolchain or removing the design's working features, preserve readable source
+and safe module imports, and enforce the budget in verification. Verify the
+served module graph and browser flows against the optimized embedded assets.

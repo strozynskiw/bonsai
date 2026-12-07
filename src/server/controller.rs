@@ -35,6 +35,12 @@ pub(crate) enum AutonomyScope {
     PerSession,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum MessageIntent<'a> {
+    Prompt,
+    RetryAfter(Option<&'a str>),
+}
+
 pub(crate) struct SessionRuntime {
     pub(crate) root: PathBuf,
     pub(crate) storage: Storage,
@@ -713,6 +719,34 @@ impl Controller {
         request: &str,
         prompt: &str,
     ) -> Result<crate::storage::ServerCommand> {
+        self.admit_message(id, request, prompt, MessageIntent::Prompt)
+            .await
+    }
+
+    /// Retry an idle failed run without ever delivering into a running goal.
+    /// A replayed request returns its recorded receipt before checking the fence.
+    ///
+    /// # Errors
+    /// Fails if another run replaced the failure, the session is busy, or the
+    /// latest run did not fail. `None` names a freshly resumed archived session.
+    pub(crate) async fn retry_message(
+        &self,
+        id: SessionId,
+        request: &str,
+        prompt: &str,
+        after_run: Option<&str>,
+    ) -> Result<crate::storage::ServerCommand> {
+        self.admit_message(id, request, prompt, MessageIntent::RetryAfter(after_run))
+            .await
+    }
+
+    async fn admit_message(
+        &self,
+        id: SessionId,
+        request: &str,
+        prompt: &str,
+        intent: MessageIntent<'_>,
+    ) -> Result<crate::storage::ServerCommand> {
         anyhow::ensure!(
             !request.is_empty() && request.len() <= 128 && !prompt.trim().is_empty(),
             "Invalid message or request ID"
@@ -723,6 +757,34 @@ impl Controller {
         anyhow::ensure!(loaded.id == id, "Another session owns the execution slot");
         if let Some(command) = self.storage.server_command(id, request, prompt).await? {
             return Ok(command);
+        }
+        if let MessageIntent::RetryAfter(after_run) = intent {
+            let control = loaded.control.lock().await;
+            anyhow::ensure!(
+                control.run_id.as_deref() == after_run,
+                "The failed run changed"
+            );
+            anyhow::ensure!(
+                loaded
+                    .worker
+                    .as_ref()
+                    .is_none_or(|worker| worker.is_finished()),
+                "Session is busy"
+            );
+            anyhow::ensure!(control.failure.is_none(), "Session requires local recovery");
+            let failed = loaded
+                .sink
+                .transcript()
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    crate::protocol::TranscriptItem::CompletionReport(report) => {
+                        Some(report.status == crate::completion_report::CompletionStatus::Failed)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(false);
+            anyhow::ensure!(failed, "The latest run did not fail");
         }
         if loaded
             .worker
@@ -1994,6 +2056,12 @@ async fn execute_turn(
             budget_exhaustion: exhaustion,
         },
     );
+    if report.status == crate::completion_report::CompletionStatus::Failed
+        && let Err(error) = &result
+    {
+        tracing::warn!(error = %crate::redact::redact(&format!("{error:#}")), "server execution failed");
+        sink.error(super::contract::EXECUTION_FAILED_MESSAGE);
+    }
     let mut transcript = sink.transcript();
     transcript.push(crate::protocol::TranscriptItem::CompletionReport(Box::new(
         report.clone(),

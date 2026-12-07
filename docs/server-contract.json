@@ -10,6 +10,7 @@
   "requests": {
     "mutation": {"request_id": "request-1"},
     "message": {"request_id": "request-2", "text": "Hello"},
+    "retry_message": {"request_id":"retry-request","text":"Continue the previous request from completed work.","retry":{"after_run_id":"run-1"}},
     "create_with_autonomy": {"request_id":"create-agent","autonomy":"ask"},
     "bounded_message": {"request_id":"start-agent","text":"Work on the task","max_autonomy":"ask"},
     "queue_start": {"request_id":"queue-agent","text":"Draft the parser plan","goal":true,"mode":"planning","isolation":"worktree","max_autonomy":"ask"},

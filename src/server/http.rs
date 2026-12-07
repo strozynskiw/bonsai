@@ -470,6 +470,12 @@ struct Message {
     request_id: String,
     text: String,
     max_autonomy: Option<String>,
+    retry: Option<RetryMessage>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetryMessage {
+    after_run_id: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1586,11 +1592,26 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                 .await
                 .map_err(|_| Failure::internal())?;
             authorize(api, id, "control", Some(session)).await?;
-            let command = loaded(api, sid)
-                .map_err(|_| Failure(StatusCode::CONFLICT, "message_conflict"))?
-                .message(sid, &input.request_id, &input.text)
-                .await
-                .map_err(|_| Failure(StatusCode::CONFLICT, "message_conflict"))?;
+            let controller =
+                loaded(api, sid).map_err(|_| Failure(StatusCode::CONFLICT, "message_conflict"))?;
+            let command = match input.retry {
+                Some(retry) => {
+                    controller
+                        .retry_message(
+                            sid,
+                            &input.request_id,
+                            &input.text,
+                            retry.after_run_id.as_deref(),
+                        )
+                        .await
+                }
+                None => {
+                    controller
+                        .message(sid, &input.request_id, &input.text)
+                        .await
+                }
+            }
+            .map_err(|_| Failure(StatusCode::CONFLICT, "message_conflict"))?;
             Ok((
                 StatusCode::ACCEPTED,
                 axum::Json(json!({"run_id":command.run_id,"state":command.state})),

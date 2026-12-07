@@ -217,10 +217,25 @@ function renderItem(item, inspect) {
     case 'completion':
       return renderCompletion(item.report);
     case 'error':
-      return el('div', 'item error', item.text);
+      return renderError(item);
     default:
       return el('div', 'item notice', item.text ?? '');
   }
+}
+
+function renderError(item) {
+  const node = el('div', 'item error run-error');
+  const head = el('div', 'run-error-head');
+  const retry = el('button', 'link-button retry-run', 'Retry');
+  retry.type = 'button';
+  retry.hidden = true;
+  retry.title = 'Continue the failed request with the existing conversation and completed work';
+  head.append(el('strong', '', 'Run failed'), el('span', 'run-error-code', item.code ?? 'execution_failed'), retry);
+  const note = el('p', 'retry-note');
+  note.setAttribute('role', 'status');
+  note.hidden = true;
+  node.append(head, el('p', 'run-error-message', item.text), note);
+  return node;
 }
 
 function speaker(kind, who, body) {

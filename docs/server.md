@@ -176,7 +176,7 @@ correlated to session/run/prompt and consumed once by the engine.
 | GET | `/sessions/{id}/worktree` | preview of landing, read-only (safe while the agent works): `{session_id, merge: {status, conflicts}, files, omitted}`; `files` are per-file diffs of the worktree (live, or its saved result) against its baseline, in the tool-diff format with secrets redacted; `omitted` lists `{path,added,removed,kind}` shown without content (binary, over 512 KiB, or past 200 files); `merge.status` is `clean` (the checkout still holds the baseline), `three_way`, `applied` (the checkout already holds the result) or `conflicts` with the conflicting paths, as a dry run against the checkout as it is now; 404 `no_worktree`, 409 `worktree_failed` |
 | GET | `/sessions/{id}/export` | the whole transcript as a download (`content-disposition: attachment; filename="bonsai-session-{id}.md"`), read scope; `?format=markdown` (default: a `##` heading per turn, tool calls as list items with results cut to 40 lines, the completion report) or `?format=json` (`{session_id,title,provider_id,model,updated_at_ms,usage,transcript}` with every entry in the session-read shape; sample under `export` in `server-contract.json`); a loaded session exports its live transcript; 400 `invalid_format` |
 | POST | `/sessions/{id}/worktree` | `{request_id,action}` with `merge`, `keep` or `discard`; lands an idle session's worktree (`{message}`), unloading it first; 409 `session_busy`, `no_worktree`, `slot_busy` (a merge waits while an agent works in the checkout) or `worktree_failed` with Git's reason (a conflicting merge applies nothing) |
-| POST | `/sessions/{id}/messages` | `{request_id,text,max_autonomy?}` → 202 + run_id, acceptance not completion. An optional canonical `max_autonomy` binds a queued first message to the user's chosen approval limit; 409 `autonomy_changed` if the live policy is higher. It never grants authority |
+| POST | `/sessions/{id}/messages` | `{request_id,text,max_autonomy?,retry?:{after_run_id}}` → 202 + run_id, acceptance not completion. An optional canonical `max_autonomy` binds a queued first message to the user's chosen approval limit; 409 `autonomy_changed` if the live policy is higher. It never grants authority. `retry` admits only a new run after the displayed failure, never a follow-up (see Recovery below) |
 | POST | `/sessions/{id}/mode` | `{request_id,mode}` with `coding` or `planning` (the read-only plan agent, which writes only the plan document); switches a loaded, idle session and keeps its conversation (`{session_id,mode}`); every session's snapshot carries its persisted `mode` (a reload restores it; `start` sets it back to `coding`); 409 `resume_required`, `session_busy` |
 | POST | `/sessions/{id}/plan/tasks` | `{request_id,revision,phase?,index,done}` or `{request_id,revision,phase?,index,status}`: updates one plan task by position (`phase` omitted for flat tasks), only at the displayed `revision` → `{session_id,revision,done,status}`. `status` is `todo`, `in_progress` or `done`; supply exactly one of `done` and `status` (400 `invalid_task_status` otherwise). An unchanged status retains the revision. An idle session saves at once, a running one with its run; the `plan` event follows. 409 `resume_required`, `plan_changed`; 400 `invalid_task` |
 | POST | `/sessions/{id}/plan/comments` | session `control`; `{request_id,comment:{intent,text,selection:{revision,target,start,end,quote}}}` → 202 `{run_id,state,mode:"planning"}`. `intent` is `revise` or `finding`. Validates the exact current range, switches the idle session to the read-only planner, and sends the author's instruction with the selected context in an untrusted frame. `finding` asks the planner to record a finding through its existing tools. Retries reuse the same run even after the plan changes. 409 `resume_required`, `session_busy`, `plan_changed`, `comment_conflict`; 400 `invalid_plan_comment` or `invalid_plan_selection` |
@@ -243,6 +243,31 @@ ends first. Retrying the same request ID returns its recorded state; after a
 crash, unresolved accepted requests are marked interrupted on resume. Switching
 sessions may release an idle runtime, never silently cancel an active runtime.
 Status, interrupt and interaction responses remain responsive during execution.
+
+### Recovery
+
+The console's Retry sends a continuation as a new message with
+`retry: {after_run_id: <the snapshot's run_id>}`. Resume an archived session
+first and use `null` when the newly loaded snapshot has no run id. Admission
+requires the same run id, an idle worker and a failed latest completion without
+an outstanding controller/persistence failure. Otherwise it returns 409 `message_conflict`; recovery never
+queues into an active goal. A duplicate `request_id` returns its original
+receipt before checking this fence, including after the retry completed.
+
+This asks the agent to continue the existing conversation and completed work.
+It does not automatically roll back files or replay recorded tool calls. The
+browser keeps unsent drafts, reuses the same
+request id after an uncertain HTTP response, and offers the action only on the
+latest failed turn. Stop, interrupted, blocked and budget-exhausted completions
+do not become automatic retries.
+Controller/persistence failures still require local recovery before execution;
+their failed lifecycle state does not expose a Retry action.
+
+Execution errors use `execution_failed` and the fixed message
+`Execution failed; inspect local diagnostics` in live events, transcript pages
+and downloads. Legacy error command-output entries project as typed error
+entries too. Internal diagnostic strings remain local and are not returned by
+these browser routes; normal tool output retains its existing bounded contract.
 
 The goal endpoint is a point-in-time read of the persisted record and requires
 the session's `read` scope. It works for unloaded sessions. Loaded-session

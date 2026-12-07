@@ -1,11 +1,35 @@
 //! Experimental transport projections, independent of provider/TUI wire formats.
+use std::borrow::Cow;
+
 use super::sink::SessionEvent;
 use crate::interaction::{
     EscalationDecision as E, InteractionAnswer, InteractionOutcome as O, InteractionRequest as R,
     PermissionDecision as P,
 };
+use crate::protocol::{CommandOutputKind, TranscriptError, TranscriptItem};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+pub(crate) const EXECUTION_FAILED_CODE: &str = "execution_failed";
+pub(crate) const EXECUTION_FAILED_MESSAGE: &str = "Execution failed; inspect local diagnostics";
+
+/// Keep internal diagnostics out of every browser transcript projection.
+/// Other entries stay borrowed so exports retain their inspection evidence.
+pub(crate) fn without_error_diagnostics(item: &TranscriptItem) -> Cow<'_, TranscriptItem> {
+    match item {
+        TranscriptItem::Error { .. }
+        | TranscriptItem::CommandOutput {
+            kind: CommandOutputKind::Error,
+            ..
+        } => Cow::Owned(TranscriptItem::Error {
+            error: TranscriptError {
+                title: EXECUTION_FAILED_CODE.into(),
+                detail: EXECUTION_FAILED_MESSAGE.into(),
+            },
+        }),
+        _ => Cow::Borrowed(item),
+    }
+}
 
 pub(crate) fn interaction(request: &R) -> Value {
     let permissions = [
@@ -167,7 +191,7 @@ pub(crate) fn event(event: &SessionEvent) -> Value {
         SessionEvent::Status(text) => json!({"text":text}),
         // Internal errors may contain paths, provider diagnostics, or credentials.
         SessionEvent::Error(_) => {
-            json!({"code":"execution_failed","message":"Execution failed; inspect local diagnostics"})
+            json!({"code":EXECUTION_FAILED_CODE,"message":EXECUTION_FAILED_MESSAGE})
         }
         SessionEvent::Interaction(r) => json!({"request":interaction(r)}),
         SessionEvent::InteractionResolved(id) => json!({"request_id":id}),
@@ -193,7 +217,7 @@ pub(crate) fn snapshot(
 
 /// Inspection sections are fetched separately, keeping snapshots and SSE small.
 pub(crate) fn transcript_item(item: &crate::protocol::TranscriptItem) -> Value {
-    let mut value = serde_json::to_value(item).unwrap_or(Value::Null);
+    let mut value = serde_json::to_value(without_error_diagnostics(item)).unwrap_or(Value::Null);
     match item {
         crate::protocol::TranscriptItem::ToolActivity(activity) => {
             if let Some(result) = &activity.tool_result {
@@ -263,6 +287,44 @@ pub(crate) fn tail_offset<T: serde::Serialize>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn error_transcripts_use_the_same_sanitized_class_as_live_events() {
+        let detail = "private-diagnostic-marker Authorization: Bearer abcdefghijklmnopqrstuvwxyz";
+        let expected = json!({"type":"error","data":{"error":{"title":EXECUTION_FAILED_CODE,"detail":EXECUTION_FAILED_MESSAGE}}});
+        for item in [
+            TranscriptItem::Error {
+                error: TranscriptError {
+                    title: detail.into(),
+                    detail: detail.into(),
+                },
+            },
+            TranscriptItem::CommandOutput {
+                kind: CommandOutputKind::Error,
+                text: detail.into(),
+            },
+        ] {
+            assert_eq!(transcript_item(&item), expected);
+            assert!(
+                serde_json::to_string(&item)
+                    .unwrap()
+                    .contains("private-diagnostic-marker"),
+                "projection does not rewrite local evidence"
+            );
+        }
+        assert_eq!(
+            event(&SessionEvent::Error(detail.into())),
+            json!({"kind":"error","code":EXECUTION_FAILED_CODE,"message":EXECUTION_FAILED_MESSAGE})
+        );
+        let status = TranscriptItem::CommandOutput {
+            kind: CommandOutputKind::Status,
+            text: "Building".into(),
+        };
+        assert!(matches!(
+            without_error_diagnostics(&status),
+            Cow::Borrowed(_)
+        ));
+    }
 
     #[test]
     fn transcript_and_events_omit_recorded_inspection_sections() {

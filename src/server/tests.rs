@@ -30,6 +30,7 @@ struct Mock {
     /// Provider calls that ended because the run's cancellation token fired.
     cancelled: AtomicUsize,
     immediate: AtomicBool,
+    fail_next: AtomicBool,
     ignore_cancel: AtomicBool,
     late_tool_call: AtomicBool,
     first_wait_task: std::sync::Mutex<Option<String>>,
@@ -69,6 +70,13 @@ impl Provider for MockProvider {
             .unwrap()
             .push(serde_json::to_string(messages).unwrap());
         let call = self.0.calls.fetch_add(1, Ordering::SeqCst);
+        if self.0.fail_next.swap(false, Ordering::SeqCst) {
+            return Err(crate::provider::ProviderFailure::Configuration {
+                message:
+                    "private-diagnostic-marker /private/provider/config <script>inert</script>"
+                        .into(),
+            });
+        }
         if self.0.ignore_cancel.load(Ordering::SeqCst) {
             self.0.release.notified().await;
         } else if !self.0.immediate.load(Ordering::SeqCst) && !(goal_active && claimed) {

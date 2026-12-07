@@ -1,6 +1,29 @@
 // Composer policy and scroll geometry shared by desktop and phone layouts.
 const inputSizes = new WeakMap();
 
+/** A retry continues from completed work, instead of replaying tool calls. */
+export const RETRY_MESSAGE = 'Continue my last request after the failed run. Keep the existing conversation and completed work. Check the current workspace before repeating any action.';
+
+/** Only the newest failed turn can offer recovery; earlier errors stay history. */
+export function retryTarget(session) {
+  if (!session || session.state === 'running' || session.state === 'failed') return null;
+  const start = session.items.findLastIndex(item => item.kind === 'user');
+  if (start < 0 || (session.items[start].queued && session.items[start].queued !== 'delivered')) return null;
+  const tail = session.items.slice(start + 1);
+  const report = tail.findLast(item => item.kind === 'completion')?.report;
+  if (report?.status !== 'failed') return null;
+  const error = tail.findLast(item => item.kind === 'error');
+  if (!error) return null;
+  const runId = session.runId ?? null;
+  return { key: error.key, runId, token: JSON.stringify([runId, session.items[start]?.text ?? '']) };
+}
+
+/** Recovery starts a new run; it must never become goal steering. */
+export function canRetryRun({ target, running = false, pending = 0, readOnly = false,
+  offline = false, sending = false, stopping = false, accepted = false }) {
+  return !!target && !running && !pending && !readOnly && !offline && !sending && !stopping && !accepted;
+}
+
 /** A goal accepts steering while running; an ordinary turn accepts a draft. */
 export function canSendMessage({ selected, text, running = false, goalActive = false,
   readOnly = false, offline = false, sending = false, stopping = false }) {

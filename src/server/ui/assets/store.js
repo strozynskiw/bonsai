@@ -53,6 +53,7 @@ export function applySnapshot(session, snap) {
   next.usage = snap.usage ?? next.usage;
   next.offset = snap.offset ?? 0;
   for (const entry of snap.transcript ?? []) fromTranscript(next, entry);
+  if (snap.failure || next.state === 'failed') ensureExecutionError(next);
   return next;
 }
 
@@ -121,9 +122,15 @@ function fromTranscript(session, entry) {
       push(session, 'completion', { report: data });
       break;
     case 'error':
-      push(session, 'error', { text: `${data.error?.title ?? 'Error'}: ${data.error?.detail ?? ''}` });
+      push(session, 'error', { code: data.error?.title ?? 'execution_failed', text: data.error?.detail ?? '' });
       break;
     case 'command_output':
+      if (data.kind === 'error') {
+        push(session, 'error', { code: 'execution_failed', text: data.text });
+        break;
+      }
+      push(session, 'notice', { text: data.text });
+      break;
     case 'edit':
     case 'todo_update':
     case 'work_log':
@@ -302,7 +309,7 @@ export function applyEvent(session, ev) {
       session.status = ev.text ?? '';
       break;
     case 'error':
-      push(session, 'error', { text: ev.message });
+      push(session, 'error', { code: ev.code ?? 'execution_failed', text: ev.message });
       break;
     case 'interaction':
       if (!session.pending.some((p) => p.request_id === ev.request.request_id)) {
@@ -322,6 +329,7 @@ export function applyEvent(session, ev) {
       // run's edits) is not what the agent is writing now.
       if (ev.state === 'running' && session.state !== 'running') session.drafting = null;
       session.state = ev.state;
+      if (ev.state === 'failed') ensureExecutionError(session);
       if (ev.state !== 'running') {
         finishStreaming(session);
         settleTools(session);
@@ -335,6 +343,14 @@ export function applyEvent(session, ev) {
       break;
   }
   return session;
+}
+
+function ensureExecutionError(session) {
+  for (let index = session.items.length - 1; index >= 0; index--) {
+    if (session.items[index].kind === 'error') return;
+    if (session.items[index].kind === 'user') break;
+  }
+  push(session, 'error', { code: 'execution_failed', text: 'Execution failed; inspect local diagnostics' });
 }
 
 function findAnswered(session, requestId) {

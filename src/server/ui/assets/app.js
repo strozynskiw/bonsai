@@ -1,6 +1,6 @@
 // Entry point: connection, session selection, event stream, and render loop.
-import { Api, ApiError } from './api.js';
-import { canSendMessage, ConversationUpdates, nearConversationEnd, resizeMessageInput } from './chat.js';
+import { Api, ApiError, requestId } from './api.js';
+import { canRetryRun, canSendMessage, ConversationUpdates, nearConversationEnd, resizeMessageInput, RETRY_MESSAGE, retryTarget } from './chat.js';
 import { readEvents } from './sse.js';
 import { MissionView, agentsBusy, holdReason, rememberBrief, todayUsage } from './mission.js';
 import { InboxView, inboxEntries } from './inbox.js';
@@ -79,6 +79,8 @@ const state = {
   /** Drafts stay with their session and never enter browser storage. */
   drafts: new Map(),
   sending: new Set(),
+  retries: new Map(),
+  retryButton: null,
   followTail: true,
   updates: new ConversationUpdates(),
   resetTranscript: false,
@@ -216,6 +218,7 @@ function render() {
     dom.transcript.replaceChildren(el('div', 'empty', 'Pick a session or start a new one.'));
   }
   const pending = s?.pending ?? [];
+  renderRecovery(s);
   const unread = state.updates.observe(s?.items ?? [], pending, state.followTail);
   dom.jumpLatest.hidden = !s || state.followTail;
   dom.jumpLatest.textContent = unread ? `${unread} new · Jump to latest ↓` : 'Jump to latest ↓';
@@ -955,6 +958,72 @@ async function send() {
   }
 }
 
+function retryPolicy(s, target) {
+  const attempt = state.retries.get(s?.id);
+  return { target, running: isRunning(s), pending: s?.pending.length ?? 0,
+    readOnly: state.readOnly, offline: state.link === 'reconnecting',
+    sending: state.sending.has(s?.id), stopping: state.stopping,
+    accepted: attempt?.token === target?.token && attempt.accepted };
+}
+
+/** Recovery lives on the latest error; historical errors have no actions. */
+function renderRecovery(s) {
+  const target = retryTarget(s);
+  const card = target && state.cache.get(target.key)?.node;
+  const button = card?.querySelector('.retry-run');
+  if (state.retryButton && state.retryButton !== button) {
+    state.retryButton.hidden = true;
+    state.retryButton.closest('.run-error')?.querySelector('.retry-note')?.setAttribute('hidden', '');
+  }
+  state.retryButton = button ?? null;
+  if (!button) return;
+  const saved = state.retries.get(s.id);
+  const attempt = saved?.token === target.token ? saved : null;
+  button.hidden = false;
+  button.disabled = !canRetryRun(retryPolicy(s, target));
+  const label = attempt?.accepted ? 'Retry requested' : state.sending.has(s.id) ? 'Retrying…' : 'Retry';
+  if (button.textContent !== label) button.textContent = label;
+  const note = card.querySelector('.retry-note');
+  note.hidden = false;
+  const message = attempt?.message || (state.readOnly ? 'This session is read-only.' : 'Completed work is kept.');
+  if (note.textContent !== message) note.textContent = message;
+}
+
+async function retryFailedRun() {
+  const s = state.session;
+  const target = retryTarget(s);
+  if (!canRetryRun(retryPolicy(s, target))) return;
+  const saved = state.retries.get(s.id);
+  const attempt = saved?.token === target.token ? saved : { token: target.token, request: requestId(), accepted: false, message: '' };
+  state.retries.set(s.id, attempt);
+  state.sending.add(s.id);
+  attempt.message = '';
+  schedule();
+  try {
+    if (!(await ensureLive())) return;
+    const current = retryTarget(state.session);
+    if (state.session?.id !== s.id || current?.token !== target.token
+      || !canRetryRun({ ...retryPolicy(state.session, current), sending: false })) {
+      attempt.message = 'The session changed. Check its latest state before retrying.';
+      return;
+    }
+    const receipt = await state.api.retry(s.id, RETRY_MESSAGE, attempt.request, current.runId);
+    attempt.accepted = true;
+    attempt.message = receipt.state === 'interrupted' ? 'The retry was interrupted. Check the latest session state.' : 'Retry requested. Completed work is kept.';
+    if (state.session?.id === s.id) {
+      state.followTail = true;
+      dom.message.focus({ preventScroll: true });
+    }
+  } catch (e) {
+    attempt.message = e.code === 'message_conflict'
+      ? 'The session changed or is busy. Check its latest state before retrying.'
+      : `Retry not confirmed: ${e.code ?? e.message}. Try again to check the same request.`;
+  } finally {
+    state.sending.delete(s.id);
+    schedule();
+  }
+}
+
 /** Keep an unsent message attached to the session where it was written. */
 function switchDraft(id) {
   if (state.session) state.drafts.set(state.session.id, dom.message.value);
@@ -1633,6 +1702,7 @@ function wire() {
     if (e.key === 'Escape') dom.goalEditor.hidden = true;
   });
   dom.transcript.addEventListener('click', (e) => {
+    if (/** @type {Element} */ (e.target).closest('.retry-run')) retryFailedRun();
     const button = /** @type {Element} */ (e.target).closest('.open-review');
     if (button) openReview(button.dataset.reviewPath ?? null, button);
     if (/** @type {Element} */ (e.target).closest('.load-earlier')) loadEarlier();

@@ -11,6 +11,174 @@ use serde_json::{Value, json};
 mod queue_tests;
 
 #[tokio::test]
+async fn failed_run_recovery_is_fenced_idempotent_and_works_after_resume() {
+    for archived in [false, true] {
+        let h = HttpFixture::new().await;
+        h.resume().await;
+        h.f.mock.fail_next.store(true, Ordering::SeqCst);
+        let path = format!("/sessions/{}/messages", h.f.id);
+        let failed: Value = h
+            .post(
+                &path,
+                json!({"request_id":"fail-first","text":"Explain the project"}),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        wait_http_idle(&h).await;
+        for route in [
+            format!("/sessions/{}", h.f.id),
+            format!("/sessions/{}/export?format=json", h.f.id),
+            format!("/sessions/{}/export?format=markdown", h.f.id),
+        ] {
+            let response = h
+                .get(&route)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(response.contains("execution_failed"), "{route}: {response}");
+            assert!(!response.contains("private-diagnostic-marker"), "{route}");
+        }
+        if archived {
+            h.api.0.pool.release_idle(h.f.id).await.unwrap();
+            let saved: Value = h
+                .get(&format!("/sessions/{}", h.f.id))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(saved["state"], "unloaded");
+            assert!(
+                saved["transcript"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["type"] == "error")
+            );
+            h.post(
+                &format!("/sessions/{}/resume", h.f.id),
+                json!({"request_id":"resume-failure"}),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        }
+        let after = if archived {
+            Value::Null
+        } else {
+            failed["run_id"].clone()
+        };
+        let retry = json!({"request_id":"recover-once","text":"Continue the previous request from completed work.","retry":{"after_run_id":after}});
+        let request = h.post(&path, retry.clone()).send().await.unwrap();
+        assert_eq!(request.status(), StatusCode::ACCEPTED);
+        let receipt: Value = request.json().await.unwrap();
+        tokio::time::timeout(STATE_WAIT, async {
+            while h.f.mock.calls.load(Ordering::SeqCst) < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let replay: Value = h
+            .post(&path, retry.clone())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(replay["run_id"], receipt["run_id"]);
+        assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(h.post(&path, json!({"request_id":"stale-recovery","text":"Continue", "retry":{"after_run_id":after}})).send().await.unwrap().status(), StatusCode::CONFLICT);
+        h.f.mock.immediate.store(true, Ordering::SeqCst);
+        h.f.mock.release.notify_one();
+        wait_http_idle(&h).await;
+        let completed_replay: Value = h
+            .post(&path, retry)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(completed_replay["run_id"], receipt["run_id"]);
+        assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(h.post(&path, json!({"request_id":"completed-recovery","text":"Continue", "retry":{"after_run_id":receipt["run_id"]}})).send().await.unwrap().status(), StatusCode::CONFLICT);
+        h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn failure_recovery_never_queues_into_a_running_goal() {
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    h.post(
+        &format!("/sessions/{}/goal", h.f.id),
+        json!({"request_id":"goal","action":"set","objective":"Explain the project"}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let path = format!("/sessions/{}/messages", h.f.id);
+    let run: Value = h
+        .post(
+            &path,
+            json!({"request_id":"working","text":"Start working on the goal"}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(h.post(&path, json!({"request_id":"busy-recovery","text":"Continue", "retry":{"after_run_id":run["run_id"]}})).send().await.unwrap().status(), StatusCode::CONFLICT);
+    assert!(
+        h.f.db
+            .storage
+            .server_command(h.f.id, "busy-recovery", "Continue")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+async fn wait_http_idle(h: &HttpFixture) {
+    tokio::time::timeout(STATE_WAIT, async {
+        loop {
+            if h.ctl().snapshot().await.unwrap().0.state == "idle" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn listing_projects_live_progress_without_waiting_for_the_engine_lock() {
     use crate::output::OutputSink;
     use crate::todo::{TodoItem, TodoStatus};

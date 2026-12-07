@@ -15,6 +15,7 @@ The last user message picks the behaviour:
   activity showcase  background command, delegated agent, context and wait cards
   progress showcase  todo progress, a slow update, then resolved work
   edit showcase      create two files in one patch (multi-file edit cards)
+  failure showcase   finish a write, then fail; Retry continues without replay
   anything else      answer at once with "Mock reply: <first words>"
 
 After a tool result it answers "Done." so the run ends. Requests without a
@@ -95,6 +96,21 @@ def plan(payload):
     """Return (chunks, delay_seconds) for one request."""
     messages = payload.get("messages") or []
     user, acted = current_turn(messages)
+    if user.startswith("Continue my last request after the failed run."):
+        if not acted:
+            name = "read" if has_tool(payload, "read") else "discover_tools"
+            if has_tool(payload, name):
+                previous = next((text_of(message.get("content")) for message in reversed(messages) if message.get("role") == "user" and "failure showcase" in text_of(message.get("content")).lower() and not is_harness_note(text_of(message.get("content")))), "")
+                path = "archive-recovery-proof.txt" if "archive" in previous.lower() else "recovery-proof.txt"
+                args = {"path": path} if name == "read" else {"query": "read"}
+                return [{"tool_calls": [{"index": 0, "id": f"recovery-read-{time.time_ns()}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}], 0
+        return [{"content": text} for text in ["## Continuing from completed work\n\n", "The previous conversation and file changes remain available. ", "No completed tool call was replayed.\n"]], 2
+    if "failure showcase" in user.lower() and not acted:
+        name = "write" if has_tool(payload, "write") else "discover_tools"
+        if has_tool(payload, name):
+            path = "archive-recovery-proof.txt" if "archive" in user.lower() else "recovery-proof.txt"
+            args = {"path": path, "content": "Completed before the provider failed.\n"} if name == "write" else {"query": "write"}
+            return [{"tool_calls": [{"index": 0, "id": f"failure-write-{time.time_ns()}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}], 0
     if "edit showcase" in user.lower() and (has_tool(payload, "apply_patch") or has_tool(payload, "discover_tools")):
         if acted:
             return [{"content": "## Changes ready\n\nCreated two files in one patch. Open either diff to review the recorded changes."}], 0
@@ -259,6 +275,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length) or b"{}")
+        user, acted = current_turn(payload.get("messages") or [])
+        if "failure showcase" in user.lower() and acted and (has_tool(payload, "write") or has_tool(payload, "discover_tools")):
+            self.server.last_request.write_text(json.dumps(payload, indent=1))
+            print('failure showcase: deliberate provider failure after the write', file=sys.stderr, flush=True)
+            body = json.dumps({"error": {"type": "invalid_request_error", "message": "private-diagnostic-marker /private/mock/provider <script>inert</script>"}}).encode()
+            self.close_connection = True
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         deltas, delay = plan(payload)
         # The whole last request, for when the mock's choice needs explaining.
         self.server.last_request.write_text(json.dumps(payload, indent=1))

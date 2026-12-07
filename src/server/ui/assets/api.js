@@ -225,6 +225,13 @@ export class Api {
     return this.#call('POST', `/sessions/${id}/messages`, { request_id: requestId(), text, ...(maxAutonomy == null ? {} : { max_autonomy: maxAutonomy }) });
   }
 
+  /** One explicitly requested recovery, fenced to the failure the user saw. */
+  retry(id, text, request, afterRun) {
+    return this.#call('POST', `/sessions/${id}/messages`, {
+      request_id: request, text, retry: { after_run_id: afterRun },
+    });
+  }
+
   /** @returns {Promise<{level: string, ceiling: string, levels: {id: string, summary: string}[]}>} */
   autonomy(id = null) {
     return this.#call('GET', id == null ? '/autonomy' : `/sessions/${id}/autonomy`);

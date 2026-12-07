@@ -270,6 +270,13 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .plus { color: var(--added); } .minus { color: var(--removed); }
 .notice { color: var(--meta); font-size: 13px; white-space: pre-wrap; }
 .item.error { color: var(--error); }
+.run-error { border-left: 2px solid var(--error); padding: 8px 12px; background: color-mix(in srgb, var(--error) 5%, transparent); }
+.run-error-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: 13px; }
+.run-error-code { font-family: var(--mono); font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.run-error .retry-run { margin-left: auto; min-height: 36px; }
+.run-error-message, .retry-note { margin: 4px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+.run-error .retry-note { color: var(--muted); }
+@media (max-width: 760px) { .run-error .retry-run { min-height: 44px; } }
 .completion { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; background: var(--surface); }
 .completion h3 { margin: 0 0 6px; font-size: 14px; }
 .completion[data-status="completed"] h3 { color: var(--accent); }
