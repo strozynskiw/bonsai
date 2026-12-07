@@ -1791,6 +1791,19 @@ fn model_shortcut_commands_are_hidden_and_defer_when_busy() {
 }
 
 #[tokio::test]
+async fn unbound_one_letter_command_suggests_real_slash_commands() {
+    let mut agent = agent();
+    let mut store = session_store();
+    let dir = tempdir().unwrap();
+    let result = handle_command("/h", &mut agent, &mut store, dir.path(), &[], registry())
+        .await
+        .unwrap();
+    assert!(result.messages.iter().any(|message| {
+        message.kind == CommandMessageKind::Error && message.text.contains("Try /help")
+    }));
+}
+
+#[tokio::test]
 async fn model_shortcut_commands_accept_bare_and_model_forms_only() {
     let mut agent = agent();
     let mut store = session_store();

@@ -46,6 +46,8 @@ pub(crate) enum RepairAction {
     WrappedInArray,
     /// `"5"` → 5, `"true"` → true (models quote scalars).
     ParsedScalarString,
+    /// A single bare identifier became a schema-declared string value.
+    QuotedBareIdentifier,
     /// `[path](path)` → `path` on `format: "path"` fields (models autolink
     /// file paths in markdown).
     UnwrappedMarkdownLink,
@@ -68,6 +70,7 @@ impl std::fmt::Display for RepairNote {
             RepairAction::ParsedEmbeddedJson => "parsed JSON embedded in a string",
             RepairAction::WrappedInArray => "wrapped single value in an array",
             RepairAction::ParsedScalarString => "parsed scalar from a string",
+            RepairAction::QuotedBareIdentifier => "quoted a bare string identifier",
             RepairAction::UnwrappedMarkdownLink => "unwrapped markdown link around path",
             RepairAction::CanonicalizedEnumCase => "canonicalized enum value case",
             RepairAction::MappedAliasField => "mapped alias onto its canonical field",
@@ -75,6 +78,55 @@ impl std::fmt::Display for RepairNote {
         };
         write!(f, "{}: {}", self.field, action)
     }
+}
+
+/// Recover a single bare identifier in a top-level object value. Scan tokens
+/// outside strings, then require the minimally changed input to parse as JSON.
+pub(crate) fn parse_single_bare_identifier(raw: &str) -> Option<(Value, String)> {
+    let mut depth = 0u32;
+    let mut string_start = None;
+    let mut previous_string = None;
+    let mut escaped = false;
+    for (index, ch) in raw.char_indices() {
+        if let Some(start) = string_start {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                previous_string = Some(&raw[start..=index]);
+                string_start = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' => string_start = Some(index),
+            '[' | '{' => depth = depth.saturating_add(1),
+            ']' | '}' => depth = depth.saturating_sub(1),
+            ':' if depth == 1 => {
+                let rest = raw[index + 1..].trim_start();
+                if !rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+                    continue;
+                }
+                let len = rest
+                    .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .unwrap_or(rest.len());
+                let (identifier, tail) = rest.split_at(len);
+                if matches!(identifier, "true" | "false" | "null")
+                    || !tail.trim_start().starts_with([',', '}'])
+                {
+                    continue;
+                }
+                let key: String = serde_json::from_str(previous_string?).ok()?;
+                let start = raw.len() - rest.len();
+                let candidate = format!("{}\"{identifier}\"{tail}", &raw[..start]);
+                let value: Value = serde_json::from_str(&candidate).ok()?;
+                return value.is_object().then_some((value, key));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Unwrap a double-encoded top-level payload: a JSON *string* whose contents

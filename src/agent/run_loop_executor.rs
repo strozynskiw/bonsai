@@ -967,16 +967,38 @@ pub(super) fn parse_tool_arguments(
     arguments: &str,
 ) -> Result<serde_json::Value, String> {
     let schema = tool.parameters_schema();
+    let mut repairs = Vec::new();
     let mut value = match serde_json::from_str::<Value>(arguments) {
         Ok(value) => value,
         Err(parse_err) => {
+            let mut unknown = Vec::new();
+            if let Some((candidate, key)) =
+                crate::tool::arg_repair::parse_single_bare_identifier(arguments)
+            {
+                let properties = schema.get("properties").and_then(Value::as_object);
+                match properties.and_then(|properties| properties.get(&key)) {
+                    Some(property)
+                        if property.get("type").and_then(Value::as_str) == Some("string") =>
+                    {
+                        repairs.push(RepairNote {
+                            field: key,
+                            action: crate::tool::arg_repair::RepairAction::QuotedBareIdentifier,
+                        });
+                        return validate_tool_arguments(
+                            tool, name, arguments, &schema, candidate, repairs,
+                        );
+                    }
+                    None if properties.is_some() => unknown.push(key),
+                    _ => {}
+                }
+            }
             return Err(format_tool_argument_error(
                 name,
                 &schema,
                 arguments,
                 "are not valid JSON matching the tool schema",
                 &[],
-                &[],
+                &unknown,
                 Some(&parse_err.to_string()),
             ));
         }
@@ -984,13 +1006,22 @@ pub(super) fn parse_tool_arguments(
 
     // A double-encoded payload (the whole object stringified twice) must
     // unwrap before the object check below would reject it as a string.
-    let mut repairs = Vec::new();
     repairs.extend(unwrap_double_encoded_arguments(&mut value));
+    validate_tool_arguments(tool, name, arguments, &schema, value, repairs)
+}
 
+fn validate_tool_arguments(
+    tool: &dyn Tool,
+    name: &str,
+    arguments: &str,
+    schema: &Value,
+    mut value: Value,
+    mut repairs: Vec<RepairNote>,
+) -> Result<Value, String> {
     if !value.is_object() {
         return Err(format_tool_argument_error(
             name,
-            &schema,
+            schema,
             arguments,
             &format!(
                 "must be a JSON object matching the tool schema (got {})",
@@ -1002,12 +1033,12 @@ pub(super) fn parse_tool_arguments(
         ));
     };
 
-    repairs.extend(repair_arguments(&schema, &mut value));
+    repairs.extend(repair_arguments(schema, &mut value));
     repairs.extend(tool.coerce_arguments(&mut value));
 
     let object = value.as_object().expect("checked to be an object above");
-    let missing = missing_required_fields(&schema, object);
-    let rejected = rejected_fields(&schema, object);
+    let missing = missing_required_fields(schema, object);
+    let rejected = rejected_fields(schema, object);
     if missing.is_empty() && rejected.is_empty() {
         if !repairs.is_empty() {
             tracing::debug!(
@@ -1025,7 +1056,7 @@ pub(super) fn parse_tool_arguments(
     // object when the raw payload echoed back was a string.
     Err(format_tool_argument_error_with_repairs(
         name,
-        &schema,
+        schema,
         arguments,
         "do not match the tool schema",
         &missing,
@@ -1422,6 +1453,25 @@ mod tests {
         async fn execute(&self, _args: Value) -> anyhow::Result<ToolOutput> {
             unreachable!("parse-only tests never execute the tool")
         }
+    }
+
+    #[test]
+    fn parse_tool_arguments_quotes_declared_bare_strings_and_names_unknown_fields() {
+        let value = parse_tool_arguments(
+            &RepairableTool,
+            "repairable",
+            r#"{"files":["a.rs"],"note":pistol}"#,
+        )
+        .unwrap();
+        assert_eq!(value["note"], "pistol");
+        let error = parse_tool_arguments(
+            &RepairableTool,
+            "repairable",
+            r#"{"files":["a.rs"],"ladder":pistol}"#,
+        )
+        .unwrap_err();
+        assert!(error.contains("Rejected fields: ladder."), "{error}");
+        assert!(error.contains("Parse error:"), "{error}");
     }
 
     #[test]

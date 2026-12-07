@@ -860,9 +860,22 @@ async fn apply_shortcut_command(
 ) -> Result<()> {
     let Some(shortcut_selection) = resolve_model_shortcut(registry, session_store, catalog, key)
     else {
+        let command = key.as_command();
+        let mut suggestions = crate::commands::metadata::COMMANDS
+            .iter()
+            .map(|metadata| metadata.name)
+            .collect::<Vec<_>>();
+        suggestions.sort_by_key(|name| {
+            (
+                !name.starts_with(&command),
+                strsim::levenshtein(name, &command),
+                *name,
+            )
+        });
+        suggestions.truncate(3);
         outcome.messages.push(error(format!(
-            "No model shortcut assigned to {}. Open /model, focus the Reasoning pane, and press {} on a model to assign it.",
-            key.as_command(),
+            "No model shortcut assigned to {command}. Try {}. To assign it, open /model and press {} on a model in the Reasoning pane.",
+            suggestions.join(", "),
             key.as_char()
         )));
         return Ok(());

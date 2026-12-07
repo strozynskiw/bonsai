@@ -635,7 +635,7 @@ impl Tool for BashTool {
             (
                 "timeout",
                 bounded_integer_property(
-                    "Timeout in seconds (foreground default: 45; background default: 900; max: 900)",
+                    "Timeout in seconds (foreground default: 45; background default: 900; max: 900). Use background for work expected to take over 30 seconds.",
                     Some(1),
                     Some(MAX_TIMEOUT_SECS as i64),
                 ),
