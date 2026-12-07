@@ -346,7 +346,7 @@ fn program_tier(words: &[&str], lower: &str) -> RiskTier {
     if matches!(effective, [_, "--version"]) {
         const VERSION_COMMANDS: &[&str] = &[
             "bash", "bun", "cargo", "cmake", "curl", "docker", "fd", "gh", "git", "go", "java",
-            "javac", "jq", "make", "node", "npm", "npx", "pip", "pip3", "pnpm", "python",
+            "glab", "javac", "jq", "make", "node", "npm", "npx", "pip", "pip3", "pnpm", "python",
             "python3", "rg", "rm", "rustc", "rustup", "sh", "sqlite3", "tar", "uv", "wget", "yarn",
             "zsh",
         ];
@@ -425,8 +425,11 @@ fn program_tier(words: &[&str], lower: &str) -> RiskTier {
     if is_install(prog, effective) {
         return RiskTier::High;
     }
-    if prog == "gh" {
-        return gh_tier(effective);
+    if matches!(prog, "gh" | "glab") {
+        return forge_cli_tier(prog, &effective[1..]);
+    }
+    if prog == "plutil" && plutil_discards_conversion(&effective[1..]) {
+        return RiskTier::ReadOnly;
     }
 
     // `find` that mutates (`-delete`) or spawns commands (`-exec …`) is not a
@@ -994,14 +997,85 @@ pub(crate) fn git_subcommand<'a>(words: &[&'a str]) -> Option<&'a str> {
     None
 }
 
-fn gh_tier(words: &[&str]) -> RiskTier {
-    if matches!(words.get(1), Some(&"--version" | &"version")) {
-        return RiskTier::ReadOnly;
+fn forge_cli_tier(program: &str, args: &[&str]) -> RiskTier {
+    let reveals_token =
+        program == "gh" && matches!(args, ["auth", "status", flags @ ..] if flags.contains(&"-t"));
+    let has_effect_flag = args.iter().any(|arg| {
+        matches!(*arg, "-w" | "--web" | "--show-token")
+            || arg.starts_with("--web=")
+            || arg.starts_with("--show-token=")
+    });
+    if has_effect_flag || reveals_token {
+        return RiskTier::High;
     }
-    // `gh` usually crosses the network and PR subcommands can publish project
-    // state or mutate GitHub state. Keep it out of Balanced auto-approval unless
-    // a narrower shape is proven safe and tested.
-    RiskTier::High
+    match (program, args) {
+        (_, ["--version" | "version", ..] | ["auth", "status", ..])
+        | ("gh", ["status", ..])
+        | (
+            "gh",
+            [
+                "issue" | "pr" | "repo" | "release" | "workflow" | "run" | "label" | "milestone",
+                "list" | "view" | "status",
+                ..,
+            ],
+        )
+        | (
+            "glab",
+            [
+                "issue" | "mr" | "repo" | "release" | "ci" | "pipeline" | "job" | "label"
+                | "milestone",
+                "list" | "view" | "status",
+                ..,
+            ],
+        ) => RiskTier::ReadOnly,
+        (_, ["api", rest @ ..]) if forge_api_is_get(rest) => RiskTier::ReadOnly,
+        _ => RiskTier::High,
+    }
+}
+
+fn forge_api_is_get(mut args: &[&str]) -> bool {
+    let mut endpoint_seen = false;
+    let mut explicit_get = false;
+    let mut fields = false;
+    while let Some((arg, rest)) = args.split_first() {
+        args = rest;
+        match *arg {
+            "-x" | "--method" => {
+                let Some(("get", rest)) = args.split_first().map(|(value, rest)| (*value, rest))
+                else {
+                    return false;
+                };
+                args = rest;
+                explicit_get = true;
+            }
+            "--method=get" | "-xget" => explicit_get = true,
+            "--paginate" | "--include" | "-i" | "--silent" => {}
+            "-f" | "--field" | "--raw-field" => {
+                let Some((value, rest)) = args.split_first() else {
+                    return false;
+                };
+                if value.starts_with('-') || value.contains('@') {
+                    return false;
+                }
+                args = rest;
+                fields = true;
+            }
+            "graphql" => return false,
+            other if !other.starts_with('-') && !endpoint_seen && !other.contains("://") => {
+                endpoint_seen = true
+            }
+            _ => return false,
+        }
+    }
+    endpoint_seen && (!fields || explicit_get)
+}
+
+fn plutil_discards_conversion(args: &[&str]) -> bool {
+    matches!(
+        args,
+        ["-convert", "json" | "xml1" | "binary1", "-o", "/dev/null", inputs @ ..]
+            if !inputs.is_empty() && inputs.iter().all(|input| !input.starts_with('-'))
+    )
 }
 
 /// Catastrophic / irreversible command shapes, matched on the parsed program and
@@ -1049,11 +1123,23 @@ fn git_tier(sub: Option<&str>, words: &[&str]) -> Option<RiskTier> {
     let non_flag_args = after.iter().filter(|word| !word.starts_with('-')).count();
     let has_any = |flags: &[&str]| after.iter().any(|word| flags.contains(word));
 
+    if matches!(sub, "fetch" | "ls-remote")
+        && (words[1..position]
+            .iter()
+            .any(|arg| arg.starts_with("-c") || arg.starts_with("--config-env"))
+            || after.iter().any(|arg| {
+                arg.starts_with("--upload-pack")
+                    || arg.starts_with("ext::")
+                    || arg.starts_with("-u")
+            }))
+    {
+        return Some(RiskTier::High);
+    }
     let tier = match sub {
         // Pure queries.
         "status" | "log" | "diff" | "show" | "blame" | "shortlog" | "describe" | "ls-files"
         | "rev-parse" | "grep" | "reflog" | "cat-file" | "whatchanged" | "cherry"
-        | "count-objects" | "name-rev" | "merge-base" => RiskTier::ReadOnly,
+        | "count-objects" | "name-rev" | "merge-base" | "ls-remote" => RiskTier::ReadOnly,
         // Listing is a query; creation/rename is a local, reversible ref edit.
         // (`branch -d` was already escalated by `is_destructive_shape`.)
         "branch" => {
@@ -1766,7 +1852,7 @@ mod tests {
         assert_eq!(tier("git commit -m wip"), RiskTier::Medium);
         assert_eq!(tier("rm file.txt"), RiskTier::High);
         assert_eq!(tier("git push origin main"), RiskTier::High);
-        assert_eq!(tier("gh pr view --comments"), RiskTier::High);
+        assert_eq!(tier("gh pr view --comments"), RiskTier::ReadOnly);
         assert_eq!(tier("gh pr create --fill"), RiskTier::High);
         assert_eq!(tier("npm install left-pad"), RiskTier::High);
         assert_eq!(tier("curl https://example.com"), RiskTier::High);
@@ -1821,6 +1907,11 @@ mod tests {
     #[test]
     fn git_history_and_config_mutations_are_medium() {
         assert_eq!(tier("git fetch origin"), RiskTier::Medium);
+        assert_eq!(tier("git ls-remote --heads origin"), RiskTier::ReadOnly);
+        assert_eq!(
+            tier("git ls-remote --upload-pack=/tmp/script origin"),
+            RiskTier::High
+        );
         assert_eq!(tier("git pull"), RiskTier::Medium);
         assert_eq!(tier("git merge main"), RiskTier::Medium);
         assert_eq!(tier("git rebase main"), RiskTier::Medium);
@@ -1930,6 +2021,31 @@ mod tests {
         assert_eq!(tier("git clean -fd"), RiskTier::Destructive);
         assert_eq!(tier("git checkout --force"), RiskTier::Destructive);
         assert_eq!(tier("git -C sub push --force"), RiskTier::Destructive);
+    }
+
+    #[test]
+    fn read_only_forge_queries_and_discarded_plist_conversions_are_classified() {
+        for command in [
+            "gh release view v0.7.5",
+            "glab ci list",
+            "glab api projects/123/issues --paginate",
+            "glab api projects/123/issues -X GET -f state=opened",
+            "plutil -convert json -o /dev/null config.plist",
+            "plutil -convert json -o /dev/null /tmp/config.plist",
+        ] {
+            assert_eq!(tier(command), RiskTier::ReadOnly, "{command}");
+        }
+        for command in [
+            "gh release view --web",
+            "glab api projects/123/issues --method=DELETE",
+            "glab api projects/123/issues -f title=draft",
+            "glab api projects/123/issues -X GET -F notes=@.env",
+            "gh auth status --show-token",
+            "gh auth status -t",
+            "plutil -convert json -o /tmp/config.json config.plist",
+        ] {
+            assert!(tier(command) >= RiskTier::High, "{command}");
+        }
     }
 
     #[test]
