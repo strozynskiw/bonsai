@@ -2,10 +2,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Format the local civil date using the host's configured time zone.
 pub(crate) fn local_date_label() -> String {
-    format_local_date(&jiff::Zoned::now())
+    format_local_date(&jiff::ZonedDateTime::now())
 }
 
-fn format_local_date(local: &jiff::Zoned) -> String {
+fn format_local_date(local: &jiff::ZonedDateTime) -> String {
     let zone = local.time_zone().iana_name().unwrap_or("local time");
     format!("{} ({zone})", local.date())
 }
@@ -94,11 +94,14 @@ mod tests {
         let afternoon = "2026-12-06T16:00:00Z".parse::<jiff::Timestamp>().unwrap();
         let before = "2026-12-06T22:59:00Z".parse::<jiff::Timestamp>().unwrap();
         let after = "2026-12-06T23:00:00Z".parse::<jiff::Timestamp>().unwrap();
-        let label = format_local_date(&before.to_zoned(tz.clone()));
-        assert_eq!(label, format_local_date(&afternoon.to_zoned(tz.clone())));
+        let label = format_local_date(&before.to_zoned_datetime(tz.clone()));
+        assert_eq!(
+            label,
+            format_local_date(&afternoon.to_zoned_datetime(tz.clone()))
+        );
         assert_eq!(label, "2026-12-06 (Europe/Warsaw)");
         assert_eq!(
-            format_local_date(&after.to_zoned(tz)),
+            format_local_date(&after.to_zoned_datetime(tz)),
             "2026-12-07 (Europe/Warsaw)"
         );
     }

@@ -1,114 +1,58 @@
-# Local patch of model2vec-rs 0.2.1: its upstream `fancy-regex` feature also
-# activates tokenizers/progressbar, pulling unmaintained number_prefix. Remove
-# this patch once https://github.com/MinishLab/model2vec-rs separates the features.
+# Local patch of model2vec-rs 0.6.0: use current tokenizers/safetensors,
+# and avoid progressbar's unmaintained number_prefix dependency. Bonsai owns
+# downloads and enables only fancy-regex; upstream's optional hub/CLI stay inert.
 
 [package]
-edition = "2021"
-name = "model2vec-rs"
-version = "0.2.1"
-authors = [
-    "Thomas van Dongen <thomas123@live.nl>",
-    "Stéphan Tulkens <stephantul@gmail.com>",
-]
-build = false
-exclude = [
-    "tests/*",
-    "assets/*",
-    "local/*",
-]
-autolib = false
-autobins = false
-autoexamples = false
-autotests = false
 autobenches = false
+autotests = false
+autoexamples = false
+name = "model2vec-rs"
+version = "0.6.0"
+edition = "2024"
+rust-version = "1.88"
 description = "Official Rust Implementation of Model2Vec"
-homepage = "https://github.com/MinishLab/model2vec-rs"
 readme = "README.md"
-keywords = [
-    "embeddings",
-    "model2vec",
-    "nlp",
-    "rust",
-]
-categories = [
-    "science",
-    "text-processing",
-]
 license-file = "LICENSE"
+authors = ["Thomas van Dongen <thomasvdongen@proton.me>", "Stéphan Tulkens <stephantul@gmail.com>"]
+homepage = "https://github.com/MinishLab/model2vec-rs"
 repository = "https://github.com/MinishLab/model2vec-rs"
+keywords = ["embeddings", "model2vec", "nlp", "rust"]
+categories = ["science", "text-processing"]
+
+exclude = ["tests/*", "assets/*", "local/*", "python/*"]
 
 [features]
-default = [
-    "onig",
-    "hf-hub",
-]
-fancy-regex = [
-    "tokenizers/fancy-regex",
-    "tokenizers/esaxx_fast",
-]
-hf-hub = [
-    "dep:hf-hub",
-    "dep:ureq",
-]
-local-only = []
-onig = [
-    "tokenizers/onig",
-    "tokenizers/esaxx_fast",
-]
-wasm = [
-    "local-only",
-    "tokenizers/unstable_wasm",
-]
+default      = ["onig", "hf-hub"]
+cli          = ["dep:clap"]
+hf-hub       = ["dep:hf-hub", "dep:ureq"]
+local-only   = []
+onig         = ["tokenizers/onig",
+                "tokenizers/esaxx_fast"]
 
-[lib]
-name = "model2vec_rs"
-path = "src/lib.rs"
+fancy-regex  = ["tokenizers/fancy-regex",
+                "tokenizers/esaxx_fast"]
+wasm         = ["local-only",
+                "tokenizers/unstable_wasm"]
+
+[dependencies]
+tokenizers = { version = "0.23.2", default-features = false }
+safetensors = "0.8.0"
+hf-hub = { version = "0.4", default-features = false, features = ["ureq"], optional = true }
+ureq = { version = "2", optional = true }
+clap = { version = "4.0", features = ["derive"], optional = true }
+anyhow = "1.0"
+serde_json = { version = "1.0", features = ["raw_value"] }
+serde = { version = "1.0", features = ["derive"] }
+half = "2.0"
+unicode-normalization-alignments = "0.1"
+unicode_categories = "0.1"
+
+[dev-dependencies]
+approx = "0.5"
+serde_json = "1.0"
+tempfile = "3"
 
 [[bin]]
 name = "model2vec-rs"
 path = "src/main.rs"
-
-[dependencies.anyhow]
-version = "1.0"
-
-[dependencies.clap]
-version = "4.0"
-features = ["derive"]
-
-[dependencies.half]
-version = "2.0"
-
-[dependencies.hf-hub]
-version = "0.4"
-features = ["ureq"]
-optional = true
-default-features = false
-
-[dependencies.ndarray]
-version = "0.15"
-
-[dependencies.safetensors]
-version = "0.5"
-
-[dependencies.serde]
-version = "1.0"
-
-[dependencies.serde_json]
-version = "1.0"
-
-[dependencies.tokenizers]
-version = "0.23"
-default-features = false
-
-[dependencies.ureq]
-version = "2"
-optional = true
-
-[dev-dependencies.approx]
-version = "0.5"
-
-[dev-dependencies.serde_json]
-version = "1.0"
-
-[dev-dependencies.tempfile]
-version = "3"
+required-features = ["cli"]

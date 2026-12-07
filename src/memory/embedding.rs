@@ -201,6 +201,41 @@ mod model2vec {
         }
         Ok(())
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[tokio::test]
+        async fn cached_model_loads_and_encodes_known_vectors_without_downloads() {
+            let dir = tempfile::tempdir().unwrap();
+            let tokenizer = serde_json::json!({"version":"1.0","truncation":null,"padding":null,
+                "added_tokens":[],"normalizer":null,"pre_tokenizer":{"type":"Whitespace"},
+                "post_processor":null,"decoder":null,
+                "model":{"type":"WordLevel","vocab":{"[UNK]":0,"hello":1,"world":2},"unk_token":"[UNK]"}});
+            std::fs::write(dir.path().join("tokenizer.json"), tokenizer.to_string()).unwrap();
+            std::fs::write(dir.path().join("config.json"), r#"{"normalize":true}"#).unwrap();
+            let mut header = serde_json::json!({"embeddings":{"dtype":"F32","shape":[3,2],"data_offsets":[0,24]}}).to_string();
+            while !header.len().is_multiple_of(8) {
+                header.push(' ');
+            }
+            let mut tensor = (header.len() as u64).to_le_bytes().to_vec();
+            tensor.extend_from_slice(header.as_bytes());
+            for value in [0.0_f32, 0.0, 1.0, 0.0, 0.0, 1.0] {
+                tensor.extend_from_slice(&value.to_le_bytes());
+            }
+            std::fs::write(dir.path().join("model.safetensors"), tensor).unwrap();
+            let model = load(dir.path()).await.unwrap();
+            let vectors = model.encode(&["hello".into(), "hello world".into()]);
+            assert_eq!(vectors[0], vec![1.0, 0.0]);
+            let expected = 1.0_f32 / 2.0_f32.sqrt();
+            assert!(
+                vectors[1]
+                    .iter()
+                    .all(|value| (value - expected).abs() < 0.00001)
+            );
+        }
+    }
 }
 
 #[cfg(test)]
