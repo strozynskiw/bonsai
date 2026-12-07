@@ -270,6 +270,66 @@ async fn worktree_work_survives_reloads_and_lands_only_when_safe() {
 }
 
 #[tokio::test]
+async fn preview_shows_the_change_and_conflicts_without_landing() {
+    use crate::recovery::MergeOutlook;
+    let f = PoolFixture::new(3).await;
+    let (main, side) = (f.session().await, f.session().await);
+    f.resume(main).await.unwrap();
+    f.start(main).await;
+    f.resume(side).await.unwrap();
+    let side_tree = f.pool.worktree(side).unwrap();
+    std::fs::write(side_tree.join("tracked.txt"), "from the side\n").unwrap();
+    std::fs::write(side_tree.join("new.txt"), "added\n").unwrap();
+
+    // While the agent could still be working: the diff, and a clean merge.
+    let preview = f.pool.preview(side).await.unwrap();
+    assert_eq!(preview.merge, MergeOutlook::Clean);
+    let mut paths: Vec<_> = preview.files.iter().map(|d| d.path.as_str()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["new.txt", "tracked.txt"]);
+    let tracked = preview
+        .files
+        .iter()
+        .find(|d| d.path == "tracked.txt")
+        .unwrap();
+    assert_eq!((tracked.added_lines, tracked.removed_lines), (1, 1));
+    assert!(preview.omitted.is_empty());
+
+    // The checkout edits the same line: a merge would conflict there.
+    std::fs::write(f.repo.join("tracked.txt"), "from the checkout\n").unwrap();
+    // Two clients asking at once both get an answer.
+    let (preview, again) = tokio::join!(f.pool.preview(side), f.pool.preview(side));
+    let (preview, again) = (preview.unwrap(), again.unwrap());
+    assert_eq!(
+        preview.merge,
+        MergeOutlook::Conflicts(vec!["tracked.txt".to_string()])
+    );
+    assert_eq!(again.merge, preview.merge);
+    // Previewing changed nothing: the worktree is still live and unlanded.
+    assert_eq!(f.pool.worktree(side).unwrap(), side_tree);
+    assert!(side_tree.join("new.txt").exists());
+
+    // The real merge still refuses and leaves the checkout as it was.
+    f.finish_all(&[main]).await;
+    assert!(matches!(
+        f.pool.land(side, Landing::Merge).await,
+        Err(PoolError::Failed(_))
+    ));
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("tracked.txt")).unwrap(),
+        "from the checkout\n"
+    );
+    assert!(!f.repo.join("new.txt").exists());
+
+    // A session without a worktree has nothing to preview.
+    assert!(matches!(
+        f.pool.preview(main).await,
+        Err(PoolError::NoWorktree)
+    ));
+    f.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn keep_saves_a_worktree_as_a_branch() {
     let f = PoolFixture::new(3).await;
     let (main, side) = (f.session().await, f.session().await);

@@ -785,6 +785,9 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             json!({"session_id":session,"state":"unloaded","pending":[],"transcript":saved.transcript.iter().skip(start).take(limit).collect::<Vec<_>>(),"total":saved.transcript.len(),"offset":start,"plan":saved.plan,"todos":saved.todos,"goal":goal,"goal_elapsed_ms":goal_elapsed_ms,"usage":{"prompt_tokens":saved.summary.prompt_token_count,"completion_tokens":saved.summary.completion_token_count,"cost_micros":crate::storage::decode_cost_micros(saved.summary.cost_micros)}}),
         ));
     }
+    if parts.len() == 3 && parts[2] == "worktree" && method == Method::GET {
+        return worktree_preview(api, sid).await;
+    }
     if parts.len() == 3 && parts[2] == "goal" && method == Method::GET {
         let goal = api
             .0
@@ -1045,6 +1048,37 @@ fn pool_failure(error: PoolError) -> Failure {
             PoolError::Failed(_) => "resume_conflict",
         },
     )
+}
+
+/// `GET /sessions/{id}/worktree`: the worktree's change against its
+/// baseline and a dry-run merge status against the checkout as it is now.
+async fn worktree_preview(api: &Api, sid: SessionId) -> Result<axum::response::Response> {
+    let preview = match api.0.pool.preview(sid).await {
+        Ok(preview) => preview,
+        Err(PoolError::NoWorktree) => return Err(Failure(StatusCode::NOT_FOUND, "no_worktree")),
+        Err(error) => {
+            tracing::warn!(error = ?error, "worktree preview failed");
+            return Err(Failure(StatusCode::CONFLICT, "worktree_failed"));
+        }
+    };
+    let files: Vec<_> = preview
+        .files
+        .into_iter()
+        .map(|mut diff| {
+            diff.redact_secrets();
+            diff
+        })
+        .collect();
+    let conflicts = match &preview.merge {
+        crate::recovery::MergeOutlook::Conflicts(files) => files.clone(),
+        _ => Vec::new(),
+    };
+    Ok(response(json!({
+        "session_id": sid.as_i64(),
+        "merge": {"status": preview.merge.as_str(), "conflicts": conflicts},
+        "files": files,
+        "omitted": preview.omitted,
+    })))
 }
 
 /// Each listed session's worktree that still holds unlanded work.

@@ -874,15 +874,45 @@ async fn three_way_result(
     current_tree: &str,
     result_ref: &str,
 ) -> Result<String> {
+    let result_tree = run_git_stdout(
+        &point.repository_path,
+        &["rev-parse", &format!("{result_ref}^{{tree}}")],
+    )
+    .await?;
+    match merge_tree(point, current_tree, &result_tree).await? {
+        MergeTree::Merged(tree) => Ok(tree),
+        MergeTree::Conflicts(conflicts) => anyhow::bail!(
+            "Recovery {} conflicts with changes made to the source since it started ({}). Nothing was applied; use `bonsai recovery keep {}` and resolve the branch manually.",
+            point.id,
+            if conflicts.is_empty() {
+                "conflicting changes".to_string()
+            } else {
+                conflicts.join(", ")
+            },
+            point.id
+        ),
+    }
+}
+
+/// What `git merge-tree` made of the run's result on the source's tree.
+enum MergeTree {
+    /// A clean merge: the merged tree id.
+    Merged(String),
+    /// Files both sides changed incompatibly (may be empty when Git names none).
+    Conflicts(Vec<String>),
+}
+
+/// Merges `result_tree` onto `current_tree` with the run's baseline as the
+/// base. Writes only objects; no ref, index or working tree changes.
+async fn merge_tree(
+    point: &RecoveryPoint,
+    current_tree: &str,
+    result_tree: &str,
+) -> Result<MergeTree> {
     let repository = &point.repository_path;
     let baseline_tree = run_git_stdout(
         repository,
         &["rev-parse", &format!("{}^{{tree}}", point.baseline_ref)],
-    )
-    .await?;
-    let result_tree = run_git_stdout(
-        repository,
-        &["rev-parse", &format!("{result_ref}^{{tree}}")],
     )
     .await?;
     let output = git_output(
@@ -893,7 +923,7 @@ async fn three_way_result(
             "--name-only",
             &format!("--merge-base={baseline_tree}"),
             current_tree,
-            &result_tree,
+            result_tree,
         ]
         .into_iter()
         .map(OsString::from),
@@ -905,25 +935,175 @@ async fn three_way_result(
     let mut lines = stdout.lines();
     let merged_tree = lines.next().unwrap_or_default().trim().to_string();
     match output.status.code() {
-        Some(0) if !merged_tree.is_empty() => Ok(merged_tree),
-        Some(1) => {
-            let conflicts: Vec<&str> = lines.take_while(|line| !line.is_empty()).collect();
-            anyhow::bail!(
-                "Recovery {} conflicts with changes made to the source since it started ({}). Nothing was applied; use `bonsai recovery keep {}` and resolve the branch manually.",
-                point.id,
-                if conflicts.is_empty() {
-                    "conflicting changes".to_string()
-                } else {
-                    conflicts.join(", ")
-                },
-                point.id
-            )
-        }
+        Some(0) if !merged_tree.is_empty() => Ok(MergeTree::Merged(merged_tree)),
+        Some(1) => Ok(MergeTree::Conflicts(
+            lines
+                .take_while(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect(),
+        )),
         _ => {
             ensure_git_success(&output)?;
             anyhow::bail!("git merge-tree returned no tree for recovery {}", point.id)
         }
     }
+}
+
+/// How a merge of a worktree's result would land on the source right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MergeOutlook {
+    /// The source still holds the run's baseline: the change applies as is.
+    Clean,
+    /// The source moved on, but the change merges three-way without conflict.
+    ThreeWay,
+    /// The source already holds the run's result.
+    Applied,
+    /// Merging would conflict in these files; a merge applies nothing.
+    Conflicts(Vec<String>),
+}
+
+impl MergeOutlook {
+    /// The wire name of the outlook.
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::ThreeWay => "three_way",
+            Self::Applied => "applied",
+            Self::Conflicts(_) => "conflicts",
+        }
+    }
+}
+
+/// What landing a worktree would do, without doing it: the run's change as
+/// per-file diffs, and how a merge would go against the source as it is now.
+#[derive(Debug, Clone)]
+pub(crate) struct WorktreePreview {
+    pub files: Vec<crate::diff::FileDiff>,
+    /// Changed files listed without content: binary, too large, or past the
+    /// file cap.
+    pub omitted: Vec<ChangedFile>,
+    pub merge: MergeOutlook,
+}
+
+/// Files shown with content in a preview; the rest are listed by name.
+const PREVIEW_MAX_FILES: usize = 200;
+/// Larger blobs are listed by name only.
+const PREVIEW_MAX_BLOB_BYTES: usize = 512 * 1024;
+
+/// Previews landing the worktree of recovery `id`.
+///
+/// Reads only: the worktree and the source are snapshotted into tree
+/// objects through private indexes. No ref, index, state or file changes, so
+/// a preview can run while the agent works and never races a real landing.
+///
+/// # Errors
+///
+/// Fails when the point has no worktree or result to show, or Git fails.
+pub(crate) async fn preview(storage: &Storage, id: &RecoveryId) -> Result<WorktreePreview> {
+    // Each preview gets its own private indexes: two clients can ask at once.
+    static PREVIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let call = PREVIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let point = storage.recovery_point(id).await?;
+    let repository = &point.repository_path;
+    let live_worktree = point.worktree_path.as_deref().filter(|path| {
+        path.is_dir() && matches!(point.state, RecoveryState::Active | RecoveryState::Failed)
+    });
+    let result_tree = match (live_worktree, point.result_ref.as_deref()) {
+        (Some(worktree), _) => {
+            let index =
+                managed_index_path(storage.home_dir(), id, &format!("preview-result-{call}"));
+            snapshot_tree(worktree, &index).await?
+        }
+        (None, Some(result_ref)) => {
+            run_git_stdout(
+                repository,
+                &["rev-parse", &format!("{result_ref}^{{tree}}")],
+            )
+            .await?
+        }
+        (None, None) => anyhow::bail!("Recovery {id} has no worktree or result to preview"),
+    };
+    let baseline_tree = run_git_stdout(
+        repository,
+        &["rev-parse", &format!("{}^{{tree}}", point.baseline_ref)],
+    )
+    .await?;
+    let changed = changed_files_between(repository, &baseline_tree, Some(&result_tree)).await?;
+    let mut files = Vec::new();
+    let mut omitted = Vec::new();
+    for file in changed {
+        if files.len() >= PREVIEW_MAX_FILES {
+            omitted.push(file);
+            continue;
+        }
+        let old = match file.kind {
+            ChangeKind::Added => None,
+            _ => blob_text(repository, &baseline_tree, &file.path).await?,
+        };
+        let new = match file.kind {
+            ChangeKind::Deleted => None,
+            _ => blob_text(repository, &result_tree, &file.path).await?,
+        };
+        // A side that exists but has no text (binary or too large) lists
+        // the file without content.
+        let diff = match (file.kind, old, new) {
+            (ChangeKind::Added, None, Some(new)) => {
+                crate::diff::build_file_diff(file.path.clone(), None, &new)
+            }
+            (ChangeKind::Deleted, Some(old), None) => {
+                crate::diff::build_deleted_file_diff(file.path.clone(), &old)
+            }
+            (ChangeKind::Modified, Some(old), Some(new)) => {
+                crate::diff::build_file_diff(file.path.clone(), Some(&old), &new)
+            }
+            _ => {
+                omitted.push(file);
+                continue;
+            }
+        };
+        files.push(diff);
+    }
+    let index = managed_index_path(storage.home_dir(), id, &format!("preview-source-{call}"));
+    let current_tree = snapshot_tree(repository, &index).await?;
+    let merge = if current_tree == baseline_tree {
+        MergeOutlook::Clean
+    } else if current_tree == result_tree {
+        MergeOutlook::Applied
+    } else {
+        match merge_tree(&point, &current_tree, &result_tree).await? {
+            MergeTree::Merged(_) => MergeOutlook::ThreeWay,
+            MergeTree::Conflicts(files) => MergeOutlook::Conflicts(files),
+        }
+    };
+    Ok(WorktreePreview {
+        files,
+        omitted,
+        merge,
+    })
+}
+
+/// A file's text in `tree`, or None when it is binary or too large to show.
+async fn blob_text(repository: &Path, tree: &str, path: &str) -> Result<Option<String>> {
+    let object = format!("{tree}:{path}");
+    let size: usize = run_git_stdout(repository, &["cat-file", "-s", &object])
+        .await?
+        .parse()
+        .context("git cat-file -s returned no size")?;
+    if size > PREVIEW_MAX_BLOB_BYTES {
+        return Ok(None);
+    }
+    let bytes = run_git_bytes(
+        repository,
+        ["cat-file", "blob", &object]
+            .into_iter()
+            .map(OsString::from),
+        &[],
+    )
+    .await?;
+    if bytes.contains(&0) {
+        return Ok(None);
+    }
+    Ok(String::from_utf8(bytes).ok())
 }
 
 /// Saves the captured result as a branch and removes the worktree.

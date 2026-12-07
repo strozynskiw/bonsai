@@ -20,7 +20,7 @@ Build, run and verify with the `verifier-web` skill
 | --- | --- | --- | --- | --- |
 | 0 | ~~[Unknown cost shows as a negative amount](#0-unknown-cost-shows-as-a-negative-amount)~~ (done) | server, ui | S | — |
 | 1 | [Continue a busy-checkout session in its own worktree](#1-continue-a-busy-checkout-session-in-its-own-worktree) | server, ui | M | P1 |
-| 2 | [Preview a worktree before landing it](#2-preview-a-worktree-before-landing-it) | server, ui | M | P1 |
+| 2 | ~~[Preview a worktree before landing it](#2-preview-a-worktree-before-landing-it)~~ (done) | server, ui | M | — |
 | 3 | ~~[Run the UI checks in CI](#3-run-the-ui-checks-in-ci)~~ (done: `web-ui` job) | ci | S | — |
 | 4 | [Check the embedded module graph in a test](#4-check-the-embedded-module-graph-in-a-test) | server | S | P1 |
 | 5 | [Investigate "Completion report · failed" on read-only answers](#5-investigate-completion-report--failed-on-read-only-answers) | agent | S | P1 |
@@ -100,6 +100,11 @@ user cannot keep talking to it, even with free agent slots.
   with " · worktree".
 
 ## 2. Preview a worktree before landing it
+
+**Done:** `GET /sessions/{id}/worktree` returns the worktree's diff and a
+dry-run merge status; the review view shows it with Merge / Keep branch /
+Discard (Merge off on conflicts, files listed), and Mission control's
+landing row gains Review.
 
 **Why:** Merge, Keep branch and Discard act blind. The user cannot see what
 an agent changed in its worktree before merging. A merge that conflicts is

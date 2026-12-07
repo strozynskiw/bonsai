@@ -178,11 +178,11 @@ function render() {
   // Rebuild the side panels only when what they show changed, so streaming
   // does not churn their DOM (and screen readers) on every frame.
   const contextKey = s
-    ? JSON.stringify([s.id, s.state, s.goal, s.goalElapsedMs, s.todos, s.usage, [...s.files]])
+    ? JSON.stringify([s.id, s.state, s.goal, s.goalElapsedMs, s.todos, s.usage, [...s.files], !!summary?.worktree])
     : '';
   if (contextKey !== state.contextKey) {
     state.contextKey = contextKey;
-    renderContext(dom, s, { goal: goalAction, editGoal, startWorking, review: openReview });
+    renderContext(dom, s, { goal: goalAction, editGoal, startWorking, review: openReview }, { worktree: !!summary?.worktree });
   }
   syncGoalTimer(s);
   // Prompt cards and the status line shrink the transcript too: re-pin
@@ -191,7 +191,7 @@ function render() {
   dom.shell.classList.toggle('reviewing', state.reviewing && !!s);
   dom.review.hidden = !(state.reviewing && s);
   syncUrl();
-  if (state.reviewing && s) review.render(s, sessionTitle(summary ?? { id: s.id }));
+  if (state.reviewing && s) review.render(s, sessionTitle(summary ?? { id: s.id }), summary);
 }
 
 /** "today: 3 agents · $1.20" for Mission control's top bar. */
@@ -220,6 +220,8 @@ const review = new ReviewView(dom.review, {
     if (state.session?.id === s.id) flashHint('Queued on Mission control');
     return true;
   },
+  preview: (id) => state.api.worktree(id),
+  land: (id, action) => landWorktree(id, action),
   close: () => closeReview(),
   rerender: () => schedule(),
 });
@@ -834,6 +836,11 @@ const mission = new MissionView(dom.mission, {
     pumpQueue();
   },
   land: (id, action) => landWorktree(id, action),
+  // The worktree's diff and merge status before landing it.
+  review: (id) =>
+    select(id)
+      .then(() => state.session?.id === id && openReview(null))
+      .catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
   rerender: () => schedule(),
   mac: MAC,
 });

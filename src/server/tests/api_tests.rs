@@ -670,6 +670,18 @@ async fn listing_reports_the_agent_limit_and_worktree_landing_is_checked() {
     assert_eq!(none.status(), StatusCode::CONFLICT);
     let body: Value = none.json().await.unwrap();
     assert_eq!(body["error"]["code"], json!("no_worktree"));
+    // The preview is a read: a session reader may ask, and a session in the
+    // checkout has nothing to preview.
+    let preview = h
+        .client
+        .get(format!("{}{path}", h.url))
+        .bearer_auth(h.token(&["read"], vec![h.f.id.as_i64()], 3600).await)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preview.status(), StatusCode::NOT_FOUND);
+    let body: Value = preview.json().await.unwrap();
+    assert_eq!(body["error"]["code"], json!("no_worktree"));
     h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 

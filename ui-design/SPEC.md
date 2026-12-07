@@ -811,7 +811,7 @@ and structured commands from the contract.
 | G10 | Plan selection comments → planner revision | Plan canvas | Structured input like G7 |
 | G11 | Hub-level budget and concurrency cap | Mission control, New agent | Enforced before spawn and on usage events |
 | G12 | Peer sessions (TUI) visible to the hub, read-only | Sidebar | From the peers registry |
-| G13 | Cross-worktree conflict detection | Review | Surface at review time |
+| G13 | Cross-worktree conflict detection | Review | Done: `GET /sessions/{id}/worktree` dry-runs the merge; Review disables Merge and lists the files |
 
 ---
 

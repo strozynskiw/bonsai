@@ -146,6 +146,8 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .button.quiet { border: 0; color: var(--muted); }
 .button.quiet:hover:not(:disabled) { color: var(--text); }
 .button:disabled { opacity: .5; cursor: default; }
+/* A dimmed accent still reads as the action to take; show it inert. */
+.button.primary:disabled { opacity: 1; background: var(--surface-active); color: var(--meta); }
 :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 
 .context { border-left: 1px solid var(--hairline); padding: 22px 20px; display: flex; flex-direction: column; gap: 26px; overflow-y: auto; }
@@ -349,9 +351,20 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .report-list .v.ok { color: var(--accent); }
 .report-list .v.warn { color: var(--attention); }
 .report .caveat { color: var(--muted); font-size: 12.5px; margin: 8px 0 0; }
+.review-file.omitted { cursor: default; color: var(--meta); }
+.review-landing .land-status { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+.review-landing .land-status.ok { color: var(--accent); }
+.review-landing .land-status.warn { color: var(--attention); }
+.conflict-list { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 2px; font: 12.5px var(--mono); color: var(--text-2); }
+.land-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 @media (max-width: 1100px) {
   .review { grid-template-columns: 200px minmax(0, 1fr); }
   .review-side { display: none; }
+  /* Too narrow for the side column: the landing panel becomes a strip. */
+  .review:has(.review-landing) { grid-template-rows: 52px auto minmax(0, 1fr); }
+  .review:has(.review-landing) .review-side { display: flex; grid-column: 1 / -1; grid-row: 2; border-left: 0; border-bottom: 1px solid var(--hairline); padding: 12px 20px; }
+  .review-side > :not(.review-landing) { display: none; }
+  .review:has(.review-landing) .review-files, .review:has(.review-landing) .review-diff { grid-row: 3; }
 }
 @media (max-width: 760px) {
   .review { grid-column: 1; grid-row: 3; grid-template-columns: minmax(0, 1fr); }

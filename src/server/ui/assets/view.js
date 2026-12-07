@@ -482,7 +482,7 @@ function promptTarget(request) {
 }
 
 /** Goal, todos, usage and changed files in the context panel. */
-export function renderContext(dom, session, actions) {
+export function renderContext(dom, session, actions, { worktree = false } = {}) {
   const goal = session?.goal;
   const running = session?.state === 'running';
   const link = (label, onClick, className = '') => {
@@ -539,11 +539,11 @@ export function renderContext(dom, session, actions) {
           li.append(open);
           return li;
         })
-      : [el('li', 'meta', 'No changes yet.')]),
+      : [el('li', 'meta', worktree ? 'Changes wait in its worktree.' : 'No changes yet.')]),
   );
-  if (files.length) {
+  if (files.length || worktree) {
     const li = el('li', 'review-link');
-    li.append(link('Review changes', () => actions.review(null)));
+    li.append(link(worktree ? 'Review worktree' : 'Review changes', () => actions.review(null)));
     dom.files.append(li);
   }
 }

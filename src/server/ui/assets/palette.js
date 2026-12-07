@@ -36,7 +36,7 @@ export function buildCommands(ctx, act) {
   const s = ctx.session;
   if (s && !s.readOnly) {
     if (s.running && !s.stopping) commands.push({ id: 'stop', group: 'Run', label: 'Stop the run', detail: `${mod}.`, keywords: 'interrupt cancel halt', run: act.stop });
-    if (s.hasChanges) commands.push({ id: 'review', group: 'Run', label: 'Open review', detail: 'changed files', keywords: 'diff changes comments', run: act.review });
+    if (s.hasChanges || s.worktree) commands.push({ id: 'review', group: 'Run', label: 'Open review', detail: 'changed files', keywords: 'diff changes comments', run: act.review });
     commands.push({ id: 'focus', group: 'Run', label: 'Write a message', detail: `${mod}↵ sends`, keywords: 'composer focus prompt', run: act.focusMessage });
     const goal = s.goalState;
     commands.push({ id: 'goal-edit', group: 'Goal', label: goal ? 'Edit goal' : 'Set a goal', detail: goal ?? '', keywords: 'objective new', run: act.editGoal });

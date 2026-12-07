@@ -352,6 +352,11 @@ export class MissionView {
   #landing(id) {
     const row = el('div', 'card-land');
     const pending = this.landing.has(id);
+    const review = el('button', 'card-cancel', 'Review');
+    review.type = 'button';
+    review.title = 'See its changes and whether they merge cleanly';
+    review.addEventListener('click', () => this.hooks.review(id));
+    row.append(review);
     for (const [action, label, title] of [
       ['merge', 'Merge', 'Apply its changes to the checkout'],
       ['keep', 'Keep branch', 'Save its changes as a Git branch'],

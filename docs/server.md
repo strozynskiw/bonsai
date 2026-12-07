@@ -87,7 +87,8 @@ edit one checkout together:
   `POST /sessions/{id}/worktree` (or `bonsai recovery merge|keep|discard`).
   A merge applies the result to the checkout, three-way when the checkout has
   moved on, and refuses (applying nothing) on conflicts or while an agent
-  works in the checkout.
+  works in the checkout. `GET /sessions/{id}/worktree` shows the change and
+  how a merge would go without landing anything.
 - Loading never cancels work: only idle sessions are unloaded to make room;
   with every slot working, a load answers 409 `agents_busy`.
 
@@ -147,6 +148,7 @@ correlated to session/run/prompt and consumed once by the engine.
 | POST | `/sessions/{id}/goal` | `{request_id,action,objective?}`; set, pause, resume, or clear the goal |
 | POST | `/sessions/{id}/model` | `{request_id,provider_id,model}`; reloads the session on a model `GET /models` offers, only while idle (409 `session_busy`; `slot_busy` or `agents_busy` when it cannot load again yet, the new model then applying on its next load); a failed reload restores the old model (409 `model_switch_failed`) |
 | POST | `/sessions/{id}/resume` | `{request_id}`; claims/loads only, in the checkout or a worktree (see Parallel agents); 409 `slot_busy` while it must wait for the checkout, `agents_busy` while every slot works |
+| GET | `/sessions/{id}/worktree` | preview of landing, read-only (safe while the agent works): `{session_id, merge: {status, conflicts}, files, omitted}`; `files` are per-file diffs of the worktree (live, or its saved result) against its baseline, in the tool-diff format with secrets redacted; `omitted` lists `{path,added,removed,kind}` shown without content (binary, over 512 KiB, or past 200 files); `merge.status` is `clean` (the checkout still holds the baseline), `three_way`, `applied` (the checkout already holds the result) or `conflicts` with the conflicting paths, as a dry run against the checkout as it is now; 404 `no_worktree`, 409 `worktree_failed` |
 | POST | `/sessions/{id}/worktree` | `{request_id,action}` with `merge`, `keep` or `discard`; lands an idle session's worktree (`{message}`), unloading it first; 409 `session_busy`, `no_worktree`, `slot_busy` (a merge waits while an agent works in the checkout) or `worktree_failed` with Git's reason (a conflicting merge applies nothing) |
 | POST | `/sessions/{id}/messages` | `{request_id,text}` → 202 + run_id, acceptance not completion |
 | POST | `/sessions/{id}/interrupt` | `{request_id}`; cancellation requested, not yet stopped |

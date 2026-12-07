@@ -98,6 +98,15 @@ export class Api {
     return this.#call('POST', `/sessions/${id}/worktree`, { request_id: requestId(), action });
   }
 
+  /**
+   * A worktree's change against its baseline and how a merge would go now.
+   * @param {number} id
+   * @returns {Promise<{session_id: number, merge: {status: 'clean'|'three_way'|'applied'|'conflicts', conflicts: string[]}, files: any[], omitted: {path: string, added: number, removed: number, kind: string}[]}>}
+   */
+  worktree(id) {
+    return this.#call('GET', `/sessions/${id}/worktree`);
+  }
+
   /** @param {number} id */
   interrupt(id) {
     return this.#call('POST', `/sessions/${id}/interrupt`, { request_id: requestId() });

@@ -58,6 +58,61 @@ export function composeMessage(comments, from = null) {
   return lines.join('\n');
 }
 
+/**
+ * A worktree preview's files in the shape `collectChanges` returns: one
+ * edit per file, the whole change against the run's baseline.
+ * @param {{files?: any[]}|null} preview
+ */
+export function previewChanges(preview) {
+  const files = new Map();
+  for (const diff of preview?.files ?? []) {
+    if (!diff?.path) continue;
+    files.set(diff.path, { path: diff.path, added: diff.added_lines ?? 0, removed: diff.removed_lines ?? 0, edits: [{ key: `worktree:${diff.path}`, diff }] });
+  }
+  return files;
+}
+
+const MERGE_STATUS = {
+  clean: ['Merges cleanly into the checkout', 'ok'],
+  three_way: ['The checkout moved on; merges three-way without conflicts', 'ok'],
+  applied: ['The checkout already has these changes', 'ok'],
+  conflicts: ['Conflicts with the checkout', 'warn'],
+};
+
+/**
+ * What the landing buttons say and allow, from the latest preview. Merge is
+ * off while the preview is missing or names conflicts (it would apply
+ * nothing); every button is off while the agent works or a landing runs.
+ * @param {{preview: any, error: string}|null} worktree
+ * @param {{idle: boolean, busy: boolean}} state
+ */
+export function landingState(worktree, { idle, busy }) {
+  const merge = worktree?.preview?.merge ?? null;
+  const conflicts = merge?.status === 'conflicts' ? (merge.conflicts ?? []) : [];
+  let status;
+  if (merge) {
+    const [text, tone] = MERGE_STATUS[merge.status] ?? [`Merge status: ${merge.status}`, 'warn'];
+    status = { text: conflicts.length ? `${text} in ${conflicts.length} file${conflicts.length === 1 ? '' : 's'}` : text, tone };
+  } else if (worktree?.error) {
+    status = { text: `Could not check the merge: ${worktree.error}`, tone: 'warn' };
+  } else {
+    status = { text: 'Checking how a merge would go…', tone: '' };
+  }
+  const blocked = busy ? 'Landing…' : idle ? '' : 'Wait for the agent to finish';
+  const mergeWhy = !merge
+    ? 'Wait for the merge check'
+    : merge.status === 'conflicts'
+      ? 'A merge would conflict and apply nothing: keep the branch and merge it by hand, or discard'
+      : 'Apply its changes to the checkout';
+  return {
+    status,
+    conflicts,
+    merge: { disabled: !!blocked || !merge || merge.status === 'conflicts', title: blocked || mergeWhy },
+    keep: { disabled: !!blocked, title: blocked || 'Save its changes as a Git branch' },
+    discard: { disabled: !!blocked, title: blocked || 'Delete its worktree and changes' },
+  };
+}
+
 function storageKey(sessionId) {
   return `bonsai.review.${sessionId}`;
 }
@@ -85,7 +140,10 @@ function saveComments(sessionId, comments) {
  * rejects with the API error when the agent cannot take it.
  */
 export class ReviewView {
-  /** @param {HTMLElement} root @param {{send: (text: string) => Promise<void>, handoff: (comments: Comment[]) => Promise<boolean>, close: () => void, rerender: () => void}} actions */
+  /**
+   * @param {HTMLElement} root
+   * @param {{send: (text: string) => Promise<void>, handoff: (comments: Comment[]) => Promise<boolean>, preview: (id: number) => Promise<any>, land: (id: number, action: 'merge'|'keep'|'discard') => Promise<void>, close: () => void, rerender: () => void}} actions
+   */
   constructor(root, actions) {
     this.root = root;
     this.actions = actions;
@@ -97,6 +155,9 @@ export class ReviewView {
     this.error = '';
     this.busy = false;
     this.key = '';
+    /** The latest worktree preview; `sig` names what it was fetched for. @type {{sig: string, preview: any, error: string}|null} */
+    this.worktree = null;
+    this.landing = false;
   }
 
   open(sessionId, path = null) {
@@ -104,31 +165,91 @@ export class ReviewView {
       this.sessionId = sessionId;
       this.comments = loadComments(sessionId);
       this.composing = null;
+      this.worktree = null;
     }
     this.path = path;
     this.error = '';
     this.key = '';
+    // Fetch again on open: the checkout may have moved since the last look.
+    if (this.worktree) this.worktree.sig = '';
   }
 
-  /** Re-renders only when the change set or the review state changed. */
-  render(session, title) {
-    const files = collectChanges(session.items);
+  /**
+   * Re-renders only when the change set or the review state changed. A
+   * session with unlanded worktree work reviews the worktree's whole change
+   * against its baseline, with the landing buttons.
+   * @param {any} session @param {string} title @param {any} [summary] its list entry
+   */
+  render(session, title, summary = null) {
+    const edits = collectChanges(session.items);
+    const inWorktree = !!summary?.worktree;
+    if (inWorktree) this.syncWorktree(summary, edits);
+    const files = inWorktree ? previewChanges(this.worktree?.preview) : edits;
     if (!this.path || !files.has(this.path)) this.path = files.keys().next().value ?? null;
     const report = [...session.items].reverse().find((item) => item.kind === 'completion')?.report ?? null;
+    const idle = !!summary && !summary.working && !(summary.pending_interactions > 0);
     const key = JSON.stringify([
       title,
-      [...files.values()].map((f) => [f.path, f.edits.map((e) => e.key)]),
+      [...files.values()].map((f) => [f.path, f.edits.map((e) => e.key), f.added, f.removed]),
       report,
       this.comments,
       this.path,
       this.composing && [this.composing.anchor, this.composing.intent],
       this.error,
       this.busy,
+      inWorktree && [this.worktree?.preview?.merge, this.worktree?.preview?.omitted, this.worktree?.error, idle, this.landing],
     ]);
     if (key === this.key) return;
     this.key = key;
-    this.root.replaceChildren(this.header(title), this.fileList(files), this.diffPane(files), this.side(report));
+    const omitted = inWorktree ? (this.worktree?.preview?.omitted ?? []) : [];
+    this.root.replaceChildren(
+      this.header(title),
+      this.fileList(files, inWorktree, omitted),
+      this.diffPane(files, inWorktree),
+      this.side(report, inWorktree ? landingState(this.worktree, { idle, busy: this.landing }) : null),
+    );
     this.root.querySelector('.composer-box textarea')?.focus();
+  }
+
+  /**
+   * Fetches the preview again when the worktree, the agent's state or its
+   * edits changed since the last fetch; the old preview stays on screen.
+   */
+  syncWorktree(summary, edits) {
+    const sig = JSON.stringify([summary.id, summary.worktree?.id, summary.worktree?.state, !!summary.working, [...edits.values()].map((f) => f.edits.length)]);
+    if (this.worktree?.sig === sig) return;
+    const sessionId = this.sessionId;
+    this.worktree = { sig, preview: this.worktree?.preview ?? null, error: '' };
+    this.actions.preview(summary.id).then(
+      (preview) => {
+        if (this.sessionId !== sessionId || this.worktree?.sig !== sig) return;
+        this.worktree = { sig, preview, error: '' };
+        this.invalidate();
+        this.actions.rerender();
+      },
+      (e) => {
+        if (this.sessionId !== sessionId || this.worktree?.sig !== sig) return;
+        this.worktree = { sig, preview: null, error: e.code ?? e.message };
+        this.invalidate();
+        this.actions.rerender();
+      },
+    );
+  }
+
+  /** @param {'merge'|'keep'|'discard'} action */
+  async land(action) {
+    if (this.landing || this.sessionId == null) return;
+    this.landing = true;
+    this.invalidate();
+    this.actions.rerender();
+    try {
+      await this.actions.land(this.sessionId, action);
+    } finally {
+      this.landing = false;
+      if (this.worktree) this.worktree.sig = '';
+      this.invalidate();
+      this.actions.rerender();
+    }
   }
 
   invalidate() {
@@ -177,11 +298,12 @@ export class ReviewView {
     return head;
   }
 
-  fileList(files) {
+  fileList(files, inWorktree = false, omitted = []) {
     const nav = el('nav', 'review-files');
     nav.setAttribute('aria-label', 'Changed files');
-    nav.append(el('h2', 'label', 'Changed files'));
-    if (!files.size) nav.append(el('p', 'meta', 'This session has not changed any files yet.'));
+    nav.append(el('h2', 'label', inWorktree ? 'Changed in its worktree' : 'Changed files'));
+    if (inWorktree && !this.worktree?.preview && !this.worktree?.error) nav.append(el('p', 'meta', 'Loading the worktree’s changes…'));
+    else if (!files.size && !omitted.length) nav.append(el('p', 'meta', inWorktree ? 'Its worktree has no changes.' : 'This session has not changed any files yet.'));
     const list = el('ul');
     for (const file of files.values()) {
       const li = el('li');
@@ -200,15 +322,24 @@ export class ReviewView {
       li.append(button);
       list.append(li);
     }
+    // Binary, too large, or past the server's file cap: named, not shown.
+    for (const file of omitted) {
+      const li = el('li');
+      const row = el('div', 'review-file omitted');
+      row.append(el('span', 'path', file.path), el('span', 'count', file.kind === 'deleted' ? 'deleted' : 'no preview'));
+      row.title = `${file.path} · +${file.added} −${file.removed} · binary or too large to show`;
+      li.append(row);
+      list.append(li);
+    }
     nav.append(list);
     return nav;
   }
 
-  diffPane(files) {
+  diffPane(files, inWorktree = false) {
     const pane = el('section', 'review-diff');
     const file = this.path ? files.get(this.path) : null;
     if (!file) {
-      pane.append(el('div', 'empty', 'Nothing to review yet.'));
+      pane.append(el('div', 'empty', inWorktree && !this.worktree?.preview ? '' : 'Nothing to review yet.'));
       return pane;
     }
     const head = el('div', 'review-file-head');
@@ -381,8 +512,35 @@ export class ReviewView {
     }
   }
 
-  side(report) {
+  /** Worktree status and Merge / Keep branch / Discard (SPEC §5.3, G13). */
+  landingPanel(state) {
+    const section = el('section', 'review-landing');
+    section.append(el('h2', 'label', 'Worktree'));
+    const status = el('p', `land-status ${state.status.tone}`, state.status.text);
+    status.setAttribute('role', 'status');
+    section.append(status);
+    if (state.conflicts.length) {
+      const list = el('ul', 'conflict-list');
+      list.setAttribute('aria-label', 'Conflicting files');
+      for (const path of state.conflicts) list.append(el('li', 'path', path));
+      section.append(list);
+    }
+    const row = el('div', 'land-actions');
+    for (const [action, label] of /** @type {const} */ ([['merge', 'Merge'], ['keep', 'Keep branch'], ['discard', 'Discard']])) {
+      const button = el('button', `button${action === 'merge' ? ' primary' : ''}`, label);
+      button.type = 'button';
+      button.disabled = state[action].disabled;
+      button.title = state[action].title;
+      button.addEventListener('click', () => this.land(action));
+      row.append(button);
+    }
+    section.append(row);
+    return section;
+  }
+
+  side(report, landing = null) {
     const aside = el('aside', 'review-side');
+    if (landing) aside.append(this.landingPanel(landing));
     const comments = el('section');
     comments.append(el('h2', 'label', 'Comments'));
     if (!this.comments.length) comments.append(el('p', 'meta', 'Click a line in the diff to comment on it.'));

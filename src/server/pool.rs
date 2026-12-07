@@ -440,6 +440,24 @@ impl AgentPool {
         Ok(message)
     }
 
+    /// Previews landing the session's worktree: its change and how a merge
+    /// would go now. Reads only, so it needs no admission and the session
+    /// may keep working.
+    ///
+    /// # Errors
+    ///
+    /// [`PoolError::NoWorktree`] when the session has none to land, and
+    /// [`PoolError::Failed`] when Git fails.
+    pub(crate) async fn preview(
+        &self,
+        id: SessionId,
+    ) -> Result<crate::recovery::WorktreePreview, PoolError> {
+        let point = RecoveryWorkspace::session_point(&self.storage, &self.root, id)
+            .await?
+            .ok_or(PoolError::NoWorktree)?;
+        Ok(crate::recovery::preview(&self.storage, &point.id).await?)
+    }
+
     /// Drains every session. Ownership of any that fails to drain is kept.
     ///
     /// # Errors

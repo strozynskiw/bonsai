@@ -32,3 +32,47 @@ console.log('review checks passed');
   if (!handed.includes('src/a.rs:3')) throw new Error('handoff body');
   console.log('handoff ok');
 }
+
+// Worktree preview (BACKLOG #2): the files and the landing buttons' state.
+{
+  const { previewChanges, landingState } = await import(`${dir}/review.js`);
+  const preview = (status, conflicts = []) => ({
+    merge: { status, conflicts },
+    files: [{ path: 'tracked.txt', added_lines: 1, removed_lines: 1, hunks: [] }, { path: 'new.txt', added_lines: 2, removed_lines: 0, hunks: [] }],
+    omitted: [],
+  });
+  const files = previewChanges(preview('clean'));
+  assert.deepEqual([...files.keys()], ['tracked.txt', 'new.txt']);
+  assert.equal(files.get('new.txt').added, 2);
+  assert.equal(files.get('tracked.txt').edits[0].key, 'worktree:tracked.txt');
+  assert.equal(previewChanges(null).size, 0);
+
+  const idle = { idle: true, busy: false };
+  const clean = landingState({ preview: preview('clean'), error: '' }, idle);
+  assert.equal(clean.merge.disabled, false);
+  assert.equal(clean.status.tone, 'ok');
+  assert.deepEqual(clean.conflicts, []);
+  assert.equal(landingState({ preview: preview('three_way'), error: '' }, idle).merge.disabled, false);
+
+  // Conflicts: Merge off and the files named; Keep and Discard still work.
+  const conflicted = landingState({ preview: preview('conflicts', ['tracked.txt']), error: '' }, idle);
+  assert.equal(conflicted.merge.disabled, true);
+  assert.deepEqual(conflicted.conflicts, ['tracked.txt']);
+  assert.match(conflicted.status.text, /Conflicts with the checkout in 1 file$/);
+  assert.equal(conflicted.status.tone, 'warn');
+  assert.equal(conflicted.keep.disabled, false);
+  assert.equal(conflicted.discard.disabled, false);
+
+  // No preview yet, or it failed: Merge waits; the others do not.
+  const loading = landingState({ preview: null, error: '' }, idle);
+  assert.equal(loading.merge.disabled, true);
+  assert.equal(loading.keep.disabled, false);
+  assert.match(landingState({ preview: null, error: 'worktree_failed' }, idle).status.text, /worktree_failed/);
+
+  // While the agent works or a landing runs, nothing lands.
+  for (const state of [{ idle: false, busy: false }, { idle: true, busy: true }]) {
+    const blocked = landingState({ preview: preview('clean'), error: '' }, state);
+    assert.ok(blocked.merge.disabled && blocked.keep.disabled && blocked.discard.disabled);
+  }
+  console.log('worktree landing ok');
+}
