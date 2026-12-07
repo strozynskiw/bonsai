@@ -491,6 +491,27 @@ struct ModelMutation {
     provider_id: String,
     model: String,
 }
+/// `POST /sessions/{id}/mode`: the coding agent or the read-only plan agent.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModeChange {
+    request_id: String,
+    mode: ModeName,
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum ModeName {
+    Coding,
+    Planning,
+}
+/// `POST /sessions/{id}/start`: run the plan, or one phase of it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartPlanRequest {
+    request_id: String,
+    #[serde(default)]
+    phase: Option<usize>,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorktreeMutation {
@@ -927,6 +948,51 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             Ok((
                 StatusCode::ACCEPTED,
                 axum::Json(json!({"run_id":command.run_id,"state":command.state})),
+            )
+                .into_response())
+        }
+        [_, _, "mode"] => {
+            let input: ModeChange = body(req).await?;
+            request_id(&input.request_id)?;
+            let mode = match input.mode {
+                ModeName::Coding => super::controller::SessionMode::Coding,
+                ModeName::Planning => super::controller::SessionMode::Planning,
+            };
+            if let Some(result) =
+                prior(api, "mode", session, &input.request_id, mode.as_str()).await?
+            {
+                return Ok(response(result));
+            }
+            admit(api, id, "mode", session, &input.request_id, mode.as_str()).await?;
+            authorize(api, id, "control", Some(session)).await?;
+            loaded(api, sid)?
+                .set_mode(sid, mode)
+                .await
+                .map_err(|_| Failure(StatusCode::CONFLICT, "session_busy"))?;
+            let result = json!({"session_id": session, "mode": mode.as_str()});
+            finish(api, "mode", session, &input.request_id, &result).await?;
+            Ok(response(result))
+        }
+        [_, _, "start"] => {
+            let input: StartPlanRequest = body(req).await?;
+            request_id(&input.request_id)?;
+            authorize(api, id, "control", Some(session)).await?;
+            use super::controller::StartPlan;
+            let command = match loaded(api, sid)?
+                .start_plan(sid, &input.request_id, input.phase)
+                .await
+                .map_err(|_| Failure(StatusCode::CONFLICT, "start_conflict"))?
+            {
+                StartPlan::Started(command) => command,
+                StartPlan::Busy => return Err(Failure(StatusCode::CONFLICT, "session_busy")),
+                StartPlan::NoPlan => return Err(Failure(StatusCode::CONFLICT, "no_plan")),
+                StartPlan::NoPhase => {
+                    return Err(Failure(StatusCode::BAD_REQUEST, "invalid_phase"));
+                }
+            };
+            Ok((
+                StatusCode::ACCEPTED,
+                axum::Json(json!({"run_id":command.run_id,"state":command.state,"mode":"coding"})),
             )
                 .into_response())
         }

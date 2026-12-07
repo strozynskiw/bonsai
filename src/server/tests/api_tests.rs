@@ -761,6 +761,112 @@ async fn export_downloads_the_transcript_for_a_reader() {
 }
 
 #[tokio::test]
+async fn plan_mode_switches_and_start_hands_the_plan_to_the_coding_agent() {
+    let h = HttpFixture::new().await;
+    let mode = format!("/sessions/{}/mode", h.f.id);
+    let start = format!("/sessions/{}/start", h.f.id);
+    // Not loaded: nothing to switch.
+    let unloaded = h
+        .post(&mode, json!({"request_id":"m-0","mode":"planning"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unloaded.status(), StatusCode::CONFLICT);
+    h.resume().await;
+    let session = |h: &HttpFixture| h.get(&format!("/sessions/{}", h.f.id)).send();
+    let snapshot: Value = session(&h).await.unwrap().json().await.unwrap();
+    assert_eq!(snapshot["mode"], json!("coding"));
+    let odd = h
+        .post(&mode, json!({"request_id":"m-1","mode":"review"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(odd.status(), StatusCode::BAD_REQUEST);
+    // A reader cannot switch.
+    let reader = h.token(&["read"], vec![h.f.id.as_i64()], 3600).await;
+    let denied = h
+        .client
+        .post(format!("{}{mode}", h.url))
+        .bearer_auth(reader)
+        .json(&json!({"request_id":"m-2","mode":"planning"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let planning: Value = h
+        .post(&mode, json!({"request_id":"m-3","mode":"planning"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(planning["mode"], json!("planning"));
+    let snapshot: Value = session(&h).await.unwrap().json().await.unwrap();
+    assert_eq!(snapshot["mode"], json!("planning"));
+    assert_eq!(
+        h.ctl().agent_mode_for_test().await,
+        Some(crate::agent::AgentMode::Planning)
+    );
+    // Nothing to start yet.
+    let empty = h
+        .post(&start, json!({"request_id":"s-1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty.status(), StatusCode::CONFLICT);
+    let body: Value = empty.json().await.unwrap();
+    assert_eq!(body["error"]["code"], json!("no_plan"));
+    h.ctl()
+        .replace_plan_for_test(crate::plan::PlanDoc {
+            title: "Parser fix".into(),
+            tasks: vec![crate::plan::PlanTask {
+                text: "Handle empty input".into(),
+                done: false,
+            }],
+            revision: 1,
+            ..Default::default()
+        })
+        .await;
+    let phase = h
+        .post(&start, json!({"request_id":"s-2","phase":3}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(phase.status(), StatusCode::BAD_REQUEST);
+    let started = h
+        .post(&start, json!({"request_id":"s-3"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(started.status(), StatusCode::ACCEPTED);
+    let started: Value = started.json().await.unwrap();
+    assert_eq!(started["mode"], json!("coding"));
+    let snapshot: Value = session(&h).await.unwrap().json().await.unwrap();
+    assert_eq!(snapshot["mode"], json!("coding"));
+    assert_eq!(snapshot["plan"]["title"], json!("Parser fix"));
+    let users: Vec<_> = snapshot["transcript"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["type"] == json!("user_message"))
+        .map(|e| e["data"]["text"].clone())
+        .collect();
+    assert_eq!(users, [json!("Implement plan: Parser fix")]);
+    // A retry with the same request id is the same run.
+    let again: Value = h
+        .post(&start, json!({"request_id":"s-3"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(again["run_id"], started["run_id"]);
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+}
+
+#[tokio::test]
 async fn listing_reports_how_a_worktree_was_landed() {
     use crate::storage::{NewRecoveryPoint, RecoveryId, RecoveryState};
     let h = HttpFixture::new().await;

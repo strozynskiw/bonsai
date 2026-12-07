@@ -100,6 +100,64 @@ pub(crate) struct ControlSnapshot {
     pub(crate) state: String,
     pub(crate) pending: Vec<InteractionRequest>,
     pub(crate) failure: Option<String>,
+    /// The persona a loaded session runs. It starts at coding on every load;
+    /// only the mode and start commands change it.
+    pub(crate) mode: SessionMode,
+}
+
+/// The built-in personas a browser can choose for a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionMode {
+    Coding,
+    /// The read-only plan agent, which writes only the plan document.
+    Planning,
+}
+
+impl SessionMode {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Coding => "coding",
+            Self::Planning => "planning",
+        }
+    }
+
+    const fn agent(self) -> crate::agent::AgentMode {
+        match self {
+            Self::Coding => crate::agent::AgentMode::Coding,
+            Self::Planning => crate::agent::AgentMode::Planning,
+        }
+    }
+}
+
+/// What a server turn runs: the user's message, or the plan handoff that
+/// the TUI's `/start` performs.
+#[derive(Debug)]
+enum TurnInput {
+    Prompt,
+    Plan {
+        plan: Box<crate::plan::PlanDoc>,
+        phase: Option<usize>,
+    },
+}
+
+/// How a plan start request ended.
+#[derive(Debug)]
+pub(crate) enum StartPlan {
+    Started(crate::storage::ServerCommand),
+    Busy,
+    NoPlan,
+    NoPhase,
+}
+
+/// The task text a plan run records, as the TUI words it.
+fn plan_task_goal(plan: &crate::plan::PlanDoc, phase: Option<usize>) -> String {
+    let title = plan.title.trim();
+    match (title.is_empty(), phase) {
+        (true, None) => "Implement plan".to_owned(),
+        (true, Some(phase)) => format!("Implement plan (phase {})", phase + 1),
+        (false, None) => format!("Implement plan: {title}"),
+        (false, Some(phase)) => format!("Implement plan: {title} (phase {})", phase + 1),
+    }
 }
 
 /// Shared domain data only; neither provider wire messages nor ratatui state.
@@ -364,6 +422,7 @@ impl Controller {
             state: "idle".into(),
             pending: Vec::new(),
             failure: None,
+            mode: SessionMode::Coding,
         }));
         // Install the receiver before runtime construction: hooks can ask trust
         // questions while building. Unattended bootstrap must fail closed.
@@ -574,12 +633,121 @@ impl Controller {
                 state: if sent { "accepted" } else { "interrupted" }.into(),
             });
         }
+        self.spawn_run(loaded, id, request, prompt, TurnInput::Prompt)
+            .await
+    }
+
+    /// Switch an idle loaded session between the coding and plan agents.
+    /// The conversation is kept; the agent's tools and persona change.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the session is not the loaded one or a run is in progress.
+    pub(crate) async fn set_mode(&self, id: SessionId, mode: SessionMode) -> Result<()> {
+        let state = self.state.lock().await;
+        let loaded = state.loaded.as_ref().context("Resume the session first")?;
+        anyhow::ensure!(loaded.id == id, "Another session owns the execution slot");
+        anyhow::ensure!(
+            loaded.worker.as_ref().is_none_or(|w| w.is_finished()),
+            "Session is busy"
+        );
+        let mut core = loaded.core.lock().await;
+        core.agent.set_mode(mode.agent());
+        loaded.sink.context_updated(core.agent.context_report());
+        loaded.control.lock().await.mode = mode;
+        Ok(())
+    }
+
+    /// Hand the session's plan to the coding agent and run it, as the TUI's
+    /// `/start` does: a fresh context seeded with the plan and its todos.
+    /// `phase` limits the run to one phase of a phased plan.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the session is busy, not loaded, or has no plan, or when
+    /// `phase` names no phase.
+    pub(crate) async fn start_plan(
+        &self,
+        id: SessionId,
+        request: &str,
+        phase: Option<usize>,
+    ) -> Result<StartPlan> {
+        anyhow::ensure!(
+            !request.is_empty() && request.len() <= 128,
+            "Invalid request ID"
+        );
+        let mut state = self.state.lock().await;
+        anyhow::ensure!(!state.closed, "Controller is shut down");
+        let loaded = state.loaded.as_mut().context("Resume the session first")?;
+        anyhow::ensure!(loaded.id == id, "Another session owns the execution slot");
+        let plan = loaded.plan_store.lock().await.clone();
+        let prompt = plan_task_goal(&plan, phase);
+        if let Some(command) = self.storage.server_command(id, request, &prompt).await? {
+            return Ok(StartPlan::Started(command));
+        }
+        if loaded.worker.as_ref().is_some_and(|w| !w.is_finished()) {
+            return Ok(StartPlan::Busy);
+        }
+        if plan.is_empty() {
+            return Ok(StartPlan::NoPlan);
+        }
+        if phase.is_some_and(|p| p >= plan.phases.len()) {
+            return Ok(StartPlan::NoPhase);
+        }
+        let command = self
+            .spawn_run(
+                loaded,
+                id,
+                request,
+                &prompt,
+                TurnInput::Plan {
+                    plan: Box::new(plan),
+                    phase,
+                },
+            )
+            .await?;
+        Ok(StartPlan::Started(command))
+    }
+
+    /// Replace the loaded session's plan, as the plan agent's tools would.
+    #[cfg(test)]
+    pub(crate) async fn replace_plan_for_test(&self, plan: crate::plan::PlanDoc) {
+        let state = self.state.lock().await;
+        if let Some(loaded) = &state.loaded {
+            *loaded.plan_store.lock().await = plan;
+        }
+    }
+
+    /// The loaded agent's built-in persona.
+    #[cfg(test)]
+    pub(crate) async fn agent_mode_for_test(&self) -> Option<crate::agent::AgentMode> {
+        let core = {
+            let state = self.state.lock().await;
+            state.loaded.as_ref()?.core.clone()
+        };
+        let core = core.lock().await;
+        core.agent.active_persona().builtin()
+    }
+
+    /// Admit and spawn a new foreground run on an idle loaded session.
+    async fn spawn_run(
+        &self,
+        loaded: &mut Loaded,
+        id: SessionId,
+        request: &str,
+        prompt: &str,
+        input: TurnInput,
+    ) -> Result<crate::storage::ServerCommand> {
         anyhow::ensure!(
             loaded.control.lock().await.failure.is_none(),
             "Session requires recovery after failed persistence"
         );
         let goal = loaded.goal.active_run_lease().await;
         let mut control = loaded.control.lock().await;
+        if matches!(input, TurnInput::Plan { .. }) {
+            // The handoff switches to the coding agent before the run.
+            control.mode = SessionMode::Coding;
+        }
         let run = uuid::Uuid::now_v7().to_string();
         self.storage
             .admit_server_command(id, request, prompt, &run)
@@ -616,6 +784,7 @@ impl Controller {
             id,
             run: run.clone(),
             prompt: prompt.to_owned(),
+            input,
             request: request.to_owned(),
             initial_goal: goal,
             queued_messages: receiver,
@@ -1092,6 +1261,7 @@ struct TurnJob {
     id: SessionId,
     run: String,
     prompt: String,
+    input: TurnInput,
     request: String,
     initial_goal: Option<crate::goal::GoalRunLease>,
     queued_messages: mpsc::UnboundedReceiver<crate::agent::QueuedUserMessageCommand>,
@@ -1112,6 +1282,7 @@ async fn execute(job: TurnJob) {
         id,
         run,
         prompt,
+        input,
         request,
         initial_goal,
         mut queued_messages,
@@ -1130,6 +1301,7 @@ async fn execute(job: TurnJob) {
         ServerTurn {
             run: &run,
             prompt: &prompt,
+            input,
             request: &request,
             goal: initial_goal.as_ref(),
             queued_messages: &mut queued_messages,
@@ -1206,6 +1378,7 @@ async fn execute(job: TurnJob) {
 struct ServerTurn<'a> {
     run: &'a str,
     prompt: &'a str,
+    input: TurnInput,
     request: &'a str,
     goal: Option<&'a crate::goal::GoalRunLease>,
     queued_messages: &'a mut mpsc::UnboundedReceiver<crate::agent::QueuedUserMessageCommand>,
@@ -1227,6 +1400,7 @@ async fn execute_turn(
     let ServerTurn {
         run,
         prompt,
+        input,
         request,
         goal,
         queued_messages,
@@ -1303,14 +1477,42 @@ async fn execute_turn(
                 .context("Missing budget reason")?,
         ))
     } else {
-        core.agent
-            .run_with_borrowed_queue(
-                crate::agent::UserInput::from_text(prompt),
-                cancel.clone(),
-                shared_sink.clone(),
-                queued_messages,
-            )
-            .await
+        match input {
+            TurnInput::Prompt => {
+                core.agent
+                    .run_with_borrowed_queue(
+                        crate::agent::UserInput::from_text(prompt),
+                        cancel.clone(),
+                        shared_sink.clone(),
+                        queued_messages,
+                    )
+                    .await
+            }
+            TurnInput::Plan { plan, phase } => {
+                // The operator's run budget applies, unlike the TUI's
+                // larger plan-run turn limit.
+                let seeded = core
+                    .agent
+                    .implement_plan_from_with_context(
+                        &plan,
+                        phase,
+                        crate::agent::PlanContextMode::Clean,
+                    )
+                    .await;
+                sink.context_updated(core.agent.context_report());
+                if seeded {
+                    core.agent
+                        .continue_with_borrowed_queue(
+                            cancel.clone(),
+                            shared_sink.clone(),
+                            queued_messages,
+                        )
+                        .await
+                } else {
+                    Ok(AgentRunResult::Completed(String::new()))
+                }
+            }
+        }
     };
     while let Ok(AgentRunResult::Waiting(wait)) = &result {
         let waiting = wait.clone();
