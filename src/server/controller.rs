@@ -149,6 +149,16 @@ pub(crate) enum StartPlan {
     NoPhase,
 }
 
+/// How a task-status change ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TaskToggle {
+    /// The plan's revision after the change (unchanged when it already held).
+    Updated(u64),
+    /// The plan changed since the caller read `revision`.
+    Stale(u64),
+    NoTask,
+}
+
 /// The task text a plan run records, as the TUI words it.
 fn plan_task_goal(plan: &crate::plan::PlanDoc, phase: Option<usize>) -> String {
     let title = plan.title.trim();
@@ -707,6 +717,62 @@ impl Controller {
             )
             .await?;
         Ok(StartPlan::Started(command))
+    }
+
+    /// Mark one plan task done or open, by position: `phase` is the phase
+    /// index (`None` for a flat plan's tasks) and `index` the task within it.
+    /// `revision` is the plan the caller saw, so a toggle never lands on a
+    /// task the planner has since rewritten. An idle session saves the plan
+    /// at once; a running one saves it with the run.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the session is not the loaded one or saving fails.
+    pub(crate) async fn set_task_done(
+        &self,
+        id: SessionId,
+        revision: u64,
+        phase: Option<usize>,
+        index: usize,
+        done: bool,
+    ) -> Result<TaskToggle> {
+        let state = self.state.lock().await;
+        let loaded = state.loaded.as_ref().context("Resume the session first")?;
+        anyhow::ensure!(loaded.id == id, "Another session owns the execution slot");
+        let updated = {
+            let mut plan = loaded.plan_store.lock().await;
+            if plan.revision != revision {
+                return Ok(TaskToggle::Stale(plan.revision));
+            }
+            let task = match phase {
+                Some(phase) => plan
+                    .phases
+                    .get_mut(phase)
+                    .and_then(|p| p.tasks.get_mut(index)),
+                None => plan.tasks.get_mut(index),
+            };
+            let Some(task) = task else {
+                return Ok(TaskToggle::NoTask);
+            };
+            if task.done != done {
+                task.done = done;
+                plan.revision = plan.revision.saturating_add(1);
+            }
+            plan.revision
+        };
+        if loaded.worker.as_ref().is_none_or(|w| w.is_finished()) {
+            let core = loaded.core.lock().await;
+            crate::runtime::session::persist(
+                &self.storage,
+                id,
+                &core.agent,
+                &core.todo_store,
+                &core.plan_store,
+                &loaded.sink.transcript(),
+            )
+            .await?;
+        }
+        Ok(TaskToggle::Updated(updated))
     }
 
     /// Replace the loaded session's plan, as the plan agent's tools would.

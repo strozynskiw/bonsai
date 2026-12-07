@@ -33,7 +33,7 @@ Build, run and verify with the `verifier-web` skill
 | 12 | [Image paste and attachments](#12-image-paste-and-attachments) | server, ui | M | P2 |
 | 13 | [Phone layout](#13-phone-layout) | ui | M | P2 |
 | 14 | [Settings page](#14-settings-page) | server, ui | M | P2 |
-| 15 | [Plan canvas](#15-plan-canvas) (Document view and Start coding done) | agent, server, ui | L | P2 |
+| 15 | [Plan canvas](#15-plan-canvas) (Document view, Start coding and task toggles done) | agent, server, ui | L | P2 |
 | 16 | [Rewind and fork a session](#16-rewind-and-fork-a-session) | agent, storage, ui | L | P3 |
 | 17 | [Desktop shell: native notifications, tray, hotkey](#17-desktop-shell-native-notifications-tray-hotkey) | desktop | M | P3 |
 | 18 | [Light theme](#18-light-theme) | ui | S | P3 |
@@ -420,8 +420,9 @@ missing).
 with the part being drafted, phases and tasks, open questions, findings,
 the planner chat and its composer, Markdown export, and "Start coding →".
 The New agent form starts a Plan agent; the palette opens the canvas,
-switches agents and starts. Still open:
-- Task-status toggles: the server needs a plan mutation that persists.
+switches agents and starts. Task checkboxes toggle through
+`POST /sessions/{id}/plan/tasks` (by position, revision-checked, saved).
+Still open:
 - The mode resets to coding when a session is reloaded; persist it with
   the session if that turns out to matter.
 - Save and Saved plans (the `/plans` library) have no API yet.

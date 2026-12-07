@@ -282,6 +282,11 @@ function openReview(path) {
 const planView = new PlanView(dom.plan, {
   start: (phase) => startPlan(phase),
   send: (text) => sendPlanner(text),
+  toggle: async (request) => {
+    if (!(await ensureLive())) throw new Error('read_only');
+    const s = state.session;
+    if (s) await state.api.setPlanTask(s.id, request);
+  },
   close: () => closePlan(),
   rerender: () => schedule(),
   exportPlan: () => {

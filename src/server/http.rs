@@ -504,6 +504,17 @@ enum ModeName {
     Coding,
     Planning,
 }
+/// `POST /sessions/{id}/plan/tasks`: mark one plan task done or open.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskStatus {
+    request_id: String,
+    revision: u64,
+    #[serde(default)]
+    phase: Option<usize>,
+    index: usize,
+    done: bool,
+}
 /// `POST /sessions/{id}/start`: run the plan, or one phase of it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -971,6 +982,33 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                 .map_err(|_| Failure(StatusCode::CONFLICT, "session_busy"))?;
             let result = json!({"session_id": session, "mode": mode.as_str()});
             finish(api, "mode", session, &input.request_id, &result).await?;
+            Ok(response(result))
+        }
+        [_, _, "plan", "tasks"] => {
+            let input: TaskStatus = body(req).await?;
+            request_id(&input.request_id)?;
+            let content =
+                serde_json::to_string(&(input.revision, input.phase, input.index, input.done))
+                    .map_err(|_| Failure::internal())?;
+            if let Some(result) =
+                prior(api, "plan_task", session, &input.request_id, &content).await?
+            {
+                return Ok(response(result));
+            }
+            admit(api, id, "plan_task", session, &input.request_id, &content).await?;
+            authorize(api, id, "control", Some(session)).await?;
+            use super::controller::TaskToggle;
+            let revision = match loaded(api, sid)?
+                .set_task_done(sid, input.revision, input.phase, input.index, input.done)
+                .await
+                .map_err(|_| Failure::internal())?
+            {
+                TaskToggle::Updated(revision) => revision,
+                TaskToggle::Stale(_) => return Err(Failure(StatusCode::CONFLICT, "plan_changed")),
+                TaskToggle::NoTask => return Err(Failure(StatusCode::BAD_REQUEST, "invalid_task")),
+            };
+            let result = json!({"session_id": session, "revision": revision, "done": input.done});
+            finish(api, "plan_task", session, &input.request_id, &result).await?;
             Ok(response(result))
         }
         [_, _, "start"] => {

@@ -115,6 +115,22 @@ export class Api {
   }
 
   /**
+   * Marks one plan task done or open. `revision` is the plan on screen: a
+   * newer plan answers 409 `plan_changed`.
+   * @param {number} id
+   * @param {{revision: number, phase: number|null, index: number, done: boolean}} task
+   */
+  setPlanTask(id, { revision, phase, index, done }) {
+    return this.#call('POST', `/sessions/${id}/plan/tasks`, {
+      request_id: requestId(),
+      revision,
+      ...(phase == null ? {} : { phase }),
+      index,
+      done,
+    });
+  }
+
+  /**
    * Hands the session's plan (or one phase of it) to the coding agent and
    * runs it, like the TUI's /start.
    * @param {number} id @param {number|null} [phase] zero-based

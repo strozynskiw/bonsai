@@ -94,6 +94,18 @@ export function startState({ plan, running, readOnly }) {
   return { ok: true, why: 'Hand the plan to the coding agent' };
 }
 
+/**
+ * The request that flips one task, bound to the revision on screen, or null
+ * when there is no such task.
+ * @param {Plan|null} plan @param {number|null} phase @param {number} index
+ */
+export function toggleRequest(plan, phase, index) {
+  const tasks = phase == null ? plan?.tasks : plan?.phases?.[phase]?.tasks;
+  const task = tasks?.[index];
+  if (!task) return null;
+  return { revision: plan.revision, phase, index, done: !task.done };
+}
+
 /** The planner's conversation: messages only, the newest last. */
 export function plannerChat(items, limit = 40) {
   return items.filter((i) => i.kind === 'user' || i.kind === 'assistant').slice(-limit);
@@ -102,7 +114,7 @@ export function plannerChat(items, limit = 40) {
 export class PlanView {
   /**
    * @param {HTMLElement} root
-   * @param {{start: (phase: number|null) => Promise<void>, send: (text: string) => Promise<void>, close: () => void, exportPlan: () => void, rerender: () => void}} actions
+   * @param {{start: (phase: number|null) => Promise<void>, send: (text: string) => Promise<void>, toggle: (request: {revision: number, phase: number|null, index: number, done: boolean}) => Promise<void>, close: () => void, exportPlan: () => void, rerender: () => void}} actions
    */
   constructor(root, actions) {
     this.root = root;
@@ -137,6 +149,7 @@ export class PlanView {
     this.keys = { head: '', outline: '', doc: '', findings: '', chat: '' };
     this.error = '';
     this.busy = false;
+    this.toggling = false;
   }
 
   async submit() {
@@ -197,10 +210,10 @@ export class PlanView {
       this.keys.outline = outline;
       this.renderOutline(plan, drafting);
     }
-    const doc = JSON.stringify([plan, drafting, can.ok, view.mode]);
+    const doc = JSON.stringify([plan, drafting, can.ok, view.mode, !view.readOnly]);
     if (doc !== this.keys.doc) {
       this.keys.doc = doc;
-      this.renderDoc(plan, drafting, can.ok, view.mode);
+      this.renderDoc(plan, drafting, can.ok, view.mode, !view.readOnly);
     }
     const findings = JSON.stringify(plan?.findings ?? []);
     if (findings !== this.keys.findings) {
@@ -263,7 +276,7 @@ export class PlanView {
     this.outline.replaceChildren(el('h2', 'label', 'Outline'), parts.length ? list : el('div', 'meta', 'Empty'));
   }
 
-  renderDoc(plan, drafting, canStart, mode) {
+  renderDoc(plan, drafting, canStart, mode, editable) {
     const inner = el('div', 'plan-doc-inner');
     if (planIsEmpty(plan)) {
       inner.append(
@@ -297,9 +310,9 @@ export class PlanView {
         go.addEventListener('click', () => this.start(i));
         head.append(go);
       }
-      inner.append(part(`phase-${i}`, head, this.taskList(p.tasks)));
+      inner.append(part(`phase-${i}`, head, this.taskList(plan, i, editable)));
     });
-    if (!plan.phases?.length && plan.tasks?.length) inner.append(part('tasks', el('h3', 'plan-phase', 'Tasks'), this.taskList(plan.tasks)));
+    if (!plan.phases?.length && plan.tasks?.length) inner.append(part('tasks', el('h3', 'plan-phase', 'Tasks'), this.taskList(plan, null, editable)));
     if (plan.questions?.length) {
       const list = el('ul', 'plan-questions');
       for (const q of plan.questions) list.append(el('li', '', q));
@@ -309,20 +322,52 @@ export class PlanView {
     if (drafting) this.doc.querySelector(`[data-part="${drafting}"]`)?.scrollIntoView({ block: 'nearest' });
   }
 
-  /** Task status is shown, not edited: edits go through the planner. @param {Task[]} tasks */
-  taskList(tasks) {
+  /**
+   * A phase's (or the flat plan's) tasks, each with a status checkbox. The
+   * text is the planner's to change; the status is the user's too.
+   * @param {Plan} plan @param {number|null} phase @param {boolean} editable
+   */
+  taskList(plan, phase, editable) {
+    const tasks = (phase == null ? plan.tasks : plan.phases[phase].tasks) ?? [];
     const list = el('ul', 'plan-tasks');
-    for (const task of tasks) {
+    tasks.forEach((task, index) => {
       const li = el('li', task.done ? 'done' : '');
-      const mark = el('span', 'task-mark');
-      mark.setAttribute('role', 'img');
-      mark.setAttribute('aria-label', task.done ? 'done' : 'to do');
+      const mark = /** @type {HTMLButtonElement} */ (el('button', 'task-mark'));
+      mark.type = 'button';
+      mark.setAttribute('role', 'checkbox');
+      mark.setAttribute('aria-checked', String(task.done));
+      mark.setAttribute('aria-label', task.text);
+      mark.disabled = !editable || this.toggling;
+      mark.title = editable ? (task.done ? 'Mark to do' : 'Mark done') : 'Read-only';
+      mark.addEventListener('click', () => this.toggle(plan, phase, index));
       const text = el('span', 'task-text');
       text.append(renderMarkdown(task.text));
       li.append(mark, text);
       list.append(li);
-    }
+    });
     return list;
+  }
+
+  /** Flip one task's status on the server; the plan event redraws it. */
+  async toggle(plan, phase, index) {
+    const request = toggleRequest(plan, phase, index);
+    if (!request || this.toggling) return;
+    this.toggling = true;
+    this.error = '';
+    this.keys.doc = '';
+    this.actions.rerender();
+    try {
+      await this.actions.toggle(request);
+    } catch (e) {
+      this.error = e.code === 'plan_changed'
+        ? 'The plan changed before that click; it now shows the latest.'
+        : `Not changed: ${e.code ?? e.message}`;
+    } finally {
+      this.toggling = false;
+      this.keys.doc = '';
+      this.keys.head = '';
+      this.actions.rerender();
+    }
   }
 
   renderFindings(findings) {

@@ -300,6 +300,9 @@ export function applyEvent(session, ev) {
       break;
     case 'lifecycle':
       if (ev.run_id) session.runId = ev.run_id;
+      // A new run drafts afresh: an earlier change (a task toggle, the last
+      // run's edits) is not what the agent is writing now.
+      if (ev.state === 'running' && session.state !== 'running') session.drafting = null;
       session.state = ev.state;
       if (ev.state !== 'running') {
         finishStreaming(session);

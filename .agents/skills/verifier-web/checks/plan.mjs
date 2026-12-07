@@ -79,6 +79,24 @@ s = applySnapshot(s, { state: 'unloaded', transcript: [] });
 assert.equal(s.mode, null);
 assert.equal(s.plan, null);
 
+// Task toggles (BACKLOG #15): by position, bound to the revision on screen.
+{
+  const { toggleRequest } = await import(`${dir}/plan.js`);
+  assert.deepEqual(toggleRequest(phased, 0, 0), { revision: 3, phase: 0, index: 0, done: false });
+  assert.deepEqual(toggleRequest(phased, 0, 1), { revision: 3, phase: 0, index: 1, done: true });
+  assert.deepEqual(toggleRequest(plan({ tasks: [{ text: 'a', done: false }], revision: 9 }), null, 0), { revision: 9, phase: null, index: 0, done: true });
+  assert.equal(toggleRequest(phased, 0, 9), null);
+  assert.equal(toggleRequest(phased, 7, 0), null);
+  assert.equal(toggleRequest(null, null, 0), null);
+  // A new run forgets the last drafted part (a toggle is not drafting).
+  const t = applySnapshot(emptySession(2), { state: 'idle', mode: 'planning', plan: phased, transcript: [] });
+  applyEvent(t, { kind: 'plan', plan: next });
+  assert.equal(t.drafting, 'phase-1');
+  applyEvent(t, { kind: 'lifecycle', run_id: 'r', state: 'running' });
+  assert.equal(t.drafting, null);
+  console.log('toggle ok');
+}
+
 // The new agent form offers the plan agent.
 assert.deepEqual(MODES.map(([value]) => value), ['code', 'plan']);
 console.log('plan checks passed');

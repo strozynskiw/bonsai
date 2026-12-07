@@ -867,6 +867,93 @@ async fn plan_mode_switches_and_start_hands_the_plan_to_the_coding_agent() {
 }
 
 #[tokio::test]
+async fn plan_task_toggles_are_positional_revision_checked_and_saved() {
+    let h = HttpFixture::new().await;
+    let path = format!("/sessions/{}/plan/tasks", h.f.id);
+    h.resume().await;
+    let task = |text: &str| crate::plan::PlanTask {
+        text: text.into(),
+        done: false,
+    };
+    h.ctl()
+        .replace_plan_for_test(crate::plan::PlanDoc {
+            title: "Parser fix".into(),
+            phases: vec![crate::plan::PlanPhase {
+                name: "One".into(),
+                tasks: vec![task("same"), task("same")],
+            }],
+            revision: 1,
+            ..Default::default()
+        })
+        .await;
+    let toggle = |request: &str, revision: u64, index: usize, done: bool| {
+        h.post(
+            &path,
+            json!({"request_id":request,"revision":revision,"phase":0,"index":index,"done":done}),
+        )
+        .send()
+    };
+    // A reader cannot change the plan.
+    let reader = h.token(&["read"], vec![h.f.id.as_i64()], 3600).await;
+    let denied = h
+        .client
+        .post(format!("{}{path}", h.url))
+        .bearer_auth(reader)
+        .json(&json!({"request_id":"t-0","revision":1,"phase":0,"index":1,"done":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    // The second of two identical tasks: position, not text, names it.
+    let done: Value = toggle("t-1", 1, 1, true)
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(done["revision"], json!(2));
+    let snapshot: Value = h
+        .get(&format!("/sessions/{}", h.f.id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tasks = &snapshot["plan"]["phases"][0]["tasks"];
+    assert_eq!(
+        (tasks[0]["done"].clone(), tasks[1]["done"].clone()),
+        (json!(false), json!(true))
+    );
+    // Read against an older plan: refused.
+    let stale = toggle("t-2", 1, 0, true).await.unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let body: Value = stale.json().await.unwrap();
+    assert_eq!(body["error"]["code"], json!("plan_changed"));
+    let missing = toggle("t-3", 2, 5, true).await.unwrap();
+    assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+    // Already done: nothing changes, the revision stays.
+    let same: Value = toggle("t-4", 2, 1, true)
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(same["revision"], json!(2));
+    // Saved at once on an idle session, not only when it unloads.
+    let saved =
+        h.f.db
+            .storage
+            .load_runtime_session_snapshot(h.f.id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(saved.plan.phases[0].tasks[1].done);
+    assert!(!saved.plan.phases[0].tasks[0].done);
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+}
+
+#[tokio::test]
 async fn listing_reports_how_a_worktree_was_landed() {
     use crate::storage::{NewRecoveryPoint, RecoveryId, RecoveryState};
     let h = HttpFixture::new().await;
