@@ -63,7 +63,9 @@ pub(crate) use garbage_collection::collect_garbage;
 pub(crate) use server_commands::ServerCommand;
 pub(crate) use session_owner::SessionOwnerGuard;
 mod sessions;
+mod start_queue;
 mod startup_lock;
+pub(crate) use start_queue::QueuedStartRecord;
 mod task_runs;
 #[cfg(test)]
 pub(crate) mod test_utils;
@@ -87,9 +89,10 @@ pub(crate) use peers::{
     CommittedPeerSend, CommittedPeerWake, PeerSendOperation, PeerWakeOperation,
 };
 pub use peers::{
-    LeasedPeerMessage, PeerDeliveryConsumer, PeerDeliveryReceipt, PeerMessage, PeerMessageKind,
-    PeerSessionSummary, SharedBusyFlag, WakeRelationships, WakeSubscriptionOutcome,
-    WakeSubscriptionRegistration, activate_session_heartbeat, spawn_heartbeat_writer,
+    LeasedPeerMessage, PeerDeliveryConsumer, PeerDeliveryReceipt, PeerExecutionSpace, PeerMessage,
+    PeerMessageKind, PeerSessionSummary, SharedBusyFlag, WakeRelationships,
+    WakeSubscriptionOutcome, WakeSubscriptionRegistration, activate_session_heartbeat,
+    spawn_heartbeat_writer,
 };
 pub use permissions::{PermissionScope, RuleKind, StoredPermissionRule};
 pub(crate) use recovery::{NewRecoveryPoint, RecoveryId, RecoveryPoint, RecoveryState};
@@ -334,7 +337,7 @@ pub struct SearchHit {
 }
 
 /// Provider/model state installed while a persisted session is claimed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SessionRunSelection {
     pub(crate) provider_id: String,
     pub(crate) model: String,

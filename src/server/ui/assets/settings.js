@@ -1,0 +1,180 @@
+// Workspace settings (SPEC §5.7). Server policy is read-only; notification
+// choices and density are local to this browser and never grant authority.
+import { el, formatCost } from './view.js';
+import { NOTIFICATION_KINDS } from './notify.js';
+
+const DENSITY_KEY = 'bonsai.density';
+export const DENSITIES = [['comfortable', 'Comfortable'], ['compact', 'Compact']];
+
+export function normalizeDensity(value) {
+  return value === 'compact' ? 'compact' : 'comfortable';
+}
+
+export function loadDensity(storage = localStorage) {
+  try { return normalizeDensity(storage.getItem(DENSITY_KEY)); }
+  catch { return 'comfortable'; }
+}
+
+export function saveDensity(value, storage = localStorage) {
+  const density = normalizeDensity(value);
+  storage.setItem(DENSITY_KEY, density);
+  return density;
+}
+
+/** Unknown or missing trust must never look like a grant. */
+export function trustLabel(trust) {
+  return trust === 'trusted' ? 'Trusted' : trust === 'restricted' ? 'Restricted' : 'Unknown';
+}
+
+export function settingsError(code) {
+  if (code === 'scope_denied') return 'Workspace details need a workspace-wide read token. Your session access is unchanged.';
+  if (code === 'unauthorized') return 'Your connection expired. Reload and connect again to read workspace details.';
+  return 'Could not load workspace details. Check the connection and try Refresh.';
+}
+
+/** The page shows only policies the connected server actually reports. */
+export function limitRows(limits = {}) {
+  const agents = Number.isInteger(limits.agents) && limits.agents > 0 ? String(limits.agents) : 'Not reported';
+  const loaded = Number.isInteger(limits.loaded) && limits.loaded >= 0 ? String(limits.loaded) : 'Not reported';
+  return [
+    ['Concurrent agents', agents], ['Loaded agents', loaded],
+    ['Daily cost cap', limits.daily_cost_micros === null ? 'No global cap' : typeof limits.daily_cost_micros === 'number' && limits.daily_cost_micros >= 0 ? formatCost(limits.daily_cost_micros) : 'Not reported'],
+    ['Idle agents', limits.idle_policy === 'on_demand' ? 'Released when a slot is needed' : 'Not reported'],
+  ];
+}
+
+function button(text, onClick, className = 'button') {
+  const node = el('button', className, text);
+  node.type = 'button';
+  node.addEventListener('click', onClick);
+  return node;
+}
+
+function section(title, description) {
+  const node = el('section', 'settings-section');
+  const head = el('div', 'settings-section-head');
+  head.append(el('h2', '', title), el('p', 'meta', description));
+  const body = el('div', 'settings-section-body');
+  node.append(head, body);
+  return { node, body };
+}
+
+function rows(values) {
+  const list = el('dl', 'settings-values');
+  for (const [label, value] of values) list.append(el('dt', '', label), el('dd', '', value));
+  return list;
+}
+
+function checkbox(label, detail) {
+  const row = el('label', 'settings-choice');
+  const copy = el('span', 'settings-choice-copy');
+  copy.append(el('span', '', label));
+  if (detail) copy.append(el('span', 'meta', detail));
+  const input = /** @type {HTMLInputElement} */ (el('input'));
+  input.type = 'checkbox';
+  row.append(copy, input);
+  return { row, input };
+}
+
+export class SettingsView {
+  constructor(root, hooks) {
+    this.hooks = hooks;
+    this.summaryKey = '';
+    this.toggling = false;
+    const head = el('div', 'settings-head');
+    const title = el('h1', '', 'Settings');
+    title.id = 'settings-title';
+    title.tabIndex = -1;
+    this.refresh = button('Refresh', hooks.refresh);
+    head.append(title, this.refresh);
+    const back = button('← Mission control', hooks.home, 'link-button settings-back');
+    this.status = el('p', 'meta settings-status');
+    this.status.setAttribute('role', 'status');
+    this.error = el('p', 'error');
+    this.error.setAttribute('role', 'alert');
+    const workspace = section('Workspace', 'Connected project and trust');
+    const limits = section('Limits', 'Set by the server operator');
+    const notifications = section('Notifications', 'Only while this tab is in the background');
+    const appearance = section('Appearance', 'Saved in this browser');
+    const about = section('About', 'Connected Bonsai server');
+    this.workspace = workspace.body;
+    this.limits = limits.body;
+    this.about = about.body;
+    const master = checkbox('Desktop alerts', 'Allow this browser to notify you');
+    this.master = master.input;
+    this.notice = el('p', 'meta');
+    const kinds = el('fieldset', 'settings-kinds');
+    kinds.append(el('legend', 'visually-hidden', 'Notification events'));
+    this.kindInputs = new Map();
+    for (const [id, label, detail] of NOTIFICATION_KINDS) {
+      const choice = checkbox(label, detail);
+      choice.input.addEventListener('change', () => this.#change(() => hooks.setNotificationKind(id, choice.input.checked)));
+      this.kindInputs.set(id, choice.input);
+      kinds.append(choice.row);
+    }
+    this.master.addEventListener('change', async () => {
+      this.toggling = true;
+      this.master.disabled = true;
+      await this.#change(() => hooks.toggleNotifications());
+      this.toggling = false;
+      hooks.changed();
+    });
+    notifications.body.append(master.row, this.notice, kinds);
+    const densityLabel = el('label', 'settings-density');
+    densityLabel.append(el('span', '', 'Density'));
+    this.density = /** @type {HTMLSelectElement} */ (el('select'));
+    for (const [id, label] of DENSITIES) {
+      const option = /** @type {HTMLOptionElement} */ (el('option', '', label));
+      option.value = id;
+      this.density.append(option);
+    }
+    this.density.addEventListener('change', () => this.#change(() => hooks.setDensity(this.density.value)));
+    densityLabel.append(this.density);
+    appearance.body.append(rows([['Theme', 'Bonsai dark']]), densityLabel);
+    this.preferenceError = el('p', 'error');
+    this.preferenceError.setAttribute('role', 'alert');
+    const inner = el('div', 'settings-inner');
+    inner.append(back, head, this.status, this.error, workspace.node, limits.node, notifications.node, appearance.node, about.node, this.preferenceError);
+    root.replaceChildren(inner);
+    this.title = title;
+  }
+
+  focus() { this.title.focus(); }
+
+  async #change(action) {
+    this.preferenceError.textContent = '';
+    try { await action(); }
+    catch { this.preferenceError.textContent = 'Could not save this preference. Check browser storage and try again.'; }
+    this.hooks.changed();
+  }
+
+  render({ about, loading, error, notifications, density }) {
+    this.refresh.disabled = loading;
+    this.status.textContent = loading ? 'Reading workspace details…' : '';
+    this.error.textContent = error ? settingsError(error) : '';
+    const key = JSON.stringify(about);
+    if (key !== this.summaryKey) {
+      this.summaryKey = key;
+      this.workspace.replaceChildren();
+      this.limits.replaceChildren();
+      this.about.replaceChildren();
+      if (about) {
+        const w = about.workspace;
+        const name = el('div', 'settings-project-name');
+        name.append(el('h3', '', w.name), el('span', `trust-badge ${w.trust === 'trusted' ? 'trusted' : 'restricted'}`, trustLabel(w.trust)));
+        const activity = w.last_activity_ms != null ? new Date(w.last_activity_ms).toLocaleString() : 'No activity yet';
+        this.workspace.append(name, el('code', 'settings-path', w.path), rows([['Sessions', String(w.session_count)], ['Last activity', activity]]),
+          el('p', 'meta', 'Trust is managed in the TUI. Open bonsai in this folder to review or change its trust.'));
+        this.limits.append(rows(limitRows(about.limits)), el('p', 'meta', 'These limits are read-only here. To change the agent limit, restart with bonsai web --agents N.'));
+        this.about.append(rows([['Bonsai', about.version], ['API', about.api_version]]), el('p', 'meta', 'Manage providers and credentials with /authorize in the TUI.'));
+      }
+    }
+    this.master.checked = notifications.enabled;
+    this.master.disabled = !notifications.supported || notifications.blocked || this.toggling;
+    this.notice.textContent = !notifications.supported ? 'Desktop notifications are unavailable in this browser. You can still choose event preferences below.'
+      : notifications.blocked ? 'Notifications are blocked. Allow them for this site in your browser settings to enable alerts.'
+        : notifications.enabled ? 'Alerts are on. Choose which events can notify you.' : 'Alerts are off. Event choices are kept for when you enable them.';
+    for (const [id, input] of this.kindInputs) input.checked = notifications.kinds[id];
+    this.density.value = density;
+  }
+}

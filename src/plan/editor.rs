@@ -19,6 +19,18 @@ impl PlanDoc {
 }
 
 impl PlanEditor<'_> {
+    /// Update task status, file scopes or stable dependency references.
+    ///
+    /// # Errors
+    /// Rejects ambiguous selectors and invalid graphs, restoring the document.
+    pub fn configure_task(
+        &mut self,
+        target: &str,
+        config: super::PlanTaskConfiguration,
+    ) -> anyhow::Result<String> {
+        self.try_apply(|doc| doc.configure_task(target, config))
+    }
+
     /// Clears all user-visible plan content.
     pub fn clear(&mut self) {
         self.apply(PlanDoc::clear);
@@ -67,6 +79,7 @@ impl PlanEditor<'_> {
     }
 
     /// Adds a phase and its initial task list.
+    #[cfg(test)]
     pub fn add_phase_with_tasks_checked(
         &mut self,
         name: &str,
@@ -120,6 +133,7 @@ impl PlanEditor<'_> {
     }
 
     /// Adds a non-empty flat task.
+    #[cfg(test)]
     pub fn add_task_checked(&mut self, text: &str) -> anyhow::Result<()> {
         self.try_apply(|doc| doc.add_task_checked(text))
     }
@@ -193,6 +207,7 @@ impl PlanEditor<'_> {
     fn apply<T>(&mut self, operation: impl FnOnce(&mut PlanDoc) -> T) -> T {
         let before = self.doc.clone();
         let result = operation(self.doc);
+        self.doc.prune_removed_task_dependencies(&before);
         self.finish(&before);
         result
     }
@@ -202,7 +217,12 @@ impl PlanEditor<'_> {
         operation: impl FnOnce(&mut PlanDoc) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
         let before = self.doc.clone();
-        match operation(self.doc) {
+        let result = operation(self.doc).and_then(|result| {
+            self.doc.prune_removed_task_dependencies(&before);
+            self.doc.validate_task_graph()?;
+            Ok(result)
+        });
+        match result {
             Ok(result) => {
                 self.finish(&before);
                 Ok(result)

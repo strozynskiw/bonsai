@@ -9,6 +9,7 @@ pub(crate) mod export;
 pub(crate) mod http;
 pub(crate) mod models;
 pub(crate) mod pool;
+pub(crate) mod queue;
 pub(crate) mod sink;
 mod startup;
 pub(crate) mod ui;

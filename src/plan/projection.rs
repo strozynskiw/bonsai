@@ -78,7 +78,8 @@ impl PlanDoc {
     /// Returns the next phase that contains an unfinished task.
     pub fn next_phase_with_pending(&self, after: Option<usize>) -> Option<usize> {
         let start = after.map_or(0, |index| index + 1);
-        (start..self.phases.len()).find(|&index| self.phases[index].tasks.iter().any(|t| !t.done))
+        (start..self.phases.len())
+            .find(|&index| self.phases[index].tasks.iter().any(|t| !t.is_done()))
     }
 
     fn markdown_task_items(&self) -> Vec<PlanTask> {
@@ -106,12 +107,14 @@ impl PlanDoc {
 
 fn tasks_to_todo_items(tasks: &[PlanTask]) -> Vec<TodoItem> {
     let mut out = Vec::with_capacity(tasks.len());
-    let mut in_progress_assigned = false;
-    for task in tasks {
-        let status = if task.done {
+    let active = tasks
+        .iter()
+        .position(|task| task.status == super::PlanTaskStatus::InProgress)
+        .or_else(|| tasks.iter().position(|task| !task.is_done()));
+    for (index, task) in tasks.iter().enumerate() {
+        let status = if task.is_done() {
             TodoStatus::Completed
-        } else if !in_progress_assigned {
-            in_progress_assigned = true;
+        } else if active == Some(index) {
             TodoStatus::InProgress
         } else {
             TodoStatus::Pending
@@ -136,7 +139,12 @@ fn parse_markdown_checkbox_task(line: &str) -> Option<PlanTask> {
     let text = text.trim_start();
     (!text.is_empty()).then(|| PlanTask {
         text: text.to_string(),
-        done,
+        status: if done {
+            super::PlanTaskStatus::Done
+        } else {
+            super::PlanTaskStatus::Todo
+        },
+        ..PlanTask::default()
     })
 }
 
@@ -145,10 +153,7 @@ fn parse_markdown_bullet_task(line: &str) -> Option<PlanTask> {
     if text.is_empty() || text.starts_with('[') {
         return None;
     }
-    Some(PlanTask {
-        text: text.to_string(),
-        done: false,
-    })
+    Some(PlanTask::new(text.to_string()))
 }
 
 fn strip_markdown_list_marker(line: &str) -> Option<&str> {

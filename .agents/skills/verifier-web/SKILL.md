@@ -77,6 +77,8 @@ The text of the latest user message picks what the model does:
 | Message contains | Model does | Use it to test |
 | --- | --- | --- |
 | `write notes.txt` (any `write <file.ext>`) | Calls the `write` tool on that file, then says "Done." | Permission prompts, edit cards, diffs, review, worktree landing |
+| `plan` (Plan agent) | Discovers the plan tool and drafts a two-phase plan | Canvas, task toggles, Save, saved library and Start coding |
+| Canvas selection comment | Revises the selected section or records a finding through plan tools | Exact selections, pending comments, stale revisions and finding links |
 | `slow` | Streams 20 chunks over ~10 s | Streaming, Stop, the running state, reconnects |
 | `burst` | Streams 1,500 tiny chunks at once | Event-stream load |
 | `huge` | Answers with ~24 KB | Long chats: 60 turns are over the 1 MiB stream snapshot, so "Show earlier messages" appears |

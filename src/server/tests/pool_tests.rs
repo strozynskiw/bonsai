@@ -26,9 +26,10 @@ struct PoolFixture {
     _dir: tempfile::TempDir,
     repo: std::path::PathBuf,
     storage: crate::storage::Storage,
-    pool: AgentPool,
+    pool: Arc<AgentPool>,
     mock: Arc<Mock>,
     selection: SessionRunSelection,
+    default_autonomy: crate::yolo::YoloMode,
 }
 
 impl PoolFixture {
@@ -71,12 +72,14 @@ impl PoolFixture {
                 session,
                 budget: crate::run_budget::RunBudget::default(),
                 autonomy: crate::yolo::YoloMode::new(),
+                autonomy_scope: crate::server::controller::AutonomyScope::PerSession,
                 trust,
             },
             builds: AtomicUsize::new(0),
             handles: Mutex::new(Handles::default()),
         });
-        let pool = AgentPool::new(&repo, storage.clone(), factory, limit).unwrap();
+        let default_autonomy = factory.runtime.autonomy.clone();
+        let pool = Arc::new(AgentPool::new(&repo, storage.clone(), factory, limit).unwrap());
         Self {
             _dir: dir,
             repo,
@@ -88,6 +91,7 @@ impl PoolFixture {
                 model,
                 reasoning: Default::default(),
             },
+            default_autonomy,
         }
     }
 
@@ -138,6 +142,204 @@ impl PoolFixture {
             .await
             .unwrap()
     }
+}
+
+#[tokio::test]
+async fn durable_queue_fills_a_freed_parallel_slot_without_a_client() {
+    let f = PoolFixture::new(2).await;
+    f.pool
+        .start_queue(f.default_autonomy.clone())
+        .await
+        .unwrap();
+    let one = f.session().await;
+    let two = f.session().await;
+    let three = f.session().await;
+    f.resume(one).await.unwrap();
+    f.start(one).await;
+    f.resume(two).await.unwrap();
+    f.start(two).await;
+    let peers = f
+        .storage
+        .list_live_peer_sessions(&f.repo, one)
+        .await
+        .unwrap();
+    assert_eq!(
+        peers
+            .iter()
+            .find(|peer| peer.id == two)
+            .unwrap()
+            .execution_space,
+        crate::storage::PeerExecutionSpace::Worktree
+    );
+    let peers = f
+        .storage
+        .list_live_peer_sessions(&f.repo, two)
+        .await
+        .unwrap();
+    assert_eq!(
+        peers
+            .iter()
+            .find(|peer| peer.id == one)
+            .unwrap()
+            .execution_space,
+        crate::storage::PeerExecutionSpace::Project
+    );
+    let actor = crate::storage::server_api::ApiToken {
+        id: "queue-test".into(),
+        workspace: f.repo.to_string_lossy().into_owned(),
+        sessions: vec![three.as_i64()],
+        scopes: vec!["control".into()],
+        expires_at_ms: i64::MAX,
+    };
+    f.storage
+        .api_insert_token(&actor, "synthetic-digest")
+        .await
+        .unwrap();
+    let spec = crate::server::queue::StartSpec {
+        text: "Third agent".into(),
+        goal: false,
+        mode: crate::server::controller::SessionMode::Coding,
+        isolation: crate::server::pool::Isolation::Auto,
+        max_autonomy: "ask".into(),
+        selection: f.selection.clone(),
+    };
+    f.storage
+        .insert_queued_start(
+            &actor.workspace,
+            &crate::storage::QueuedStartRecord {
+                id: "third".into(),
+                session_id: three,
+                payload_json: serde_json::to_string(&spec).unwrap(),
+                token_digest: "synthetic-digest".into(),
+                queued_at_ms: 1,
+                state: "queued".into(),
+                reason: None,
+                run_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    f.pool.queue.wake.notify_one();
+    assert!(f.pool.get(three).is_none());
+    // The checkout continues working. Finishing the isolated agent frees one slot.
+    f.pool.get(two).unwrap().interrupt(two).await.unwrap();
+    tokio::time::timeout(STATE_WAIT, async {
+        while f.mock.calls.load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(f.worktree_of(three).await.is_some());
+    assert_eq!(
+        f.storage
+            .queued_start(&actor.workspace, three)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        "started"
+    );
+    f.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn session_autonomy_is_independent_during_parallel_runs_and_survives_reload() {
+    use crate::tool::ApprovalLevel;
+    let f = PoolFixture::new(3).await;
+    f.storage
+        .set_approval_level(ApprovalLevel::AutoAccept)
+        .await
+        .unwrap();
+    let first = f
+        .pool
+        .create_with_autonomy(&f.selection, ApprovalLevel::Ask)
+        .await
+        .unwrap();
+    let second = f
+        .pool
+        .create_with_autonomy(&f.selection, ApprovalLevel::Balanced)
+        .await
+        .unwrap();
+    f.resume(first).await.unwrap();
+    f.start(first).await;
+    f.resume(second).await.unwrap();
+    f.start(second).await;
+    let first_controller = f.pool.get(first).unwrap();
+    let second_controller = f.pool.get(second).unwrap();
+    assert_eq!(
+        first_controller.autonomy_level().await,
+        Some(ApprovalLevel::Ask)
+    );
+    assert_eq!(
+        second_controller.autonomy_level().await,
+        Some(ApprovalLevel::Balanced)
+    );
+    first_controller
+        .set_autonomy(first, ApprovalLevel::Conservative)
+        .await
+        .unwrap();
+    assert_eq!(
+        second_controller.autonomy_level().await,
+        Some(ApprovalLevel::Balanced)
+    );
+    f.default_autonomy.set_level(ApprovalLevel::Balanced);
+    let legacy = f.session().await;
+    f.resume(legacy).await.unwrap();
+    assert_eq!(
+        f.pool.get(legacy).unwrap().autonomy_level().await,
+        Some(ApprovalLevel::Balanced)
+    );
+    f.pool
+        .refresh_autonomy(ApprovalLevel::AutoAccept, ApprovalLevel::AutoAccept)
+        .await
+        .unwrap();
+    assert_eq!(
+        first_controller.autonomy_level().await,
+        Some(ApprovalLevel::Conservative)
+    );
+    assert_eq!(
+        second_controller.autonomy_level().await,
+        Some(ApprovalLevel::Balanced)
+    );
+    assert_eq!(
+        f.pool.get(legacy).unwrap().autonomy_level().await,
+        Some(ApprovalLevel::AutoAccept)
+    );
+    // Lowered operator authority clamps every running agent and persists the
+    // lower explicit policy, so a later cap increase does not raise it again.
+    f.storage
+        .set_approval_level(ApprovalLevel::Ask)
+        .await
+        .unwrap();
+    f.pool
+        .refresh_autonomy(ApprovalLevel::AutoAccept, ApprovalLevel::Ask)
+        .await
+        .unwrap();
+    assert_eq!(
+        first_controller.autonomy_level().await,
+        Some(ApprovalLevel::Ask)
+    );
+    assert_eq!(
+        second_controller.autonomy_level().await,
+        Some(ApprovalLevel::Ask)
+    );
+    f.finish_all(&[first, second]).await;
+    f.pool.release_idle(first).await.unwrap();
+    f.storage
+        .set_approval_level(ApprovalLevel::AutoAccept)
+        .await
+        .unwrap();
+    f.resume(first).await.unwrap();
+    assert_eq!(
+        f.pool.get(first).unwrap().autonomy_level().await,
+        Some(ApprovalLevel::Ask)
+    );
+    assert_eq!(
+        f.storage.session_approval_level(first).await.unwrap(),
+        Some(ApprovalLevel::Ask)
+    );
+    f.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
 #[tokio::test]

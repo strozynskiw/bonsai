@@ -71,13 +71,17 @@ def current_turn(messages):
     checkpoint after a tool result does not count as a new request.
     """
     request, acted = "", False
+    calls = {}
     for message in messages:
         role = message.get("role")
         if role == "user":
             text = text_of(message.get("content"))
             if not is_harness_note(text):
                 request, acted = text, False
-        elif role == "tool":
+        elif role == "assistant":
+            calls.update({call.get("id"): call.get("function", {}).get("name")
+                          for call in message.get("tool_calls") or []})
+        elif role == "tool" and calls.get(message.get("tool_call_id")) != "discover_tools":
             acted = True
     return request, acted
 
@@ -91,6 +95,36 @@ def plan(payload):
         # checkpoint notes: the turn's work is done.
         return [{"content": "Done."}], 0
     match = re.search(r"\bwrite\s+([\w./-]+\.\w+)", user)
+    planning = any(message.get("role") == "system" and
+                   "You are a software planning assistant." in text_of(message.get("content"))
+                   for message in messages)
+    wants_plan = planning and re.search(r"\bplan\b", user, re.I)
+    revise = planning and user.startswith("Revise the selected part of the plan")
+    finding = planning and user.startswith("Record my comment as a plan finding")
+    tool = ("plan_patch_section" if revise else "plan_findings" if finding else
+            "write" if match else "plan_replace_draft" if wants_plan else None)
+    if tool and not has_tool(payload, tool) and has_tool(payload, "discover_tools"):
+        call = {
+            "index": 0,
+            "id": f"mock-discover-{int(time.time() * 1000)}",
+            "type": "function",
+            "function": {"name": "discover_tools", "arguments": json.dumps({"query": tool})},
+        }
+        return [{"tool_calls": [call]}], 0
+    if (revise or finding) and has_tool(payload, tool):
+        comment = user.split("My comment:\n", 1)[1].split("\n\nSelected plan context:", 1)[0]
+        context = re.search(r'^\{"revision":.*$', user, re.M)
+        selection = json.loads(context.group()) if context else {}
+        target = selection.get("target", {})
+        headings = ["Goal", "Approach", "Implementation details"]
+        index = target.get("index", 1)
+        heading = headings[index] if target.get("kind", "").startswith("section_") and index < len(headings) else "Approach"
+        args = ({"heading": heading, "operation": "append", "text": comment} if revise else
+                {"operation": "add", "severity": "minor", "issue": comment,
+                 "required_fix": "Address the selected concern before implementation", "task": heading})
+        call = {"index": 0, "id": f"mock-comment-{int(time.time() * 1000)}", "type": "function",
+                "function": {"name": tool, "arguments": json.dumps(args)}}
+        return [{"content": "Updating the plan."}, {"tool_calls": [call]}], 0
     if match and has_tool(payload, "write"):
         call = {
             "index": 0,
@@ -102,7 +136,7 @@ def plan(payload):
             },
         }
         return [{"content": f"Writing {match.group(1)}."}, {"tool_calls": [call]}], 0
-    if re.search(r"\bplan\b", user, re.I) and has_tool(payload, "plan_replace_draft"):
+    if wants_plan and has_tool(payload, "plan_replace_draft"):
         draft = {
             "title": "Gemini transport",
             "episode_action": "new_topic",
@@ -113,8 +147,10 @@ def plan(payload):
             ],
             "tasks": [],
             "phases": [
-                {"name": "Wire format", "tasks": ["Add `Protocol::GeminiGenerate` and request DTOs", "Translate messages and images"]},
-                {"name": "Streaming", "tasks": ["Parse `streamGenerateContent` chunks"]},
+                {"name": "Wire format", "tasks": [
+                    {"id": "wire-types", "text": "Add `Protocol::GeminiGenerate` and request DTOs", "files": ["src/provider/metadata.rs", "src/provider/gemini.rs"], "status": "in_progress"},
+                    {"id": "wire-messages", "text": "Translate messages and images", "files": ["src/provider/gemini.rs"], "depends_on": ["wire-types"]}]},
+                {"name": "Streaming", "tasks": [{"id": "stream", "text": "Parse `streamGenerateContent` chunks", "files": ["src/provider/gemini.rs", "src/provider/sse.rs"], "depends_on": ["wire-messages"]}]},
             ],
         }
         call = {

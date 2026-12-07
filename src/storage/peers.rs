@@ -22,6 +22,26 @@ pub const PEER_LIVENESS_THRESHOLD_MS: i64 = 15_000;
 /// idle.
 pub type SharedBusyFlag = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
+/// Whether a peer edits the shared project or its own execution worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PeerExecutionSpace {
+    /// The project's checkout, including legacy presence without a known root.
+    #[default]
+    Project,
+    /// A separate execution root; shared-file overlap matters when landing it.
+    Worktree,
+}
+
+impl PeerExecutionSpace {
+    /// Stable suffix for peer presence lines, independent of changed files.
+    pub fn marker(self) -> &'static str {
+        match self {
+            Self::Project => "",
+            Self::Worktree => " (own worktree)",
+        }
+    }
+}
+
 /// Spawn the detached liveness-heartbeat task: stamps the active session's
 /// `last_heartbeat_ms` (and its working/idle `busy` state) every
 /// [`HEARTBEAT_INTERVAL`] so concurrent bonsai processes in the same project
@@ -300,12 +320,32 @@ pub struct PeerSessionSummary {
     /// working (`true`) vs idle (`false`). Coordination signal: e.g. whether a
     /// peer that owns files you want to build on has stopped editing yet.
     pub working: bool,
+    /// Where this peer's attached runtime edits files.
+    pub execution_space: PeerExecutionSpace,
     /// When the peer's current run started (`NULL` between runs) — lets the
     /// `wake_when_done` status ack say how long the run has been going.
     pub run_started_at_ms: Option<i64>,
 }
 
 impl Storage {
+    /// Record the execution root before advertising a newly attached runtime.
+    /// Heartbeats and file changes preserve it; resuming in a different root
+    /// replaces it without changing content recency.
+    ///
+    /// # Errors
+    /// Fails if presence metadata cannot be persisted.
+    pub(crate) async fn register_peer_execution_root(
+        &self,
+        session_id: SessionId,
+        root: &Path,
+    ) -> Result<()> {
+        let root = canonical_project_path(root);
+        sqlx::query("UPDATE sessions SET peer_execution_root = ? WHERE id = ? AND peer_execution_root IS NOT ?")
+            .bind(&root).bind(session_id.as_i64()).bind(&root)
+            .execute(&self.pool).await.context("Failed to register peer execution root")?;
+        Ok(())
+    }
+
     /// Test-only: abort inserts addressed to `recipient`. SQLite triggers let
     /// peer-bus tests fail a chosen fan-out position without a production
     /// failpoint or process-global test state.
@@ -424,7 +464,8 @@ impl Storage {
             r#"
             SELECT sessions.id, sessions.summary,
                    sessions.last_heartbeat_ms, sessions.updated_at_ms, sessions.busy,
-                   sessions.active_run_started_at_ms
+                   sessions.active_run_started_at_ms,
+                   (sessions.peer_execution_root IS NOT NULL AND sessions.peer_execution_root != projects.path) AS isolated
             FROM sessions
             JOIN projects ON projects.id = sessions.project_id
             WHERE projects.path = ?
@@ -450,6 +491,11 @@ impl Storage {
                     last_heartbeat_ms: row.try_get("last_heartbeat_ms")?,
                     updated_at_ms: row.try_get("updated_at_ms")?,
                     working: row.try_get("busy")?,
+                    execution_space: if row.try_get("isolated")? {
+                        PeerExecutionSpace::Worktree
+                    } else {
+                        PeerExecutionSpace::Project
+                    },
                     run_started_at_ms: row.try_get("active_run_started_at_ms")?,
                 })
             })

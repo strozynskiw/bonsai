@@ -541,17 +541,11 @@ mod tests {
             phases: vec![
                 PlanPhase {
                     name: "one".to_string(),
-                    tasks: vec![PlanTask {
-                        text: "phase one task".to_string(),
-                        done: false,
-                    }],
+                    tasks: vec![PlanTask::new("phase one task".to_string())],
                 },
                 PlanPhase {
                     name: "two".to_string(),
-                    tasks: vec![PlanTask {
-                        text: "phase two task".to_string(),
-                        done: false,
-                    }],
+                    tasks: vec![PlanTask::new("phase two task".to_string())],
                 },
             ],
             ..Default::default()

@@ -2,14 +2,15 @@
 // `plan` events, with its findings and a compact planner chat. "Start coding"
 // hands the plan to the coding agent, as the TUI's /start does.
 //
-// Board and Graph need task dependencies in the plan model (SPEC gap G9);
-// selection comments need structured planner input (G10). Both stay out
-// until the server has them.
+// Every view projects the same plan and its stable dependency IDs (G9).
+// Comments use revision-bound source ranges checked by the server (G10).
 import { el } from './view.js';
 import { renderMarkdown } from './markdown.js';
+import { PlanCommentView, renderPlanText, selectionFromRange, sourceSelection } from './plan-selection.js';
+import { planTasks, taskState, taskDetailsNode, renderBoard, renderGraph } from './plan-graph.js';
 
 /** @typedef {{heading: string, body: string}} Section */
-/** @typedef {{text: string, done: boolean}} Task */
+/** @typedef {{text: string, done: boolean, status?: 'todo'|'in_progress'|'done', id?: string, files?: string[], depends_on?: string[]}} Task */
 /** @typedef {{title: string, sections: Section[], questions: string[], tasks: Task[], phases: {name: string, tasks: Task[]}[], findings: any[], revision: number}} Plan */
 
 /** True when the plan holds nothing a reader would see. @param {Plan|null|undefined} plan */
@@ -48,7 +49,14 @@ export function draftingKey(prev, next) {
 
 /** @param {Task[]} tasks */
 function taskLines(tasks) {
-  return tasks.map((t) => `- [${t.done ? 'x' : ' '}] ${t.text}`).join('\n');
+  return tasks.map((t) => {
+    const state = taskState(t);
+    const lines = [`- [${state === 'in_progress' ? '-' : state === 'done' ? 'x' : ' '}] ${t.text}`];
+    if (t.id) lines.push(`  - ID: ${t.id}`);
+    if (t.files?.length) lines.push(`  - Files: ${t.files.join(', ')}`);
+    if (t.depends_on?.length) lines.push(`  - After: ${t.depends_on.join(', ')}`);
+    return lines.join('\n');
+  }).join('\n');
 }
 
 /**
@@ -94,6 +102,19 @@ export function startState({ plan, running, readOnly }) {
   return { ok: true, why: 'Hand the plan to the coding agent' };
 }
 
+/** Saving freezes the revision on screen, including while drafting. */
+export function saveState({ plan, readOnly }) {
+  if (readOnly) return { ok: false, why: 'Read-only session' };
+  if (!plan?.title?.trim()) return { ok: false, why: 'Add a plan title first' };
+  if (!plan.sections?.length && !plan.tasks?.length && !plan.phases?.length && !plan.questions?.length && !plan.findings?.length) return { ok: false, why: 'Add plan content first' };
+  return { ok: true, why: 'Freeze this revision in Saved plans' };
+}
+
+export function saveStatus(plan, savedRevision) {
+  if (savedRevision == null) return '';
+  return plan?.revision === savedRevision ? 'Saved' : 'Unsaved changes';
+}
+
 /**
  * The request that flips one task, bound to the revision on screen, or null
  * when there is no such task.
@@ -114,7 +135,7 @@ export function plannerChat(items, limit = 40) {
 export class PlanView {
   /**
    * @param {HTMLElement} root
-   * @param {{start: (phase: number|null) => Promise<void>, send: (text: string) => Promise<void>, toggle: (request: {revision: number, phase: number|null, index: number, done: boolean}) => Promise<void>, close: () => void, exportPlan: () => void, rerender: () => void}} actions
+   * @param {{comment:(sessionId:number,comment:any)=>Promise<void>, start: (phase: number|null, sessionId:number) => Promise<void>, send: (text: string, sessionId:number) => Promise<void>, toggle: (request: {revision: number, phase: number|null, index: number, done: boolean}, sessionId:number) => Promise<void>, save:(sessionId:number,revision:number)=>Promise<any>, library:(id?:number|null)=>void, close: () => void, exportPlan: () => void, rerender: () => void}} actions
    */
   constructor(root, actions) {
     this.root = root;
@@ -123,6 +144,10 @@ export class PlanView {
     this.outline = el('nav', 'plan-outline');
     this.outline.setAttribute('aria-label', 'Plan outline');
     this.doc = el('article', 'plan-doc');
+    this.doc.id = 'plan-view-panel';
+    this.doc.setAttribute('role', 'tabpanel');
+    this.viewMode = 'document';
+    this.views = new Map();
     this.side = el('aside', 'plan-side');
     this.findings = el('section', 'plan-findings');
     this.chat = el('section', 'plan-chat');
@@ -133,7 +158,9 @@ export class PlanView {
     this.input.placeholder = 'Shape the plan…';
     this.input.setAttribute('aria-label', 'Message the planner');
     this.note = el('div', 'meta plan-note');
-    this.form.append(this.input, this.note);
+    this.send = /** @type {HTMLButtonElement} */ (el('button', 'button primary', 'Send'));
+    this.send.type = 'submit';
+    this.form.append(this.input, this.note, this.send);
     this.form.addEventListener('submit', (e) => {
       e.preventDefault();
       this.submit();
@@ -144,26 +171,42 @@ export class PlanView {
         this.submit();
       }
     });
-    this.side.append(this.findings, this.chat, this.form);
+    this.comment = new PlanCommentView((id, comment) => this.actions.comment(id, comment));
+    document.addEventListener('selectionchange', () => {
+      if (this.root.hidden || !this.currentPlan) return;
+      const selected = window.getSelection();
+      if (!selected?.rangeCount || selected.isCollapsed) return;
+      const selection = selectionFromRange(selected.getRangeAt(0), this.currentPlan.revision, this.doc);
+      if (selection) this.comment.select(selection);
+    });
+    this.side.append(this.findings, this.comment.root, this.chat, this.form);
     this.root.replaceChildren(this.head, this.outline, this.doc, this.side);
     this.keys = { head: '', outline: '', doc: '', findings: '', chat: '' };
     this.error = '';
     this.busy = false;
     this.toggling = false;
+    this.saving = false;
+    this.savedNotice = '';
+    this.savedRevision = null;
+    this.sessionId = null;
+    this.drafts = new Map();
   }
 
   async submit() {
     const text = this.input.value.trim();
     if (!text || this.busy) return;
     this.busy = true;
+    const sessionId = this.sessionId;
     this.error = '';
     this.input.value = '';
     try {
-      await this.actions.send(text);
+      await this.actions.send(text, sessionId);
     } catch (e) {
       // Give the text back so nothing typed is lost.
-      if (!this.input.value) this.input.value = text;
-      this.error = `Not sent: ${e.code ?? e.message}`;
+      if (this.sessionId === sessionId) {
+        if (!this.input.value) this.input.value = text;
+        this.error = `Not sent: ${e.code ?? e.message}`;
+      } else this.drafts.set(sessionId, text);
     } finally {
       this.busy = false;
       this.keys.head = '';
@@ -178,7 +221,7 @@ export class PlanView {
     this.keys.head = '';
     this.actions.rerender();
     try {
-      await this.actions.start(phase);
+      await this.actions.start(phase, this.sessionId);
     } catch (e) {
       this.error = `Could not start: ${e.code ?? e.message}`;
     } finally {
@@ -189,28 +232,70 @@ export class PlanView {
     }
   }
 
+  async save(revision) {
+    if (this.saving) return;
+    const sessionId = this.sessionId;
+    this.saving = true;
+    this.error = '';
+    this.savedNotice = '';
+    this.actions.rerender();
+    try {
+      const saved = await this.actions.save(sessionId, revision);
+      if (this.sessionId === sessionId) {
+        this.savedRevision = saved.revision;
+        this.savedNotice = `Saved revision ${saved.revision} of “${saved.saved_plan.title}”.`;
+      }
+    } catch (e) {
+      if (this.sessionId === sessionId) this.error = e.code === 'plan_changed'
+        ? 'The plan changed before it was saved. Save again to keep the current revision.'
+        : e.code === 'scope_denied' ? 'Saving plans needs workspace-wide control access.' : `Not saved: ${e.code ?? e.message}`;
+    } finally { this.saving = false; this.actions.rerender(); }
+  }
+
   /**
    * Rebuilds only the panes whose content changed, so streaming chat does
    * not reset the document's scroll or the composer's text.
    * @param {any} session
    * @param {string} title
-   * @param {{mode: string|null, running: boolean, readOnly: boolean, drafting: string|null}} view
+   * @param {{mode: string|null, running: boolean, readOnly: boolean, drafting: string|null, savedPlans?:any[], libraryError?:string}} view
    */
   render(session, title, view) {
+    if (session.id !== this.sessionId) {
+      if (this.sessionId != null) this.views.set(this.sessionId, this.viewMode);
+      this.viewMode = this.views.get(session.id) ?? 'document';
+      if (this.sessionId != null) {
+        if (this.input.value) this.drafts.set(this.sessionId, this.input.value);
+        else this.drafts.delete(this.sessionId);
+      }
+      this.sessionId = session.id;
+      this.doc.scrollTop = 0;
+      this.doc.scrollLeft = 0;
+      this.root.scrollTop = 0;
+      this.pendingFocus = null;
+      this.input.value = this.drafts.get(session.id) ?? '';
+      this.error = '';
+      this.savedNotice = '';
+      this.savedRevision = null;
+      this.keys = { head: '', outline: '', doc: '', findings: '', chat: '' };
+    }
     const plan = session.plan ?? null;
+    this.currentPlan = plan;
+    this.root.classList.toggle('projection-view', this.viewMode !== 'document');
+    this.comment.update(session.id, plan?.revision, view.readOnly, view.running);
     const drafting = view.running && view.mode === 'planning' ? view.drafting : null;
     const can = startState({ plan, running: view.running, readOnly: view.readOnly });
-    const head = JSON.stringify([title, view.mode, plan?.title, can, this.busy, this.error]);
+    const canSave = saveState({ plan, readOnly: view.readOnly });
+    const head = JSON.stringify([session.id, title, view.mode, plan?.title, plan?.revision, can, canSave, this.busy, this.saving, this.error, this.savedNotice, this.viewMode]);
     if (head !== this.keys.head) {
       this.keys.head = head;
-      this.renderHead(title, view.mode, plan, can);
+      this.renderHead(title, view.mode, plan, can, canSave);
     }
-    const outline = JSON.stringify([planParts(plan).map((p) => [p.key, p.label]), drafting]);
+    const outline = JSON.stringify([planParts(plan).map((p) => [p.key, p.label]), drafting, view.savedPlans, view.libraryError]);
     if (outline !== this.keys.outline) {
       this.keys.outline = outline;
-      this.renderOutline(plan, drafting);
+      this.renderOutline(plan, drafting, view.savedPlans ?? [], view.libraryError);
     }
-    const doc = JSON.stringify([plan, drafting, can.ok, view.mode, !view.readOnly]);
+    const doc = JSON.stringify([plan, drafting, can.ok, view.mode, !view.readOnly, this.viewMode, this.toggling]);
     if (doc !== this.keys.doc) {
       this.keys.doc = doc;
       this.renderDoc(plan, drafting, can.ok, view.mode, !view.readOnly);
@@ -227,11 +312,12 @@ export class PlanView {
       this.renderChat(chatItems, view.running);
     }
     this.input.disabled = view.readOnly;
-    this.note.textContent = this.error || (view.mode === 'planning' ? 'The plan agent reads and writes only the plan. ⌘↵ sends.' : 'Sending switches this session to the plan agent. ⌘↵ sends.');
+    this.send.disabled = view.readOnly || this.busy;
+    this.note.textContent = this.error || this.savedNotice || (view.mode === 'planning' ? 'The plan agent reads and writes only the plan.' : 'Sending switches this session to the plan agent.');
     this.note.classList.toggle('error', !!this.error);
   }
 
-  renderHead(title, mode, plan, can) {
+  renderHead(title, mode, plan, can, canSave) {
     const back = el('button', 'plan-back', `← ${title}`);
     back.type = 'button';
     back.addEventListener('click', () => this.actions.close());
@@ -239,44 +325,101 @@ export class PlanView {
     const name = el('span', 'plan-title', plan?.title?.trim() || 'Untitled plan');
     const tabs = el('div', 'plan-tabs');
     tabs.setAttribute('role', 'tablist');
-    for (const [label, on] of [['Document', true], ['Board', false], ['Graph', false]]) {
+    for (const label of ['Document', 'Board', 'Graph']) {
+      const value = label.toLowerCase(), on = value === this.viewMode;
       const tab = el('button', on ? 'active' : '', label);
       tab.type = 'button';
       tab.setAttribute('role', 'tab');
       tab.setAttribute('aria-selected', String(on));
-      if (!on) {
-        tab.disabled = true;
-        tab.title = 'Needs task dependencies in the plan model';
-      }
+      tab.id = `plan-view-${value}`;
+      tab.dataset.view = value;
+      tab.tabIndex = on ? 0 : -1;
+      tab.setAttribute('aria-controls', this.doc.id);
+      tab.addEventListener('click', () => this.selectView(value));
+      tab.addEventListener('keydown', (event) => {
+        const values = ['document','board','graph'];
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? 2 : event.key === 'ArrowRight' ? (values.indexOf(value)+1)%3 : event.key === 'ArrowLeft' ? (values.indexOf(value)+2)%3 : null;
+        if (next == null) return;
+        event.preventDefault(); this.selectView(values[next]);
+        requestAnimationFrame(() => this.head.querySelector(`[data-view="${values[next]}"]`)?.focus());
+      });
       tabs.append(tab);
     }
     const exportButton = el('button', 'button quiet', 'Export');
     exportButton.type = 'button';
     exportButton.disabled = planIsEmpty(plan);
     exportButton.addEventListener('click', () => this.actions.exportPlan());
+    const save = el('button', 'button', this.saving ? 'Saving…' : 'Save');
+    save.type = 'button';
+    save.disabled = !canSave.ok || this.saving;
+    save.title = canSave.why;
+    save.addEventListener('click', () => this.save(plan.revision));
+    const savedStatus = el('span', 'meta plan-save-status', saveStatus(plan, this.savedRevision));
+    savedStatus.setAttribute('role', 'status');
+    const library = el('button', 'button quiet', 'Saved plans');
+    library.type = 'button';
+    library.addEventListener('click', () => this.actions.library());
     const start = el('button', 'button primary', this.busy ? 'Starting…' : 'Start coding →');
     start.type = 'button';
     start.disabled = !can.ok || this.busy;
     start.title = can.why;
     start.addEventListener('click', () => this.start(null));
-    this.head.replaceChildren(back, badge, name, tabs, el('span', 'spacer'), exportButton, start);
+    const actions = el('div', 'plan-actions');
+    actions.append(library, exportButton, savedStatus, save, start);
+    this.head.replaceChildren(back, badge, name, tabs, actions);
   }
 
-  renderOutline(plan, drafting) {
+  renderOutline(plan, drafting, savedPlans, libraryError) {
     const parts = planParts(plan);
     const list = el('ul');
     for (const part of parts) {
       const li = el('li');
       const go = el('button', part.key === drafting ? 'drafting' : '', part.label);
       go.type = 'button';
-      go.addEventListener('click', () => this.doc.querySelector(`[data-part="${part.key}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+      go.addEventListener('click', () => this.showPart(`[data-part="${part.key}"]`));
       li.append(go);
       list.append(li);
     }
     this.outline.replaceChildren(el('h2', 'label', 'Outline'), parts.length ? list : el('div', 'meta', 'Empty'));
+    this.outline.append(el('h2', 'label saved-plans-label', 'Saved plans'));
+    for (const saved of savedPlans) {
+      const open = el('button', 'saved-plan-link', saved.title?.trim() || 'Untitled plan');
+      open.type = 'button';
+      open.title = 'Preview this saved snapshot';
+      open.addEventListener('click', () => this.actions.library(saved.id));
+      this.outline.append(open);
+    }
+    if (libraryError) this.outline.append(el('p', 'meta', 'Saved plans are unavailable. Open the library to retry.'));
+    else if (!savedPlans.length) this.outline.append(el('p', 'meta', 'No saved plans yet.'));
+  }
+
+  selectView(view) {
+    if (view !== this.viewMode) {
+      this.doc.scrollTop = 0;
+      this.doc.scrollLeft = 0;
+    }
+    this.viewMode = view;
+    this.keys.head = ''; this.keys.doc = '';
+    this.actions.rerender();
+  }
+
+  showPart(selector) {
+    this.pendingFocus = selector;
+    this.selectView('document');
   }
 
   renderDoc(plan, drafting, canStart, mode, editable) {
+    this.doc.classList.toggle('projection', this.viewMode !== 'document');
+    this.doc.setAttribute('aria-labelledby', `plan-view-${this.viewMode}`);
+    if (this.viewMode !== 'document') {
+      const actions = {
+        editable: editable && !this.toggling,
+        status: (task, status) => this.toggle(plan, task.phase, task.index, status),
+        inspect: (task) => this.showPart(`[data-task-position="${task.phase ?? 'flat'}-${task.index}"]`),
+      };
+      this.doc.replaceChildren(this.viewMode === 'board' ? renderBoard(plan, actions) : renderGraph(plan, actions));
+      return;
+    }
     const inner = el('div', 'plan-doc-inner');
     if (planIsEmpty(plan)) {
       inner.append(
@@ -288,22 +431,35 @@ export class PlanView {
       this.doc.replaceChildren(inner);
       return;
     }
-    inner.append(el('h1', '', plan.title?.trim() || 'Untitled plan'));
+    inner.append(plan.title ? renderPlanText(el('h1'), plan.title, { kind: 'title' }) : el('h1', '', 'Untitled plan'));
     const part = (key, ...children) => {
       const box = el('section', `plan-part${key === drafting ? ' drafting' : ''}`);
       box.dataset.part = key;
+      box.tabIndex = -1;
       box.append(...children);
       if (key === drafting) box.append(el('div', 'drafting-note', 'bonsai is drafting…'));
       return box;
     };
     (plan.sections ?? []).forEach((s, i) => {
       const body = el('div', 'plan-body');
-      body.append(renderMarkdown(s.body ?? ''));
-      inner.append(part(`section-${i}`, el('h2', 'plan-heading', s.heading), body));
+      renderPlanText(body, s.body ?? '', { kind: 'section_body', index: i }, true);
+      const heading = el('div', 'plan-section-head');
+      heading.append(renderPlanText(el('h2', 'plan-heading'), s.heading, { kind: 'section_heading', index: i }));
+      const comment = el('button', 'link-button', 'Comment');
+      comment.type = 'button';
+      comment.setAttribute('aria-label', `Comment on ${s.heading}`);
+      comment.disabled = !editable;
+      comment.addEventListener('click', () => {
+        const selection = sourceSelection(plan.revision, { kind: 'section_heading', index: i }, s.heading, 0, s.heading.replace(/\r\n?/g, '\n').length);
+        if (selection) this.comment.select(selection, true);
+      });
+      heading.append(comment);
+      inner.append(part(`section-${i}`, heading, body));
     });
     (plan.phases ?? []).forEach((p, i) => {
       const head = el('h3', 'plan-phase');
-      head.append(el('span', '', `Phase ${i + 1} · ${p.name}`), el('span', 'meta', `${p.tasks.length} task${p.tasks.length === 1 ? '' : 's'}`));
+      const name = el('span'); name.append(`Phase ${i + 1} · `, renderPlanText(el('span'), p.name, { kind: 'phase_name', phase: i }));
+      head.append(name, el('span', 'meta', `${p.tasks.length} task${p.tasks.length === 1 ? '' : 's'}`));
       if (canStart && plan.phases.length > 1) {
         const go = el('button', 'link-button', 'Start this phase');
         go.type = 'button';
@@ -315,11 +471,15 @@ export class PlanView {
     if (!plan.phases?.length && plan.tasks?.length) inner.append(part('tasks', el('h3', 'plan-phase', 'Tasks'), this.taskList(plan, null, editable)));
     if (plan.questions?.length) {
       const list = el('ul', 'plan-questions');
-      for (const q of plan.questions) list.append(el('li', '', q));
+      plan.questions.forEach((q, index) => list.append(renderPlanText(el('li'), q, { kind: 'question', index })));
       inner.append(part('questions', el('h2', 'plan-heading', 'Open questions'), list));
     }
     this.doc.replaceChildren(inner);
-    if (drafting) this.doc.querySelector(`[data-part="${drafting}"]`)?.scrollIntoView({ block: 'nearest' });
+    if (this.pendingFocus) {
+      const node = this.doc.querySelector(this.pendingFocus);
+      node?.focus({ preventScroll: true }); node?.scrollIntoView({ block: 'center' });
+      this.pendingFocus = null;
+    } else if (drafting) this.doc.querySelector(`[data-part="${drafting}"]`)?.scrollIntoView({ block: 'nearest' });
   }
 
   /**
@@ -329,19 +489,25 @@ export class PlanView {
    */
   taskList(plan, phase, editable) {
     const tasks = (phase == null ? plan.tasks : plan.phases[phase].tasks) ?? [];
+    const projected = planTasks(plan);
     const list = el('ul', 'plan-tasks');
     tasks.forEach((task, index) => {
       const li = el('li', task.done ? 'done' : '');
+      li.dataset.taskPosition = `${phase ?? 'flat'}-${index}`;
+      li.tabIndex = -1;
       const mark = /** @type {HTMLButtonElement} */ (el('button', 'task-mark'));
       mark.type = 'button';
       mark.setAttribute('role', 'checkbox');
-      mark.setAttribute('aria-checked', String(task.done));
+      mark.setAttribute('aria-checked', taskState(task) === 'in_progress' ? 'mixed' : String(task.done));
       mark.setAttribute('aria-label', task.text);
       mark.disabled = !editable || this.toggling;
       mark.title = editable ? (task.done ? 'Mark to do' : 'Mark done') : 'Read-only';
       mark.addEventListener('click', () => this.toggle(plan, phase, index));
       const text = el('span', 'task-text');
-      text.append(renderMarkdown(task.text));
+      text.append(renderPlanText(el('span', 'task-label'), task.text, { kind: 'task', phase, index }, true));
+      const row = projected.find(t => t.phase === phase && t.index === index);
+      if (taskState(task) === 'in_progress') text.append(el('div', 'meta', 'In progress'));
+      text.append(taskDetailsNode(row, projected));
       li.append(mark, text);
       list.append(li);
     });
@@ -349,15 +515,15 @@ export class PlanView {
   }
 
   /** Flip one task's status on the server; the plan event redraws it. */
-  async toggle(plan, phase, index) {
-    const request = toggleRequest(plan, phase, index);
+  async toggle(plan, phase, index, status = null) {
+    const request = status ? {revision: plan.revision, phase, index, status} : toggleRequest(plan, phase, index);
     if (!request || this.toggling) return;
     this.toggling = true;
     this.error = '';
     this.keys.doc = '';
     this.actions.rerender();
     try {
-      await this.actions.toggle(request);
+      await this.actions.toggle(request, this.sessionId);
     } catch (e) {
       this.error = e.code === 'plan_changed'
         ? 'The plan changed before that click; it now shows the latest.'
@@ -378,7 +544,16 @@ export class PlanView {
     for (const f of orderFindings(findings)) {
       const li = el('li', `${f.severity}${f.resolved ? ' resolved' : ''}`);
       const text = el('div', 'finding-text');
-      text.append(el('span', 'finding-issue', f.issue));
+      const section = (this.currentPlan?.sections ?? []).findIndex((s) => s.heading === f.task);
+      const issue = el(section >= 0 ? 'button' : 'span', `finding-issue${section >= 0 ? ' link-button' : ''}`, f.issue);
+      if (section >= 0) {
+        issue.type = 'button';
+        issue.title = 'Show associated section';
+        issue.addEventListener('click', () => {
+          this.showPart(`[data-part="section-${section}"]`);
+        });
+      }
+      text.append(issue);
       const where = findingWhere(f);
       if (where) text.append(el('span', 'meta mono', where));
       li.append(el('span', 'finding-dot'), text, el('span', 'meta', f.resolved ? 'resolved' : f.severity));

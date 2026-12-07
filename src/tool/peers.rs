@@ -418,10 +418,11 @@ impl PeersTool {
         };
         format!(
             "Peer status (synthesized from shared state; no peer turn was used):\n\
-             - #{id} {title} — {state}\n\
+             - #{id} {title} — {state}{placement}\n\
              - recently changed: {changed}\n\
              - claims: {claims}",
             id = peer.id,
+            placement = peer.execution_space.marker(),
             changed = if changed.is_empty() {
                 "none recorded".to_string()
             } else {
@@ -468,8 +469,9 @@ impl PeersTool {
             };
             let state = if peer.working { "working" } else { "idle" };
             lines.push(format!(
-                "#{} {title} — {state}{waits}; changed: {changed}{claims}",
-                peer.id
+                "#{} {title} — {state}{}{waits}; changed: {changed}{claims}",
+                peer.id,
+                peer.execution_space.marker()
             ));
         }
         if peers.len() > 5 {

@@ -76,8 +76,7 @@ impl PlanDoc {
         for phase in &self.phases {
             out.push_str(&format!("## {}\n\n", phase.name));
             for task in &phase.tasks {
-                let mark = if task.done { 'x' } else { ' ' };
-                out.push_str(&format!("- [{mark}] {}\n", task.text));
+                push_task(out, task);
             }
             out.push('\n');
         }
@@ -89,8 +88,7 @@ impl PlanDoc {
         }
         out.push_str("## Tasks\n\n");
         for task in &self.tasks {
-            let mark = if task.done { 'x' } else { ' ' };
-            out.push_str(&format!("- [{mark}] {}\n", task.text));
+            push_task(out, task);
         }
     }
 
@@ -98,5 +96,30 @@ impl PlanDoc {
     #[cfg(test)]
     pub fn to_markdown_body(&self) -> String {
         self.to_markdown_inner(false, true)
+    }
+}
+
+fn push_task(out: &mut String, task: &super::PlanTask) {
+    let mark = match task.status {
+        super::PlanTaskStatus::Todo => ' ',
+        super::PlanTaskStatus::InProgress => '-',
+        super::PlanTaskStatus::Done => 'x',
+    };
+    out.push_str(&format!("- [{mark}] {}\n", task.text));
+    if let Some(id) = &task.id {
+        out.push_str(&format!("  - ID: {}\n", id.as_str()));
+    }
+    if !task.files.is_empty() {
+        out.push_str(&format!("  - Files: {}\n", task.files.join(", ")));
+    }
+    if !task.depends_on.is_empty() {
+        out.push_str(&format!(
+            "  - After: {}\n",
+            task.depends_on
+                .iter()
+                .map(|id| id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
 }

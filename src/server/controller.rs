@@ -28,6 +28,13 @@ pub(crate) trait SessionFactory: Send + Sync {
     ) -> Result<RuntimeCore>;
 }
 
+/// ACP shares its editor-owned knob; parallel browser agents own separate knobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutonomyScope {
+    Shared,
+    PerSession,
+}
+
 pub(crate) struct SessionRuntime {
     pub(crate) root: PathBuf,
     pub(crate) storage: Storage,
@@ -36,6 +43,7 @@ pub(crate) struct SessionRuntime {
     pub(crate) session: crate::session::SessionStore,
     pub(crate) budget: crate::run_budget::RunBudget,
     pub(crate) autonomy: crate::yolo::YoloMode,
+    pub(crate) autonomy_scope: AutonomyScope,
     pub(crate) trust: crate::workspace_trust::WorkspaceTrustGate,
 }
 
@@ -59,6 +67,18 @@ impl SessionFactory for SessionRuntime {
         selected.model = snapshot.summary.model.clone();
         selected.reasoning = snapshot.summary.reasoning;
         session.set_current_kind_id(&snapshot.summary.provider_id);
+        let autonomy = match self.autonomy_scope {
+            AutonomyScope::Shared => self.autonomy.clone(),
+            AutonomyScope::PerSession => {
+                let saved = self.storage.session_approval_level(id).await?;
+                let ceiling = self.storage.approval_level().await?.unwrap_or_default();
+                let level = saved.unwrap_or(self.autonomy.level()).min(ceiling);
+                if saved.is_some_and(|saved| saved > ceiling) {
+                    self.storage.set_session_approval_level(id, level).await?;
+                }
+                crate::yolo::YoloMode::with_level(level)
+            }
+        };
         RuntimeBuilder::new(RuntimeBuildRequest {
             surface: SurfaceKind::Server,
             storage: self.storage.clone(),
@@ -70,7 +90,7 @@ impl SessionFactory for SessionRuntime {
             run_budget: self.budget,
             interaction,
             active_session_id: active,
-            yolo_mode: self.autonomy.clone(),
+            yolo_mode: autonomy,
             current_session_id: Some(id),
             system_prompt_suffix: None,
             workspace_trust: self.trust.clone(),
@@ -106,8 +126,10 @@ pub(crate) struct ControlSnapshot {
 }
 
 /// The built-in personas a browser can choose for a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum SessionMode {
+    #[default]
     Coding,
     /// The read-only plan agent, which writes only the plan document.
     Planning,
@@ -143,6 +165,9 @@ impl SessionMode {
 #[derive(Debug)]
 enum TurnInput {
     Prompt,
+    PlanComment {
+        display: String,
+    },
     Plan {
         plan: Box<crate::plan::PlanDoc>,
         phase: Option<usize>,
@@ -166,6 +191,23 @@ pub(crate) enum TaskToggle {
     /// The plan changed since the caller read `revision`.
     Stale(u64),
     NoTask,
+}
+
+/// A revision-bound save of the current canvas.
+#[derive(Debug)]
+pub(crate) enum PlanSave {
+    Saved(crate::storage::SavedPlanSummary),
+    Stale,
+    Empty,
+}
+
+/// Admission result for a revision-bound planner comment.
+#[derive(Debug)]
+pub(crate) enum PlanCommentResult {
+    Sent(crate::storage::ServerCommand),
+    Busy,
+    Stale,
+    Invalid,
 }
 
 /// The task text a plan run records, as the TUI words it.
@@ -220,6 +262,7 @@ fn live_goal_runtime(clock: &SharedGoalClock) -> Option<(crate::storage::TaskRun
 struct Loaded {
     id: SessionId,
     core: Arc<Mutex<RuntimeCore>>,
+    autonomy: crate::yolo::YoloMode,
     sink: Arc<SessionSink>,
     interaction: Arc<InteractionService>,
     control: Arc<Mutex<ControlSnapshot>>,
@@ -473,6 +516,9 @@ impl Controller {
             }
         });
         let active = Arc::new(Mutex::new(Some(id)));
+        self.storage
+            .register_peer_execution_root(id, &self.execution_root)
+            .await?;
         let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let ownership_cancel = CancellationToken::new();
         let heartbeat = tokio::spawn({
@@ -574,10 +620,12 @@ impl Controller {
         let todo_store = core.todo_store.clone();
         let plan_store = core.plan_store.clone();
         let run_budget = core.run_budget;
+        let autonomy = core.agent.yolo_mode();
         let goal_clock = Arc::new(std::sync::Mutex::new(None));
         Ok(Loaded {
             id,
             core: Arc::new(Mutex::new(core)),
+            autonomy,
             sink,
             interaction,
             control,
@@ -595,6 +643,57 @@ impl Controller {
             storage: self.storage.clone(),
             released: false,
         })
+    }
+
+    /// The live knob is available while the worker holds its runtime lock.
+    pub(crate) async fn autonomy_level(&self) -> Option<crate::tool::ApprovalLevel> {
+        self.state
+            .lock()
+            .await
+            .loaded
+            .as_ref()
+            .map(|loaded| loaded.autonomy.level())
+    }
+
+    /// Set only this loaded agent's policy, persisting before applying it.
+    ///
+    /// # Errors
+    /// Fails when this session is not loaded or its policy cannot be saved.
+    pub(crate) async fn set_autonomy(
+        &self,
+        id: SessionId,
+        level: crate::tool::ApprovalLevel,
+    ) -> Result<()> {
+        let state = self.state.lock().await;
+        let loaded = state.loaded.as_ref().context("Resume the session first")?;
+        anyhow::ensure!(loaded.id == id, "Another session owns the execution slot");
+        self.storage.set_session_approval_level(id, level).await?;
+        loaded.autonomy.set_level(level);
+        Ok(())
+    }
+
+    /// Refresh inherited defaults and lower every live policy to the operator cap.
+    /// Explicit policies stay independent of the legacy server-wide knob.
+    ///
+    /// # Errors
+    /// Fails if stored policy cannot be read or a lowered cap cannot be saved.
+    pub(crate) async fn refresh_autonomy(
+        &self,
+        default: crate::tool::ApprovalLevel,
+        ceiling: crate::tool::ApprovalLevel,
+    ) -> Result<()> {
+        let state = self.state.lock().await;
+        if let Some(loaded) = &state.loaded {
+            let saved = self.storage.session_approval_level(loaded.id).await?;
+            let level = saved.unwrap_or(default).min(ceiling);
+            if saved.is_some_and(|saved| saved > ceiling) {
+                self.storage
+                    .set_session_approval_level(loaded.id, level)
+                    .await?;
+            }
+            loaded.autonomy.set_level(level);
+        }
+        Ok(())
     }
 
     pub(crate) async fn message(
@@ -663,6 +762,64 @@ impl Controller {
         }
         self.spawn_run(loaded, id, request, prompt, TurnInput::Prompt)
             .await
+    }
+
+    /// Validate a selected plan range and send its author's comment to the
+    /// read-only planner. Successful retries survive later plan revisions.
+    ///
+    /// # Errors
+    /// Fails when this controller does not own the session, the request ID
+    /// conflicts, or persistence fails.
+    pub(crate) async fn comment_plan(
+        &self,
+        id: SessionId,
+        request: &str,
+        comment: &crate::plan::PlanComment,
+    ) -> Result<PlanCommentResult> {
+        let prompt = comment.prompt()?;
+        let mut state = self.state.lock().await;
+        anyhow::ensure!(!state.closed, "Controller is shut down");
+        let loaded = state.loaded.as_mut().context("Resume the session first")?;
+        anyhow::ensure!(loaded.id == id, "Another session owns the execution slot");
+        if let Some(command) = self.storage.server_command(id, request, &prompt).await? {
+            return Ok(PlanCommentResult::Sent(command));
+        }
+        if loaded
+            .worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+        {
+            return Ok(PlanCommentResult::Busy);
+        }
+        let plan = loaded.plan_store.lock().await;
+        if comment.selection.revision != plan.revision {
+            return Ok(PlanCommentResult::Stale);
+        }
+        if !comment.is_valid() || !comment.selection.matches(&plan) {
+            return Ok(PlanCommentResult::Invalid);
+        }
+        drop(plan);
+        self.storage
+            .set_session_agent_mode(id, SessionMode::Planning.as_str())
+            .await?;
+        {
+            let mut core = loaded.core.lock().await;
+            core.agent.set_mode(SessionMode::Planning.agent());
+            loaded.sink.context_updated(core.agent.context_report());
+        }
+        loaded.control.lock().await.mode = SessionMode::Planning;
+        let command = self
+            .spawn_run(
+                loaded,
+                id,
+                request,
+                &prompt,
+                TurnInput::PlanComment {
+                    display: comment.display_text(),
+                },
+            )
+            .await?;
+        Ok(PlanCommentResult::Sent(command))
     }
 
     /// Switch an idle loaded session between the coding and plan agents.
@@ -749,13 +906,13 @@ impl Controller {
     /// # Errors
     ///
     /// Fails when the session is not the loaded one or saving fails.
-    pub(crate) async fn set_task_done(
+    pub(crate) async fn set_task_status(
         &self,
         id: SessionId,
         revision: u64,
         phase: Option<usize>,
         index: usize,
-        done: bool,
+        status: crate::plan::PlanTaskStatus,
     ) -> Result<TaskToggle> {
         let state = self.state.lock().await;
         let loaded = state.loaded.as_ref().context("Resume the session first")?;
@@ -775,8 +932,8 @@ impl Controller {
             let Some(task) = task else {
                 return Ok(TaskToggle::NoTask);
             };
-            if task.done != done {
-                task.done = done;
+            if task.status != status {
+                task.status = status;
                 plan.revision = plan.revision.saturating_add(1);
             }
             plan.revision
@@ -794,6 +951,32 @@ impl Controller {
             .await?;
         }
         Ok(TaskToggle::Updated(updated))
+    }
+
+    /// Freeze exactly the plan revision the caller saw into the library.
+    ///
+    /// # Errors
+    /// Fails when this controller does not own the session or storage fails.
+    pub(crate) async fn save_plan(&self, id: SessionId, revision: u64) -> Result<PlanSave> {
+        let state = self.state.lock().await;
+        let loaded = state.loaded.as_ref().context("Resume the session first")?;
+        anyhow::ensure!(loaded.id == id, "Another session owns the execution slot");
+        let plan = loaded.plan_store.lock().await.clone();
+        if plan.revision != revision {
+            return Ok(PlanSave::Stale);
+        }
+        if plan.title.trim().is_empty()
+            || (plan.sections.is_empty()
+                && plan.questions.is_empty()
+                && plan.tasks.is_empty()
+                && plan.phases.is_empty()
+                && plan.findings.is_empty())
+        {
+            return Ok(PlanSave::Empty);
+        }
+        Ok(PlanSave::Saved(
+            self.storage.save_session_plan_to_library(id, &plan).await?,
+        ))
     }
 
     /// Replace the loaded session's plan, as the plan agent's tools would.
@@ -849,7 +1032,10 @@ impl Controller {
         control.run_id = Some(run.clone());
         control.state = "running".into();
         drop(control);
-        loaded.sink.user_message(prompt);
+        loaded.sink.user_message(match &input {
+            TurnInput::PlanComment { display } => display,
+            _ => prompt,
+        });
         loaded.sink.publish(SessionEvent::Lifecycle {
             run_id: Some(run.clone()),
             state: "running".into(),
@@ -1257,18 +1443,7 @@ pub(crate) async fn create_session(
     root: &Path,
     selection: &SessionRunSelection,
 ) -> Result<SessionId> {
-    let id = storage
-        .start_lifecycle_session(
-            root,
-            &selection.provider_id,
-            &selection.model,
-            selection.reasoning,
-        )
-        .await?;
-    storage
-        .mark_session_status(id, crate::storage::SessionStatus::Interrupted)
-        .await?;
-    Ok(id)
+    storage.start_server_session(root, selection, None).await
 }
 
 async fn deny_pending(loaded: &Loaded) {
@@ -1568,6 +1743,19 @@ async fn execute_turn(
         ))
     } else {
         match input {
+            TurnInput::PlanComment { .. } => {
+                let mut input = crate::agent::UserInput::from_text(prompt);
+                input.completion_contract =
+                    Some(crate::agent::TaskCompletionContract::plan_action());
+                core.agent
+                    .run_with_borrowed_queue(
+                        input,
+                        cancel.clone(),
+                        shared_sink.clone(),
+                        queued_messages,
+                    )
+                    .await
+            }
             TurnInput::Prompt => {
                 core.agent
                     .run_with_borrowed_queue(
@@ -1579,6 +1767,13 @@ async fn execute_turn(
                     .await
             }
             TurnInput::Plan { plan, phase } => {
+                if let Some(saved) = storage
+                    .session_summary(id)
+                    .await?
+                    .and_then(|session| session.source_plan_id)
+                {
+                    storage.mark_plan_started(saved, id).await?;
+                }
                 // The operator's run budget applies, unlike the TUI's
                 // larger plan-run turn limit.
                 let seeded = core

@@ -1,10 +1,36 @@
 {
   "version": "experimental-v0",
   "prefix": "/api/experimental/v0",
+  "about": {
+    "version": "0.7.5",
+    "api_version": "experimental-v0",
+    "workspace": {"name": "project", "path": "/workspace/project", "trust": "restricted", "session_count": 1, "last_activity_ms": 1},
+    "limits": {"agents": 3, "loaded": 0, "daily_cost_micros": null, "idle_policy": "on_demand"}
+  },
   "requests": {
     "mutation": {"request_id": "request-1"},
     "message": {"request_id": "request-2", "text": "Hello"},
-    "answer": {"request_id": "request-3", "run_id": "run-1", "answer": {"kind": "permission", "decision": "deny"}}
+    "create_with_autonomy": {"request_id":"create-agent","autonomy":"ask"},
+    "bounded_message": {"request_id":"start-agent","text":"Work on the task","max_autonomy":"ask"},
+    "queue_start": {"request_id":"queue-agent","text":"Draft the parser plan","goal":true,"mode":"planning","isolation":"worktree","max_autonomy":"ask"},
+    "queue_cancel": {"request_id":"remove-start","queue_id":"start-1"},
+    "queue_release": {"request_id":"confirm-start","queue_id":"start-1","max_autonomy":"balanced"},
+    "answer": {"request_id": "request-3", "run_id": "run-1", "answer": {"kind": "permission", "decision": "deny"}},
+    "save_plan": {"request_id": "request-4", "revision": 1},
+    "plan_comment": {"request_id":"request-5","comment":{"intent":"revise","text":"Explain the input validation","selection":{"revision":1,"target":{"kind":"title"},"start":0,"end":10,"quote":"Parser fix"}}}
+  },
+  "saved_plan": {
+    "summary": {"id": 1, "title": "Parser fix", "branch": null, "source_session_id": 7, "status": "draft", "execution_session_id": null, "saved_at_ms": 1, "updated_at_ms": 1, "section_count": 0, "task_count": 1},
+    "plan": {"title": "Parser fix", "sections": [], "questions": [], "tasks": [{"text": "Validate input", "done": false}], "phases": [], "findings": [], "revision": 1}
+  },
+  "session_autonomy": {"session_id":7,"level":"ask","ceiling":"balanced","levels":[{"id":"ask","summary":"confirm every action first"},{"id":"conservative","summary":"auto-approve read-only actions"},{"id":"balanced","summary":"auto-approve builds, tests, commits"}],"inherited":false},
+  "queued_start": {"id":7,"queue_id":"start-1","text":"Draft the parser plan","text_truncated":false,"goal":true,"mode":"planning","isolation":"worktree","autonomy":"ask","queued_at_ms":1,"state":"held","reason":"server_restarted","run_id":null},
+  "task_graph": {
+    "title":"Parser", "revision":4,
+    "tasks":[
+      {"id":"dto","text":"Build DTO","done":false,"status":"in_progress","files":["src/dto.rs"]},
+      {"id":"test","text":"Test DTO","done":false,"depends_on":["dto"]}
+    ]
   },
   "export": {
     "formats": ["markdown", "json"],

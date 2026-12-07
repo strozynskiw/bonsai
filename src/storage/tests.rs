@@ -14,6 +14,58 @@ use async_openai::types::chat::{
 };
 
 #[tokio::test]
+async fn task_graph_metadata_survives_active_and_saved_plan_storage() {
+    let fixture = TestStorage::new().await;
+    let session = fixture.start_session().await;
+    let plan: crate::plan::PlanDoc =
+        serde_json::from_value(serde_json::json!({"title":"Graph", "revision":4,"tasks":[
+            {"id":"dto","text":"Build DTO","files":["src/dto.rs"],"status":"in_progress"},
+            {"id":"test","text":"Test DTO","depends_on":["dto"]}
+        ]}))
+        .unwrap();
+    let mut tx = fixture.storage.begin_write().await.unwrap();
+    fixture
+        .storage
+        .replace_plan_snapshot_in_tx(&mut tx, session, &plan, now_ms())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        fixture.storage.load_plan_snapshot(session).await.unwrap(),
+        plan
+    );
+    let saved = fixture
+        .storage
+        .save_plan_to_library(session, None, &plan, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .storage
+            .load_saved_plan(saved.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .plan,
+        plan
+    );
+    // The migrated default still loads the pre-metadata columns faithfully.
+    sqlx::query("UPDATE plan_tasks SET details_json = '{}' WHERE session_id = ?")
+        .bind(session.as_i64())
+        .execute(&fixture.storage.pool)
+        .await
+        .unwrap();
+    let legacy = fixture.storage.load_plan_snapshot(session).await.unwrap();
+    assert!(
+        legacy
+            .tasks
+            .iter()
+            .all(|task| task.id.is_none() && task.depends_on.is_empty())
+    );
+    assert_eq!(legacy.tasks[0].status, crate::plan::PlanTaskStatus::Todo);
+}
+
+#[tokio::test]
 async fn typed_tool_payloads_round_trip_in_legacy_block_metadata() {
     let fixture = TestStorage::new().await;
     let session_id = fixture.start_session().await;
@@ -2794,7 +2846,7 @@ async fn fresh_database_uses_one_current_schema_baseline() {
     // 0001 is the frozen 1.0 baseline (sqlx checksums applied migrations —
     // editing it bricks existing databases); every schema change after it is
     // an additive migration. Bump alongside each new migrations/*.sql file.
-    assert_eq!(migration_count, 21);
+    assert_eq!(migration_count, 25);
 
     let identity_table: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'tool_call_identities'",
@@ -4165,13 +4217,13 @@ async fn phased_plan_roundtrips_phases_and_bucketed_tasks() {
         loaded.phases[0]
             .tasks
             .iter()
-            .map(|t| (t.text.as_str(), t.done))
+            .map(|t| (t.text.as_str(), t.is_done()))
             .collect::<Vec<_>>(),
         [("add table", true), ("migrate", false)]
     );
     assert_eq!(loaded.phases[1].name, "Phase 2: wiring");
     assert_eq!(loaded.phases[1].tasks.len(), 1);
-    assert!(!loaded.phases[1].tasks[0].done);
+    assert!(!loaded.phases[1].tasks[0].is_done());
 }
 
 #[tokio::test]
@@ -5379,6 +5431,59 @@ async fn heartbeat_carries_working_state_to_peer_listing() {
         .await
         .unwrap();
     assert!(!peers[0].working, "idle heartbeat must read back as idle");
+}
+
+#[tokio::test]
+async fn peer_execution_root_survives_heartbeats_and_changes_on_reattachment() {
+    let fixture = TestStorage::new().await;
+    let storage = &fixture.storage;
+    let me = fixture.start_session().await;
+    let peer = fixture.start_session().await;
+    storage.record_session_heartbeat(peer, true).await.unwrap();
+    let before = storage
+        .session_summary(peer)
+        .await
+        .unwrap()
+        .unwrap()
+        .updated_at_ms;
+    let peers = storage
+        .list_live_peer_sessions(fixture.project_path(), me)
+        .await
+        .unwrap();
+    assert_eq!(
+        peers[0].execution_space,
+        PeerExecutionSpace::Project,
+        "legacy presence has no invented isolation"
+    );
+    let worktree = tempfile::tempdir().unwrap();
+    storage
+        .register_peer_execution_root(peer, worktree.path())
+        .await
+        .unwrap();
+    storage.record_session_heartbeat(peer, false).await.unwrap();
+    let peers = storage
+        .list_live_peer_sessions(fixture.project_path(), me)
+        .await
+        .unwrap();
+    assert_eq!(peers[0].execution_space, PeerExecutionSpace::Worktree);
+    assert!(!peers[0].working);
+    assert_eq!(
+        peers[0].updated_at_ms, before,
+        "placement does not reorder session history"
+    );
+    storage
+        .register_peer_execution_root(peer, &fixture.project_path().join("."))
+        .await
+        .unwrap();
+    let peers = storage
+        .list_live_peer_sessions(fixture.project_path(), me)
+        .await
+        .unwrap();
+    assert_eq!(
+        peers[0].execution_space,
+        PeerExecutionSpace::Project,
+        "resuming in the checkout clears the old marker"
+    );
 }
 
 #[tokio::test]

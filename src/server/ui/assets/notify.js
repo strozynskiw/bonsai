@@ -7,6 +7,31 @@
 //   notification.
 
 const PREF_KEY = 'bonsai.notify';
+const KINDS_KEY = 'bonsai.notify.kinds';
+export const NOTIFICATION_KINDS = [
+  ['approval', 'Approvals', 'An agent needs permission to continue'],
+  ['question', 'Questions', 'An agent asks you to choose'],
+  ['done', 'Finished runs', 'A run finishes successfully'],
+  ['failed', 'Stopped runs', 'A run fails, is blocked or is interrupted'],
+];
+
+/** Older opt-ins keep all four event kinds; unknown keys never become kinds. */
+export function notificationKinds(value) {
+  return Object.fromEntries(NOTIFICATION_KINDS.map(([kind]) => [kind, value?.[kind] !== false]));
+}
+
+export function readNotificationKinds(storage = localStorage) {
+  try { return notificationKinds(JSON.parse(storage.getItem(KINDS_KEY) ?? 'null')); }
+  catch { return notificationKinds(null); }
+}
+
+export function saveNotificationKind(kind, enabled, storage = localStorage) {
+  if (!NOTIFICATION_KINDS.some(([id]) => id === kind) || typeof enabled !== 'boolean') throw new TypeError('Unknown notification choice');
+  const kinds = readNotificationKinds(storage);
+  kinds[kind] = enabled;
+  storage.setItem(KINDS_KEY, JSON.stringify(kinds));
+  return kinds;
+}
 
 /**
  * @typedef {{ id: number, kind: 'approval'|'question'|'done'|'failed', key: string }} Alert
@@ -30,10 +55,16 @@ export function listAlerts(prev, next, skip) {
     const old = before.get(s.id);
     if (!old || s.id === skip) continue;
     const pending = s.pending_interactions ?? 0;
-    if (pending > (old.pending_interactions ?? 0)) {
-      alerts.push({ id: s.id, kind: 'approval', key: `${s.id}:pending:${pending}:${s.updated_at_ms}` });
-    } else if (old.working && !s.working && !pending) {
-      const failed = s.goal_state === 'blocked' || s.goal_state === 'budget-limited' || s.goal_state === 'usage-limited';
+    const questions = Math.min(pending, s.pending_questions ?? 0);
+    const oldQuestions = Math.min(old.pending_interactions ?? 0, old.pending_questions ?? 0);
+    if (questions > oldQuestions) {
+      alerts.push({ id: s.id, kind: 'question', key: `${s.id}:question:${questions}:${s.updated_at_ms}` });
+    }
+    if (pending - questions > (old.pending_interactions ?? 0) - oldQuestions) {
+      alerts.push({ id: s.id, kind: 'approval', key: `${s.id}:approval:${pending - questions}:${s.updated_at_ms}` });
+    }
+    if (old.working && !s.working && !pending) {
+      const failed = (s.completion_status != null && s.completion_status !== 'completed') || ['blocked', 'budget-limited', 'usage-limited'].includes(s.goal_state);
       alerts.push({ id: s.id, kind: failed ? 'failed' : 'done', key: `${s.id}:end:${s.updated_at_ms}` });
     }
   }
@@ -96,6 +127,10 @@ export class Notifier {
     return this.supported && Notification.permission === 'denied';
   }
 
+  get kinds() { return readNotificationKinds(); }
+
+  setKind(kind, enabled) { return saveNotificationKind(kind, enabled); }
+
   /** Must run from a click: browsers only ask in response to a gesture. */
   async toggle() {
     if (!this.supported) return false;
@@ -112,7 +147,9 @@ export class Notifier {
   /** @param {Alert[]} alerts */
   fire(alerts) {
     if (!alerts.length || !this.enabled || !document.hidden) return;
+    const kinds = this.kinds;
     for (const alert of alerts) {
+      if (!kinds[alert.kind]) continue;
       if (this.#sent.has(alert.key)) continue;
       this.#sent.add(alert.key);
       const notification = new Notification('bonsai', {

@@ -58,7 +58,10 @@ fn peer_row(peer: &PeerOverview, id_width: usize, selected: bool) -> Line<'stati
             theme::body(theme::palette().peer),
         ),
         Span::styled("  ", theme::dim()),
-        Span::styled(pad_ascii(state, 8), theme::body(state_color)),
+        Span::styled(
+            pad_ascii(&format!("{state}{}", peer.execution_space.marker()), 24),
+            theme::body(state_color),
+        ),
         Span::styled(title, theme::body(theme::palette().text)),
     ];
     if !peer.claims.is_empty() {
@@ -99,4 +102,36 @@ fn peer_row(peer: &PeerOverview, id_width: usize, selected: bool) -> Line<'stati
         ));
     }
     Line::from(spans)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peer_rows_keep_state_and_title_columns_aligned_with_isolation() {
+        let mut peer = PeerOverview {
+            id: crate::storage::SessionId::from_raw(1),
+            title: "peer-title".into(),
+            working: true,
+            execution_space: crate::storage::PeerExecutionSpace::Project,
+            waiting_on_peer: false,
+            peer_waiting_on_you: false,
+            claims: Vec::new(),
+            changed_files: Vec::new(),
+        };
+        let text = |line: Line<'_>| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        };
+        let shared = text(peer_row(&peer, 2, false));
+        peer.execution_space = crate::storage::PeerExecutionSpace::Worktree;
+        let isolated = text(peer_row(&peer, 2, true));
+        assert!(isolated.starts_with("> "));
+        assert!(isolated.contains("working (own worktree)"));
+        assert!(!shared.contains("own worktree"));
+        assert_eq!(shared.find("peer-title"), isolated.find("peer-title"));
+    }
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 // The assets under test; defaults to this repository's embedded UI.
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { listAlerts, sessionAlerts, alertText } = await import(`${dir}/notify.js`);
+const { listAlerts, sessionAlerts, alertText, notificationKinds, readNotificationKinds, saveNotificationKind, Notifier } = await import(`${dir}/notify.js`);
 
 const s = (id, extra = {}) => ({ id, updated_at_ms: 1, working: false, pending_interactions: 0, goal_state: null, ...extra });
 const kinds = (alerts) => alerts.map((a) => [a.id, a.kind]);
@@ -38,3 +38,45 @@ assert.notEqual(listAlerts(prev, next, null)[0].key, listAlerts(next, [s(1, { wo
 assert.equal(alertText({ id: 1, kind: 'approval' }, 'fix auth'), 'fix auth needs your approval');
 assert.equal(alertText({ id: 1, kind: 'failed' }, 'Session 1'), 'Session 1 stopped without finishing');
 console.log('notify checks passed');
+
+// Background agents distinguish questions, approvals and failed completions.
+assert.deepEqual(kinds(listAlerts([s(1)], [s(1, { pending_interactions: 1, pending_questions: 1 })], null)), [[1, 'question']]);
+assert.deepEqual(kinds(listAlerts([s(1)], [s(1, { pending_interactions: 2, pending_questions: 1 })], null)), [[1, 'question'], [1, 'approval']]);
+assert.deepEqual(kinds(listAlerts([s(1, { pending_interactions: 1, pending_questions: 1 })], [s(1, { pending_interactions: 1 })], null)), [[1, 'approval']]);
+assert.deepEqual(kinds(listAlerts([s(1, { working: true })], [s(1, { completion_status: 'failed' })], null)), [[1, 'failed']]);
+assert.deepEqual(kinds(listAlerts([s(1, { working: true })], [s(1, { completion_status: 'interrupted' })], null)), [[1, 'failed']]);
+
+// Existing opt-ins keep all events. Per-kind choices survive later changes
+// and actually filter delivered notifications, not just the Settings display.
+const values = new Map([['bonsai.notify', 'on']]);
+const storage = { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: (key) => values.delete(key) };
+assert.deepEqual(readNotificationKinds(storage), { approval: true, question: true, done: true, failed: true });
+assert.deepEqual(notificationKinds({ approval: false, unknown: false }), { approval: false, question: true, done: true, failed: true });
+saveNotificationKind('approval', false, storage);
+saveNotificationKind('failed', false, storage);
+assert.equal(readNotificationKinds(storage).approval, false);
+assert.throws(() => saveNotificationKind('unknown', true, storage));
+const saved = Object.fromEntries(['localStorage', 'Notification', 'document'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+const delivered = [];
+try {
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { hidden: true } });
+  Object.defineProperty(globalThis, 'Notification', { configurable: true, value: class {
+    static permission = 'granted';
+    constructor(title, options) { delivered.push({ title, ...options }); }
+  } });
+  const notifier = new Notifier({ title: () => 'fix auth', open() {} });
+  notifier.fire(['approval', 'question', 'done', 'failed'].map((kind, id) => ({ id, kind, key: kind })));
+  assert.deepEqual(delivered.map((n) => n.body), ['fix auth has a question for you', 'fix auth finished']);
+  notifier.fire([{ id: 1, kind: 'question', key: 'question' }]);
+  assert.equal(delivered.length, 2, 'still deduplicates enabled events');
+  await notifier.toggle();
+  notifier.fire([{ id: 9, kind: 'done', key: 'off' }]);
+  assert.equal(delivered.length, 2, 'master off still prevents every event');
+} finally {
+  for (const [key, descriptor] of Object.entries(saved)) {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    else delete globalThis[key];
+  }
+}
+console.log('notification preferences passed');

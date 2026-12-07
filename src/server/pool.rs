@@ -78,6 +78,9 @@ impl Landing {
 pub(crate) struct LoadedAgent {
     pub(crate) id: SessionId,
     pub(crate) pending: usize,
+    pub(crate) questions: usize,
+    pub(crate) autonomy: crate::tool::ApprovalLevel,
+    pub(crate) working: bool,
 }
 
 struct Slot {
@@ -89,10 +92,12 @@ struct Slot {
 }
 
 /// Where the caller wants a session to run when it loads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Isolation {
     /// The checkout when it is free; a worktree for a fresh session when it
     /// is not; otherwise wait for the checkout.
+    #[default]
     Auto,
     /// Its own new worktree, snapshotting the checkout as it is now, even
     /// when the checkout is free. The user's explicit choice.
@@ -109,16 +114,20 @@ enum Placement {
 }
 
 pub(crate) struct AgentPool {
-    root: PathBuf,
-    storage: Storage,
+    pub(super) root: PathBuf,
+    pub(super) storage: Storage,
     factory: Arc<dyn SessionFactory>,
     limit: usize,
     slots: std::sync::Mutex<HashMap<SessionId, Slot>>,
     /// Serializes loading, releasing and landing, so placement decisions and
     /// the limit are checked against a stable set of slots.
     admission: tokio::sync::Mutex<()>,
-    closed: AtomicBool,
+    pub(super) closed: AtomicBool,
     clock: AtomicU64,
+    /// Shared by HTTP mutations and the queue worker: no manual command can
+    /// overtake a pending first message or race its policy check.
+    pub(crate) commands: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) queue: super::queue::QueueSupervisor,
 }
 
 impl std::fmt::Debug for AgentPool {
@@ -149,6 +158,8 @@ impl AgentPool {
             admission: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
             clock: AtomicU64::new(0),
+            commands: Arc::new(tokio::sync::Mutex::new(())),
+            queue: super::queue::QueueSupervisor::default(),
         })
     }
 
@@ -182,6 +193,44 @@ impl AgentPool {
         super::controller::create_session(&self.storage, &self.root, selection).await
     }
 
+    /// Persist the New agent form's explicit policy before any runtime can load.
+    ///
+    /// # Errors
+    /// Fails when the pool is closed or storage fails.
+    pub(crate) async fn create_with_autonomy(
+        &self,
+        selection: &SessionRunSelection,
+        level: crate::tool::ApprovalLevel,
+    ) -> anyhow::Result<SessionId> {
+        anyhow::ensure!(
+            !self.closed.load(Ordering::Acquire),
+            "Server is shutting down"
+        );
+        self.storage
+            .start_server_session(&self.root, selection, Some(level))
+            .await
+    }
+
+    /// Update live policies without waiting for any model stream to finish.
+    ///
+    /// # Errors
+    /// Fails when one session's stored policy cannot be read or clamped.
+    pub(crate) async fn refresh_autonomy(
+        &self,
+        default: crate::tool::ApprovalLevel,
+        ceiling: crate::tool::ApprovalLevel,
+    ) -> anyhow::Result<()> {
+        let controllers: Vec<_> = self
+            .slots()
+            .values()
+            .map(|slot| slot.controller.clone())
+            .collect();
+        for controller in controllers {
+            controller.refresh_autonomy(default, ceiling).await?;
+        }
+        Ok(())
+    }
+
     /// The controller of a loaded session.
     pub(crate) fn get(&self, id: SessionId) -> Option<Arc<Controller>> {
         let tick = self.tick();
@@ -213,11 +262,27 @@ impl AgentPool {
             .collect();
         let mut agents = Vec::with_capacity(controllers.len());
         for (id, controller) in controllers {
-            let pending = controller
-                .snapshot()
-                .await
-                .map_or(0, |(control, _)| control.pending.len());
-            agents.push(LoadedAgent { id, pending });
+            let (pending, questions) =
+                controller.snapshot().await.map_or((0, 0), |(control, _)| {
+                    let questions = control
+                        .pending
+                        .iter()
+                        .filter(|request| {
+                            matches!(
+                                request,
+                                crate::interaction::InteractionRequest::Question { .. }
+                            )
+                        })
+                        .count();
+                    (control.pending.len(), questions)
+                });
+            agents.push(LoadedAgent {
+                id,
+                pending,
+                questions,
+                autonomy: controller.autonomy_level().await.unwrap_or_default(),
+                working: controller.is_busy().await,
+            });
         }
         agents
     }
@@ -282,7 +347,9 @@ impl AgentPool {
             match crate::recovery::try_checkout_lock(&self.storage, &self.root).await? {
                 crate::recovery::CheckoutLock::Owned(guard) => Some(guard),
                 crate::recovery::CheckoutLock::Unmanaged => None,
-                crate::recovery::CheckoutLock::Busy if self.is_fresh(id).await? => {
+                crate::recovery::CheckoutLock::Busy
+                    if isolation == Isolation::Auto && self.is_fresh(id).await? =>
+                {
                     placement = Placement::NewWorktree;
                     None
                 }
@@ -423,6 +490,7 @@ impl AgentPool {
         {
             tracing::warn!(error = %format!("{error:#}"), "worktree result not captured on release");
         }
+        self.queue.wake.notify_one();
     }
 
     /// Unloads `id` if it is idle; a session that is not loaded is fine.
@@ -508,6 +576,7 @@ impl AgentPool {
     /// The first session that did not drain in time.
     pub(crate) async fn shutdown(&self, timeout: Duration) -> anyhow::Result<()> {
         self.closed.store(true, Ordering::Release);
+        self.queue.stop().await;
         let _admission = self.admission.lock().await;
         let controllers: Vec<_> = self
             .slots()

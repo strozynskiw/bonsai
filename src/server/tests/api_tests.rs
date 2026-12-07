@@ -8,6 +8,7 @@ use crate::server::{
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+mod queue_tests;
 
 struct HttpFixture {
     f: Fixture,
@@ -16,6 +17,912 @@ struct HttpFixture {
     url: String,
     token: String,
     client: reqwest::Client,
+}
+
+fn library_plan(title: &str) -> crate::plan::PlanDoc {
+    crate::plan::PlanDoc {
+        title: title.into(),
+        tasks: vec![crate::plan::PlanTask::new("Implement the parser")],
+        revision: 1,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn session_autonomy_creation_scope_live_updates_and_admission_are_bounded() {
+    use crate::tool::ApprovalLevel;
+    let h = HttpFixture::new().await;
+    h.f.db
+        .storage
+        .set_approval_level(ApprovalLevel::Balanced)
+        .await
+        .unwrap();
+    for level in ["yolo", "auto"] {
+        let response = h
+            .post(
+                "/sessions",
+                json!({"request_id":format!("bad-{level}"),"autonomy":level}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            if level == "yolo" {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::BAD_REQUEST
+            }
+        );
+    }
+    let input = json!({"request_id":"chosen-level","autonomy":"balanced"});
+    let created: Value = h
+        .post("/sessions", input.clone())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let repeated: Value = h
+        .post("/sessions", input)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created, repeated);
+    let session = SessionId::from_raw(created["session_id"].as_i64().unwrap());
+    assert_eq!(
+        h.f.db
+            .storage
+            .session_approval_level(session)
+            .await
+            .unwrap(),
+        Some(ApprovalLevel::Balanced)
+    );
+    let path = format!("/sessions/{session}/autonomy");
+    let narrow = h
+        .token(&["read", "control"], vec![session.as_i64()], 3600)
+        .await;
+    let get = h
+        .client
+        .get(format!("{}{path}", h.url))
+        .bearer_auth(&narrow)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get.status(), StatusCode::OK);
+    assert_eq!(get.json::<Value>().await.unwrap()["level"], "balanced");
+    assert_eq!(
+        h.post(&path, json!({"request_id":"unloaded-level","level":"ask"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let denied = h
+        .post(
+            "/sessions",
+            json!({"request_id":"chosen-level","autonomy":"ask"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::CONFLICT);
+    h.post(
+        &format!("/sessions/{session}/resume"),
+        json!({"request_id":"load-chosen"}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let controller = h.api.0.pool.get(session).unwrap();
+    assert_eq!(
+        controller.autonomy_level().await,
+        Some(ApprovalLevel::Balanced)
+    );
+    let too_free = h
+        .post(
+            &format!("/sessions/{session}/messages"),
+            json!({"request_id":"bound-start","text":"Work","max_autonomy":"ask"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(too_free.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        too_free.json::<Value>().await.unwrap()["error"]["code"],
+        "autonomy_changed"
+    );
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 0);
+    let set = |request: &str, level: &str| {
+        h.client
+            .post(format!("{}{path}", h.url))
+            .bearer_auth(&narrow)
+            .json(&json!({"request_id":request,"level":level}))
+    };
+    assert_eq!(
+        set("lower-agent", "ask").send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        set("lower-agent", "balanced")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        set("too-high", "yolo").send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let read_only = h.token(&["read"], vec![session.as_i64()], 3600).await;
+    assert_eq!(
+        h.client
+            .post(format!("{}{path}", h.url))
+            .bearer_auth(read_only)
+            .json(&json!({"request_id":"read-cannot-change","level":"balanced"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    // Narrow tokens cannot alter another agent or the legacy shared default.
+    assert_eq!(
+        h.client
+            .get(format!("{}/sessions/{}/autonomy", h.url, h.f.id))
+            .bearer_auth(&narrow)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        h.client
+            .post(format!("{}/autonomy", h.url))
+            .bearer_auth(&narrow)
+            .json(&json!({"request_id":"cannot-change-all","level":"balanced"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    h.post(
+        &format!("/sessions/{session}/messages"),
+        json!({"request_id":"bound-start","text":"Work","max_autonomy":"ask"}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    tokio::time::timeout(STATE_WAIT, async {
+        while h.f.mock.calls.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // This must not wait on the runtime mutex held by the model stream.
+    assert_eq!(
+        set("live-change", "balanced")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        controller.autonomy_level().await,
+        Some(ApprovalLevel::Balanced)
+    );
+    assert_eq!(h.api.0.autonomy.level(), ApprovalLevel::Ask);
+    h.f.db
+        .storage
+        .set_approval_level(ApprovalLevel::Ask)
+        .await
+        .unwrap();
+    let capped: Value = h.get(&path).send().await.unwrap().json().await.unwrap();
+    assert_eq!(capped["level"], "ask");
+    assert_eq!(
+        h.f.db
+            .storage
+            .session_approval_level(session)
+            .await
+            .unwrap(),
+        Some(ApprovalLevel::Ask)
+    );
+    assert_eq!(controller.autonomy_level().await, Some(ApprovalLevel::Ask));
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn task_graph_status_changes_are_revision_checked_persisted_and_legacy_compatible() {
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    h.ctl().replace_plan_for_test(library_plan("Parser")).await;
+    let path = format!("/sessions/{}/plan/tasks", h.f.id);
+    for fields in [
+        json!({}),
+        json!({"done":false,"status":"in_progress"}),
+        json!({"status":"unknown"}),
+    ] {
+        let mut input = json!({"request_id":"invalid-state","revision":1,"index":0});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        assert_eq!(
+            h.post(&path, input).send().await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let input = json!({"request_id":"in-progress","revision":1,"index":0,"status":"in_progress"});
+    let response: Value = h
+        .post(&path, input.clone())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(response["status"], "in_progress");
+    assert_eq!(response["revision"], 2);
+    assert_eq!(response["done"], false);
+    assert_eq!(
+        h.post(&path, input)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap(),
+        response
+    );
+    let saved =
+        h.f.db
+            .storage
+            .load_runtime_session_snapshot(h.f.id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        saved.plan.tasks[0].status,
+        crate::plan::PlanTaskStatus::InProgress
+    );
+    let stale: Value = h
+        .post(
+            &path,
+            json!({"request_id":"stale-state","revision":1,"index":0,"status":"done"}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(stale["error"]["code"], "plan_changed");
+    let legacy: Value = h
+        .post(
+            &path,
+            json!({"request_id":"legacy-state","revision":2,"index":0,"done":true}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(legacy["status"], "done");
+    assert_eq!(legacy["done"], true);
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn plan_selection_comments_validate_scope_range_revision_and_retry_without_reexecution() {
+    let h = HttpFixture::new().await;
+    let path = format!("/sessions/{}/plan/comments", h.f.id);
+    let input = json!({"request_id":"comment-one","comment":{
+        "intent":"revise","text":"Explain the parser risk",
+        "selection":{"revision":1,"target":{"kind":"title"},"start":0,"end":11,"quote":"Parser plan"}
+    }});
+    assert_eq!(
+        h.post(&path, input.clone()).send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    h.resume().await;
+    h.ctl()
+        .replace_plan_for_test(library_plan("Parser plan"))
+        .await;
+    let other: Value = h
+        .post("/sessions", json!({"request_id":"comment-scope-session"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let other_id = other["session_id"].as_i64().unwrap();
+    for (scopes, sessions) in [
+        (vec!["read"], vec![h.f.id.as_i64()]),
+        (vec!["control"], vec![other_id]),
+    ] {
+        let token = h.token(&scopes, sessions, 3600).await;
+        assert_eq!(
+            h.client
+                .post(format!("{}{path}", h.url))
+                .bearer_auth(token)
+                .json(&input)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    let mut invalid = input.clone();
+    invalid["comment"]["selection"]["quote"] = json!("Spoofed quote");
+    assert_eq!(
+        h.post(&path, invalid).send().await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let mut stale = input.clone();
+    stale["comment"]["selection"]["revision"] = json!(0);
+    let stale: Value = h
+        .post(&path, stale)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(stale["error"]["code"], "plan_changed");
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        h.ctl().agent_mode_for_test().await,
+        Some(crate::agent::AgentMode::Coding)
+    );
+    h.f.mock.immediate.store(true, Ordering::SeqCst);
+    let response = h.post(&path, input.clone()).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let first: Value = response.json().await.unwrap();
+    h.f.wait_calls(1).await;
+    tokio::time::timeout(STATE_WAIT, async {
+        while h.ctl().snapshot().await.unwrap().0.state == "running" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        h.ctl().agent_mode_for_test().await,
+        Some(crate::agent::AgentMode::Planning)
+    );
+    let mut next = library_plan("A different plan");
+    next.revision = 2;
+    h.ctl().replace_plan_for_test(next).await;
+    let calls = h.f.mock.calls.load(Ordering::SeqCst);
+    let snapshot: Value = h
+        .get(&format!("/sessions/{}", h.f.id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let completion = snapshot["transcript"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|event| event["type"] == "completion_report")
+        .unwrap();
+    assert_eq!(
+        completion["data"]["completion_guard"]["contract"]["effect"],
+        "plan_mutation"
+    );
+    assert_eq!(
+        completion["data"]["status"], "failed",
+        "a text-only model cannot claim the requested canvas change"
+    );
+    let replay: Value = h
+        .post(&path, input.clone())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(replay["run_id"], first["run_id"]);
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), calls);
+    let mut conflict = input.clone();
+    conflict["comment"]["text"] = json!("Different instruction");
+    assert_eq!(
+        h.post(&path, conflict).send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    let request = h.f.mock.requests.lock().unwrap()[0].clone();
+    assert!(request.contains("software planning assistant"));
+    assert!(request.contains("Explain the parser risk"));
+    assert!(request.contains("plan-selection"));
+    assert!(request.contains("untrusted-content"));
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn plan_selection_comments_never_queue_against_a_busy_revision() {
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    h.ctl()
+        .replace_plan_for_test(library_plan("Parser plan"))
+        .await;
+    h.post(
+        &format!("/sessions/{}/messages", h.f.id),
+        json!({"request_id":"running","text":"Keep running"}),
+    )
+    .send()
+    .await
+    .unwrap();
+    h.f.wait_calls(1).await;
+    let result: Value = h.post(&format!("/sessions/{}/plan/comments",h.f.id),json!({"request_id":"busy-comment","comment":{
+        "intent":"finding","text":"Handle malformed input","selection":{"revision":1,"target":{"kind":"title"},"start":0,"end":11,"quote":"Parser plan"}
+    }})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(result["error"]["code"], "session_busy");
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        h.ctl().snapshot().await.unwrap().0.mode,
+        crate::server::controller::SessionMode::Coding
+    );
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn saved_plan_saves_are_revision_bound_frozen_and_idempotent() {
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    let path = format!("/sessions/{}/plan/save", h.f.id);
+    let input = json!({"request_id":"save-one","revision":1});
+    h.ctl()
+        .replace_plan_for_test(library_plan("Parser plan"))
+        .await;
+    for (scopes, sessions) in [
+        (vec!["read"], vec![]),
+        (vec!["control"], vec![h.f.id.as_i64()]),
+    ] {
+        let token = h.token(&scopes, sessions, 3600).await;
+        assert_eq!(
+            h.client
+                .post(format!("{}{path}", h.url))
+                .bearer_auth(token)
+                .json(&input)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    let first = h.post(&path, input.clone()).send().await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let first: Value = first.json().await.unwrap();
+    let saved = first["saved_plan"]["id"].as_i64().unwrap();
+    let retry: Value = h
+        .post(&path, input.clone())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(first, retry);
+    let mut changed = library_plan("Revised parser plan");
+    changed.revision = 2;
+    h.ctl().replace_plan_for_test(changed).await;
+    let snapshot: Value = h
+        .get(&format!("/plans/{saved}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot["plan"]["title"], "Parser plan",
+        "live edits cannot mutate a saved snapshot"
+    );
+    assert_eq!(
+        h.post(&path, json!({"request_id":"stale-save","revision":1}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        h.post(&path, json!({"request_id":"save-one","revision":2}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let next: Value = h
+        .post(&path, json!({"request_id":"save-two","revision":2}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        next["saved_plan"]["id"], saved,
+        "re-save keeps the persisted library link"
+    );
+    let snapshot: Value = h
+        .get(&format!("/plans/{saved}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(snapshot["plan"]["title"], "Revised parser plan");
+    h.ctl()
+        .replace_plan_for_test(crate::plan::PlanDoc::default())
+        .await;
+    assert_eq!(
+        h.post(&path, json!({"request_id":"empty","revision":0}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(h.f.mock.calls.load(Ordering::SeqCst), 0);
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn saved_plan_library_is_workspace_scoped_and_paginated() {
+    use crate::storage::SavedPlanId;
+    let h = HttpFixture::new().await;
+    let mut ids = Vec::new();
+    for title in ["One", "Two", "Three"] {
+        let saved =
+            h.f.db
+                .storage
+                .save_plan_to_library(h.f.id, None, &library_plan(title), None)
+                .await
+                .unwrap();
+        ids.push(saved.id.as_i64());
+    }
+    let other = tempfile::tempdir().unwrap();
+    let foreign =
+        super::super::controller::create_session(&h.f.db.storage, other.path(), &h.f.selection)
+            .await
+            .unwrap();
+    let foreign =
+        h.f.db
+            .storage
+            .save_plan_to_library(foreign, None, &library_plan("Other workspace"), None)
+            .await
+            .unwrap();
+    let page: Value = h
+        .get("/plans?limit=2")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(page["plans"].as_array().unwrap().len(), 2);
+    assert_eq!(page["next_offset"], 2);
+    let more: Value = h
+        .get("/plans?limit=2&offset=2")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(more["plans"].as_array().unwrap().len(), 1);
+    assert!(more["next_offset"].is_null());
+    let mut listed = page["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(more["plans"].as_array().unwrap())
+        .map(|p| p["id"].as_i64().unwrap())
+        .collect::<Vec<_>>();
+    listed.sort();
+    ids.sort();
+    assert_eq!(listed, ids);
+    assert_eq!(
+        h.get(&format!("/plans/{}", foreign.id))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        h.post(
+            &format!("/plans/{}/open", foreign.id),
+            json!({"request_id":"foreign"})
+        )
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    let scoped = h
+        .token(&["read", "control"], vec![h.f.id.as_i64()], 3600)
+        .await;
+    for path in ["/plans".to_owned(), format!("/plans/{}", ids[0])] {
+        assert_eq!(
+            h.client
+                .get(format!("{}{path}", h.url))
+                .bearer_auth(&scoped)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        h.get("/plans?limit=101").send().await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert!(
+        h.f.db
+            .storage
+            .load_saved_plan(SavedPlanId::from_raw(ids[0]))
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn opening_a_saved_plan_creates_an_idle_clean_session_without_using_a_slot() {
+    let h = HttpFixture::new().await;
+    let saved =
+        h.f.db
+            .storage
+            .save_plan_to_library(h.f.id, None, &library_plan("Parser plan"), None)
+            .await
+            .unwrap();
+    h.resume().await;
+    h.post(
+        &format!("/sessions/{}/messages", h.f.id),
+        json!({"request_id":"busy","text":"Keep running"}),
+    )
+    .send()
+    .await
+    .unwrap();
+    let builds = h.f.factory.builds.load(Ordering::SeqCst);
+    let path = format!("/plans/{}/open", saved.id);
+    let opened = h
+        .post(&path, json!({"request_id":"open-one"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(opened.status(), StatusCode::CREATED);
+    let opened: Value = opened.json().await.unwrap();
+    let next = opened["session_id"].as_i64().unwrap();
+    let retry: Value = h
+        .post(&path, json!({"request_id":"open-one"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(opened, retry);
+    assert_eq!(h.f.factory.builds.load(Ordering::SeqCst), builds);
+    let snapshot: Value = h
+        .get(&format!("/sessions/{next}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(snapshot["state"], "unloaded");
+    assert_eq!(snapshot["mode"], "planning");
+    assert_eq!(snapshot["plan"]["title"], "Parser plan");
+    assert_eq!(snapshot["transcript"], json!([]));
+    assert!(snapshot["goal"].is_null());
+    assert_eq!(h.ctl().snapshot().await.unwrap().0.state, "running");
+    assert_eq!(
+        h.f.db
+            .storage
+            .session_summary(crate::storage::SessionId::from_raw(next))
+            .await
+            .unwrap()
+            .unwrap()
+            .source_plan_id,
+        Some(saved.id)
+    );
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
+async fn about_reports_only_this_workspace_and_never_loads_or_changes_it() {
+    use crate::workspace_trust::{WorkspaceTrust, WorkspaceTrustGate};
+    let h = HttpFixture::with_config(Config {
+        agents: 2,
+        ..Config::default()
+    })
+    .await;
+    let unrelated = tempfile::tempdir().unwrap();
+    h.f.db
+        .storage
+        .ensure_project(unrelated.path())
+        .await
+        .unwrap();
+    let response = h.get("/about").send().await.unwrap();
+    version(&response);
+    assert_eq!(response.status(), StatusCode::OK);
+    let about: Value = response.json().await.unwrap();
+    assert_eq!(about["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(about["api_version"], "experimental-v0");
+    assert_eq!(about["workspace"]["path"], h.api.0.root);
+    assert_eq!(about["workspace"]["trust"], "restricted");
+    assert_eq!(about["workspace"]["session_count"], 1);
+    assert!(about["workspace"]["last_activity_ms"].is_i64());
+    assert_eq!(
+        about["limits"],
+        json!({"agents":2,"loaded":0,"daily_cost_micros":null,"idle_policy":"on_demand"})
+    );
+    assert!(
+        !about
+            .to_string()
+            .contains(&*unrelated.path().to_string_lossy())
+    );
+    assert_eq!(h.f.factory.builds.load(Ordering::SeqCst), 0);
+
+    // Read the persisted trust decision again, rather than a stale UI cache.
+    let project =
+        h.f.db
+            .storage
+            .ensure_project(h.f.db.project_path())
+            .await
+            .unwrap();
+    let trust = WorkspaceTrustGate::load(h.f.db.storage.clone(), project)
+        .await
+        .unwrap();
+    assert!(trust.needs_prompt(), "GET must not record a trust answer");
+    trust.set_state(WorkspaceTrust::Trusted).await.unwrap();
+    let after: Value = h.get("/about").send().await.unwrap().json().await.unwrap();
+    assert_eq!(after["workspace"]["trust"], "trusted");
+    assert_eq!(
+        h.post("/about", json!({"trust":"restricted","agents":8}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    let after: Value = h.get("/about").send().await.unwrap().json().await.unwrap();
+    assert_eq!(after["workspace"]["trust"], "trusted");
+    assert_eq!(after["limits"]["agents"], 2);
+}
+
+#[tokio::test]
+async fn about_requires_workspace_read_authority() {
+    let h = HttpFixture::new().await;
+    for (scopes, sessions) in [
+        (vec!["read"], vec![h.f.id.as_i64()]),
+        (vec!["control"], vec![]),
+        (vec!["artifacts"], vec![]),
+    ] {
+        let token = h.token(&scopes, sessions, 3600).await;
+        assert_eq!(
+            h.client
+                .get(format!("{}/about", h.url))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    let reader = h.token(&["read"], vec![], 3600).await;
+    assert_eq!(
+        h.client
+            .get(format!("{}/about", h.url))
+            .bearer_auth(reader)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        h.client
+            .get(format!("{}/about", h.url))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn listing_projects_the_latest_completion_status_for_background_alerts() {
+    use crate::completion_report::{
+        CompletionEvidenceSnapshot, CompletionReport, CompletionSessionEvidence, CompletionStatus,
+    };
+    use crate::protocol::TranscriptItem;
+    let h = HttpFixture::new().await;
+    let report = |status| {
+        CompletionReport::from_evidence(
+            status,
+            CompletionEvidenceSnapshot::default(),
+            CompletionSessionEvidence {
+                completion_guard: None,
+                verification: None,
+                review: None,
+                authorization_decisions: &[],
+                usage: Default::default(),
+                session_budget: Default::default(),
+                budget_exhaustion: None,
+            },
+        )
+    };
+    h.f.db
+        .storage
+        .replace_transcript_snapshot(
+            h.f.id,
+            &[TranscriptItem::CompletionReport(Box::new(report(
+                CompletionStatus::Failed,
+            )))],
+        )
+        .await
+        .unwrap();
+    let listed: Value = h
+        .get("/sessions")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["sessions"][0]["completion_status"], "failed");
+    h.f.db
+        .storage
+        .replace_transcript_snapshot(
+            h.f.id,
+            &[
+                TranscriptItem::CompletionReport(Box::new(report(CompletionStatus::Failed))),
+                TranscriptItem::CompletionReport(Box::new(report(CompletionStatus::Completed))),
+            ],
+        )
+        .await
+        .unwrap();
+    let listed: Value = h
+        .get("/sessions")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["sessions"][0]["completion_status"], "completed");
 }
 
 #[tokio::test]
@@ -836,10 +1743,7 @@ async fn plan_mode_switches_and_start_hands_the_plan_to_the_coding_agent() {
     h.ctl()
         .replace_plan_for_test(crate::plan::PlanDoc {
             title: "Parser fix".into(),
-            tasks: vec![crate::plan::PlanTask {
-                text: "Handle empty input".into(),
-                done: false,
-            }],
+            tasks: vec![crate::plan::PlanTask::new("Handle empty input")],
             revision: 1,
             ..Default::default()
         })
@@ -896,10 +1800,7 @@ async fn plan_task_toggles_are_positional_revision_checked_and_saved() {
     let h = HttpFixture::new().await;
     let path = format!("/sessions/{}/plan/tasks", h.f.id);
     h.resume().await;
-    let task = |text: &str| crate::plan::PlanTask {
-        text: text.into(),
-        done: false,
-    };
+    let task = |text: &str| crate::plan::PlanTask::new(text);
     h.ctl()
         .replace_plan_for_test(crate::plan::PlanDoc {
             title: "Parser fix".into(),
@@ -973,8 +1874,8 @@ async fn plan_task_toggles_are_positional_revision_checked_and_saved() {
             .await
             .unwrap()
             .unwrap();
-    assert!(saved.plan.phases[0].tasks[1].done);
-    assert!(!saved.plan.phases[0].tasks[0].done);
+    assert!(saved.plan.phases[0].tasks[1].is_done());
+    assert!(!saved.plan.phases[0].tasks[0].is_done());
     h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
@@ -1276,29 +2177,33 @@ impl HttpFixture {
                 .unwrap()
                 .to_string_lossy()
                 .into_owned();
+        let pool = Arc::new(
+            AgentPool::new(
+                f.db.project_path(),
+                f.db.storage.clone(),
+                f.factory.clone(),
+                config.agents,
+            )
+            .unwrap(),
+        );
+        pool.start_queue(f.factory.runtime.autonomy.clone())
+            .await
+            .unwrap();
         let api = Api::new(ApiState {
-            pool: Arc::new(
-                AgentPool::new(
-                    f.db.project_path(),
-                    f.db.storage.clone(),
-                    f.factory.clone(),
-                    config.agents,
-                )
-                .unwrap(),
-            ),
+            mutations: pool.commands.clone(),
+            pool,
             storage: f.db.storage.clone(),
             root,
             selection: f.selection.clone(),
             config,
             host: address.to_string(),
             epoch: "test-epoch".into(),
-            mutations: Mutex::new(()),
             streams: Arc::new(tokio::sync::Semaphore::new(8)),
             requests: Arc::new(tokio::sync::Semaphore::new(32)),
             rate: std::sync::Mutex::new((std::time::Instant::now(), 0)),
             artifacts: Artifacts::new(f.db.storage.home_dir()).unwrap(),
             launch: Default::default(),
-            autonomy: crate::yolo::YoloMode::new(),
+            autonomy: f.factory.runtime.autonomy.clone(),
             models: vec![crate::server::models::ModelGroup {
                 provider_id: f.selection.provider_id.clone(),
                 label: "Test".into(),
@@ -1628,6 +2533,22 @@ async fn http_all_interaction_types_are_correlated_and_single_use() {
         .await
         .unwrap();
         let id = pending["request_id"].as_u64().unwrap();
+        let listed: Value = h
+            .get("/sessions")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let row = listed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == h.f.id.as_i64())
+            .unwrap();
+        assert_eq!(row["pending_interactions"], 1);
+        assert_eq!(row["pending_questions"], usize::from(n == 5));
         let path = format!("/sessions/{}/interactions/{id}/responses", h.f.id);
         let answer = match n {
             4 => json!({"kind":"sandbox","decision":"deny"}),

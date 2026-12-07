@@ -219,6 +219,11 @@ impl RuntimeBuilder {
         let interaction = Arc::new(interaction.as_ref().clone().with_timing(timing.clone()));
         let capabilities = surface.capabilities();
         validate_session_binding(surface, capabilities.session_binding, current_session_id)?;
+        if let Some(id) = current_session_id {
+            storage
+                .register_peer_execution_root(id, &project_root)
+                .await?;
+        }
         let smol_preference = storage.smol_preference().await?;
 
         let project_id = storage.ensure_project(&session_project_root).await?;

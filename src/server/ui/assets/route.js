@@ -8,16 +8,21 @@ const SESSION_PATH = /^\/s\/([1-9][0-9]{0,15})(?:\/(review|plan))?$/;
 
 /**
  * @param {string} pathname
- * @returns {{ session: number|null, review: boolean, plan: boolean }}
+ * @returns {{ session: number|null, review: boolean, plan: boolean, settings?: boolean, library?: boolean, savedPlan?: number|null }}
  */
 export function parseRoute(pathname) {
+  if (pathname === '/settings') return { session: null, review: false, plan: false, settings: true };
+  const saved = /^\/plans(?:\/([1-9][0-9]{0,15}))?$/.exec(pathname);
+  if (saved && (!saved[1] || Number.isSafeInteger(Number(saved[1])))) return { session: null, review: false, plan: false, library: true, savedPlan: saved[1] ? Number(saved[1]) : null };
   const match = SESSION_PATH.exec(pathname);
   if (!match) return { session: null, review: false, plan: false };
   return { session: Number(match[1]), review: match[2] === 'review', plan: match[2] === 'plan' };
 }
 
-/** @param {{ session: number|null, review: boolean, plan?: boolean }} route */
+/** @param {{ session: number|null, review: boolean, plan?: boolean, settings?: boolean, library?: boolean, savedPlan?: number|null }} route */
 export function routePath(route) {
+  if (route.settings) return '/settings';
+  if (route.library) return route.savedPlan ? `/plans/${route.savedPlan}` : '/plans';
   if (route.session == null) return '/';
   return `/s/${route.session}${route.review ? '/review' : route.plan ? '/plan' : ''}`;
 }

@@ -5,10 +5,15 @@ mod markdown;
 mod model;
 mod projection;
 pub mod query;
+mod selection;
+mod task_graph;
+
+pub(crate) use selection::PlanComment;
+pub use task_graph::PlanTaskConfiguration;
 
 pub use model::{
-    Finding, InsertPosition, PlanDoc, PlanPhase, PlanSection, PlanTask, SectionPatch, Severity,
-    SharedPlanStore,
+    Finding, InsertPosition, PlanDoc, PlanPhase, PlanSection, PlanTask, PlanTaskId, PlanTaskStatus,
+    SectionPatch, Severity, SharedPlanStore,
 };
 impl PlanDoc {
     fn clear(&mut self) {
@@ -185,6 +190,7 @@ impl PlanDoc {
     /// Validates and appends a phase with its initial task checklist in one
     /// mutation. Duplicate task labels inside the provided list are collapsed in
     /// first-seen order, matching the normal task de-dupe behavior.
+    #[cfg(test)]
     fn add_phase_with_tasks_checked(
         &mut self,
         name: &str,
@@ -208,10 +214,7 @@ impl PlanDoc {
                 .iter()
                 .any(|existing: &PlanTask| existing.text == task)
             {
-                phase_tasks.push(PlanTask {
-                    text: task.to_string(),
-                    done: false,
-                });
+                phase_tasks.push(PlanTask::new(task.to_string()));
             }
         }
 
@@ -346,34 +349,29 @@ impl PlanDoc {
             }
         };
 
-        self.phases[phase_index].tasks.insert(
-            index,
-            PlanTask {
-                text: text.to_string(),
-                done: false,
-            },
-        );
+        self.phases[phase_index]
+            .tasks
+            .insert(index, PlanTask::new(text.to_string()));
         let count = self.phases[phase_index].tasks.len();
         self.revision += 1;
         Ok(format!("Task inserted into phase ({count} tasks)."))
     }
 
     /// Appends a task unless an identical one already exists.
+    #[cfg(test)]
     fn add_task(&mut self, text: &str) {
         let text = text.trim();
         if text.is_empty() || self.tasks.iter().any(|task| task.text == text) {
             return;
         }
-        self.tasks.push(PlanTask {
-            text: text.to_string(),
-            done: false,
-        });
+        self.tasks.push(PlanTask::new(text.to_string()));
         self.revision += 1;
     }
 
     /// Validates and appends a task, rejecting blank input. `add_task` itself
     /// silently ignores empties; this surfaces that as an error so the
     /// `plan_add_task` tool gets an unambiguous signal from the model.
+    #[cfg(test)]
     fn add_task_checked(&mut self, text: &str) -> anyhow::Result<()> {
         if text.trim().is_empty() {
             anyhow::bail!("task text must not be empty");
@@ -525,13 +523,7 @@ impl PlanDoc {
             }
         };
 
-        self.tasks.insert(
-            index,
-            PlanTask {
-                text: text.to_string(),
-                done: false,
-            },
-        );
+        self.tasks.insert(index, PlanTask::new(text.to_string()));
         self.revision += 1;
         Ok(format!("Task inserted ({} tasks total).", self.tasks.len()))
     }
@@ -578,8 +570,8 @@ impl PlanDoc {
         }
         let task = self
             .all_tasks_mut()
-            .find(|task| !task.done && task.text.to_lowercase().contains(&needle))?;
-        task.done = true;
+            .find(|task| !task.is_done() && task.text.to_lowercase().contains(&needle))?;
+        task.set_done(true);
         let text = task.text.clone();
         self.revision += 1;
         Some(text)
@@ -592,8 +584,8 @@ impl PlanDoc {
         }
         let task = self
             .all_tasks_mut()
-            .find(|task| task.done && task.text.to_lowercase().contains(&target))?;
-        task.done = false;
+            .find(|task| task.is_done() && task.text.to_lowercase().contains(&target))?;
+        task.set_done(false);
         let text = task.text.clone();
         self.revision += 1;
         Some(text)
@@ -648,8 +640,8 @@ impl PlanDoc {
         if let Some(phase) = self.phases.get_mut(phase_index) {
             let mut changed = false;
             for task in &mut phase.tasks {
-                if !task.done {
-                    task.done = true;
+                if !task.is_done() {
+                    task.set_done(true);
                     changed = true;
                 }
             }
@@ -903,8 +895,8 @@ mod tests {
         assert_eq!(doc.tasks.len(), 2);
         let checked = doc.check_task("canvas");
         assert_eq!(checked.as_deref(), Some("Wire the canvas widget"));
-        assert!(doc.tasks[0].done);
-        assert!(!doc.tasks[1].done);
+        assert!(doc.tasks[0].is_done());
+        assert!(!doc.tasks[1].is_done());
     }
 
     #[test]
@@ -961,7 +953,7 @@ mod tests {
 
         assert_eq!(doc.tasks[0].text, "A");
         assert_eq!(doc.tasks[1].text, "B revised");
-        assert!(!doc.tasks[1].done);
+        assert!(!doc.tasks[1].is_done());
         assert_eq!(unchecked.as_deref(), Some("B revised"));
         assert!(removed.contains("C"));
         assert_eq!(doc.tasks.len(), 2);
@@ -1279,7 +1271,7 @@ mod tests {
             .map(|task| task.text.as_str())
             .collect();
         assert_eq!(texts, ["create migration", "wire command"]);
-        assert!(doc.phases[0].tasks.iter().all(|task| !task.done));
+        assert!(doc.phases[0].tasks.iter().all(|task| !task.is_done()));
     }
 
     #[test]
@@ -1347,9 +1339,9 @@ mod tests {
             doc.check_task("handoff").as_deref(),
             Some("wire the handoff")
         );
-        assert!(doc.phases[0].tasks[0].done);
+        assert!(doc.phases[0].tasks[0].is_done());
         doc.uncheck_task("handoff");
-        assert!(!doc.phases[0].tasks[0].done);
+        assert!(!doc.phases[0].tasks[0].is_done());
         doc.update_task("handoff", "wire the phase handoff")
             .unwrap();
         assert_eq!(doc.phases[0].tasks[0].text, "wire the phase handoff");
@@ -1398,7 +1390,11 @@ mod tests {
         doc.mark_phase_done(2);
         assert_eq!(doc.next_phase_with_pending(Some(2)), None);
         // All tasks marked done by mark_phase_done.
-        assert!(doc.phases.iter().all(|p| p.tasks.iter().all(|t| t.done)));
+        assert!(
+            doc.phases
+                .iter()
+                .all(|p| p.tasks.iter().all(|t| t.is_done()))
+        );
     }
 
     #[test]

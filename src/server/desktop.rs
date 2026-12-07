@@ -113,7 +113,7 @@ fn dev_build() -> Result<Option<PathBuf>> {
     eprintln!("Building the desktop app from {}", manifest.display());
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let status = Command::new(cargo)
-        .args(["build", "--manifest-path"])
+        .args(["build", "--locked", "--manifest-path"])
         .arg(&manifest)
         .status()
         .context("Cannot run cargo to build the desktop app")?;

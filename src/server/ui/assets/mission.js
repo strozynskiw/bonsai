@@ -3,26 +3,22 @@
 // The server runs several agents at once, up to its limit (`--agents`); one
 // works in the checkout and the others each in their own Git worktree, whose
 // changes are merged, kept as a branch, or discarded from their card. A new
-// agent started while every slot is busy (or while the checkout is busy and
-// cannot be isolated) is queued in this tab and started by the page when a
-// slot frees up. The queue is tab-scoped (sessionStorage):
-// a later server on the same port never inherits it, and nothing queued runs
-// once its tab is gone. A queued agent never starts on its own at a higher
-// autonomy level than the one it was queued at.
+// agent started while every slot is busy waits in the durable server queue.
+// Closing this page does not cancel a start.
 
 import { fillModelSelect, parseChoice } from './models.js';
 import { el, formatCost, sessionMeta, sessionTitle } from './view.js';
 
 const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const PAUSED = new Set(['paused', 'blocked', 'usage-limited', 'budget-limited']);
-const QUEUE_KEY = 'bonsai.queue';
 const BRIEFS_KEY = 'bonsai.briefs';
 const BRIEFS_KEPT = 100;
 const LEVELS = ['ask', 'conservative', 'balanced', 'auto-accept', 'yolo'];
+const LEVEL_LABELS = {ask:'Ask',conservative:'Conservative',balanced:'Balanced','auto-accept':'Auto-accept',yolo:'Yolo'};
 
 /**
- * @typedef {{ id: number, text: string, goal: boolean, queued_at_ms: number, level?: string }} QueuedAgent
- * @typedef {{ summary: any, column: 'running'|'needs'|'paused'|'done', queued: boolean, held: boolean, brief: string }} Card
+ * @typedef {{ id: number, queue_id: string, text: string, goal: boolean, queued_at_ms: number, state: 'queued'|'starting'|'held', reason: string|null, autonomy: string }} QueuedAgent
+ * @typedef {{ summary: any, column: 'running'|'needs'|'paused'|'done', queued: boolean, held: boolean, heldLevel?: string|null, reason?: string|null, brief: string }} Card
  */
 
 /**
@@ -55,7 +51,7 @@ export function boardColumns(sessions, queue, briefs, { now = Date.now(), showOl
       continue;
     }
     const queuedCard = !!entry && !summary.working;
-    columns[column].push({ summary, column, queued: queuedCard, held: queuedCard && isHeld(entry, level), brief });
+    columns[column].push({ summary, column, queued: queuedCard, held: queuedCard && isHeld(entry), heldLevel: summary.autonomy, reason: entry?.reason, brief });
   }
   // Live runs first, then queued in the order they will start.
   columns.running.sort((a, b) => Number(a.queued) - Number(b.queued) || (queued.get(a.summary.id)?.queued_at_ms ?? 0) - (queued.get(b.summary.id)?.queued_at_ms ?? 0));
@@ -88,31 +84,15 @@ export function landable(summary) {
   return !!summary.worktree && !summary.working && !(summary.pending_interactions > 0);
 }
 
-/**
- * True when autonomy was raised after the agent was queued: it then waits
- * for an explicit start instead of running unattended with more freedom
- * than the user saw. An unknown current level holds too.
- * @param {QueuedAgent} entry
- * @param {string|null|undefined} level
- */
-export function isHeld(entry, level) {
-  const now = LEVELS.indexOf(level ?? '');
-  const then = LEVELS.indexOf(entry.level ?? 'ask');
-  return now < 0 || then < 0 || now > then;
-}
-
-/**
- * The queued agent to start next, or null while the slot is busy or the
- * oldest entry is held. Order is kept: a held entry blocks the ones behind
- * it rather than letting them jump ahead.
- * @param {any[]} sessions
- * @param {QueuedAgent[]} queue
- * @param {string|null|undefined} level the server's current autonomy level
- */
-export function nextToStart(sessions, queue, level, limit = 1) {
-  if (!queue.length || agentsBusy(sessions, limit)) return null;
-  const oldest = queue.reduce((first, entry) => (entry.queued_at_ms < first.queued_at_ms ? entry : first));
-  return isHeld(oldest, level) ? null : oldest;
+/** Queue state is authoritative even when this tab has stale policy metadata. */
+export function isHeld(entry) { return entry.state === 'held'; }
+export function holdReason(reason) {
+  return ({server_restarted: 'The server restarted. Confirm this start to continue.',
+    authorization_changed: 'The original authorization expired or was revoked. Confirm to use your current access.',
+    autonomy_changed: 'This agent’s approval level increased after it was queued.',
+    session_changed: 'This session changed after it was queued. Remove this start and review the session.',
+    start_failed: 'The server could not start this agent. Review its session and retry when ready.'})[reason]
+    ?? 'This start needs your confirmation.';
 }
 
 /**
@@ -134,24 +114,6 @@ export const MODES = /** @type {const} */ ([
   ['plan', 'Plan', 'A read-only plan agent drafts a plan on the canvas; you start coding from it'],
 ]);
 
-/**
- * The resume options for an isolation choice; `auto` sends none.
- * @param {string|undefined} isolation
- * @returns {{isolation?: 'worktree'|'checkout'}}
- */
-export function resumeOptions(isolation) {
-  return isolation === 'worktree' || isolation === 'checkout' ? { isolation } : {};
-}
-
-/** Drops queue entries whose session no longer exists or already ran. */
-export function pruneQueue(queue, sessions) {
-  const known = new Map(sessions.map((summary) => [summary.id, summary]));
-  return queue.filter((entry) => {
-    const summary = known.get(entry.id);
-    return summary && !summary.working && summary.cost_micros === 0;
-  });
-}
-
 // ------------------------------------------------------------ persistence
 
 function readJson(key, fallback, storage = localStorage) {
@@ -163,19 +125,6 @@ function readJson(key, fallback, storage = localStorage) {
   }
 }
 
-/** @returns {QueuedAgent[]} */
-export function loadQueue() {
-  // Older builds kept the queue in localStorage; never resume those.
-  localStorage.removeItem(QUEUE_KEY);
-  const value = readJson(QUEUE_KEY, [], sessionStorage);
-  return Array.isArray(value) ? value.filter((entry) => Number.isInteger(entry?.id) && typeof entry.text === 'string') : [];
-}
-
-/** @param {QueuedAgent[]} queue */
-export function saveQueue(queue) {
-  sessionStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
-}
-
 /** @returns {Record<string, string>} */
 export function loadBriefs() {
   const value = readJson(BRIEFS_KEY, {});
@@ -185,10 +134,10 @@ export function loadBriefs() {
 /** Remembers what an agent was asked to do, for its card. */
 export function rememberBrief(id, text) {
   const briefs = loadBriefs();
-  briefs[id] = text;
+  briefs[id] = text.slice(0, 2048);
   const ids = Object.keys(briefs).map(Number).sort((a, b) => b - a);
   for (const old of ids.slice(BRIEFS_KEPT)) delete briefs[old];
-  localStorage.setItem(BRIEFS_KEY, JSON.stringify(briefs));
+  try { localStorage.setItem(BRIEFS_KEY, JSON.stringify(briefs)); } catch { /* Start is already admitted; storage availability cannot undo it. */ }
 }
 
 /**
@@ -241,10 +190,22 @@ export function todayUsage(sessions, now = Date.now()) {
 const COLUMN_TITLES = { running: 'Running', needs: 'Needs you', paused: 'Paused · blocked', done: 'Done' };
 const COLUMN_EMPTY = { running: 'Nothing running.', needs: 'Nothing needs you.', paused: 'Nothing paused.', done: 'Nothing finished today.' };
 
+/** Phone supervision puts prompts first and keeps stopped agents in Recent. */
+export function missionSections(columns, phone = false) {
+  if (!phone) return ['running', 'needs', 'paused', 'done'].map((name) => ({
+    name, title: COLUMN_TITLES[name], empty: COLUMN_EMPTY[name], cards: columns[name],
+  }));
+  return [
+    { name: 'needs', title: 'Needs you', empty: COLUMN_EMPTY.needs, cards: columns.needs },
+    { name: 'running', title: 'Running', empty: COLUMN_EMPTY.running, cards: columns.running },
+    { name: 'recent', title: 'Recent', empty: 'No recent agents.', cards: [...columns.paused, ...columns.done].sort((a, b) => (b.summary.updated_at_ms ?? 0) - (a.summary.updated_at_ms ?? 0)) },
+  ];
+}
+
 export class MissionView {
   /**
    * @param {HTMLElement} root
-   * @param {{ spawn: (text: string, goal: boolean, selection: {provider_id: string, model: string}|null) => Promise<void>, open: (id: number) => void, unqueue: (id: number) => void, release: (id: number) => void, rerender: () => void, mac: boolean }} hooks
+   * @param {{ spawn: (text: string, goal: boolean, selection: {provider_id: string, model: string}|null, isolation: string, mode: string, autonomy: string) => Promise<void|boolean>, open: (id: number) => void, unqueue: (id: number) => void, release: (id: number) => void, rerender: () => void, mac: boolean }} hooks
    */
   constructor(root, hooks) {
     this.root = root;
@@ -255,7 +216,13 @@ export class MissionView {
     /** Sessions whose worktree is being landed. @type {Set<number>} */
     this.landing = new Set();
     this.key = '';
+    this.phone = window.matchMedia('(max-width: 600px)');
     this.#build();
+    this.phone.addEventListener('change', () => {
+      // Keep a draft visible when moving between desktop and phone.
+      this.spawnPanel.open = !this.phone.matches || !!this.text.value.trim();
+      this.hooks.rerender();
+    });
   }
 
   #build() {
@@ -302,28 +269,34 @@ export class MissionView {
     const model = /** @type {HTMLSelectElement} */ (el('select', 'spawn-model'));
     model.setAttribute('aria-label', 'Model');
     model.hidden = true;
+    const autonomy = el('select', 'spawn-autonomy');
+    autonomy.setAttribute('aria-label','New agent autonomy');
+    autonomy.disabled = true;
+    autonomy.title = 'Approval level for this agent only; defaults to Ask';
     const note = el('span', 'meta spawn-note');
     const error = el('span', 'spawn-error');
     error.setAttribute('role', 'alert');
     const start = /** @type {HTMLButtonElement} */ (el('button', 'button primary', 'Start'));
     start.type = 'submit';
     const actions = el('div', 'spawn-actions');
-    actions.append(goalLabel, mode, isolation, model, note, error, start);
+    actions.append(goalLabel, mode, isolation, model, autonomy, note, error, start);
     form.append(heading, text, actions);
     const submit = async () => {
       const value = text.value.trim();
-      if (!value || start.disabled) return;
+      if (!value || start.disabled || !autonomy.value) return;
       start.disabled = true;
+      this.starting = true;
       error.textContent = '';
       try {
-        await this.hooks.spawn(value, goal.checked, parseChoice(model.value), isolation.value, mode.value);
-        text.value = '';
+        const started = await this.hooks.spawn(value, goal.checked, parseChoice(model.value), isolation.value, mode.value, autonomy.value);
+        if (started !== false) { text.value = ''; autonomy.value = 'ask'; }
       } catch (e) {
         error.textContent = e.code === 'worktree_unavailable'
           ? 'Not started: this workspace cannot make a worktree (it must be a trusted Git repository)'
           : `Not started: ${e.code ?? e.message}`;
       } finally {
-        start.disabled = false;
+        this.starting = false;
+        start.disabled = !autonomy.value;
         this.hooks.rerender();
       }
     };
@@ -342,15 +315,35 @@ export class MissionView {
     this.inboxRoot = el('aside', 'inbox');
     this.inboxRoot.setAttribute('aria-label', 'Needs you');
     const content = el('div', 'mission-main');
-    content.append(form, this.board);
+    const panel = /** @type {HTMLDetailsElement} */ (el('details', 'spawn-panel'));
+    panel.open = !this.phone.matches;
+    panel.append(el('summary', '', 'New agent'), form);
+    content.append(panel, this.board);
     this.root.replaceChildren(this.inboxRoot, content);
     this.text = text;
     this.start = start;
     this.model = model;
+    this.autonomy = autonomy;
     this.note = note;
+    this.spawnPanel = panel;
+  }
+
+  /** Refresh the allowed levels without resetting a deliberate selection. */
+  setAutonomy(info) {
+    const offered = (info?.levels ?? []).filter(level => LEVELS.includes(level.id));
+    const key = JSON.stringify(offered);
+    if (key === this.autonomyKey) return;
+    this.autonomyKey = key;
+    const keep = this.autonomy.value || 'ask';
+    this.autonomy.replaceChildren(...offered.map(level => {
+      const option = el('option','',LEVEL_LABELS[level.id]); option.value=level.id; option.title=level.summary; return option;
+    }));
+    this.autonomy.value = offered.some(level => level.id === keep) ? keep : 'ask';
+    this.autonomy.disabled = !offered.length;
   }
 
   focus() {
+    this.spawnPanel.open = true;
     this.text.focus();
   }
 
@@ -383,27 +376,28 @@ export class MissionView {
     const waiting = queue.length > 0;
     const mod = this.hooks.mac ? '⌘' : 'Ctrl+';
     this.start.textContent = busy || waiting ? 'Queue' : 'Start';
+    this.start.disabled = !this.autonomy.value || this.starting;
     this.note.textContent = busy
       ? this.limit > 1
-        ? `All ${this.limit} agents are working. This one starts when one finishes, while this tab stays open.`
-        : 'Another agent is running. This one starts when it finishes, while this tab stays open.'
+        ? `All ${this.limit} agents are working. This one starts when one finishes.`
+        : 'Another agent is running. This one starts when it finishes.'
       : waiting
-        ? 'Queued agents go first. This one starts after them, while this tab stays open.'
+        ? 'Queued agents go first. This one starts after them.'
         : `${mod}↵ to start · opens the agent`;
+    if (!this.autonomy.value) this.note.textContent = 'Approval levels are unavailable. Waiting to reconnect.';
     const briefs = loadBriefs();
-    const key = JSON.stringify([sessions, queue, level, briefs, this.showOlder, this.limit, [...this.landing], Math.floor(now / 60000)]);
+    const key = JSON.stringify([sessions, queue, level, briefs, this.showOlder, this.limit, [...this.landing], this.phone.matches, Math.floor(now / 60000)]);
     if (key === this.key) return;
     this.key = key;
     const { columns, olderDone } = boardColumns(sessions, queue, briefs, { now, showOlder: this.showOlder, level });
     this.level = level;
-    const nodes = ['running', 'needs', 'paused', 'done'].map((name) => {
+    const nodes = missionSections(columns, this.phone.matches).map(({ name, title, empty, cards }) => {
       const column = el('section', `column ${name}`);
-      column.setAttribute('aria-label', COLUMN_TITLES[name]);
-      const cards = columns[name];
-      column.append(el('h2', 'label', `${COLUMN_TITLES[name]}${cards.length ? ` · ${cards.length}` : ''}`));
-      if (!cards.length) column.append(el('p', 'meta column-empty', COLUMN_EMPTY[name]));
+      column.setAttribute('aria-label', title);
+      column.append(el('h2', 'label', `${title}${cards.length ? ` · ${cards.length}` : ''}`));
+      if (!cards.length) column.append(el('p', 'meta column-empty', empty));
       for (const card of cards) column.append(this.#card(card, now));
-      if (name === 'done' && olderDone > 0) {
+      if ((name === 'done' || name === 'recent') && olderDone > 0) {
         const more = el('button', 'show-older', `Show ${olderDone} older`);
         more.type = 'button';
         more.addEventListener('click', () => {
@@ -474,8 +468,9 @@ export class MissionView {
     node.append(open);
     if (card.held) {
       node.classList.add('attention');
-      node.append(el('p', 'card-held', `Autonomy was raised to ${this.level ?? 'an unknown level'} after this was queued, so it waits for you.`));
-      const release = el('button', 'card-cancel strong', `Start at ${this.level}`);
+      node.append(el('p', 'card-held', holdReason(card.reason)));
+      const release = el('button', 'card-cancel strong', `Start at ${card.heldLevel ?? 'unknown level'}`);
+      release.disabled = !LEVELS.includes(card.heldLevel) || card.reason === 'session_changed';
       release.type = 'button';
       release.addEventListener('click', () => this.hooks.release(summary.id));
       node.append(release);

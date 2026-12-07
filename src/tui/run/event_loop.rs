@@ -2323,9 +2323,14 @@ async fn rotate_persisted_session_on_clear(
                     "failed to apply cache key for rotated session"
                 );
             }
-            if let Err(err) =
+            if let Err(err) = async {
+                storage
+                    .register_peer_execution_root(next_id, &app.project_root)
+                    .await?;
                 crate::storage::activate_session_heartbeat(storage, active_session_id, next_id)
                     .await
+            }
+            .await
             {
                 tracing::warn!(
                     session_id = %next_id,
@@ -2972,6 +2977,9 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         session_id = %current_session_id,
         "session attached to this process log"
     );
+    storage
+        .register_peer_execution_root(current_session_id, &app.project_root)
+        .await?;
     crate::storage::activate_session_heartbeat(&storage, &active_session_id, current_session_id)
         .await?;
     // Liveness heartbeat: lets concurrent bonsai processes in this project root

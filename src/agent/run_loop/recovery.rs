@@ -162,6 +162,7 @@ mod tests {
             },
             tool_name: tool.into(),
             resolves_plan_finding: false,
+            mutates_plan: false,
             status,
             makes_progress: false,
             progress_reason: None,

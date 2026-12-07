@@ -26,9 +26,91 @@ pub(crate) struct ApiSessionSummary {
     /// The connection and model the session runs on next.
     pub provider_id: String,
     pub model: String,
+    /// Latest persisted completion report's status, if present.
+    pub completion_status: Option<String>,
+    pub approval_level: Option<crate::tool::ApprovalLevel>,
+}
+
+/// Read-only metadata for the server's canonical workspace.
+#[derive(Debug)]
+pub(crate) struct ApiWorkspaceSummary {
+    pub project_id: i64,
+    pub name: String,
+    pub session_count: i64,
+    pub last_activity_ms: Option<i64>,
 }
 
 impl Storage {
+    /// The browser agent's explicit policy, or the legacy server default.
+    ///
+    /// # Errors
+    /// Fails for a missing session, malformed stored level or storage failure.
+    pub(crate) async fn session_approval_level(
+        &self,
+        id: SessionId,
+    ) -> Result<Option<crate::tool::ApprovalLevel>> {
+        let value: Option<String> =
+            sqlx::query_scalar("SELECT server_approval_level FROM sessions WHERE id = ?")
+                .bind(id.as_i64())
+                .fetch_one(&self.pool)
+                .await
+                .with_context(|| format!("Failed to read autonomy for session #{id}"))?;
+        value
+            .map(|value| {
+                crate::tool::ApprovalLevel::parse(&value)
+                    .filter(|level| level.label() == value)
+                    .with_context(|| format!("Invalid stored autonomy for session #{id}: {value}"))
+            })
+            .transpose()
+    }
+
+    /// Save a browser agent's policy without altering the operator ceiling.
+    ///
+    /// # Errors
+    /// Fails for a missing session or storage failure.
+    pub(crate) async fn set_session_approval_level(
+        &self,
+        id: SessionId,
+        level: crate::tool::ApprovalLevel,
+    ) -> Result<()> {
+        let result = sqlx::query("UPDATE sessions SET server_approval_level = ? WHERE id = ?")
+            .bind(level.label())
+            .bind(id.as_i64())
+            .execute(&self.pool)
+            .await
+            .with_context(|| format!("Failed to save autonomy for session #{id}"))?;
+        anyhow::ensure!(result.rows_affected() == 1, "Missing session #{id}");
+        Ok(())
+    }
+
+    /// Summarizes only `root`, without registering or modifying any project.
+    ///
+    /// # Errors
+    /// Returns an error when the workspace metadata cannot be read.
+    pub(crate) async fn api_workspace_summary(
+        &self,
+        root: &str,
+    ) -> Result<Option<ApiWorkspaceSummary>> {
+        let row = sqlx::query(
+            "SELECT projects.id, projects.display_name, COUNT(sessions.id) AS session_count,
+                    MAX(sessions.updated_at_ms) AS last_activity_ms
+             FROM projects LEFT JOIN sessions ON sessions.project_id = projects.id
+             WHERE projects.path = ? GROUP BY projects.id",
+        )
+        .bind(root)
+        .fetch_optional(&self.pool)
+        .await
+        .context("Failed to read server workspace summary")?;
+        row.map(|row| {
+            Ok(ApiWorkspaceSummary {
+                project_id: row.try_get("id")?,
+                name: row.try_get("display_name")?,
+                session_count: row.try_get("session_count")?,
+                last_activity_ms: row.try_get("last_activity_ms")?,
+            })
+        })
+        .transpose()
+    }
     /// The built-in agent `bonsai serve` last left the session in
     /// (`coding` or `planning`).
     pub(crate) async fn session_agent_mode(&self, id: SessionId) -> Result<Option<String>> {
@@ -173,11 +255,14 @@ impl Storage {
         let live_floor = now_ms().saturating_sub(super::peers::PEER_LIVENESS_THRESHOLD_MS);
         let rows = sqlx::query(
             "SELECT sessions.id, sessions.summary, sessions.updated_at_ms, sessions.cost_micros,
-                    sessions.provider_id, sessions.model,
+                    sessions.provider_id, sessions.model, sessions.server_approval_level,
                     sessions.status = ? AND COALESCE(sessions.last_heartbeat_ms, 0) >= ? AS live,
                     sessions.busy, sessions.active_run_started_at_ms,
                     (SELECT json_extract(record_json, '$.state') FROM session_goals
-                      WHERE session_goals.session_id = sessions.id AND is_current = 1) AS goal_state
+                      WHERE session_goals.session_id = sessions.id AND is_current = 1) AS goal_state,
+                    (SELECT CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.status') END
+                     FROM transcript_blocks WHERE session_id = sessions.id AND kind = 'completion_report'
+                     ORDER BY seq DESC LIMIT 1) AS completion_status
              FROM sessions WHERE sessions.id IN (SELECT value FROM json_each(?))",
         )
         .bind(SessionStatus::Active.as_db_str())
@@ -198,6 +283,17 @@ impl Storage {
                     goal_state: row.try_get("goal_state")?,
                     provider_id: row.try_get("provider_id")?,
                     model: row.try_get("model")?,
+                    completion_status: row.try_get("completion_status")?,
+                    approval_level: row
+                        .try_get::<Option<String>, _>("server_approval_level")?
+                        .map(|value| {
+                            crate::tool::ApprovalLevel::parse(&value)
+                                .filter(|level| level.label() == value)
+                                .with_context(|| {
+                                    format!("Invalid stored session autonomy: {value}")
+                                })
+                        })
+                        .transpose()?,
                 };
                 Ok((row.try_get("id")?, summary))
             })

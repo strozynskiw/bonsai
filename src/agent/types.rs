@@ -28,6 +28,8 @@ pub struct UserInput {
     pub images: Vec<ImageAttachment>,
     pub(crate) external_dirs: Vec<std::path::PathBuf>,
     pub(crate) checkpoint_position: Option<usize>,
+    /// Trusted structured workflows may name their observable effect.
+    pub(crate) completion_contract: Option<super::TaskCompletionContract>,
 }
 
 impl UserInput {
@@ -38,6 +40,7 @@ impl UserInput {
             text,
             images: Vec::new(),
             checkpoint_position: None,
+            completion_contract: None,
         }
     }
 

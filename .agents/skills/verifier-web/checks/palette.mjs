@@ -19,7 +19,7 @@ const ids = (commands) => commands.map((c) => c.id);
 
 // Idle session with an active goal and changes.
 const idle = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: 'active', hasChanges: true }), act);
-assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'plan-open', 'mode-planning', 'export-markdown', 'export-json', 'new', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1']);
+assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'plan-open', 'mode-planning', 'export-markdown', 'export-json', 'new', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1']);
 assert.equal(idle.find((c) => c.id === 'autonomy-balanced').detail, 'current');
 
 // Running: stop is first; paused goal offers resume; no changes, no review.
@@ -30,13 +30,14 @@ assert.equal(running[0].detail, '⌘.');
 // Stopping hides stop; read-only hides every session action; no goal → "Set a goal".
 assert.ok(!ids(buildCommands(ctx({ id: 2, running: true, readOnly: false, stopping: true, goalState: null, hasChanges: false }), act)).includes('stop'));
 const ro = buildCommands(ctx({ id: 2, running: true, readOnly: true, stopping: false, goalState: 'active', hasChanges: true }), act);
-assert.deepEqual(ids(ro), ['plan-open', 'export-markdown', 'export-json', 'new', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1']);
+assert.deepEqual(ids(ro), ['plan-open', 'export-markdown', 'export-json', 'new', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1']);
 const noGoal = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: null, hasChanges: false }), act);
 assert.equal(noGoal.find((c) => c.id === 'goal-edit').label, 'Set a goal');
 
 // One allowed level → no autonomy rows; no session → new + all sessions.
 const capped = buildCommands(ctx(null, { autonomy: { level: 'ask', levels: levels.slice(0, 1) }, mac: false }), act);
-assert.deepEqual(ids(capped), ['new', 'session-1', 'session-2']);
+assert.deepEqual(ids(capped), ['new', 'settings', 'plans', 'session-1', 'session-2']);
+assert.deepEqual(ids(filterCommands(capped, 'density')), ['settings']);
 
 // Runs call through.
 idle.find((c) => c.id === 'goal-pause').run();
@@ -44,6 +45,8 @@ idle.find((c) => c.id === 'autonomy-yolo').run();
 idle.find((c) => c.id === 'autonomy-balanced').run(); // current: no call
 idle.find((c) => c.id === 'session-1').run();
 assert.deepEqual(calls, [['goal', 'pause'], ['autonomy', 'yolo'], ['select', 1]]);
+capped.find((c) => c.id === 'settings').run();
+assert.deepEqual(calls.at(-1), ['settings']);
 
 // Filtering: every word must match; label prefix first, then word starts.
 assert.deepEqual(ids(filterCommands(idle, 'yolo')), ['autonomy-yolo']);

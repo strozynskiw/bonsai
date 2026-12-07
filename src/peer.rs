@@ -92,6 +92,8 @@ pub struct PeerOverview {
     /// Working (mid-turn) vs idle — a coordination signal (has the peer that
     /// owns shared files stopped editing?), not an invitation to delegate.
     pub working: bool,
+    /// Stable placement of this peer's attached runtime.
+    pub execution_space: crate::storage::PeerExecutionSpace,
     /// This session has an unfired wake subscription for the peer.
     pub waiting_on_peer: bool,
     /// The peer has an unfired wake subscription for this session.
@@ -232,6 +234,7 @@ impl PeerBus {
                 id: peer.id,
                 title: peer.summary,
                 working: peer.working,
+                execution_space: peer.execution_space,
                 waiting_on_peer: waiting_on.contains(&peer.id),
                 peer_waiting_on_you: waiters.contains(&peer.id),
                 claims,

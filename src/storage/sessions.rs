@@ -8,6 +8,12 @@ enum SessionTargetAvailability {
     Live,
 }
 
+enum SessionCreation {
+    Task,
+    Lifecycle,
+    Server(Option<crate::tool::ApprovalLevel>),
+}
+
 impl Storage {
     pub async fn ensure_project(&self, path: &Path) -> Result<i64> {
         let path = canonicalize_lossy(path);
@@ -49,7 +55,7 @@ impl Storage {
             provider_id,
             model,
             reasoning,
-            SessionKind::Task,
+            SessionCreation::Task,
         )
         .await
     }
@@ -67,7 +73,27 @@ impl Storage {
             provider_id,
             model,
             reasoning,
-            SessionKind::LifecycleOnly,
+            SessionCreation::Lifecycle,
+        )
+        .await
+    }
+
+    /// Create an unloaded server session and its approval policy in one insert.
+    ///
+    /// # Errors
+    /// Fails if the project or session cannot be persisted.
+    pub(crate) async fn start_server_session(
+        &self,
+        project_path: &Path,
+        selection: &SessionRunSelection,
+        level: Option<crate::tool::ApprovalLevel>,
+    ) -> Result<SessionId> {
+        self.create_session(
+            project_path,
+            &selection.provider_id,
+            &selection.model,
+            selection.reasoning,
+            SessionCreation::Server(level),
         )
         .await
     }
@@ -78,7 +104,7 @@ impl Storage {
         provider_id: &str,
         model: &str,
         reasoning: ReasoningSelection,
-        kind: SessionKind,
+        creation: SessionCreation,
     ) -> Result<SessionId> {
         let project_id = self.ensure_project(project_path).await?;
         let name = project_path
@@ -89,14 +115,23 @@ impl Storage {
             serde_json::to_string(&reasoning).context("Failed to serialize session reasoning")?;
         let conversation_cache_key = crate::provider::new_conversation_cache_key();
         let now = now_ms();
+        let (kind, status, level) = match creation {
+            SessionCreation::Task => (SessionKind::Task, SessionStatus::Active, None),
+            SessionCreation::Lifecycle => (SessionKind::LifecycleOnly, SessionStatus::Active, None),
+            SessionCreation::Server(level) => (
+                SessionKind::LifecycleOnly,
+                SessionStatus::Interrupted,
+                level,
+            ),
+        };
 
         let id = sqlx::query_scalar(
             r#"
             INSERT INTO sessions (
               project_id, name, provider_id, model, reasoning_json,
-              conversation_cache_key, status, started_at_ms, updated_at_ms, kind
+              conversation_cache_key, status, started_at_ms, updated_at_ms, kind, server_approval_level
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING id
             "#,
         )
@@ -106,10 +141,11 @@ impl Storage {
         .bind(model)
         .bind(reasoning_json)
         .bind(conversation_cache_key)
-        .bind(SessionStatus::Active.as_db_str())
+        .bind(status.as_db_str())
         .bind(now)
         .bind(now)
         .bind(kind.as_db_str())
+        .bind(level.map(crate::tool::ApprovalLevel::label))
         .fetch_one(&self.pool)
         .await
         .context("Failed to create persisted session")?;

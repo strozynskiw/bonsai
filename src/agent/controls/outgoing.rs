@@ -316,7 +316,11 @@ async fn render_peer_status(bus: &crate::peer::PeerBus) -> anyhow::Result<String
         // caches are sensitive to any prompt change (measured on MiniMax:
         // 2%/98% alternating hits) that meant a cache miss per
         // peer edit. Changed files stay available on demand via `peers list`.
-        lines.push(format!("- #{} {title} — {state}{waits}{claims}", peer.id));
+        lines.push(format!(
+            "- #{} {title} — {state}{}{waits}{claims}",
+            peer.id,
+            peer.execution_space.marker()
+        ));
     }
     if peers.len() > MAX_PEERS {
         lines.push(format!("- (+{} more)", peers.len() - MAX_PEERS));
@@ -330,7 +334,8 @@ async fn render_peer_status(bus: &crate::peer::PeerBus) -> anyhow::Result<String
     }
     lines.push(
         "Synchronize via the peers tool: don't duplicate work a peer has claimed. \
-         Same-file overlap alone is normal and never a reason to wait: continue with \
+         A peer marked (own worktree) edits a separate checkout; same-file overlap \
+         with it is a merge-time concern. Same-file overlap alone is normal and never a reason to wait: continue with \
          narrow edits; if freshness rejects a mutation, re-read the current file and \
          reapply only your hunk. If coordination helps but work can proceed, send one \
          short message and keep working. Call peers wake_when_done only when a concrete \
@@ -363,6 +368,63 @@ async fn render_peer_status(bus: &crate::peer::PeerBus) -> anyhow::Result<String
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn peer_block_marks_only_isolated_execution_roots_without_file_churn() {
+        let fixture = crate::storage::test_utils::TestStorage::new().await;
+        let me = fixture.start_session().await;
+        let shared = fixture.start_session().await;
+        let isolated = fixture.start_session().await;
+        let worktree = tempfile::tempdir().unwrap();
+        fixture
+            .storage
+            .register_peer_execution_root(shared, fixture.project_path())
+            .await
+            .unwrap();
+        fixture
+            .storage
+            .register_peer_execution_root(isolated, worktree.path())
+            .await
+            .unwrap();
+        for id in [me, shared, isolated] {
+            fixture
+                .storage
+                .record_session_heartbeat(id, true)
+                .await
+                .unwrap();
+        }
+        let bus = crate::peer::PeerBus::new(
+            fixture.storage.clone(),
+            Arc::new(tokio::sync::Mutex::new(Some(me))),
+            fixture.project_path().to_path_buf(),
+        );
+        let before = render_peer_status(&bus).await.unwrap();
+        assert!(
+            before.contains(&format!("- #{shared} (no title) — working\n")),
+            "{before}"
+        );
+        assert!(
+            before.contains(&format!(
+                "- #{isolated} (no title) — working (own worktree)\n"
+            )),
+            "{before}"
+        );
+        fixture
+            .storage
+            .record_session_file_changes(isolated, &["src/shared.rs".into()])
+            .await
+            .unwrap();
+        fixture
+            .storage
+            .record_session_heartbeat(isolated, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            render_peer_status(&bus).await.unwrap(),
+            before,
+            "a peer edit must not rewrite the cached presence block"
+        );
+    }
 
     /// The volatile peer block must carry working/idle (a coordination signal —
     /// has a peer that owns shared files stopped editing) and must NOT carry the

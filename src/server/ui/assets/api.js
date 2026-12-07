@@ -33,6 +33,7 @@ export function downloadName(header, fallback) {
 
 export class Api {
   #token;
+  #planRequests = new Map();
 
   /** @param {string} token */
   constructor(token) {
@@ -71,6 +72,30 @@ export class Api {
     return this.#call('GET', `/sessions?after=${after}&limit=100`);
   }
 
+  about() {
+    return this.#call('GET', '/about');
+  }
+
+  savedPlans(offset = 0, limit = 50) { return this.#call('GET', `/plans?offset=${offset}&limit=${limit}`); }
+  savedPlan(id) { return this.#call('GET', `/plans/${id}`); }
+  openSavedPlan(id) { return this.#planMutation(`open:${id}`, `/plans/${id}/open`, {}); }
+  savePlan(id, revision) { return this.#planMutation(`save:${id}:${revision}`, `/sessions/${id}/plan/save`, { revision }); }
+  commentPlan(id, comment) { return this.#planMutation(`comment:${id}:${JSON.stringify(comment)}`, `/sessions/${id}/plan/comments`, { comment }); }
+
+  /** A lost response retries the same admitted request, never a new copy. */
+  async #planMutation(key, path, body) {
+    const request = this.#planRequests.get(key) ?? requestId();
+    this.#planRequests.set(key, request);
+    try {
+      const result = await this.#call('POST', path, { request_id: request, ...body });
+      this.#planRequests.delete(key);
+      return result;
+    } catch (e) {
+      if (e.status && e.status < 500 && e.status !== 409) this.#planRequests.delete(key);
+      throw e;
+    }
+  }
+
   /** @param {number} id */
   session(id, offset = 0, limit = 100) {
     return this.#call('GET', `/sessions/${id}?offset=${offset}&limit=${limit}`);
@@ -82,8 +107,18 @@ export class Api {
   }
 
   /** @param {{provider_id: string, model: string}|null} [selection] the server's default when omitted */
-  createSession(selection = null) {
-    return this.#call('POST', '/sessions', { request_id: requestId(), ...(selection ?? {}) });
+  createSession(selection = null, autonomy = null) {
+    return this.#planMutation(`create:${JSON.stringify([selection, autonomy])}`, '/sessions', { ...(selection ?? {}), ...(autonomy == null ? {} : { autonomy }) });
+  }
+
+  queueStart(id, spec) {
+    return this.#planMutation(`queue:${id}:${JSON.stringify(spec)}`, `/sessions/${id}/queue`, spec);
+  }
+  releaseStart(id, queueId, maxAutonomy) {
+    return this.#planMutation(`release:${queueId}:${maxAutonomy}`, `/sessions/${id}/queue/release`, {queue_id: queueId, max_autonomy: maxAutonomy});
+  }
+  cancelStart(id, queueId) {
+    return this.#call('DELETE', `/sessions/${id}/queue`, {request_id: requestId(), queue_id: queueId});
   }
 
   /** @returns {Promise<import('./models.js').Models>} */
@@ -115,18 +150,18 @@ export class Api {
   }
 
   /**
-   * Marks one plan task done or open. `revision` is the plan on screen: a
+   * Sets one plan task's status. `revision` is the plan on screen: a
    * newer plan answers 409 `plan_changed`.
    * @param {number} id
-   * @param {{revision: number, phase: number|null, index: number, done: boolean}} task
+   * @param {{revision: number, phase: number|null, index: number, done?: boolean, status?: 'todo'|'in_progress'|'done'}} task
    */
-  setPlanTask(id, { revision, phase, index, done }) {
+  setPlanTask(id, { revision, phase, index, done, status }) {
     return this.#call('POST', `/sessions/${id}/plan/tasks`, {
       request_id: requestId(),
       revision,
       ...(phase == null ? {} : { phase }),
       index,
-      done,
+      ...(status === undefined ? { done } : { status }),
     });
   }
 
@@ -182,18 +217,18 @@ export class Api {
   }
 
   /** @param {number} id @param {string} text */
-  message(id, text) {
-    return this.#call('POST', `/sessions/${id}/messages`, { request_id: requestId(), text });
+  message(id, text, maxAutonomy = null) {
+    return this.#call('POST', `/sessions/${id}/messages`, { request_id: requestId(), text, ...(maxAutonomy == null ? {} : { max_autonomy: maxAutonomy }) });
   }
 
   /** @returns {Promise<{level: string, ceiling: string, levels: {id: string, summary: string}[]}>} */
-  autonomy() {
-    return this.#call('GET', '/autonomy');
+  autonomy(id = null) {
+    return this.#call('GET', id == null ? '/autonomy' : `/sessions/${id}/autonomy`);
   }
 
   /** @param {string} level */
-  setAutonomy(level) {
-    return this.#call('POST', '/autonomy', { request_id: requestId(), level });
+  setAutonomy(level, id = null) {
+    return this.#call('POST', id == null ? '/autonomy' : `/sessions/${id}/autonomy`, { request_id: requestId(), level });
   }
 
   /** @param {number} id @returns {Promise<{goal: any, elapsed_ms: number|null}>} */

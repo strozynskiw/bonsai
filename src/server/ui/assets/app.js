@@ -1,16 +1,18 @@
 // Entry point: connection, session selection, event stream, and render loop.
 import { Api, ApiError } from './api.js';
 import { readEvents } from './sse.js';
-import { MissionView, agentsBusy, loadQueue, nextToStart, pruneQueue, rememberBrief, resumeOptions, saveQueue, todayUsage } from './mission.js';
+import { MissionView, agentsBusy, holdReason, rememberBrief, todayUsage } from './mission.js';
 import { InboxView, inboxEntries } from './inbox.js';
 import { Notifier, listAlerts, sessionAlerts } from './notify.js';
 import { fillModelSelect, parseChoice } from './models.js';
 import { Palette, buildCommands } from './palette.js';
 import { ReviewView, collectChanges, composeMessage } from './review.js';
-import { PlanView, planIsEmpty, planToMarkdown } from './plan.js';
+import { PlanView, planIsEmpty, planToMarkdown, saveState } from './plan.js';
+import { PlanLibraryView } from './plans.js';
+import { SettingsView, loadDensity, saveDensity } from './settings.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt, stepSession } from './route.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, prependTranscript, recordAnswer } from './store.js';
-import { answeredLine, el, formatCost, waitNotice, formatTokens, renderContext, renderPending, renderTranscript, sessionMeta, sessionTitle } from './view.js';
+import { answeredLine, el, formatCost, waitNotice, formatTokens, phoneSummary, renderContext, renderPending, renderTranscript, sessionMeta, sessionTitle } from './view.js';
 
 const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
 const dom = {
@@ -21,7 +23,11 @@ const dom = {
   waitText: $('wait-text'),
   continueWorktree: $('continue-worktree'),
   usage: $('usage'),
+  phoneSummary: $('phone-summary'),
   paletteOpen: $('palette-open'),
+  settingsOpen: $('settings-open'),
+  settings: $('settings'),
+  library: $('plan-library'),
   notify: /** @type {HTMLButtonElement} */ ($('notify')),
   modeWrap: $('mode-wrap'),
   modelWrap: $('model-wrap'),
@@ -81,11 +87,21 @@ const state = {
   /** Bumped whenever `sessions` is replaced, so renders can key on it. */
   sessionsVersion: 0,
   contextKey: '',
+  queuePreviewKey: '',
   scheduled: false,
   hintLocked: false,
   reviewing: false,
   /** The plan canvas is open (SPEC §5.4). */
   planning: false,
+  settings: false,
+  library: false,
+  libraryOpenGeneration: 0,
+  savedPlans: [],
+  savedPlansError: '',
+  savedPlansGeneration: 0,
+  about: null,
+  aboutLoading: false,
+  aboutError: '',
   /** @type {ReturnType<typeof setInterval>|undefined} */ goalTimer: undefined,
   /** Set once the interrupt is accepted, cleared when the run ends. */
   stopping: false,
@@ -94,6 +110,8 @@ const state = {
   loadingEarlier: false,
   /** @type {ReturnType<typeof setTimeout>|undefined} */ linkTimer: undefined,
   /** Last `GET /autonomy` answer. @type {any} */ autonomy: null,
+  /** The selected session's independent approval policy. @type {any} */ sessionAutonomy: null,
+  changingAutonomy: false,
   /** How many agents the server runs at once (from the session list). */ agentLimit: 1,
   /** `GET /models`: what may be picked. @type {import('./models.js').Models|null} */ models: null,
   modelKey: '',
@@ -106,13 +124,14 @@ const state = {
   /** When `g` was pressed, for the `g m` chord. */
   leader: 0,
   /** Agents waiting for the execution slot, oldest first. */
-  queue: loadQueue(),
+  queue: [],
   /** Prompts waiting on loaded sessions, for the inbox. @type {Map<number, {runId: string|null, pending: any[]}>} */
   waiting: new Map(),
   /** When this page first saw each inbox prompt. @type {Map<string, number>} */
   seen: new Map(),
   /** Bumped per inbox refresh; an older refresh never overwrites a newer one. */
   inboxGeneration: 0,
+  sessionsGeneration: 0,
 };
 
 // ---------------------------------------------------------------- render loop
@@ -132,28 +151,51 @@ function render() {
   const s = state.session;
   renderSessions();
   const summary = s && state.sessions.find((x) => x.id === s.id);
-  const home = !s && !!state.api;
-  dom.title.textContent = s ? `${sessionTitle(summary ?? { id: s.id })}${summary?.worktree ? ' · worktree' : ''}${state.readOnly ? ' · read-only' : ''}` : home ? 'Mission control' : '';
+  const queued = s && state.queue.find(entry => entry.id === s.id);
+  const home = !s && !!state.api && !state.settings && !state.library;
+  dom.title.textContent = state.library ? 'Saved plans' : state.settings ? 'Settings' : s ? `${sessionTitle(summary ?? { id: s.id })}${summary?.worktree ? ' · worktree' : ''}${queued ? queued.state === 'held' ? ' · held' : ' · queued' : state.readOnly ? ' · read-only' : ''}` : home ? 'Mission control' : '';
   dom.title.title = summary?.worktree ? 'Runs in its own Git worktree; merge, keep or discard its changes from ⌘K or Mission control' : '';
   dom.shell.classList.toggle('home', home);
+  dom.shell.classList.toggle('configuring', state.settings);
+  dom.shell.classList.toggle('browsing-plans', state.library);
+  dom.library.hidden = !state.library;
+  dom.settings.hidden = !state.settings;
+  dom.settingsOpen.hidden = !state.api;
+  if (state.settings) dom.settingsOpen.setAttribute('aria-current', 'page');
+  else dom.settingsOpen.removeAttribute('aria-current');
+  if (state.settings) settingsView.render({ about: state.about, loading: state.aboutLoading, error: state.aboutError,
+    notifications: { supported: notifier.supported, enabled: notifier.enabled, blocked: notifier.blocked, kinds: notifier.kinds }, density: loadDensity() });
   dom.mission.hidden = !home;
+  showSessionAutonomy();
   if (home) {
     mission.setLimit(state.agentLimit);
     mission.render(state.sessions, state.queue, state.autonomy?.level ?? null);
     inbox.render(inboxEntries(state.sessions, state.waiting, state.seen));
   }
-  dom.usage.textContent = s
+  dom.usage.textContent = state.settings || state.library ? '' : s
     ? `${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tok · ${formatCost(s.usage.cost_micros)}`
     : home
       ? todayLine(todayUsage(state.sessions))
       : '';
   const atBottom = dom.transcript.scrollHeight - dom.transcript.scrollTop - dom.transcript.clientHeight < 40;
-  if (s) {
+  if (queued && !s.items.length) {
+    const key = JSON.stringify([queued.queue_id, queued.text, queued.goal]);
+    if (key !== state.queuePreviewKey) {
+      state.queuePreviewKey = key;
+      state.cache.clear();
+      const preview = el('section', 'queue-preview');
+      preview.append(el('h2','label',queued.goal ? 'Queued goal' : 'Queued request'), el('p','',queued.text));
+      if (queued.text_truncated) preview.append(el('p','meta','Preview shortened. The server keeps the complete request.'));
+      dom.transcript.replaceChildren(preview);
+    }
+  } else if (s) {
+    state.queuePreviewKey = '';
     const earlier = s.offset > 0
       ? [{ key: 'earlier', kind: 'earlier', version: `${s.offset}:${state.loadingEarlier}`, count: s.offset, loading: state.loadingEarlier }]
       : [];
     renderTranscript(dom.transcript, earlier.length ? [...earlier, ...s.items] : s.items, state.cache);
   } else {
+    state.queuePreviewKey = '';
     state.cache.clear();
     dom.transcript.replaceChildren(el('div', 'empty', 'Pick a session or start a new one.'));
   }
@@ -165,12 +207,17 @@ function render() {
   }
   dom.statusLine.textContent = s?.status ?? '';
   const running = isRunning(s);
+  dom.phoneSummary.textContent = !state.settings && !state.library && s ? phoneSummary(s) : '';
+  dom.message.placeholder = mission.phone.matches
+    ? running ? 'Steer the run…' : 'Message bonsai…'
+    : 'Message bonsai — Ctrl/⌘+Enter to send';
   if (!running) state.stopping = false;
   const offline = state.link === 'reconnecting';
   dom.linkBar.hidden = state.link === 'live';
   dom.linkBar.className = `link-bar ${state.link}`;
   dom.linkBar.textContent = state.link === 'reconnecting' ? 'Reconnecting…' : 'Updated from server';
-  const wait = s && state.readOnly ? waitNotice(state.waitCode) : null;
+  const wait = queued ? {text: `${queued.state === 'held' ? holdReason(queued.reason) : 'Queued on the server. It starts when a slot is free.'} Manage this start from Mission control.`, canMove:false}
+    : s && state.readOnly ? waitNotice(state.waitCode) : null;
   dom.waitBar.hidden = !wait;
   if (wait) {
     dom.waitText.textContent = wait.text;
@@ -210,14 +257,14 @@ function render() {
   // after every layout change, not only when items were added.
   if (s && atBottom) dom.transcript.scrollTop = dom.transcript.scrollHeight;
   dom.shell.classList.toggle('reviewing', state.reviewing && !!s);
-  dom.review.hidden = !(state.reviewing && s);
+  dom.review.hidden = !(state.reviewing && s && !state.settings && !state.library);
   dom.shell.classList.toggle('planning', state.planning && !!s);
-  dom.plan.hidden = !(state.planning && s);
+  dom.plan.hidden = !(state.planning && s && !state.settings && !state.library);
   renderPlanLink(s);
   syncUrl();
-  if (state.reviewing && s) review.render(s, sessionTitle(summary ?? { id: s.id }), summary);
-  if (state.planning && s) {
-    planView.render(s, sessionTitle(summary ?? { id: s.id }), { mode: s.mode, running, readOnly: state.readOnly, drafting: s.drafting });
+  if (state.reviewing && s && !state.settings && !state.library) review.render(s, sessionTitle(summary ?? { id: s.id }), summary);
+  if (state.planning && s && !state.settings && !state.library) {
+    planView.render(s, sessionTitle(summary ?? { id: s.id }), { mode: s.mode, running, readOnly: state.readOnly, drafting: s.drafting, savedPlans: state.savedPlans, libraryError: state.savedPlansError });
   }
 }
 
@@ -280,10 +327,20 @@ function openReview(path) {
 }
 
 const planView = new PlanView(dom.plan, {
-  start: (phase) => startPlan(phase),
-  send: (text) => sendPlanner(text),
-  toggle: async (request) => {
-    if (!(await ensureLive())) throw new Error('read_only');
+  comment: async (id, comment) => {
+    if (state.session?.id !== id) throw new Error('selection_changed');
+    if (!(await ensureLive()) || state.session?.id !== id) throw new Error('selection_changed');
+    await state.api.commentPlan(id, comment);
+    if (state.session?.id === id) state.session.mode = 'planning';
+    schedule();
+  },
+  save: saveCurrentPlan,
+  library: openPlans,
+  start: (phase, id) => startPlan(phase, id),
+  send: (text, id) => sendPlanner(text, id),
+  toggle: async (request, id) => {
+    if (state.session?.id !== id) throw new Error('selection_changed');
+    if (!(await ensureLive()) || state.session?.id !== id) throw new Error('selection_changed');
     const s = state.session;
     if (s) await state.api.setPlanTask(s.id, request);
   },
@@ -300,6 +357,7 @@ function openPlan() {
   if (!state.session) return;
   state.planning = true;
   state.reviewing = false;
+  refreshSavedPlans();
   schedule();
 }
 
@@ -313,20 +371,23 @@ function closePlan() {
  * Switch the open session between the coding and plan agents.
  * @param {'coding'|'planning'} mode
  */
-async function setMode(mode) {
+async function setMode(mode, id = state.session?.id) {
+  if (state.session?.id !== id) throw new Error('selection_changed');
   if (!(await ensureLive())) throw new Error('read_only');
+  if (state.session?.id !== id) throw new Error('selection_changed');
   const s = state.session;
   if (!s) return;
   if (s.mode !== mode) {
     await state.api.setMode(s.id, mode);
-    if (state.session === s) s.mode = mode;
+    if (state.session?.id === id) state.session.mode = mode;
   }
   schedule();
 }
 
 /** The canvas composer talks to the plan agent, switching to it first. */
-async function sendPlanner(text) {
-  await setMode('planning');
+async function sendPlanner(text, id = state.session?.id) {
+  await setMode('planning', id);
+  if (state.session?.id !== id) throw new Error('selection_changed');
   const s = state.session;
   if (!s) throw new Error('no_session');
   await state.api.message(s.id, text);
@@ -337,13 +398,18 @@ async function sendPlanner(text) {
  * it; the console then shows the run.
  * @param {number|null} phase
  */
-async function startPlan(phase) {
+async function startPlan(phase, id = state.session?.id) {
+  if (state.session?.id !== id) throw new Error('selection_changed');
   if (!(await ensureLive())) throw new Error('read_only');
+  if (state.session?.id !== id) throw new Error('selection_changed');
   const s = state.session;
   if (!s) return;
+  const generation = state.selectGeneration;
   await state.api.startPlan(s.id, phase);
-  if (state.session === s) s.mode = 'coding';
-  closePlan();
+  if (state.selectGeneration === generation && state.session?.id === id) {
+    state.session.mode = 'coding';
+    closePlan();
+  }
 }
 
 /** Save a blob through the browser's download. */
@@ -469,21 +535,30 @@ function renderSessions() {
 // ----------------------------------------------------------------- actions
 
 async function refreshSessions() {
+  const generation = ++state.sessionsGeneration;
   const all = [];
+  const queue = [];
   let after = 0;
   for (;;) {
     const page = await state.api.listSessions(after);
     if (page.agents?.limit) state.agentLimit = page.agents.limit;
     all.push(...page.sessions);
+    queue.push(...(page.queue ?? []));
     if (!page.next_after || page.sessions.length < 100) break;
     after = page.next_after;
   }
+  if (generation !== state.sessionsGeneration) return;
   all.sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0) || b.id - a.id);
   notifier.fire(listAlerts(state.listLoaded ? state.sessions : null, all, state.session?.id));
   state.listLoaded = true;
   if (JSON.stringify(all) !== JSON.stringify(state.sessions)) {
     state.sessions = all;
     state.sessionsVersion += 1;
+  }
+  const wasQueued = state.session && state.queue.some(entry => entry.id === state.session.id);
+  state.queue = queue;
+  if (wasQueued && !queue.some(entry => entry.id === state.session?.id)) {
+    select(state.session.id).catch(e => setConn(`Could not open started agent: ${e.code ?? e.message}`));
   }
   const open = state.dormant && state.session && all.find((x) => x.id === state.session?.id);
   if (open && (open.working || open.pending_interactions > 0)) {
@@ -492,7 +567,6 @@ async function refreshSessions() {
   schedule();
   if (!state.session) {
     refreshInbox().catch(() => {});
-    pumpQueue();
   }
 }
 
@@ -543,10 +617,15 @@ async function answerFromInbox(entry, value) {
  * @param {{live?: boolean}} [options] live: load it now (new agents, reattach)
  */
 async function select(id, { live = false } = {}) {
+  state.settings = false;
+  state.library = false;
+  state.libraryOpenGeneration += 1;
   const generation = ++state.selectGeneration;
   state.stream?.abort();
   state.stream = null;
   state.session = emptySession(id);
+  state.sessionAutonomy = null;
+  refreshAutonomy();
   state.readOnly = false;
   state.waitCode = null;
   state.dormant = false;
@@ -555,15 +634,18 @@ async function select(id, { live = false } = {}) {
   dom.goalEditor.hidden = true;
   state.pendingKey = null;
   state.cache.clear();
+  state.queuePreviewKey = '';
   dom.transcript.replaceChildren();
   schedule();
   const summary = state.sessions.find((x) => x.id === id);
-  const needsRuntime = live || !summary || summary.loaded || summary.working || summary.pending_interactions > 0;
+  const queued = state.queue.some(entry => entry.id === id);
+  const needsRuntime = !queued && (live || !summary || summary.loaded || summary.working || summary.pending_interactions > 0);
   if (!needsRuntime) {
     const tail = await state.api.sessionTail(id);
     if (generation !== state.selectGeneration) return;
     state.session = applySnapshot(state.session, tail);
     state.dormant = true;
+    if (queued) { state.readOnly = true; state.waitCode = 'start_queued'; }
     schedule();
     return;
   }
@@ -638,6 +720,7 @@ async function continueInWorktree() {
  */
 async function ensureLive() {
   const s = state.session;
+  if (s && state.queue.some(entry => entry.id === s.id)) return false;
   if (!s || !state.dormant) return !!s && !state.readOnly;
   await attach(s.id, state.selectGeneration);
   return state.session?.id === s.id && !state.dormant && !state.readOnly;
@@ -837,7 +920,9 @@ function renderModelPicker(s, summary, running) {
   if (!show) return;
   fillModelSelect(dom.model, state.models, { provider_id: summary.provider_id, model: summary.model });
   dom.model.disabled = locked;
-  dom.modelWrap.title = state.readOnly
+  dom.modelWrap.title = state.queue.some(entry => entry.id === s.id)
+    ? 'Remove this start from the queue before changing its model'
+    : state.readOnly
     ? 'Read-only here: the model is changed where the session runs'
     : running || state.stopping
       ? 'Switch after the run finishes'
@@ -877,6 +962,90 @@ const notifier = new Notifier({
   title: (id) => sessionTitle(state.sessions.find((x) => x.id === id) ?? { id }),
 });
 
+const settingsView = new SettingsView(dom.settings, {
+  home: goHome,
+  refresh: refreshSettings,
+  changed: schedule,
+  toggleNotifications: () => notifier.toggle(),
+  setNotificationKind: (kind, enabled) => notifier.setKind(kind, enabled),
+  setDensity: (value) => { document.documentElement.dataset.density = saveDensity(value); },
+});
+
+const libraryView = new PlanLibraryView(dom.library, {
+  list: (offset) => state.api.savedPlans(offset),
+  read: (id) => state.api.savedPlan(id),
+  open: openSavedPlan,
+  home: goHome,
+  changed: schedule,
+  export: (plan, id) => download(new Blob([planToMarkdown(plan)], { type: 'text/markdown' }), `bonsai-saved-plan-${id}.md`),
+  selected: () => { state.libraryOpenGeneration += 1; schedule(); },
+});
+
+function openPlans(id = null) {
+  if (!state.api) return;
+  state.libraryOpenGeneration += 1;
+  state.library = true;
+  state.settings = false;
+  dom.goalEditor.hidden = true;
+  libraryView.open(id);
+  schedule();
+  requestAnimationFrame(() => libraryView.focus());
+}
+
+async function refreshSavedPlans() {
+  if (!state.api) return;
+  const generation = ++state.savedPlansGeneration;
+  try {
+    const page = await state.api.savedPlans(0, 5);
+    if (generation !== state.savedPlansGeneration) return;
+    state.savedPlans = page.plans;
+    state.savedPlansError = '';
+  } catch (e) {
+    if (generation !== state.savedPlansGeneration) return;
+    state.savedPlansError = e.code ?? 'connection_error';
+  }
+  schedule();
+}
+
+async function saveCurrentPlan(id, revision) {
+  if (state.session?.id !== id || state.readOnly) throw new Error('selection_changed');
+  if (!(await ensureLive()) || state.session?.id !== id) throw new Error('selection_changed');
+  const saved = await state.api.savePlan(id, revision);
+  refreshSavedPlans();
+  return saved;
+}
+
+async function openSavedPlan(id) {
+  const generation = ++state.libraryOpenGeneration;
+  const opened = await state.api.openSavedPlan(id);
+  if (generation !== state.libraryOpenGeneration) return;
+  await refreshSessions();
+  if (generation !== state.libraryOpenGeneration) return;
+  await select(opened.session_id);
+  if (state.session?.id === opened.session_id) openPlan();
+}
+
+function openSettings() {
+  if (!state.api) return;
+  state.settings = true;
+  state.library = false;
+  state.libraryOpenGeneration += 1;
+  dom.goalEditor.hidden = true;
+  schedule();
+  refreshSettings();
+  requestAnimationFrame(() => settingsView.focus());
+}
+
+async function refreshSettings() {
+  if (!state.api || state.aboutLoading) return;
+  state.aboutLoading = true;
+  state.aboutError = '';
+  schedule();
+  try { state.about = await state.api.about(); }
+  catch (e) { state.aboutError = e.code ?? 'connection_error'; }
+  finally { state.aboutLoading = false; schedule(); }
+}
+
 /** Compares the open session with what was last seen and notifies. */
 function checkOpenAlerts() {
   const s = state.session;
@@ -910,12 +1079,20 @@ function syncUrl() {
     session: state.session?.id ?? null,
     review: state.reviewing && !!state.session,
     plan: state.planning && !!state.session,
+    settings: state.settings,
+    library: state.library,
+    savedPlan: state.library ? libraryView.selectedId : null,
   });
   if (path !== window.location.pathname) history.pushState(null, '', path);
 }
 
 /** Shows what an address names: on load, and on back/forward. */
 async function applyRoute(route) {
+  if (route.settings) { openSettings(); return; }
+  if (route.library) { openPlans(route.savedPlan); return; }
+  state.settings = false;
+  state.library = false;
+  schedule();
   if (route.session == null) {
     goHome();
     return;
@@ -944,11 +1121,15 @@ async function applyRoute(route) {
 }
 
 function goHome() {
+  state.settings = false;
+  state.library = false;
+  state.libraryOpenGeneration += 1;
   state.selectGeneration += 1;
   state.dormant = false;
   state.stream?.abort();
   state.stream = null;
   state.session = null;
+  state.sessionAutonomy = null;
   state.readOnly = false;
   state.reviewing = false;
   state.planning = false;
@@ -995,17 +1176,8 @@ const START_GOAL = 'Start working on the current goal.';
 const mission = new MissionView(dom.mission, {
   spawn,
   open: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
-  unqueue: (id) => {
-    setQueue(state.queue.filter((entry) => entry.id !== id));
-  },
-  // The user accepted the current level for a held agent: requeue it at that
-  // level in its old place, and let the pump start it when the slot frees.
-  release: (id) => {
-    const level = state.autonomy?.level;
-    if (!level) return;
-    setQueue(state.queue.map((entry) => (entry.id === id ? { ...entry, level } : entry)));
-    pumpQueue();
-  },
+  unqueue: (id) => queueAction(id, false),
+  release: (id) => queueAction(id, true),
   land: (id, action) => landWorktree(id, action),
   // The worktree's diff and merge status before landing it.
   review: (id) =>
@@ -1085,119 +1257,43 @@ const inbox = new InboxView(mission.inboxRoot, {
   open: (id) => select(id, { live: true }).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
 });
 
-function setQueue(queue) {
-  state.queue = queue;
-  saveQueue(queue);
-  schedule();
-}
-
 /** "+", ⌘K → New agent, and g m: Mission control with the composer ready. */
 function newAgent() {
   goHome();
   requestAnimationFrame(() => mission.focus());
 }
 
-/**
- * Sends the agent its first message, or sets its goal and starts it. A plan
- * agent is switched to the plan persona first.
- * @param {number} id @param {string} text @param {boolean} goal @param {string} [mode] 'code' | 'plan'
- */
-async function kickoff(id, text, goal, mode = 'code') {
-  if (mode === 'plan') {
-    await state.api.setMode(id, 'planning');
-    if (state.session?.id === id) {
-      state.session.mode = 'planning';
-      openPlan();
-    }
-  }
-  if (goal) {
-    await state.api.goal(id, 'set', text);
-    await state.api.message(id, START_GOAL);
-  } else {
-    await state.api.message(id, text);
-  }
-}
-
-/** Starts a new agent now and opens it, or queues it while the slot is busy. */
-/**
- * Creates an agent and starts it, or queues it until there is room.
- * @param {string} text @param {boolean} goal @param {any} selection
- * @param {string} [isolation] 'auto' | 'worktree' | 'checkout' (SPEC §5.6)
- */
-async function spawn(text, goal, selection, isolation = 'auto', mode = 'code') {
-  const created = await state.api.createSession(selection);
-  const id = created.session_id;
+/** Keep a created session across a lost queue response so retry cannot duplicate work. */
+let pendingSpawn = null;
+async function spawn(text, goal, selection, isolation = 'auto', mode = 'code', autonomy = 'ask') {
+  if (autonomy === 'yolo' && !(await confirmInPage('Start this agent in yolo?', 'Yolo removes every guardrail for this agent: no prompts, no project confinement, no destructive-command floor.', 'Use yolo'))) return false;
+  const key = JSON.stringify([text, goal, selection, isolation, mode, autonomy]);
+  const waiting = agentsBusy(state.sessions, state.agentLimit) || state.queue.length > 0;
+  if (pendingSpawn?.key !== key) pendingSpawn = {key, id: null};
+  const pending = pendingSpawn;
+  if (!pending.id) pending.id = (await state.api.createSession(selection, autonomy)).session_id;
+  const id = pending.id;
+  await state.api.queueStart(id, {text, goal, mode: mode === 'plan' ? 'planning' : 'coding', isolation, max_autonomy: autonomy});
+  pendingSpawn = null;
   rememberBrief(id, text);
-  const level = state.autonomy?.level ?? 'ask';
-  const queue = () => setQueue([...state.queue, { id, text, goal, queued_at_ms: Date.now(), level, isolation, mode }]);
-  if (agentsBusy(state.sessions, state.agentLimit) || state.queue.length) {
-    queue();
-    await refreshSessions();
-    return;
-  }
-  // Load it first: the server places it (checkout or worktree) or says
-  // there is no room yet, and then it waits its turn here.
-  try {
-    await state.api.resume(id, resumeOptions(isolation));
-  } catch (e) {
-    if (!(e instanceof ApiError) || !WAIT_CODES.has(e.code)) throw e;
-    queue();
-    await refreshSessions();
-    return;
-  }
-  await select(id, { live: true });
-  if (state.readOnly) {
-    // Someone took the slot in between (a TUI or another tab): queue it.
-    goHome();
-    queue();
-    await refreshSessions();
-    return;
-  }
-  await kickoff(id, text, goal, mode);
-  refreshSessions().catch(() => {});
+  await refreshSessions();
+  if (!waiting) await select(id);
+  if (!waiting && mode === 'plan' && state.session?.id === id) openPlan();
 }
 
-let pumping = false;
-/** No new start attempt before this time after the server said "not yet". */
-let pumpRetryAt = 0;
-/** Resume answers meaning "no room yet": the agent stays queued. */
-const WAIT_CODES = new Set(['slot_busy', 'agents_busy', 'rate_limit']);
-
-/** Starts the oldest queued agent once the slot is free. Runs only on
- * Mission control, so it never pulls the slot from under an open console. */
-async function pumpQueue() {
-  if (pumping || state.session || !state.api || !state.routeReady || Date.now() < pumpRetryAt) return;
-  const pruned = pruneQueue(state.queue, state.sessions);
-  if (pruned.length !== state.queue.length) setQueue(pruned);
-  if (!state.queue.length) return;
-  pumping = true;
-  let started = false;
+async function queueAction(id, release) {
+  const entry = state.queue.find(entry => entry.id === id);
+  if (!entry) return;
+  const level = state.sessions.find(session => session.id === id)?.autonomy;
+  if (release && level === 'yolo' && !(await confirmInPage('Start this agent in yolo?', 'Yolo removes every guardrail for this agent.', 'Use yolo'))) return;
   try {
-    // Read the level now: a raise since the last poll must hold the entry.
-    await refreshAutonomy();
-    const next = nextToStart(state.sessions, state.queue, state.autonomy?.level, state.agentLimit);
-    if (!next || state.session) return;
-    started = true;
-    try {
-      await state.api.resume(next.id, resumeOptions(next.isolation));
-      setQueue(state.queue.filter((entry) => entry.id !== next.id));
-      await kickoff(next.id, next.text, next.goal, next.mode);
-    } catch (e) {
-      if (WAIT_CODES.has(e.code)) {
-        // The server knows more than the list (a checkout that cannot be
-        // isolated, another client's agents): ask again on a later poll
-        // instead of looping on every refresh.
-        started = false;
-        pumpRetryAt = Date.now() + HOME_POLL_MS;
-      } else {
-        setQueue(state.queue.filter((entry) => entry.id !== next.id));
-        setConn(`Queued agent ${next.id} did not start: ${e.code ?? e.message}`);
-      }
-    }
-  } finally {
-    pumping = false;
+    if (release) await state.api.releaseStart(id, entry.queue_id, level);
+    else await state.api.cancelStart(id, entry.queue_id);
+    await refreshSessions();
+  } catch (e) {
+    setConn(`Could not ${release ? 'start' : 'remove'} queued agent: ${e.code ?? e.message}`);
+    refreshSessions().catch(() => {});
   }
-  if (started) refreshSessions().catch(() => {});
 }
 
 async function newSession() {
@@ -1206,7 +1302,7 @@ async function newSession() {
 
 function openPalette() {
   if (!state.api) return;
-  const s = state.session;
+  const s = state.settings || state.library ? null : state.session;
   const commands = buildCommands(
     {
       session: s && {
@@ -1220,15 +1316,16 @@ function openPalette() {
         canMoveToWorktree: state.readOnly && waitNotice(state.waitCode).canMove,
         mode: s.mode,
         hasPlan: !planIsEmpty(s.plan),
+        canSavePlan: saveState({ plan: s.plan, readOnly: state.readOnly }).ok,
       },
       sessions: state.sessions.map((summary) => ({
         id: summary.id,
         title: sessionTitle(summary),
         meta: sessionMeta(summary, null).text,
       })),
-      autonomy: state.autonomy && {
-        level: state.autonomy.level,
-        levels: state.autonomy.levels.map((level) => ({ id: level.id, label: MODE_LABELS[level.id] ?? level.id, summary: level.summary })),
+      autonomy: s && !state.readOnly && state.sessionAutonomy && {
+        level: state.sessionAutonomy.level,
+        levels: state.sessionAutonomy.levels.map((level) => ({ id: level.id, label: MODE_LABELS[level.id] ?? level.id, summary: level.summary })),
       },
       models: state.models && {
         current: (() => {
@@ -1249,6 +1346,13 @@ function openPalette() {
       autonomy: setAutonomyLevel,
       select: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
       home: goHome,
+      settings: openSettings,
+      library: openPlans,
+      savePlan: () => {
+        if (!s) return;
+        saveCurrentPlan(s.id, s.plan.revision).then((saved) => flashHint(`Saved “${saved.saved_plan.title}”.`))
+          .catch((e) => setConn(e.code === 'plan_changed' ? 'The plan changed. Save its current revision again.' : `Not saved: ${e.code ?? e.message}`));
+      },
       model: switchModel,
       land: (action) => state.session && landWorktree(state.session.id, action),
       continueInWorktree,
@@ -1286,34 +1390,61 @@ const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balan
 /** Shows the server's approval level; levels above the operator's saved
  * one are never offered (the server refuses them too). */
 function renderAutonomy(info) {
-  if (!info) return;
   state.autonomy = info;
-  const options = info.levels.map((level) => {
-    const option = document.createElement('option');
-    option.value = level.id;
-    option.textContent = MODE_LABELS[level.id] ?? level.id;
-    option.title = level.summary;
-    return option;
-  });
-  dom.mode.replaceChildren(...options);
-  dom.mode.value = info.level;
-  dom.mode.disabled = info.levels.length < 2;
-  const current = info.levels.find((level) => level.id === info.level);
-  dom.modeWrap.title = info.levels.length < 2
-    ? 'Only Ask is allowed here. Raise the level in bonsai (/mode) to offer more.'
-    : `${current?.summary ?? ''} · up to ${MODE_LABELS[info.ceiling] ?? info.ceiling}, the level saved in bonsai`;
-  dom.modeWrap.dataset.level = info.level;
+  mission.setAutonomy(info);
+  showSessionAutonomy();
+  schedule();
+}
+
+/** The header's knob always belongs to the selected agent. */
+function showSessionAutonomy() {
+  const info = state.sessionAutonomy;
+  if (!info || state.session?.id !== info.session_id || state.settings || state.library) {
+    dom.modeWrap.hidden = true;
+    return;
+  }
+  const key = JSON.stringify(info);
+  if (dom.modeWrap.dataset.policyKey !== key) {
+    dom.modeWrap.dataset.policyKey = key;
+    const options = info.levels.map((level) => {
+      const option = document.createElement('option');
+      option.value = level.id;
+      option.textContent = MODE_LABELS[level.id] ?? level.id;
+      option.title = level.summary;
+      return option;
+    });
+    dom.mode.replaceChildren(...options);
+    dom.mode.value = info.level;
+    const current = info.levels.find((level) => level.id === info.level);
+    dom.modeWrap.title = info.levels.length < 2
+      ? 'Only Ask is allowed here. Raise the level in bonsai (/mode) to offer more.'
+      : `${current?.summary ?? ''} · this agent only · up to ${MODE_LABELS[info.ceiling] ?? info.ceiling}, the level saved in bonsai`;
+    dom.modeWrap.dataset.level = info.level;
+  }
+  dom.mode.disabled = info.levels.length < 2 || state.readOnly || state.changingAutonomy;
   dom.modeWrap.hidden = false;
 }
 
 async function refreshAutonomy() {
+  if (!state.api) return;
+  const selected = state.session?.id;
+  const generation = state.selectGeneration;
   try {
     renderAutonomy(await state.api.autonomy());
   } catch {
     // Unknown level: queued agents hold until it is known again.
-    state.autonomy = null;
-    dom.modeWrap.hidden = true;
+    renderAutonomy(null);
   }
+  if (selected == null) return;
+  try {
+    const info = await state.api.autonomy(selected);
+    if (state.session?.id !== selected || generation !== state.selectGeneration) return;
+    state.sessionAutonomy = info;
+  } catch {
+    if (state.session?.id !== selected || generation !== state.selectGeneration) return;
+    state.sessionAutonomy = null;
+  }
+  showSessionAutonomy();
 }
 
 function changeAutonomy() {
@@ -1322,19 +1453,28 @@ function changeAutonomy() {
 
 /** @param {string} wanted */
 async function setAutonomyLevel(wanted) {
+  const selected = state.session?.id;
+  if (!selected || !state.sessionAutonomy) return;
   const previous = dom.modeWrap.dataset.level ?? 'ask';
   if (wanted === previous) return;
   if (wanted === 'yolo' && !(await confirmInPage('Switch to yolo?', 'Yolo removes every guardrail: no prompts, no project confinement, no destructive-command floor.', 'Use yolo'))) {
     dom.mode.value = previous;
     return;
   }
-  dom.mode.disabled = true;
+  if (state.session?.id !== selected) return;
+  state.changingAutonomy = true;
+  showSessionAutonomy();
   try {
-    renderAutonomy(await state.api.setAutonomy(wanted));
+    if (!(await ensureLive()) || state.session?.id !== selected) return;
+    const info = await state.api.setAutonomy(wanted, selected);
+    if (state.session?.id === selected) state.sessionAutonomy = info;
+    refreshSessions().catch(() => {});
   } catch (e) {
-    dom.mode.value = previous;
-    dom.mode.disabled = false;
-    setConn(e.code === 'above_operator_level' ? 'That level is above the one saved in bonsai' : `Mode not changed: ${e.code ?? e.message}`);
+    if (state.session?.id === selected) setConn(e.code === 'above_operator_level' ? 'That level is above the one saved in bonsai' : `Mode not changed: ${e.code ?? e.message}`);
+  } finally {
+    state.changingAutonomy = false;
+    if (state.session?.id === selected) dom.mode.value = state.sessionAutonomy?.level ?? previous;
+    showSessionAutonomy();
   }
 }
 
@@ -1352,7 +1492,7 @@ async function connect(token) {
   }, SESSIONS_POLL_MS);
   // The board and the queue need fresher state than the sidebar.
   setInterval(() => {
-    if (!document.hidden && !state.session) refreshSessions().catch(() => {});
+    if (!document.hidden) refreshSessions().catch(() => {});
   }, HOME_POLL_MS);
 }
 
@@ -1398,8 +1538,14 @@ function wire() {
   });
   dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';
   dom.paletteOpen.addEventListener('click', openPalette);
+  dom.settingsOpen.addEventListener('click', (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    openSettings();
+  });
   dom.notify.addEventListener('click', async () => {
-    await notifier.toggle();
+    try { await notifier.toggle(); }
+    catch { setConn('Could not save notification preferences in this browser'); }
     if (notifier.blocked) setConn('Notifications are blocked for this page in the browser settings');
     schedule();
   });
@@ -1411,7 +1557,7 @@ function wire() {
       return;
     }
     if (palette.isOpen || dom.confirm.open) return;
-    if (state.api && !state.reviewing && !state.planning && isPlainKey(e)) {
+    if (state.api && !state.reviewing && !state.planning && !state.settings && !state.library && isPlainKey(e)) {
       const step = { j: 1, k: -1 }[e.key];
       if (step) {
         e.preventDefault();
@@ -1454,6 +1600,10 @@ function wire() {
   dom.newSession.addEventListener('click', newSession);
   window.addEventListener('popstate', () => {
     if (state.api) applyRoute(parseRoute(window.location.pathname));
+  });
+  window.addEventListener('storage', () => {
+    document.documentElement.dataset.density = loadDensity();
+    schedule();
   });
   /** @type {HTMLElement} */ (document.querySelector('.brand')).addEventListener('click', (e) => {
     // A reload would drop the in-memory token; stay in the page.
@@ -1502,6 +1652,7 @@ async function redeemLaunchCode() {
 }
 
 async function main() {
+  document.documentElement.dataset.density = loadDensity();
   wire();
   schedule();
   // A desktop shell may hand the token over before the page loads; consume it

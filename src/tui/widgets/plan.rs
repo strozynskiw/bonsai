@@ -310,7 +310,7 @@ fn render_phases(phases: &[PlanPhase], width: usize) -> Vec<Line<'static>> {
         if index > 0 {
             push_block_spacer(&mut lines);
         }
-        let done = phase.tasks.iter().filter(|task| task.done).count();
+        let done = phase.tasks.iter().filter(|task| task.is_done()).count();
         lines.push(heading_line(&format!(
             "{} ({done}/{})",
             phase.name.trim(),
@@ -331,13 +331,17 @@ fn render_task_rows(tasks: &[PlanTask], width: usize) -> Vec<Line<'static>> {
 
     let mut lines = Vec::new();
     for task in tasks {
-        let marker = if task.done { "[x] " } else { "[ ] " };
-        let marker_style = if task.done {
+        let marker = match task.status {
+            crate::plan::PlanTaskStatus::Todo => "[ ] ",
+            crate::plan::PlanTaskStatus::InProgress => "[-] ",
+            crate::plan::PlanTaskStatus::Done => "[x] ",
+        };
+        let marker_style = if task.is_done() {
             transcript::md_bold(theme::palette().success)
         } else {
             transcript::md(theme::palette().muted)
         };
-        let text_style = if task.done {
+        let text_style = if task.is_done() {
             transcript::md(theme::palette().muted)
         } else {
             transcript::md(theme::palette().text)
@@ -354,6 +358,28 @@ fn render_task_rows(tasks: &[PlanTask], width: usize) -> Vec<Line<'static>> {
                 lines.push(Line::from(vec![
                     Span::raw(format!("{BODY_INDENT}{}", " ".repeat(TASK_MARK_WIDTH))),
                     Span::styled(text, text_style),
+                ]));
+            }
+        }
+        let mut detail = Vec::new();
+        if !task.files.is_empty() {
+            detail.push(task.files.join(", "));
+        }
+        if !task.depends_on.is_empty() {
+            detail.push(format!(
+                "after {}",
+                task.depends_on
+                    .iter()
+                    .map(|id| id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if !detail.is_empty() {
+            for text in wrap_text(&detail.join(" · "), text_width) {
+                lines.push(Line::from(vec![
+                    Span::raw(format!("{BODY_INDENT}{}", " ".repeat(TASK_MARK_WIDTH))),
+                    Span::styled(text, transcript::md(theme::palette().muted)),
                 ]));
             }
         }
@@ -959,6 +985,22 @@ mod tests {
             .enumerate()
             .filter_map(|(index, ch)| border_chars.contains(&ch).then_some(index))
             .collect()
+    }
+
+    #[test]
+    fn task_graph_status_and_metadata_wrap_inside_the_canvas() {
+        let plan: PlanDoc = serde_json::from_value(serde_json::json!({"tasks":[
+            {"id":"wire","text":"Build parser","status":"in_progress","files":["src/provider/parser.rs"]},
+            {"id":"test","text":"Test parser","depends_on":["wire"]}
+        ]})).unwrap();
+        let text = rendered(&render_plan_canvas(&plan, 40));
+        assert!(text.iter().any(|line| line.contains("[-] Build parser")));
+        assert!(
+            text.iter()
+                .any(|line| line.contains("src/provider/parser.rs"))
+        );
+        assert!(text.iter().any(|line| line.contains("after wire")));
+        assert!(text.iter().all(|line| display_width(line) <= 40));
     }
 
     #[test]

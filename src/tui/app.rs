@@ -2650,6 +2650,7 @@ mod tests {
             id: SessionId::from_raw(id),
             title: title.to_string(),
             working: false,
+            execution_space: crate::storage::PeerExecutionSpace::Project,
             waiting_on_peer: false,
             peer_waiting_on_you: false,
             claims: Vec::new(),

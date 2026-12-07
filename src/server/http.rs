@@ -34,14 +34,14 @@ pub(crate) struct ApiState {
     pub config: Config,
     pub host: String,
     pub epoch: String,
-    pub mutations: Mutex<()>,
+    pub mutations: Arc<Mutex<()>>,
     pub streams: Arc<Semaphore>,
     pub requests: Arc<Semaphore>,
     pub rate: std::sync::Mutex<(std::time::Instant, u32)>,
     pub artifacts: super::artifacts::Artifacts,
     /// One-time code that hands the startup token to a browser `bonsai web` opened.
     pub launch: super::ui::launch::LaunchCodes,
-    /// The runtime's live approval level, shared with every session it builds.
+    /// Legacy approval default; explicitly configured browser agents are independent.
     pub autonomy: crate::yolo::YoloMode,
     /// Models of authorized connections: the only ones a client may pick.
     pub models: Vec<super::models::ModelGroup>,
@@ -131,7 +131,7 @@ async fn guard(State(api): State<Api>, mut req: Request, next: Next) -> Response
                 }
                 output.headers_mut().insert(
                     "access-control-allow-methods",
-                    HeaderValue::from_static("GET, POST, OPTIONS"),
+                    HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
                 );
                 output.headers_mut().insert(
                     "access-control-allow-headers",
@@ -248,7 +248,7 @@ async fn guard_inner(
                 .iter()
                 .count()
                 > 1
-            || !matches!(method, Some("GET" | "POST"))
+            || !matches!(method, Some("GET" | "POST" | "DELETE"))
             || !headers
                 .split(',')
                 .filter(|h| !h.trim().is_empty())
@@ -337,7 +337,7 @@ async fn dispatch(State(api): State<Api>, req: Request) -> Response {
     let origin = req.headers().get("origin").cloned();
     // Read bounded input before locking or detaching. The outer deadline drops
     // incomplete bodies; detached work retains its concurrency permit to settle.
-    let result = if req.method() == Method::POST {
+    let result = if matches!(*req.method(), Method::POST | Method::DELETE) {
         let (parts, body) = req.into_parts();
         match to_bytes(body, BODY_LIMIT).await {
             Err(_) => Err(Failure(StatusCode::PAYLOAD_TOO_LARGE, "body_limit")),
@@ -469,6 +469,27 @@ enum ResumeIsolation {
 struct Message {
     request_id: String,
     text: String,
+    max_autonomy: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueueStart {
+    request_id: String,
+    text: String,
+    #[serde(default)]
+    goal: bool,
+    #[serde(default)]
+    mode: super::controller::SessionMode,
+    #[serde(default)]
+    isolation: super::pool::Isolation,
+    max_autonomy: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueueAction {
+    request_id: String,
+    queue_id: String,
+    max_autonomy: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -483,6 +504,7 @@ struct CreateSession {
     request_id: String,
     provider_id: Option<String>,
     model: Option<String>,
+    autonomy: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -513,7 +535,8 @@ struct TaskStatus {
     #[serde(default)]
     phase: Option<usize>,
     index: usize,
-    done: bool,
+    done: Option<bool>,
+    status: Option<crate::plan::PlanTaskStatus>,
 }
 /// `POST /sessions/{id}/start`: run the plan, or one phase of it.
 #[derive(Deserialize)]
@@ -522,6 +545,19 @@ struct StartPlanRequest {
     request_id: String,
     #[serde(default)]
     phase: Option<usize>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavePlanRequest {
+    request_id: String,
+    revision: u64,
+}
+/// A comment and its exact selection, kept separate from chat messages.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanCommentRequest {
+    request_id: String,
+    comment: crate::plan::PlanComment,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -561,21 +597,23 @@ fn request_id(value: &str) -> Result<()> {
 }
 /// `GET`/`POST /autonomy`: the server's approval level, selectable from `ask`
 /// up to the level the operator saved in bonsai (the same ceiling `bonsai acp`
-/// applies). The level is shared by every session this server runs, so only a
-/// workspace-wide token with `control` may change it; reading needs `read`.
+/// applies). This legacy default affects only agents without an explicit
+/// session policy; workspace-wide scope is required.
 async fn autonomy(api: &Api, id: &Identity, method: &Method, req: Request) -> Result<Response> {
     use crate::tool::ApprovalLevel;
-    let ceiling = api
-        .0
-        .storage
-        .approval_level()
-        .await
-        .map_err(|_| Failure::internal())?
-        .unwrap_or_default();
-    // The operator may have lowered the saved level since it was raised here.
-    if api.0.autonomy.level() > ceiling {
-        api.0.autonomy.set_level(ceiling);
-    }
+    authorize(
+        api,
+        id,
+        if *method == Method::GET {
+            "read"
+        } else {
+            "control"
+        },
+        None,
+    )
+    .await?;
+    let _lock = api.0.mutations.lock().await;
+    let ceiling = refresh_policy(api).await?;
     let describe = |current: ApprovalLevel| {
         let levels: Vec<_> = ApprovalLevel::ALL
             .iter()
@@ -605,6 +643,11 @@ async fn autonomy(api: &Api, id: &Identity, method: &Method, req: Request) -> Re
     }
     api.0.autonomy.set_level(level);
     api.0
+        .pool
+        .refresh_autonomy(level, ceiling)
+        .await
+        .map_err(|_| Failure::internal())?;
+    api.0
         .storage
         .api_audit(
             Some(&id.token.id),
@@ -617,6 +660,468 @@ async fn autonomy(api: &Api, id: &Identity, method: &Method, req: Request) -> Re
         .await
         .map_err(|_| Failure::internal())?;
     Ok(response(describe(level)))
+}
+
+/// Called under the API mutation lock, before admitting work or reporting policy.
+async fn refresh_policy(api: &Api) -> Result<crate::tool::ApprovalLevel> {
+    let ceiling = api
+        .0
+        .storage
+        .approval_level()
+        .await
+        .map_err(|_| Failure::internal())?
+        .unwrap_or_default();
+    let default = api.0.autonomy.level().min(ceiling);
+    api.0.autonomy.set_level(default);
+    api.0
+        .pool
+        .refresh_autonomy(default, ceiling)
+        .await
+        .map_err(|_| Failure::internal())?;
+    Ok(ceiling)
+}
+
+fn describe_autonomy(
+    level: crate::tool::ApprovalLevel,
+    ceiling: crate::tool::ApprovalLevel,
+) -> Value {
+    let levels: Vec<_> = crate::tool::ApprovalLevel::ALL
+        .iter()
+        .filter(|level| **level <= ceiling)
+        .map(|level| json!({"id":level.label(),"summary":level.summary()}))
+        .collect();
+    json!({"level":level.label(),"ceiling":ceiling.label(),"levels":levels})
+}
+
+/// A session-scoped policy can be read unloaded, but only its live owner can edit it.
+async fn session_autonomy(
+    api: &Api,
+    id: &Identity,
+    session: SessionId,
+    method: &Method,
+    req: Request,
+) -> Result<Response> {
+    if !matches!(*method, Method::GET | Method::POST) {
+        return Err(Failure(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+        ));
+    }
+    authorize(
+        api,
+        id,
+        if *method == Method::GET {
+            "read"
+        } else {
+            "control"
+        },
+        Some(session.as_i64()),
+    )
+    .await?;
+    let _lock = api.0.mutations.lock().await;
+    let ceiling = refresh_policy(api).await?;
+    if *method == Method::GET {
+        let saved = api
+            .0
+            .storage
+            .session_approval_level(session)
+            .await
+            .map_err(|_| Failure::internal())?;
+        let level = match api.0.pool.get(session) {
+            Some(controller) => controller.autonomy_level().await.unwrap_or_default(),
+            None => saved.unwrap_or(api.0.autonomy.level()).min(ceiling),
+        };
+        let mut info = describe_autonomy(level, ceiling);
+        info["session_id"] = json!(session.as_i64());
+        info["inherited"] = json!(saved.is_none());
+        return Ok(response(info));
+    }
+    reject_queued(api, session).await?;
+    let input: AutonomyMutation = body(req).await?;
+    request_id(&input.request_id)?;
+    let level = crate::tool::ApprovalLevel::parse(&input.level)
+        .filter(|level| level.label() == input.level)
+        .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_level"))?;
+    if level > ceiling {
+        return Err(Failure(StatusCode::FORBIDDEN, "above_operator_level"));
+    }
+    if let Some(result) = prior(
+        api,
+        "session_autonomy",
+        session.as_i64(),
+        &input.request_id,
+        &input.level,
+    )
+    .await?
+    {
+        return Ok(response(result));
+    }
+    let controller = loaded(api, session)?;
+    admit(
+        api,
+        id,
+        "session_autonomy",
+        session.as_i64(),
+        &input.request_id,
+        &input.level,
+    )
+    .await?;
+    controller
+        .set_autonomy(session, level)
+        .await
+        .map_err(|_| Failure::internal())?;
+    api.0
+        .storage
+        .api_audit(
+            Some(&id.token.id),
+            Some(session.as_i64()),
+            None,
+            &id.request,
+            &format!("session_autonomy:{}", level.label()),
+            "allow",
+        )
+        .await
+        .map_err(|_| Failure::internal())?;
+    let mut result = describe_autonomy(level, ceiling);
+    result["session_id"] = json!(session.as_i64());
+    result["inherited"] = json!(false);
+    finish(
+        api,
+        "session_autonomy",
+        session.as_i64(),
+        &input.request_id,
+        &result,
+    )
+    .await?;
+    Ok(response(result))
+}
+
+async fn reject_queued(api: &Api, session: SessionId) -> Result<()> {
+    if api
+        .0
+        .storage
+        .has_pending_start(&api.0.root, session)
+        .await
+        .map_err(|_| Failure::internal())?
+    {
+        return Err(Failure(StatusCode::CONFLICT, "start_queued"));
+    }
+    Ok(())
+}
+
+/// A durable queue owns first-message intent. Mutations share the worker's
+/// command lock, so cancellation and manual starts cannot overtake admission.
+async fn start_queue(
+    api: &Api,
+    id: &Identity,
+    session: SessionId,
+    method: &Method,
+    parts: &[&str],
+    req: Request,
+    summary: &crate::storage::SessionSummary,
+) -> Result<Response> {
+    let enqueue = parts.len() == 3 && *method == Method::POST;
+    let cancel = parts.len() == 3 && *method == Method::DELETE;
+    let release = parts.len() == 4 && parts[3] == "release" && *method == Method::POST;
+    if !enqueue && !cancel && !release {
+        return Err(Failure(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+        ));
+    }
+    let _lock = api.0.mutations.lock().await;
+    authorize(api, id, "control", Some(session.as_i64())).await?;
+    let ceiling = refresh_policy(api).await?;
+    let storage = &api.0.storage;
+    if enqueue {
+        let input: QueueStart = body(req).await?;
+        request_id(&input.request_id)?;
+        if input.text.trim().is_empty() {
+            return Err(Failure(StatusCode::BAD_REQUEST, "empty_message"));
+        }
+        if input.goal && input.text.trim().chars().count() > 16_384 {
+            return Err(Failure(StatusCode::BAD_REQUEST, "invalid_goal_action"));
+        }
+        let spec = super::queue::StartSpec {
+            text: input.text,
+            goal: input.goal,
+            mode: input.mode,
+            isolation: input.isolation,
+            max_autonomy: input.max_autonomy,
+            selection: SessionRunSelection {
+                provider_id: summary.provider_id.clone(),
+                model: summary.model.clone(),
+                reasoning: summary.reasoning,
+            },
+        };
+        let maximum = spec
+            .maximum()
+            .map_err(|_| Failure(StatusCode::BAD_REQUEST, "unknown_level"))?;
+        if maximum > ceiling {
+            return Err(Failure(StatusCode::FORBIDDEN, "above_operator_level"));
+        }
+        let content = serde_json::to_string(&spec).map_err(|_| Failure::internal())?;
+        if let Some(result) = prior(
+            api,
+            "queue_start",
+            session.as_i64(),
+            &input.request_id,
+            &content,
+        )
+        .await?
+        {
+            return Ok(response(result));
+        }
+        if !storage
+            .start_queue_is_fresh(session)
+            .await
+            .map_err(|_| Failure::internal())?
+            || storage
+                .current_goal(session)
+                .await
+                .map_err(|_| Failure::internal())?
+                .is_some()
+            || storage
+                .queued_start(&api.0.root, session)
+                .await
+                .map_err(|_| Failure::internal())?
+                .is_some_and(|entry| entry.state != "cancelled")
+        {
+            return Err(Failure(StatusCode::CONFLICT, "queue_conflict"));
+        }
+        if storage
+            .pending_starts(&api.0.root)
+            .await
+            .map_err(|_| Failure::internal())?
+            .len()
+            >= 100
+        {
+            return Err(Failure(StatusCode::TOO_MANY_REQUESTS, "queue_full"));
+        }
+        let entry = crate::storage::QueuedStartRecord {
+            id: auth::random_id().map_err(|_| Failure::internal())?,
+            session_id: session,
+            payload_json: content.clone(),
+            token_digest: id.digest.clone(),
+            queued_at_ms: crate::util::time::now_ms(),
+            state: "queued".into(),
+            reason: None,
+            run_id: None,
+        };
+        admit(
+            api,
+            id,
+            "queue_start",
+            session.as_i64(),
+            &input.request_id,
+            &content,
+        )
+        .await?;
+        storage
+            .insert_queued_start(&api.0.root, &entry)
+            .await
+            .map_err(|_| Failure::internal())?;
+        let result = super::queue::project(&entry).map_err(|_| Failure::internal())?;
+        finish(
+            api,
+            "queue_start",
+            session.as_i64(),
+            &input.request_id,
+            &result,
+        )
+        .await?;
+        api.0.pool.queue.wake.notify_one();
+        return Ok((StatusCode::ACCEPTED, axum::Json(result)).into_response());
+    }
+    let input: QueueAction = body(req).await?;
+    request_id(&input.request_id)?;
+    let operation = if cancel {
+        "queue_cancel"
+    } else {
+        "queue_release"
+    };
+    let content = serde_json::to_string(&(&input.queue_id, &input.max_autonomy))
+        .map_err(|_| Failure::internal())?;
+    if let Some(result) = prior(
+        api,
+        operation,
+        session.as_i64(),
+        &input.request_id,
+        &content,
+    )
+    .await?
+    {
+        return Ok(response(result));
+    }
+    let entry = storage
+        .queued_start(&api.0.root, session)
+        .await
+        .map_err(|_| Failure::internal())?
+        .filter(|entry| entry.id == input.queue_id)
+        .ok_or(Failure(StatusCode::CONFLICT, "queue_changed"))?;
+    if !matches!(entry.state.as_str(), "queued" | "held") {
+        return Err(Failure(StatusCode::CONFLICT, "queue_changed"));
+    }
+    if release && entry.state != "held" {
+        return Err(Failure(StatusCode::CONFLICT, "queue_changed"));
+    }
+    let mut spec: super::queue::StartSpec =
+        serde_json::from_str(&entry.payload_json).map_err(|_| Failure::internal())?;
+    if release {
+        let value = input
+            .max_autonomy
+            .as_deref()
+            .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_level"))?;
+        let maximum = crate::tool::ApprovalLevel::parse(value)
+            .filter(|level| level.label() == value)
+            .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_level"))?;
+        if maximum > ceiling {
+            return Err(Failure(StatusCode::FORBIDDEN, "above_operator_level"));
+        }
+        let level = storage
+            .session_approval_level(session)
+            .await
+            .map_err(|_| Failure::internal())?
+            .unwrap_or(api.0.autonomy.level())
+            .min(ceiling);
+        if level > maximum {
+            return Err(Failure(StatusCode::CONFLICT, "autonomy_changed"));
+        }
+        spec.max_autonomy = maximum.label().to_owned();
+    }
+    admit(
+        api,
+        id,
+        operation,
+        session.as_i64(),
+        &input.request_id,
+        &content,
+    )
+    .await?;
+    if cancel {
+        storage
+            .set_queued_start_state(&entry.id, "cancelled", None, None)
+            .await
+            .map_err(|_| Failure::internal())?;
+    } else {
+        storage
+            .release_queued_start(
+                &entry.id,
+                &serde_json::to_string(&spec).map_err(|_| Failure::internal())?,
+                &id.digest,
+            )
+            .await
+            .map_err(|_| Failure::internal())?;
+    }
+    let result = json!({"session_id": session.as_i64(), "queue_id": entry.id, "state": if cancel {"cancelled"} else {"queued"}});
+    finish(api, operation, session.as_i64(), &input.request_id, &result).await?;
+    api.0.pool.queue.wake.notify_one();
+    Ok(response(result))
+}
+
+fn saved_plan_summary(plan: &crate::storage::SavedPlanSummary) -> Value {
+    json!({"id": plan.id.as_i64(), "title": plan.title, "branch": plan.branch,
+        "source_session_id": plan.source_session_id.map(SessionId::as_i64),
+        "status": plan.status.label(), "execution_session_id": plan.execution_session_id.map(SessionId::as_i64),
+        "saved_at_ms": plan.saved_at_ms, "updated_at_ms": plan.updated_at_ms,
+        "section_count": plan.section_count, "task_count": plan.task_count})
+}
+
+/// Workspace-wide library access; opening makes a fresh, unloaded plan session.
+async fn plans(
+    api: &Api,
+    id: &Identity,
+    method: &Method,
+    parts: &[&str],
+    query: Option<&str>,
+    req: Request,
+) -> Result<Response> {
+    use crate::storage::SavedPlanId;
+    let scope = if *method == Method::GET {
+        "read"
+    } else {
+        "control"
+    };
+    authorize(api, id, scope, None).await?;
+    let root = std::path::Path::new(&api.0.root);
+    if parts == ["plans"] && *method == Method::GET {
+        let page = page(query)?;
+        if page.after.is_some() || page.tail {
+            return Err(Failure(StatusCode::BAD_REQUEST, "invalid_page"));
+        }
+        let offset = page.offset.unwrap_or(0);
+        let limit = page.limit.unwrap_or(50);
+        let mut plans = api
+            .0
+            .storage
+            .saved_plan_page(
+                root,
+                (limit + 1) as i64,
+                i64::try_from(offset).unwrap_or(i64::MAX),
+            )
+            .await
+            .map_err(|_| Failure::internal())?;
+        let next_offset = (plans.len() > limit).then_some(offset.saturating_add(limit));
+        plans.truncate(limit);
+        return Ok(response(
+            json!({"plans": plans.iter().map(saved_plan_summary).collect::<Vec<_>>(), "next_offset": next_offset}),
+        ));
+    }
+    let plan_id = parts
+        .get(1)
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|v| *v > 0)
+        .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
+    if parts.len() == 2 && *method == Method::GET {
+        let saved = api
+            .0
+            .storage
+            .saved_plan_for_project(root, SavedPlanId::from_raw(plan_id))
+            .await
+            .map_err(|_| Failure::internal())?
+            .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
+        return Ok(response(
+            json!({"summary": saved_plan_summary(&saved.summary), "plan": saved.plan}),
+        ));
+    }
+    if parts.len() != 3 || parts[2] != "open" || *method != Method::POST {
+        return Err(Failure(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+        ));
+    }
+    let input: Mutation = body(req).await?;
+    request_id(&input.request_id)?;
+    let _lock = api.0.mutations.lock().await;
+    authorize(api, id, "control", None).await?;
+    let content = plan_id.to_string();
+    if let Some(result) = prior(api, "plan_open", 0, &input.request_id, &content).await? {
+        return Ok(response(result));
+    }
+    let saved = api
+        .0
+        .storage
+        .saved_plan_for_project(root, SavedPlanId::from_raw(plan_id))
+        .await
+        .map_err(|_| Failure::internal())?
+        .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
+    admit(api, id, "plan_open", 0, &input.request_id, &content).await?;
+    authorize(api, id, "control", None).await?;
+    let session = api
+        .0
+        .pool
+        .create(&api.0.selection)
+        .await
+        .map_err(|_| Failure(StatusCode::CONFLICT, "create_failed"))?;
+    api.0
+        .storage
+        .initialize_saved_plan_session(session, &saved)
+        .await
+        .map_err(|_| Failure::internal())?;
+    let result =
+        json!({"session_id": session.as_i64(), "saved_plan_id": plan_id, "mode": "planning"});
+    finish(api, "plan_open", 0, &input.request_id, &result).await?;
+    Ok((StatusCode::CREATED, axum::Json(result)).into_response())
 }
 
 async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
@@ -634,7 +1139,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
         return Ok((
             StatusCode::NO_CONTENT,
             [
-                ("access-control-allow-methods", "GET, POST, OPTIONS"),
+                ("access-control-allow-methods", "GET, POST, DELETE, OPTIONS"),
                 (
                     "access-control-allow-headers",
                     "Authorization, Content-Type, Last-Event-ID",
@@ -643,11 +1148,47 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
         )
             .into_response());
     }
+    if parts == ["about"] {
+        authorize(api, id, "read", None).await?;
+        if method != Method::GET {
+            return Err(Failure(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+            ));
+        }
+        let project = api
+            .0
+            .storage
+            .api_workspace_summary(&api.0.root)
+            .await
+            .map_err(|_| Failure::internal())?
+            .ok_or_else(Failure::internal)?;
+        let trust = crate::workspace_trust::WorkspaceTrustGate::load(
+            api.0.storage.clone(),
+            project.project_id,
+        )
+        .await
+        .map_err(|_| Failure::internal())?;
+        let trust = match trust.state() {
+            crate::workspace_trust::WorkspaceTrust::Trusted => "trusted",
+            crate::workspace_trust::WorkspaceTrust::Restricted => "restricted",
+        };
+        return Ok(response(json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "api_version": "experimental-v0",
+            "workspace": {"name": project.name, "path": api.0.root, "trust": trust,
+                "session_count": project.session_count, "last_activity_ms": project.last_activity_ms},
+            "limits": {"agents": api.0.pool.limit(), "loaded": api.0.pool.loaded_ids().len(),
+                "daily_cost_micros": null, "idle_policy": "on_demand"},
+        })));
+    }
     if parts == ["sessions"] && method == Method::GET {
         // Session-scoped readers may list only their explicitly delegated sessions.
         if !id.token.scopes.iter().any(|s| s == "read") {
             return Err(Failure(StatusCode::FORBIDDEN, "scope_denied"));
         }
+        let _policy_lock = api.0.mutations.lock().await;
+        let ceiling = refresh_policy(api).await?;
         let page = page(query.as_deref())?;
         let limit = page.limit.unwrap_or(50);
         let ids = api
@@ -679,13 +1220,13 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             .map_err(|_| Failure::internal())?;
         // Loaded sessions and their waiting prompts: the only pending
         // interactions this server knows.
-        let loaded: std::collections::HashMap<i64, usize> = api
+        let loaded: std::collections::HashMap<i64, _> = api
             .0
             .pool
             .loaded()
             .await
             .into_iter()
-            .map(|agent| (agent.id.as_i64(), agent.pending))
+            .map(|agent| (agent.id.as_i64(), agent))
             .collect();
         let (worktrees, landed) = worktrees(api, &listed).await?;
         let items: Vec<_> = listed
@@ -697,14 +1238,18 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                     "updated_at_ms": s.updated_at_ms,
                     // Unknown pricing is stored as a negative sentinel; the API says null.
                     "cost_micros": crate::storage::decode_cost_micros(s.cost_micros),
-                    "live": s.live,
-                    "working": s.working,
+                    "live": s.live || loaded.contains_key(session),
+                    "working": loaded.get(session).map_or(s.working, |agent| agent.working),
                     "run_started_at_ms": s.run_started_at_ms,
                     "goal_state": s.goal_state,
                     "provider_id": s.provider_id,
                     "model": s.model,
                     "loaded": loaded.contains_key(session),
-                    "pending_interactions": loaded.get(session).copied().unwrap_or(0),
+                    "pending_interactions": loaded.get(session).map_or(0, |agent| agent.pending),
+                    "pending_questions": loaded.get(session).map_or(0, |agent| agent.questions),
+                    "completion_status": s.completion_status,
+                    "autonomy": loaded.get(session).map(|agent| agent.autonomy)
+                        .or(s.approval_level).unwrap_or(api.0.autonomy.level()).min(ceiling).label(),
                     "worktree": worktrees.get(session),
                     // Its latest landed worktree, while none is unlanded.
                     "landed": if worktrees.contains_key(session) { None } else { landed.get(session) },
@@ -712,7 +1257,19 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                 None => json!({"id": session}),
             })
             .collect();
+        let queue: Vec<_> = api
+            .0
+            .storage
+            .pending_starts(&api.0.root)
+            .await
+            .map_err(|_| Failure::internal())?
+            .iter()
+            .filter(|entry| listed.contains(&entry.session_id.as_i64()))
+            .map(super::queue::project)
+            .collect::<anyhow::Result<_>>()
+            .map_err(|_| Failure::internal())?;
         return Ok(response(json!({
+            "queue": queue,
             "sessions": items,
             "next_after": items.last().and_then(|v| v.get("id")),
             "agents": {"limit": api.0.pool.limit(), "loaded": loaded.len()},
@@ -727,23 +1284,42 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             _ => return Err(Failure(StatusCode::BAD_REQUEST, "unknown_model")),
         };
         // An explicit pick is part of the request; the default keeps the old digest.
-        let content = match (&input.provider_id, &input.model) {
+        let mut content = match (&input.provider_id, &input.model) {
             (Some(provider_id), Some(model)) => format!("{provider_id}\n{model}"),
             _ => String::new(),
         };
         let _lock = api.0.mutations.lock().await;
         authorize(api, id, "control", None).await?;
+        let level = match input.autonomy.as_deref() {
+            Some(value) => {
+                let level = crate::tool::ApprovalLevel::parse(value)
+                    .filter(|level| level.label() == value)
+                    .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_level"))?;
+                let ceiling = api
+                    .0
+                    .storage
+                    .approval_level()
+                    .await
+                    .map_err(|_| Failure::internal())?
+                    .unwrap_or_default();
+                if level > ceiling {
+                    return Err(Failure(StatusCode::FORBIDDEN, "above_operator_level"));
+                }
+                content.push_str(&format!("\nautonomy:{}", level.label()));
+                Some(level)
+            }
+            None => None,
+        };
         if let Some(r) = prior(api, "create", 0, &input.request_id, &content).await? {
             return Ok(response(r));
         }
         admit(api, id, "create", 0, &input.request_id, &content).await?;
         authorize(api, id, "control", None).await?;
-        let session = api
-            .0
-            .pool
-            .create(&selection)
-            .await
-            .map_err(|_| Failure(StatusCode::CONFLICT, "create_failed"))?;
+        let session = match level {
+            Some(level) => api.0.pool.create_with_autonomy(&selection, level).await,
+            None => api.0.pool.create(&selection).await,
+        }
+        .map_err(|_| Failure(StatusCode::CONFLICT, "create_failed"))?;
         let result = json!({"session_id":session.as_i64()});
         finish(api, "create", 0, &input.request_id, &result).await?;
         return Ok((StatusCode::CREATED, axum::Json(result)).into_response());
@@ -763,6 +1339,9 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             "default": {"provider_id": api.0.selection.provider_id, "model": api.0.selection.model},
             "groups": groups,
         })));
+    }
+    if parts.first() == Some(&"plans") {
+        return plans(api, id, &method, &parts, query.as_deref(), req).await;
     }
     let session = parts
         .get(1)
@@ -792,6 +1371,12 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
         .map_err(|_| Failure::internal())?
         .filter(|s| s.project_path == api.0.root)
         .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
+    if parts.get(2) == Some(&"queue") {
+        return start_queue(api, id, sid, &method, &parts, req, &summary).await;
+    }
+    if parts.len() == 3 && parts[2] == "autonomy" {
+        return session_autonomy(api, id, sid, &method, req).await;
+    }
     if parts.len() == 2 && method == Method::GET {
         let page = page(query.as_deref())?;
         if let Some(controller) = api.0.pool.get(sid)
@@ -830,8 +1415,15 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             ),
             None => None,
         };
+        let mode = api
+            .0
+            .storage
+            .session_agent_mode(sid)
+            .await
+            .map_err(|_| Failure::internal())?
+            .unwrap_or_else(|| "coding".into());
         return Ok(response(
-            json!({"session_id":session,"state":"unloaded","pending":[],"transcript":saved.transcript.iter().skip(start).take(limit).collect::<Vec<_>>(),"total":saved.transcript.len(),"offset":start,"plan":saved.plan,"todos":saved.todos,"goal":goal,"goal_elapsed_ms":goal_elapsed_ms,"usage":{"prompt_tokens":saved.summary.prompt_token_count,"completion_tokens":saved.summary.completion_token_count,"cost_micros":crate::storage::decode_cost_micros(saved.summary.cost_micros)}}),
+            json!({"session_id":session,"state":"unloaded","mode":mode,"pending":[],"transcript":saved.transcript.iter().skip(start).take(limit).collect::<Vec<_>>(),"total":saved.transcript.len(),"offset":start,"plan":saved.plan,"todos":saved.todos,"goal":goal,"goal_elapsed_ms":goal_elapsed_ms,"usage":{"prompt_tokens":saved.summary.prompt_token_count,"completion_tokens":saved.summary.completion_token_count,"cost_micros":crate::storage::decode_cost_micros(saved.summary.cost_micros)}}),
         ));
     }
     if parts.len() == 3 && parts[2] == "worktree" && method == Method::GET {
@@ -878,6 +1470,12 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
     }
     let _lock = api.0.mutations.lock().await;
     authorize(api, id, scope, Some(session)).await?;
+    reject_queued(api, sid).await?;
+    // Admission observes the latest ceiling; Stop and prompt answers remain
+    // available even if an unrelated agent's policy storage needs recovery.
+    if matches!(parts.as_slice(), [_, _, "messages" | "start" | "resume"]) {
+        refresh_policy(api).await?;
+    }
     match parts.as_slice() {
         [_, _, "model"] => {
             let input: ModelMutation = body(req).await?;
@@ -938,6 +1536,19 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             if input.text.trim().is_empty() {
                 return Err(Failure(StatusCode::BAD_REQUEST, "empty_message"));
             }
+            if let Some(value) = &input.max_autonomy {
+                let maximum = crate::tool::ApprovalLevel::parse(value)
+                    .filter(|level| level.label() == value)
+                    .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_level"))?;
+                let controller = loaded(api, sid)?;
+                if controller
+                    .autonomy_level()
+                    .await
+                    .is_none_or(|level| level > maximum)
+                {
+                    return Err(Failure(StatusCode::CONFLICT, "autonomy_changed"));
+                }
+            }
             api.0
                 .storage
                 .api_audit(
@@ -987,8 +1598,20 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
         [_, _, "plan", "tasks"] => {
             let input: TaskStatus = body(req).await?;
             request_id(&input.request_id)?;
+            use crate::plan::PlanTaskStatus;
+            let status = match (input.done, input.status) {
+                (Some(done), None) => {
+                    if done {
+                        PlanTaskStatus::Done
+                    } else {
+                        PlanTaskStatus::Todo
+                    }
+                }
+                (None, Some(status)) => status,
+                _ => return Err(Failure(StatusCode::BAD_REQUEST, "invalid_task_status")),
+            };
             let content =
-                serde_json::to_string(&(input.revision, input.phase, input.index, input.done))
+                serde_json::to_string(&(input.revision, input.phase, input.index, status))
                     .map_err(|_| Failure::internal())?;
             if let Some(result) =
                 prior(api, "plan_task", session, &input.request_id, &content).await?
@@ -999,7 +1622,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             authorize(api, id, "control", Some(session)).await?;
             use super::controller::TaskToggle;
             let revision = match loaded(api, sid)?
-                .set_task_done(sid, input.revision, input.phase, input.index, input.done)
+                .set_task_status(sid, input.revision, input.phase, input.index, status)
                 .await
                 .map_err(|_| Failure::internal())?
             {
@@ -1007,8 +1630,79 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                 TaskToggle::Stale(_) => return Err(Failure(StatusCode::CONFLICT, "plan_changed")),
                 TaskToggle::NoTask => return Err(Failure(StatusCode::BAD_REQUEST, "invalid_task")),
             };
-            let result = json!({"session_id": session, "revision": revision, "done": input.done});
+            let result = json!({"session_id": session, "revision": revision, "done": status == PlanTaskStatus::Done, "status":status});
             finish(api, "plan_task", session, &input.request_id, &result).await?;
+            Ok(response(result))
+        }
+        [_, _, "plan", "comments"] => {
+            let input: PlanCommentRequest = body(req).await?;
+            request_id(&input.request_id)?;
+            if !input.comment.is_valid() {
+                return Err(Failure(StatusCode::BAD_REQUEST, "invalid_plan_comment"));
+            }
+            api.0
+                .storage
+                .api_audit(
+                    Some(&id.token.id),
+                    Some(session),
+                    None,
+                    &id.request,
+                    "plan_comment",
+                    "admit",
+                )
+                .await
+                .map_err(|_| Failure::internal())?;
+            authorize(api, id, "control", Some(session)).await?;
+            use super::controller::PlanCommentResult;
+            let command = match loaded(api, sid)?
+                .comment_plan(sid, &input.request_id, &input.comment)
+                .await
+                .map_err(|_| Failure(StatusCode::CONFLICT, "comment_conflict"))?
+            {
+                PlanCommentResult::Sent(command) => command,
+                PlanCommentResult::Busy => {
+                    return Err(Failure(StatusCode::CONFLICT, "session_busy"));
+                }
+                PlanCommentResult::Stale => {
+                    return Err(Failure(StatusCode::CONFLICT, "plan_changed"));
+                }
+                PlanCommentResult::Invalid => {
+                    return Err(Failure(StatusCode::BAD_REQUEST, "invalid_plan_selection"));
+                }
+            };
+            Ok((
+                StatusCode::ACCEPTED,
+                axum::Json(
+                    json!({"run_id":command.run_id,"state":command.state,"mode":"planning"}),
+                ),
+            )
+                .into_response())
+        }
+        [_, _, "plan", "save"] => {
+            authorize(api, id, "control", None).await?;
+            let input: SavePlanRequest = body(req).await?;
+            request_id(&input.request_id)?;
+            let content = input.revision.to_string();
+            if let Some(result) =
+                prior(api, "plan_save", session, &input.request_id, &content).await?
+            {
+                return Ok(response(result));
+            }
+            admit(api, id, "plan_save", session, &input.request_id, &content).await?;
+            authorize(api, id, "control", None).await?;
+            use super::controller::PlanSave;
+            let saved = match loaded(api, sid)?
+                .save_plan(sid, input.revision)
+                .await
+                .map_err(|_| Failure::internal())?
+            {
+                PlanSave::Saved(saved) => saved,
+                PlanSave::Stale => return Err(Failure(StatusCode::CONFLICT, "plan_changed")),
+                PlanSave::Empty => return Err(Failure(StatusCode::BAD_REQUEST, "empty_plan")),
+            };
+            let result =
+                json!({"saved_plan": saved_plan_summary(&saved), "revision": input.revision});
+            finish(api, "plan_save", session, &input.request_id, &result).await?;
             Ok(response(result))
         }
         [_, _, "start"] => {
@@ -1627,6 +2321,70 @@ mod contract_tests {
             serde_json::to_value(answer.answer).unwrap(),
             fixture["requests"]["answer"]["answer"]
         );
+        let save: SavePlanRequest =
+            serde_json::from_value(fixture["requests"]["save_plan"].clone()).unwrap();
+        assert_eq!((save.request_id.as_str(), save.revision), ("request-4", 1));
+        let comment: PlanCommentRequest =
+            serde_json::from_value(fixture["requests"]["plan_comment"].clone()).unwrap();
+        assert_eq!(comment.request_id, "request-5");
+        assert!(comment.comment.is_valid());
+        let saved: crate::plan::PlanDoc =
+            serde_json::from_value(fixture["saved_plan"]["plan"].clone()).unwrap();
+        assert_eq!(saved.title, "Parser fix");
+        assert_eq!(saved.tasks.len(), 1);
+        assert!(comment.comment.selection.matches(&saved));
+        let graph: crate::plan::PlanDoc =
+            serde_json::from_value(fixture["task_graph"].clone()).unwrap();
+        graph.validate_task_graph().unwrap();
+        assert_eq!(
+            graph.tasks[0].status,
+            crate::plan::PlanTaskStatus::InProgress
+        );
+        assert_eq!(graph.tasks[1].depends_on[0].as_str(), "dto");
+        let create: CreateSession =
+            serde_json::from_value(fixture["requests"]["create_with_autonomy"].clone()).unwrap();
+        assert_eq!(create.autonomy.as_deref(), Some("ask"));
+        let bound: Message =
+            serde_json::from_value(fixture["requests"]["bounded_message"].clone()).unwrap();
+        assert_eq!(bound.max_autonomy.as_deref(), Some("ask"));
+        let queue: QueueStart =
+            serde_json::from_value(fixture["requests"]["queue_start"].clone()).unwrap();
+        assert_eq!(queue.mode, super::super::controller::SessionMode::Planning);
+        let spec = super::super::queue::StartSpec {
+            text: queue.text,
+            goal: queue.goal,
+            mode: queue.mode,
+            isolation: queue.isolation,
+            max_autonomy: queue.max_autonomy,
+            selection: SessionRunSelection::new("mock", "m1", Default::default()),
+        };
+        let entry = crate::storage::QueuedStartRecord {
+            id: "start-1".into(),
+            session_id: SessionId::from_raw(7),
+            payload_json: serde_json::to_string(&spec).unwrap(),
+            token_digest: "private-reference".into(),
+            queued_at_ms: 1,
+            state: "held".into(),
+            reason: Some("server_restarted".into()),
+            run_id: None,
+        };
+        assert_eq!(
+            super::super::queue::project(&entry).unwrap(),
+            fixture["queued_start"]
+        );
+        let release: QueueAction =
+            serde_json::from_value(fixture["requests"]["queue_release"].clone()).unwrap();
+        assert_eq!(release.max_autonomy.as_deref(), Some("balanced"));
+        let cancel: QueueAction =
+            serde_json::from_value(fixture["requests"]["queue_cancel"].clone()).unwrap();
+        assert_eq!(cancel.queue_id, "start-1");
+        let mut policy = describe_autonomy(
+            crate::tool::ApprovalLevel::Ask,
+            crate::tool::ApprovalLevel::Balanced,
+        );
+        policy["session_id"] = json!(7);
+        policy["inherited"] = json!(false);
+        assert_eq!(policy, fixture["session_autonomy"]);
         let mut invalid = fixture["requests"]["message"].clone();
         invalid["system_prompt"] = json!("not accepted");
         assert!(serde_json::from_value::<Message>(invalid).is_err());

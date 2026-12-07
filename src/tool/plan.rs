@@ -6,7 +6,10 @@ use async_trait::async_trait;
 use serde::Deserialize;
 
 use crate::episode::EpisodeAction;
-use crate::plan::{Finding, InsertPosition, PlanDoc, SectionPatch, Severity, SharedPlanStore};
+use crate::plan::{
+    Finding, InsertPosition, PlanDoc, PlanPhase, PlanTask, PlanTaskConfiguration, SectionPatch,
+    Severity, SharedPlanStore,
+};
 use crate::storage::Storage;
 use crate::tool::schema::{
     array_property, closed_object, integer_property, parse_args, string_enum_property,
@@ -208,7 +211,63 @@ struct DraftSectionArgs {
 #[derive(Deserialize)]
 struct DraftPhaseArgs {
     name: String,
-    tasks: Vec<String>,
+    tasks: Vec<DraftTaskArgs>,
+}
+
+enum DraftTaskArgs {
+    Label(String),
+    Detailed(PlanTask),
+}
+
+impl<'de> Deserialize<'de> for DraftTaskArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value {
+            serde_json::Value::String(text) => Ok(Self::Label(text)),
+            serde_json::Value::Object(_) => serde_json::from_value(value)
+                .map(Self::Detailed)
+                .map_err(serde::de::Error::custom),
+            _ => Err(serde::de::Error::custom(
+                "a task must be a label or a structured task object",
+            )),
+        }
+    }
+}
+
+impl DraftTaskArgs {
+    fn into_tasks(tasks: Vec<Self>) -> Result<Vec<PlanTask>> {
+        let mut output: Vec<PlanTask> = Vec::new();
+        for task in tasks {
+            let task = match task {
+                Self::Label(text) => {
+                    if output.iter().any(|task| task.text == text.trim()) {
+                        continue;
+                    }
+                    PlanTask::new(text.trim())
+                }
+                Self::Detailed(mut task) => {
+                    anyhow::ensure!(task.id.is_some(), "structured tasks require a stable id");
+                    task.text = task.text.trim().to_owned();
+                    task
+                }
+            };
+            anyhow::ensure!(!task.text.is_empty(), "task text must not be empty");
+            output.push(task);
+        }
+        Ok(output)
+    }
+}
+
+fn draft_task_schema() -> serde_json::Value {
+    serde_json::json!({"anyOf":[string_property("Short verb-first action label"),closed_object([
+        ("id", string_property("Stable unique task id: 1–64 ASCII letters, digits, hyphens or underscores")),
+        ("text", string_property("Short verb-first action label")),
+        ("status", string_enum_property("Task state", &["todo","in_progress","done"])),
+        ("files", array_property("Files this task touches (descriptive, not access grants)",string_property("File path"))),
+        ("depends_on",array_property("IDs of prerequisite tasks in this plan",string_property("Task id")))
+    ], &["id","text"])]})
 }
 
 #[derive(Deserialize)]
@@ -219,7 +278,7 @@ struct ReplaceDraftArgs {
     #[serde(default)]
     sections: Vec<DraftSectionArgs>,
     #[serde(default)]
-    tasks: Vec<String>,
+    tasks: Vec<DraftTaskArgs>,
     #[serde(default)]
     phases: Vec<DraftPhaseArgs>,
     #[serde(default)]
@@ -259,13 +318,24 @@ impl ReplaceDraftArgs {
             for section in sections {
                 editor.set_section_checked(&section.heading, &section.body)?;
             }
-            for task in tasks {
-                editor.add_task_checked(&task)?;
-            }
-            for phase in phases {
-                editor.add_phase_with_tasks_checked(&phase.name, &phase.tasks)?;
-            }
         }
+        plan.tasks = DraftTaskArgs::into_tasks(tasks)?;
+        for phase in phases {
+            let name = phase.name.trim();
+            anyhow::ensure!(!name.is_empty(), "phase name must not be empty");
+            anyhow::ensure!(
+                !plan
+                    .phases
+                    .iter()
+                    .any(|p| p.name.eq_ignore_ascii_case(name)),
+                "a phase named '{name}' already exists"
+            );
+            plan.phases.push(PlanPhase {
+                name: name.into(),
+                tasks: DraftTaskArgs::into_tasks(phase.tasks)?,
+            });
+        }
+        plan.validate_task_graph()?;
         let has_implementation_details = plan.sections.iter().any(|section| {
             section
                 .heading
@@ -284,6 +354,8 @@ impl ReplaceDraftArgs {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum TaskOperationArg {
+    Inspect,
+    Configure,
     Insert,
     Update,
     Remove,
@@ -300,6 +372,8 @@ struct TasksArgs {
     target: Option<String>,
     position: Option<InsertPositionArg>,
     phase: Option<String>,
+    #[serde(flatten)]
+    configuration: PlanTaskConfiguration,
 }
 
 /// Trims an optional selector and drops it when blank.
@@ -318,9 +392,12 @@ impl TasksArgs {
             target,
             position,
             phase,
+            configuration,
         } = self;
         let phase = non_blank(phase);
         match operation {
+            TaskOperationArg::Inspect => serde_json::to_string(&doc.all_tasks().map(|task| serde_json::json!({"id":task.id,"text":task.text,"status":task.status,"files":task.files,"depends_on":task.depends_on})).collect::<Vec<_>>()).map_err(Into::into),
+            TaskOperationArg::Configure => doc.edit().configure_task(&require_operand(target, "target")?, configuration),
             TaskOperationArg::Insert => {
                 let text = require_operand(text, "text")?;
                 let position = position.map_or(InsertPosition::End, Into::into);
@@ -535,9 +612,7 @@ impl Tool for PlanReplaceDraftTool {
                     "tasks",
                     array_property(
                         "Ordered flat implementation tasks; use [] when phases are present",
-                        string_property(
-                            "Short verb-first action label, anchored to its file or function when one exists",
-                        ),
+                        draft_task_schema(),
                     ),
                 ),
                 (
@@ -551,9 +626,7 @@ impl Tool for PlanReplaceDraftTool {
                                     "tasks",
                                     array_property(
                                         "Ordered tasks owned by this phase",
-                                        string_property(
-                                            "Short verb-first action label, anchored to its file or function when one exists",
-                                        ),
+                                        draft_task_schema(),
                                     ),
                                 ),
                             ],
@@ -770,7 +843,10 @@ plan_tool!(
          before/after; phase to insert into that phase's checklist); update (target, text; \
          keeps done state); remove, check, uncheck (target); remove_phase (phase, removes its \
          tasks); move_phase (phase, position, target phase for before/after). A target \
-         matches the first task whose text contains it.",
+         matches the first task whose text contains it. inspect lists IDs/status/files/edges. \
+         configure (target: unique id or label; id to assign a legacy task; status, files, \
+         depends_on) changes metadata, validating dependencies and rejecting cycles. IDs stay \
+         fixed on rename/reorder; deleting a task removes incoming references.",
     schema: closed_object(
         [
             (
@@ -778,6 +854,8 @@ plan_tool!(
                 string_enum_property(
                     "Task or phase operation to apply",
                     &[
+                        "inspect",
+                        "configure",
                         "insert",
                         "update",
                         "remove",
@@ -813,6 +891,10 @@ plan_tool!(
                     "Phase name: the checklist for insert, or the phase for remove_phase/move_phase",
                 ),
             ),
+            ("id", string_property("Stable task id to assign; existing IDs cannot change")),
+            ("status", string_enum_property("Task state for configure", &["todo","in_progress","done"])),
+            ("files", array_property("Replace descriptive file scope; [] clears",string_property("File path"))),
+            ("depends_on",array_property("Replace prerequisite task IDs; [] clears",string_property("Existing task id"))),
         ],
         &["operation"],
     ),
@@ -1031,6 +1113,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn task_graph_draft_configure_and_inspect_preserve_identity_and_reject_cycles() {
+        let store = store();
+        let replace = plan_replace_tool(store.clone()).await;
+        replace.execute(serde_json::json!({"title":"Parser", "episode_action":"same_topic", "sections":[{"heading":"Implementation details","body":"Use src/parser.rs"}],"tasks":[
+            {"id":"dto","text":"Build parser","files":["src/parser.rs"],"status":"in_progress"},
+            {"id":"test","text":"Test parser","depends_on":["dto"]}
+        ]})).await.unwrap();
+        let tasks = PlanTasksTool::new(store.clone());
+        let before = store.lock().await.clone();
+        assert_eq!(
+            before.tasks[0].status,
+            crate::plan::PlanTaskStatus::InProgress
+        );
+        let inspected = tasks
+            .execute(serde_json::json!({"operation":"inspect"}))
+            .await
+            .unwrap();
+        let ToolOutput::Text(inspected) = inspected else {
+            panic!("expected task inspection text")
+        };
+        assert!(inspected.contains("dto"));
+        assert_eq!(*store.lock().await, before, "inspection is not a revision");
+        let error = tasks
+            .execute(
+                serde_json::json!({"operation":"configure","target":"dto","depends_on":["test"]}),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("cycle"));
+        assert_eq!(*store.lock().await, before);
+        tasks.execute(serde_json::json!({"operation":"configure","target":"dto","status":"done","files":["src/wire.rs"]})).await.unwrap();
+        let changed = store.lock().await.clone();
+        assert_eq!(changed.revision, before.revision + 1);
+        assert!(changed.tasks[0].is_done());
+        assert_eq!(changed.tasks[0].files, ["src/wire.rs"]);
+        assert_eq!(changed.tasks[1].depends_on[0].as_str(), "dto");
+    }
+
+    #[tokio::test]
     async fn replace_draft_updates_core_atomically_and_preserves_findings() {
         let store = store();
         store
@@ -1208,7 +1329,7 @@ mod tests {
             .unwrap();
 
         assert!(matches!(result, ToolOutput::Text(text) if text.contains("Write tests")));
-        assert!(store.lock().await.tasks[0].done);
+        assert!(store.lock().await.tasks[0].is_done());
     }
 
     #[tokio::test]
@@ -1290,7 +1411,7 @@ mod tests {
         let doc = store.lock().await;
         assert_eq!(doc.tasks.len(), 1);
         assert_eq!(doc.tasks[0].text, "B revised");
-        assert!(!doc.tasks[0].done);
+        assert!(!doc.tasks[0].is_done());
     }
 
     #[tokio::test]

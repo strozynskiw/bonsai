@@ -1148,6 +1148,9 @@ pub(in crate::tui::run) async fn open_saved_plan_clean(
     let conversation_cache_key = deps.storage.conversation_cache_key(next_id).await?;
 
     *state.current_session_id = next_id;
+    deps.storage
+        .register_peer_execution_root(next_id, &app.project_root)
+        .await?;
     crate::storage::activate_session_heartbeat(deps.storage, &deps.active_session_id, next_id)
         .await?;
     deps.storage

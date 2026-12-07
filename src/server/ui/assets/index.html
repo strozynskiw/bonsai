@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>bonsai</title>
 <link rel="icon" href="/ui/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/ui/style.css">
@@ -21,16 +21,21 @@
 <link rel="modulepreload" href="/ui/models.js">
 <link rel="modulepreload" href="/ui/inbox.js">
 <link rel="modulepreload" href="/ui/plan.js">
+<link rel="modulepreload" href="/ui/plan-selection.js">
+<link rel="modulepreload" href="/ui/plan-graph.js">
+<link rel="modulepreload" href="/ui/settings.js">
+<link rel="modulepreload" href="/ui/plans.js">
 </head>
 <body>
 <div class="shell">
   <header class="topbar">
-    <a class="brand" href="/"><img src="/ui/favicon.svg" alt="" width="16" height="16">bonsai</a>
+    <a class="brand" href="/" aria-label="Mission control"><span class="phone-back" aria-hidden="true">←</span><img src="/ui/favicon.svg" alt="" width="16" height="16">bonsai</a>
     <span class="meta" id="session-title"></span>
     <span class="spacer"></span>
     <span class="conn" id="conn" role="status"></span>
     <button class="notify-toggle" id="notify" type="button" aria-pressed="false" hidden>Alerts off</button>
-    <button class="palette-open mono" id="palette-open" type="button" title="Command palette">⌘K</button>
+    <button class="palette-open mono" id="palette-open" type="button" aria-label="Command palette" title="Command palette">⌘K</button>
+    <a class="settings-open" id="settings-open" href="/settings" hidden>Settings</a>
     <label class="mode model-pick" id="model-wrap" hidden>
       <select id="model" aria-label="Model"></select>
     </label>
@@ -39,6 +44,7 @@
       <select id="mode" aria-label="Autonomy"></select>
     </label>
     <span class="meta mono" id="usage"></span>
+    <div class="phone-summary" id="phone-summary"></div>
   </header>
 
   <nav class="sidebar" aria-label="Sessions">
@@ -77,6 +83,8 @@
   <section class="plan" id="plan" aria-label="Plan" hidden></section>
 
   <section class="mission" id="mission" aria-label="Mission control" hidden></section>
+  <section class="settings" id="settings" aria-label="Settings" hidden></section>
+  <section class="plan-library" id="plan-library" aria-label="Saved plans" hidden></section>
 
   <aside class="context" aria-label="Run context">
     <section>

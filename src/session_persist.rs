@@ -842,8 +842,13 @@ pub(crate) fn plan_signature(plan: &crate::plan::PlanDoc) -> u64 {
     }
     plan.tasks.len().hash(&mut hasher);
     for task in &plan.tasks {
-        task.text.hash(&mut hasher);
-        task.done.hash(&mut hasher);
+        task.hash(&mut hasher);
+    }
+    plan.questions.hash(&mut hasher);
+    plan.phases.len().hash(&mut hasher);
+    for phase in &plan.phases {
+        phase.name.hash(&mut hasher);
+        phase.tasks.hash(&mut hasher);
     }
     plan.findings.len().hash(&mut hasher);
     for finding in &plan.findings {
@@ -1018,6 +1023,28 @@ fn hash_tool_activity(activity: &ToolActivity, hasher: &mut DefaultHasher) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_graph_metadata_changes_the_snapshot_signature() {
+        let plan: crate::plan::PlanDoc = serde_json::from_value(serde_json::json!({"phases":[
+            {"name":"Wire", "tasks":[{"id":"wire","text":"Build parser"}]},
+            {"name":"Tests", "tasks":[{"id":"test","text":"Test parser","depends_on":["wire"]}]}
+        ]}))
+        .unwrap();
+        let before = plan_signature(&plan);
+        let mut changed = plan.clone();
+        changed.phases[0].tasks[0]
+            .files
+            .push("src/parser.rs".into());
+        assert_ne!(before, plan_signature(&changed));
+        let mut changed = plan.clone();
+        changed.phases[0].tasks[0].status = crate::plan::PlanTaskStatus::InProgress;
+        assert_ne!(before, plan_signature(&changed));
+        let mut changed = plan.clone();
+        changed.phases[1].tasks[0].depends_on.clear();
+        assert_ne!(before, plan_signature(&changed));
+        assert_eq!(before, plan_signature(&plan));
+    }
 
     fn agent_snapshot() -> AgentStateSnapshot {
         AgentStateSnapshot {

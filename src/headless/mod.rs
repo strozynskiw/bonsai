@@ -865,6 +865,9 @@ async fn run_inner_with_provider_runtime(
     }
     let interaction = Arc::new(InteractionService::noninteractive());
     let active_session_id: SharedActiveSessionId = Arc::new(Mutex::new(None));
+    storage
+        .register_peer_execution_root(current_session_id, &project_root)
+        .await?;
     crate::storage::activate_session_heartbeat(&storage, &active_session_id, current_session_id)
         .await?;
     // Liveness heartbeat: a headless run can work for minutes; peers in the

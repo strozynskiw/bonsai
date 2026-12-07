@@ -27,8 +27,13 @@ Project-owned hooks/MCP/config run only when the workspace was trusted locally
 in the TUI. An untrusted workspace remains restricted: API authentication does
 not grant repository trust. Server autonomy starts at Ask. A workspace-wide
 `control` token may select a level up to the one the operator saved in bonsai
-(`/mode` in the TUI), never above it; the level applies to every session the
-server runs, and the server lowers it again if the saved level drops.
+(`/mode` in the TUI), never above it. Browser agents have independent, durable
+policies, defaulting to Ask in the New agent form. A session-scoped token can
+read that session's policy and change it while loaded, without changing any
+other agent. Lowering the operator ceiling clamps loaded policies; an explicit
+policy lowered this way remains lowered after reload. The legacy `/autonomy`
+endpoint changes only the default for sessions created without a policy and
+the live policies of those inheriting it. It cannot change explicit choices.
 Create and resume never start a model or restore a goal into execution.
 
 A second server for the same canonical workspace fails fast. The OS owner lock
@@ -62,12 +67,19 @@ These paths are outside `/api/experimental/v0` and grant no API access:
 
 | Path | Purpose |
 | --- | --- |
-| `GET /`, `GET /ui/*`, `GET /s/<id>[/review]` | Embedded static assets, no token; Host policy applies; strict CSP (`script-src 'self'`, no framing). `/s/<id>` and `/s/<id>/review` are the page's deep links and serve the page itself |
+| `GET /`, `GET /ui/*`, `GET /s/<id>[/review\|/plan]`, `GET /plans[/<id>]`, `GET /settings` | Embedded static assets, no token; Host policy applies; strict CSP (`script-src 'self'`, no framing). Session, review, plan, library and settings deep links serve the page itself |
 | `POST /ui/launch` | Trades the one-time code `bonsai web` put in the opened URL's fragment for the startup token. Own-origin `Origin` required; single use; expires after 120 s; `Cache-Control: no-store` |
 
 The server's own origin is always an allowed Origin, so the page can call the
 API with the Bearer token it holds in memory; other origins still need
 `--allow-origin`.
+
+Settings shows this server's workspace trust and agent limits read-only.
+Trust remains TUI-only; changing the agent limit requires restarting the server
+with `--agents`. Notification event choices (approval, question, done, failed)
+and comfortable/compact density are saved in browser storage. They do not
+change server policy. Desktop alerts still require an explicit browser opt-in
+and fire only while the tab is hidden. There are no credential fields.
 
 ## Parallel agents
 
@@ -142,12 +154,21 @@ correlated to session/run/prompt and consumed once by the engine.
 
 | Method | Relative path | Body / behavior |
 | --- | --- | --- |
-| POST | `/sessions` | `{request_id, provider_id?, model?}` → 201 + session_id; a model must be one `GET /models` offers (both fields or neither, else 400 `unknown_model`); omitted, the server's default |
-| GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros` (null when pricing is unknown), `live`, `working`, `run_started_at_ms`, `goal_state`, `provider_id`, `model`, `loaded` (this server has it loaded), `pending_interactions` (prompts waiting on it; 0 unless loaded) `worktree` (`{id,state}` of its unlanded worktree, or `null`) and `landed` (`{outcome,branch}` of its latest landed worktree, `outcome` being `merged`, `kept` or `discarded` and `branch` the kept branch, while it has no unlanded one; otherwise `null`); the response also carries `agents: {limit, loaded}` |
+| GET | `/about` | workspace-wide `read` only; `{version, api_version, workspace:{name,path,trust,session_count,last_activity_ms}, limits:{agents,loaded,daily_cost_micros,idle_policy}}`. Trust is `trusted` or `restricted`, read from the persisted workspace-trust namespace. `daily_cost_micros: null` means no global daily cap; `idle_policy: "on_demand"` means idle agents make room when a slot is needed. This is read-only and never loads an agent; it reports only the canonical workspace, not other projects in the database. Session-scoped tokens cannot read it |
+| GET | `/plans?offset=0&limit=50` | workspace-wide `read`; canonical-workspace saved plan summaries, newest first; limit 1–100; `{plans:[{id,title,branch,source_session_id,status,execution_session_id,saved_at_ms,updated_at_ms,section_count,task_count}],next_offset}`. `status` is `draft` or `started`; `next_offset` is `null` at the end |
+| GET | `/plans/{id}` | workspace-wide `read`; `{summary,plan}` containing the frozen saved document; foreign-workspace and missing IDs return 404 `not_found` |
+| POST | `/plans/{id}/open` | workspace-wide `control`; `{request_id}` → 201 `{session_id,saved_plan_id,mode:"planning"}`. Creates a fresh, unloaded planning session with the saved document and no prior conversation; it does not reserve an agent slot or call a model. Start coding explicitly with the session's `/start` endpoint |
+| POST | `/sessions` | `{request_id, provider_id?, model?, autonomy?}` → 201 + session_id; a model must be one `GET /models` offers (both fields or neither, else 400 `unknown_model`); omitted, the server's default. Explicit `autonomy` is saved atomically with the unloaded session; canonical levels only, capped at the saved operator level. Omission retains legacy inheritance |
+| POST | `/sessions/{id}/queue` | session `control`; `{request_id,text,goal?,mode?,isolation?,max_autonomy}` → 202 + the queued entry. Requires a fresh session with no conversation, goal or admitted run. Freezes its model selection, first message, optional goal, `mode` (`coding` default or `planning`), `isolation` (`auto` default, `checkout` or `worktree`) and canonical approval limit; at most 100 pending entries per workspace. 409 `queue_conflict` for an existing start or used session; 429 `queue_full` |
+| DELETE | `/sessions/{id}/queue` | session `control`; `{request_id,queue_id}` removes exactly the displayed pending entry, without starting it or deleting its session. 409 `queue_changed` if it already started or was replaced |
+| POST | `/sessions/{id}/queue/release` | session `control`; `{request_id,queue_id,max_autonomy}` confirms a held start at the approval limit shown by the client and replaces its authorization reference with the current token. 409 `autonomy_changed` if the effective policy is now higher; 409 `queue_changed` for a stale entry |
+| GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros` (null when pricing is unknown), `live`, `working`, `run_started_at_ms`, `goal_state`, `provider_id`, `model`, `loaded` (this server has it loaded), `pending_interactions` (prompts waiting on it; 0 unless loaded), `pending_questions` (the question subset, for per-kind notifications), `completion_status` (latest persisted completion-report status, or `null`), `worktree` (`{id,state}` of its unlanded worktree, or `null`) and `landed` (`{outcome,branch}` of its latest landed worktree, `outcome` being `merged`, `kept` or `discarded` and `branch` the kept branch, while it has no unlanded one; otherwise `null`); the response also carries `agents: {limit, loaded}` |
 | GET | `/models` | `{default:{provider_id,model}, groups:[{provider_id,label,models}]}`: every model of every connection authorized when the server started, the same list `bonsai acp` offers |
-| GET | `/autonomy` | `{level, ceiling, levels}`: the live level and the levels selectable (ask up to the operator's saved level) |
+| GET | `/autonomy` | workspace-wide `read`; `{level, ceiling, levels}`: the legacy default and selectable levels (ask up to the operator's saved level) |
 | POST | `/autonomy` | `{request_id,level}`; workspace-wide `control` token; 403 `above_operator_level` past the ceiling |
-| GET | `/sessions/{id}?offset=0&limit=100` | paginated transcript, state, goal, pending, usage; loaded sessions also plan/todo/budget |
+| GET | `/sessions/{id}/autonomy` | session `read`; `{session_id,level,ceiling,levels,inherited}`; effective policy without loading the runtime. Inherited sessions follow the legacy default |
+| POST | `/sessions/{id}/autonomy` | session `control`; `{request_id,level}`; only a loaded session, including during a run. Saves this agent's explicit policy, independent of the legacy default and other agents. 400 `unknown_level` for noncanonical names, 403 `above_operator_level` past the ceiling |
+| GET | `/sessions/{id}?offset=0&limit=100` | paginated transcript, state, mode, goal, pending, usage; loaded sessions also plan/todo/budget |
 | GET | `/sessions/{id}/goal` | current goal and elapsed milliseconds, or `null` when none exists |
 | POST | `/sessions/{id}/goal` | `{request_id,action,objective?}`; set, pause, resume, or clear the goal |
 | POST | `/sessions/{id}/model` | `{request_id,provider_id,model}`; reloads the session on a model `GET /models` offers, only while idle (409 `session_busy`; `slot_busy` or `agents_busy` when it cannot load again yet, the new model then applying on its next load); a failed reload restores the old model (409 `model_switch_failed`) |
@@ -155,15 +176,63 @@ correlated to session/run/prompt and consumed once by the engine.
 | GET | `/sessions/{id}/worktree` | preview of landing, read-only (safe while the agent works): `{session_id, merge: {status, conflicts}, files, omitted}`; `files` are per-file diffs of the worktree (live, or its saved result) against its baseline, in the tool-diff format with secrets redacted; `omitted` lists `{path,added,removed,kind}` shown without content (binary, over 512 KiB, or past 200 files); `merge.status` is `clean` (the checkout still holds the baseline), `three_way`, `applied` (the checkout already holds the result) or `conflicts` with the conflicting paths, as a dry run against the checkout as it is now; 404 `no_worktree`, 409 `worktree_failed` |
 | GET | `/sessions/{id}/export` | the whole transcript as a download (`content-disposition: attachment; filename="bonsai-session-{id}.md"`), read scope; `?format=markdown` (default: a `##` heading per turn, tool calls as list items with results cut to 40 lines, the completion report) or `?format=json` (`{session_id,title,provider_id,model,updated_at_ms,usage,transcript}` with every entry in the session-read shape; sample under `export` in `server-contract.json`); a loaded session exports its live transcript; 400 `invalid_format` |
 | POST | `/sessions/{id}/worktree` | `{request_id,action}` with `merge`, `keep` or `discard`; lands an idle session's worktree (`{message}`), unloading it first; 409 `session_busy`, `no_worktree`, `slot_busy` (a merge waits while an agent works in the checkout) or `worktree_failed` with Git's reason (a conflicting merge applies nothing) |
-| POST | `/sessions/{id}/messages` | `{request_id,text}` → 202 + run_id, acceptance not completion |
-| POST | `/sessions/{id}/mode` | `{request_id,mode}` with `coding` or `planning` (the read-only plan agent, which writes only the plan document); switches a loaded, idle session and keeps its conversation (`{session_id,mode}`); a loaded session's snapshot carries `mode` (kept with the session, so a reload restores it; `start` sets it back to `coding`; an unloaded session has none); 409 `resume_required`, `session_busy` |
-| POST | `/sessions/{id}/plan/tasks` | `{request_id,revision,phase?,index,done}`: marks one plan task done or open, by position (`phase` omitted for a flat plan's tasks), only if the plan is still at `revision` → `{session_id,revision,done}` with the new revision (unchanged when the task already had that status); an idle session saves the plan at once, a running one with its run; the `plan` event follows; 409 `resume_required`, `plan_changed`; 400 `invalid_task` |
+| POST | `/sessions/{id}/messages` | `{request_id,text,max_autonomy?}` → 202 + run_id, acceptance not completion. An optional canonical `max_autonomy` binds a queued first message to the user's chosen approval limit; 409 `autonomy_changed` if the live policy is higher. It never grants authority |
+| POST | `/sessions/{id}/mode` | `{request_id,mode}` with `coding` or `planning` (the read-only plan agent, which writes only the plan document); switches a loaded, idle session and keeps its conversation (`{session_id,mode}`); every session's snapshot carries its persisted `mode` (a reload restores it; `start` sets it back to `coding`); 409 `resume_required`, `session_busy` |
+| POST | `/sessions/{id}/plan/tasks` | `{request_id,revision,phase?,index,done}` or `{request_id,revision,phase?,index,status}`: updates one plan task by position (`phase` omitted for flat tasks), only at the displayed `revision` → `{session_id,revision,done,status}`. `status` is `todo`, `in_progress` or `done`; supply exactly one of `done` and `status` (400 `invalid_task_status` otherwise). An unchanged status retains the revision. An idle session saves at once, a running one with its run; the `plan` event follows. 409 `resume_required`, `plan_changed`; 400 `invalid_task` |
+| POST | `/sessions/{id}/plan/comments` | session `control`; `{request_id,comment:{intent,text,selection:{revision,target,start,end,quote}}}` → 202 `{run_id,state,mode:"planning"}`. `intent` is `revise` or `finding`. Validates the exact current range, switches the idle session to the read-only planner, and sends the author's instruction with the selected context in an untrusted frame. `finding` asks the planner to record a finding through its existing tools. Retries reuse the same run even after the plan changes. 409 `resume_required`, `session_busy`, `plan_changed`, `comment_conflict`; 400 `invalid_plan_comment` or `invalid_plan_selection` |
+| POST | `/sessions/{id}/plan/save` | workspace-wide `control`; `{request_id,revision}` freezes exactly the displayed revision → `{saved_plan:summary,revision}`. Re-saving a linked session updates the same library entry; later canvas edits do not change the snapshot. 409 `resume_required`, `plan_changed`; 400 `empty_plan` when the title or content is empty. Saving never starts execution; explicit `/start` marks the linked library entry `started` |
 | POST | `/sessions/{id}/start` | `{request_id,phase?}`: the TUI's `/start` — hands the session's plan (or the zero-based `phase` of a phased plan) to the coding agent in a fresh context seeded with the plan and its todos, and runs it under the operator's run budget → 202 `{run_id,state,mode:"coding"}`; the run's user message is "Implement plan: {title}"; retries with the same `request_id` return the same run; 409 `resume_required`, `session_busy`, `no_plan`; 400 `invalid_phase` |
 | POST | `/sessions/{id}/interrupt` | `{request_id}`; cancellation requested, not yet stopped |
 | GET | `/sessions/{id}/events` | SSE; requires loaded session |
 | POST | `/sessions/{id}/interactions/{prompt_id}/responses` | `{request_id,run_id,answer}` |
 | GET | `/sessions/{id}/artifacts` | explicitly registered artifacts |
 | GET | `/sessions/{id}/artifacts/{artifact_id}` | attachment, octet-stream, nosniff |
+
+The session-list response includes `queue`, restricted to the sessions on that
+page. Entries contain `{id,queue_id,text,text_truncated,goal,mode,isolation,autonomy,queued_at_ms,
+state,reason,run_id}`; `id` is the session ID and `autonomy` the maximum agreed
+level. `text` is a preview of up to 1024 characters; `text_truncated` indicates
+omitted text. The complete request is persisted and delivered to the controller.
+Pending states are `queued`, `starting`, or `held`; completed and removed
+entries disappear from this list. Authorization references are never exposed.
+The server starts entries in FIFO order independently of connected clients,
+using the same pool, controller, ownership checks and permission path. A held
+head waits for confirmation or removal before later entries can start.
+
+Before each start the server rechecks the original token's expiry, revocation,
+workspace and session scope, the saved operator ceiling and the agent's policy.
+Changed authorization, increased autonomy, altered session state or failed
+placement holds the entry with a reason. Ordinary session mutations return 409
+`start_queued` while the first message is pending; remove it before editing the
+session. A server restart holds queued/in-progress admission for explicit
+confirmation (`server_restarted`), never automatic execution. Already admitted
+first messages are deduplicated durably and never replayed after a crash.
+
+Plan task snapshots retain the existing `{text,done}` shape for ordinary
+checklists. Rich tasks may also carry `id`, `files`, `depends_on`, and
+`status:"in_progress"`; completed/todo state is always represented by `done`.
+IDs are unique within a plan (1–64 ASCII letters, digits, hyphens or
+underscores); dependencies refer to those IDs and must form a DAG. Renaming
+and reordering retain IDs; deleting a task or phase removes incoming edges.
+`files` is descriptive metadata and grants no filesystem authority. The
+planner can write string labels or structured tasks in `plan_replace_draft`,
+inspect IDs with `plan_tasks` `operation:"inspect"`, and change metadata with
+`operation:"configure"`. Board and Graph are projections of this same stored
+document. Existing plans and saved library entries need no manual conversion.
+
+Plan selections address Markdown source after CRLF/CR normalization to LF;
+`start` and exclusive `end` count UTF-16 code units (at Unicode boundaries),
+and `quote` must equal that exact substring. A selection is nonblank and at
+most 4,096 code units; the author's `text` is nonblank and at most 16,384 UTF-8
+bytes. `target` is one of `{kind:"title"}`, `{kind:"section_heading",index}`,
+`{kind:"section_body",index}`, `{kind:"phase_name",phase}`,
+`{kind:"task",phase:null|index,index}`, or `{kind:"question",index}`; all
+positions are zero-based. Comments never queue against a changing document.
+Their compact author-facing transcript keeps the comment and selected text;
+the model receives the structured revision/range metadata as context.
+Completion requires a successful plan mutation tool (`plan_mutation` effect,
+`plan_mutated` evidence), rather than a workspace file edit. Merely replying
+or reading the plan leaves a `plan_mutation_missing` completion gap.
 
 Only one session may execute, including children/background tasks/terminals.
 During an active goal run, messages can be queued as follow-ups to that same

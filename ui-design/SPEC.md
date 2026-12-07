@@ -1,6 +1,7 @@
 # bonsai web UI — specification
 
-Status: **planned, not started.** Tracking issue: #237 (web UI and the
+Status: **in progress.** See [BACKLOG.md](BACKLOG.md) for completed and
+remaining work. Tracking issue: #237 (web UI and the
 "one UI, many agents" direction). Related: #45 (protocol v1), #47 (next
 client), #238 / #9 (rewind, forks), #240 (warm startup), #249 (long-session
 memory).
@@ -152,8 +153,10 @@ Present on every view except the phone layout. Contents, left to right:
    connections and their models, the same as TUI `/model` and the ACP
    selector. Changing the model is refused while a run is active, with an
    explanation.
-4. **Autonomy selector:** levels from `ask` up to the operator cap. Higher
-   levels are not shown.
+4. **Autonomy selector:** applies to the selected agent, independently of
+   other agents, from `ask` up to the operator cap. Higher levels are not
+   shown. The New agent form defaults to `ask`; its choice survives queueing
+   and reloads.
 5. **Session usage** (console only): tokens and cost. Cost reads `unknown`
    when pricing is unknown, never `$0`.
 
@@ -319,6 +322,12 @@ blocking.
 - the global budget (when set), shown as `$spent of $cap`;
 - the concurrency cap, shown as "3 of 4 agents running". When the cap is
   reached, new agents queue and the card shows "Queued".
+- The server owns the FIFO start queue. Closing a tab preserves pending
+  starts, and every tab shows the same queue. Each entry keeps its first
+  message, optional goal, model, mode, isolation and approval limit.
+- Held cards explain changed authorization/policy, a failed start or a server
+  restart, with an explicit bounded start confirmation and Remove from queue.
+  Restarted servers wait for confirmation; they never replay an admitted run.
 
 **States:**
 - No projects: explain how to trust a project in the TUI (D2), and offer
@@ -802,13 +811,13 @@ and structured commands from the contract.
 | G1 | `bonsai worker`: server contract over stdio | All multi-agent views | Reuse `server::controller`; JSON-lines framing; contract tests |
 | G2 | `bonsai hub`: registry, spawn/reap, fan-in, routing, auth | All | Router only; no engine logic |
 | G3 | Session list metadata: title, goal state, pending count, cost, last activity | Sidebar, Mission control | Avoid N requests per render |
-| G4 | Model and autonomy selection over HTTP | Top bar | Reuse the ACP path and operator cap |
+| G4 | Model and autonomy selection over HTTP | Top bar | Implemented: authorized model selection and scoped, durable per-agent autonomy; operator cap enforced on selection and admission |
 | G5 | Browser bootstrap auth (`--open`) | All | See §8.3 |
 | G6 | Uploads (image paste, attachments) | Composer | The preview has no uploads |
 | G7 | Structured review comments: path, line range, intent, body | Review | Today only user text is accepted |
 | G8 | Per-fix accept/undo and rewind/fork | Review | Builds on #238 and #9 |
-| G9 | Task dependencies in the plan model | Plan Board/Graph | No dependency field seen in `src/plan.rs` |
-| G10 | Plan selection comments → planner revision | Plan canvas | Structured input like G7 |
+| G9 | Task dependencies in the plan model | Plan Board/Graph | Implemented: stable task IDs, files, three-state status and validated dependency DAG; shared Document/Board/Graph, storage and exports |
+| G10 | Plan selection comments → planner revision | Plan canvas | Implemented: revision/quote/range-checked `/plan/comments`, revise or record a finding through the read-only planner |
 | G11 | Hub-level budget and concurrency cap | Mission control, New agent | Enforced before spawn and on usage events |
 | G12 | Peer sessions (TUI) visible to the hub, read-only | Sidebar | From the peers registry |
 | G13 | Cross-worktree conflict detection | Review | Done: `GET /sessions/{id}/worktree` dry-runs the merge; Review disables Merge and lists the files |

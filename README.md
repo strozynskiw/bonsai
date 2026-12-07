@@ -1,8 +1,8 @@
 # bonsai
 
 A fast, extensible terminal coding agent built in Rust. Bonsai can inspect,
-edit, run, debug, verify, and review software from an interactive TUI or a
-headless command.
+edit, run, debug, verify, and review software from an interactive TUI, browser,
+desktop app, or headless command.
 
 ![bonsai diagnosing a failing test, editing the code, and re-running the tests](.github/assets/task-flow.gif)
 
@@ -30,6 +30,8 @@ headless command.
   providers, models, MCP servers, hooks, and project memory.
 - **Headless automation** — text, JSON, and streaming JSON output for scripts
   and CI.
+- **Web UI and desktop app (preview)** — supervise parallel agents, approve
+  actions, review worktree changes, and work with plans from one interface.
 - **Local server API (preview)** — `bonsai serve` exposes the same engine over
   authenticated loopback HTTP + Server-Sent Events for custom UIs, with scoped
   tokens, approvals, artifacts, and live goal state.
@@ -177,14 +179,75 @@ The documentation source also lives in [`docs/`](docs/README.md).
 
 ## Development
 
+Requires current stable Rust/Cargo, Git, and a C compiler/linker (on macOS,
+install the Xcode Command Line Tools with `xcode-select --install`). The web
+UI is embedded in the Rust binary; it needs no Node.js or frontend build step.
+
 ```sh
 git clone https://github.com/strozynskiw/bonsai.git
 cd bonsai
-cargo test --locked
-cargo run
+cargo build --locked
 ```
 
-See the [development guide](https://docs.bonsaicode.ai/development.html) for
+Run the checkout without installing it:
+
+```sh
+cargo run --locked            # terminal UI
+cargo run --locked -- web     # browser UI
+cargo run --locked -- ui      # desktop app; builds desktop/ too
+```
+
+Complete provider authorization in the terminal UI first; the browser and
+desktop app use the same provider settings.
+
+These commands open the current directory. To work on another project, use
+the helpers from this checkout:
+
+```sh
+scripts/desktop.sh web /path/to/your-project
+scripts/desktop.sh dev /path/to/your-project
+```
+
+Add `--fast` before the project path for an optimized, incremental development
+build. Re-run after changing Rust or the embedded UI assets; there is no hot
+reload. Desktop builds also need the [native prerequisites](docs/desktop.md#build-from-source).
+
+### Install this checkout locally
+
+Install an optimized development CLI, including its web UI:
+
+```sh
+cargo install --path . --locked --profile fast --force
+bonsai --version
+```
+
+Cargo installs into `$CARGO_HOME/bin` (normally `~/.cargo/bin`); ensure that
+directory is on `PATH`. Re-run the install command to pick up local changes.
+Omit `--profile fast` for the standard release build, or use `--debug` for a
+debug installation. `--force` replaces an earlier Cargo-installed copy.
+
+To build and install the native desktop app and its matching CLI:
+
+```sh
+cargo install tauri-cli --version '^2' --locked
+scripts/desktop.sh install
+```
+
+That helper puts the CLI in `~/.local/bin` (override with
+`BONSAI_INSTALL_DIR`) and keeps the previous CLI as `bonsai.previous`. Put
+that directory first on `PATH` when using this installation. App locations
+and platform prerequisites are covered in the [desktop guide](docs/desktop.md).
+
+### Checks
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --locked
+.agents/skills/verifier-web/checks/run.sh   # UI module checks; Node.js 20+
+```
+
+See the [development guide](docs/development.md) for
 architecture, contribution, build, test, and release details.
 
 ## License

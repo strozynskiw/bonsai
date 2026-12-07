@@ -556,6 +556,7 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
  * @returns {{text: string, canMove: boolean}}
  */
 export function waitNotice(code) {
+  if (code === 'start_queued') return {text: 'Queued on the server. It starts when a slot is free. Manage this start from Mission control.', canMove: false};
   if (code === 'slot_busy') {
     return {
       text: 'Another agent is working in this checkout, where this session ran. Read-only until it is idle — or continue in a worktree made from the checkout as it is now.',
@@ -578,6 +579,15 @@ export function formatTokens(n) {
 function formatDuration(ms) {
   const s = Math.floor(ms / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** Compact run context for the phone header (SPEC §5.5). */
+export function phoneSummary(session) {
+  const state = session.goal?.state ?? session.state;
+  const elapsed = session.goalElapsedMs != null ? ` ${formatDuration(session.goalElapsedMs)}` : '';
+  const todos = session.todos ?? [];
+  const done = todos.filter((todo) => todo.status === 'completed').length;
+  return `${state}${elapsed} · todos ${done}/${todos.length} · ${formatCost(session.usage.cost_micros)}`;
 }
 
 /** A session's sidebar title: its `set_session_title` text, else its number. */

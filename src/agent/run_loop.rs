@@ -137,6 +137,7 @@ struct ToolCallObservation {
     /// `plan_findings` with `operation: resolve`: closing a finding is
     /// progress even though it returns only a text acknowledgement.
     resolves_plan_finding: bool,
+    mutates_plan: bool,
     status: crate::output::ToolExecutionStatus,
     makes_progress: bool,
     progress_reason: Option<String>,
@@ -298,11 +299,16 @@ impl Agent {
             &input.text,
             explicit_goal.as_ref().map(|goal| goal.id.as_str()),
         );
-        let continuation_goal = self.begin_inferred_completion_task(
-            explicit_goal
-                .as_ref()
-                .map_or(&input.text, |goal| goal.objective.as_str()),
-        );
+        let continuation_goal = if let Some(contract) = input.completion_contract {
+            self.begin_completion_task(contract);
+            None
+        } else {
+            self.begin_inferred_completion_task(
+                explicit_goal
+                    .as_ref()
+                    .map_or(&input.text, |goal| goal.objective.as_str()),
+            )
+        };
         if let Some(goal) = continuation_goal {
             self.push_harness_note(&format!(
                 "Continuation handoff: the latest human message resumes the established task; it \
@@ -1704,10 +1710,7 @@ impl Agent {
         if !self.persona_planning_budget() {
             return None;
         }
-        if tool_calls
-            .iter()
-            .any(|tool_call| planning_tool_makes_progress(&tool_call.name))
-        {
+        if tool_calls.iter().any(planning_tool_makes_progress) {
             guard.reset();
             self.set_planning_advisory(None);
             return None;
@@ -1989,8 +1992,31 @@ fn path_has_extension(path: &str, extension: &str) -> bool {
         .is_some_and(|ext| ext == extension)
 }
 
-fn planning_tool_makes_progress(name: &str) -> bool {
-    name.starts_with("plan_") || name == "question"
+fn planning_tool_makes_progress(call: &ToolCall) -> bool {
+    mutates_plan(call) || call.name == "question"
+}
+
+fn mutates_plan(call: &ToolCall) -> bool {
+    if call.name == "plan_tasks" {
+        return serde_json::from_str::<serde_json::Value>(&call.arguments)
+            .ok()
+            .and_then(|args| {
+                args["operation"]
+                    .as_str()
+                    .map(|operation| operation != "inspect")
+            })
+            .unwrap_or(false);
+    }
+    matches!(
+        call.name.as_str(),
+        "plan_set_title"
+            | "plan_set_section"
+            | "plan_patch_section"
+            | "plan_findings"
+            | "plan_add_task"
+            | "plan_add_phase"
+            | "plan_replace_draft"
+    )
 }
 
 fn todo_resolution_made_progress(before: &[TodoItem], after: &[TodoItem]) -> bool {
@@ -2527,7 +2553,7 @@ impl ToolRejections {
         }
 
         if let Some(message) = self.planning_research.as_deref()
-            && !planning_tool_makes_progress(&tool_call.name)
+            && !planning_tool_makes_progress(tool_call)
         {
             return Some(message.to_string());
         }
@@ -3068,6 +3094,7 @@ impl ToolCallObservation {
             signature: tool_call_failure_signature(tool_call),
             tool_name: tool_call.name.clone(),
             resolves_plan_finding: resolves_plan_finding(tool_call),
+            mutates_plan: mutates_plan(tool_call),
             status,
             makes_progress: false,
             progress_reason: None,
@@ -3391,7 +3418,7 @@ fn failed_call_progress_candidate(tool_call: &ToolCall) -> bool {
 }
 
 fn failed_call_progress_tool_name(name: &str) -> bool {
-    is_mutation_tool(name) || name == "agent" || planning_tool_makes_progress(name)
+    is_mutation_tool(name) || name == "agent" || name.starts_with("plan_") || name == "question"
 }
 
 fn repeated_failed_call_message(name: &str) -> String {
@@ -5097,6 +5124,19 @@ mod tests {
         status: crate::output::ToolExecutionStatus,
     ) -> ToolCallObservation {
         ToolCallObservation::new(&call(name, args), status)
+    }
+
+    #[test]
+    fn task_graph_inspection_cannot_count_as_plan_mutation_or_drafting_progress() {
+        let inspection = call("plan_tasks", r#"{"operation":"inspect"}"#);
+        assert!(!mutates_plan(&inspection));
+        assert!(!planning_tool_makes_progress(&inspection));
+        let configure = call(
+            "plan_tasks",
+            r#"{"operation":"configure","target":"dto","status":"done"}"#,
+        );
+        assert!(mutates_plan(&configure));
+        assert!(planning_tool_makes_progress(&configure));
     }
 
     #[test]

@@ -86,6 +86,26 @@ pub(crate) const ASSETS: &[Asset] = &[
         body: include_bytes!("assets/plan.js"),
     },
     Asset {
+        path: "/ui/plan-selection.js",
+        content_type: JS,
+        body: include_bytes!("assets/plan-selection.js"),
+    },
+    Asset {
+        path: "/ui/plan-graph.js",
+        content_type: JS,
+        body: include_bytes!("assets/plan-graph.js"),
+    },
+    Asset {
+        path: "/ui/settings.js",
+        content_type: JS,
+        body: include_bytes!("assets/settings.js"),
+    },
+    Asset {
+        path: "/ui/plans.js",
+        content_type: JS,
+        body: include_bytes!("assets/plans.js"),
+    },
+    Asset {
         path: "/ui/palette.js",
         content_type: JS,
         body: include_bytes!("assets/palette.js"),
@@ -134,18 +154,37 @@ const LAUNCH_BODY_LIMIT: usize = 1024;
 
 /// True when a request path belongs to the UI rather than the API.
 pub(crate) fn is_ui_path(path: &str) -> bool {
-    path == "/" || path.starts_with("/ui/") || path.starts_with(SESSION_ROUTE)
+    path == "/"
+        || path == "/settings"
+        || path == "/plans"
+        || path.starts_with("/plans/")
+        || path.starts_with("/ui/")
+        || path.starts_with(SESSION_ROUTE)
 }
 
 const SESSION_ROUTE: &str = "/s/";
 
-/// The page's own deep links (`/s/<id>` and `/s/<id>/review`) serve the
-/// page; the script reads the path. Anything else under `/s/` is not found.
+/// Settings and session deep links serve the page; the script reads the path.
+/// Anything else under `/s/` is not found.
 fn is_page_route(path: &str) -> bool {
+    if path == "/settings" {
+        return true;
+    }
+    if path == "/plans" {
+        return true;
+    }
+    if let Some(id) = path.strip_prefix("/plans/") {
+        return (1..=16).contains(&id.len())
+            && !id.starts_with('0')
+            && id.bytes().all(|byte| byte.is_ascii_digit());
+    }
     let Some(rest) = path.strip_prefix(SESSION_ROUTE) else {
         return false;
     };
-    let id = rest.strip_suffix("/review").unwrap_or(rest);
+    let id = rest
+        .strip_suffix("/review")
+        .or_else(|| rest.strip_suffix("/plan"))
+        .unwrap_or(rest);
     (1..=16).contains(&id.len())
         && !id.starts_with('0')
         && id.bytes().all(|byte| byte.is_ascii_digit())
@@ -309,7 +348,15 @@ mod tests {
     #[test]
     fn session_deep_links_serve_the_page() {
         let index = find("/").unwrap().body;
-        for path in ["/s/1", "/s/592", "/s/592/review"] {
+        for path in [
+            "/s/1",
+            "/s/592",
+            "/s/592/review",
+            "/s/592/plan",
+            "/settings",
+            "/plans",
+            "/plans/1",
+        ] {
             assert!(is_ui_path(path), "{path}");
             let response = serve(&Method::GET, path);
             assert_eq!(response.status(), StatusCode::OK, "{path}");
@@ -333,6 +380,11 @@ mod tests {
             "/s/1/",
             "/s/1/reviews",
             "/s/1/review/2",
+            "/settings/",
+            "/settings/providers",
+            "/plans/",
+            "/plans/0",
+            "/plans/1/other",
             "/s/12345678901234567",
             "/s/../ui/app.js",
         ] {

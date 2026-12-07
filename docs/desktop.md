@@ -101,8 +101,8 @@ One command builds both crates in debug and runs the app on the current
 folder, with the app's and the server's logs in your terminal:
 
 ```sh
-cargo run -- ui        # desktop app; Ctrl+C quits it and stops its servers
-cargo run -- web       # same UI in the browser
+cargo run --locked -- ui        # desktop app; Ctrl+C quits it and stops its servers
+cargo run --locked -- web       # same UI in the browser
 ```
 
 In a debug build, `bonsai ui` rebuilds `desktop/` incrementally and runs it in
@@ -152,8 +152,8 @@ For automated checks against an isolated home and a mock model, see the
 ## Build from source
 
 ```sh
-cargo build --release
-cargo build --release --manifest-path desktop/Cargo.toml
+cargo build --release --locked
+cargo build --release --locked --manifest-path desktop/Cargo.toml
 ```
 
 Put `desktop/target/release/bonsai-desktop` next to `target/release/bonsai`
@@ -162,7 +162,8 @@ Put `desktop/target/release/bonsai-desktop` next to `target/release/bonsai`
 
 ```sh
 cargo install tauri-cli --version '^2' --locked
-cd desktop && cargo tauri build
+cd desktop
+cargo tauri build -- --locked
 ```
 
 On Linux the build needs `libwebkit2gtk-4.1-dev`,

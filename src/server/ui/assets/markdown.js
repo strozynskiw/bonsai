@@ -42,11 +42,19 @@ export function markdownBlocks(source) {
 
 /**
  * @param {string} source
+ * @param {((node: Text, offset: number) => void)|null} [mapText] Optional
+ * mapping from visible text nodes to normalized Markdown source offsets.
  * @returns {DocumentFragment}
  */
-export function renderMarkdown(source) {
+export function renderMarkdown(source, mapText = null) {
   const out = document.createDocumentFragment();
-  for (const block of markdownBlocks(source)) out.append(renderBlock(block));
+  const normalized = source.replace(/\r\n?/g, '\n');
+  let offset = 0;
+  for (const block of markdownBlocks(normalized)) {
+    const start = normalized.indexOf(block, offset);
+    out.append(renderBlock(block, start, mapText));
+    offset = start + block.length;
+  }
   return out;
 }
 
@@ -74,20 +82,24 @@ export function patchMarkdown(container, source) {
 }
 
 /** Renders one block (which may still hold several paragraphs or lists). */
-function renderBlock(source) {
+function renderBlock(source, origin = 0, mapText = null) {
   const out = document.createDocumentFragment();
   const lines = source.split('\n');
+  const offsets = [];
+  let offset = origin;
+  for (const line of lines) { offsets.push(offset); offset += line.length + 1; }
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
     if (FENCE_OPEN.test(line)) {
       const code = [];
       i += 1;
+      const start = offsets[i] ?? origin + source.length;
       while (i < lines.length && !FENCE_CLOSE.test(lines[i])) code.push(lines[i++]);
       i += 1;
       const pre = document.createElement('pre');
       const el = document.createElement('code');
-      el.textContent = code.join('\n');
+      el.append(mappedText(code.join('\n'), start, mapText));
       pre.append(el);
       out.append(pre);
       continue;
@@ -97,7 +109,8 @@ function renderBlock(source) {
       const el = document.createElement(ordered ? 'ol' : 'ul');
       while (i < lines.length && LIST_ITEM.test(lines[i])) {
         const li = document.createElement('li');
-        li.append(inline(lines[i].replace(LIST_ITEM, '')));
+        const text = lines[i].replace(LIST_ITEM, '');
+        li.append(inline(text, offsets[i] + lines[i].length - text.length, mapText));
         el.append(li);
         i += 1;
       }
@@ -110,12 +123,13 @@ function renderBlock(source) {
     }
     // A paragraph runs to the next fence or list item; it always takes at
     // least its first line, so every pass makes progress.
+    const start = offsets[i];
     const para = [lines[i++]];
     while (i < lines.length && lines[i].trim() !== '' && !FENCE_OPEN.test(lines[i]) && !LIST_ITEM.test(lines[i])) {
       para.push(lines[i++]);
     }
     const p = document.createElement('p');
-    p.append(inline(para.join('\n')));
+    p.append(inline(para.join('\n'), start, mapText));
     out.append(p);
   }
   return out;
@@ -123,42 +137,50 @@ function renderBlock(source) {
 
 const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|(\[[^\]\n]+\]\([^)\s]+\))/;
 
+function mappedText(text, offset, mapText) {
+  if (!mapText) return text;
+  const node = document.createTextNode(text);
+  mapText(node, offset);
+  return node;
+}
+
 /** @param {string} text */
-function inline(text) {
+function inline(text, origin = 0, mapText = null) {
   const out = document.createDocumentFragment();
   let rest = text;
   for (;;) {
     const match = INLINE.exec(rest);
     if (!match) break;
-    if (match.index > 0) out.append(rest.slice(0, match.index));
+    if (match.index > 0) out.append(mappedText(rest.slice(0, match.index), origin, mapText));
     const token = match[0];
     if (match[1]) {
       const code = document.createElement('code');
-      code.textContent = token.slice(1, -1);
+      code.append(mappedText(token.slice(1, -1), origin + match.index + 1, mapText));
       out.append(code);
     } else if (match[2]) {
       const strong = document.createElement('strong');
-      strong.textContent = token.slice(2, -2);
+      strong.append(mappedText(token.slice(2, -2), origin + match.index + 2, mapText));
       out.append(strong);
     } else if (match[3]) {
       const em = document.createElement('em');
-      em.textContent = token.slice(1, -1);
+      em.append(mappedText(token.slice(1, -1), origin + match.index + 1, mapText));
       out.append(em);
     } else {
-      out.append(link(token));
+      out.append(link(token, origin + match.index, mapText));
     }
     rest = rest.slice(match.index + token.length);
+    origin += match.index + token.length;
   }
-  if (rest) out.append(rest);
+  if (rest) out.append(mappedText(rest, origin, mapText));
   return out;
 }
 
 /** Links render as their label plus the destination domain, never as anchors
  * that a hostile transcript could disguise. @param {string} token */
-function link(token) {
+function link(token, origin = 0, mapText = null) {
   const [, label, href] = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(token) ?? [];
   const span = document.createElement('span');
-  span.textContent = label;
+  span.append(mappedText(label, origin + 1, mapText));
   let host = '';
   try {
     host = new URL(href).host;

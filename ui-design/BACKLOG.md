@@ -24,16 +24,16 @@ Build, run and verify with the `verifier-web` skill
 | 3 | ~~[Run the UI checks in CI](#3-run-the-ui-checks-in-ci)~~ (done: `web-ui` job) | ci | S | — |
 | 4 | ~~[Check the embedded module graph in a test](#4-check-the-embedded-module-graph-in-a-test)~~ (done) | server | S | — |
 | 5 | ~~[Investigate "Completion report · failed" on read-only answers](#5-investigate-completion-report--failed-on-read-only-answers)~~ (done) | agent | S | — |
-| 6 | [Choose isolation, mode and autonomy for a new agent](#6-choose-isolation-mode-and-autonomy-for-a-new-agent) (isolation done) | server, ui | M | P2 |
-| 7 | [Mark isolated peers in the agent's peer status](#7-mark-isolated-peers-in-the-agents-peer-status) | agent, storage | S | P2 |
-| 8 | [Keep the start queue on the server](#8-keep-the-start-queue-on-the-server) | server, ui | M | P2 |
+| 6 | ~~[Choose isolation, mode and autonomy for a new agent](#6-choose-isolation-mode-and-autonomy-for-a-new-agent)~~ (done) | server, ui | M | — |
+| 7 | ~~[Mark isolated peers in the agent's peer status](#7-mark-isolated-peers-in-the-agents-peer-status)~~ (done) | agent, storage | S | — |
+| 8 | ~~[Keep the start queue on the server](#8-keep-the-start-queue-on-the-server)~~ (done) | server, ui | M | — |
 | 9 | ~~[Quiet reconnect after landing](#9-quiet-reconnect-after-landing)~~ (done) | ui | S | — |
 | 10 | ~~[Tidy landed sessions on Mission control](#10-tidy-landed-sessions-on-mission-control)~~ (done) | ui | S | — |
 | 11 | ~~[Export a session transcript](#11-export-a-session-transcript)~~ (done) | server, ui | S | — |
 | 12 | [Image paste and attachments](#12-image-paste-and-attachments) | server, ui | M | P2 |
-| 13 | [Phone layout](#13-phone-layout) | ui | M | P2 |
-| 14 | [Settings page](#14-settings-page) | server, ui | M | P2 |
-| 15 | [Plan canvas](#15-plan-canvas) (Document view, Start coding and task toggles done) | agent, server, ui | L | P2 |
+| 13 | ~~[Phone layout](#13-phone-layout)~~ (done) | ui | M | — |
+| 14 | ~~[Settings page](#14-settings-page)~~ (done) | server, ui | M | — |
+| 15 | ~~[Plan canvas](#15-plan-canvas)~~ (done) | agent, server, ui | L | — |
 | 16 | [Rewind and fork a session](#16-rewind-and-fork-a-session) | agent, storage, ui | L | P3 |
 | 17 | [Desktop shell: native notifications, tray, hotkey](#17-desktop-shell-native-notifications-tray-hotkey) | desktop | M | P3 |
 | 18 | [Light theme](#18-light-theme) | ui | S | P3 |
@@ -211,14 +211,25 @@ inherited changes ends as completed, not failed.
 
 ## 6. Choose isolation, mode and autonomy for a new agent
 
-**Partly done:** isolation and mode. The form has Auto / Own worktree /
+**Done:** the form has Auto / Own worktree /
 Checkout, carried through the start queue to `POST /sessions/{id}/resume`
 (`isolation`), with pool tests for both forced choices, and Code / Plan,
 which switches a Plan agent with `POST /sessions/{id}/mode` before its
-first message and opens the plan canvas (#15). Still open:
-- **Per-agent autonomy** needs a per-session level in the runtime: today
-  the server shares one `YoloMode` across every session, and a queued agent
-  only holds when the level was raised after queueing.
+first message and opens the plan canvas (#15). Autonomy defaults to Ask and
+offers only levels up to the operator ceiling. Each browser agent has its own
+runtime knob, saved atomically with creation and restored on reload; changing
+one agent never changes another. The console header and command palette edit
+the selected agent through its scoped `/autonomy` endpoint, including during
+a run. The legacy server-wide endpoint still controls sessions that inherit
+its default, while explicit choices remain independent. Lowering the operator
+ceiling clamps live policies and preserves the lower explicit choice.
+Queued agents retain mode, isolation and autonomy; a raised session policy
+holds the entry. The server-owned queue (#8) checks `max_autonomy` again
+before starting and bounds explicit release by the level the user saw.
+Verified across parallel runtimes, scoped tokens,
+reloads, a real queued Plan/worktree start, and desktop/390×844 form and
+palette controls. Rust tests cover isolation, policy separation, cap,
+persistence and bounded admission; Node checks cover requests and queue holds.
 
 **Why:** The New agent form only takes a task, a goal toggle and a model.
 SPEC §5.6 also asks for isolation (own worktree or checkout), plan or coding
@@ -245,6 +256,15 @@ the form round-trips the choices.
 
 ## 7. Mark isolated peers in the agent's peer status
 
+**Done:** runtime attachment records the canonical execution root (migration
+0025), including terminal session rotation and browser/headless resumes.
+Peer context, the `peers` tool and the terminal picker append `(own worktree)`
+only for a separate root. Heartbeats and file edits preserve the marker;
+reattaching in the checkout clears it. Legacy presence stays unmarked.
+Mixed-peer, cache-stability, root-rebinding and real pool tests pass, along
+with the full Rust suite and strict clippy. The live TUI regression
+`e2e/cases/38_peer_worktrees.sh` verifies the aligned picker rows.
+
 **Why:** Each agent sees the other sessions in its project
 ("### Other bonsai sessions in this project") and is told to avoid
 duplicating claimed work. It cannot tell which peers edit the checkout and
@@ -268,6 +288,25 @@ matters at merge time.
 worktree peers.
 
 ## 8. Keep the start queue on the server
+
+**Done:** the pool supervises a durable FIFO queue, independent of browser
+connections. Migration 0024 stores the complete first-message intent, goal,
+model selection, mode, isolation, approval bound and private authorization
+reference. Scoped session lists project the same queue to every tab;
+POST/DELETE endpoints admit, confirm and remove exact entries idempotently.
+The worker reuses normal runtime construction, worktree placement, ownership
+and permissions; expired/revoked access, increased autonomy, altered sessions
+or start failures hold the entry. Restarts require explicit confirmation,
+and durable command IDs prevent replay of an already admitted first message.
+The UI no longer owns a pump or a sessionStorage queue; queued consoles show
+the request preview and held reason, with editing disabled.
+
+Verified with client-free parallel-pool execution, cancellation/replacement,
+scope filtering, authorization and policy changes, shutdown/restart recovery
+and crash deduplication tests. The full Rust suite, strict clippy, migration
+guards and 20 UI checks pass. Live browser checks confirmed the same queue
+in two tabs, phone removal, a queued Plan/worktree start after closing its
+original tab, and explicit restart confirmation with its request preserved.
 
 **Why:** Queued agents ("starts when a slot frees up") live in the tab's
 `sessionStorage`. The page's pump (`pumpQueue` in `app.js`) starts them.
@@ -374,6 +413,15 @@ that records it, and the UI shows the thumbnail.
 
 ## 13. Phone layout
 
+**Done:** below 600 px, Mission control becomes a Needs you / Running /
+Recent list and New agent folds into a disclosure. The console has a compact
+run header, a sticky steering composer with Stop, and touch-sized approvals.
+Model and autonomy choices remain in the command palette. Verified against
+the isolated mock server at 390×844: approvals, sending, Stop, no horizontal
+overflow, 44 px minimum controls (48 px primary approvals), and draft
+preservation when switching to and from desktop. `checks/phone.mjs` covers
+grouping, retained session states, older agents and header context.
+
 **Why:** SPEC §5.5: answer and steer away from the desk. There are
 breakpoints at 1,100 and 760 px, but no phone layout: no 44 px targets,
 and Mission control is still a board.
@@ -393,6 +441,17 @@ mockup is `ui-design/mockups/e-mobile.png`.
 Every control is reachable and at least 44 px.
 
 ## 14. Settings page
+
+**Done:** `/settings` deep-links, with header and palette navigation. For
+the single-workspace server it shows the canonical project's path, persisted
+trust, last activity and session count; read-only agent limits and idle policy;
+browser-local notification choices by event kind and display density; and the
+Bonsai/API versions. `GET /about` requires workspace-wide read scope and never
+loads a runtime or changes policy. Credentials stay in the TUI. Background
+alerts use the session list's question count and latest completion status.
+Verified on desktop and at 390×844, including preference changes, Back/Forward
+during a run and 44 px controls. Node checks cover routing and preferences;
+server tests cover scope, trust, metadata and refusal to mutate settings.
 
 **Why:** SPEC §5.7. The agent limit (`--agents`), notification choices and
 project trust state are only visible from the CLI or scattered in the UI.
@@ -414,7 +473,7 @@ missing).
 
 ## 15. Plan canvas
 
-**Partly done:** `POST /sessions/{id}/mode` (coding / planning) and
+**Done:** `POST /sessions/{id}/mode` (coding / planning) and
 `POST /sessions/{id}/start` (the TUI's `/start`, whole plan or one phase);
 `/s/<id>/plan` shows the Document view live from `plan` events: outline
 with the part being drafted, phases and tasks, open questions, findings,
@@ -423,9 +482,35 @@ The New agent form starts a Plan agent; the palette opens the canvas,
 switches agents and starts. Task checkboxes toggle through
 `POST /sessions/{id}/plan/tasks` (by position, revision-checked, saved).
 The mode is kept with the session and comes back on reload.
-Still open:
-- Save and Saved plans (the `/plans` library) have no API yet.
-- Board, Graph (G9) and selection comments (G10), as below.
+Save freezes the displayed revision in the existing plan library; re-saving
+updates its linked entry. `/plans[/<id>]` offers filtering, pagination,
+snapshot preview and Markdown export. Opening a snapshot creates an unloaded
+planning session with no previous conversation; Start coding is explicit and
+marks the library entry started. Library access is scoped to the canonical
+workspace and needs workspace-wide read/control tokens. The canvas also has
+a visible planner Send button and keeps drafts per session.
+Selection comments (G10) bind to the exact source range and revision, with
+“Revise section” and “Add as finding” sent through the read-only planner.
+Pending comments stay with their session and survive a stale revision so the
+user can select the current text without retyping. Section Comment buttons
+provide keyboard/touch access; associated section findings can focus the
+document. The API rejects spoofed quotes, stale ranges and busy sessions,
+and accepted retries reuse the original run.
+Board projects phases as columns; Graph shows dependency arrows grouped by
+phase. Both share Document's tasks and revision-checked status changes
+(todo, in progress, done), and task labels focus the corresponding Document
+row. The model now stores stable task IDs, file metadata and dependency IDs
+(G9); invalid references and cycles fail atomically, deleting a task removes
+its incoming references, and older checklists retain their original wire
+shape with no invented edges. Rich metadata survives active-session storage,
+saved snapshots, reopening and Markdown export; the terminal canvas renders
+in-progress state, files and dependencies too.
+Verified on desktop and at 390×844: keyboard view tabs, task inspection,
+status synchronization, server restart, saved-plan preview/export/reopening,
+44 px touch controls and the vertically scrolling phone canvas/planner.
+Node checks cover layout and request payloads; Rust tests cover validation,
+compatibility, persistence and the revision-checked API; the isolated TUI
+regression (`e2e/cases/37_plan_graph.sh`) verifies rendering and resume.
 
 **Why:** SPEC §5.4. The plan agent and the plan model exist (`src/plan.rs`,
 `plan` events are already published), but the browser cannot see or shape a
@@ -435,9 +520,8 @@ plan.
 - Start with a read-only Document view rendered from `plan` events, plus
   "Start coding →" (the TUI's `/start`).
 - Then add task-status toggles.
-- Board and Graph views need task dependencies in the plan model first (gap
-  G9).
-- Selection comments need structured planner input (gap G10).
+- Board and Graph use stable dependencies in the plan model (G9, implemented).
+- Selection comments use structured planner input (G10, implemented).
 
 **Where:**
 - `src/plan.rs`.

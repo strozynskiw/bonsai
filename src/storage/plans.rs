@@ -41,6 +41,64 @@ impl Storage {
         plan: &PlanDoc,
         branch: Option<&str>,
     ) -> Result<SavedPlanSummary> {
+        let mut tx = self.begin_write().await?;
+        let plan_id = self
+            .write_saved_plan(&mut tx, current_session_id, saved_plan_id, plan, branch)
+            .await?;
+        tx.commit().await.context("Failed to commit saved plan")?;
+        self.saved_plan_summary(plan_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Saved plan #{plan_id} was not found"))
+    }
+
+    /// Save a canvas and its library link together, so re-saving after a
+    /// reload updates the same entry.
+    ///
+    /// # Errors
+    /// Fails if the session or linked plan is missing, belongs to another
+    /// project, or cannot be persisted.
+    pub(crate) async fn save_session_plan_to_library(
+        &self,
+        session_id: SessionId,
+        plan: &PlanDoc,
+    ) -> Result<SavedPlanSummary> {
+        let mut tx = self.begin_write().await?;
+        let saved: Option<i64> =
+            sqlx::query_scalar("SELECT source_plan_id FROM sessions WHERE id = ?")
+                .bind(session_id.as_i64())
+                .fetch_one(&mut *tx)
+                .await?;
+        let plan_id = self
+            .write_saved_plan(
+                &mut tx,
+                session_id,
+                saved.map(SavedPlanId::from_raw),
+                plan,
+                None,
+            )
+            .await?;
+        sqlx::query("UPDATE sessions SET source_plan_id = ? WHERE id = ?")
+            .bind(plan_id.as_i64())
+            .bind(session_id.as_i64())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit()
+            .await
+            .context("Failed to commit saved session plan")?;
+        self.saved_plan_summary(plan_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Saved plan #{plan_id} was not found"))
+    }
+
+    async fn write_saved_plan(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        current_session_id: SessionId,
+        saved_plan_id: Option<SavedPlanId>,
+        plan: &PlanDoc,
+        branch: Option<&str>,
+    ) -> Result<SavedPlanId> {
+        plan.validate_task_graph()?;
         let now = now_ms();
         let doc_json = serde_json::to_string(plan).context("Failed to serialize plan snapshot")?;
         let section_count = plan.sections.len() as i64;
@@ -58,7 +116,7 @@ impl Storage {
                     UPDATE saved_plans
                     SET title = ?, branch = ?, saved_at_ms = ?, updated_at_ms = ?,
                         section_count = ?, task_count = ?, doc_json = ?
-                    WHERE id = ?
+                    WHERE id = ? AND project_id = (SELECT project_id FROM sessions WHERE id = ?)
                     "#,
                 )
                 .bind(&plan.title)
@@ -69,7 +127,8 @@ impl Storage {
                 .bind(task_count)
                 .bind(&doc_json)
                 .bind(plan_id.as_i64())
-                .execute(&self.pool)
+                .bind(current_session_id.as_i64())
+                .execute(&mut **tx)
                 .await
                 .with_context(|| format!("Failed to update saved plan #{plan_id}"))?;
                 if result.rows_affected() == 0 {
@@ -101,7 +160,7 @@ impl Storage {
                 .bind(task_count)
                 .bind(&doc_json)
                 .bind(current_session_id.as_i64())
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut **tx)
                 .await
                 .context("Failed to save plan to the library")?
                 .ok_or_else(|| {
@@ -111,9 +170,43 @@ impl Storage {
             }
         };
 
-        self.saved_plan_summary(plan_id)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("Saved plan #{plan_id} was not found"))
+        Ok(plan_id)
+    }
+
+    /// Initialize a fresh session with a saved plan and no conversation.
+    /// The plan and its library link are committed together; no model runs.
+    ///
+    /// # Errors
+    /// Fails if the new session and saved plan belong to different projects,
+    /// the session has already been used, or storage cannot be written.
+    pub(crate) async fn initialize_saved_plan_session(
+        &self,
+        session_id: SessionId,
+        saved: &SavedPlanSnapshot,
+    ) -> Result<()> {
+        let mut tx = self.begin_write().await?;
+        let result = sqlx::query(
+            "UPDATE sessions SET source_plan_id = ?, agent_mode = 'planning', summary = ?
+             WHERE id = ? AND project_id = (SELECT project_id FROM saved_plans WHERE id = ?)
+               AND NOT EXISTS (SELECT 1 FROM transcript_blocks WHERE session_id = sessions.id)
+               AND NOT EXISTS (SELECT 1 FROM plans WHERE session_id = sessions.id)",
+        )
+        .bind(saved.summary.id.as_i64())
+        .bind(&saved.plan.title)
+        .bind(session_id.as_i64())
+        .bind(saved.summary.id.as_i64())
+        .execute(&mut *tx)
+        .await?;
+        anyhow::ensure!(
+            result.rows_affected() == 1,
+            "Saved plan requires a fresh session in its own project"
+        );
+        self.replace_plan_snapshot_in_tx(&mut tx, session_id, &saved.plan, now_ms())
+            .await?;
+        tx.commit()
+            .await
+            .context("Failed to initialize saved plan session")?;
+        Ok(())
     }
 
     pub async fn saved_plans_for_project(
@@ -121,19 +214,51 @@ impl Storage {
         project_path: &Path,
         limit: i64,
     ) -> Result<Vec<SavedPlanSummary>> {
+        self.saved_plan_page(project_path, limit, 0).await
+    }
+
+    /// A bounded page of the workspace's saved plans, newest saves first.
+    ///
+    /// # Errors
+    /// Fails when library metadata cannot be read.
+    pub(crate) async fn saved_plan_page(
+        &self,
+        project_path: &Path,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<SavedPlanSummary>> {
         let project_path = canonical_project_path(project_path);
         let query = saved_plan_summary_query(
             "projects.path = ?",
-            "ORDER BY saved_plans.saved_at_ms DESC, saved_plans.updated_at_ms DESC\n            LIMIT ?",
+            "ORDER BY saved_plans.saved_at_ms DESC, saved_plans.id DESC LIMIT ? OFFSET ?",
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(query))
             .bind(project_path)
             .bind(limit.max(1))
+            .bind(offset.max(0))
             .fetch_all(&self.pool)
             .await
             .context("Failed to list saved plans")?;
 
         rows.into_iter().map(saved_plan_summary_from_row).collect()
+    }
+
+    /// Read a snapshot only after its owning workspace has been checked.
+    ///
+    /// # Errors
+    /// Fails when metadata or a snapshot in this workspace cannot be read.
+    pub(crate) async fn saved_plan_for_project(
+        &self,
+        project_path: &Path,
+        plan_id: SavedPlanId,
+    ) -> Result<Option<SavedPlanSnapshot>> {
+        let Some(summary) = self.saved_plan_summary(plan_id).await? else {
+            return Ok(None);
+        };
+        if summary.project_path != canonical_project_path(project_path) {
+            return Ok(None);
+        }
+        self.load_saved_plan(plan_id).await
     }
 
     pub async fn load_saved_plan(&self, plan_id: SavedPlanId) -> Result<Option<SavedPlanSnapshot>> {
@@ -145,8 +270,10 @@ impl Storage {
             .fetch_one(&self.pool)
             .await
             .with_context(|| format!("Failed to load saved plan #{plan_id} content"))?;
-        let plan = serde_json::from_str(&doc_json)
+        let plan: PlanDoc = serde_json::from_str(&doc_json)
             .with_context(|| format!("Failed to parse saved plan #{plan_id} snapshot"))?;
+        plan.validate_task_graph()
+            .context("Invalid saved plan task graph")?;
         Ok(Some(SavedPlanSnapshot { summary, plan }))
     }
 
@@ -292,7 +419,7 @@ impl Storage {
                     format!("Failed to load plan questions for session {session_id}")
                 })?;
         let task_rows = sqlx::query(
-            "SELECT text, done, phase_seq FROM plan_tasks WHERE session_id = ? ORDER BY seq",
+            "SELECT text, done, phase_seq, details_json FROM plan_tasks WHERE session_id = ? ORDER BY seq",
         )
         .bind(session_id.as_i64())
         .fetch_all(&self.pool)
@@ -326,10 +453,14 @@ impl Storage {
         // out-of-range index from a corrupt row) stays a flat, unphased task.
         let mut tasks = Vec::new();
         for row in task_rows {
-            let task = crate::plan::PlanTask {
-                text: row.try_get("text")?,
-                done: row.try_get::<i64, _>("done")? != 0,
-            };
+            let mut details: serde_json::Value =
+                serde_json::from_str(&row.try_get::<String, _>("details_json")?)
+                    .context("Failed to parse stored task details")?;
+            anyhow::ensure!(details.is_object(), "Stored task details must be an object");
+            details["text"] = serde_json::json!(row.try_get::<String, _>("text")?);
+            details["done"] = serde_json::json!(row.try_get::<i64, _>("done")? != 0);
+            let task: crate::plan::PlanTask =
+                serde_json::from_value(details).context("Failed to decode stored task details")?;
             match row.try_get::<Option<i64>, _>("phase_seq")? {
                 Some(phase_seq) if (phase_seq as usize) < phases.len() => {
                     phases[phase_seq as usize].tasks.push(task);
@@ -366,7 +497,7 @@ impl Storage {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        Ok(PlanDoc {
+        let plan = PlanDoc {
             title: plan_row.try_get("title")?,
             sections: section_rows
                 .into_iter()
@@ -385,7 +516,10 @@ impl Storage {
             phases,
             findings,
             revision: plan_row.try_get::<i64, _>("revision")?.max(0) as u64,
-        })
+        };
+        plan.validate_task_graph()
+            .context("Invalid stored plan task graph")?;
+        Ok(plan)
     }
 }
 
@@ -427,6 +561,7 @@ async fn replace_plan_rows(
     session_id: i64,
     plan: &PlanDoc,
 ) -> Result<()> {
+    plan.validate_task_graph()?;
     sqlx::query("DELETE FROM plan_sections WHERE session_id = ?")
         .bind(session_id)
         .execute(&mut **tx)
@@ -520,13 +655,14 @@ async fn insert_plan_task(
     phase_seq: Option<i64>,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO plan_tasks (session_id, seq, text, done, phase_seq) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO plan_tasks (session_id, seq, text, done, phase_seq, details_json) VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(session_id)
     .bind(seq)
     .bind(&task.text)
-    .bind(if task.done { 1_i64 } else { 0_i64 })
+    .bind(if task.is_done() { 1_i64 } else { 0_i64 })
     .bind(phase_seq)
+    .bind(serde_json::to_string(task).context("Failed to encode task details")?)
     .execute(&mut **tx)
     .await?;
     Ok(())

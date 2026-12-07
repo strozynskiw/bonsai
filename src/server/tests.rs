@@ -229,6 +229,7 @@ impl Fixture {
                 session,
                 budget,
                 autonomy: crate::yolo::YoloMode::new(),
+                autonomy_scope: super::controller::AutonomyScope::PerSession,
                 trust,
             },
             builds: AtomicUsize::new(0),

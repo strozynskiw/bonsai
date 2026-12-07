@@ -942,6 +942,12 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         }) {
             self.agent.note_completion_action();
         }
+        if tool_execution.tool_observations.iter().any(|observation| {
+            observation.status == crate::output::ToolExecutionStatus::Succeeded
+                && observation.mutates_plan
+        }) {
+            self.agent.completion.plan_mutated = true;
+        }
         if tool_execution
             .tool_observations
             .iter()
@@ -1275,6 +1281,7 @@ mod tests {
                 signature: "read:{}".to_string(),
                 tool_name: "read".to_string(),
                 resolves_plan_finding: false,
+                mutates_plan: false,
                 status: crate::output::ToolExecutionStatus::Succeeded,
                 makes_progress: false,
                 progress_reason: None,

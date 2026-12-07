@@ -31,6 +31,8 @@ const MAX_ROWS = 60;
  *   openPlan?: () => void,
  *   setMode?: (mode: 'coding'|'planning') => void,
  *   startPlan?: (phase: number|null) => void,
+ *   settings?: () => void,
+ *   library?: () => void, savePlan?: () => void,
  * }} act
  * @returns {Command[]}
  */
@@ -80,6 +82,7 @@ export function buildCommands(ctx, act) {
   // starting from the plan only while the session is idle and writable.
   if (s && act.openPlan) {
     commands.push({ id: 'plan-open', group: 'Plan', label: 'Open plan canvas', detail: s.hasPlan ? '' : 'no plan yet', keywords: 'plan document outline', run: act.openPlan });
+    if (s.canSavePlan && act.savePlan) commands.push({ id: 'plan-save', group: 'Plan', label: 'Save plan', detail: 'freeze this revision', keywords: 'library snapshot keep', run: act.savePlan });
     if (!s.readOnly && !s.running && act.setMode) {
       if (s.mode === 'planning') {
         commands.push({ id: 'mode-coding', group: 'Plan', label: 'Switch to the coding agent', detail: 'keeps the conversation', keywords: 'code mode persona', run: () => act.setMode('coding') });
@@ -99,6 +102,8 @@ export function buildCommands(ctx, act) {
     );
   }
   commands.push({ id: 'new', group: 'Session', label: 'New agent', keywords: 'session create start spawn', run: act.newSession });
+  if (act.settings) commands.push({ id: 'settings', group: 'Go to', label: 'Settings', detail: 'workspace and preferences', keywords: 'notifications appearance density trust limits versions', run: act.settings });
+  if (act.library) commands.push({ id: 'plans', group: 'Go to', label: 'Saved plans', detail: 'plan library', keywords: 'plans saved load snapshot', run: act.library });
   if (s) commands.push({ id: 'home', group: 'Go to', label: 'Mission control', detail: 'g m', keywords: 'home board agents', run: act.home });
   if (ctx.autonomy && ctx.autonomy.levels.length > 1) {
     for (const level of ctx.autonomy.levels) {

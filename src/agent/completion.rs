@@ -62,6 +62,7 @@ pub(crate) enum CompletionEffectRequirement {
     None,
     AnyAction,
     WorkspaceMutation,
+    PlanMutation,
 }
 
 /// Structured contract inferred or explicitly installed for one task.
@@ -84,6 +85,14 @@ impl Default for TaskCompletionContract {
 }
 
 impl TaskCompletionContract {
+    /// A structured canvas action requires a successful plan mutation tool.
+    pub(crate) const fn plan_action() -> Self {
+        Self {
+            effect: CompletionEffectRequirement::PlanMutation,
+            ..Self::action()
+        }
+    }
+
     pub(crate) const fn informational() -> Self {
         Self {
             intent: TaskIntent::Informational,
@@ -372,6 +381,10 @@ impl TaskCompletionContract {
             | (_, CompletionEffectRequirement::WorkspaceMutation) => {
                 CompletionEffectRequirement::WorkspaceMutation
             }
+            (CompletionEffectRequirement::PlanMutation, _)
+            | (_, CompletionEffectRequirement::PlanMutation) => {
+                CompletionEffectRequirement::PlanMutation
+            }
             (CompletionEffectRequirement::AnyAction, _)
             | (_, CompletionEffectRequirement::AnyAction) => CompletionEffectRequirement::AnyAction,
             _ => CompletionEffectRequirement::None,
@@ -462,6 +475,10 @@ pub(crate) struct CompletionPendingEvidence {
     pub(crate) external_waits: usize,
 }
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 /// Canonical observed state used for one completion decision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CompletionDecisionEvidence {
@@ -469,6 +486,8 @@ pub(crate) struct CompletionDecisionEvidence {
     pub(crate) todos: CompletionTodoEvidence,
     pub(crate) action_observed: bool,
     pub(crate) workspace_mutated: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) plan_mutated: bool,
     pub(crate) mutation_declared_unnecessary: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) permission_denials: Vec<String>,
@@ -487,6 +506,7 @@ pub enum CompletionGap {
     InProgressTodos(usize),
     RequestedActionMissing,
     WorkspaceMutationMissing,
+    PlanMutationMissing,
     PermissionDenied(String),
     VerificationMissing,
     VerificationStale,
@@ -513,6 +533,7 @@ impl CompletionGap {
             Self::WorkspaceMutationMissing => {
                 "requested workspace mutation not observed or declared unnecessary".to_string()
             }
+            Self::PlanMutationMissing => "requested plan change not observed".to_string(),
             Self::PermissionDenied(subject) => format!("permission denied by user for {subject}"),
             Self::VerificationMissing => "required verification is missing".to_string(),
             Self::VerificationStale => "verification is stale".to_string(),
@@ -735,6 +756,7 @@ pub(super) struct CompletionGuardState {
     review_baseline: usize,
     action_observed: bool,
     workspace_mutated: bool,
+    pub(super) plan_mutated: bool,
     permission_denials: Vec<String>,
     /// Set only for mutations a configured or observed check can observe.
     verification_relevant_mutation: bool,
@@ -1170,6 +1192,7 @@ impl Agent {
             todos,
             action_observed: self.completion.action_observed,
             workspace_mutated: self.completion.workspace_mutated,
+            plan_mutated: self.completion.plan_mutated,
             mutation_declared_unnecessary: signals.mutation_unnecessary,
             permission_denials: self.completion.permission_denials.clone(),
             pending_work_started: self.completion.pending_work_started,
@@ -1400,8 +1423,12 @@ fn completion_gaps(evidence: &CompletionDecisionEvidence) -> Vec<CompletionGap> 
         {
             gaps.push(CompletionGap::WorkspaceMutationMissing);
         }
-        CompletionEffectRequirement::AnyAction | CompletionEffectRequirement::WorkspaceMutation => {
+        CompletionEffectRequirement::PlanMutation if !evidence.plan_mutated => {
+            gaps.push(CompletionGap::PlanMutationMissing);
         }
+        CompletionEffectRequirement::AnyAction
+        | CompletionEffectRequirement::WorkspaceMutation
+        | CompletionEffectRequirement::PlanMutation => {}
     }
     push_check_gap(&mut gaps, &evidence.verification, true);
     push_check_gap(&mut gaps, &evidence.review, false);
@@ -1863,6 +1890,7 @@ mod tests {
             todos: CompletionTodoEvidence::default(),
             action_observed: false,
             workspace_mutated: false,
+            plan_mutated: false,
             mutation_declared_unnecessary: false,
             permission_denials: Vec::new(),
             pending_work_started: false,
@@ -1870,6 +1898,36 @@ mod tests {
             review: CompletionCheckEvidence::NotRequired,
             pending: CompletionPendingEvidence::default(),
         }
+    }
+
+    #[test]
+    fn plan_actions_require_plan_evidence_and_preserve_workspace_requirements() {
+        let mut plan = evidence(TaskCompletionContract::plan_action());
+        plan.action_observed = true;
+        assert_eq!(
+            completion_gaps(&plan),
+            vec![CompletionGap::PlanMutationMissing]
+        );
+        plan.plan_mutated = true;
+        assert!(completion_gaps(&plan).is_empty());
+        let mut coding = evidence(TaskCompletionContract::workspace_action());
+        coding.plan_mutated = true;
+        assert_eq!(
+            completion_gaps(&coding),
+            vec![CompletionGap::WorkspaceMutationMissing]
+        );
+        assert_eq!(
+            TaskCompletionContract::action()
+                .merge(TaskCompletionContract::plan_action())
+                .effect,
+            CompletionEffectRequirement::PlanMutation
+        );
+        assert_eq!(
+            TaskCompletionContract::workspace_action()
+                .merge(TaskCompletionContract::plan_action())
+                .effect,
+            CompletionEffectRequirement::WorkspaceMutation
+        );
     }
 
     #[test]

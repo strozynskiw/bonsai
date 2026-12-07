@@ -3,6 +3,54 @@ use crate::agent::{InspectionBatchClass, RetryBackoff};
 use crate::review::capture_review_baseline;
 use std::path::PathBuf;
 
+#[tokio::test]
+async fn structured_plan_actions_complete_on_a_real_finding_without_workspace_edits() {
+    let fixture = TestFixture::new();
+    let plan = Arc::new(Mutex::new(crate::plan::PlanDoc::default()));
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(crate::tool::plan::PlanFindingsTool::new(
+        plan.clone(),
+    )));
+    let provider = MockProvider::new(vec![
+        Ok(StreamedResponse {
+            tool_calls: vec![test_tool_call(
+                "finding",
+                "plan_findings",
+                r#"{"operation":"add","severity":"minor","issue":"Missing cancellation","required_fix":"Document the cancellation path"}"#,
+            )],
+            terminal: crate::provider::StreamTerminal::Completed(
+                crate::provider::FinishReason::Stop,
+            ),
+            ..Default::default()
+        }),
+        finished_response("The finding is recorded."),
+    ]);
+    let mut agent = Agent::new(
+        Box::new(provider),
+        empty_registry(),
+        Arc::new(tools),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    agent.set_mode(AgentMode::Planning);
+    let mut input =
+        crate::agent::UserInput::from_text("Record this cancellation concern as a plan finding");
+    input.completion_contract = Some(super::super::TaskCompletionContract::plan_action());
+    let result = agent
+        .run_input(input, CancellationToken::new(), Arc::new(StdoutSink))
+        .await
+        .unwrap();
+    assert!(matches!(result, AgentRunResult::Completed(_)), "{result:?}");
+    assert_eq!(plan.lock().await.findings.len(), 1);
+    let trace = agent.completion_guard_trace().unwrap();
+    let evidence = &trace.attempts.last().unwrap().evidence;
+    assert!(evidence.plan_mutated);
+    assert!(!evidence.workspace_mutated);
+    assert!(trace.attempts.last().unwrap().gaps.is_empty());
+}
+
 struct DeltaProvider {
     content: &'static str,
     diagnostics: std::sync::Mutex<Option<crate::provider::ProviderRequestDiagnostics>>,

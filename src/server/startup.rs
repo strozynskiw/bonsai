@@ -54,7 +54,8 @@ fn open_browser(url: &str) -> Result<()> {
 async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
     config.validate()?;
     let owner = workspace_owner(storage.home_dir(), root)?;
-    let (factory, selection) = prepare_runtime(root, &storage).await?;
+    let (mut factory, selection) = prepare_runtime(root, &storage).await?;
+    factory.autonomy_scope = super::controller::AutonomyScope::PerSession;
     let autonomy = factory.autonomy.clone();
     let models = super::models::model_groups(&factory);
     let pool = Arc::new(super::pool::AgentPool::new(
@@ -63,6 +64,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
         Arc::new(factory),
         config.agents,
     )?);
+    pool.start_queue(autonomy.clone()).await?;
     let listener = std::net::TcpListener::bind(config.bind)?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
@@ -115,7 +117,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
         config: config.clone(),
         host: address.to_string(),
         epoch: super::auth::random_id()?,
-        mutations: tokio::sync::Mutex::new(()),
+        mutations: pool.commands.clone(),
         streams: Arc::new(tokio::sync::Semaphore::new(8)),
         requests: Arc::new(tokio::sync::Semaphore::new(32)),
         rate: std::sync::Mutex::new((std::time::Instant::now(), 0)),
@@ -209,14 +211,15 @@ pub(crate) async fn prepare_runtime(
         session,
         budget: storage.run_budget().await?,
         autonomy: crate::yolo::YoloMode::with_level(SURFACE_APPROVAL_LEVEL),
+        autonomy_scope: super::controller::AutonomyScope::Shared,
         trust,
     };
     startup.record("ready");
     Ok((factory, selection))
 }
 
-/// The only autonomy level an out-of-process surface runs at. Clients answer
-/// prompts; they never choose how many prompts there are.
+/// Initial autonomy for out-of-process surfaces. HTTP and ACP can subsequently
+/// select a level within the operator's saved ceiling; neither grants trust.
 pub(crate) const SURFACE_APPROVAL_LEVEL: crate::tool::ApprovalLevel =
     crate::tool::ApprovalLevel::Ask;
 

@@ -46,11 +46,11 @@ cmd_dev() {
     # `bonsai ui` in a debug build rebuilds desktop/ and runs it in the
     # foreground against this debug CLI; Ctrl+C quits it and its servers.
     cd "$folder"
-    exec cargo run --manifest-path "$REPO/Cargo.toml" -- ui
+    exec cargo run --locked --manifest-path "$REPO/Cargo.toml" -- ui
   fi
   say "Building the CLI and the app (profile fast)"
-  cargo build --profile fast --manifest-path "$REPO/Cargo.toml"
-  cargo build --profile fast --manifest-path "$REPO/desktop/Cargo.toml"
+  cargo build --locked --profile fast --manifest-path "$REPO/Cargo.toml"
+  cargo build --locked --profile fast --manifest-path "$REPO/desktop/Cargo.toml"
   # Run the app in the foreground on this CLI. BONSAI_DESKTOP_DEV keeps a
   # running installed app from taking the launch over.
   cd "$folder"
@@ -64,7 +64,7 @@ cmd_web() {
   local folder="${1:-.}"
   [[ -d "$folder" ]] || die "no folder $folder"
   cd "$folder"
-  exec cargo run --profile "$profile" --manifest-path "$REPO/Cargo.toml" -- web
+  exec cargo run --locked --profile "$profile" --manifest-path "$REPO/Cargo.toml" -- web
 }
 
 install_cli() {

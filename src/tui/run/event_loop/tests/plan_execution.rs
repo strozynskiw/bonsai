@@ -69,7 +69,7 @@ async fn maybe_advance_plan_phase_continues_to_next_phase() {
         plan_store.lock().await.phases[0]
             .tasks
             .iter()
-            .all(|t| t.done),
+            .all(|t| t.is_done()),
         "the finished phase is marked done"
     );
     let todos = todo_store.lock().await.todos().to_vec();
@@ -125,7 +125,7 @@ async fn maybe_advance_plan_phase_halts_without_advancing() {
         plan_store.lock().await.phases[0]
             .tasks
             .iter()
-            .all(|t| !t.done),
+            .all(|t| !t.is_done()),
         "halt leaves the phase resumable"
     );
 }
@@ -167,7 +167,7 @@ async fn maybe_advance_plan_phase_completes_after_final_phase() {
         plan_store.lock().await.phases[0]
             .tasks
             .iter()
-            .all(|t| t.done)
+            .all(|t| t.is_done())
     );
     assert!(
         app.transcript.is_empty(),
