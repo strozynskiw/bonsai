@@ -93,3 +93,18 @@ console.log('mission hold checks passed');
   assert.deepEqual(today, { agents: 2, cost_micros: 410000, unpriced: 1 });
   assert.deepEqual(todayUsage([s(2, { updated_at_ms: noon, cost_micros: null })], noon), { agents: 1, cost_micros: null, unpriced: 1 });
 }
+
+// New agent isolation (BACKLOG #6): auto sends nothing; the forced choices
+// reach the resume call, and a queued entry keeps its choice.
+{
+  const { ISOLATIONS, resumeOptions } = await import(`${dir}/mission.js`);
+  assert.deepEqual(ISOLATIONS.map(([value]) => value), ['auto', 'worktree', 'checkout']);
+  assert.deepEqual(resumeOptions('auto'), {});
+  assert.deepEqual(resumeOptions(undefined), {});
+  assert.deepEqual(resumeOptions('worktree'), { isolation: 'worktree' });
+  assert.deepEqual(resumeOptions('checkout'), { isolation: 'checkout' });
+  assert.deepEqual(resumeOptions('container'), {});
+  const entry = { id: 9, text: 't', goal: false, queued_at_ms: 1, level: 'ask', isolation: 'worktree' };
+  assert.equal(nextToStart([], [entry], 'ask', 2)?.isolation, 'worktree');
+  console.log('isolation ok');
+}

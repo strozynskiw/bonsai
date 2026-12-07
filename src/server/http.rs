@@ -462,6 +462,7 @@ struct Resume {
 #[serde(rename_all = "snake_case")]
 enum ResumeIsolation {
     Worktree,
+    Checkout,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -930,14 +931,10 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             if *op == "interrupt" && input.isolation.is_some() {
                 return Err(Failure(StatusCode::BAD_REQUEST, "invalid_json"));
             }
-            let isolation = match input.isolation {
-                Some(ResumeIsolation::Worktree) => super::pool::Isolation::Worktree,
-                None => super::pool::Isolation::Auto,
-            };
-            let content = if isolation == super::pool::Isolation::Worktree {
-                "worktree"
-            } else {
-                ""
+            let (isolation, content) = match input.isolation {
+                Some(ResumeIsolation::Worktree) => (super::pool::Isolation::Worktree, "worktree"),
+                Some(ResumeIsolation::Checkout) => (super::pool::Isolation::Checkout, "checkout"),
+                None => (super::pool::Isolation::Auto, ""),
             };
             authorize(api, id, "control", Some(session)).await?;
             if let Some(r) = prior(api, op, session, &input.request_id, content).await? {

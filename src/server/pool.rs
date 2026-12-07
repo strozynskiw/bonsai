@@ -94,9 +94,11 @@ pub(crate) enum Isolation {
     /// The checkout when it is free; a worktree for a fresh session when it
     /// is not; otherwise wait for the checkout.
     Auto,
-    /// Its own new worktree, snapshotting the checkout as it is now. The
-    /// user's explicit choice for a session that has run in the checkout.
+    /// Its own new worktree, snapshotting the checkout as it is now, even
+    /// when the checkout is free. The user's explicit choice.
     Worktree,
+    /// The checkout only: wait for it rather than take a worktree.
+    Checkout,
 }
 
 /// Where a session about to load will run.
@@ -339,6 +341,7 @@ impl AgentPool {
         if isolation == Isolation::Worktree {
             return Ok(Placement::NewWorktree);
         }
+        let may_isolate = isolation == Isolation::Auto;
         let holder = self
             .slots()
             .iter()
@@ -351,7 +354,7 @@ impl AgentPool {
             self.forget(holder).await;
             return Ok(Placement::Checkout);
         }
-        if self.is_fresh(id).await? {
+        if may_isolate && self.is_fresh(id).await? {
             Ok(Placement::NewWorktree)
         } else {
             Err(PoolError::CheckoutBusy)

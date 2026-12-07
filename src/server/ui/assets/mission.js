@@ -102,6 +102,25 @@ export function nextToStart(sessions, queue, level, limit = 1) {
   return isHeld(oldest, level) ? null : oldest;
 }
 
+/**
+ * Where a new agent runs (SPEC §5.6). `auto` is the server's default: the
+ * checkout when it is free, its own worktree when another agent works there.
+ */
+export const ISOLATIONS = /** @type {const} */ ([
+  ['auto', 'Auto', 'The checkout when it is free, otherwise its own worktree'],
+  ['worktree', 'Own worktree', 'Always its own Git worktree; you merge, keep or discard its changes'],
+  ['checkout', 'Checkout', 'Always the checkout; it waits while another agent works there'],
+]);
+
+/**
+ * The resume options for an isolation choice; `auto` sends none.
+ * @param {string|undefined} isolation
+ * @returns {{isolation?: 'worktree'|'checkout'}}
+ */
+export function resumeOptions(isolation) {
+  return isolation === 'worktree' || isolation === 'checkout' ? { isolation } : {};
+}
+
 /** Drops queue entries whose session no longer exists or already ran. */
 export function pruneQueue(queue, sessions) {
   const known = new Map(sessions.map((summary) => [summary.id, summary]));
@@ -232,6 +251,19 @@ export class MissionView {
     goal.id = 'spawn-goal';
     goalLabel.append(goal, el('span', '', 'Keep working until done'));
     goalLabel.title = 'Sets this as the session goal: the agent keeps going across runs until it is complete, blocked or out of budget.';
+    const isolation = /** @type {HTMLSelectElement} */ (el('select', 'spawn-isolation'));
+    isolation.setAttribute('aria-label', 'Where it runs');
+    for (const [value, label, title] of ISOLATIONS) {
+      const option = /** @type {HTMLOptionElement} */ (el('option', '', label));
+      option.value = value;
+      option.title = title;
+      isolation.append(option);
+    }
+    const describe = () => {
+      isolation.title = ISOLATIONS.find(([value]) => value === isolation.value)?.[2] ?? '';
+    };
+    isolation.addEventListener('change', describe);
+    describe();
     const model = /** @type {HTMLSelectElement} */ (el('select', 'spawn-model'));
     model.setAttribute('aria-label', 'Model');
     model.hidden = true;
@@ -241,7 +273,7 @@ export class MissionView {
     const start = /** @type {HTMLButtonElement} */ (el('button', 'button primary', 'Start'));
     start.type = 'submit';
     const actions = el('div', 'spawn-actions');
-    actions.append(goalLabel, model, note, error, start);
+    actions.append(goalLabel, isolation, model, note, error, start);
     form.append(heading, text, actions);
     const submit = async () => {
       const value = text.value.trim();
@@ -249,10 +281,12 @@ export class MissionView {
       start.disabled = true;
       error.textContent = '';
       try {
-        await this.hooks.spawn(value, goal.checked, parseChoice(model.value));
+        await this.hooks.spawn(value, goal.checked, parseChoice(model.value), isolation.value);
         text.value = '';
       } catch (e) {
-        error.textContent = `Not started: ${e.code ?? e.message}`;
+        error.textContent = e.code === 'worktree_unavailable'
+          ? 'Not started: this workspace cannot make a worktree (it must be a trusted Git repository)'
+          : `Not started: ${e.code ?? e.message}`;
       } finally {
         start.disabled = false;
         this.hooks.rerender();

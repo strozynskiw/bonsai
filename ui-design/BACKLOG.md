@@ -24,7 +24,7 @@ Build, run and verify with the `verifier-web` skill
 | 3 | ~~[Run the UI checks in CI](#3-run-the-ui-checks-in-ci)~~ (done: `web-ui` job) | ci | S | — |
 | 4 | ~~[Check the embedded module graph in a test](#4-check-the-embedded-module-graph-in-a-test)~~ (done) | server | S | — |
 | 5 | ~~[Investigate "Completion report · failed" on read-only answers](#5-investigate-completion-report--failed-on-read-only-answers)~~ (done) | agent | S | — |
-| 6 | [Choose isolation, mode and autonomy for a new agent](#6-choose-isolation-mode-and-autonomy-for-a-new-agent) | server, ui | M | P2 |
+| 6 | [Choose isolation, mode and autonomy for a new agent](#6-choose-isolation-mode-and-autonomy-for-a-new-agent) (isolation done) | server, ui | M | P2 |
 | 7 | [Mark isolated peers in the agent's peer status](#7-mark-isolated-peers-in-the-agents-peer-status) | agent, storage | S | P2 |
 | 8 | [Keep the start queue on the server](#8-keep-the-start-queue-on-the-server) | server, ui | M | P2 |
 | 9 | [Quiet reconnect after landing](#9-quiet-reconnect-after-landing) | ui | S | P2 |
@@ -210,6 +210,14 @@ unfinished work from this run.
 inherited changes ends as completed, not failed.
 
 ## 6. Choose isolation, mode and autonomy for a new agent
+
+**Partly done:** isolation. The form has Auto / Own worktree / Checkout,
+carried through the start queue to `POST /sessions/{id}/resume`
+(`isolation`), with pool tests for both forced choices. Still open:
+- **Mode** needs the server to run the planning persona first (#15).
+- **Per-agent autonomy** needs a per-session level in the runtime: today
+  the server shares one `YoloMode` across every session, and a queued agent
+  only holds when the level was raised after queueing.
 
 **Why:** The New agent form only takes a task, a goal toggle and a model.
 SPEC §5.6 also asks for isolation (own worktree or checkout), plan or coding

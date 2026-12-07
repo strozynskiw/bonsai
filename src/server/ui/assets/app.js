@@ -1,7 +1,7 @@
 // Entry point: connection, session selection, event stream, and render loop.
 import { Api, ApiError } from './api.js';
 import { readEvents } from './sse.js';
-import { MissionView, agentsBusy, loadQueue, nextToStart, pruneQueue, rememberBrief, saveQueue, todayUsage } from './mission.js';
+import { MissionView, agentsBusy, loadQueue, nextToStart, pruneQueue, rememberBrief, resumeOptions, saveQueue, todayUsage } from './mission.js';
 import { InboxView, inboxEntries } from './inbox.js';
 import { Notifier, listAlerts, sessionAlerts } from './notify.js';
 import { fillModelSelect, parseChoice } from './models.js';
@@ -963,12 +963,17 @@ async function kickoff(id, text, goal) {
 }
 
 /** Starts a new agent now and opens it, or queues it while the slot is busy. */
-async function spawn(text, goal, selection) {
+/**
+ * Creates an agent and starts it, or queues it until there is room.
+ * @param {string} text @param {boolean} goal @param {any} selection
+ * @param {string} [isolation] 'auto' | 'worktree' | 'checkout' (SPEC §5.6)
+ */
+async function spawn(text, goal, selection, isolation = 'auto') {
   const created = await state.api.createSession(selection);
   const id = created.session_id;
   rememberBrief(id, text);
   const level = state.autonomy?.level ?? 'ask';
-  const queue = () => setQueue([...state.queue, { id, text, goal, queued_at_ms: Date.now(), level }]);
+  const queue = () => setQueue([...state.queue, { id, text, goal, queued_at_ms: Date.now(), level, isolation }]);
   if (agentsBusy(state.sessions, state.agentLimit) || state.queue.length) {
     queue();
     await refreshSessions();
@@ -977,7 +982,7 @@ async function spawn(text, goal, selection) {
   // Load it first: the server places it (checkout or worktree) or says
   // there is no room yet, and then it waits its turn here.
   try {
-    await state.api.resume(id);
+    await state.api.resume(id, resumeOptions(isolation));
   } catch (e) {
     if (!(e instanceof ApiError) || !WAIT_CODES.has(e.code)) throw e;
     queue();
@@ -1018,7 +1023,7 @@ async function pumpQueue() {
     if (!next || state.session) return;
     started = true;
     try {
-      await state.api.resume(next.id);
+      await state.api.resume(next.id, resumeOptions(next.isolation));
       setQueue(state.queue.filter((entry) => entry.id !== next.id));
       await kickoff(next.id, next.text, next.goal);
     } catch (e) {

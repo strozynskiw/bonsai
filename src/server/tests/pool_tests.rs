@@ -235,6 +235,40 @@ async fn a_waiting_session_continues_in_a_worktree_when_asked() {
 }
 
 #[tokio::test]
+async fn a_new_agent_can_force_a_worktree_or_the_checkout() {
+    use crate::server::pool::Isolation;
+    let f = PoolFixture::new(3).await;
+    let (isolated, holder, waits) = (f.session().await, f.session().await, f.session().await);
+    // A free checkout, and still its own worktree when asked.
+    f.pool
+        .resume_in(isolated, &f.selection, Isolation::Worktree)
+        .await
+        .unwrap();
+    assert!(f.pool.worktree(isolated).is_some());
+    assert!(f.worktree_of(isolated).await.is_some());
+    // The checkout is still free for the next agent.
+    f.resume(holder).await.unwrap();
+    assert_eq!(f.pool.worktree(holder), None);
+    f.start(holder).await;
+    // A fresh agent that wants the checkout waits instead of isolating.
+    assert!(matches!(
+        f.pool
+            .resume_in(waits, &f.selection, Isolation::Checkout)
+            .await,
+        Err(PoolError::CheckoutBusy)
+    ));
+    assert!(f.worktree_of(waits).await.is_none());
+    f.finish_all(&[holder]).await;
+    // Once the holder is idle it gets the checkout.
+    f.pool
+        .resume_in(waits, &f.selection, Isolation::Checkout)
+        .await
+        .unwrap();
+    assert_eq!(f.pool.worktree(waits), None);
+    f.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn the_limit_holds_while_agents_work_and_idle_ones_make_room() {
     let f = PoolFixture::new(2).await;
     let (a, b, c) = (f.session().await, f.session().await, f.session().await);
