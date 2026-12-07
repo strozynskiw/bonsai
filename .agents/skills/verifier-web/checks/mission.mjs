@@ -108,3 +108,27 @@ console.log('mission hold checks passed');
   assert.equal(nextToStart([], [entry], 'ask', 2)?.isolation, 'worktree');
   console.log('isolation ok');
 }
+
+// Landed worktrees (BACKLOG #10): the card says what happened, and a
+// finished landed agent folds under "Show older" even when it is recent.
+{
+  const { landedLabel } = await import(`${dir}/mission.js`);
+  assert.equal(landedLabel({ outcome: 'merged' }), 'Merged into the checkout');
+  assert.equal(landedLabel({ outcome: 'kept', branch: 'bonsai/kept-1' }), 'Kept as bonsai/kept-1');
+  assert.equal(landedLabel({ outcome: 'kept', branch: null }), 'Kept as a branch');
+  assert.equal(landedLabel({ outcome: 'discarded' }), 'Worktree discarded');
+  assert.equal(landedLabel(null), '');
+  const recent = [
+    s(20, { landed: { outcome: 'merged' } }),
+    s(21),
+    s(22, { landed: { outcome: 'kept', branch: 'b' }, working: true }),
+  ];
+  const folded = boardColumns(recent, [], {}, { now });
+  assert.deepEqual(folded.columns.done.map((c) => c.summary.id), [21]);
+  assert.equal(folded.olderDone, 1);
+  // Running again after a landing: still on the board.
+  assert.deepEqual(folded.columns.running.map((c) => c.summary.id), [22]);
+  const shown = boardColumns(recent, [], {}, { now, showOlder: true });
+  assert.deepEqual(shown.columns.done.map((c) => c.summary.id), [20, 21]);
+  console.log('landed ok');
+}

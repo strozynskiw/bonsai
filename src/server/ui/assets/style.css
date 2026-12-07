@@ -49,6 +49,8 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .spawn-model, .spawn-isolation { border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text-2); font-size: 12.5px; padding: 3px 6px; max-width: 240px; }
 .spawn-model[hidden] { display: none; }
 .card-worktree { margin: 6px 0 0; font-size: 12px; color: var(--accent, var(--text-2)); }
+.card-landed { margin: 6px 0 0; font-size: 12px; color: var(--meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-landed.merged { color: var(--accent); }
 .card-land { display: flex; gap: 6px; flex-wrap: wrap; }
 .card-land .card-cancel { flex: 1 1 auto; }
 .spawn-model option, .spawn-model optgroup, .spawn-isolation option { background: var(--surface); color: var(--text); }

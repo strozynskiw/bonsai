@@ -27,8 +27,8 @@ Build, run and verify with the `verifier-web` skill
 | 6 | [Choose isolation, mode and autonomy for a new agent](#6-choose-isolation-mode-and-autonomy-for-a-new-agent) (isolation done) | server, ui | M | P2 |
 | 7 | [Mark isolated peers in the agent's peer status](#7-mark-isolated-peers-in-the-agents-peer-status) | agent, storage | S | P2 |
 | 8 | [Keep the start queue on the server](#8-keep-the-start-queue-on-the-server) | server, ui | M | P2 |
-| 9 | [Quiet reconnect after landing](#9-quiet-reconnect-after-landing) | ui | S | P2 |
-| 10 | [Tidy landed sessions on Mission control](#10-tidy-landed-sessions-on-mission-control) | ui | S | P2 |
+| 9 | ~~[Quiet reconnect after landing](#9-quiet-reconnect-after-landing)~~ (done) | ui | S | — |
+| 10 | ~~[Tidy landed sessions on Mission control](#10-tidy-landed-sessions-on-mission-control)~~ (done) | ui | S | — |
 | 11 | [Export a session transcript](#11-export-a-session-transcript) | server, ui | S | P2 |
 | 12 | [Image paste and attachments](#12-image-paste-and-attachments) | server, ui | M | P2 |
 | 13 | [Phone layout](#13-phone-layout) | ui | M | P2 |
@@ -295,6 +295,10 @@ Close the tab and they never start; two tabs keep two queues.
 
 ## 9. Quiet reconnect after landing
 
+**Done:** `detachStream` ends the open session's stream on purpose before
+a landing or a model switch; success reattaches with a fresh select,
+failure resumes the same stream in place.
+
 **Why:** Landing a worktree unloads its session. The event stream drops and
 the top bar flashes "Reconnecting…" before the session reattaches. It looks
 like an error.
@@ -309,6 +313,10 @@ the stream on purpose and reattach without the reconnecting state.
 "Reconnecting…".
 
 ## 10. Tidy landed sessions on Mission control
+
+**Done:** the session list reports `landed` (`{outcome, branch}`); cards
+say "Merged into the checkout", "Kept as <branch>" or "Worktree
+discarded", and finished landed agents fold under "Show older".
 
 **Why:** After a merge or discard, the card stays in Done like any other
 session, so Done fills with finished worktree runs (SPEC §11, open question

@@ -28,8 +28,9 @@ const LEVELS = ['ask', 'conservative', 'balanced', 'auto-accept', 'yolo'];
 /**
  * Sorts sessions into the board's columns. Pending prompts beat everything
  * (Needs you), then a live run or a queued start (Running), then a stopped
- * goal (Paused · blocked); the rest is Done, newest first, and older than a
- * day only on request.
+ * goal (Paused · blocked); the rest is Done, newest first. Done cards older
+ * than a day, and finished agents whose worktree was landed, fold under
+ * "Show older" (BACKLOG #10).
  * @param {any[]} sessions newest first
  * @param {QueuedAgent[]} queue
  * @param {Record<string, string>} briefs first messages by session id
@@ -49,7 +50,7 @@ export function boardColumns(sessions, queue, briefs, { now = Date.now(), showOl
     else if (summary.working || entry) column = 'running';
     else if (PAUSED.has(summary.goal_state)) column = 'paused';
     else column = 'done';
-    if (column === 'done' && !showOlder && now - (summary.updated_at_ms ?? 0) > DONE_WINDOW_MS) {
+    if (column === 'done' && !showOlder && (summary.landed || now - (summary.updated_at_ms ?? 0) > DONE_WINDOW_MS)) {
       olderDone += 1;
       continue;
     }
@@ -68,6 +69,18 @@ export function boardColumns(sessions, queue, briefs, { now = Date.now(), showOl
  */
 export function agentsBusy(sessions, limit = 1) {
   return sessions.filter((summary) => summary.working || summary.pending_interactions > 0).length >= limit;
+}
+
+/**
+ * What became of a landed worktree, for its card.
+ * @param {{outcome: string, branch?: string|null}|null|undefined} landed
+ */
+export function landedLabel(landed) {
+  if (!landed) return '';
+  if (landed.outcome === 'merged') return 'Merged into the checkout';
+  if (landed.outcome === 'kept') return landed.branch ? `Kept as ${landed.branch}` : 'Kept as a branch';
+  if (landed.outcome === 'discarded') return 'Worktree discarded';
+  return '';
 }
 
 /** Unlanded work in a worktree that can be landed now (its agent is idle). */
@@ -429,6 +442,7 @@ export class MissionView {
     open.append(head);
     if (card.brief) open.append(el('p', 'card-brief', card.brief));
     if (summary.worktree) open.append(el('p', 'card-worktree', 'In its own worktree'));
+    else if (landedLabel(summary.landed)) open.append(el('p', `card-landed ${summary.landed.outcome}`, landedLabel(summary.landed)));
     const activity = cardActivity(card);
     if (activity) open.append(el('p', `card-activity mono${card.column === 'needs' ? ' attention' : ''}`, activity));
     const foot = el('div', 'card-foot meta');

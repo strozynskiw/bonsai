@@ -655,7 +655,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             .into_iter()
             .map(|agent| (agent.id.as_i64(), agent.pending))
             .collect();
-        let worktrees = worktrees(api, &listed).await?;
+        let (worktrees, landed) = worktrees(api, &listed).await?;
         let items: Vec<_> = listed
             .iter()
             .map(|session| match summaries.get(session) {
@@ -674,6 +674,8 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                     "loaded": loaded.contains_key(session),
                     "pending_interactions": loaded.get(session).copied().unwrap_or(0),
                     "worktree": worktrees.get(session),
+                    // Its latest landed worktree, while none is unlanded.
+                    "landed": if worktrees.contains_key(session) { None } else { landed.get(session) },
                 }),
                 None => json!({"id": session}),
             })
@@ -1105,8 +1107,12 @@ async fn worktree_preview(api: &Api, sid: SessionId) -> Result<axum::response::R
     })))
 }
 
-/// Each listed session's worktree that still holds unlanded work.
-async fn worktrees(api: &Api, sessions: &[i64]) -> Result<std::collections::HashMap<i64, Value>> {
+/// Per-session worktree state keyed by session id.
+type WorktreeMap = std::collections::HashMap<i64, Value>;
+
+/// Each listed session's worktree that still holds unlanded work, and its
+/// most recent landed one (`{outcome: merged|kept|discarded, branch}`).
+async fn worktrees(api: &Api, sessions: &[i64]) -> Result<(WorktreeMap, WorktreeMap)> {
     use crate::storage::RecoveryState;
     let points = api
         .0
@@ -1115,26 +1121,29 @@ async fn worktrees(api: &Api, sessions: &[i64]) -> Result<std::collections::Hash
         .await
         .map_err(|_| Failure::internal())?;
     let mut found = std::collections::HashMap::new();
+    let mut landed = std::collections::HashMap::new();
+    // Newest first, so the first point seen per session is its latest.
     for point in points {
         let Some(session) = point.session_id.map(|s| s.as_i64()) else {
             continue;
         };
-        if !sessions.contains(&session)
-            || point.project_path.to_string_lossy() != api.0.root
-            || !matches!(
-                point.state,
-                RecoveryState::Active | RecoveryState::Ready | RecoveryState::Failed
-            )
-            || found.contains_key(&session)
-        {
+        if !sessions.contains(&session) || point.project_path.to_string_lossy() != api.0.root {
             continue;
         }
-        found.insert(
-            session,
-            json!({"id": point.id.as_str(), "state": point.state.as_db_str()}),
-        );
+        match point.state {
+            RecoveryState::Active | RecoveryState::Ready | RecoveryState::Failed => {
+                found.entry(session).or_insert_with(
+                    || json!({"id": point.id.as_str(), "state": point.state.as_db_str()}),
+                );
+            }
+            RecoveryState::Merged | RecoveryState::Kept | RecoveryState::Discarded => {
+                landed.entry(session).or_insert_with(
+                    || json!({"outcome": point.state.as_db_str(), "branch": point.branch_name}),
+                );
+            }
+        }
     }
-    Ok(found)
+    Ok((found, landed))
 }
 /// The selection for a model the server offers, or `400 unknown_model`.
 fn offered(api: &Api, provider_id: &str, model: &str) -> Result<SessionRunSelection> {

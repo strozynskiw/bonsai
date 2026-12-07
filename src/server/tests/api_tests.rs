@@ -704,6 +704,71 @@ async fn listing_reports_the_agent_limit_and_worktree_landing_is_checked() {
 }
 
 #[tokio::test]
+async fn listing_reports_how_a_worktree_was_landed() {
+    use crate::storage::{NewRecoveryPoint, RecoveryId, RecoveryState};
+    let h = HttpFixture::new().await;
+    let storage = &h.f.db.storage;
+    let root = &h.f.db.project_path().canonicalize().unwrap();
+    let point = |id: &str| RecoveryId::parse(id).unwrap();
+    let row = || async {
+        let listed: Value = h
+            .get("/sessions")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        listed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == json!(h.f.id.as_i64()))
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(row().await["landed"], Value::Null);
+    let insert = |id: RecoveryId| async move {
+        storage
+            .insert_recovery_point(NewRecoveryPoint {
+                id: &id,
+                project_path: root,
+                repository_path: root,
+                worktree_path: &root.join("wt"),
+                baseline_ref: "refs/bonsai/baseline",
+                source_index_tree: "tree",
+            })
+            .await
+            .unwrap();
+        storage.attach_recovery_session(&id, h.f.id).await.unwrap();
+        id
+    };
+    let kept = insert(point("landed-kept")).await;
+    storage
+        .mark_recovery_state(
+            &kept,
+            RecoveryState::Kept,
+            Some("bonsai/kept-1"),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    let listed = row().await;
+    assert_eq!(listed["worktree"], Value::Null);
+    assert_eq!(
+        listed["landed"],
+        json!({"outcome": "kept", "branch": "bonsai/kept-1"})
+    );
+    // A newer unlanded worktree takes over: the card shows it, not history.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    insert(point("landed-active")).await;
+    let listed = row().await;
+    assert_eq!(listed["worktree"]["state"], json!("active"));
+    assert_eq!(listed["landed"], Value::Null);
+}
+
+#[tokio::test]
 async fn scoped_listing_filters_before_pagination_and_idle_switch_is_safe() {
     let h = HttpFixture::new().await;
     h.resume().await;
