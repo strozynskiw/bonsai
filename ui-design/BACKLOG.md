@@ -39,6 +39,7 @@ Build, run and verify with the `verifier-web` skill
 | 18 | [Light theme](#18-light-theme) | ui | S | P3 |
 | 19 | [Split `app.js`](#19-split-appjs) | ui | M | P3 |
 | 20 | ~~[Chat and Mission control polish](#20-chat-and-mission-control-polish)~~ (done) | ui | M | — |
+| 21 | [Present structured tool results distinctly](#21-present-structured-tool-results-distinctly) | server, ui | M | P1 |
 
 ---
 
@@ -611,10 +612,17 @@ growing composer on desktop and phones. Approvals stay beside the related
 activity. User turns, assistant prose, Markdown headings, reasoning, terminal
 output and completion reports have distinct hierarchy, following mockup A2.
 Command cards separate the executed command from its output and exit status.
+Long logs preview 20 lines and load the remaining output on expansion, using
+the conversation's scroll area. Opening a disclosure keeps its heading in place.
+Live tool previews replace their previous snapshot instead of duplicating lines;
+expanded output and keyboard focus survive updates while the command runs.
 Hidden context sections stay hidden. The latest turn uses measured geometry so
 long replies follow correctly; older turns keep the off-screen rendering budget.
 Drafts stay with their session, and empty, duplicate or busy ordinary sends are
 disabled while active goals still accept steering.
+Readers above the end get a keyboard-accessible Jump to latest control with an
+unread item count; streamed chunks count once per item. Paging older history
+does not add unread work, and resync respects whether the reader was following.
 
 Mission control follows mockup C's approvals rail and four-column board without
 a second sessions sidebar. New agent is collapsible, the form controls align at
@@ -626,3 +634,31 @@ separate running, needs-you, paused and finished agents.
 and Markdown rendering, long replies, reading during streaming, bounded drafts,
 session switching, Stop and review. Node checks cover composer admission, scroll
 geometry, command presentation, heading safety and plan-selection offsets.
+The follow-up navigation check covers a 60-line terminal log, keyboard expansion
+and collapse, unread updates during a mock run, keyboard jumping without losing
+the draft, 44 px phone targets, and following after an idle runtime is reloaded.
+
+## 21. Present structured tool results distinctly
+
+**Why:** the console now separates conversation, commands and edits, but
+`renderTool` still falls back to one raw preview for `context`,
+`background_task`, `subagent` and `wait` payloads. SPEC §5.2 calls for distinct
+rows/cards, provenance labels and inspectable output.
+
+**What:**
+- Render context provenance explicitly, including the untrusted source, with
+  collapsed content that remains inert text.
+- Give background tasks, subagents and waits readable titles, identifiers and
+  state, instead of treating their messages as terminal output.
+- Add reliable read-only output/child-transcript references to the contract
+  before offering inspection links. A `subtask_id` is not a session route;
+  never guess a session id from a message or fabricate an output link.
+
+**Where:** `src/server/ui/assets/view.js`, `src/protocol/mod.rs`, the server
+controller and `docs/server.md`. Reuse the current engine and permission path.
+
+**Done when:** each structured type is visibly distinct in the mock-model
+verifier on desktop and phone; untrusted context is labelled and safe; output
+and child-transcript inspection use checked API references and work for active
+and completed work. Cover new contract fields/routes with server tests and
+client classification with Node checks.

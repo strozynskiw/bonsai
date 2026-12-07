@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { canSendMessage, nearConversationEnd } = await import(`${dir}/chat.js`);
+const { canSendMessage, ConversationUpdates, nearConversationEnd } = await import(`${dir}/chat.js`);
 
 const ready = { selected: true, text: 'Follow up' };
 assert.equal(canSendMessage(ready), true);
@@ -26,3 +26,24 @@ assert.equal(nearConversationEnd({ scrollHeight: 1200, scrollTop: 400, clientHei
 assert.equal(nearConversationEnd({ scrollHeight: 0, scrollTop: 0, clientHeight: 0 }), false);
 assert.equal(nearConversationEnd({ scrollHeight: 200, scrollTop: 0, clientHeight: 600 }), true);
 console.log('chat admission and scroll checks passed');
+
+const updates = new ConversationUpdates();
+const reply = { key: 'assistant-1', version: 1 };
+updates.reset([reply]);
+assert.equal(updates.observe([reply], [], false), 0, 'opening history is not new work');
+for (let version = 2; version < 20; version++) {
+  assert.equal(updates.observe([{ ...reply, version }], [], false), 1, 'streaming counts once per item');
+}
+const tool = { key: 'tool-2', version: 0 };
+assert.equal(updates.observe([{ ...reply, version: 19 }, tool], [{ request_id: 7 }], false), 3);
+const older = { key: 'user-50', version: 0 };
+updates.remember([older]);
+assert.equal(updates.observe([older, { ...reply, version: 19 }, tool], [{ request_id: 7 }], false), 3, 'paging preserves unread work');
+assert.equal(updates.observe([older, tool], [], false), 1, 'discarded output and closed prompts stop counting');
+assert.equal(updates.observe([older, tool], [], true), 0, 'jumping to latest clears the count');
+assert.equal(updates.observe([older, tool], [], false), 0);
+updates.reset([{ key: 'assistant-1', version: 0 }]);
+assert.equal(updates.observe([{ key: 'assistant-1', version: 0 }], [], false), 0, 'resync establishes a fresh baseline');
+updates.reset();
+assert.equal(updates.observe([], [], true), 0, 'session changes discard the previous count');
+console.log('unread conversation checks passed');

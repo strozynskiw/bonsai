@@ -13,6 +13,42 @@ export function nearConversationEnd({ scrollHeight, scrollTop, clientHeight }) {
   return clientHeight > 0 && scrollHeight - scrollTop - clientHeight < 48;
 }
 
+/** Count changed conversation items once, rather than counting streamed tokens. */
+export class ConversationUpdates {
+  #seen = new Map();
+  #unread = new Set();
+
+  reset(items = [], pending = []) {
+    this.#seen = conversationVersions(items, pending);
+    this.#unread.clear();
+  }
+
+  /** Paging older history is not a new update. Preserve any unread live work. */
+  remember(items) {
+    for (const item of items) this.#seen.set(`item:${item.key}`, item.version);
+  }
+
+  observe(items, pending, following) {
+    const next = conversationVersions(items, pending);
+    if (following) this.#unread.clear();
+    else {
+      for (const [key, version] of next) {
+        if (!this.#seen.has(key) || this.#seen.get(key) !== version) this.#unread.add(key);
+      }
+    }
+    // Discarded attempts and answered prompts must not leave phantom updates.
+    for (const key of this.#unread) if (!next.has(key)) this.#unread.delete(key);
+    this.#seen = next;
+    return this.#unread.size;
+  }
+}
+
+function conversationVersions(items, pending) {
+  const versions = new Map(items.map((item) => [`item:${item.key}`, item.version]));
+  for (const prompt of pending) versions.set(`prompt:${prompt.request_id}`, 0);
+  return versions;
+}
+
 /** Grow a draft without letting it displace the conversation off screen. */
 export function resizeMessageInput(input) {
   if (!input.clientWidth) return;

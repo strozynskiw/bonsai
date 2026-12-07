@@ -34,6 +34,15 @@ for (const order of ['event-first', 'answer-first']) {
 console.log('view checks passed');
 
 const { commandDetails } = await import(`${dir}/view.js`);
+const { commandOutputPreview } = await import(`${dir}/view.js`);
+assert.deepEqual(commandOutputPreview(''), { preview: '', remaining: '', lines: 0 });
+assert.deepEqual(commandOutputPreview('one\ntwo\n'), { preview: 'one\ntwo', remaining: '', lines: 2 });
+const output = Array.from({ length: 25 }, (_, i) => `line ${i + 1}`);
+const folded = commandOutputPreview(output.join('\n') + '\n');
+assert.equal(folded.preview.split('\n').length, 20);
+assert.equal(folded.remaining, output.slice(20).join('\n'));
+assert.equal(folded.lines, 25);
+assert.deepEqual(commandOutputPreview(output.slice(0, 20).join('\n')), { preview: output.slice(0, 20).join('\n'), remaining: '', lines: 20 });
 assert.deepEqual(commandDetails({ args: '{"command":"git status --short"}', content: {
   rendered: ' M calc.py\nexit 0', stdout: ' M calc.py', stderr: '', exit_code: 0,
 } }), { command: 'git status --short', output: ' M calc.py', meta: 'exit 0' });

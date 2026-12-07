@@ -1,6 +1,6 @@
 // Entry point: connection, session selection, event stream, and render loop.
 import { Api, ApiError } from './api.js';
-import { canSendMessage, nearConversationEnd, resizeMessageInput } from './chat.js';
+import { canSendMessage, ConversationUpdates, nearConversationEnd, resizeMessageInput } from './chat.js';
 import { readEvents } from './sse.js';
 import { MissionView, agentsBusy, holdReason, rememberBrief, todayUsage } from './mission.js';
 import { InboxView, inboxEntries } from './inbox.js';
@@ -39,6 +39,7 @@ const dom = {
   sessions: $('sessions'),
   transcript: $('transcript'),
   conversation: $('conversation'),
+  jumpLatest: $('jump-latest'),
   pending: $('pending'),
   statusLine: $('status-line'),
   composer: /** @type {HTMLFormElement} */ ($('composer')),
@@ -79,6 +80,8 @@ const state = {
   drafts: new Map(),
   sending: new Set(),
   followTail: true,
+  updates: new ConversationUpdates(),
+  resetTranscript: false,
   /** Why the open session is read-only: the server's 409 code, or null. */
   waitCode: null,
   movingToWorktree: false,
@@ -185,6 +188,11 @@ function render() {
     : home
       ? todayLine(todayUsage(state.sessions))
       : '';
+  if (state.resetTranscript) {
+    dom.transcript.replaceChildren();
+    state.cache.clear();
+    state.resetTranscript = false;
+  }
   if (queued && !s.items.length) {
     const key = JSON.stringify([queued.queue_id, queued.text, queued.goal]);
     if (key !== state.queuePreviewKey) {
@@ -207,6 +215,11 @@ function render() {
     dom.transcript.replaceChildren(el('div', 'empty', 'Pick a session or start a new one.'));
   }
   const pending = s?.pending ?? [];
+  const unread = state.updates.observe(s?.items ?? [], pending, state.followTail);
+  dom.jumpLatest.hidden = !s || state.followTail;
+  dom.jumpLatest.textContent = unread ? `${unread} new · Jump to latest ↓` : 'Jump to latest ↓';
+  dom.jumpLatest.setAttribute('aria-label', unread
+    ? `Jump to latest, ${unread} new update${unread === 1 ? '' : 's'}` : 'Jump to latest');
   const pendingKey = pending.map((p) => p.request_id).join(',');
   if (pendingKey !== state.pendingKey) {
     state.pendingKey = pendingKey;
@@ -637,6 +650,8 @@ async function select(id, { live = false } = {}) {
   state.stream = null;
   state.session = emptySession(id);
   state.followTail = true;
+  state.updates.reset();
+  state.resetTranscript = false;
   state.sessionAutonomy = null;
   refreshAutonomy();
   state.readOnly = false;
@@ -753,7 +768,9 @@ async function loadEarlier() {
     const height = dom.conversation.scrollHeight;
     const top = dom.conversation.scrollTop;
     state.followTail = false;
+    const known = new Set(s.items.map((item) => item.key));
     prependTranscript(s, page.transcript ?? [], start);
+    state.updates.remember(s.items.filter((item) => !known.has(item.key)));
     state.loadingEarlier = false;
     render();
     dom.conversation.scrollTop = top + (dom.conversation.scrollHeight - height);
@@ -784,15 +801,19 @@ async function stream(id) {
         if (message.event === 'snapshot') {
           const scroll = dom.conversation.scrollTop;
           state.session = applySnapshot(state.session ?? emptySession(id), data);
-          state.cache.clear();
+          state.updates.reset(state.session.items, state.session.pending);
+          state.resetTranscript = true;
           state.pendingKey = null;
-          dom.transcript.replaceChildren();
           // A second snapshot on one stream is a resync: say so briefly and
           // keep the reader where they were.
           if (snapshots++ > 0) {
             setLink('updated');
+            const snapshot = state.session;
             requestAnimationFrame(() => {
-              dom.conversation.scrollTop = scroll;
+              // A deferred resync must not move a different session, or pull
+              // a reader who was following back to the snapshot's old height.
+              if (state.session !== snapshot || !dom.conversation.clientHeight) return;
+              dom.conversation.scrollTop = state.followTail ? dom.conversation.scrollHeight : scroll;
             });
           }
         } else if (message.event === 'event') {
@@ -1541,9 +1562,29 @@ function wire() {
     resizeMessageInput(dom.message);
     schedule();
   });
-  dom.conversation.addEventListener('scroll', () => {
-    if (dom.conversation.clientHeight) state.followTail = nearConversationEnd(dom.conversation);
-  }, { passive: true });
+  const trackReadingPosition = () => {
+    if (!dom.conversation.clientHeight) return;
+    const following = nearConversationEnd(dom.conversation);
+    if (following !== state.followTail) {
+      state.followTail = following;
+      schedule();
+    }
+  };
+  dom.conversation.addEventListener('scroll', trackReadingPosition, { passive: true });
+  // Only a reader's activation changes follow mode. Restoring an open card
+  // during streaming is not a reading action. Measure after lazy output loads.
+  dom.transcript.addEventListener('click', (event) => {
+    const summary = event.target instanceof Element ? event.target.closest('summary') : null;
+    const details = summary?.parentElement;
+    if (details instanceof HTMLDetailsElement) {
+      details.addEventListener('toggle', () => queueMicrotask(trackReadingPosition), { once: true });
+    }
+  });
+  dom.jumpLatest.addEventListener('click', () => {
+    state.followTail = true;
+    dom.conversation.focus({ preventScroll: true });
+    schedule();
+  });
   window.addEventListener('resize', () => {
     resizeMessageInput(dom.message);
     schedule();

@@ -3,6 +3,7 @@
 import { patchMarkdown } from './markdown.js';
 
 const DIFF_PREVIEW_LINES = 12;
+const commandOutputLoaders = new WeakMap();
 
 /** @param {string} tag @param {string} [className] @param {string} [text] */
 export function el(tag, className, text) {
@@ -44,7 +45,18 @@ export function renderTranscript(container, items, cache) {
         if (entry) {
           // A rebuilt card stays open if the reader had opened it.
           if (entry.node instanceof HTMLDetailsElement && node instanceof HTMLDetailsElement) node.open = entry.node.open;
+          const previousOutput = entry.node.querySelector('.command-overflow');
+          const nextOutput = node.querySelector('.command-overflow');
+          if (previousOutput && nextOutput) {
+            nextOutput.open = previousOutput.open;
+            // Restored output needs real geometry before the app follows it.
+            if (nextOutput.open) commandOutputLoaders.get(nextOutput)?.();
+          }
+          const focused = document.activeElement;
+          const focusSelector = previousOutput?.querySelector('summary') === focused ? '.command-overflow > summary'
+            : entry.node.querySelector(':scope > summary') === focused ? ':scope > summary' : null;
           entry.node.replaceWith(node);
+          if (focusSelector) (node.querySelector(focusSelector) ?? node.querySelector(':scope > summary'))?.focus({ preventScroll: true });
         }
         entry = { node, version: item.version };
         cache.set(item.key, entry);
@@ -215,12 +227,44 @@ function renderTool(item) {
   if (content?.type === 'command') {
     const { command, output, meta } = commandDetails(item);
     if (command) details.append(el('pre', 'command-line', `$ ${command}`));
-    if (output) details.append(el('pre', 'command-output', output));
+    if (output) appendCommandOutput(details, output);
     details.append(el('div', 'command-meta', meta));
+  } else if (command && (item.output || item.preview)) {
+    appendCommandOutput(details, item.output || item.preview);
   } else if (item.output || item.preview) {
     details.append(el('pre', '', item.output || item.preview));
   }
   return details;
+}
+
+/** A terminal's first 20 lines stay readable without expanding the full log. */
+export function commandOutputPreview(output, limit = 20) {
+  const lines = output.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  return { preview: lines.slice(0, limit).join('\n'), remaining: lines.slice(limit).join('\n'), lines: lines.length };
+}
+
+function appendCommandOutput(container, output) {
+  const { preview, remaining, lines } = commandOutputPreview(output);
+  container.append(el('pre', 'command-output', preview));
+  if (lines <= 20) return;
+  const more = el('details', 'command-overflow');
+  const summary = el('summary', '', `Show all ${lines} lines`);
+  more.append(summary);
+  let loaded = false;
+  const load = () => {
+    if (!loaded) {
+      more.append(el('pre', 'command-output', remaining));
+      loaded = true;
+    }
+    summary.textContent = 'Show fewer lines';
+  };
+  commandOutputLoaders.set(more, load);
+  more.addEventListener('toggle', () => {
+    if (more.open) load();
+    summary.textContent = more.open ? 'Show fewer lines' : `Show all ${lines} lines`;
+  });
+  container.append(more);
 }
 
 /** `rendered` is model-visible output, never the command that was executed. */

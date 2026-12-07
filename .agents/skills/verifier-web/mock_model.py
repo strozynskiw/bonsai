@@ -116,8 +116,12 @@ def plan(payload):
         }
         return [{"tool_calls": [call]}], 0
     if showcase and has_tool(payload, "bash"):
+        command = ("python3 -c 'for n in range(1, 61): print(f\"check {n}: passed\")'"
+                   if "long log" in user.lower() else "git status --short")
+        if "stream log" in user.lower():
+            command = "python3 -u -c 'import time\nfor n in range(1, 61):\n    print(f\"check {n}: passed\")\n    time.sleep(0.15)'"
         call = {"index": 0, "id": f"mock-command-{int(time.time() * 1000)}", "type": "function",
-                "function": {"name": "bash", "arguments": json.dumps({"command": "git status --short"})}}
+                "function": {"name": "bash", "arguments": json.dumps({"command": command})}}
         return [{"reasoning_content": "I will inspect the working tree before summarizing the changes."},
                 {"content": "Checking the workspace status."}, {"tool_calls": [call]}], 0
     if (revise or finding) and has_tool(payload, tool):

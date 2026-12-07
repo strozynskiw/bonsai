@@ -62,10 +62,13 @@
 
   <main class="main">
     <div class="link-bar" id="link-bar" role="status" hidden></div>
-    <div class="conversation" id="conversation" role="region" aria-label="Conversation" tabindex="0">
-      <div class="transcript" id="transcript" aria-label="Transcript"></div>
-      <div class="pending" id="pending" aria-live="polite"></div>
-      <div class="status-line" id="status-line" aria-live="off"></div>
+    <div class="conversation-wrap">
+      <div class="conversation" id="conversation" role="region" aria-label="Conversation" tabindex="0">
+        <div class="transcript" id="transcript" aria-label="Transcript"></div>
+        <div class="pending" id="pending" aria-live="polite"></div>
+        <div class="status-line" id="status-line" aria-live="off"></div>
+      </div>
+      <button class="jump-latest" id="jump-latest" type="button" aria-controls="conversation" hidden>Jump to latest ↓</button>
     </div>
     <div class="wait-bar" id="wait-bar" role="status" hidden>
       <span id="wait-text"></span>
