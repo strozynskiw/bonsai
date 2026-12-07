@@ -1,24 +1,25 @@
 // Stable URLs (SPEC §3) and keyboard stepping (SPEC §4.5).
 //
-// Single-workspace server: a session lives at `/s/<id>` and its review at
-// `/s/<id>/review`. A hub will prefix these with `/p/<project>`.
+// Single-workspace server: a session lives at `/s/<id>`, its review at
+// `/s/<id>/review` and its plan canvas at `/s/<id>/plan`. A hub will prefix
+// these with `/p/<project>`.
 
-const SESSION_PATH = /^\/s\/([1-9][0-9]{0,15})(\/review)?$/;
+const SESSION_PATH = /^\/s\/([1-9][0-9]{0,15})(?:\/(review|plan))?$/;
 
 /**
  * @param {string} pathname
- * @returns {{ session: number|null, review: boolean }}
+ * @returns {{ session: number|null, review: boolean, plan: boolean }}
  */
 export function parseRoute(pathname) {
   const match = SESSION_PATH.exec(pathname);
-  if (!match) return { session: null, review: false };
-  return { session: Number(match[1]), review: !!match[2] };
+  if (!match) return { session: null, review: false, plan: false };
+  return { session: Number(match[1]), review: match[2] === 'review', plan: match[2] === 'plan' };
 }
 
-/** @param {{ session: number|null, review: boolean }} route */
+/** @param {{ session: number|null, review: boolean, plan?: boolean }} route */
 export function routePath(route) {
   if (route.session == null) return '/';
-  return `/s/${route.session}${route.review ? '/review' : ''}`;
+  return `/s/${route.session}${route.review ? '/review' : route.plan ? '/plan' : ''}`;
 }
 
 /**

@@ -126,6 +126,15 @@ export const ISOLATIONS = /** @type {const} */ ([
 ]);
 
 /**
+ * Which agent a new session starts with (SPEC §5.4): the coding agent, or
+ * the read-only plan agent that drafts a plan on the canvas.
+ */
+export const MODES = /** @type {const} */ ([
+  ['code', 'Code', 'The coding agent works on the task'],
+  ['plan', 'Plan', 'A read-only plan agent drafts a plan on the canvas; you start coding from it'],
+]);
+
+/**
  * The resume options for an isolation choice; `auto` sends none.
  * @param {string|undefined} isolation
  * @returns {{isolation?: 'worktree'|'checkout'}}
@@ -277,6 +286,19 @@ export class MissionView {
     };
     isolation.addEventListener('change', describe);
     describe();
+    const mode = /** @type {HTMLSelectElement} */ (el('select', 'spawn-mode'));
+    mode.setAttribute('aria-label', 'Agent');
+    for (const [value, label, title] of MODES) {
+      const option = /** @type {HTMLOptionElement} */ (el('option', '', label));
+      option.value = value;
+      option.title = title;
+      mode.append(option);
+    }
+    const describeMode = () => {
+      mode.title = MODES.find(([value]) => value === mode.value)?.[2] ?? '';
+    };
+    mode.addEventListener('change', describeMode);
+    describeMode();
     const model = /** @type {HTMLSelectElement} */ (el('select', 'spawn-model'));
     model.setAttribute('aria-label', 'Model');
     model.hidden = true;
@@ -286,7 +308,7 @@ export class MissionView {
     const start = /** @type {HTMLButtonElement} */ (el('button', 'button primary', 'Start'));
     start.type = 'submit';
     const actions = el('div', 'spawn-actions');
-    actions.append(goalLabel, isolation, model, note, error, start);
+    actions.append(goalLabel, mode, isolation, model, note, error, start);
     form.append(heading, text, actions);
     const submit = async () => {
       const value = text.value.trim();
@@ -294,7 +316,7 @@ export class MissionView {
       start.disabled = true;
       error.textContent = '';
       try {
-        await this.hooks.spawn(value, goal.checked, parseChoice(model.value), isolation.value);
+        await this.hooks.spawn(value, goal.checked, parseChoice(model.value), isolation.value, mode.value);
         text.value = '';
       } catch (e) {
         error.textContent = e.code === 'worktree_unavailable'

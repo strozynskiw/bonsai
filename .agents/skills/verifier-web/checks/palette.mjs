@@ -19,7 +19,7 @@ const ids = (commands) => commands.map((c) => c.id);
 
 // Idle session with an active goal and changes.
 const idle = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: 'active', hasChanges: true }), act);
-assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'export-markdown', 'export-json', 'new', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1']);
+assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'plan-open', 'mode-planning', 'export-markdown', 'export-json', 'new', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1']);
 assert.equal(idle.find((c) => c.id === 'autonomy-balanced').detail, 'current');
 
 // Running: stop is first; paused goal offers resume; no changes, no review.
@@ -30,7 +30,7 @@ assert.equal(running[0].detail, '⌘.');
 // Stopping hides stop; read-only hides every session action; no goal → "Set a goal".
 assert.ok(!ids(buildCommands(ctx({ id: 2, running: true, readOnly: false, stopping: true, goalState: null, hasChanges: false }), act)).includes('stop'));
 const ro = buildCommands(ctx({ id: 2, running: true, readOnly: true, stopping: false, goalState: 'active', hasChanges: true }), act);
-assert.deepEqual(ids(ro), ['export-markdown', 'export-json', 'new', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1']);
+assert.deepEqual(ids(ro), ['plan-open', 'export-markdown', 'export-json', 'new', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1']);
 const noGoal = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: null, hasChanges: false }), act);
 assert.equal(noGoal.find((c) => c.id === 'goal-edit').label, 'Set a goal');
 
@@ -81,4 +81,22 @@ console.log('palette checks passed');
   assert.equal(downloadName('attachment; filename="../etc/passwd"', 'x.md'), 'x.md');
   assert.equal(downloadName(null, 'x.json'), 'x.json');
   console.log('export ok');
+}
+
+// Plan canvas (BACKLOG #15): open it always; switch agents and start from
+// the plan only while idle and writable.
+{
+  const base = { id: 2, running: false, readOnly: false, stopping: false, goalState: null, hasChanges: false };
+  const planning = buildCommands(ctx({ ...base, mode: 'planning', hasPlan: true }), act);
+  assert.deepEqual(ids(planning).filter((id) => /^(plan|mode)-/.test(id)), ['plan-open', 'mode-coding', 'plan-start']);
+  planning.find((c) => c.id === 'plan-start').run();
+  assert.deepEqual(calls.at(-1), ['startPlan', null]);
+  planning.find((c) => c.id === 'mode-coding').run();
+  assert.deepEqual(calls.at(-1), ['setMode', 'coding']);
+  const busy = buildCommands(ctx({ ...base, running: true, mode: 'planning', hasPlan: true }), act);
+  assert.deepEqual(ids(busy).filter((id) => /^(plan|mode)-/.test(id)), ['plan-open']);
+  const empty = buildCommands(ctx({ ...base, mode: 'coding', hasPlan: false }), act);
+  assert.deepEqual(ids(empty).filter((id) => /^(plan|mode)-/.test(id)), ['plan-open', 'mode-planning']);
+  assert.equal(empty.find((c) => c.id === 'plan-open').detail, 'no plan yet');
+  console.log('plan palette ok');
 }

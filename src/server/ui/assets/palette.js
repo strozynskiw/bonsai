@@ -28,6 +28,9 @@ const MAX_ROWS = 60;
  *   land?: (action: 'merge'|'keep'|'discard') => void,
  *   continueInWorktree?: () => void,
  *   exportSession?: (format: 'markdown'|'json') => void,
+ *   openPlan?: () => void,
+ *   setMode?: (mode: 'coding'|'planning') => void,
+ *   startPlan?: (phase: number|null) => void,
  * }} act
  * @returns {Command[]}
  */
@@ -71,6 +74,21 @@ export function buildCommands(ctx, act) {
         keywords: `switch ${choice.provider_id} ${choice.label}`,
         run: here ? () => {} : () => act.model(choice.provider_id, choice.model),
       });
+    }
+  }
+  // The plan canvas (SPEC §5.4): open it any time; switching agents and
+  // starting from the plan only while the session is idle and writable.
+  if (s && act.openPlan) {
+    commands.push({ id: 'plan-open', group: 'Plan', label: 'Open plan canvas', detail: s.hasPlan ? '' : 'no plan yet', keywords: 'plan document outline', run: act.openPlan });
+    if (!s.readOnly && !s.running && act.setMode) {
+      if (s.mode === 'planning') {
+        commands.push({ id: 'mode-coding', group: 'Plan', label: 'Switch to the coding agent', detail: 'keeps the conversation', keywords: 'code mode persona', run: () => act.setMode('coding') });
+      } else {
+        commands.push({ id: 'mode-planning', group: 'Plan', label: 'Switch to the plan agent', detail: 'read-only', keywords: 'plan mode persona think', run: () => act.setMode('planning') });
+      }
+      if (s.hasPlan && act.startPlan) {
+        commands.push({ id: 'plan-start', group: 'Plan', label: 'Start coding from the plan', detail: '/start', keywords: 'implement handoff build', run: () => act.startPlan(null) });
+      }
     }
   }
   // Export is a read: offered for any open session, read-only included.

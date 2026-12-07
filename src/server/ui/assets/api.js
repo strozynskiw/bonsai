@@ -107,6 +107,23 @@ export class Api {
   }
 
   /**
+   * Switches a loaded, idle session between the coding and plan agents.
+   * @param {number} id @param {'coding'|'planning'} mode
+   */
+  setMode(id, mode) {
+    return this.#call('POST', `/sessions/${id}/mode`, { request_id: requestId(), mode });
+  }
+
+  /**
+   * Hands the session's plan (or one phase of it) to the coding agent and
+   * runs it, like the TUI's /start.
+   * @param {number} id @param {number|null} [phase] zero-based
+   */
+  startPlan(id, phase = null) {
+    return this.#call('POST', `/sessions/${id}/start`, { request_id: requestId(), ...(phase == null ? {} : { phase }) });
+  }
+
+  /**
    * Lands a finished worktree agent's changes.
    * @param {number} id @param {'merge'|'keep'|'discard'} action
    */

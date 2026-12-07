@@ -20,6 +20,7 @@
 <link rel="modulepreload" href="/ui/notify.js">
 <link rel="modulepreload" href="/ui/models.js">
 <link rel="modulepreload" href="/ui/inbox.js">
+<link rel="modulepreload" href="/ui/plan.js">
 </head>
 <body>
 <div class="shell">
@@ -73,6 +74,7 @@
   </main>
 
   <section class="review" id="review" aria-label="Review" hidden></section>
+  <section class="plan" id="plan" aria-label="Plan" hidden></section>
 
   <section class="mission" id="mission" aria-label="Mission control" hidden></section>
 
@@ -89,6 +91,10 @@
         </div>
         <p class="error" id="goal-error" role="alert"></p>
       </form>
+    </section>
+    <section id="plan-section" hidden>
+      <h2 class="label">Plan</h2>
+      <div id="plan-summary" class="plan-summary"></div>
     </section>
     <section>
       <h2 class="label">Todos <span id="todo-count"></span></h2>

@@ -4,16 +4,20 @@ import { fileURLToPath } from 'node:url';
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
 const { parseRoute, routePath, stepSession, stepPrompt, isPlainKey } = await import(`${dir}/route.js`);
 
-assert.deepEqual(parseRoute('/'), { session: null, review: false });
-assert.deepEqual(parseRoute('/s/592'), { session: 592, review: false });
-assert.deepEqual(parseRoute('/s/592/review'), { session: 592, review: true });
+assert.deepEqual(parseRoute('/'), { session: null, review: false, plan: false });
+assert.deepEqual(parseRoute('/s/592'), { session: 592, review: false, plan: false });
+assert.deepEqual(parseRoute('/s/592/review'), { session: 592, review: true, plan: false });
 for (const bad of ['/s/', '/s/0', '/s/01', '/s/x', '/s/1/', '/s/1/reviews', '/ui/app.js', '/s/12345678901234567']) {
-  assert.deepEqual(parseRoute(bad), { session: null, review: false }, bad);
+  assert.deepEqual(parseRoute(bad), { session: null, review: false, plan: false }, bad);
 }
-for (const route of [{ session: null, review: false }, { session: 7, review: false }, { session: 7, review: true }]) {
+for (const route of [{ session: null, review: false, plan: false }, { session: 7, review: false, plan: false }, { session: 7, review: true, plan: false }]) {
   assert.deepEqual(parseRoute(routePath(route)), route);
 }
-assert.equal(routePath({ session: null, review: true }), '/');
+assert.equal(routePath({ session: null, review: true, plan: false }), '/');
+// The plan canvas (BACKLOG #15).
+assert.deepEqual(parseRoute('/s/7/plan'), { session: 7, review: false, plan: true });
+assert.equal(routePath({ session: 7, review: false, plan: true }), '/s/7/plan');
+assert.deepEqual(parseRoute('/s/7/plans'), { session: null, review: false, plan: false });
 
 const ids = [5, 3, 9];
 assert.equal(stepSession(ids, 3, 1), 9);

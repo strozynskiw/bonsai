@@ -6,6 +6,8 @@ The last user message picks the behaviour:
   write <file.ext>   call the `write` tool on that file (in Ask mode this
                      waits on a permission prompt: an easy way to keep an
                      agent busy while you test parallel agents)
+  plan               in plan mode, draft a two-phase plan with
+                     `plan_replace_draft` (the plan canvas)
   slow               stream the answer over ~10 seconds (Stop, streaming)
   burst              stream 1,500 tiny chunks at once (event-stream load)
   huge               answer with ~24 KB (build long transcripts for paging)
@@ -100,6 +102,28 @@ def plan(payload):
             },
         }
         return [{"content": f"Writing {match.group(1)}."}, {"tool_calls": [call]}], 0
+    if re.search(r"\bplan\b", user, re.I) and has_tool(payload, "plan_replace_draft"):
+        draft = {
+            "title": "Gemini transport",
+            "episode_action": "new_topic",
+            "sections": [
+                {"heading": "Goal", "body": "Add Gemini as a fourth wire transport."},
+                {"heading": "Approach", "body": "New `Protocol::GeminiGenerate` variant; reuse `provider/sse.rs`."},
+                {"heading": "Implementation details", "body": "- Request DTOs in `provider/gemini.rs`\n- Map tool calls to `functionDeclarations`"},
+            ],
+            "tasks": [],
+            "phases": [
+                {"name": "Wire format", "tasks": ["Add `Protocol::GeminiGenerate` and request DTOs", "Translate messages and images"]},
+                {"name": "Streaming", "tasks": ["Parse `streamGenerateContent` chunks"]},
+            ],
+        }
+        call = {
+            "index": 0,
+            "id": f"mock-plan-{int(time.time() * 1000)}",
+            "type": "function",
+            "function": {"name": "plan_replace_draft", "arguments": json.dumps(draft)},
+        }
+        return [{"content": "Drafting the plan."}, {"tool_calls": [call]}], 0
     words = " ".join(user.split()[:12]) or "(empty)"
     if re.search(r"\bhuge\b", user):
         # A ~24 KB answer: a few dozen make a transcript longer than one

@@ -7,6 +7,7 @@ import { Notifier, listAlerts, sessionAlerts } from './notify.js';
 import { fillModelSelect, parseChoice } from './models.js';
 import { Palette, buildCommands } from './palette.js';
 import { ReviewView, collectChanges, composeMessage } from './review.js';
+import { PlanView, planIsEmpty, planToMarkdown } from './plan.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt, stepSession } from './route.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, prependTranscript, recordAnswer } from './store.js';
 import { answeredLine, el, formatCost, waitNotice, formatTokens, renderContext, renderPending, renderTranscript, sessionMeta, sessionTitle } from './view.js';
@@ -42,6 +43,9 @@ const dom = {
   todos: $('todos'),
   usageDetail: $('usage-detail'),
   exportRow: $('export-row'),
+  plan: $('plan'),
+  planSection: $('plan-section'),
+  planSummary: $('plan-summary'),
   files: $('files'),
   shell: /** @type {HTMLElement} */ (document.querySelector('.shell')),
   review: $('review'),
@@ -80,6 +84,8 @@ const state = {
   scheduled: false,
   hintLocked: false,
   reviewing: false,
+  /** The plan canvas is open (SPEC §5.4). */
+  planning: false,
   /** @type {ReturnType<typeof setInterval>|undefined} */ goalTimer: undefined,
   /** Set once the interrupt is accepted, cleared when the run ends. */
   stopping: false,
@@ -205,8 +211,32 @@ function render() {
   if (s && atBottom) dom.transcript.scrollTop = dom.transcript.scrollHeight;
   dom.shell.classList.toggle('reviewing', state.reviewing && !!s);
   dom.review.hidden = !(state.reviewing && s);
+  dom.shell.classList.toggle('planning', state.planning && !!s);
+  dom.plan.hidden = !(state.planning && s);
+  renderPlanLink(s);
   syncUrl();
   if (state.reviewing && s) review.render(s, sessionTitle(summary ?? { id: s.id }), summary);
+  if (state.planning && s) {
+    planView.render(s, sessionTitle(summary ?? { id: s.id }), { mode: s.mode, running, readOnly: state.readOnly, drafting: s.drafting });
+  }
+}
+
+/** The console's Plan section: shown once the session has a plan or plans. */
+function renderPlanLink(s) {
+  const show = !!s && (s.mode === 'planning' || !planIsEmpty(s.plan));
+  const key = show ? JSON.stringify([s.id, s.mode, s.plan?.title, s.plan?.revision]) : '';
+  if (key === state.planLinkKey) return;
+  state.planLinkKey = key;
+  dom.planSection.hidden = !show;
+  if (!show) return;
+  const tasks = (s.plan?.phases ?? []).reduce((n, p) => n + p.tasks.length, 0) || (s.plan?.tasks?.length ?? 0);
+  const line = el('div', 'meta', planIsEmpty(s.plan)
+    ? 'The plan agent has not written anything yet.'
+    : `${s.plan.title?.trim() || 'Untitled plan'}${tasks ? ` · ${tasks} task${tasks === 1 ? '' : 's'}` : ''}`);
+  const open = el('button', 'link-button', 'Open plan');
+  open.type = 'button';
+  open.addEventListener('click', openPlan);
+  dom.planSummary.replaceChildren(line, open);
 }
 
 /** "today: 3 agents · $1.20" for Mission control's top bar. */
@@ -245,7 +275,82 @@ function openReview(path) {
   if (!state.session) return;
   review.open(state.session.id, path);
   state.reviewing = true;
+  state.planning = false;
   schedule();
+}
+
+const planView = new PlanView(dom.plan, {
+  start: (phase) => startPlan(phase),
+  send: (text) => sendPlanner(text),
+  close: () => closePlan(),
+  rerender: () => schedule(),
+  exportPlan: () => {
+    const s = state.session;
+    if (!s || planIsEmpty(s.plan)) return;
+    download(new Blob([planToMarkdown(s.plan)], { type: 'text/markdown' }), `bonsai-plan-${s.id}.md`);
+  },
+});
+
+function openPlan() {
+  if (!state.session) return;
+  state.planning = true;
+  state.reviewing = false;
+  schedule();
+}
+
+function closePlan() {
+  state.planning = false;
+  schedule();
+  dom.message.focus();
+}
+
+/**
+ * Switch the open session between the coding and plan agents.
+ * @param {'coding'|'planning'} mode
+ */
+async function setMode(mode) {
+  if (!(await ensureLive())) throw new Error('read_only');
+  const s = state.session;
+  if (!s) return;
+  if (s.mode !== mode) {
+    await state.api.setMode(s.id, mode);
+    if (state.session === s) s.mode = mode;
+  }
+  schedule();
+}
+
+/** The canvas composer talks to the plan agent, switching to it first. */
+async function sendPlanner(text) {
+  await setMode('planning');
+  const s = state.session;
+  if (!s) throw new Error('no_session');
+  await state.api.message(s.id, text);
+}
+
+/**
+ * "Start coding →": the server hands the plan to the coding agent and runs
+ * it; the console then shows the run.
+ * @param {number|null} phase
+ */
+async function startPlan(phase) {
+  if (!(await ensureLive())) throw new Error('read_only');
+  const s = state.session;
+  if (!s) return;
+  await state.api.startPlan(s.id, phase);
+  if (state.session === s) s.mode = 'coding';
+  closePlan();
+}
+
+/** Save a blob through the browser's download. */
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function closeReview() {
@@ -441,6 +546,7 @@ async function select(id, { live = false } = {}) {
   state.waitCode = null;
   state.dormant = false;
   state.reviewing = false;
+  state.planning = false;
   dom.goalEditor.hidden = true;
   state.pendingKey = null;
   state.cache.clear();
@@ -795,7 +901,11 @@ function renderNotifyToggle() {
 /** Pushes the address of what is on screen; history entries per view. */
 function syncUrl() {
   if (!state.routeReady) return;
-  const path = routePath({ session: state.session?.id ?? null, review: state.reviewing && !!state.session });
+  const path = routePath({
+    session: state.session?.id ?? null,
+    review: state.reviewing && !!state.session,
+    plan: state.planning && !!state.session,
+  });
   if (path !== window.location.pathname) history.pushState(null, '', path);
 }
 
@@ -821,6 +931,11 @@ async function applyRoute(route) {
     state.reviewing = false;
     schedule();
   }
+  if (route.plan && !state.planning) openPlan();
+  if (!route.plan && state.planning) {
+    state.planning = false;
+    schedule();
+  }
 }
 
 function goHome() {
@@ -831,6 +946,7 @@ function goHome() {
   state.session = null;
   state.readOnly = false;
   state.reviewing = false;
+  state.planning = false;
   state.pendingKey = null;
   dom.goalEditor.hidden = true;
   schedule();
@@ -976,8 +1092,19 @@ function newAgent() {
   requestAnimationFrame(() => mission.focus());
 }
 
-/** Sends the agent its first message, or sets its goal and starts it. */
-async function kickoff(id, text, goal) {
+/**
+ * Sends the agent its first message, or sets its goal and starts it. A plan
+ * agent is switched to the plan persona first.
+ * @param {number} id @param {string} text @param {boolean} goal @param {string} [mode] 'code' | 'plan'
+ */
+async function kickoff(id, text, goal, mode = 'code') {
+  if (mode === 'plan') {
+    await state.api.setMode(id, 'planning');
+    if (state.session?.id === id) {
+      state.session.mode = 'planning';
+      openPlan();
+    }
+  }
   if (goal) {
     await state.api.goal(id, 'set', text);
     await state.api.message(id, START_GOAL);
@@ -992,12 +1119,12 @@ async function kickoff(id, text, goal) {
  * @param {string} text @param {boolean} goal @param {any} selection
  * @param {string} [isolation] 'auto' | 'worktree' | 'checkout' (SPEC §5.6)
  */
-async function spawn(text, goal, selection, isolation = 'auto') {
+async function spawn(text, goal, selection, isolation = 'auto', mode = 'code') {
   const created = await state.api.createSession(selection);
   const id = created.session_id;
   rememberBrief(id, text);
   const level = state.autonomy?.level ?? 'ask';
-  const queue = () => setQueue([...state.queue, { id, text, goal, queued_at_ms: Date.now(), level, isolation }]);
+  const queue = () => setQueue([...state.queue, { id, text, goal, queued_at_ms: Date.now(), level, isolation, mode }]);
   if (agentsBusy(state.sessions, state.agentLimit) || state.queue.length) {
     queue();
     await refreshSessions();
@@ -1021,7 +1148,7 @@ async function spawn(text, goal, selection, isolation = 'auto') {
     await refreshSessions();
     return;
   }
-  await kickoff(id, text, goal);
+  await kickoff(id, text, goal, mode);
   refreshSessions().catch(() => {});
 }
 
@@ -1049,7 +1176,7 @@ async function pumpQueue() {
     try {
       await state.api.resume(next.id, resumeOptions(next.isolation));
       setQueue(state.queue.filter((entry) => entry.id !== next.id));
-      await kickoff(next.id, next.text, next.goal);
+      await kickoff(next.id, next.text, next.goal, next.mode);
     } catch (e) {
       if (WAIT_CODES.has(e.code)) {
         // The server knows more than the list (a checkout that cannot be
@@ -1086,6 +1213,8 @@ function openPalette() {
         hasChanges: collectChanges(s.items).size > 0,
         worktree: !!state.sessions.find((x) => x.id === s.id)?.worktree,
         canMoveToWorktree: state.readOnly && waitNotice(state.waitCode).canMove,
+        mode: s.mode,
+        hasPlan: !planIsEmpty(s.plan),
       },
       sessions: state.sessions.map((summary) => ({
         id: summary.id,
@@ -1119,6 +1248,9 @@ function openPalette() {
       land: (action) => state.session && landWorktree(state.session.id, action),
       continueInWorktree,
       exportSession,
+      openPlan,
+      setMode: (mode) => setMode(mode).catch((e) => setConn(`Could not switch: ${e.code ?? e.message}`)),
+      startPlan: (phase) => startPlan(phase).catch((e) => setConn(`Could not start: ${e.code ?? e.message}`)),
     },
   );
   palette.open(commands);
@@ -1133,14 +1265,7 @@ async function exportSession(format) {
   if (!state.api || !s) return;
   try {
     const { blob, name } = await state.api.exportSession(s.id, format);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    download(blob, name);
   } catch (e) {
     setConn(`Could not export: ${e.code ?? e.message}`);
   }
@@ -1281,7 +1406,7 @@ function wire() {
       return;
     }
     if (palette.isOpen || dom.confirm.open) return;
-    if (state.api && !state.reviewing && isPlainKey(e)) {
+    if (state.api && !state.reviewing && !state.planning && isPlainKey(e)) {
       const step = { j: 1, k: -1 }[e.key];
       if (step) {
         e.preventDefault();
@@ -1316,6 +1441,9 @@ function wire() {
     }
     if (e.key === 'Escape' && state.reviewing && !(/** @type {Element} */ (e.target).closest('textarea, input'))) {
       closeReview();
+    }
+    if (e.key === 'Escape' && state.planning && !(/** @type {Element} */ (e.target).closest('textarea, input'))) {
+      closePlan();
     }
   });
   dom.newSession.addEventListener('click', newSession);

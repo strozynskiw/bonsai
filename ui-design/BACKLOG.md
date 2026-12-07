@@ -33,7 +33,7 @@ Build, run and verify with the `verifier-web` skill
 | 12 | [Image paste and attachments](#12-image-paste-and-attachments) | server, ui | M | P2 |
 | 13 | [Phone layout](#13-phone-layout) | ui | M | P2 |
 | 14 | [Settings page](#14-settings-page) | server, ui | M | P2 |
-| 15 | [Plan canvas](#15-plan-canvas) | agent, server, ui | L | P2 |
+| 15 | [Plan canvas](#15-plan-canvas) (Document view and Start coding done) | agent, server, ui | L | P2 |
 | 16 | [Rewind and fork a session](#16-rewind-and-fork-a-session) | agent, storage, ui | L | P3 |
 | 17 | [Desktop shell: native notifications, tray, hotkey](#17-desktop-shell-native-notifications-tray-hotkey) | desktop | M | P3 |
 | 18 | [Light theme](#18-light-theme) | ui | S | P3 |
@@ -211,10 +211,11 @@ inherited changes ends as completed, not failed.
 
 ## 6. Choose isolation, mode and autonomy for a new agent
 
-**Partly done:** isolation. The form has Auto / Own worktree / Checkout,
-carried through the start queue to `POST /sessions/{id}/resume`
-(`isolation`), with pool tests for both forced choices. Still open:
-- **Mode** needs the server to run the planning persona first (#15).
+**Partly done:** isolation and mode. The form has Auto / Own worktree /
+Checkout, carried through the start queue to `POST /sessions/{id}/resume`
+(`isolation`), with pool tests for both forced choices, and Code / Plan,
+which switches a Plan agent with `POST /sessions/{id}/mode` before its
+first message and opens the plan canvas (#15). Still open:
 - **Per-agent autonomy** needs a per-session level in the runtime: today
   the server shares one `YoloMode` across every session, and a queued agent
   only holds when the level was raised after queueing.
@@ -412,6 +413,19 @@ missing).
 **Done when:** `/settings` deep-links and a node check covers the route.
 
 ## 15. Plan canvas
+
+**Partly done:** `POST /sessions/{id}/mode` (coding / planning) and
+`POST /sessions/{id}/start` (the TUI's `/start`, whole plan or one phase);
+`/s/<id>/plan` shows the Document view live from `plan` events: outline
+with the part being drafted, phases and tasks, open questions, findings,
+the planner chat and its composer, Markdown export, and "Start coding →".
+The New agent form starts a Plan agent; the palette opens the canvas,
+switches agents and starts. Still open:
+- Task-status toggles: the server needs a plan mutation that persists.
+- The mode resets to coding when a session is reloaded; persist it with
+  the session if that turns out to matter.
+- Save and Saved plans (the `/plans` library) have no API yet.
+- Board, Graph (G9) and selection comments (G10), as below.
 
 **Why:** SPEC §5.4. The plan agent and the plan model exist (`src/plan.rs`,
 `plan` events are already published), but the browser cannot see or shape a

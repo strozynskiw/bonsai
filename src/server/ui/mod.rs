@@ -81,6 +81,11 @@ pub(crate) const ASSETS: &[Asset] = &[
         body: include_bytes!("assets/review.js"),
     },
     Asset {
+        path: "/ui/plan.js",
+        content_type: JS,
+        body: include_bytes!("assets/plan.js"),
+    },
+    Asset {
         path: "/ui/palette.js",
         content_type: JS,
         body: include_bytes!("assets/palette.js"),

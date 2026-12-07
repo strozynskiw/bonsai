@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+// The assets under test; defaults to this repository's embedded UI.
+const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
+const { planIsEmpty, planParts, draftingKey, planToMarkdown, findingWhere, orderFindings, startState, plannerChat } = await import(`${dir}/plan.js`);
+const { applyEvent, applySnapshot, emptySession } = await import(`${dir}/store.js`);
+const { MODES } = await import(`${dir}/mission.js`);
+
+const plan = (extra = {}) => ({ title: '', sections: [], questions: [], tasks: [], phases: [], findings: [], revision: 0, ...extra });
+
+// Empty means nothing a reader sees.
+assert.equal(planIsEmpty(null), true);
+assert.equal(planIsEmpty(plan()), true);
+assert.equal(planIsEmpty(plan({ title: 'x' })), false);
+
+// Parts in reading order; flat tasks only without phases.
+const phased = plan({
+  title: 'Gemini transport',
+  sections: [{ heading: 'Goal', body: 'Add Gemini.' }, { heading: 'Approach', body: 'New `Protocol`.' }],
+  phases: [{ name: 'Wire format', tasks: [{ text: 'DTOs', done: true }, { text: 'Translate', done: false }] }, { name: 'Streaming', tasks: [] }],
+  tasks: [{ text: 'ignored when phased', done: false }],
+  questions: ['Which models?'],
+  revision: 3,
+});
+assert.deepEqual(planParts(phased).map((p) => [p.key, p.label]), [
+  ['section-0', 'Goal'], ['section-1', 'Approach'], ['phase-0', 'Phase 1 · Wire format'], ['phase-1', 'Phase 2 · Streaming'], ['questions', 'Open questions'],
+]);
+assert.deepEqual(planParts(plan({ tasks: [{ text: 'a', done: false }] })).map((p) => p.key), ['tasks']);
+
+// The drafting part is the last one that changed; same revision → none.
+const next = structuredClone(phased);
+next.revision = 4;
+next.phases[1].tasks.push({ text: 'Parse chunks', done: false });
+assert.equal(draftingKey(phased, next), 'phase-1');
+assert.equal(draftingKey(phased, phased), null);
+assert.equal(draftingKey(null, phased), 'questions');
+next.sections[0].body = 'Add Gemini as a transport.';
+assert.equal(draftingKey(phased, next), 'phase-1');
+
+// Markdown export.
+const md = planToMarkdown(phased);
+assert.ok(md.startsWith('# Gemini transport\n\n## Goal\n\nAdd Gemini.\n\n## Approach'), md);
+assert.ok(md.includes('## Phase 1 · Wire format\n\n- [x] DTOs\n- [ ] Translate'));
+assert.ok(!md.includes('ignored when phased'));
+assert.ok(md.includes('## Open questions\n\n- Which models?'));
+assert.equal(planToMarkdown(plan()), '# Plan\n');
+
+// Findings: open first by severity, then resolved; locations.
+const findings = [
+  { severity: 'nit', issue: 'a', resolved: false },
+  { severity: 'blocker', issue: 'b', resolved: true },
+  { severity: 'major', issue: 'c', resolved: false, file: 'src/x.rs', line: 4 },
+];
+assert.deepEqual(orderFindings(findings).map((f) => f.issue), ['c', 'a', 'b']);
+assert.equal(findingWhere(findings[2]), 'src/x.rs:4');
+assert.equal(findingWhere({ line: 2 }), 'line 2');
+assert.equal(findingWhere({}), '');
+assert.ok(planToMarkdown(plan({ findings })).includes('- ~~[blocker] b~~'));
+
+// Start coding needs a plan, an idle session and the checkout.
+assert.equal(startState({ plan: phased, running: false, readOnly: false }).ok, true);
+assert.equal(startState({ plan: phased, running: true, readOnly: false }).ok, false);
+assert.equal(startState({ plan: phased, running: false, readOnly: true }).ok, false);
+assert.deepEqual(startState({ plan: plan(), running: false, readOnly: false }), { ok: false, why: 'No plan yet' });
+
+// The planner chat keeps messages only.
+const items = [{ kind: 'user', key: 'u' }, { kind: 'tool', key: 't' }, { kind: 'assistant', key: 'a' }, { kind: 'reasoning', key: 'r' }];
+assert.deepEqual(plannerChat(items).map((i) => i.key), ['u', 'a']);
+assert.deepEqual(plannerChat(items, 1).map((i) => i.key), ['a']);
+
+// The store keeps the plan, the mode and the part being drafted.
+let s = applySnapshot(emptySession(1), { state: 'idle', mode: 'planning', plan: phased, transcript: [] });
+assert.equal(s.mode, 'planning');
+assert.equal(s.plan.title, 'Gemini transport');
+applyEvent(s, { kind: 'plan', plan: next });
+assert.equal(s.drafting, 'phase-1');
+assert.equal(s.plan.revision, 4);
+s = applySnapshot(s, { state: 'unloaded', transcript: [] });
+assert.equal(s.mode, null);
+assert.equal(s.plan, null);
+
+// The new agent form offers the plan agent.
+assert.deepEqual(MODES.map(([value]) => value), ['code', 'plan']);
+console.log('plan checks passed');

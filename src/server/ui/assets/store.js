@@ -2,6 +2,8 @@
 // Each transcript item carries a stable key and a version; the view rebuilds
 // only items whose version changed, so finished blocks are never re-rendered.
 
+import { draftingKey } from './plan.js';
+
 const OUTPUT_LIMIT = 64 * 1024;
 
 /** @typedef {{key: string, kind: string, version: number, [k: string]: any}} Item */
@@ -16,6 +18,9 @@ export function emptySession(id) {
     /** @type {any[]} */ todos: [],
     goal: null,
     goalElapsedMs: null,
+    /** The plan document (SPEC §5.4). @type {any} */ plan: null,
+    /** 'coding' or 'planning' while loaded; null when not loaded. @type {string|null} */ mode: null,
+    /** The plan part the agent last changed. @type {string|null} */ drafting: null,
     usage: { prompt_tokens: 0, completion_tokens: 0, cost_micros: null },
     status: '',
     /** @type {Map<string, {added: number, removed: number}>} */ files: new Map(),
@@ -41,6 +46,9 @@ export function applySnapshot(session, snap) {
   next.todos = snap.todos ?? [];
   next.goal = snap.goal ?? null;
   next.goalElapsedMs = snap.goal_elapsed_ms ?? null;
+  next.plan = snap.plan ?? null;
+  next.mode = snap.mode ?? null;
+  next.drafting = session.drafting ?? null;
   next.usage = snap.usage ?? next.usage;
   next.offset = snap.offset ?? 0;
   for (const entry of snap.transcript ?? []) fromTranscript(next, entry);
@@ -264,6 +272,8 @@ export function applyEvent(session, ev) {
       session.goal = ev.goal ?? null;
       break;
     case 'plan':
+      session.drafting = draftingKey(session.plan, ev.plan) ?? session.drafting;
+      session.plan = ev.plan ?? null;
       break;
     case 'completion':
       finishStreaming(session);
