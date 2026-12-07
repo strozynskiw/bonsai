@@ -161,6 +161,9 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .goal .objective { line-height: 1.5; }
 .goal .actions { display: flex; gap: 14px; margin-top: 8px; }
 .goal .actions button { border: 0; background: none; padding: 0; color: var(--muted); cursor: pointer; font-size: 13px; }
+.export-row:not([hidden]) { display: flex; align-items: baseline; gap: 14px; margin-top: 8px; }
+.export-row button { border: 0; background: none; padding: 0; color: var(--muted); cursor: pointer; font-size: 13px; }
+.export-row button:hover, .goal .actions button:hover { color: var(--text); }
 .todos, .files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
 .todos li { display: flex; gap: 10px; align-items: baseline; }
 .todos .mark { width: 10px; height: 10px; border-radius: 5px; border: 1px solid #4a5444; flex: none; }

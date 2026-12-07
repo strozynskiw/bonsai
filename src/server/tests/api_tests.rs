@@ -704,6 +704,63 @@ async fn listing_reports_the_agent_limit_and_worktree_landing_is_checked() {
 }
 
 #[tokio::test]
+async fn export_downloads_the_transcript_for_a_reader() {
+    let h = HttpFixture::new().await;
+    let path = format!("/sessions/{}/export", h.f.id);
+    let reader = h.token(&["read"], vec![h.f.id.as_i64()], 3600).await;
+    let get = |query: &str| {
+        h.client
+            .get(format!("{}{path}{query}", h.url))
+            .bearer_auth(&reader)
+            .send()
+    };
+    // Unloaded: the stored transcript, as Markdown by default.
+    let stored = get("").await.unwrap();
+    assert_eq!(stored.status(), StatusCode::OK);
+    assert_eq!(
+        stored.headers()["content-type"],
+        "text/markdown; charset=utf-8"
+    );
+    assert_eq!(
+        stored.headers()["content-disposition"],
+        format!("attachment; filename=\"bonsai-session-{}.md\"", h.f.id).as_str()
+    );
+    assert!(stored.text().await.unwrap().contains("- Session: "));
+    let odd = get("?format=pdf").await.unwrap();
+    assert_eq!(odd.status(), StatusCode::BAD_REQUEST);
+    let body: Value = odd.json().await.unwrap();
+    assert_eq!(body["error"]["code"], json!("invalid_format"));
+    // Loaded and running: the live transcript.
+    h.resume().await;
+    h.post(
+        &format!("/sessions/{}/messages", h.f.id),
+        json!({"request_id":"run","text":"Export me"}),
+    )
+    .send()
+    .await
+    .unwrap();
+    let markdown = get("?format=markdown").await.unwrap().text().await.unwrap();
+    assert!(markdown.contains("\n## You\n\nExport me\n"), "{markdown}");
+    let exported: Value = get("?format=json").await.unwrap().json().await.unwrap();
+    assert_eq!(exported["session_id"], json!(h.f.id.as_i64()));
+    assert_eq!(
+        exported["transcript"][0],
+        json!({"type":"user_message","data":{"text":"Export me"}})
+    );
+    // A token without the read scope gets nothing.
+    let other = h.token(&["respond"], vec![h.f.id.as_i64()], 3600).await;
+    let denied = h
+        .client
+        .get(format!("{}{path}", h.url))
+        .bearer_auth(other)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    h.api.0.pool.shutdown(Duration::from_secs(5)).await.unwrap();
+}
+
+#[tokio::test]
 async fn listing_reports_how_a_worktree_was_landed() {
     use crate::storage::{NewRecoveryPoint, RecoveryId, RecoveryState};
     let h = HttpFixture::new().await;

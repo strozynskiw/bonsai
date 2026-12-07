@@ -5,6 +5,7 @@ pub(crate) mod config;
 pub(crate) mod contract;
 pub(crate) mod controller;
 pub(crate) mod desktop;
+pub(crate) mod export;
 pub(crate) mod http;
 pub(crate) mod models;
 pub(crate) mod pool;

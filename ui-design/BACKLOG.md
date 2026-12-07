@@ -29,7 +29,7 @@ Build, run and verify with the `verifier-web` skill
 | 8 | [Keep the start queue on the server](#8-keep-the-start-queue-on-the-server) | server, ui | M | P2 |
 | 9 | ~~[Quiet reconnect after landing](#9-quiet-reconnect-after-landing)~~ (done) | ui | S | — |
 | 10 | ~~[Tidy landed sessions on Mission control](#10-tidy-landed-sessions-on-mission-control)~~ (done) | ui | S | — |
-| 11 | [Export a session transcript](#11-export-a-session-transcript) | server, ui | S | P2 |
+| 11 | ~~[Export a session transcript](#11-export-a-session-transcript)~~ (done) | server, ui | S | — |
 | 12 | [Image paste and attachments](#12-image-paste-and-attachments) | server, ui | M | P2 |
 | 13 | [Phone layout](#13-phone-layout) | ui | M | P2 |
 | 14 | [Settings page](#14-settings-page) | server, ui | M | P2 |
@@ -334,6 +334,11 @@ render). The list API already returns `worktree.state`.
 **Done when:** a node check covers the grouping and the outcome label.
 
 ## 11. Export a session transcript
+
+**Done:** `GET /sessions/{id}/export?format=markdown|json` (sample in
+`docs/server-contract.json`); the console's Usage section and the palette
+("Export transcript as Markdown/JSON") download the file, read-only
+sessions included.
 
 **Why:** Issue #247. Users want to share a run, or keep one outside bonsai.
 

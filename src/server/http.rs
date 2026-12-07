@@ -805,6 +805,9 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
     if parts.len() == 3 && parts[2] == "worktree" && method == Method::GET {
         return worktree_preview(api, sid).await;
     }
+    if parts.len() == 3 && parts[2] == "export" && method == Method::GET {
+        return export(api, sid, &summary, query.as_deref()).await;
+    }
     if parts.len() == 3 && parts[2] == "goal" && method == Method::GET {
         let goal = api
             .0
@@ -1078,6 +1081,58 @@ fn pool_failure(error: PoolError) -> Failure {
 
 /// `GET /sessions/{id}/worktree`: the worktree's change against its
 /// baseline and a dry-run merge status against the checkout as it is now.
+/// `GET /sessions/{id}/export?format=markdown|json`: the whole transcript as a
+/// download. A loaded session exports its live transcript, any other the
+/// stored one.
+async fn export(
+    api: &Api,
+    sid: SessionId,
+    summary: &crate::storage::SessionSummary,
+    query: Option<&str>,
+) -> Result<axum::response::Response> {
+    use super::export::Format;
+    let format =
+        Format::from_query(query).ok_or(Failure(StatusCode::BAD_REQUEST, "invalid_format"))?;
+    let live = match api.0.pool.get(sid) {
+        Some(controller) => match controller.subscribe().await {
+            Ok((snapshot, _)) if snapshot.control.session_id == sid => Some(snapshot.transcript),
+            _ => None,
+        },
+        None => None,
+    };
+    let transcript = match live {
+        Some(transcript) => transcript,
+        None => {
+            api.0
+                .storage
+                .load_runtime_session_snapshot(sid)
+                .await
+                .map_err(|_| Failure::internal())?
+                .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?
+                .transcript
+        }
+    };
+    let body = match format {
+        Format::Markdown => super::export::markdown(summary, &transcript),
+        Format::Json => super::export::json(summary, &transcript).to_string(),
+    };
+    let disposition = format!(
+        "attachment; filename=\"{}\"",
+        format.file_name(sid.as_i64())
+    );
+    Ok((
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                format.content_type().to_owned(),
+            ),
+            (axum::http::header::CONTENT_DISPOSITION, disposition),
+        ],
+        body,
+    )
+        .into_response())
+}
+
 async fn worktree_preview(api: &Api, sid: SessionId) -> Result<axum::response::Response> {
     let preview = match api.0.pool.preview(sid).await {
         Ok(preview) => preview,

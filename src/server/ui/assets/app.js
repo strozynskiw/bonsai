@@ -41,6 +41,7 @@ const dom = {
   todoCount: $('todo-count'),
   todos: $('todos'),
   usageDetail: $('usage-detail'),
+  exportRow: $('export-row'),
   files: $('files'),
   shell: /** @type {HTMLElement} */ (document.querySelector('.shell')),
   review: $('review'),
@@ -1117,9 +1118,32 @@ function openPalette() {
       model: switchModel,
       land: (action) => state.session && landWorktree(state.session.id, action),
       continueInWorktree,
+      exportSession,
     },
   );
   palette.open(commands);
+}
+
+/**
+ * Download the open session's whole transcript.
+ * @param {'markdown'|'json'} format
+ */
+async function exportSession(format) {
+  const s = state.session;
+  if (!state.api || !s) return;
+  try {
+    const { blob, name } = await state.api.exportSession(s.id, format);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) {
+    setConn(`Could not export: ${e.code ?? e.message}`);
+  }
 }
 
 // -------------------------------------------------------------- bootstrap
@@ -1215,6 +1239,10 @@ function wire() {
   });
   dom.stop.addEventListener('click', stop);
   dom.continueWorktree.addEventListener('click', continueInWorktree);
+  dom.exportRow.addEventListener('click', (e) => {
+    const format = /** @type {HTMLElement} */ (e.target).closest('button')?.dataset.format;
+    if (format === 'markdown' || format === 'json') exportSession(format);
+  });
   dom.mode.addEventListener('change', changeAutonomy);
   dom.model.addEventListener('change', () => {
     const choice = parseChoice(dom.model.value);

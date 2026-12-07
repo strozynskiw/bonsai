@@ -20,6 +20,17 @@ export function requestId() {
   return crypto.randomUUID();
 }
 
+/**
+ * The file name a Content-Disposition header names, kept to safe
+ * characters; the fallback when it names none.
+ * @param {string|null} header
+ * @param {string} fallback
+ */
+export function downloadName(header, fallback) {
+  const name = /filename="([^"]+)"/.exec(header ?? '')?.[1];
+  return name && /^[\w.-]+$/.test(name) ? name : fallback;
+}
+
 export class Api {
   #token;
 
@@ -110,6 +121,26 @@ export class Api {
    */
   worktree(id) {
     return this.#call('GET', `/sessions/${id}/worktree`);
+  }
+
+  /**
+   * The whole transcript as a file to download.
+   * @param {number} id
+   * @param {'markdown'|'json'} format
+   * @returns {Promise<{blob: Blob, name: string}>}
+   */
+  async exportSession(id, format) {
+    const response = await fetch(`${PREFIX}/sessions/${id}/export?format=${format}`, {
+      headers: this.#headers(),
+      cache: 'no-store',
+      redirect: 'error',
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new ApiError(response.status, data?.error?.code ?? `http_${response.status}`, data?.error?.message);
+    }
+    const name = downloadName(response.headers.get('content-disposition'), `bonsai-session-${id}.${format === 'json' ? 'json' : 'md'}`);
+    return { blob: await response.blob(), name };
   }
 
   /** @param {number} id */

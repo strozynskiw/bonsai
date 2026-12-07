@@ -528,6 +528,7 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
   dom.usageDetail.textContent = usage
     ? `${formatTokens(usage.prompt_tokens + usage.completion_tokens)} tokens · ${formatCost(usage.cost_micros)}`
     : '';
+  if (dom.exportRow) dom.exportRow.hidden = !session;
   const files = [...(session?.files ?? new Map())];
   dom.files.replaceChildren(
     ...(files.length

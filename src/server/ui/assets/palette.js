@@ -27,6 +27,7 @@ const MAX_ROWS = 60;
  *   model?: (providerId: string, model: string) => void,
  *   land?: (action: 'merge'|'keep'|'discard') => void,
  *   continueInWorktree?: () => void,
+ *   exportSession?: (format: 'markdown'|'json') => void,
  * }} act
  * @returns {Command[]}
  */
@@ -71,6 +72,13 @@ export function buildCommands(ctx, act) {
         run: here ? () => {} : () => act.model(choice.provider_id, choice.model),
       });
     }
+  }
+  // Export is a read: offered for any open session, read-only included.
+  if (s && act.exportSession) {
+    commands.push(
+      { id: 'export-markdown', group: 'Session', label: 'Export transcript as Markdown', detail: '.md', keywords: 'download save share file md', run: () => act.exportSession('markdown') },
+      { id: 'export-json', group: 'Session', label: 'Export transcript as JSON', detail: '.json', keywords: 'download save share file', run: () => act.exportSession('json') },
+    );
   }
   commands.push({ id: 'new', group: 'Session', label: 'New agent', keywords: 'session create start spawn', run: act.newSession });
   if (s) commands.push({ id: 'home', group: 'Go to', label: 'Mission control', detail: 'g m', keywords: 'home board agents', run: act.home });

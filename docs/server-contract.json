@@ -6,6 +6,18 @@
     "message": {"request_id": "request-2", "text": "Hello"},
     "answer": {"request_id": "request-3", "run_id": "run-1", "answer": {"kind": "permission", "decision": "deny"}}
   },
+  "export": {
+    "formats": ["markdown", "json"],
+    "json": {
+      "session_id": 7,
+      "title": "Parser fix",
+      "provider_id": "mock",
+      "model": "m1",
+      "updated_at_ms": 1,
+      "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost_micros": 12500},
+      "transcript": [{"type": "user_message", "data": {"text": "Hello"}}]
+    }
+  },
   "answers": [
     {"kind": "permission", "decision": "allow_once"},
     {"kind": "sandbox", "decision": "deny"},

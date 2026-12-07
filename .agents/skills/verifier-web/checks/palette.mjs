@@ -19,7 +19,7 @@ const ids = (commands) => commands.map((c) => c.id);
 
 // Idle session with an active goal and changes.
 const idle = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: 'active', hasChanges: true }), act);
-assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'new', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1']);
+assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'export-markdown', 'export-json', 'new', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1']);
 assert.equal(idle.find((c) => c.id === 'autonomy-balanced').detail, 'current');
 
 // Running: stop is first; paused goal offers resume; no changes, no review.
@@ -30,7 +30,7 @@ assert.equal(running[0].detail, '⌘.');
 // Stopping hides stop; read-only hides every session action; no goal → "Set a goal".
 assert.ok(!ids(buildCommands(ctx({ id: 2, running: true, readOnly: false, stopping: true, goalState: null, hasChanges: false }), act)).includes('stop'));
 const ro = buildCommands(ctx({ id: 2, running: true, readOnly: true, stopping: false, goalState: 'active', hasChanges: true }), act);
-assert.deepEqual(ids(ro), ['new', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1']);
+assert.deepEqual(ids(ro), ['export-markdown', 'export-json', 'new', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1']);
 const noGoal = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: null, hasChanges: false }), act);
 assert.equal(noGoal.find((c) => c.id === 'goal-edit').label, 'Set a goal');
 
@@ -65,3 +65,20 @@ assert.deepEqual(calls.at(-1), ['continueInWorktree']);
 assert.ok(!ids(ro).includes('worktree-continue'));
 assert.ok(!ids(idle).includes('worktree-continue'));
 console.log('palette checks passed');
+
+// Export (BACKLOG #11): a read, so offered read-only too, and never
+// without an open session.
+{
+  const exported = (cmds) => ids(cmds).filter((id) => id.startsWith('export-'));
+  assert.deepEqual(exported(idle), ['export-markdown', 'export-json']);
+  assert.deepEqual(exported(ro), ['export-markdown', 'export-json']);
+  assert.deepEqual(exported(buildCommands(ctx(null), act)), []);
+  idle.find((c) => c.id === 'export-json').run();
+  assert.deepEqual(calls.at(-1), ['exportSession', 'json']);
+  assert.deepEqual(ids(filterCommands(idle, 'download md')), ['export-markdown']);
+  const { downloadName } = await import(`${dir}/api.js`);
+  assert.equal(downloadName('attachment; filename="bonsai-session-7.md"', 'x.md'), 'bonsai-session-7.md');
+  assert.equal(downloadName('attachment; filename="../etc/passwd"', 'x.md'), 'x.md');
+  assert.equal(downloadName(null, 'x.json'), 'x.json');
+  console.log('export ok');
+}
