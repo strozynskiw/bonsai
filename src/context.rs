@@ -106,6 +106,15 @@ pub struct ProjectContextSnapshot {
 }
 
 impl ProjectContextSnapshot {
+    pub(crate) fn set_environment_model(&mut self, model: &str) {
+        const MODEL_LINE: &str = "\n- model: ";
+        if let Some((before, rest)) = self.environment.split_once(MODEL_LINE) {
+            let start = before.len() + MODEL_LINE.len();
+            let length = rest.find('\n').unwrap_or(rest.len());
+            self.environment.replace_range(start..start + length, model);
+        }
+    }
+
     pub(crate) fn refresh_environment_date(&mut self) -> bool {
         const DATE_LINE: &str = "\n- date: ";
         let Some((before, rest)) = self.environment.split_once(DATE_LINE) else {
@@ -883,9 +892,15 @@ pub(crate) fn portable_project_context_snapshot(
     let environment = project_environment_lines(root)
         .into_iter()
         .filter(|line| {
-            !["- local data:", "- shell:", "- date:"]
-                .iter()
-                .any(|prefix| line.starts_with(prefix))
+            ![
+                "- local data:",
+                "- shell:",
+                "- date:",
+                "- agent:",
+                "- model:",
+            ]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
         })
         .map(|line| {
             if line.starts_with("- platform:") {
@@ -982,6 +997,8 @@ fn project_environment_lines(root: &Path) -> Vec<String> {
             crate::util::shell::shell_name(&crate::util::shell::model_shell())
         ),
         format!("- date: {}", crate::util::time::local_date_label()),
+        format!("- agent: bonsai {}", env!("CARGO_PKG_VERSION")),
+        "- model: unavailable".to_string(),
     ];
     if let Some(kind) = project_type(root) {
         env.push(format!("- project: {kind}"));

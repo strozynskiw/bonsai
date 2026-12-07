@@ -798,6 +798,45 @@ fn cache_strategy_test_context() -> crate::context::ProjectContextSnapshot {
 }
 
 #[tokio::test]
+async fn project_environment_tracks_the_active_provider_and_model() {
+    let fixture = TestFixture::new();
+    let context = crate::context::isolated_project_context_snapshot(&fixture.project_root);
+    let mut agent = Agent::builder(
+        MockProvider::empty_append_only(),
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker,
+        fixture.project_root,
+    )
+    .project_context_snapshot(context)
+    .active_model_identity(crate::agent::ActiveModelIdentity {
+        provider_id: "deepseek".parse().unwrap(),
+        model: "deepseek/deepseek-flash".into(),
+    })
+    .build()
+    .unwrap();
+    let system = message_content(&agent.context_messages()[0]);
+    assert!(system.contains(concat!("- agent: bonsai ", env!("CARGO_PKG_VERSION"))));
+    assert!(
+        system.contains("- model: deepseek/deepseek-flash\n"),
+        "{system}"
+    );
+
+    agent.set_provider(
+        MockProvider::empty_append_only(),
+        32_000,
+        PromptEstimator::heuristic(),
+        crate::agent::ActiveModelIdentity {
+            provider_id: "local".parse().unwrap(),
+            model: "next".into(),
+        },
+    );
+    let system = message_content(&agent.context_messages()[0]);
+    assert!(system.contains("- model: local/next\n"), "{system}");
+    assert!(!system.contains("deepseek-flash"), "{system}");
+}
+
+#[tokio::test]
 async fn per_run_turn_override_preserves_cumulative_limits_and_alerts() {
     let fixture = TestFixture::new();
     let mut agent = Agent::builder(

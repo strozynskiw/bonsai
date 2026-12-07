@@ -1889,7 +1889,28 @@ impl Agent {
         changed
     }
 
+    fn sync_model_environment(&mut self) {
+        let Some(context) = self.project_context.as_mut() else {
+            return;
+        };
+        let Some(identity) = &self.active_model_identity else {
+            context.set_environment_model("unavailable");
+            return;
+        };
+        let provider = identity.provider_id.as_str();
+        let model = identity.model.lines().next().unwrap_or_default();
+        if model
+            .split_once('/')
+            .is_some_and(|(prefix, _)| prefix == provider)
+        {
+            context.set_environment_model(model);
+        } else {
+            context.set_environment_model(&format!("{provider}/{model}"));
+        }
+    }
+
     pub(in crate::agent) fn rebuild_project_system_context(&mut self) {
+        self.sync_model_environment();
         let Some(context) = self.project_context.as_ref() else {
             return;
         };

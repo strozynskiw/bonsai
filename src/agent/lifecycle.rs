@@ -564,12 +564,12 @@ impl Agent {
         provider.set_tool_call_identity_store(self.tool_call_identities.clone());
         provider.set_native_replay_store(self.native_replay.clone());
         self.provider = provider;
+        self.active_model_identity = Some(identity);
         // IMPORTANT CACHE STRATEGY BOUNDARY: switching providers may switch
         // how volatile state is represented. Normalize immediately so Codex's
         // append-only snapshots never leak into Qwen/GLM/Anthropic requests,
         // and their mutable system tail never rewrites a Codex cache lineage.
         self.normalize_project_state_cache_strategy(ProjectStateNormalization::ProviderSwitch);
-        self.active_model_identity = Some(identity);
         self.set_context_budget_tokens(context_budget_tokens);
         self.prompt_estimator = prompt_estimator;
         self.clear_tool_schema_cache();
@@ -617,10 +617,10 @@ impl Agent {
                     .provider
                     .set_native_replay_store(self.native_replay.clone());
                 self.provider = fallback.provider;
+                self.active_model_identity = None;
                 self.normalize_project_state_cache_strategy(
                     ProjectStateNormalization::ProviderSwitch,
                 );
-                self.active_model_identity = None;
                 self.set_context_budget_tokens(fallback.context_budget_tokens);
                 self.set_prompt_estimator(fallback.prompt_estimator);
             }

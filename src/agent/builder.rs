@@ -335,6 +335,7 @@ impl Agent {
             episode_store: builder.episode_store,
         };
         agent.messages.push(agent.active_system_message());
+        agent.rebuild_project_system_context();
         agent.set_smol_preference(smol_preference);
         agent.refresh_project_info_runtime();
         Ok(agent)
