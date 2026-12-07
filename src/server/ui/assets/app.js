@@ -1,5 +1,6 @@
 // Entry point: connection, session selection, event stream, and render loop.
 import { Api, ApiError } from './api.js';
+import { canSendMessage, nearConversationEnd, resizeMessageInput } from './chat.js';
 import { readEvents } from './sse.js';
 import { MissionView, agentsBusy, holdReason, rememberBrief, todayUsage } from './mission.js';
 import { InboxView, inboxEntries } from './inbox.js';
@@ -37,6 +38,7 @@ const dom = {
   newSession: $('new-session'),
   sessions: $('sessions'),
   transcript: $('transcript'),
+  conversation: $('conversation'),
   pending: $('pending'),
   statusLine: $('status-line'),
   composer: /** @type {HTMLFormElement} */ ($('composer')),
@@ -73,6 +75,10 @@ const state = {
   showOlder: false,
   /** @type {ReturnType<typeof emptySession>|null} */ session: null,
   readOnly: false,
+  /** Drafts stay with their session and never enter browser storage. */
+  drafts: new Map(),
+  sending: new Set(),
+  followTail: true,
   /** Why the open session is read-only: the server's 409 code, or null. */
   waitCode: null,
   movingToWorktree: false,
@@ -158,6 +164,8 @@ function render() {
   dom.shell.classList.toggle('home', home);
   dom.shell.classList.toggle('configuring', state.settings);
   dom.shell.classList.toggle('browsing-plans', state.library);
+  dom.shell.classList.toggle('reviewing', state.reviewing && !!s);
+  dom.shell.classList.toggle('planning', state.planning && !!s);
   dom.library.hidden = !state.library;
   dom.settings.hidden = !state.settings;
   dom.settingsOpen.hidden = !state.api;
@@ -177,7 +185,6 @@ function render() {
     : home
       ? todayLine(todayUsage(state.sessions))
       : '';
-  const atBottom = dom.transcript.scrollHeight - dom.transcript.scrollTop - dom.transcript.clientHeight < 40;
   if (queued && !s.items.length) {
     const key = JSON.stringify([queued.queue_id, queued.text, queued.goal]);
     if (key !== state.queuePreviewKey) {
@@ -209,7 +216,7 @@ function render() {
   const running = isRunning(s);
   dom.phoneSummary.textContent = !state.settings && !state.library && s ? phoneSummary(s) : '';
   dom.message.placeholder = mission.phone.matches
-    ? running ? 'Steer the run…' : 'Message bonsai…'
+    ? running ? s?.goal?.state === 'active' ? 'Steer the run…' : 'Draft a reply…' : 'Message bonsai…'
     : 'Message bonsai — Ctrl/⌘+Enter to send';
   if (!running) state.stopping = false;
   const offline = state.link === 'reconnecting';
@@ -229,14 +236,18 @@ function render() {
   dom.stop.hidden = !running || state.readOnly;
   dom.stop.disabled = state.stopping || offline;
   dom.stop.textContent = state.stopping ? 'Stopping…' : 'Stop';
-  dom.send.disabled = !s || state.readOnly || offline;
+  dom.send.disabled = !canSendMessage({ selected: !!s, text: dom.message.value,
+    running, goalActive: s?.goal?.state === 'active', readOnly: state.readOnly,
+    offline, sending: state.sending.has(s?.id), stopping: state.stopping });
+  dom.send.textContent = state.sending.has(s?.id) ? 'Sending…' : 'Send';
   dom.message.disabled = !s || state.readOnly;
+  resizeMessageInput(dom.message);
   if (!state.hintLocked) {
     dom.hint.textContent = !running || state.stopping
       ? ''
       : s.goal && s.goal.state === 'active'
         ? 'Running — messages queue for the goal run'
-        : 'Running — ⌘. to stop';
+        : 'Working — draft a reply, or stop the run to send it';
   }
   // On Mission control the list knows the loaded session's prompts.
   const waiting = s ? pending.length : state.sessions.reduce((n, x) => n + (x.pending_interactions ?? 0), 0);
@@ -255,10 +266,10 @@ function render() {
   syncGoalTimer(s);
   // Prompt cards and the status line shrink the transcript too: re-pin
   // after every layout change, not only when items were added.
-  if (s && atBottom) dom.transcript.scrollTop = dom.transcript.scrollHeight;
-  dom.shell.classList.toggle('reviewing', state.reviewing && !!s);
+  if (s && state.followTail && dom.conversation.clientHeight) {
+    dom.conversation.scrollTop = dom.conversation.scrollHeight;
+  }
   dom.review.hidden = !(state.reviewing && s && !state.settings && !state.library);
-  dom.shell.classList.toggle('planning', state.planning && !!s);
   dom.plan.hidden = !(state.planning && s && !state.settings && !state.library);
   renderPlanLink(s);
   syncUrl();
@@ -617,6 +628,7 @@ async function answerFromInbox(entry, value) {
  * @param {{live?: boolean}} [options] live: load it now (new agents, reattach)
  */
 async function select(id, { live = false } = {}) {
+  switchDraft(id);
   state.settings = false;
   state.library = false;
   state.libraryOpenGeneration += 1;
@@ -624,6 +636,7 @@ async function select(id, { live = false } = {}) {
   state.stream?.abort();
   state.stream = null;
   state.session = emptySession(id);
+  state.followTail = true;
   state.sessionAutonomy = null;
   refreshAutonomy();
   state.readOnly = false;
@@ -737,12 +750,13 @@ async function loadEarlier() {
     const start = s.offset - limit;
     const page = await state.api.session(s.id, start, limit);
     if (state.session !== s) return;
-    const height = dom.transcript.scrollHeight;
-    const top = dom.transcript.scrollTop;
+    const height = dom.conversation.scrollHeight;
+    const top = dom.conversation.scrollTop;
+    state.followTail = false;
     prependTranscript(s, page.transcript ?? [], start);
     state.loadingEarlier = false;
     render();
-    dom.transcript.scrollTop = top + (dom.transcript.scrollHeight - height);
+    dom.conversation.scrollTop = top + (dom.conversation.scrollHeight - height);
   } catch (e) {
     setConn(`Could not load earlier messages: ${e.code ?? e.message}`);
   } finally {
@@ -768,7 +782,7 @@ async function stream(id) {
         if (message.id) lastEventId = message.id;
         const data = JSON.parse(message.data);
         if (message.event === 'snapshot') {
-          const scroll = dom.transcript.scrollTop;
+          const scroll = dom.conversation.scrollTop;
           state.session = applySnapshot(state.session ?? emptySession(id), data);
           state.cache.clear();
           state.pendingKey = null;
@@ -778,7 +792,7 @@ async function stream(id) {
           if (snapshots++ > 0) {
             setLink('updated');
             requestAnimationFrame(() => {
-              dom.transcript.scrollTop = scroll;
+              dom.conversation.scrollTop = scroll;
             });
           }
         } else if (message.event === 'event') {
@@ -882,18 +896,42 @@ async function goalAction(action) {
 
 async function send() {
   const s = state.session;
-  const text = dom.message.value.trim();
-  if (!s || !text || state.readOnly) return;
+  const draft = dom.message.value;
+  const text = draft.trim();
+  if (!canSendMessage({ selected: !!s, text, running: isRunning(s),
+    goalActive: s?.goal?.state === 'active', readOnly: state.readOnly,
+    offline: state.link === 'reconnecting', sending: state.sending.has(s?.id), stopping: state.stopping })) return;
+  state.drafts.set(s.id, draft);
+  state.sending.add(s.id);
   dom.send.disabled = true;
+  schedule();
   try {
     if (!(await ensureLive())) return;
     await state.api.message(s.id, text);
-    dom.message.value = '';
+    if (state.drafts.get(s.id) === draft) state.drafts.delete(s.id);
+    if (state.session?.id === s.id && dom.message.value === draft) {
+      dom.message.value = '';
+      resizeMessageInput(dom.message);
+      state.followTail = true;
+    }
   } catch (e) {
-    flashHint(e.code === 'message_conflict' ? 'Agent is busy — stop it or wait' : `Not sent: ${e.code ?? e.message}`);
+    if (state.session?.id === s.id) {
+      flashHint(e.code === 'message_conflict' ? 'Agent is busy — stop it or wait' : `Not sent: ${e.code ?? e.message}`);
+    } else {
+      setConn(`Message to session ${s.id} not sent: ${e.code ?? e.message}`);
+    }
   } finally {
+    state.sending.delete(s.id);
     schedule();
   }
+}
+
+/** Keep an unsent message attached to the session where it was written. */
+function switchDraft(id) {
+  if (state.session) state.drafts.set(state.session.id, dom.message.value);
+  dom.message.value = state.drafts.get(id) ?? '';
+  state.hintLocked = false;
+  resizeMessageInput(dom.message);
 }
 
 // ------------------------------------------------------------ models
@@ -1121,6 +1159,7 @@ async function applyRoute(route) {
 }
 
 function goHome() {
+  switchDraft(null);
   state.settings = false;
   state.library = false;
   state.libraryOpenGeneration += 1;
@@ -1497,12 +1536,24 @@ async function connect(token) {
 }
 
 function wire() {
+  dom.message.addEventListener('input', () => {
+    if (state.session) state.drafts.set(state.session.id, dom.message.value);
+    resizeMessageInput(dom.message);
+    schedule();
+  });
+  dom.conversation.addEventListener('scroll', () => {
+    if (dom.conversation.clientHeight) state.followTail = nearConversationEnd(dom.conversation);
+  }, { passive: true });
+  window.addEventListener('resize', () => {
+    resizeMessageInput(dom.message);
+    schedule();
+  });
   dom.composer.addEventListener('submit', (e) => {
     e.preventDefault();
     send();
   });
   dom.message.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) {
       e.preventDefault();
       send();
     }

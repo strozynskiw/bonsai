@@ -11,6 +11,7 @@ The last user message picks the behaviour:
   slow               stream the answer over ~10 seconds (Stop, streaming)
   burst              stream 1,500 tiny chunks at once (event-stream load)
   huge               answer with ~24 KB (build long transcripts for paging)
+  showcase           reasoning, a Git command and a formatted answer (chat styles)
   anything else      answer at once with "Mock reply: <first words>"
 
 After a tool result it answers "Done." so the run ends. Requests without a
@@ -59,7 +60,7 @@ def is_harness_note(text):
     checkpoints. They all say they are "not a user request"."""
     head = text.lstrip()
     return (
-        head.startswith(("Harness note", "[Bonsai"))
+        head.startswith(("Harness note", "[Bonsai", "Behavioral contract checkpoint:"))
         or "not a user request" in head[:300]
     )
 
@@ -90,9 +91,12 @@ def plan(payload):
     """Return (chunks, delay_seconds) for one request."""
     messages = payload.get("messages") or []
     user, acted = current_turn(messages)
+    showcase = bool(re.search(r"\bshowcase\b", user, re.I))
     if acted:
         # Tool results are in, possibly followed by bonsai's own
         # checkpoint notes: the turn's work is done.
+        if showcase:
+            return [{"content": "## Workspace checked\n\nThe working tree has **one modified file**. Review the diff before committing.\n\n- Check the calculation in `calc.py`\n- Run the focused tests\n\n```python\ndef add(a, b):\n    return a + b\n```\n\nNo files were changed by this inspection."}], 0
         return [{"content": "Done."}], 0
     match = re.search(r"\bwrite\s+([\w./-]+\.\w+)", user)
     planning = any(message.get("role") == "system" and
@@ -102,7 +106,7 @@ def plan(payload):
     revise = planning and user.startswith("Revise the selected part of the plan")
     finding = planning and user.startswith("Record my comment as a plan finding")
     tool = ("plan_patch_section" if revise else "plan_findings" if finding else
-            "write" if match else "plan_replace_draft" if wants_plan else None)
+            "write" if match else "plan_replace_draft" if wants_plan else "bash" if showcase else None)
     if tool and not has_tool(payload, tool) and has_tool(payload, "discover_tools"):
         call = {
             "index": 0,
@@ -111,6 +115,11 @@ def plan(payload):
             "function": {"name": "discover_tools", "arguments": json.dumps({"query": tool})},
         }
         return [{"tool_calls": [call]}], 0
+    if showcase and has_tool(payload, "bash"):
+        call = {"index": 0, "id": f"mock-command-{int(time.time() * 1000)}", "type": "function",
+                "function": {"name": "bash", "arguments": json.dumps({"command": "git status --short"})}}
+        return [{"reasoning_content": "I will inspect the working tree before summarizing the changes."},
+                {"content": "Checking the workspace status."}, {"tool_calls": [call]}], 0
     if (revise or finding) and has_tool(payload, tool):
         comment = user.split("My comment:\n", 1)[1].split("\n\nSelected plan context:", 1)[0]
         context = re.search(r'^\{"revision":.*$', user, re.M)

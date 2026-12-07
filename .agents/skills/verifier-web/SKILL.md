@@ -82,6 +82,7 @@ The text of the latest user message picks what the model does:
 | `slow` | Streams 20 chunks over ~10 s | Streaming, Stop, the running state, reconnects |
 | `burst` | Streams 1,500 tiny chunks at once | Event-stream load |
 | `huge` | Answers with ~24 KB | Long chats: 60 turns are over the 1 MiB stream snapshot, so "Show earlier messages" appears |
+| `showcase` | Reasoning, `git status --short`, then a formatted answer | Chat hierarchy, command output, code blocks and disclosure states |
 | anything else | Answers "Mock reply: …" at once | Basic turns, titles, the session list |
 
 In the default Ask autonomy, a `write` waits on a permission prompt until

@@ -1,6 +1,6 @@
 // Safe markdown subset rendered straight to DOM nodes. Model and tool text is
 // untrusted: nothing here ever assigns innerHTML, so markup in the input stays
-// text. Supported: paragraphs, fenced code, inline code, bold, italic,
+// text. Supported: headings, paragraphs, fenced code, inline code, bold, italic,
 // bullet and numbered lists, and links shown as text plus their domain.
 //
 // Text is cut into blocks at blank lines outside code fences. Appending text
@@ -11,6 +11,7 @@
 const FENCE_OPEN = /^\s{0,3}`{3,}[^`]*$/;
 const FENCE_CLOSE = /^\s{0,3}`{3,}\s*$/;
 const LIST_ITEM = /^\s*([-*]|\d+\.)\s+/;
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*)|$)/;
 
 /**
  * Splits markdown into independently renderable block sources.
@@ -104,6 +105,16 @@ function renderBlock(source, origin = 0, mapText = null) {
       out.append(pre);
       continue;
     }
+    const heading = HEADING.exec(line);
+    if (heading) {
+      const raw = heading[2] ?? '';
+      const text = raw.replace(/[ \t]+#+[ \t]*$/, '');
+      const node = document.createElement(`h${heading[1].length}`);
+      node.append(inline(text, offsets[i] + line.length - raw.length, mapText));
+      out.append(node);
+      i += 1;
+      continue;
+    }
     if (LIST_ITEM.test(line)) {
       const ordered = /\d/.test(LIST_ITEM.exec(line)?.[1] ?? '');
       const el = document.createElement(ordered ? 'ol' : 'ul');
@@ -121,11 +132,11 @@ function renderBlock(source, origin = 0, mapText = null) {
       i += 1;
       continue;
     }
-    // A paragraph runs to the next fence or list item; it always takes at
+    // A paragraph runs to the next fence, heading or list; it always takes at
     // least its first line, so every pass makes progress.
     const start = offsets[i];
     const para = [lines[i++]];
-    while (i < lines.length && lines[i].trim() !== '' && !FENCE_OPEN.test(lines[i]) && !LIST_ITEM.test(lines[i])) {
+    while (i < lines.length && lines[i].trim() !== '' && !FENCE_OPEN.test(lines[i]) && !HEADING.test(lines[i]) && !LIST_ITEM.test(lines[i])) {
       para.push(lines[i++]);
     }
     const p = document.createElement('p');

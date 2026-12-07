@@ -220,7 +220,7 @@ export class MissionView {
     this.#build();
     this.phone.addEventListener('change', () => {
       // Keep a draft visible when moving between desktop and phone.
-      this.spawnPanel.open = !this.phone.matches || !!this.text.value.trim();
+      if (this.text.value.trim()) this.spawnPanel.open = true;
       this.hooks.rerender();
     });
   }
@@ -289,7 +289,7 @@ export class MissionView {
       error.textContent = '';
       try {
         const started = await this.hooks.spawn(value, goal.checked, parseChoice(model.value), isolation.value, mode.value, autonomy.value);
-        if (started !== false) { text.value = ''; autonomy.value = 'ask'; }
+        if (started !== false) { text.value = ''; autonomy.value = 'ask'; this.spawnPanel.open = false; }
       } catch (e) {
         error.textContent = e.code === 'worktree_unavailable'
           ? 'Not started: this workspace cannot make a worktree (it must be a trusted Git repository)'
@@ -316,7 +316,7 @@ export class MissionView {
     this.inboxRoot.setAttribute('aria-label', 'Needs you');
     const content = el('div', 'mission-main');
     const panel = /** @type {HTMLDetailsElement} */ (el('details', 'spawn-panel'));
-    panel.open = !this.phone.matches;
+    panel.open = false;
     panel.append(el('summary', '', 'New agent'), form);
     content.append(panel, this.board);
     this.root.replaceChildren(this.inboxRoot, content);
@@ -391,10 +391,25 @@ export class MissionView {
     this.key = key;
     const { columns, olderDone } = boardColumns(sessions, queue, briefs, { now, showOlder: this.showOlder, level });
     this.level = level;
+    const empty = !sessions.length && !queue.length;
+    this.board.classList.toggle('is-empty', empty);
+    if (empty) {
+      const welcome = el('section', 'mission-empty');
+      welcome.append(el('h1', '', 'Start your first agent'),
+        el('p', '', 'Describe a task, choose a model, and follow its work here. Approvals appear in Needs you.'));
+      const create = el('button', 'button primary', 'New agent');
+      create.type = 'button';
+      create.addEventListener('click', () => this.focus());
+      welcome.append(create);
+      this.board.replaceChildren(welcome);
+      return;
+    }
     const nodes = missionSections(columns, this.phone.matches).map(({ name, title, empty, cards }) => {
       const column = el('section', `column ${name}`);
       column.setAttribute('aria-label', title);
-      column.append(el('h2', 'label', `${title}${cards.length ? ` · ${cards.length}` : ''}`));
+      const heading = el('h2', 'label', title);
+      heading.append(el('span', 'column-count', String(cards.length)));
+      column.append(heading);
       if (!cards.length) column.append(el('p', 'meta column-empty', empty));
       for (const card of cards) column.append(this.#card(card, now));
       if ((name === 'done' || name === 'recent') && olderDone > 0) {

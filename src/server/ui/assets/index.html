@@ -12,6 +12,7 @@
 <link rel="modulepreload" href="/ui/sse.js">
 <link rel="modulepreload" href="/ui/store.js">
 <link rel="modulepreload" href="/ui/view.js">
+<link rel="modulepreload" href="/ui/chat.js">
 <link rel="modulepreload" href="/ui/markdown.js">
 <link rel="modulepreload" href="/ui/review.js">
 <link rel="modulepreload" href="/ui/palette.js">
@@ -61,9 +62,11 @@
 
   <main class="main">
     <div class="link-bar" id="link-bar" role="status" hidden></div>
-    <div class="transcript" id="transcript" aria-label="Transcript"></div>
-    <div class="pending" id="pending" aria-live="polite"></div>
-    <div class="status-line" id="status-line" aria-live="off"></div>
+    <div class="conversation" id="conversation" role="region" aria-label="Conversation" tabindex="0">
+      <div class="transcript" id="transcript" aria-label="Transcript"></div>
+      <div class="pending" id="pending" aria-live="polite"></div>
+      <div class="status-line" id="status-line" aria-live="off"></div>
+    </div>
     <div class="wait-bar" id="wait-bar" role="status" hidden>
       <span id="wait-text"></span>
       <button type="button" class="button" id="continue-worktree" hidden>Continue in a worktree</button>
@@ -72,7 +75,7 @@
       <label class="visually-hidden" for="message">Message</label>
       <textarea id="message" rows="2" placeholder="Message bonsai — Ctrl/⌘+Enter to send"></textarea>
       <div class="composer-actions">
-        <span class="meta" id="composer-hint"></span>
+        <span class="meta" id="composer-hint" role="status"></span>
         <button type="button" class="button quiet" id="stop" hidden>Stop</button>
         <button type="submit" class="button primary" id="send">Send</button>
       </div>

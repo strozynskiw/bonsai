@@ -1,0 +1,29 @@
+// Composer policy and scroll geometry shared by desktop and phone layouts.
+const inputSizes = new WeakMap();
+
+/** A goal accepts steering while running; an ordinary turn accepts a draft. */
+export function canSendMessage({ selected, text, running = false, goalActive = false,
+  readOnly = false, offline = false, sending = false, stopping = false }) {
+  return !!selected && !!text.trim() && !readOnly && !offline && !sending && !stopping
+    && (!running || goalActive);
+}
+
+/** Hidden conversations retain the reader's previous follow state. */
+export function nearConversationEnd({ scrollHeight, scrollTop, clientHeight }) {
+  return clientHeight > 0 && scrollHeight - scrollTop - clientHeight < 48;
+}
+
+/** Grow a draft without letting it displace the conversation off screen. */
+export function resizeMessageInput(input) {
+  if (!input.clientWidth) return;
+  const style = getComputedStyle(input);
+  const minimum = Number.parseFloat(style.minHeight) || 44;
+  const maximum = Number.parseFloat(style.maxHeight) || 180;
+  const previous = inputSizes.get(input);
+  if (previous?.value === input.value && previous.width === input.clientWidth
+    && previous.minimum === minimum && previous.maximum === maximum) return;
+  input.style.height = '0px';
+  const border = (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.borderBottomWidth) || 0);
+  input.style.height = `${Math.max(minimum, Math.min(maximum, input.scrollHeight + border))}px`;
+  inputSizes.set(input, { value: input.value, width: input.clientWidth, minimum, maximum });
+}

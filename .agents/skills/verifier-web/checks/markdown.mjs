@@ -18,7 +18,7 @@ class Node {
 }
 class Text extends Node { constructor(t) { super('#text'); this._text = t; } get textContent() { return this._text; } }
 class Fragment extends Node { constructor() { super('#fragment'); } }
-globalThis.document = { createElement: (tag) => new Node(tag), createDocumentFragment: () => new Fragment() };
+globalThis.document = { createElement: (tag) => new Node(tag), createDocumentFragment: () => new Fragment(), createTextNode: (text) => new Text(text) };
 
 const { markdownBlocks, renderMarkdown, patchMarkdown } = await import(`${dir}/markdown.js`);
 const tags = (node) => node.childNodes.map((n) => n.tag);
@@ -37,6 +37,20 @@ for (const fence of ['```rust title="a.rs"', '````', '```js {1,3}']) {
 }
 // A whole line of ```inline``` stays a paragraph.
 assert.deepEqual(tags(renderMarkdown('```x``` y')), ['p']);
+
+// Headings interrupt paragraphs, retain inline formatting and keep HTML inert.
+const headings = renderMarkdown('Before\n## Workspace **checked** ##\nAfter\n###### `<script>`\n#nospace\n####### too many');
+assert.deepEqual(tags(headings), ['p', 'h2', 'p', 'h6', 'p']);
+assert.equal(headings.childNodes[1].textContent, 'Workspace checked');
+assert.equal(headings.childNodes[3].textContent, '<script>');
+assert.match(headings.childNodes[4].textContent, /#nospace\n####### too many/);
+assert.deepEqual(tags(renderMarkdown('```md\n## Code, not a heading\n```')), ['pre']);
+// Plan selections still map visible heading text to the original source bytes.
+const source = 'Intro\n## Workspace **checked** ##\nAfter';
+const mapped = [];
+renderMarkdown(source, (node, offset) => mapped.push([node.textContent, offset]));
+for (const [text, offset] of mapped) assert.equal(source.slice(offset, offset + text.length), text);
+assert.ok(mapped.some(([text, offset]) => text === 'checked' && offset === source.indexOf('checked')));
 
 // Streaming: only the last block is rebuilt; finished blocks keep their nodes.
 const body = document.createElement('div');

@@ -38,6 +38,7 @@ Build, run and verify with the `verifier-web` skill
 | 17 | [Desktop shell: native notifications, tray, hotkey](#17-desktop-shell-native-notifications-tray-hotkey) | desktop | M | P3 |
 | 18 | [Light theme](#18-light-theme) | ui | S | P3 |
 | 19 | [Split `app.js`](#19-split-appjs) | ui | M | P3 |
+| 20 | ~~[Chat and Mission control polish](#20-chat-and-mission-control-polish)~~ (done) | ui | M | — |
 
 ---
 
@@ -602,3 +603,26 @@ Add each new file to the asset table in `src/server/ui/mod.rs`.
 
 **Done when:** every check passes, task 4's module-graph test passes, and
 a live smoke through the skill shows no change.
+
+## 20. Chat and Mission control polish
+
+**Done:** the console uses one conversation scroll area above a bottom-anchored,
+growing composer on desktop and phones. Approvals stay beside the related
+activity. User turns, assistant prose, Markdown headings, reasoning, terminal
+output and completion reports have distinct hierarchy, following mockup A2.
+Command cards separate the executed command from its output and exit status.
+Hidden context sections stay hidden. The latest turn uses measured geometry so
+long replies follow correctly; older turns keep the off-screen rendering budget.
+Drafts stay with their session, and empty, duplicate or busy ordinary sends are
+disabled while active goals still accept steering.
+
+Mission control follows mockup C's approvals rail and four-column board without
+a second sessions sidebar. New agent is collapsible, the form controls align at
+each breakpoint, and first use has a clear action. Column colors and counts
+separate running, needs-you, paused and finished agents.
+
+**Verified:** the isolated mock-model run covers desktop (1280×720), tablet
+(700×900) and phone (390×844) layouts, approvals in chat and the inbox, terminal
+and Markdown rendering, long replies, reading during streaming, bounded drafts,
+session switching, Stop and review. Node checks cover composer admission, scroll
+geometry, command presentation, heading safety and plan-selection offsets.

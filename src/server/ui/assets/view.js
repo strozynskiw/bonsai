@@ -33,7 +33,8 @@ export function renderTranscript(container, items, cache) {
   }
   let changed = false;
   let previous = null;
-  for (const item of items) {
+  const newestTurn = items.findLastIndex((item) => item.kind === 'user');
+  for (const [index, item] of items.entries()) {
     let entry = cache.get(item.key);
     if (!entry || entry.version !== item.version) {
       if (entry && updateItem(entry.node, item)) {
@@ -50,6 +51,9 @@ export function renderTranscript(container, items, cache) {
       }
       changed = true;
     }
+    // The active turn must have real geometry before the app follows its end.
+    // Only older turns may use the browser's off-screen size estimates.
+    entry.node.classList.toggle('latest-turn', index >= newestTurn);
     const expected = previous ? previous.nextSibling : container.firstChild;
     if (expected !== entry.node) {
       container.insertBefore(entry.node, expected);
@@ -147,7 +151,7 @@ export function summarizeReads(tools) {
 
 function renderReads(item) {
   const details = el('details', 'item tool reads');
-  details.append(el('summary', '', `${summarizeReads(item.tools)} ›`));
+  details.append(el('summary', '', summarizeReads(item.tools)));
   const list = el('div', 'reads-list');
   for (const tool of item.tools) list.append(renderTool(tool));
   details.append(list);
@@ -198,24 +202,43 @@ function speaker(kind, who, body) {
 function renderTool(item) {
   if (item.diff) return renderEdit(item);
   const failed = item.status === 'failed' || item.status === 'interrupted';
-  const details = el('details', `item tool${failed ? ' failed' : ''}`);
+  const command = item.content?.type === 'command' || item.name === 'bash';
+  const details = el('details', `item tool ${item.status}${command ? ' command' : ''}${failed ? ' failed' : ''}`);
   const summary = el('summary');
-  summary.append('▸ ', el('span', 'name', item.name), ` ${summarizeArgs(item.args)}`);
-  if (item.status !== 'succeeded') summary.append(el('span', 'meta', ` · ${item.status}`));
+  const subject = el('span', 'subject', summarizeArgs(item.args));
+  subject.title = subject.textContent;
+  const status = { running: 'Running', succeeded: 'Done', failed: 'Failed', interrupted: 'Interrupted', skipped: 'Skipped' };
+  summary.append(el('span', 'name', command ? 'Terminal' : item.name), subject,
+    el('span', 'tool-state', status[item.status] ?? item.status));
   details.append(summary);
   const content = item.content;
   if (content?.type === 'command') {
-    const text = [content.stdout, content.stderr].filter(Boolean).join('\n');
-    const notes = [];
-    if (content.timed_out) notes.push('timed out');
-    if (content.truncation) notes.push('output truncated');
-    const status = content.exit_code === null || content.exit_code === undefined ? '?' : content.exit_code;
-    const tail = `exit ${status}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
-    details.append(el('pre', '', `$ ${content.rendered ?? ''}\n${text}\n${tail}`));
+    const { command, output, meta } = commandDetails(item);
+    if (command) details.append(el('pre', 'command-line', `$ ${command}`));
+    if (output) details.append(el('pre', 'command-output', output));
+    details.append(el('div', 'command-meta', meta));
   } else if (item.output || item.preview) {
     details.append(el('pre', '', item.output || item.preview));
   }
   return details;
+}
+
+/** `rendered` is model-visible output, never the command that was executed. */
+export function commandDetails(item) {
+  let command = '';
+  try {
+    const args = JSON.parse(item.args ?? '{}');
+    if (typeof args.command === 'string') command = args.command;
+  } catch { /* Partial or unavailable arguments must not be presented as a command. */ }
+  const content = item.content ?? {};
+  const notes = [];
+  if (content.timed_out) notes.push('timed out');
+  if (content.truncation) notes.push('output truncated');
+  return {
+    command,
+    output: [content.stdout, content.stderr].filter(Boolean).join('\n'),
+    meta: `exit ${content.exit_code ?? '?'}${notes.length ? ` · ${notes.join(' · ')}` : ''}`,
+  };
 }
 
 function summarizeArgs(raw) {
@@ -262,7 +285,9 @@ function counts(added, removed) {
 
 function renderCompletion(report) {
   const node = el('div', 'item completion');
-  node.append(el('h3', '', `Completion report · ${report?.status ?? 'unknown'}`));
+  const status = report?.status ?? 'unknown';
+  node.dataset.status = status;
+  node.append(el('h3', '', status === 'completed' ? 'Run complete' : `Run ${status}`));
   const list = el('ul');
   const files = report?.changed_files?.length ?? 0;
   list.append(el('li', '', `${files} changed file${files === 1 ? '' : 's'}`));

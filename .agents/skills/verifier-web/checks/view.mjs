@@ -33,6 +33,15 @@ for (const order of ['event-first', 'answer-first']) {
 }
 console.log('view checks passed');
 
+const { commandDetails } = await import(`${dir}/view.js`);
+assert.deepEqual(commandDetails({ args: '{"command":"git status --short"}', content: {
+  rendered: ' M calc.py\nexit 0', stdout: ' M calc.py', stderr: '', exit_code: 0,
+} }), { command: 'git status --short', output: ' M calc.py', meta: 'exit 0' });
+assert.deepEqual(commandDetails({ args: '{partial', content: {
+  rendered: 'untrusted output', stdout: '<script>inert</script>', stderr: 'error',
+  exit_code: null, timed_out: true, truncation: { original_bytes: 100 },
+} }), { command: '', output: '<script>inert</script>\nerror', meta: 'exit ? · timed out · output truncated' });
+
 const { formatCost } = await import(`${dir}/view.js`);
 assert.equal(formatCost(-1), 'cost unknown');
 assert.equal(formatCost(null), 'cost unknown');
