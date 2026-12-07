@@ -103,11 +103,43 @@ impl Tool for McpTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput> {
+        self.execute_inner(args, None).await
+    }
+
+    async fn execute_with_context(
+        &self,
+        args: serde_json::Value,
+        context: crate::tool::ToolExecutionContext,
+    ) -> Result<ToolOutput> {
+        self.execute_inner(args, Some(&context)).await
+    }
+}
+
+impl McpTool {
+    async fn execute_inner(
+        &self,
+        args: serde_json::Value,
+        context: Option<&crate::tool::ToolExecutionContext>,
+    ) -> Result<ToolOutput> {
         if !self.handle.extensions.is_enabled(&self.handle.extension_id) {
             anyhow::bail!(
                 "MCP server '{}' is disabled; re-enable it with /mcp enable {}",
                 self.server,
                 self.server
+            );
+        }
+        let browser_tool = self.remote_name.starts_with("browser_");
+        if browser_tool
+            && self.remote_name != "browser_install"
+            && self
+                .handle
+                .missing_browser
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some()
+        {
+            anyhow::bail!(
+                "Browser tool unavailable until the browser is installed and this MCP server is reloaded."
             );
         }
         self.gate
@@ -130,16 +162,57 @@ impl Tool for McpTool {
                 std::time::Duration::from_secs(self.handle.config.timeout_secs),
             )
             .await?;
+        let rendered = render_call_result(&result);
         let status = if result.is_error == Some(true) {
+            if browser_tool && let Some(engine) = missing_playwright_browser(&rendered) {
+                let mut missing = self
+                    .handle
+                    .missing_browser
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if missing.is_none() {
+                    *missing = Some(engine);
+                    let warning = format!(
+                        "Browser executable missing. Run npx playwright install {engine}, then /mcp reload {}.",
+                        self.server
+                    );
+                    self.handle
+                        .extensions
+                        .set_tool_warning(&self.handle.extension_id, Some(warning.clone()));
+                    drop(missing);
+                    if let Some(context) = context {
+                        context.sink().status(&warning);
+                    }
+                }
+            }
             crate::output::ToolExecutionStatus::Failed
         } else {
+            if self.remote_name == "browser_install" {
+                self.handle.clear_browser_warning();
+            }
             crate::output::ToolExecutionStatus::Succeeded
         };
         Ok(ToolOutput::untrusted_context_with_status(
             format!("mcp:{}:{}", self.server, self.remote_name),
-            &render_call_result(&result),
+            &rendered,
             status,
         ))
+    }
+}
+
+fn missing_playwright_browser(error: &str) -> Option<&'static str> {
+    let error = error.to_ascii_lowercase();
+    if !error.contains("executable doesn't exist") && !error.contains("browser is not installed") {
+        return None;
+    }
+    if error.contains("firefox") {
+        Some("firefox")
+    } else if error.contains("webkit") {
+        Some("webkit")
+    } else if error.contains("playwright") || error.contains("chromium") {
+        Some("chromium")
+    } else {
+        None
     }
 }
 

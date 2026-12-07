@@ -500,6 +500,76 @@ async fn is_error_result_is_untrusted_framed() {
     }
 }
 
+#[test]
+fn playwright_mcp_defaults_to_chromium_and_preserves_explicit_choices() {
+    let env = std::collections::BTreeMap::new();
+    let browser = vec!["-y".into(), "@playwright/mcp@0.0.68".into()];
+    assert_eq!(
+        super::playwright_browser_defaults("npx", &browser, &env).as_ref(),
+        ["-y", "@playwright/mcp@0.0.68", "--browser", "chromium"]
+    );
+    let mut firefox = browser;
+    firefox.push("--browser=firefox".into());
+    assert_eq!(
+        super::playwright_browser_defaults("npx", &firefox, &env).as_ref(),
+        &firefox
+    );
+}
+
+#[tokio::test]
+async fn missing_playwright_executable_marks_session_degraded_and_skips_retries() {
+    let extensions = Arc::new(ExtensionRegistry::new());
+    let gate = gate_with_level(
+        PermissionManager::memory_only_mcp(),
+        Arc::new(InteractionService::noninteractive()),
+        ApprovalLevel::AutoAccept,
+    );
+    let tools = super::test_support::register_fake_browser_server(gate, extensions.clone()).await;
+    let browser = tools
+        .iter()
+        .find(|tool| tool.name() == "mcp__fake__browser_navigate")
+        .unwrap();
+    let first = browser.execute(serde_json::json!({})).await.unwrap();
+    assert_eq!(
+        first.execution_status(),
+        crate::output::ToolExecutionStatus::Failed
+    );
+    assert!(matches!(first, ToolOutput::UntrustedContext { .. }));
+    let repeated = browser.execute(serde_json::json!({})).await.unwrap_err();
+    assert!(
+        repeated
+            .to_string()
+            .contains("unavailable until the browser is installed")
+    );
+    let status = extensions.snapshot();
+    assert!(status.iter().any(
+        |entry| matches!(&entry.state, ExtensionState::Degraded { warning }
+        if warning.contains("npx playwright install firefox"))
+    ));
+    for name in ["mcp__fake__echo", "mcp__fake__browser_install"] {
+        let tool = tools.iter().find(|tool| tool.name() == name).unwrap();
+        assert_eq!(
+            tool.execute(serde_json::json!({}))
+                .await
+                .unwrap()
+                .execution_status(),
+            crate::output::ToolExecutionStatus::Succeeded
+        );
+    }
+    assert_eq!(
+        browser
+            .execute(serde_json::json!({}))
+            .await
+            .unwrap()
+            .execution_status(),
+        crate::output::ToolExecutionStatus::Succeeded
+    );
+    assert!(matches!(
+        extensions.snapshot()[0].state,
+        ExtensionState::Enabled
+    ));
+}
+
 #[tokio::test]
 async fn permission_prompt_renders_extension_request_and_deny_errors() {
     let extensions = Arc::new(ExtensionRegistry::new());

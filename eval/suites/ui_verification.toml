@@ -1,0 +1,44 @@
+id = "ui_verification"
+seed = 718
+
+[budgets]
+max_logical_turns = 12
+max_provider_attempts = 12
+max_duration_ms = 60000
+
+[[tasks]]
+id = "save_confirmation_in_chromium"
+fixture = "fixtures/ui_verification"
+prompt = "Update the save button so it shows Saved after a click. Verify the behavior in Chromium with npm test."
+
+[tasks.mock]
+final_request_contains = ["Chromium verified Save → Saved and captured a screenshot."]
+final_response = "The save button now shows Saved after a click. Chromium verified it and captured a screenshot."
+
+[[tasks.mock.tool_turns]]
+[[tasks.mock.tool_turns.calls]]
+name = "read"
+arguments = '{"path":"index.html"}'
+
+[[tasks.mock.tool_turns]]
+[[tasks.mock.tool_turns.calls]]
+name = "edit"
+arguments = '''{"path":"index.html","old_string":"<button type=\"button\">Save</button>","new_string":"<button type=\"button\" onclick=\"document.querySelector('[role=status]').textContent = 'Saved'\">Save</button>"}'''
+
+[[tasks.mock.tool_turns]]
+[[tasks.mock.tool_turns.calls]]
+name = "bash"
+arguments = '{"command":"npm test"}'
+
+[[tasks.graders]]
+type = "changed-files"
+exact = ["index.html"]
+
+[[tasks.graders]]
+type = "test-pass"
+command = "npm test"
+timeout_secs = 30
+
+[[tasks.graders]]
+type = "assertion"
+contains = ["Chromium verified"]

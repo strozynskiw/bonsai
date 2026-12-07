@@ -96,6 +96,7 @@ pub(crate) struct ExtensionRegistry {
 struct RegistryEntry {
     status: ExtensionStatus,
     disabled: Option<DisableReason>,
+    tool_warning: Option<String>,
 }
 
 impl ExtensionRegistry {
@@ -108,10 +109,17 @@ impl ExtensionRegistry {
         let Ok(mut entries) = self.entries.write() else {
             return;
         };
-        let disabled = entries
-            .get(&status.id)
-            .and_then(|entry| entry.disabled.clone());
-        entries.insert(status.id.clone(), RegistryEntry { status, disabled });
+        let entry = entries.get(&status.id);
+        let disabled = entry.and_then(|entry| entry.disabled.clone());
+        let tool_warning = entry.and_then(|entry| entry.tool_warning.clone());
+        entries.insert(
+            status.id.clone(),
+            RegistryEntry {
+                status,
+                disabled,
+                tool_warning,
+            },
+        );
     }
 
     /// Update just the state of an already-registered extension. A no-op if
@@ -122,6 +130,15 @@ impl ExtensionRegistry {
         };
         if let Some(entry) = entries.get_mut(id) {
             entry.status.state = state;
+        }
+    }
+
+    /// Report a failure in a subset of tools without disabling the server.
+    pub(crate) fn set_tool_warning(&self, id: &ExtensionId, warning: Option<String>) {
+        if let Ok(mut entries) = self.entries.write()
+            && let Some(entry) = entries.get_mut(id)
+        {
+            entry.tool_warning = warning;
         }
     }
 
@@ -197,6 +214,12 @@ impl ExtensionRegistry {
                         if let Some(reason) = &entry.disabled {
                             status.state = ExtensionState::Disabled {
                                 reason: reason.clone(),
+                            };
+                        } else if status.state == ExtensionState::Enabled
+                            && let Some(warning) = &entry.tool_warning
+                        {
+                            status.state = ExtensionState::Degraded {
+                                warning: warning.clone(),
                             };
                         }
                         status

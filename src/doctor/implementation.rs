@@ -268,6 +268,9 @@ pub(crate) async fn collect(context: DoctorContext<'_>) -> DoctorReport {
         })
         .count();
     checks.push(mcp_check(context.config, enabled));
+    if enabled > 0 {
+        checks.push(mcp_launch_check(&context));
+    }
     if context.network_mode == DoctorNetworkMode::Online {
         checks.push(mcp_reachability_check(enabled, context.mcp_reachability));
     }
@@ -896,6 +899,46 @@ fn mcp_reachability_check(enabled: usize, report: Option<&McpReachabilityReport>
         ),
         "Inspect `/mcp`; allow network with `/sandbox net off` for HTTP servers, run `/mcp reload <server>` for each failed server, then rerun `/doctor online`.",
     )
+}
+
+fn mcp_launch_check(context: &DoctorContext<'_>) -> DoctorCheck {
+    let mut missing = Vec::new();
+    for (name, (server, _)) in &context.config.mcp_servers {
+        if !server.enabled || context.disabled_mcp_servers.contains(name) {
+            continue;
+        }
+        let crate::config::McpTransportConfig::Stdio { command, cwd, .. } = &server.transport
+        else {
+            continue;
+        };
+        let executable = Path::new(command);
+        let present = if command.contains(['/', '\\']) {
+            let directory = cwd.as_ref().map_or_else(
+                || context.project_root.to_path_buf(),
+                |cwd| context.project_root.join(cwd),
+            );
+            is_executable_file(&directory.join(executable))
+        } else {
+            executable_exists(command)
+        };
+        if !present {
+            missing.push(name.as_str());
+        }
+    }
+    if missing.is_empty() {
+        DoctorCheck::pass(
+            "mcp_launchers",
+            "MCP launchers",
+            "All enabled local MCP launchers are available.",
+        )
+    } else {
+        DoctorCheck::warning(
+            "mcp_launchers",
+            "MCP launchers",
+            format!("Launcher executable missing for {}.", missing.join(", ")),
+            "Check the configured command and PATH for each listed server, then rerun bonsai doctor --online.",
+        )
+    }
 }
 
 fn terminal_check() -> DoctorCheck {

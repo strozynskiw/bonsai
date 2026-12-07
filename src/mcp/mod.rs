@@ -71,6 +71,7 @@ pub(crate) struct McpServerHandle {
     /// `None` after a connection failure or an explicit disable; `call_tool`
     /// reports "server unavailable" rather than panicking.
     connection: Mutex<Option<Arc<McpConnection>>>,
+    missing_browser: std::sync::Mutex<Option<&'static str>>,
     cached_inventory: OnceLock<cache::Inventory>,
     oauth_store: Arc<McpOAuthStore>,
     pending_authorization: Mutex<Option<PendingAuthorization>>,
@@ -124,11 +125,22 @@ impl McpServerHandle {
             extension_id,
             extensions: runtime.extensions.clone(),
             connection: Mutex::new(connection.map(Arc::new)),
+            missing_browser: std::sync::Mutex::new(None),
             cached_inventory: OnceLock::new(),
             oauth_store,
             pending_authorization: Mutex::new(None),
             authorization_generation: AtomicU64::new(0),
             authorization_cancellation: Mutex::new(CancellationToken::new()),
+        }
+    }
+
+    fn clear_browser_warning(&self) {
+        let mut missing = self
+            .missing_browser
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if missing.take().is_some() {
+            self.extensions.set_tool_warning(&self.extension_id, None);
         }
     }
 
@@ -551,6 +563,7 @@ impl McpHub {
             Ok((connection, tools)) => {
                 let connection = Arc::new(connection);
                 surface::refresh(handle, &connection, Some(tools)).await?;
+                handle.clear_browser_warning();
                 *handle.connection.lock().await = Some(connection.clone());
                 surface::start_monitor(handle, connection);
                 Ok(())
@@ -1419,7 +1432,8 @@ async fn connect_and_list(
             env,
             cwd,
         } => {
-            McpConnection::connect_stdio(command, args, env, cwd.as_deref(), sandbox, project_root)
+            let args = playwright_browser_defaults(command, args, env);
+            McpConnection::connect_stdio(command, &args, env, cwd.as_deref(), sandbox, project_root)
                 .await?
         }
         McpTransportConfig::Http { url, headers, .. } => {
@@ -1437,6 +1451,50 @@ async fn connect_and_list(
     };
     let tools = connection.list_tools().await?;
     Ok((connection, tools))
+}
+
+fn playwright_browser_defaults<'a>(
+    command: &str,
+    args: &'a [String],
+    env: &BTreeMap<String, String>,
+) -> std::borrow::Cow<'a, [String]> {
+    let is_playwright = Path::new(command)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        == Some("playwright-mcp")
+        || args
+            .iter()
+            .any(|arg| arg == "@playwright/mcp" || arg.starts_with("@playwright/mcp@"));
+    let browser_options = [
+        "--browser",
+        "--config",
+        "--extension",
+        "--cdp-endpoint",
+        "--executable-path",
+    ];
+    if !is_playwright
+        || args.iter().any(|arg| {
+            browser_options.iter().any(|flag| {
+                arg == flag
+                    || arg
+                        .strip_prefix(flag)
+                        .is_some_and(|tail| tail.starts_with('='))
+            })
+        })
+        || [
+            "PLAYWRIGHT_MCP_BROWSER",
+            "PLAYWRIGHT_MCP_CONFIG",
+            "PLAYWRIGHT_MCP_CDP_ENDPOINT",
+            "PLAYWRIGHT_MCP_EXECUTABLE_PATH",
+        ]
+        .iter()
+        .any(|key| env.contains_key(*key) || std::env::var_os(key).is_some())
+    {
+        return std::borrow::Cow::Borrowed(args);
+    }
+    let mut args = args.to_vec();
+    args.extend(["--browser".to_string(), "chromium".to_string()]);
+    std::borrow::Cow::Owned(args)
 }
 
 fn has_authorization_header(headers: &BTreeMap<String, String>) -> bool {

@@ -144,6 +144,17 @@ when the run falls below the profile's correctness floor.
 
 ## Suite Schema
 
+The optional UI verification suite drives an actual Chromium instance. With
+Node.js, Playwright and its Chromium binary installed locally, make the
+Playwright module available to Node and run:
+
+```sh
+bonsai eval --suite eval/suites/ui_verification.toml --mode mock --fail-on-task-failure
+```
+
+Set BONSAI_EVAL_CHROMIUM if the executable is installed outside Playwright's
+default registry.
+
 Suites are TOML files:
 
 ```toml
