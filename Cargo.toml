@@ -147,7 +147,7 @@ tower = { version = "0.5.3", features = ["limit", "util"] }
 serde-saphyr = { version = "2.1.1", default-features = false, features = ["deserialize"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [dev-dependencies]
 wiremock = "0.6.5"
