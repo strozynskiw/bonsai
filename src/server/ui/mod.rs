@@ -408,21 +408,89 @@ mod tests {
         }
     }
 
+    /// Relative module specifiers in `text`: static (`… from './x.js'`,
+    /// multi-line or not), side-effect (`import './x.js'`) and dynamic
+    /// (`import('./x.js')`).
+    fn relative_imports(text: &str) -> Vec<&str> {
+        let mut found = Vec::new();
+        for prefix in ["from ", "import ", "import("] {
+            for (at, _) in text.match_indices(prefix) {
+                let rest = &text[at + prefix.len()..];
+                let Some(quote) = rest.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
+                    continue;
+                };
+                let rest = &rest[1..];
+                let Some(end) = rest.find(quote) else {
+                    continue;
+                };
+                let specifier = &rest[..end];
+                if specifier.starts_with("./") || specifier.starts_with("../") {
+                    found.push(specifier);
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn relative_imports_cover_every_import_shape() {
+        let text = "import { a,\n  b } from './one.js';\nimport './two.js';\nconst m = await import(\"./three.js\");\nconst s = 'from here';";
+        assert_eq!(
+            relative_imports(text),
+            vec!["./one.js", "./two.js", "./three.js"]
+        );
+    }
+
+    /// The module graph the page loads: every import of every embedded
+    /// module, and every module `index.html` names, is served as
+    /// JavaScript. A missing `ASSETS` entry loads a blank page in release.
     #[test]
     fn module_imports_resolve_to_embedded_assets() {
+        let index = std::str::from_utf8(find("/").unwrap().body).unwrap();
+        let mut entries: Vec<String> = index
+            .split("src=\"")
+            .chain(index.split("modulepreload\" href=\""))
+            .skip(1)
+            .filter_map(|chunk| chunk.split('"').next())
+            .filter(|path| path.ends_with(".js"))
+            .map(str::to_owned)
+            .collect();
         for asset in ASSETS.iter().filter(|a| a.content_type == JS) {
             let text = std::str::from_utf8(asset.body).unwrap();
-            for line in text.lines().filter(|l| l.starts_with("import ")) {
-                let target = line
-                    .rsplit_once("from ")
-                    .map(|(_, t)| t.trim_matches(|c| c == '\'' || c == '"' || c == ';'))
-                    .unwrap();
-                let path = format!("/ui/{}", target.trim_start_matches("./"));
+            for specifier in relative_imports(text) {
                 assert!(
-                    find(&path).is_some(),
-                    "{} imports missing {path}",
+                    specifier.starts_with("./"),
+                    "{} imports {specifier} outside the UI",
                     asset.path
                 );
+                entries.push(format!("/ui/{}", &specifier[2..]));
+            }
+        }
+        for path in entries {
+            let response = serve(&Method::GET, &path);
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "module {path} is imported but not embedded in ASSETS"
+            );
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                JS,
+                "module {path} is not served as JavaScript"
+            );
+        }
+    }
+
+    /// A module on disk that no list mentions is a module someone forgot to
+    /// embed.
+    #[test]
+    fn every_module_on_disk_is_embedded() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/server/ui/assets");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if name.ends_with(".js") {
+                let path = format!("/ui/{name}");
+                assert!(find(&path).is_some(), "{name} is not embedded in ASSETS");
             }
         }
     }

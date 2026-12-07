@@ -22,7 +22,7 @@ Build, run and verify with the `verifier-web` skill
 | 1 | [Continue a busy-checkout session in its own worktree](#1-continue-a-busy-checkout-session-in-its-own-worktree) | server, ui | M | P1 |
 | 2 | ~~[Preview a worktree before landing it](#2-preview-a-worktree-before-landing-it)~~ (done) | server, ui | M | — |
 | 3 | ~~[Run the UI checks in CI](#3-run-the-ui-checks-in-ci)~~ (done: `web-ui` job) | ci | S | — |
-| 4 | [Check the embedded module graph in a test](#4-check-the-embedded-module-graph-in-a-test) | server | S | P1 |
+| 4 | ~~[Check the embedded module graph in a test](#4-check-the-embedded-module-graph-in-a-test)~~ (done) | server | S | — |
 | 5 | [Investigate "Completion report · failed" on read-only answers](#5-investigate-completion-report--failed-on-read-only-answers) | agent | S | P1 |
 | 6 | [Choose isolation, mode and autonomy for a new agent](#6-choose-isolation-mode-and-autonomy-for-a-new-agent) | server, ui | M | P2 |
 | 7 | [Mark isolated peers in the agent's peer status](#7-mark-isolated-peers-in-the-agents-peer-status) | agent, storage | S | P2 |
@@ -154,6 +154,11 @@ in `mission.js` or `palette.js` passes `cargo test`.
 **Done when:** a broken assertion in any check fails CI.
 
 ## 4. Check the embedded module graph in a test
+
+**Done:** `module_imports_resolve_to_embedded_assets` follows static,
+multi-line, side-effect and dynamic imports plus the modules `index.html`
+names, and checks each is served as JavaScript;
+`every_module_on_disk_is_embedded` catches a file nobody listed.
 
 **Why:** Assets are listed by hand in `src/server/ui/mod.rs`
 (`include_bytes!`). Without an entry for a new `import './x.js'`, the page
