@@ -13,6 +13,7 @@ The last user message picks the behaviour:
   huge               answer with ~24 KB (build long transcripts for paging)
   showcase           reasoning, a Git command and a formatted answer (chat styles)
   activity showcase  background command, delegated agent, context and wait cards
+  progress showcase  todo progress, a slow update, then resolved work
   anything else      answer at once with "Mock reply: <first words>"
 
 After a tool result it answers "Done." so the run ends. Requests without a
@@ -93,6 +94,19 @@ def plan(payload):
     """Return (chunks, delay_seconds) for one request."""
     messages = payload.get("messages") or []
     user, acted = current_turn(messages)
+    if "progress showcase" in user.lower() and (has_tool(payload, "todowrite") or has_tool(payload, "discover_tools")):
+        start = max((i for i, message in enumerate(messages) if message.get("role") == "user" and not is_harness_note(text_of(message.get("content")))), default=0)
+        calls = [call for message in messages[start:] for call in message.get("tool_calls") or []]
+        planned = any(call.get("id", "").startswith("progress-plan-") for call in calls)
+        finished = any(call.get("id", "").startswith("progress-finish-") for call in calls)
+        if finished:
+            return [{"content": "## Progress recorded\n\nThree tasks completed; one was cancelled. No verification workflow ran."}], 0
+        if not has_tool(payload, "todowrite") and has_tool(payload, "discover_tools"):
+            return [{"tool_calls": [{"index": 0, "id": f"discover-progress-{time.time_ns()}", "type": "function", "function": {"name": "discover_tools", "arguments": json.dumps({"query": "todowrite"})}}]}], 0
+        states = ["completed", "completed" if planned else "in_progress", "completed" if planned else "pending", "cancelled"]
+        args = {"todos": [{"content": text, "status": status} for text, status in zip(["Inspect the project", "Update the interface", "Review the changes", "Optional extra"], states)]}
+        call = {"tool_calls": [{"index": 0, "id": f"progress-{'finish' if planned else 'plan'}-{time.time_ns()}", "type": "function", "function": {"name": "todowrite", "arguments": json.dumps(args)}}]}
+        return ([{"content": f"Working on step {n}.\n"} for n in range(1, 31)] + [call], 0.5) if planned else ([call], 0)
     if user == "inspection child":
         return [{"content": f"Inspecting scratch file {n}.\n"} for n in range(1, 41)], 0.5
     if "activity showcase" in user.lower():

@@ -39,7 +39,8 @@ Build, run and verify with the `verifier-web` skill
 | 18 | [Light theme](#18-light-theme) | ui | S | P3 |
 | 19 | [Split `app.js`](#19-split-appjs) | ui | M | P3 |
 | 20 | ~~[Chat and Mission control polish](#20-chat-and-mission-control-polish)~~ (done) | ui | M | — |
-| 21 | [Present structured tool results distinctly](#21-present-structured-tool-results-distinctly) | server, ui | M | P1 |
+| 21 | ~~[Present structured tool results distinctly](#21-present-structured-tool-results-distinctly)~~ (done) | server, ui | M | — |
+| 22 | ~~[Mission control progress and verification](#22-mission-control-progress-and-verification)~~ (done) | server, ui | M | — |
 
 ---
 
@@ -676,3 +677,27 @@ context, preserved drafts across Mission control navigation, keyboard expansion,
 44 px refresh targets, no horizontal overflow and the composer at the bottom.
 The contract documents bounded recent child activity rather than claiming a
 separate persisted child session or a complete child transcript.
+
+## 22. Mission control progress and verification
+
+**Why:** cards lacked the objective, todo progress and verification evidence
+specified in §5.1. Cached briefs did not survive a fresh browser origin, and a
+completed run could look verified merely because a verification record existed.
+
+**Implemented:** a batched session-list projection returns the saved objective,
+todo counts and only the latest report's verification state, freshness and check
+counts. Loaded sessions overlay live todo counts, sanitized activity and usage
+without waiting for the engine mutex. Unknown pricing stays unknown during a
+run. Cards show progress with cancelled work separate, agent-slot usage and
+explicit evidence labels; active goals with no run say "Ready to start".
+Console completion cards use the same evidence classification. Board refreshes
+preserve keyboard focus on the same agent or action.
+
+**Verification:** the real mock-model progress scenario changes 1/4 to 3/4
+completed with one cancellation. Desktop, 700 px tablet and 390 px phone checks
+cover the board, live unknown pricing, saved objectives after restart, keyboard
+focus across column moves and viewport changes, and no horizontal overflow.
+Separate seeded display fixtures cover fresh, partial, stale, failed and blocked
+verification; they are visual fixtures, not claims that a real check ran.
+Server tests cover bounded metadata, privacy, latest-report replacement and live
+reads while the engine is busy; Node checks cover classification and counts.

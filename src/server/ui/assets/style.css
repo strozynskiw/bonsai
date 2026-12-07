@@ -519,6 +519,17 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .mission { grid-column: 2 / -1; grid-row: 2; display: grid; grid-template-columns: 284px minmax(0, 1fr); min-height: 0; }
 .mission[hidden] { display: none; }
 .mission-main { overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 20px; min-height: 0; min-width: 0; container-type: inline-size; }
+.mission-capacity { margin: 0; }
+.card-progress { display: flex; flex-direction: column; gap: 4px; }
+.card-progress progress { display: block; appearance: none; width: 100%; height: 4px; border: 0; border-radius: 2px; overflow: hidden; background: var(--hairline); accent-color: var(--accent); }
+.card-progress progress::-webkit-progress-bar { background: var(--hairline); }
+.card-progress progress::-webkit-progress-value { background: var(--accent); }
+.card-progress progress::-moz-progress-bar { background: var(--accent); }
+.card-verification { margin: 0; font-size: 12.5px; }
+.card-verification.verified, .verification.verified { color: var(--added); }
+.card-verification.attention, .verification.attention { color: var(--attention); }
+.card-verification.error, .verification.error { color: var(--error); }
+.card-verification.muted, .verification.muted { color: var(--muted); }
 /* Approvals inbox: the left rail of Mission control (mockup c). */
 .inbox { border-right: 1px solid var(--hairline); padding: 20px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 .inbox > .label { margin: 0; color: var(--text); font-size: 13.5px; font-weight: 600; }

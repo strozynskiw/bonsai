@@ -3,6 +3,15 @@ import { fileURLToPath } from 'node:url';
 // The assets under test; defaults to this repository's embedded UI.
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
 const { summarizeReads, answeredLine } = await import(`${dir}/view.js`);
+const { verificationSummary } = await import(`${dir}/view.js`);
+assert.equal(verificationSummary(null).label,'Not verified');
+assert.equal(verificationSummary({status:'passed',freshness:'fresh',passed:2,total:2}).label,'Verified');
+assert.equal(verificationSummary({status:'passed',passed:2,total:2}).label,'Partially verified');
+assert.equal(verificationSummary({status:'passed',freshness:'stale',passed:2,total:2}).label,'Verification stale');
+assert.equal(verificationSummary({status:'passed',freshness:'fresh',passed:0,total:0}).label,'Not verified');
+assert.equal(verificationSummary({status:'unstable',freshness:'fresh',passed:1,total:2}).label,'Partially verified');
+assert.equal(verificationSummary({status:'failed',freshness:'blocked',passed:1,total:2}).label,'Verification failed');
+assert.equal(verificationSummary({status:'blocked',passed:0,total:2}).label,'Verification blocked');
 const { emptySession, applyEvent, recordAnswer } = await import(`${dir}/store.js`);
 
 const t = (name, status = 'succeeded') => ({ kind: 'tool', name, status });

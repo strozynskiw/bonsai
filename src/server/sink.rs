@@ -69,6 +69,7 @@ struct State {
     replay_bytes: usize,
     followups: Option<Followups>,
     inspections: std::collections::BTreeMap<String, ToolInspection>,
+    activity: Option<String>,
 }
 
 #[derive(Debug)]
@@ -139,6 +140,15 @@ impl SessionSink {
 
     pub(crate) fn generation(&self) -> uuid::Uuid {
         self.generation
+    }
+
+    /// Compact live progress for the board, without materializing a transcript.
+    pub(crate) fn activity(&self) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .activity
+            .clone()
     }
 
     /// Current-runtime references only. Archived records must never be rebound
@@ -466,7 +476,15 @@ impl OutputSink for SessionSink {
     /// status, as in the TUI and headless surfaces: published live, never
     /// recorded as model reasoning or persisted into the transcript.
     fn thinking(&self, text: &str) {
-        self.publish(SessionEvent::Status(text.into()));
+        let mut activity = text.to_owned();
+        crate::util::ansi::strip_terminal_controls_in_place(&mut activity);
+        crate::redact::redact_in_place(&mut activity);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.activity = Some(activity.chars().take(160).collect());
+        state.emit(&self.events, SessionEvent::Status(text.into()));
     }
     fn context_updated(&self, report: crate::agent::ContextReport) {
         let usage = (

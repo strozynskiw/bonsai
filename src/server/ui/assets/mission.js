@@ -7,7 +7,7 @@
 // Closing this page does not cancel a start.
 
 import { fillModelSelect, parseChoice } from './models.js';
-import { el, formatCost, sessionMeta, sessionTitle } from './view.js';
+import { el, formatCost, sessionMeta, sessionTitle, verificationSummary } from './view.js';
 
 const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const PAUSED = new Set(['paused', 'blocked', 'usage-limited', 'budget-limited']);
@@ -39,12 +39,12 @@ export function boardColumns(sessions, queue, briefs, { now = Date.now(), showOl
   let olderDone = 0;
   for (const summary of sessions) {
     const entry = queued.get(summary.id);
-    const brief = entry?.text ?? briefs[summary.id] ?? '';
+    const brief = entry?.text ?? summary.goal_objective ?? briefs[summary.id] ?? '';
     /** @type {Card['column']} */
     let column;
     if (summary.pending_interactions > 0) column = 'needs';
     else if (summary.working || entry) column = 'running';
-    else if (PAUSED.has(summary.goal_state)) column = 'paused';
+    else if (PAUSED.has(summary.goal_state) || summary.goal_state === 'active') column = 'paused';
     else column = 'done';
     if (column === 'done' && !showOlder && (summary.landed || now - (summary.updated_at_ms ?? 0) > DONE_WINDOW_MS)) {
       olderDone += 1;
@@ -155,12 +155,17 @@ export function cardActivity(card) {
       return `? waiting on you · ${n} prompt${n === 1 ? '' : 's'}`;
     }
     case 'paused':
+      if (summary.goal_state === 'active') return 'Ready to start';
       return summary.goal_state === 'paused' ? 'paused by you' : summary.goal_state;
     case 'running':
-      return '▸ working';
+      return summary.activity?.trim() || '▸ working';
     default:
       // The list only names unlanded worktrees.
       if (summary.worktree) return 'changes wait in its worktree';
+      if (summary.completion_status && summary.completion_status !== 'completed') return ({
+        failed: 'Run failed', interrupted: 'Run interrupted', blocked: 'Run blocked',
+        unverified: 'Verification not confirmed', budget_exhausted: 'Budget exhausted',
+      })[summary.completion_status] ?? 'Run ended';
       return summary.goal_state === 'complete' ? '✓ goal complete' : '';
   }
 }
@@ -311,6 +316,7 @@ export class MissionView {
       }
     });
     this.board = el('div', 'board');
+    this.capacity = el('p', 'mission-capacity meta');
     // Left rail: the approvals inbox (filled by InboxView); right: new agent and the board.
     this.inboxRoot = el('aside', 'inbox');
     this.inboxRoot.setAttribute('aria-label', 'Needs you');
@@ -318,7 +324,7 @@ export class MissionView {
     const panel = /** @type {HTMLDetailsElement} */ (el('details', 'spawn-panel'));
     panel.open = false;
     panel.append(el('summary', '', 'New agent'), form);
-    content.append(panel, this.board);
+    content.append(panel, this.capacity, this.board);
     this.root.replaceChildren(this.inboxRoot, content);
     this.text = text;
     this.start = start;
@@ -374,6 +380,9 @@ export class MissionView {
     // A new agent queues while every slot works or others wait ahead of it.
     const busy = agentsBusy(sessions, this.limit);
     const waiting = queue.length > 0;
+    const used = sessions.filter(summary => summary.working || summary.pending_interactions > 0).length;
+    this.capacity.textContent = `${used} of ${this.limit} agent slots in use${queue.length ? ` · ${queue.length} queued` : ''}`;
+    this.capacity.hidden = !sessions.length && !queue.length;
     const mod = this.hooks.mac ? '⌘' : 'Ctrl+';
     this.start.textContent = busy || waiting ? 'Queue' : 'Start';
     this.start.disabled = !this.autonomy.value || this.starting;
@@ -389,6 +398,9 @@ export class MissionView {
     const key = JSON.stringify([sessions, queue, level, briefs, this.showOlder, this.limit, [...this.landing], this.phone.matches, Math.floor(now / 60000)]);
     if (key === this.key) return;
     this.key = key;
+    const focused = document.activeElement?.closest?.('[data-session-id]');
+    const focusId = focused?.dataset.sessionId;
+    const focusAction = document.activeElement?.dataset.cardAction;
     const { columns, olderDone } = boardColumns(sessions, queue, briefs, { now, showOlder: this.showOlder, level });
     this.level = level;
     const empty = !sessions.length && !queue.length;
@@ -424,6 +436,11 @@ export class MissionView {
       return column;
     });
     this.board.replaceChildren(...nodes);
+    if (focusId && focusAction) {
+      const card = [...this.board.querySelectorAll('[data-session-id]')].find(node => node.dataset.sessionId === focusId);
+      const action = [...(card?.querySelectorAll('[data-card-action]') ?? [])].find(node => node.dataset.cardAction === focusAction && !node.disabled);
+      (action ?? card?.querySelector('.card-open'))?.focus({preventScroll:true});
+    }
   }
 
   /** Merge / Keep / Discard for a finished worktree agent. */
@@ -432,6 +449,7 @@ export class MissionView {
     const pending = this.landing.has(id);
     const review = el('button', 'card-cancel', 'Review');
     review.type = 'button';
+    review.dataset.cardAction = 'review';
     review.title = 'See its changes and whether they merge cleanly';
     review.addEventListener('click', () => this.hooks.review(id));
     row.append(review);
@@ -442,6 +460,7 @@ export class MissionView {
     ]) {
       const button = el('button', `card-cancel${action === 'merge' ? ' strong' : ''}`, label);
       button.type = 'button';
+      button.dataset.cardAction = action;
       button.title = title;
       button.disabled = pending;
       button.addEventListener('click', async () => {
@@ -465,17 +484,35 @@ export class MissionView {
   #card(card, now) {
     const { summary } = card;
     const node = el('article', `card${card.column === 'needs' ? ' attention' : ''}`);
+    node.dataset.sessionId = String(summary.id);
     const open = el('button', 'card-open');
     open.type = 'button';
+    open.dataset.cardAction = 'open';
     const meta = card.held ? { dot: '', tone: 'attention', text: 'Held' } : card.queued ? { dot: '', tone: '', text: 'Queued' } : sessionMeta(summary, null, now);
     const head = el('div', 'card-head');
     head.append(el('span', `dot${meta.dot ? ` ${meta.dot}` : ''}`), el('span', 'card-title', sessionTitle(summary)), el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
     open.append(head);
     if (card.brief) open.append(el('p', 'card-brief', card.brief));
+    const progress = todoProgress(summary.todos);
+    if (progress) {
+      const wrapper = el('div', 'card-progress');
+      const bar = el('progress');
+      bar.max = progress.total;
+      bar.value = progress.completed;
+      bar.setAttribute('aria-label', progress.label);
+      wrapper.append(bar, el('span', 'meta', progress.label));
+      open.append(wrapper);
+    }
     if (summary.worktree) open.append(el('p', 'card-worktree', 'In its own worktree'));
     else if (landedLabel(summary.landed)) open.append(el('p', `card-landed ${summary.landed.outcome}`, landedLabel(summary.landed)));
     const activity = cardActivity(card);
     if (activity) open.append(el('p', `card-activity mono${card.column === 'needs' ? ' attention' : ''}`, activity));
+    if (card.column === 'done' && summary.completion_status) {
+      const evidence = verificationSummary(summary.completion_verification);
+      const badge = el('p', `card-verification ${evidence.tone}`, evidence.label);
+      badge.title = evidence.detail;
+      open.append(badge);
+    }
     const foot = el('div', 'card-foot meta');
     foot.append(el('span', 'card-model mono', modelLabel(summary.model)), el('span', 'mono', formatCost(summary.cost_micros)));
     open.append(foot);
@@ -487,6 +524,7 @@ export class MissionView {
       const release = el('button', 'card-cancel strong', `Start at ${card.heldLevel ?? 'unknown level'}`);
       release.disabled = !LEVELS.includes(card.heldLevel) || card.reason === 'session_changed';
       release.type = 'button';
+      release.dataset.cardAction = 'release';
       release.addEventListener('click', () => this.hooks.release(summary.id));
       node.append(release);
     }
@@ -494,9 +532,19 @@ export class MissionView {
     if (card.queued) {
       const cancel = el('button', 'card-cancel', 'Remove from queue');
       cancel.type = 'button';
+      cancel.dataset.cardAction = 'unqueue';
       cancel.addEventListener('click', () => this.hooks.unqueue(summary.id));
       node.append(cancel);
     }
     return node;
   }
+}
+
+/** Cancelled todos stay explicit instead of counting as completed work. */
+export function todoProgress(todos) {
+  if (!Number.isSafeInteger(todos?.total) || todos.total <= 0) return null;
+  const total = todos.total;
+  const completed = Math.min(total, Math.max(0, Number.isSafeInteger(todos.completed) ? todos.completed : 0));
+  const cancelled = Math.min(total - completed, Math.max(0, Number.isSafeInteger(todos.cancelled) ? todos.cancelled : 0));
+  return { total, completed, label: `${completed} of ${total} todos completed${cancelled ? ` · ${cancelled} cancelled` : ''}` };
 }

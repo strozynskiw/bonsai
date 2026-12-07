@@ -49,6 +49,24 @@ assert.equal(landable(s(1)), false);
 // Entries for vanished sessions or ones that already ran are dropped.
 console.log('mission checks passed');
 
+{
+  const { todoProgress } = await import(`${dir}/mission.js`);
+  assert.equal(todoProgress(null), null);
+  assert.equal(todoProgress({total:0}), null);
+  assert.deepEqual(todoProgress({total:4,completed:1,cancelled:1}), {total:4,completed:1,label:'1 of 4 todos completed · 1 cancelled'});
+  assert.equal(todoProgress({total:3,completed:5,cancelled:9}).completed, 3);
+  assert.equal(todoProgress({total:3,completed:-1}).completed, 0);
+  const saved = boardColumns([s(30,{goal_objective:'Saved objective'})],[],{}, {now}).columns.done[0];
+  assert.equal(saved.brief,'Saved objective');
+  const prepared = boardColumns([s(31,{goal_state:'active',goal_objective:'Ready goal'})],[],{}, {now});
+  assert.equal(prepared.columns.done.length,0);
+  assert.equal(prepared.columns.paused[0].summary.id,31);
+  const { cardActivity } = await import(`${dir}/mission.js`);
+  assert.equal(cardActivity(prepared.columns.paused[0]),'Ready to start');
+  assert.equal(cardActivity({column:'running',summary:{activity:'Running tests'}}),'Running tests');
+  assert.equal(cardActivity({column:'done',summary:{completion_status:'failed'}}),'Run failed');
+}
+
 // Held state and reason come from the server, independent of local policy guesses.
 const idle = sessions.map(x => ({...x, working: false, pending_interactions: 0}));
 const heldQueue = [{id:8, text:'first', queued_at_ms:10, state:'held', reason:'server_restarted'},

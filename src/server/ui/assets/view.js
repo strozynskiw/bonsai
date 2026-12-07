@@ -452,7 +452,13 @@ function renderCompletion(report) {
   const list = el('ul');
   const files = report?.changed_files?.length ?? 0;
   list.append(el('li', '', `${files} changed file${files === 1 ? '' : 's'}`));
-  list.append(el('li', '', report?.verification ? 'Verification ran' : 'No verification recorded'));
+  const checks = report?.verification?.checks ?? [];
+  const verification = verificationSummary({ status: report?.verification?.status,
+    freshness: report?.verification_evidence?.freshness,
+    passed: checks.filter(check => check.status === 'passed').length, total: checks.length });
+  const evidence = el('li', `verification ${verification.tone}`, verification.label);
+  evidence.title = verification.detail;
+  list.append(evidence);
   for (const caveat of report?.caveats ?? []) list.append(el('li', '', caveat));
   node.append(list);
   if (files) {
@@ -461,6 +467,18 @@ function renderCompletion(report) {
     node.append(review);
   }
   return node;
+}
+
+/** A completed run alone never proves that its delivered work was verified. */
+export function verificationSummary(evidence) {
+  const { status, freshness, passed = 0, total = 0 } = evidence ?? {};
+  const detail = total > 0 ? `${passed} of ${total} checks passed${freshness ? ` · ${freshness} evidence` : ' · freshness unconfirmed'}` : 'No verification checks recorded';
+  if (status === 'failed') return { label: 'Verification failed', tone: 'error', detail };
+  if (freshness === 'stale' || status === 'stale') return { label: 'Verification stale', tone: 'attention', detail };
+  if (status === 'blocked' || freshness === 'blocked') return { label: 'Verification blocked', tone: 'attention', detail };
+  if (status === 'passed' && freshness === 'fresh' && total > 0 && passed === total) return { label: 'Verified', tone: 'verified', detail };
+  if (total > 0 && passed > 0 && ['passed', 'unstable', 'incomplete', 'interrupted'].includes(status)) return { label: 'Partially verified', tone: 'attention', detail };
+  return { label: 'Not verified', tone: 'muted', detail };
 }
 
 /** Interaction cards with only the advertised decisions. */

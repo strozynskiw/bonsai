@@ -1237,11 +1237,16 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                     "title": s.title,
                     "updated_at_ms": s.updated_at_ms,
                     // Unknown pricing is stored as a negative sentinel; the API says null.
-                    "cost_micros": crate::storage::decode_cost_micros(s.cost_micros),
+                    "cost_micros": loaded.get(session).map(|agent| agent.cost_micros)
+                        .unwrap_or_else(|| crate::storage::decode_cost_micros(s.cost_micros)),
                     "live": s.live || loaded.contains_key(session),
                     "working": loaded.get(session).map_or(s.working, |agent| agent.working),
                     "run_started_at_ms": s.run_started_at_ms,
                     "goal_state": s.goal_state,
+                    "goal_objective": s.goal_objective,
+                    "todos": loaded.get(session).and_then(|agent| agent.todos).unwrap_or(s.todos),
+                    "activity": loaded.get(session).filter(|agent| agent.working).and_then(|agent| agent.activity.as_deref()),
+                    "completion_verification": s.completion_verification,
                     "provider_id": s.provider_id,
                     "model": s.model,
                     "loaded": loaded.contains_key(session),

@@ -23,12 +23,52 @@ pub(crate) struct ApiSessionSummary {
     pub run_started_at_ms: Option<i64>,
     /// Current goal state (`active`, `paused`, …), if a goal exists.
     pub goal_state: Option<String>,
+    /// Bounded objective for the board; full text remains in the session view.
+    pub goal_objective: Option<String>,
+    pub todos: TodoProgress,
+    pub completion_verification: VerificationSummary,
     /// The connection and model the session runs on next.
     pub provider_id: String,
     pub model: String,
     /// Latest persisted completion report's status, if present.
     pub completion_status: Option<String>,
     pub approval_level: Option<crate::tool::ApprovalLevel>,
+}
+
+/// Counts only; listing sessions never loads todo contents or transcripts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct TodoProgress {
+    pub total: usize,
+    pub completed: usize,
+    pub in_progress: usize,
+    pub cancelled: usize,
+}
+
+impl TodoProgress {
+    pub(crate) fn from_todos(todos: &[crate::todo::TodoItem]) -> Self {
+        let mut progress = Self {
+            total: todos.len(),
+            ..Self::default()
+        };
+        for todo in todos {
+            match todo.status {
+                crate::todo::TodoStatus::Completed => progress.completed += 1,
+                crate::todo::TodoStatus::InProgress => progress.in_progress += 1,
+                crate::todo::TodoStatus::Cancelled => progress.cancelled += 1,
+                crate::todo::TodoStatus::Pending => {}
+            }
+        }
+        progress
+    }
+}
+
+/// Evidence metadata only: no commands, paths, output or workspace bindings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct VerificationSummary {
+    pub status: Option<crate::verification::VerificationRunStatus>,
+    pub freshness: Option<crate::completion_report::CompletionVerificationFreshness>,
+    pub passed: usize,
+    pub total: usize,
 }
 
 /// Read-only metadata for the server's canonical workspace.
@@ -254,20 +294,41 @@ impl Storage {
     ) -> Result<std::collections::HashMap<i64, ApiSessionSummary>> {
         let live_floor = now_ms().saturating_sub(super::peers::PEER_LIVENESS_THRESHOLD_MS);
         let rows = sqlx::query(
-            "SELECT sessions.id, sessions.summary, sessions.updated_at_ms, sessions.cost_micros,
+            "WITH requested AS (SELECT value AS id FROM json_each(?)),
+             todo_counts AS (
+                SELECT session_id, COUNT(*) AS total,
+                       SUM(status = 'completed') AS completed,
+                       SUM(status = 'in_progress') AS in_progress,
+                       SUM(status = 'cancelled') AS cancelled
+                FROM todos WHERE session_id IN (SELECT id FROM requested) GROUP BY session_id
+             )
+             SELECT sessions.id, sessions.summary, sessions.updated_at_ms, sessions.cost_micros,
                     sessions.provider_id, sessions.model, sessions.server_approval_level,
                     sessions.status = ? AND COALESCE(sessions.last_heartbeat_ms, 0) >= ? AS live,
                     sessions.busy, sessions.active_run_started_at_ms,
-                    (SELECT json_extract(record_json, '$.state') FROM session_goals
-                      WHERE session_goals.session_id = sessions.id AND is_current = 1) AS goal_state,
-                    (SELECT CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.status') END
-                     FROM transcript_blocks WHERE session_id = sessions.id AND kind = 'completion_report'
-                     ORDER BY seq DESC LIMIT 1) AS completion_status
-             FROM sessions WHERE sessions.id IN (SELECT value FROM json_each(?))",
+                    CASE WHEN json_valid(goal.record_json) THEN json_extract(goal.record_json, '$.state') END AS goal_state,
+                    CASE WHEN json_valid(goal.record_json) THEN substr(json_extract(goal.record_json, '$.objective'), 1, 512) END AS goal_objective,
+                    COALESCE(todo_counts.total, 0) AS todos_total,
+                    COALESCE(todo_counts.completed, 0) AS todos_completed,
+                    COALESCE(todo_counts.in_progress, 0) AS todos_in_progress,
+                    COALESCE(todo_counts.cancelled, 0) AS todos_cancelled,
+                    CASE WHEN json_valid(report.metadata_json) THEN json_extract(report.metadata_json, '$.status') END AS completion_status,
+                    CASE WHEN json_valid(report.metadata_json) THEN json_extract(report.metadata_json, '$.verification.status') END AS verification_status,
+                    CASE WHEN json_valid(report.metadata_json) THEN json_extract(report.metadata_json, '$.verification_evidence.freshness') END AS verification_freshness,
+                    CASE WHEN json_valid(report.metadata_json) THEN COALESCE(json_array_length(report.metadata_json, '$.verification.checks'), 0) ELSE 0 END AS verification_total,
+                    (SELECT COUNT(*) FROM json_each(CASE WHEN json_valid(report.metadata_json) THEN report.metadata_json ELSE '{}' END, '$.verification.checks')
+                     WHERE CASE WHEN json_valid(value) THEN json_extract(value, '$.status') END = 'passed') AS verification_passed
+             FROM sessions
+             LEFT JOIN session_goals goal ON goal.session_id = sessions.id AND goal.is_current = 1
+             LEFT JOIN todo_counts ON todo_counts.session_id = sessions.id
+             LEFT JOIN transcript_blocks report ON report.session_id = sessions.id AND report.seq = (
+                SELECT seq FROM transcript_blocks WHERE session_id = sessions.id AND kind = 'completion_report' ORDER BY seq DESC LIMIT 1
+             )
+             WHERE sessions.id IN (SELECT id FROM requested)",
         )
+        .bind(serde_json::to_string(ids)?)
         .bind(SessionStatus::Active.as_db_str())
         .bind(live_floor)
-        .bind(serde_json::to_string(ids)?)
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter()
@@ -281,6 +342,34 @@ impl Storage {
                     working: live && row.try_get::<i64, _>("busy")? != 0,
                     run_started_at_ms: row.try_get("active_run_started_at_ms")?,
                     goal_state: row.try_get("goal_state")?,
+                    goal_objective: row.try_get("goal_objective")?,
+                    todos: TodoProgress {
+                        total: usize::try_from(row.try_get::<i64, _>("todos_total")?)?,
+                        completed: usize::try_from(row.try_get::<i64, _>("todos_completed")?)?,
+                        in_progress: usize::try_from(row.try_get::<i64, _>("todos_in_progress")?)?,
+                        cancelled: usize::try_from(row.try_get::<i64, _>("todos_cancelled")?)?,
+                    },
+                    completion_verification: VerificationSummary {
+                        status: row
+                            .try_get::<Option<String>, _>("verification_status")?
+                            .as_deref()
+                            .and_then(crate::verification::VerificationRunStatus::from_label),
+                        freshness: row
+                            .try_get::<Option<String>, _>("verification_freshness")?
+                            .as_deref()
+                            .and_then(|label| {
+                                use crate::completion_report::CompletionVerificationFreshness as F;
+                                match label {
+                                    "fresh" => Some(F::Fresh),
+                                    "stale" => Some(F::Stale),
+                                    "skipped" => Some(F::Skipped),
+                                    "blocked" => Some(F::Blocked),
+                                    _ => None,
+                                }
+                            }),
+                        passed: usize::try_from(row.try_get::<i64, _>("verification_passed")?)?,
+                        total: usize::try_from(row.try_get::<i64, _>("verification_total")?)?,
+                    },
                     provider_id: row.try_get("provider_id")?,
                     model: row.try_get("model")?,
                     completion_status: row.try_get("completion_status")?,
@@ -308,5 +397,133 @@ impl Storage {
     ) -> Result<Vec<i64>> {
         Ok(sqlx::query_scalar("SELECT sessions.id FROM sessions JOIN projects ON projects.id=sessions.project_id WHERE projects.path=? AND sessions.id>? AND (?='[]' OR sessions.id IN (SELECT value FROM json_each(?))) ORDER BY sessions.id LIMIT ?")
             .bind(root).bind(after).bind(serde_json::to_string(allowed)?).bind(serde_json::to_string(allowed)?).bind(limit).fetch_all(&self.pool).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn board_metadata_is_bounded_counts_todos_and_uses_only_latest_evidence() {
+        use crate::completion_report::{
+            CompletionEvidenceSnapshot, CompletionReport, CompletionSessionEvidence,
+            CompletionStatus, CompletionVerificationEvidence, CompletionVerificationFreshness,
+        };
+        use crate::protocol::TranscriptItem;
+        use crate::verification::{
+            VerificationCheck, VerificationCheckStatus, VerificationKind, VerificationRunRecord,
+            VerificationRunStatus,
+        };
+        let fixture = super::super::test_utils::TestStorage::new().await;
+        let storage = &fixture.storage;
+        let id = fixture.start_session().await;
+        let objective = "🪴".repeat(600);
+        let goal = crate::goal::GoalRecord {
+            id: "board-goal".into(),
+            objective,
+            state: crate::goal::GoalState::Paused,
+            reason: None,
+            question_timeout_seconds: 0,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        sqlx::query("INSERT INTO session_goals(goal_id, session_id, is_current, record_json) VALUES (?, ?, 1, ?)")
+            .bind(&goal.id).bind(id.as_i64()).bind(serde_json::to_string(&goal).unwrap()).execute(&storage.pool).await.unwrap();
+        for (seq, status) in ["completed", "in_progress", "pending", "cancelled"]
+            .iter()
+            .enumerate()
+        {
+            sqlx::query("INSERT INTO todos(session_id,seq,content,status) VALUES (?,?,?,?)")
+                .bind(id.as_i64())
+                .bind(seq as i64)
+                .bind("private todo content")
+                .bind(status)
+                .execute(&storage.pool)
+                .await
+                .unwrap();
+        }
+        let mut verification = VerificationRunRecord::running(
+            VerificationKind::Test,
+            &[VerificationCheck {
+                name: "private check".into(),
+                command: "PRIVATE_COMMAND=secret run-tests".into(),
+            }],
+        );
+        verification.status = VerificationRunStatus::Passed;
+        verification.checks[0].status = VerificationCheckStatus::Passed;
+        let mut report = CompletionReport::from_evidence(
+            CompletionStatus::Completed,
+            CompletionEvidenceSnapshot::default(),
+            CompletionSessionEvidence {
+                completion_guard: None,
+                verification: Some(verification),
+                review: None,
+                authorization_decisions: &[],
+                usage: Default::default(),
+                session_budget: Default::default(),
+                budget_exhaustion: None,
+            },
+        );
+        report.verification_evidence = Some(CompletionVerificationEvidence {
+            freshness: CompletionVerificationFreshness::Fresh,
+            workspace_binding: Some("private binding".into()),
+            reason: Some("private reason".into()),
+        });
+        storage
+            .replace_transcript_snapshot(
+                id,
+                &[TranscriptItem::CompletionReport(Box::new(report.clone()))],
+            )
+            .await
+            .unwrap();
+        let summaries = storage.api_session_summaries(&[id.as_i64()]).await.unwrap();
+        let summary = &summaries[&id.as_i64()];
+        assert_eq!(
+            summary.goal_objective.as_ref().unwrap().chars().count(),
+            512
+        );
+        assert_eq!(
+            summary.todos,
+            TodoProgress {
+                total: 4,
+                completed: 1,
+                in_progress: 1,
+                cancelled: 1
+            }
+        );
+        assert_eq!(
+            summary.completion_verification,
+            VerificationSummary {
+                status: Some(VerificationRunStatus::Passed),
+                freshness: Some(CompletionVerificationFreshness::Fresh),
+                passed: 1,
+                total: 1
+            }
+        );
+        assert!(
+            !serde_json::to_string(&summary.completion_verification)
+                .unwrap()
+                .contains("private")
+        );
+        let earlier = report.clone();
+        report.verification = None;
+        report.verification_evidence = None;
+        storage
+            .replace_transcript_snapshot(
+                id,
+                &[
+                    TranscriptItem::CompletionReport(Box::new(earlier)),
+                    TranscriptItem::CompletionReport(Box::new(report)),
+                ],
+            )
+            .await
+            .unwrap();
+        let summaries = storage.api_session_summaries(&[id.as_i64()]).await.unwrap();
+        assert_eq!(
+            summaries[&id.as_i64()].completion_verification,
+            VerificationSummary::default()
+        );
+        assert!(storage.api_session_summaries(&[]).await.unwrap().is_empty());
     }
 }

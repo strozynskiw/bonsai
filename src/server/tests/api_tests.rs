@@ -11,6 +11,96 @@ use serde_json::{Value, json};
 mod queue_tests;
 
 #[tokio::test]
+async fn listing_projects_live_progress_without_waiting_for_the_engine_lock() {
+    use crate::output::OutputSink;
+    use crate::todo::{TodoItem, TodoStatus};
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    let controller = h.ctl();
+    controller
+        .message(h.f.id, "board-progress", "Wait for the provider")
+        .await
+        .unwrap();
+    tokio::time::timeout(STATE_WAIT, async {
+        while h.f.mock.calls.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let todos = h.f.factory.handles.lock().await.todos.clone().unwrap();
+    todos.lock().await.set_todos(vec![
+        TodoItem {
+            content: "One".into(),
+            status: TodoStatus::Completed,
+        },
+        TodoItem {
+            content: "Two".into(),
+            status: TodoStatus::InProgress,
+        },
+    ]);
+    let (_, sink) = controller.snapshot().await.unwrap();
+    sink.context_updated(crate::agent::ContextReport::default());
+    sink.thinking(&format!(
+        "\u{1b}[32mRunning tests Authorization: Bearer abcdefghijklmnopqrstuvwxyz\u{1b}[0m{}",
+        "x".repeat(250)
+    ));
+    let listed: Value = tokio::time::timeout(STATE_WAIT, h.get("/sessions").send())
+        .await
+        .unwrap()
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let summary = &listed["sessions"][0];
+    assert_eq!(summary["cost_micros"], Value::Null);
+    assert_eq!(
+        summary["todos"],
+        json!({"total":2,"completed":1,"in_progress":1,"cancelled":0})
+    );
+    let activity = summary["activity"].as_str().unwrap();
+    assert!(activity.starts_with("Running tests"));
+    assert!(activity.chars().count() <= 160);
+    assert!(!activity.contains("abcdefghijklmnopqrstuvwxyz"));
+    assert!(!activity.contains('\u{1b}'));
+    sink.context_updated(crate::agent::ContextReport {
+        session_cost_micros: Some(420_000),
+        ..Default::default()
+    });
+    let priced: Value = h
+        .get("/sessions")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(priced["sessions"][0]["cost_micros"], 420_000);
+    h.f.mock.immediate.store(true, Ordering::SeqCst);
+    h.f.mock.release.notify_one();
+    tokio::time::timeout(STATE_WAIT, async {
+        while controller.snapshot().await.unwrap().0.state != "idle" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    h.api.0.pool.release_idle(h.f.id).await.unwrap();
+    let saved: Value = h
+        .get("/sessions")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved["sessions"][0]["todos"], summary["todos"]);
+    assert_eq!(saved["sessions"][0]["activity"], Value::Null);
+}
+
+#[tokio::test]
 async fn inspections_are_read_scoped_live_during_execution_and_archived_across_reload() {
     use crate::output::{OutputSink, ToolExecutionStatus};
     use crate::protocol::inspection::InspectionKind;

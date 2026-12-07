@@ -86,6 +86,7 @@ The text of the latest user message picks what the model does:
 | `showcase long log` | Same showcase, with a Python command printing 60 lines | Terminal preview, lazy expansion and scroll navigation |
 | `showcase stream log` | Prints 60 lines over nine seconds | Expanded output, keyboard focus and follow mode during live tool updates |
 | `activity showcase` | Background command, detached explorer, task output and a wait | Typed activity cards and read-only inspection, live and recorded |
+| `progress showcase` | Updates todos, streams for 15 s, then resolves the list | Live Mission control progress, cancelled counts and absent verification |
 | anything else | Answers "Mock reply: …" at once | Basic turns, titles, the session list |
 
 In the default Ask autonomy, a `write` waits on a permission prompt until

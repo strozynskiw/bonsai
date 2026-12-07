@@ -380,6 +380,24 @@ stays structured — render those too instead of showing only `path`. The pinned
 example is the `tool_result` entry in
 [server-contract.json](server-contract.json).
 
+### Mission control metadata
+
+Session-list entries also include `goal_objective` (up to 512 characters, or
+null), `todos: {total, completed, in_progress, cancelled}`, `activity` (up to
+160 characters of sanitized live progress, null when not running here), and
+`completion_verification: {status, freshness, passed, total}`. Verification is
+derived only from the latest persisted completion report; a later report with
+no checks clears earlier verification. Missing or older freshness evidence is
+not proof that delivered changes are verified. No check commands, output, paths
+or workspace bindings are included in this projection.
+
+The list reads saved counts and evidence in one batched query. Loaded agents
+overlay their current todo counts and usage without acquiring the executing
+engine's mutex. These are session todos, including cancelled work; cancelled items do
+not increase the completed count. Full objectives and evidence remain in the
+session view. Scoped lists never include metadata for sessions outside their
+read authorization or workspace.
+
 ## SSE, persistence and bounds
 
 First connection sends a consistent snapshot with watermark, then ordered newer

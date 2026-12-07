@@ -81,6 +81,9 @@ pub(crate) struct LoadedAgent {
     pub(crate) questions: usize,
     pub(crate) autonomy: crate::tool::ApprovalLevel,
     pub(crate) working: bool,
+    pub(crate) todos: Option<crate::storage::server_api::TodoProgress>,
+    pub(crate) activity: Option<String>,
+    pub(crate) cost_micros: Option<u64>,
 }
 
 struct Slot {
@@ -262,26 +265,37 @@ impl AgentPool {
             .collect();
         let mut agents = Vec::with_capacity(controllers.len());
         for (id, controller) in controllers {
-            let (pending, questions) =
-                controller.snapshot().await.map_or((0, 0), |(control, _)| {
-                    let questions = control
-                        .pending
-                        .iter()
-                        .filter(|request| {
-                            matches!(
-                                request,
-                                crate::interaction::InteractionRequest::Question { .. }
-                            )
-                        })
-                        .count();
-                    (control.pending.len(), questions)
-                });
+            let (pending, questions, activity, cost_micros) =
+                controller
+                    .snapshot()
+                    .await
+                    .map_or((0, 0, None, None), |(control, sink)| {
+                        let questions = control
+                            .pending
+                            .iter()
+                            .filter(|request| {
+                                matches!(
+                                    request,
+                                    crate::interaction::InteractionRequest::Question { .. }
+                                )
+                            })
+                            .count();
+                        (
+                            control.pending.len(),
+                            questions,
+                            sink.activity(),
+                            sink.usage().2,
+                        )
+                    });
             agents.push(LoadedAgent {
                 id,
                 pending,
                 questions,
                 autonomy: controller.autonomy_level().await.unwrap_or_default(),
                 working: controller.is_busy().await,
+                todos: controller.todo_progress().await,
+                activity,
+                cost_micros,
             });
         }
         agents

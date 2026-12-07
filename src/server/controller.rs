@@ -1107,6 +1107,15 @@ impl Controller {
         Ok((loaded.control.lock().await.clone(), loaded.sink.clone()))
     }
 
+    /// Read current todo counts without contending on the executing engine.
+    pub(crate) async fn todo_progress(&self) -> Option<crate::storage::server_api::TodoProgress> {
+        let store = self.state.lock().await.loaded.as_ref()?.todo_store.clone();
+        let todos = store.lock().await;
+        Some(crate::storage::server_api::TodoProgress::from_todos(
+            todos.todos(),
+        ))
+    }
+
     /// Read child evidence without acquiring the worker's runtime lock.
     pub(crate) async fn inspection(
         &self,
