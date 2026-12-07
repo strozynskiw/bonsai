@@ -52,7 +52,7 @@
   "event_kinds": [
     "reset", "user_message", "message_delivery", "assistant_delta",
     "assistant_done", "reasoning_delta", "attempt_started", "attempt_discarded",
-    "tool_started", "tool_output", "tool_result", "usage", "plan", "todos",
+    "tool_started", "tool_output", "tool_result", "inspection", "usage", "plan", "todos",
     "goal", "completion", "status", "error", "interaction",
     "interaction_resolved", "lifecycle"
   ],

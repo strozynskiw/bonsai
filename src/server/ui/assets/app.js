@@ -208,7 +208,8 @@ function render() {
     const earlier = s.offset > 0
       ? [{ key: 'earlier', kind: 'earlier', version: `${s.offset}:${state.loadingEarlier}`, count: s.offset, loading: state.loadingEarlier }]
       : [];
-    renderTranscript(dom.transcript, earlier.length ? [...earlier, ...s.items] : s.items, state.cache);
+    renderTranscript(dom.transcript, earlier.length ? [...earlier, ...s.items] : s.items, state.cache,
+      (id) => state.api.inspection(s.id, id));
   } else {
     state.queuePreviewKey = '';
     state.cache.clear();

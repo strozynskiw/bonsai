@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use crate::completion_report::{CompletionEvidenceCollector, CompletionEvidenceSnapshot};
 use crate::interaction::InteractionRequest;
 use crate::output::{OutputSink, ToolCallStart, ToolExecutionStatus};
+use crate::protocol::inspection::{InspectionId, InspectionKind, InspectionState, ToolInspection};
 use crate::protocol::{ToolResult, TranscriptItem};
 use crate::runtime::transcript::TranscriptRecorder;
 use tokio::sync::broadcast;
@@ -39,6 +40,7 @@ pub(crate) enum SessionEvent {
         id: String,
         result: ToolResult,
     },
+    InspectionUpdated(ToolInspection),
     Status(String),
     Error(String),
     Interaction(InteractionRequest),
@@ -66,6 +68,7 @@ struct State {
     replay: std::collections::VecDeque<(OrderedEvent, usize)>,
     replay_bytes: usize,
     followups: Option<Followups>,
+    inspections: std::collections::BTreeMap<String, ToolInspection>,
 }
 
 #[derive(Debug)]
@@ -136,6 +139,101 @@ impl SessionSink {
 
     pub(crate) fn generation(&self) -> uuid::Uuid {
         self.generation
+    }
+
+    /// Current-runtime references only. Archived records must never be rebound
+    /// to a new registry that happens to reuse bg-1 or sub-1.
+    pub(crate) fn inspection_references(&self) -> Vec<ToolInspection> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .inspections
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn inspection(&self, id: &InspectionId) -> Option<ToolInspection> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::protocol::inspection::find(&state.prefix, id)
+            .cloned()
+            .or_else(|| self.recorder.inspection(id))
+    }
+
+    pub(crate) fn inspection_updated(&self, captured: &ToolInspection) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !captured.id.belongs_to(self.generation) {
+            return;
+        }
+        let recorded = self.recorder.inspection_updated(captured);
+        if recorded {
+            state.emit(
+                &self.events,
+                SessionEvent::InspectionUpdated(captured.reference()),
+            );
+        }
+        // A poll may race the launch callback before the result is recorded.
+        // Keep monitoring until the invocation actually exists in the recorder.
+        if !recorded && self.recorder.inspection(&captured.id).is_none() {
+            return;
+        }
+        if matches!(
+            captured.state,
+            InspectionState::Pending | InspectionState::Running
+        ) {
+            state
+                .inspections
+                .insert(captured.id.as_str().to_owned(), captured.reference());
+        } else {
+            state.inspections.remove(captured.id.as_str());
+        }
+    }
+
+    pub(crate) fn forget_inspection_source(&self, id: &InspectionId) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .inspections
+            .remove(id.as_str());
+    }
+
+    fn attach_inspection(&self, result: &mut ToolResult) {
+        use crate::protocol::ToolResultContent;
+        let (kind, task_id) = match &result.content {
+            ToolResultContent::BackgroundTask { task_id, .. } => {
+                (InspectionKind::BackgroundTask, task_id)
+            }
+            ToolResultContent::Subagent { subtask_id, .. } => {
+                (InspectionKind::Subagent, subtask_id)
+            }
+            _ => return,
+        };
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let inspection = state
+            .inspections
+            .values()
+            .find(|value| value.kind == kind && &value.task_id == task_id)
+            .cloned()
+            .unwrap_or_else(|| ToolInspection {
+                id: InspectionId::new(self.generation),
+                kind,
+                task_id: task_id.clone(),
+                state: InspectionState::Pending,
+                sections: Vec::new(),
+            });
+        state
+            .inspections
+            .insert(inspection.id.as_str().to_owned(), inspection.reference());
+        result.inspection = Some(Box::new(inspection));
     }
 
     fn record(&self, event: SessionEvent, record: impl FnOnce(&TranscriptRecorder)) {
@@ -437,7 +535,8 @@ impl OutputSink for SessionSink {
             self.tool_started(&call.id, &call.name, &call.arguments);
         }
     }
-    fn tool_result(&self, id: &str, result: ToolResult) {
+    fn tool_result(&self, id: &str, mut result: ToolResult) {
+        self.attach_inspection(&mut result);
         self.evidence
             .record_tool_result(id, &result.preview, result.status, result.diff());
         self.record(

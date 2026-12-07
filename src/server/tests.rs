@@ -147,6 +147,7 @@ impl ProviderFactory for MockFactory {
 struct Handles {
     interaction: Option<Arc<InteractionService>>,
     background: Option<Arc<crate::background::BackgroundTaskRegistry>>,
+    subagents: Option<Arc<crate::subagent::SubagentRegistry>>,
     plan: Option<crate::plan::SharedPlanStore>,
     todos: Option<crate::todo::SharedTodoStore>,
     goal: Option<crate::goal::GoalService>,
@@ -174,6 +175,7 @@ impl SessionFactory for Factory {
         *self.handles.lock().await = Handles {
             interaction: Some(interaction),
             background: Some(core.background_tasks.clone()),
+            subagents: Some(core.subagents.clone()),
             plan: Some(core.plan_store.clone()),
             todos: Some(core.todo_store.clone()),
             goal: Some(core.agent.goal.clone()),

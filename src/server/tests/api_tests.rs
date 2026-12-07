@@ -10,6 +10,254 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 mod queue_tests;
 
+#[tokio::test]
+async fn inspections_are_read_scoped_live_during_execution_and_archived_across_reload() {
+    use crate::output::{OutputSink, ToolExecutionStatus};
+    use crate::protocol::inspection::InspectionKind;
+    let h = HttpFixture::new().await;
+    let session = h.f.id;
+    h.post(
+        &format!("/sessions/{session}/resume"),
+        json!({"request_id":"inspect-load"}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let controller = h.ctl();
+    controller
+        .message(session, "inspect-run", "Wait for the test provider")
+        .await
+        .unwrap();
+    tokio::time::timeout(STATE_WAIT, async {
+        while h.f.mock.calls.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (_, sink) = controller.snapshot().await.unwrap();
+    let handles = h.f.factory.handles.lock().await;
+    let background = handles.background.clone().unwrap();
+    let subagents = handles.subagents.clone().unwrap();
+    drop(handles);
+    let task = background
+        .start(
+            "/bin/sh",
+            "printf 'original job output\\n'; exec sleep 120",
+            h.f.db.project_path(),
+            180,
+        )
+        .await
+        .unwrap();
+    let child = subagents.register("explorer", "Inspect the scratch project", true);
+    subagents.append_activity(&child, "Read calc.py\n");
+    for (call, content) in [
+        (
+            "background-call",
+            crate::protocol::ToolResultContent::BackgroundTask {
+                task_id: task.id.clone(),
+                message: "Started background work".into(),
+            },
+        ),
+        (
+            "agent-call",
+            crate::protocol::ToolResultContent::Subagent {
+                subtask_id: child.clone(),
+                message: "Started delegated work".into(),
+            },
+        ),
+    ] {
+        sink.tool_started(call, "test", "{}");
+        let mut result =
+            crate::protocol::ToolResult::legacy("Started".into(), ToolExecutionStatus::Started);
+        result.content = content;
+        sink.tool_result(call, result);
+    }
+    let references = sink.inspection_references();
+    assert_eq!(references.len(), 2);
+    let reference = references
+        .iter()
+        .find(|r| r.kind == InspectionKind::BackgroundTask)
+        .unwrap();
+    let path = format!("/sessions/{session}/inspections/{}", reference.id.as_str());
+    let read = h.token(&["read"], vec![session.as_i64()], 3600).await;
+    let live: Value = tokio::time::timeout(STATE_WAIT, async {
+        loop {
+            let response = h
+                .client
+                .get(format!("{}{path}", h.url))
+                .bearer_auth(&read)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            let value: Value = response.json().await.unwrap();
+            if value.to_string().contains("original job output\\n") {
+                break value;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(live["live"], true);
+    assert_eq!(live["inspection"]["state"], "running");
+    let child_reference = references
+        .iter()
+        .find(|r| r.kind == InspectionKind::Subagent)
+        .unwrap();
+    let child_path = format!(
+        "/sessions/{session}/inspections/{}",
+        child_reference.id.as_str()
+    );
+    let value: Value = h
+        .get(&child_path)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(value.to_string().contains("Read calc.py"));
+    // This GET completes while the provider holds RuntimeCore's mutex.
+    assert_eq!(controller.snapshot().await.unwrap().0.state, "running");
+    let other_session = controller.create(&h.f.selection).await.unwrap();
+    for denied in [
+        h.token(&["artifacts"], vec![session.as_i64()], 3600).await,
+        h.token(&["read"], vec![other_session.as_i64()], 3600).await,
+    ] {
+        assert_eq!(
+            h.client
+                .get(format!("{}{path}", h.url))
+                .bearer_auth(denied)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        h.get(&format!("/sessions/{session}/inspections/sub-1"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    background.stop(&task.id).await.unwrap();
+    subagents.finish(
+        &child,
+        crate::subagent::SubagentStatus::Succeeded,
+        Some("Original child result".into()),
+    );
+    h.f.mock.immediate.store(true, Ordering::SeqCst);
+    h.f.mock.release.notify_one();
+    tokio::time::timeout(STATE_WAIT, async {
+        loop {
+            let state = controller.snapshot().await.unwrap().0.state;
+            assert_ne!(state, "failed");
+            if state == "idle" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    h.api.0.pool.release_idle(session).await.unwrap();
+    let archived: Value = h
+        .get(&path)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(archived["live"], false);
+    assert_eq!(archived["inspection"]["state"], "stopped");
+    let page: Value = h
+        .get(&format!("/sessions/{session}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut reference_count = 0;
+    for entry in page["transcript"].as_array().unwrap() {
+        let data = &entry["data"];
+        let tools = if entry["type"] == "execution_group" {
+            data["tools"].as_array().unwrap().as_slice()
+        } else {
+            std::slice::from_ref(data)
+        };
+        for tool in tools {
+            if let Some(reference) = tool["tool_result"].get("inspection") {
+                reference_count += 1;
+                assert!(reference.get("sections").is_none());
+            }
+        }
+    }
+    assert_eq!(reference_count, 2);
+    h.post(
+        &format!("/sessions/{session}/resume"),
+        json!({"request_id":"inspect-reload"}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let handles = h.f.factory.handles.lock().await;
+    let new_subagents = handles.subagents.clone().unwrap();
+    let new_background = handles.background.clone().unwrap();
+    drop(handles);
+    let reused = new_subagents.register("explorer", "Unrelated child", true);
+    assert_eq!(reused, child);
+    new_subagents.finish(
+        &reused,
+        crate::subagent::SubagentStatus::Succeeded,
+        Some("unrelated child output".into()),
+    );
+    let reused = new_background
+        .start("/bin/sh", "printf unrelated", h.f.db.project_path(), 10)
+        .await
+        .unwrap();
+    assert_eq!(reused.id, task.id);
+    let old_child: Value = h
+        .get(&child_path)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(old_child["live"], false);
+    assert!(old_child.to_string().contains("Original child result"));
+    assert!(!old_child.to_string().contains("unrelated"));
+    assert_eq!(
+        h.get(&path)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap(),
+        archived
+    );
+    new_background
+        .wait_for_task(&reused.id, Duration::from_secs(5))
+        .await
+        .unwrap();
+    h.api.0.pool.release_idle(session).await.unwrap();
+}
+
 struct HttpFixture {
     f: Fixture,
     api: Api,

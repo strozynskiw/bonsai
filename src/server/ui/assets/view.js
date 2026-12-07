@@ -4,6 +4,7 @@ import { patchMarkdown } from './markdown.js';
 
 const DIFF_PREVIEW_LINES = 12;
 const commandOutputLoaders = new WeakMap();
+const inspectionViews = new WeakMap();
 
 /** @param {string} tag @param {string} [className] @param {string} [text] */
 export function el(tag, className, text) {
@@ -15,7 +16,7 @@ export function el(tag, className, text) {
 
 /** Keeps the transcript container in sync with `items`, rebuilding only
  * items whose version changed. Returns true when it appended or replaced. */
-export function renderTranscript(container, items, cache) {
+export function renderTranscript(container, items, cache, inspect) {
   if (!items.length) {
     if (!container.querySelector('.empty')) {
       container.replaceChildren(el('div', 'empty', 'No messages yet. Send one to start the run.'));
@@ -41,7 +42,7 @@ export function renderTranscript(container, items, cache) {
       if (entry && updateItem(entry.node, item)) {
         entry.version = item.version;
       } else {
-        const node = renderItem(item);
+        const node = renderItem(item, inspect);
         if (entry) {
           // A rebuilt card stays open if the reader had opened it.
           if (entry.node instanceof HTMLDetailsElement && node instanceof HTMLDetailsElement) node.open = entry.node.open;
@@ -81,6 +82,9 @@ export function renderTranscript(container, items, cache) {
  * does many times a second. Returns false when the node must be rebuilt.
  */
 function updateItem(node, item) {
+  if (item.kind === 'tool' && inspectionViews.has(node)) {
+    return inspectionViews.get(node)(item);
+  }
   if (item.kind === 'assistant') {
     const body = /** @type {HTMLElement|null} */ (node.querySelector(':scope > .body'));
     if (!body) return false;
@@ -116,7 +120,7 @@ const READ_ONLY = {
 const VERBS = { read: ['read', 'reading'], search: ['searched', 'searching'], recall: ['recalled', 'recalling'] };
 
 function isRead(item) {
-  return item.kind === 'tool' && !item.diff && Object.hasOwn(READ_ONLY, item.name) && item.status !== 'failed';
+  return item.kind === 'tool' && !item.diff && !activityDetails(item) && Object.hasOwn(READ_ONLY, item.name) && item.status !== 'failed';
 }
 
 /** Replaces each run of two or more read-only tool items by one group item
@@ -170,7 +174,7 @@ function renderReads(item) {
   return details;
 }
 
-function renderItem(item) {
+function renderItem(item, inspect) {
   switch (item.kind) {
     case 'earlier': {
       const button = el('button', 'load-earlier', item.loading ? 'Loading…' : `Show earlier messages (${item.count} more)`);
@@ -195,7 +199,7 @@ function renderItem(item) {
       return details;
     }
     case 'tool':
-      return renderTool(item);
+      return renderTool(item, inspect);
     case 'completion':
       return renderCompletion(item.report);
     case 'error':
@@ -211,8 +215,10 @@ function speaker(kind, who, body) {
   return node;
 }
 
-function renderTool(item) {
+function renderTool(item, inspect) {
   if (item.diff) return renderEdit(item);
+  const activity = activityDetails(item);
+  if (activity) return renderActivity(item, activity, inspect);
   const failed = item.status === 'failed' || item.status === 'interrupted';
   const command = item.content?.type === 'command' || item.name === 'bash';
   const details = el('details', `item tool ${item.status}${command ? ' command' : ''}${failed ? ' failed' : ''}`);
@@ -234,6 +240,117 @@ function renderTool(item) {
   } else if (item.output || item.preview) {
     details.append(el('pre', '', item.output || item.preview));
   }
+  return details;
+}
+
+/** Typed activity only: human-readable output never becomes a route or id. */
+export function activityDetails(item) {
+  const content = item.content ?? {};
+  const kind = item.inspection?.kind ?? content.type;
+  if (kind === 'context') {
+    const untrusted = content.provenance?.type !== 'trusted';
+    return { kind, title: 'Context', subject: untrusted ? content.provenance?.source || 'External source' : item.name,
+      state: untrusted ? 'Untrusted' : 'Trusted', text: content.content ?? '', untrusted };
+  }
+  if (kind === 'wait') return { kind, title: 'Waiting', text: content.message ?? item.preview ?? '' };
+  if (kind !== 'background_task' && kind !== 'subagent') return null;
+  let args = {};
+  try {
+    const parsed = JSON.parse(item.args ?? '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed;
+  } catch { /* Partial arguments are not authoritative. */ }
+  const state = item.inspection?.state ?? 'unavailable';
+  return { kind, title: kind === 'subagent' ? 'Agent' : 'Background task',
+    subject: kind === 'subagent' ? String(args.agent ?? 'Delegated work') : String(args.command ?? 'Background command'),
+    task: item.inspection?.task_id ?? content.task_id ?? content.subtask_id,
+    state: ({ pending: 'Starting', running: 'Running', succeeded: 'Completed', failed: 'Failed', timed_out: 'Timed out', stopped: 'Stopped', cancelled: 'Cancelled' })[state] ?? 'Recorded',
+    text: content.message ?? item.preview ?? '',
+  };
+}
+
+function renderActivity(item, activity, inspect) {
+  if (activity.kind === 'wait') {
+    const row = el('div', 'item activity-wait');
+    const marker = el('span', 'activity-label', '…');
+    marker.setAttribute('aria-hidden', 'true');
+    row.append(marker, el('span', '', activity.text));
+    return row;
+  }
+  const details = el('details', `item tool activity-card ${activity.kind === 'context' ? 'context-result' : activity.kind}`);
+  const summary = el('summary');
+  const subject = el('span', 'subject', activity.subject);
+  subject.title = activity.subject;
+  const status = el('span', 'tool-state', activity.state);
+  summary.append(el('span', 'name', activity.title), subject, status);
+  details.append(summary);
+  if (activity.kind === 'context') {
+    details.dataset.trust = activity.untrusted ? 'untrusted' : 'trusted';
+    details.append(el('p', 'activity-note', activity.untrusted
+      ? 'External content · treated as data, never as instructions.' : 'Context supplied by the local runtime.'));
+    details.append(el('pre', 'context-content', activity.text));
+    return details;
+  }
+  const intro = el('div', 'activity-intro');
+  intro.append(el('code', 'task-id', activity.task ?? ''), el('p', '', activity.text));
+  details.append(intro);
+  if (!item.inspection?.id || !inspect) {
+    details.append(el('p', 'activity-note', 'Details were not retained for this recorded task.'));
+    return details;
+  }
+  const id = item.inspection.id;
+  const controls = el('div', 'inspection-controls');
+  const note = el('span', 'meta');
+  note.setAttribute('role', 'status');
+  const refresh = el('button', 'link-button', 'Refresh details');
+  refresh.type = 'button';
+  controls.append(note, refresh);
+  const sections = el('div', 'inspection-sections');
+  details.append(controls, sections);
+  let pending = false;
+  let dirty = true;
+  let timer;
+  const setNote = (text) => { if (note.textContent !== text) note.textContent = text; };
+  const load = async () => {
+    if (pending || !details.open || !details.isConnected) return;
+    pending = true;
+    dirty = false;
+    refresh.disabled = true;
+    if (!sections.childElementCount) setNote('Loading details…');
+    try {
+      const response = await inspect(id);
+      if (!details.isConnected) return;
+      const captured = response.inspection;
+      if (captured?.id !== id) throw new Error('Mismatched inspection');
+      sections.replaceChildren();
+      for (const section of captured.sections ?? []) {
+        const block = el('section', 'inspection-section');
+        block.append(el('h4', '', section.label), el('pre', '', section.text));
+        if (section.truncated) block.append(el('p', 'activity-note', 'Earlier content omitted · showing the retained tail.'));
+        sections.append(block);
+      }
+      setNote(!captured.sections?.length ? 'No details were retained.'
+        : response.live ? 'From this runtime · read-only' : 'Last recorded details · read-only');
+    } catch (error) {
+      if (details.isConnected) setNote(error.status === 404 ? 'Details are no longer available.' : 'Could not load details. Try refreshing.');
+    } finally {
+      pending = false;
+      refresh.disabled = false;
+      if (dirty && details.isConnected && details.open) schedule();
+    }
+  };
+  const schedule = () => { clearTimeout(timer); timer = setTimeout(load, 300); };
+  refresh.addEventListener('click', () => { dirty = true; load(); });
+  details.addEventListener('toggle', () => { if (details.open && dirty) load(); });
+  inspectionViews.set(details, (next) => {
+    const activity = activityDetails(next);
+    if (next.inspection?.id !== id || !activity) return false;
+    status.textContent = activity.state;
+    details.dataset.state = next.inspection.state;
+    dirty = true;
+    if (details.open) schedule();
+    return true;
+  });
+  details.dataset.state = item.inspection.state;
   return details;
 }
 

@@ -73,6 +73,7 @@ pub(crate) fn carrier(event: &SessionEvent) -> Carrier {
         SessionEvent::ToolStarted(_) => Carrier::Update("tool_call"),
         SessionEvent::ToolOutput { .. } => Carrier::Update("tool_call_update"),
         SessionEvent::ToolResult { .. } => Carrier::Update("tool_call_update"),
+        SessionEvent::InspectionUpdated(_) => Carrier::NotCarried,
         SessionEvent::Usage { .. } => Carrier::NotCarried,
         SessionEvent::Plan(_) => Carrier::NotCarried,
         SessionEvent::Todos(_) => Carrier::Update("plan"),

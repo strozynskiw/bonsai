@@ -264,6 +264,7 @@ struct Loaded {
     core: Arc<Mutex<RuntimeCore>>,
     autonomy: crate::yolo::YoloMode,
     sink: Arc<SessionSink>,
+    inspections: super::inspection::InspectionSources,
     interaction: Arc<InteractionService>,
     control: Arc<Mutex<ControlSnapshot>>,
     cancellation: CancellationToken,
@@ -599,17 +600,26 @@ impl Controller {
             !ownership_cancel.is_cancelled(),
             "Session heartbeat lost during initialization"
         );
+        let inspections = super::inspection::InspectionSources::new(&core);
         let domain = AbortTask(tokio::spawn({
             let plan = core.plan_store.clone();
             let todos = core.todo_store.clone();
             let sink = sink.clone();
+            let inspections = inspections.clone();
             async move {
                 let mut timer = tokio::time::interval(Duration::from_millis(50));
+                let mut inspection_tick = 0u8;
                 loop {
                     timer.tick().await;
-                    let plan = plan.lock().await;
-                    let todos = todos.lock().await;
-                    sink.domain_updated(&plan, todos.todos());
+                    {
+                        let plan = plan.lock().await;
+                        let todos = todos.lock().await;
+                        sink.domain_updated(&plan, todos.todos());
+                    }
+                    inspection_tick = (inspection_tick + 1) % 5;
+                    if inspection_tick == 0 {
+                        inspections.refresh(&sink).await;
+                    }
                 }
             }
         }));
@@ -627,6 +637,7 @@ impl Controller {
             core: Arc::new(Mutex::new(core)),
             autonomy,
             sink,
+            inspections,
             interaction,
             control,
             cancellation: ownership_cancel.child_token(),
@@ -1055,6 +1066,7 @@ impl Controller {
         loaded.worker = Some(tokio::spawn(execute(TurnJob {
             core: loaded.core.clone(),
             sink: loaded.sink.clone(),
+            inspections: loaded.inspections.clone(),
             control: loaded.control.clone(),
             storage: self.storage.clone(),
             id,
@@ -1093,6 +1105,23 @@ impl Controller {
         let state = self.state.lock().await;
         let loaded = state.loaded.as_ref().context("No loaded session")?;
         Ok((loaded.control.lock().await.clone(), loaded.sink.clone()))
+    }
+
+    /// Read child evidence without acquiring the worker's runtime lock.
+    pub(crate) async fn inspection(
+        &self,
+        session: SessionId,
+        id: &crate::protocol::inspection::InspectionId,
+    ) -> Option<(crate::protocol::inspection::ToolInspection, bool)> {
+        let (sink, sources) = {
+            let state = self.state.lock().await;
+            let loaded = state
+                .loaded
+                .as_ref()
+                .filter(|loaded| loaded.id == session)?;
+            (loaded.sink.clone(), loaded.inspections.clone())
+        };
+        sources.read(&sink, id).await
     }
 
     pub(crate) async fn subscribe(
@@ -1521,6 +1550,7 @@ fn validate_answer(request: &InteractionRequest, answer: &InteractionOutcome) ->
 struct TurnJob {
     core: Arc<Mutex<RuntimeCore>>,
     sink: Arc<SessionSink>,
+    inspections: super::inspection::InspectionSources,
     control: Arc<Mutex<ControlSnapshot>>,
     storage: Storage,
     id: SessionId,
@@ -1542,6 +1572,7 @@ async fn execute(job: TurnJob) {
     let TurnJob {
         core,
         sink,
+        inspections,
         control,
         storage,
         id,
@@ -1571,6 +1602,7 @@ async fn execute(job: TurnJob) {
             goal: initial_goal.as_ref(),
             queued_messages: &mut queued_messages,
             wake: &wake,
+            inspections: &inspections,
         },
         &goal_clock,
         cancel.clone(),
@@ -1648,6 +1680,7 @@ struct ServerTurn<'a> {
     goal: Option<&'a crate::goal::GoalRunLease>,
     queued_messages: &'a mut mpsc::UnboundedReceiver<crate::agent::QueuedUserMessageCommand>,
     wake: &'a tokio::sync::Notify,
+    inspections: &'a super::inspection::InspectionSources,
 }
 
 async fn execute_turn(
@@ -1670,6 +1703,7 @@ async fn execute_turn(
         goal,
         queued_messages,
         wake,
+        inspections,
     } = turn;
     let task = match goal {
         Some(goal) => {
@@ -1868,6 +1902,7 @@ async fn execute_turn(
             && terminals.iter().all(|t| t.status.is_finished()),
         "Children did not drain; session retains ownership"
     );
+    inspections.refresh(sink).await;
     let active_ms = storage.finish_session_run(id).await?;
     let exhaustion = if budget_hit.load(std::sync::atomic::Ordering::Acquire) {
         selected.and_then(|(_, reason)| reason)

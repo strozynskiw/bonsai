@@ -216,6 +216,35 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .command-meta { padding: 6px 12px 10px; color: var(--meta); font: 12px var(--mono); }
 .tool.failed summary { color: var(--error); }
 .tool pre { white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow-y: auto; background: var(--surface); border: 1px solid var(--hairline); border-radius: 6px; padding: 8px 10px; margin: 6px 0 0; color: var(--text-2); }
+.activity-card { border-left: 2px solid var(--border); padding-left: 12px; }
+.activity-card > summary { min-height: 32px; }
+.activity-card > summary .name { font-family: var(--sans); flex: none; white-space: nowrap; }
+.activity-card.subagent { border-color: var(--link); }
+.activity-card.background_task { border-color: var(--accent); }
+.activity-card[data-state="running"] .tool-state { color: var(--accent); }
+.activity-card[data-state="failed"] .tool-state, .activity-card[data-state="timed_out"] .tool-state { color: var(--error); }
+.activity-card.context-result[data-trust="untrusted"] .tool-state { color: var(--attention); }
+.activity-intro { display: flex; gap: 12px; align-items: baseline; margin: 8px 0; color: var(--muted); font-size: 13px; }
+.activity-intro p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-id { flex: none; color: var(--meta); }
+.activity-note { color: var(--meta); font-size: 12px; margin: 8px 0; }
+.activity-card pre { max-height: none; overflow-y: visible; border: 0; border-radius: 0; background: transparent; padding: 4px 0; overflow-wrap: anywhere; }
+.activity-card .context-content { color: var(--muted); }
+.inspection-controls { display: flex; gap: 12px; align-items: center; justify-content: space-between; border-top: 1px solid var(--hairline); padding-top: 8px; }
+.inspection-controls button { flex: none; min-height: 36px; }
+.inspection-section h4 { margin: 16px 0 4px; color: var(--meta); font: 12px var(--sans); }
+.inspection-section pre { margin: 0; }
+.activity-wait { display: flex; align-items: baseline; gap: 12px; color: var(--meta); font-size: 13px; }
+.activity-wait > :last-child { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.activity-label { flex: none; font-size: 12px; }
+@media (max-width: 640px) {
+  .activity-card > summary { min-height: 44px; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+  .activity-card > summary .subject { flex-basis: calc(100% - 24px); order: 1; padding-left: 16px; }
+  .activity-intro { display: block; }
+  .activity-intro p { margin-top: 6px; }
+  .inspection-controls { align-items: flex-start; }
+  .inspection-controls button { min-height: 44px; }
+}
 .edit-card { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .edit-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; font-size: 13px; }
 .edit-head .path { font-family: var(--mono); color: var(--text-2); font-size: 12.5px; }

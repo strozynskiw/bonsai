@@ -12,6 +12,7 @@ The last user message picks the behaviour:
   burst              stream 1,500 tiny chunks at once (event-stream load)
   huge               answer with ~24 KB (build long transcripts for paging)
   showcase           reasoning, a Git command and a formatted answer (chat styles)
+  activity showcase  background command, delegated agent, context and wait cards
   anything else      answer at once with "Mock reply: <first words>"
 
 After a tool result it answers "Done." so the run ends. Requests without a
@@ -61,6 +62,7 @@ def is_harness_note(text):
     head = text.lstrip()
     return (
         head.startswith(("Harness note", "[Bonsai", "Behavioral contract checkpoint:"))
+        or head.startswith("<<<untrusted-content")
         or "not a user request" in head[:300]
     )
 
@@ -91,6 +93,35 @@ def plan(payload):
     """Return (chunks, delay_seconds) for one request."""
     messages = payload.get("messages") or []
     user, acted = current_turn(messages)
+    if user == "inspection child":
+        return [{"content": f"Inspecting scratch file {n}.\n"} for n in range(1, 41)], 0.5
+    if "activity showcase" in user.lower():
+        start = max((i for i, message in enumerate(messages) if message.get("role") == "user" and not is_harness_note(text_of(message.get("content")))), default=0)
+        turn = messages[start:]
+        calls = [call for message in turn for call in message.get("tool_calls") or []]
+        completed = {call.get("function", {}).get("name") for call in calls if str(call.get("id", "")).startswith("activity-")}
+        outputs = "\n".join(text_of(message.get("content")) for message in turn if message.get("role") == "tool")
+        bg = re.search(r"\bbg-\d+\b", outputs)
+        child = re.search(r"\bsub-\d+\b", outputs)
+        if "bash" not in completed:
+            name, args = "bash", {"command": "python3 -u -c 'import time\nfor n in range(1, 101):\n print(f\"background check {n}: passed <script>inert</script>\")\n time.sleep(0.5)'", "run_in_background": True}
+        elif "agent" not in completed:
+            name, args = "agent", {"agent": "explore", "prompt": "inspection child", "run_in_background": True}
+        elif "grep" not in completed:
+            name, args = "grep", {"pattern": "Reference", "path": "README.md", "mode": "content"}
+        elif "tasks" not in completed and bg:
+            name, args = "tasks", {"action": "tail", "task_id": bg.group()}
+        elif not any(call.get("id", "").startswith("activity-wait-") for call in calls) and bg:
+            name, args = "tasks", {"action": "wait", "task_id": bg.group(), "wait_seconds": 60}
+        elif not any(call.get("id", "").startswith("activity-child-wait-") for call in calls) and child:
+            name, args = "tasks", {"action": "wait", "task_id": child.group(), "wait_seconds": 60}
+        else:
+            return [{"content": "## Activity inspected\n\nThe background command and delegated agent have finished. Expand their cards to inspect recorded output. Context remains plain text."}], 0
+        if not has_tool(payload, name) and has_tool(payload, "discover_tools"):
+            return [{"tool_calls": [{"index": 0, "id": f"discover-activity-{time.time_ns()}", "type": "function", "function": {"name": "discover_tools", "arguments": json.dumps({"query": name})}}]}], 0
+        if has_tool(payload, name):
+            prefix = ("activity-child-wait" if args.get("task_id", "").startswith("sub-") else "activity-wait") if args.get("action") == "wait" else "activity"
+            return [{"tool_calls": [{"index": 0, "id": f"{prefix}-{time.time_ns()}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}], 0
     showcase = bool(re.search(r"\bshowcase\b", user, re.I))
     if acted:
         # Tool results are in, possibly followed by bonsai's own

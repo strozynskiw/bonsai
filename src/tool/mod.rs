@@ -320,6 +320,7 @@ impl ToolOutput {
                 Self::SubagentStarted { subtask_id, .. } => Some(subtask_id.clone()),
                 _ => None,
             },
+            inspection: None,
         }
     }
 

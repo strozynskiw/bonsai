@@ -31,6 +31,7 @@ export function emptySession(id) {
     offset: 0,
     // Indexes that keep per-event work independent of transcript length.
     /** Tool items by call id. @type {Map<string, Item>} */ tools: new Map(),
+    /** Invocation-owned evidence; provider call ids can be reused. */ inspections: new Map(),
     /** Items still streaming. @type {Item[]} */ open: [],
     /** Tool items still running. @type {Set<Item>} */ running: new Set(),
     /** Status of the newest completion report, if any. @type {string|null} */ outcome: null,
@@ -68,6 +69,7 @@ export function prependTranscript(session, entries, offset) {
   session.items = older.items.concat(session.items);
   session.seq = older.seq;
   for (const [id, tool] of older.tools) if (!session.tools.has(id)) session.tools.set(id, tool);
+  for (const [id, tool] of older.inspections) if (!session.inspections.has(id)) session.inspections.set(id, tool);
   if (session.outcome === null) session.outcome = older.outcome;
   for (const [path, count] of older.files) {
     const known = session.files.get(path);
@@ -82,6 +84,7 @@ function push(session, kind, data) {
   if (item.streaming) session.open.push(item);
   if (kind === 'tool') {
     if (item.id != null) session.tools.set(item.id, item);
+    if (item.inspection?.id) session.inspections.set(item.inspection.id, item);
     if (item.status === 'running') session.running.add(item);
   }
   if (kind === 'completion') session.outcome = item.report?.status ?? 'unknown';
@@ -144,6 +147,7 @@ function toolFromActivity(session, a) {
     output: '',
     preview: result?.preview ?? a.result ?? '',
     content: result?.content ?? null,
+    inspection: result?.inspection ?? null,
     diff: a.diff ?? (result?.content?.type === 'edit' ? result.content.diff : null),
   });
   recordFiles(session, item.diff);
@@ -258,11 +262,22 @@ export function applyEvent(session, ev) {
       if (item.status !== 'running') session.running.delete(item);
       item.preview = ev.result?.preview ?? '';
       item.content = ev.result?.content ?? null;
+      item.inspection = ev.result?.inspection ?? item.inspection;
+      if (item.inspection?.id) session.inspections.set(item.inspection.id, item);
       if (item.content?.type === 'edit') {
         item.diff = item.content.diff;
         recordFiles(session, item.diff);
       }
       touch(item);
+      break;
+    }
+    case 'inspection': {
+      const inspection = ev.inspection;
+      const item = session.inspections.get(inspection?.id);
+      if (item) {
+        item.inspection = inspection;
+        touch(item);
+      }
       break;
     }
     case 'usage':

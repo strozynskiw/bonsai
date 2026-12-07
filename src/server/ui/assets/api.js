@@ -101,6 +101,10 @@ export class Api {
     return this.#call('GET', `/sessions/${id}?offset=${offset}&limit=${limit}`);
   }
 
+  inspection(session, id) {
+    return this.#call('GET', `/sessions/${session}/inspections/${encodeURIComponent(id)}`);
+  }
+
   /** The newest `limit` transcript entries. @param {number} id */
   sessionTail(id, limit = 100) {
     return this.#call('GET', `/sessions/${id}?tail=true&limit=${limit}`);

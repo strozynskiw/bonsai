@@ -61,6 +61,15 @@ env_args() {
   )
 }
 
+start_mock() {
+  local root="$1"
+  rm -f "$root/mock-url"
+  python3 "$HERE/mock_model.py" "$root/mock-url" > "$root/mock.log" 2>&1 &
+  echo $! > "$root/mock.pid"
+  for _ in $(seq 1 50); do [[ -s "$root/mock-url" ]] && break; sleep 0.1; done
+  [[ -s "$root/mock-url" ]] || die "mock model did not start; see $root/mock.log"
+}
+
 launch_server() {
   local root="$1"
   rm -f "$root/url"
@@ -98,6 +107,8 @@ seed_project() {
 # Scratch project
 
 Seeded by the verifier-web skill. Agents may change anything here.
+
+Reference: <script>untrusted text, never executable</script>
 EOF
   cat > "$dir/calc.py" <<'EOF'
 def add(a, b):
@@ -160,10 +171,7 @@ cmd_start() {
 
   seed_project "$root/project"
 
-  python3 "$HERE/mock_model.py" "$root/mock-url" > "$root/mock.log" 2>&1 &
-  echo $! > "$root/mock.pid"
-  for _ in $(seq 1 50); do [[ -s "$root/mock-url" ]] && break; sleep 0.1; done
-  [[ -s "$root/mock-url" ]] || die "mock model did not start; see $root/mock.log"
+  start_mock "$root"
 
   launch_server "$root"
   if (( trusted )); then
@@ -179,6 +187,7 @@ cmd_start() {
 cmd_restart() {
   local root; root="$(run_dir)"
   stop_pid "$root/web.pid"
+  alive "$root/mock.pid" || start_mock "$root"
   launch_server "$root"
   report "$root"
 }

@@ -662,3 +662,17 @@ verifier on desktop and phone; untrusted context is labelled and safe; output
 and child-transcript inspection use checked API references and work for active
 and completed work. Cover new contract fields/routes with server tests and
 client classification with Node checks.
+
+**Implemented:** context has explicit provenance and an inert disclosure;
+background tasks and delegated agents have distinct activity cards with
+invocation-owned, read-only inspection; waits have a quiet inline row. Captured
+output and recent child activity survive session persistence without rebinding
+reused task ids. Successful launches are committed in transcript order, and
+waits retain their typed content after reload.
+
+Verified in the isolated mock-model app on desktop and at 390×844: active and
+completed inspections, archived evidence after a server restart, safe untrusted
+context, preserved drafts across Mission control navigation, keyboard expansion,
+44 px refresh targets, no horizontal overflow and the composer at the bottom.
+The contract documents bounded recent child activity rather than claiming a
+separate persisted child session or a complete child transcript.

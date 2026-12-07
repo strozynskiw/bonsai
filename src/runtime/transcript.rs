@@ -115,14 +115,28 @@ impl TranscriptRecorder {
 
     pub(crate) fn tool_result(&self, id: &str, mut result: crate::protocol::ToolResult) {
         self.with_state(|state| {
+            // These calls have returned successfully; their detached work or
+            // registered wait has its own lifecycle. Commit the launch here so
+            // later conversation cannot overtake it when the recorder drains.
+            let launched = result.status == crate::output::ToolExecutionStatus::Started
+                && matches!(
+                    result.content,
+                    crate::protocol::ToolResultContent::BackgroundTask { .. }
+                        | crate::protocol::ToolResultContent::Subagent { .. }
+                        | crate::protocol::ToolResultContent::Wait { .. }
+                );
             // Completion and its full payload are one atomic recorder update:
             // a concurrent drain must never observe a preview-only result.
-            if result.status != crate::output::ToolExecutionStatus::Started {
+            if result.status != crate::output::ToolExecutionStatus::Started || launched {
                 finish_recorded_tool(
                     state,
                     id,
                     &result.preview,
-                    result.status,
+                    if launched {
+                        crate::output::ToolExecutionStatus::Succeeded
+                    } else {
+                        result.status
+                    },
                     result.diff().cloned(),
                     crate::util::time::now_ms(),
                 );
@@ -135,6 +149,7 @@ impl TranscriptRecorder {
             if let Some(activity) = activity {
                 if result.status == crate::output::ToolExecutionStatus::Started
                     && activity.status != ToolStatus::Running
+                    && !launched
                 {
                     if let Some(terminal) = &mut activity.tool_result {
                         terminal.inherit_identifiers(Some(&result));
@@ -152,6 +167,45 @@ impl TranscriptRecorder {
             state.flush_text_buffers();
             state.items.push(item);
         });
+    }
+
+    /// Read evidence by its invocation reference, never by a reused provider id.
+    pub(crate) fn inspection(
+        &self,
+        id: &crate::protocol::inspection::InspectionId,
+    ) -> Option<crate::protocol::inspection::ToolInspection> {
+        let state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::protocol::inspection::find(&state.items, id)
+            .cloned()
+            .or_else(|| {
+                state.tools.values().find_map(|activity| {
+                    activity
+                        .tool_result
+                        .as_ref()?
+                        .inspection
+                        .as_deref()
+                        .filter(|value| &value.id == id)
+                        .cloned()
+                })
+            })
+    }
+
+    pub(crate) fn inspection_updated(
+        &self,
+        value: &crate::protocol::inspection::ToolInspection,
+    ) -> bool {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::protocol::inspection::update(&mut state.items, value)
+            || state
+                .tools
+                .values_mut()
+                .any(|activity| crate::protocol::inspection::update_activity(activity, value))
     }
 
     /// Non-destructive view, including in-flight text and tools, for reconnects.
@@ -320,6 +374,52 @@ impl TranscriptRecorderState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_launches_and_waits_keep_their_order_and_typed_content_on_drain() {
+        use crate::protocol::{ToolExecutionStatus, ToolResult, ToolResultContent};
+        for content in [
+            ToolResultContent::BackgroundTask {
+                task_id: "bg-1".into(),
+                message: "Started command".into(),
+            },
+            ToolResultContent::Subagent {
+                subtask_id: "sub-1".into(),
+                message: "Started agent".into(),
+            },
+            ToolResultContent::Wait {
+                message: "Waiting for bg-1".into(),
+            },
+        ] {
+            let recorder = TranscriptRecorder::default();
+            recorder.user_message("Start work");
+            recorder.tool_started("launch", "test", "{}");
+            let mut result = ToolResult::legacy("Started".into(), ToolExecutionStatus::Started);
+            result.content = content;
+            let kind = serde_json::to_value(&result.content).unwrap()["type"].clone();
+            recorder.tool_result("launch", result);
+            // Late preview callbacks must not erase the structured launch.
+            recorder.tool_result(
+                "launch",
+                ToolResult::legacy("late output".into(), ToolExecutionStatus::Started),
+            );
+            recorder.assistant_delta("Final reply");
+            recorder.assistant_done();
+            let items = recorder.take();
+            assert_eq!(items.len(), 3);
+            let TranscriptItem::ToolActivity(activity) = &items[1] else {
+                panic!("launch moved after the final reply");
+            };
+            assert_eq!(activity.status, ToolStatus::Succeeded);
+            assert_eq!(
+                serde_json::to_value(&activity.tool_result).unwrap()["content"]["type"],
+                kind
+            );
+            assert!(
+                matches!(&items[2], TranscriptItem::AssistantMessage { text } if text == "Final reply")
+            );
+        }
+    }
 
     #[test]
     fn recorder_buffers_assistant_message() {

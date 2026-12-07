@@ -7,6 +7,7 @@ pub(crate) mod controller;
 pub(crate) mod desktop;
 pub(crate) mod export;
 pub(crate) mod http;
+pub(crate) mod inspection;
 pub(crate) mod models;
 pub(crate) mod pool;
 pub(crate) mod queue;

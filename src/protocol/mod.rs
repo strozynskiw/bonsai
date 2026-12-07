@@ -1,5 +1,7 @@
 //! Experimental surface-neutral durable transcript contracts, not a public wire API.
 
+pub mod inspection;
+
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -110,6 +112,10 @@ pub struct ToolResult {
     pub background_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_id: Option<String>,
+    /// Optional read-only evidence, bound to this invocation rather than a
+    /// reusable process-local task id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspection: Option<Box<inspection::ToolInspection>>,
 }
 
 impl ToolResult {
@@ -123,6 +129,10 @@ impl ToolResult {
                 .subagent_id
                 .take()
                 .or_else(|| previous.subagent_id.clone());
+            self.inspection = self
+                .inspection
+                .take()
+                .or_else(|| previous.inspection.clone());
         }
     }
     pub fn diff(&self) -> Option<&crate::diff::FileDiff> {
@@ -144,6 +154,7 @@ impl ToolResult {
             preview,
             background_task_id: None,
             subagent_id: None,
+            inspection: None,
         }
     }
 }

@@ -1,6 +1,6 @@
 //! `GET /sessions/{id}/export`: a whole transcript as one file to share or
 //! keep outside bonsai. Markdown is for reading; JSON carries the transcript
-//! entries exactly as the session API serves them.
+//! entries with retained inspection evidence (ordinary API pages omit sections).
 
 use serde_json::{Value, json};
 

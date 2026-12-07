@@ -325,6 +325,7 @@ cannot drift apart.
 | `tool_started` | `{id, name, arguments}` | A tool call began; `arguments` stays a raw JSON string. |
 | `tool_output` | `{id, text}` | Current output preview from a running call. Replace the previous preview; `text` is not a delta. Large output uses a rolling head/tail window with a truncation notice. |
 | `tool_result` | `{id, result}` | Terminal result carrying the typed envelope, including file diffs. |
+| `inspection` | `{inspection}` | Updated read-only reference, matched by its opaque `id`, never by a reusable tool-call or task id. Output sections are fetched separately. |
 | `usage` | `{prompt_tokens, completion_tokens, cost_micros}` | Cumulative session usage; `cost_micros` is null when pricing is unknown. |
 | `plan` | `{plan}` | Plan-canvas document replacement. |
 | `todos` | `{todos}` | Todo list replacement. |
@@ -345,6 +346,29 @@ string), and `content`, a tagged object whose `type` picks the shape: `content`
 truncation), `edit` (summary plus diff), `context` (provenance plus content),
 `background_task`, `subagent`, `wait`. `background_task_id` and `subagent_id`
 appear only when set.
+
+New background-task and detached-subagent results can include `inspection`:
+`{id, kind, task_id, state}`. `kind` is `background_task` or `subagent`; state is
+`pending`, `running`, `succeeded`, `failed`, `timed_out`, `stopped` or `cancelled`.
+The inspection id is opaque and session-owned. A task id such as `sub-1` is
+process-local and is **not** a child session id or a URL.
+
+`GET /sessions/{id}/inspections/{inspection_id}` requires `read` scope for that
+session and workspace, and returns `{inspection, live}`. The full inspection adds
+`sections: [{label, text, truncated}]`: sanitized, redacted plain-text evidence.
+Output/activity/result sections retain at most 16 KiB each; command, working
+directory, agent, model and prompt sections retain at most 4 KiB each. Truncation
+keeps the tail. Child activity is a bounded recent log, not a full child session.
+Inspection does not execute work or grant control or artifact access.
+
+While the owning runtime exists, the server captures active records about every
+250 ms and at turn completion. `live: false` means only the last recorded evidence
+is available; an archived `running` state is not a claim that the work still runs.
+Records survive normal session persistence/reload, and runtime namespaces prevent
+reused task ids from redirecting old cards. Older transcripts have no inspection;
+evicted process-local records can have no retained details. Unknown references
+return 404. Snapshot pages and SSE omit section bytes; JSON export includes the
+retained evidence.
 
 A file mutation arrives as `content.type == "edit"` with a `diff` of `{path,
 status, hunks, truncated, old_size, new_size, added_lines, removed_lines,

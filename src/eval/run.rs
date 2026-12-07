@@ -3478,6 +3478,7 @@ mod tests {
             },
             background_task_id: None,
             subagent_id: None,
+            inspection: None,
         };
         child.tool_result("same", command.clone());
         assert_eq!(
@@ -3758,6 +3759,7 @@ arguments = '{"command":"grep -q missing_marker README.md"}'
                 },
                 background_task_id: None,
                 subagent_id: None,
+                inspection: None,
             },
         );
         assert_eq!(

@@ -151,6 +151,7 @@ drift from what bonsai emits. The two surfaces cannot diverge silently.
 | `tool_started` | `tool_call` | `kind` from the tool (read/edit/execute/search/fetch/other), `locations` from its `path`, the raw arguments as `rawInput`. |
 | `tool_output` | `tool_call_update` | The accumulated output (last 64 KiB) as content, `in_progress`. |
 | `tool_result` | `tool_call_update` | `completed` or `failed`. Edits become `diff` content with whole `oldText`/`newText` rebuilt from the file and hunks, or hunk fragments when that cannot be done exactly. Command output is fenced text. |
+| `inspection` | `not carried` | Supplemental web inspection references; editor tool updates keep their existing content. |
 | `usage` | `not carried` | |
 | `plan` | `not carried` | The plan canvas has no ACP form. |
 | `todos` | `plan` | `todowrite` items become ACP plan entries. Cancelled items are dropped. |

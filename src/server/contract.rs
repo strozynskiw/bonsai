@@ -117,6 +117,7 @@ pub(crate) fn event_kind(event: &SessionEvent) -> &'static str {
         SessionEvent::ToolStarted(_) => "tool_started",
         SessionEvent::ToolOutput { .. } => "tool_output",
         SessionEvent::ToolResult { .. } => "tool_result",
+        SessionEvent::InspectionUpdated(_) => "inspection",
         SessionEvent::Usage { .. } => "usage",
         SessionEvent::Plan(_) => "plan",
         SessionEvent::Todos(_) => "todos",
@@ -150,7 +151,8 @@ pub(crate) fn event(event: &SessionEvent) -> Value {
             json!({"id":call.id,"name":call.name,"arguments":call.arguments})
         }
         SessionEvent::ToolOutput { id, text } => json!({"id":id,"text":text}),
-        SessionEvent::ToolResult { id, result } => json!({"id":id,"result":result}),
+        SessionEvent::ToolResult { id, result } => json!({"id":id,"result":tool_result(result)}),
+        SessionEvent::InspectionUpdated(inspection) => json!({"inspection":inspection.reference()}),
         SessionEvent::Usage {
             prompt_tokens,
             completion_tokens,
@@ -185,8 +187,42 @@ pub(crate) fn snapshot(
 ) -> Value {
     json!({"session_id":s.control.session_id.as_i64(),"run_id":s.control.run_id,"state":s.control.state,"mode":s.control.mode.as_str(),
         "failure":s.control.failure.as_ref().map(|_|"execution_failed"),"pending":s.control.pending.iter().map(interaction).collect::<Vec<_>>(),
-        "watermark":s.watermark,"transcript":s.transcript.iter().skip(offset).take(limit).collect::<Vec<_>>(),"total":s.transcript.len(),"offset":offset,
+        "watermark":s.watermark,"transcript":s.transcript.iter().skip(offset).take(limit).map(transcript_item).collect::<Vec<_>>(),"total":s.transcript.len(),"offset":offset,
         "plan":s.plan,"todos":s.todos,"goal":s.goal,"goal_elapsed_ms":s.goal_elapsed_ms,"budget":s.budget,"usage":{"prompt_tokens":s.usage.0,"completion_tokens":s.usage.1,"cost_micros":s.usage.2}})
+}
+
+/// Inspection sections are fetched separately, keeping snapshots and SSE small.
+pub(crate) fn transcript_item(item: &crate::protocol::TranscriptItem) -> Value {
+    let mut value = serde_json::to_value(item).unwrap_or(Value::Null);
+    match item {
+        crate::protocol::TranscriptItem::ToolActivity(activity) => {
+            if let Some(result) = &activity.tool_result {
+                value["data"]["tool_result"] = tool_result(result);
+            }
+        }
+        crate::protocol::TranscriptItem::ExecutionGroup(group) => {
+            for (entry, activity) in value["data"]["tools"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .zip(&group.tools)
+            {
+                if let Some(result) = &activity.tool_result {
+                    entry["tool_result"] = tool_result(result);
+                }
+            }
+        }
+        _ => {}
+    }
+    value
+}
+
+fn tool_result(result: &crate::protocol::ToolResult) -> Value {
+    let mut value = serde_json::to_value(result).unwrap_or(Value::Null);
+    if let Some(inspection) = &result.inspection {
+        value["inspection"] = serde_json::to_value(inspection.reference()).unwrap_or(Value::Null);
+    }
+    value
 }
 
 /// Newest transcript entries a stream snapshot carries.
@@ -227,6 +263,53 @@ pub(crate) fn tail_offset<T: serde::Serialize>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_and_events_omit_recorded_inspection_sections() {
+        use crate::protocol::inspection::tests::{activity, evidence};
+        let inspection = evidence();
+        let activity = activity(inspection.clone());
+        let result = activity.tool_result.as_ref().unwrap().as_ref().clone();
+        let item = crate::protocol::TranscriptItem::ToolActivity(activity.clone());
+        let group =
+            crate::protocol::TranscriptItem::ExecutionGroup(crate::protocol::ExecutionGroup {
+                id: 1,
+                finished: true,
+                tools: vec![activity],
+            });
+        for value in [
+            transcript_item(&item),
+            transcript_item(&group),
+            event(&SessionEvent::ToolResult {
+                id: "call".into(),
+                result,
+            }),
+            event(&SessionEvent::InspectionUpdated(inspection)),
+        ] {
+            let serialized = value.to_string();
+            assert!(!serialized.contains("retained output"));
+            assert!(!serialized.contains("sections"));
+            assert!(serialized.contains("bg-1"));
+        }
+        let legacy = crate::protocol::ToolResult::legacy(
+            "old".into(),
+            crate::protocol::ToolExecutionStatus::Succeeded,
+        );
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("inspection")
+                .is_none()
+        );
+        assert!(
+            serde_json::from_value::<crate::protocol::ToolResult>(
+                serde_json::to_value(legacy).unwrap()
+            )
+            .unwrap()
+            .inspection
+            .is_none()
+        );
+    }
 
     #[test]
     fn stream_snapshots_carry_only_the_newest_entries_that_fit() {
@@ -339,6 +422,13 @@ pub(crate) mod tests {
                 completion_tokens: 5,
                 cost_micros: None,
             },
+            SessionEvent::InspectionUpdated(crate::protocol::inspection::ToolInspection {
+                id: crate::protocol::inspection::InspectionId::new(uuid::Uuid::now_v7()),
+                kind: crate::protocol::inspection::InspectionKind::BackgroundTask,
+                task_id: "bg-1".into(),
+                state: crate::protocol::inspection::InspectionState::Running,
+                sections: Vec::new(),
+            }),
             SessionEvent::Plan(Box::default()),
             SessionEvent::Todos(vec![crate::todo::TodoItem {
                 content: "Ship it".into(),

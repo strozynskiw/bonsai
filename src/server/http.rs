@@ -1377,6 +1377,25 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
     if parts.len() == 3 && parts[2] == "autonomy" {
         return session_autonomy(api, id, sid, &method, req).await;
     }
+    if parts.len() == 4 && parts[2] == "inspections" && method == Method::GET {
+        let inspection_id = crate::protocol::inspection::InspectionId::parse(parts[3])
+            .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
+        if let Some(controller) = api.0.pool.get(sid)
+            && let Some((inspection, live)) = controller.inspection(sid, &inspection_id).await
+        {
+            return Ok(response(json!({"inspection":inspection,"live":live})));
+        }
+        let saved = api
+            .0
+            .storage
+            .load_runtime_session_snapshot(sid)
+            .await
+            .map_err(|_| Failure::internal())?
+            .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
+        let inspection = crate::protocol::inspection::find(&saved.transcript, &inspection_id)
+            .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
+        return Ok(response(json!({"inspection":inspection,"live":false})));
+    }
     if parts.len() == 2 && method == Method::GET {
         let page = page(query.as_deref())?;
         if let Some(controller) = api.0.pool.get(sid)
@@ -1423,7 +1442,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             .map_err(|_| Failure::internal())?
             .unwrap_or_else(|| "coding".into());
         return Ok(response(
-            json!({"session_id":session,"state":"unloaded","mode":mode,"pending":[],"transcript":saved.transcript.iter().skip(start).take(limit).collect::<Vec<_>>(),"total":saved.transcript.len(),"offset":start,"plan":saved.plan,"todos":saved.todos,"goal":goal,"goal_elapsed_ms":goal_elapsed_ms,"usage":{"prompt_tokens":saved.summary.prompt_token_count,"completion_tokens":saved.summary.completion_token_count,"cost_micros":crate::storage::decode_cost_micros(saved.summary.cost_micros)}}),
+            json!({"session_id":session,"state":"unloaded","mode":mode,"pending":[],"transcript":saved.transcript.iter().skip(start).take(limit).map(contract::transcript_item).collect::<Vec<_>>(),"total":saved.transcript.len(),"offset":start,"plan":saved.plan,"todos":saved.todos,"goal":goal,"goal_elapsed_ms":goal_elapsed_ms,"usage":{"prompt_tokens":saved.summary.prompt_token_count,"completion_tokens":saved.summary.completion_token_count,"cost_micros":crate::storage::decode_cost_micros(saved.summary.cost_micros)}}),
         ));
     }
     if parts.len() == 3 && parts[2] == "worktree" && method == Method::GET {
