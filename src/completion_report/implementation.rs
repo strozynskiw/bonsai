@@ -215,20 +215,40 @@ impl CompletionReport {
         if evidence.unresolved_tool_failure {
             caveats.push("At least one tool operation remains failed or interrupted.".to_string());
         }
-        match session.verification.as_ref() {
-            None if !evidence.changed_files.is_empty() => {
-                caveats.push("No verification run observed after file changes.".to_string());
+        let verification_unresolved = session
+            .completion_guard
+            .as_ref()
+            .and_then(crate::agent::CompletionGuardTrace::verification_is_unresolved)
+            .unwrap_or_else(|| {
+                status == CompletionStatus::Unverified
+                    || evidence
+                        .changed_files
+                        .iter()
+                        .any(|change| crate::agent::is_potential_verification_input(&change.path))
+                    || session
+                        .verification
+                        .as_ref()
+                        .is_some_and(|run| !run.checks.is_empty())
+            });
+        let verification = session
+            .verification
+            .filter(|run| verification_unresolved || !run.checks.is_empty());
+        if verification_unresolved {
+            match verification.as_ref() {
+                None if !evidence.changed_files.is_empty() => {
+                    caveats.push("No verification run observed after file changes.".to_string());
+                }
+                Some(run) if run.status != VerificationRunStatus::Passed => caveats.push(format!(
+                    "Latest {} verification is {}.",
+                    run.kind.label(),
+                    run.status.label()
+                )),
+                Some(run) if run.observed_final_workspace != Some(true) => caveats.push(format!(
+                    "Latest {} verification did not observe the final workspace.",
+                    run.kind.label()
+                )),
+                _ => {}
             }
-            Some(run) if run.status != VerificationRunStatus::Passed => caveats.push(format!(
-                "Latest {} verification is {}.",
-                run.kind.label(),
-                run.status.label()
-            )),
-            Some(run) if run.observed_final_workspace != Some(true) => caveats.push(format!(
-                "Latest {} verification did not observe the final workspace.",
-                run.kind.label()
-            )),
-            _ => {}
         }
         if let Some(review) = session.review.as_ref() {
             if review.status != SelfReviewRunStatus::Succeeded {
@@ -271,12 +291,12 @@ impl CompletionReport {
             );
         }
 
-        let verification_evidence = completion_verification_evidence(session.verification.as_ref());
+        let verification_evidence = completion_verification_evidence(verification.as_ref());
         Self {
             status,
             completion_guard: session.completion_guard,
             changed_files: evidence.changed_files,
-            verification: session.verification,
+            verification,
             verification_evidence,
             review: session.review,
             authorization,
@@ -1124,6 +1144,37 @@ mod tests {
                 .render_compact()
                 .contains("Completed · 1 file changed · +1 -0")
         );
+    }
+
+    #[test]
+    fn report_omits_the_empty_verification_run_for_a_plain_text_write() {
+        let mut verification =
+            VerificationRunRecord::running(crate::verification::VerificationKind::Test, &[]);
+        verification.status = VerificationRunStatus::Incomplete;
+        let report = CompletionReport::from_evidence(
+            CompletionStatus::Completed,
+            CompletionEvidenceSnapshot {
+                changed_files: vec![CompletionFileChange {
+                    path: "notes.txt".to_string(),
+                    status: DiffStatus::Created,
+                    intent: "save a reminder".to_string(),
+                    added_lines: 1,
+                    removed_lines: 0,
+                }],
+                ..CompletionEvidenceSnapshot::default()
+            },
+            CompletionSessionEvidence {
+                completion_guard: None,
+                verification: Some(verification),
+                review: None,
+                authorization_decisions: &[],
+                usage: UsageTotals::default(),
+                session_budget: crate::run_budget::SessionBudgetUsage::default(),
+                budget_exhaustion: None,
+            },
+        );
+        assert!(report.caveats.is_empty());
+        assert!(report.verification.is_none());
     }
 
     #[test]

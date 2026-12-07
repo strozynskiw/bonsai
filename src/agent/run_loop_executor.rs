@@ -433,6 +433,15 @@ fn is_documentation_path(path: &str) -> bool {
     in_documentation_directory || documentation_extension || documentation_stem
 }
 
+/// In the absence of a known check, keep unknown source and input types
+/// eligible for verification while excluding ordinary prose.
+pub(crate) fn is_potential_verification_input(path: &str) -> bool {
+    let plain_text = Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("txt"));
+    is_relevant_verification_input(path, "") || !(plain_text || is_documentation_path(path))
+}
+
 pub(super) fn is_relevant_verification_input(path: &str, command: &str) -> bool {
     let normalized = path.replace('\\', "/");
     let file_name = Path::new(path)

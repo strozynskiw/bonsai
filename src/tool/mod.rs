@@ -69,7 +69,7 @@ pub use bash::BashTool;
 pub(crate) use bash::command::analyze_command as analyze_bash_command;
 pub(crate) use bash::command::single_read_path;
 pub(crate) use bash::command::{
-    normalize_verification_command, normalize_verification_conjunction,
+    VerificationShellSegment, normalize_verification_command, verification_shell_segments,
 };
 pub(crate) use bash::direct_verification_is_cacheable;
 pub(crate) use bash::{BashExecutionPolicy, BashOutputBudget, BashRuntimeDeps};

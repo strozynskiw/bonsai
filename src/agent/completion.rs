@@ -667,6 +667,17 @@ pub(crate) struct CompletionGuardTrace {
 }
 
 impl CompletionGuardTrace {
+    pub(crate) fn verification_is_unresolved(&self) -> Option<bool> {
+        self.attempts.last().map(|attempt| {
+            matches!(
+                attempt.evidence.verification,
+                CompletionCheckEvidence::Missing
+                    | CompletionCheckEvidence::Stale
+                    | CompletionCheckEvidence::Blocked(_)
+            )
+        })
+    }
+
     pub(crate) fn stopped_on_unfinished_goal(&self) -> bool {
         self.disposition == CompletionGuardDisposition::Failed
             && self
@@ -1170,6 +1181,15 @@ impl Agent {
         }
     }
 
+    pub(super) fn current_completion_verification_runs(
+        &self,
+    ) -> &[crate::verification::VerificationRunRecord] {
+        self.verification
+            .verification_runs
+            .get(self.completion.verification_baseline..)
+            .unwrap_or_default()
+    }
+
     pub(super) fn completion_verification_evidence(&self) -> CompletionCheckEvidence {
         let requested = &self.verification.requested_shell_checks;
         let requested_cargo = &self.verification.requested_cargo_checks;
@@ -1180,13 +1200,7 @@ impl Agent {
         if !required {
             return CompletionCheckEvidence::NotRequired;
         }
-        let Some(runs) = self
-            .verification
-            .verification_runs
-            .get(self.completion.verification_baseline..)
-        else {
-            return CompletionCheckEvidence::Missing;
-        };
+        let runs = self.current_completion_verification_runs();
         let root = self.project_root.canonicalize().ok();
         for requested_check in requested {
             if !root.as_ref().is_some_and(|root| {

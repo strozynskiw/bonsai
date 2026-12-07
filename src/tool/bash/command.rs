@@ -19,7 +19,9 @@ pub(crate) fn extract_cd_target(command: &str) -> Option<String> {
 /// not try to normalize flags, redirects, `;`, or other shell shapes: callers
 /// can then erase the directory change without changing the command's meaning.
 pub(crate) fn leading_cd_and_remainder(command: &str) -> Option<(String, &str)> {
-    let separator = top_level_and_separator(command)?;
+    let (separator, ShellSeparator::And) = first_shell_separator(command)? else {
+        return None;
+    };
     let cd_segment = &command[..separator];
     let remainder = command[separator + 2..].trim_start();
     if remainder.is_empty() {
@@ -33,9 +35,17 @@ pub(crate) fn leading_cd_and_remainder(command: &str) -> Option<(String, &str)> 
     }
 }
 
-/// Find the first top-level `&&` shell operator without mistaking quoted or
-/// command-substitution text for a separator.
-fn top_level_and_separator(command: &str) -> Option<usize> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShellSeparator {
+    And,
+    Sequence,
+    Pipe,
+    Unsupported,
+}
+
+/// Find the first top-level shell operator without reading a quoted operator
+/// or one inside a command substitution as a separator.
+fn first_shell_separator(command: &str) -> Option<(usize, ShellSeparator)> {
     let bytes = command.as_bytes();
     let mut index = 0;
     let mut quote = None;
@@ -65,8 +75,27 @@ fn top_level_and_separator(command: &str) -> Option<usize> {
                 }
                 b'(' if substitution_depth > 0 => substitution_depth += 1,
                 b')' if substitution_depth > 0 => substitution_depth -= 1,
-                b'&' if substitution_depth == 0 && bytes.get(index + 1) == Some(&b'&') => {
-                    return Some(index);
+                b'&' if substitution_depth == 0 => {
+                    if bytes.get(index + 1) == Some(&b'&') {
+                        return Some((index, ShellSeparator::And));
+                    }
+                    // This ampersand belongs to a descriptor redirection.
+                    if index == 0 || !matches!(bytes[index - 1], b'>' | b'<') {
+                        return Some((index, ShellSeparator::Unsupported));
+                    }
+                }
+                b'|' if substitution_depth == 0 => {
+                    return Some((
+                        index,
+                        if bytes.get(index + 1) == Some(&b'|') {
+                            ShellSeparator::Unsupported
+                        } else {
+                            ShellSeparator::Pipe
+                        },
+                    ));
+                }
+                b';' if substitution_depth == 0 => {
+                    return Some((index, ShellSeparator::Sequence));
                 }
                 _ => {}
             },
@@ -461,10 +490,18 @@ pub(crate) fn normalize_verification_command(command: &str) -> Option<Vec<String
     (index < tokens.len()).then(|| tokens[index..].to_vec())
 }
 
-/// Recognize simple commands joined only by `&&`, for which an overall zero
-/// exit status implies that every command ran successfully. Any other shell
-/// syntax remains unclassified rather than being treated as test evidence.
-pub(crate) fn normalize_verification_conjunction(command: &str) -> Option<Vec<Vec<String>>> {
+/// A simple command and whether the shell's final status can hide its result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VerificationShellSegment {
+    pub(crate) arguments: Vec<String>,
+    pub(crate) piped_input: bool,
+    pub(crate) status_masked: bool,
+}
+
+/// Parse shell sequences and pipelines for verification observation only.
+/// Short-circuit alternatives, substitutions and in-shell background jobs
+/// are ambiguous without individual process results.
+pub(crate) fn verification_shell_segments(command: &str) -> Option<Vec<VerificationShellSegment>> {
     // A shell comment can hide later operands; reject it conservatively even
     // inside quotes rather than treating text after `#` as executed commands.
     if command.contains('#') {
@@ -472,11 +509,36 @@ pub(crate) fn normalize_verification_conjunction(command: &str) -> Option<Vec<Ve
     }
     let mut remaining = command;
     let mut segments = Vec::new();
-    while let Some(separator) = top_level_and_separator(remaining) {
-        segments.push(normalize_verification_segment(&remaining[..separator])?);
-        remaining = &remaining[separator + 2..];
+    let mut piped_input = false;
+    let mut last_sequence = None;
+    while let Some((offset, separator)) = first_shell_separator(remaining) {
+        let length = match separator {
+            ShellSeparator::And => 2,
+            ShellSeparator::Pipe | ShellSeparator::Sequence => 1,
+            ShellSeparator::Unsupported => return None,
+        };
+        let status_masked = separator == ShellSeparator::Pipe;
+        if separator == ShellSeparator::Sequence {
+            last_sequence = Some(segments.len());
+        }
+        segments.push(VerificationShellSegment {
+            arguments: normalize_verification_segment(&remaining[..offset])?,
+            piped_input,
+            status_masked,
+        });
+        piped_input = status_masked;
+        remaining = &remaining[offset + length..];
     }
-    segments.push(normalize_verification_segment(remaining)?);
+    if let Some(last_sequence) = last_sequence {
+        for segment in &mut segments[..=last_sequence] {
+            segment.status_masked = true;
+        }
+    }
+    segments.push(VerificationShellSegment {
+        arguments: normalize_verification_segment(remaining)?,
+        piped_input,
+        status_masked: false,
+    });
     Some(segments)
 }
 
@@ -897,25 +959,26 @@ mod tests {
     }
 
     #[test]
-    fn verification_conjunction_accepts_stderr_duplication_without_masking_failures() {
-        let expected = Some(vec![vec!["cargo".to_string(), "test".to_string()]]);
-        assert_eq!(
-            normalize_verification_conjunction("cargo test 2>&1"),
-            expected
-        );
-        assert!(normalize_verification_conjunction("cargo test 2>&1 && cargo check").is_some());
+    fn verification_shell_parser_tracks_when_success_could_be_masked() {
+        let direct = verification_shell_segments("cargo test 2>&1").unwrap();
+        assert_eq!(direct[0].arguments, ["cargo", "test"]);
+        assert!(!direct[0].status_masked);
+        let conjunction = verification_shell_segments("cargo test 2>&1 && cargo check").unwrap();
+        assert!(!conjunction.iter().any(|segment| segment.status_masked));
+        let pipeline = verification_shell_segments("cargo test 2>&1 | tail -40").unwrap();
+        assert!(pipeline[0].status_masked);
+        assert!(pipeline[1].piped_input);
+        let sequence = verification_shell_segments("cargo test 2>&1 && cargo check; true").unwrap();
+        assert!(sequence[0].status_masked);
+        assert!(sequence[1].status_masked);
+        assert!(!sequence[2].status_masked);
         for command in [
-            "cargo test 2>&1 | tail -40",
+            "cargo test || true",
             "cargo test > result.txt 2>&1",
-            "cargo test 2>&1; true",
             "cargo test \\ 2>&1",
             "cargo test 'unclosed 2>&1",
         ] {
-            assert_eq!(
-                normalize_verification_conjunction(command),
-                None,
-                "{command}"
-            );
+            assert_eq!(verification_shell_segments(command), None, "{command}");
         }
     }
 

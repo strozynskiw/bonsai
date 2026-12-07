@@ -1610,10 +1610,16 @@ async fn completed_background_check_produces_observed_verification_evidence() {
         "baseline",
     );
     let mut agent = verification_agent(&fixture);
+    agent.begin_completion_task(
+        super::super::completion::TaskCompletionContract::verification_action(),
+    );
+    let command =
+        r#"cargo test --locked 2>&1 | grep -E "^(test result|error|failures:)" | head -40"#;
+    let tail = "test result: ok. 4914 passed; 0 failed\ntest result: ok. 38 passed; 0 failed";
     let binding = capture_verification_workspace_binding(
         &fixture.project_root,
         &fixture.project_root,
-        "cargo test --locked",
+        command,
     )
     .await;
     assert!(matches!(binding, VerificationBinding::Bound { .. }));
@@ -1622,14 +1628,14 @@ async fn completed_background_check_produces_observed_verification_evidence() {
         BackgroundVerificationCapture {
             binding,
             record_index: None,
-            command: "cargo test --locked".to_string(),
+            command: command.to_string(),
         },
     );
     let now = std::time::SystemTime::now();
     let task = crate::background::BackgroundTaskSnapshot {
         id: "bg-1".to_string(),
         incarnation: "incarnation-1".to_string(),
-        command: "cargo test --locked".to_string(),
+        command: command.to_string(),
         cwd: fixture.project_root.clone(),
         status: crate::background::BackgroundTaskStatus::Succeeded,
         started_at: now,
@@ -1637,14 +1643,15 @@ async fn completed_background_check_produces_observed_verification_evidence() {
         exit_code: Some(0),
         timeout_secs: 30,
         timed_out: false,
-        tail: "tests passed".to_string(),
+        tail: tail.to_string(),
         tail_truncated: false,
-        total_output_chars: 12,
+        total_output_chars: tail.chars().count(),
         version: 2,
         tool_call_id: Some("background-call".to_string()),
     };
 
     agent.record_background_verification_results(&[task]).await;
+    agent.revalidate_verification_for_delivery(0).await;
 
     let run = agent.verification_runs().last().unwrap();
     assert_eq!(run.status, VerificationRunStatus::Passed);
@@ -1653,6 +1660,32 @@ async fn completed_background_check_produces_observed_verification_evidence() {
         run.checks[0].tool_call_id.as_deref(),
         Some("background-call")
     );
+    assert_eq!(
+        agent.completion_verification_evidence(),
+        super::super::completion::CompletionCheckEvidence::Satisfied
+    );
+}
+
+#[tokio::test]
+async fn a_plain_text_write_does_not_require_verification() {
+    let fixture = TestFixture::new();
+    let mut agent = verification_agent(&fixture);
+    agent.begin_completion_task(
+        super::super::completion::TaskCompletionContract::workspace_action(),
+    );
+    agent.note_typed_verification_worthy_mutation(vec!["notes.txt".to_string()]);
+
+    assert_eq!(
+        agent.completion_verification_evidence(),
+        super::super::completion::CompletionCheckEvidence::NotRequired
+    );
+    let sink: SharedSink = Arc::new(StdoutSink);
+    assert!(
+        !agent
+            .maybe_verify_after_edit(&sink, CancellationToken::new())
+            .await
+    );
+    assert!(agent.verification_runs().is_empty());
 }
 
 #[tokio::test]
