@@ -738,6 +738,7 @@ async function switchModel(providerId, model) {
   state.switchingModel = true;
   state.modelKey = '';
   schedule();
+  const detached = detachStream(s.id);
   try {
     await state.api.setModel(s.id, providerId, model);
     await refreshSessions();
@@ -745,6 +746,7 @@ async function switchModel(providerId, model) {
     if (state.session?.id === s.id) await select(s.id, { live: true });
     flashHint(`Now on ${model}`);
   } catch (e) {
+    if (detached && state.session?.id === s.id && !state.stream) stream(s.id);
     const why = { session_busy: 'Wait for the run to finish', slot_busy: 'Another agent is busy', unknown_model: 'That model is not offered here', model_switch_failed: 'Could not load that model; still on the old one' };
     flashHint(`Model not changed: ${why[e.code] ?? e.code ?? e.message}`);
   } finally {
@@ -915,8 +917,11 @@ async function landWorktree(id, action) {
   const summary = state.sessions.find((x) => x.id === id);
   const name = sessionTitle(summary ?? { id });
   if (action === 'discard' && !(await confirmInPage('Discard worktree?', `The changes ${name} made in its worktree are deleted with it. This cannot be undone.`, 'Discard'))) return;
+  const detached = detachStream(id);
+  let landed = false;
   try {
     const result = await state.api.landWorktree(id, action);
+    landed = true;
     setConn('');
     notice(result.message);
   } catch (e) {
@@ -928,11 +933,29 @@ async function landWorktree(id, action) {
     setConn(`${name}: not ${action === 'keep' ? 'kept' : `${action}d`} — ${e.detail ?? why[e.code] ?? e.code ?? e.message}`);
   } finally {
     await refreshSessions();
-    if (state.session?.id === id && !state.readOnly && !isRunning(state.session)) {
-      // Landing unloads the session; reattach so the console stays live.
-      await select(id, { live: true }).catch(() => {});
+    if (state.session?.id === id && !state.readOnly) {
+      if (landed) {
+        // Landing unloaded the session; reattach so the console stays live.
+        await select(id, { live: true }).catch(() => {});
+      } else if (detached && !state.stream) {
+        // Nothing was unloaded: pick the same stream up again, in place.
+        stream(id);
+      }
     }
   }
+}
+
+/**
+ * Ends the open session's stream on purpose before an action that unloads
+ * it (landing, a model switch), so the server closing it is not mistaken
+ * for a lost connection and "Reconnecting…" never shows (BACKLOG #9).
+ * @returns {boolean} true when it was the open, idle session's stream
+ */
+function detachStream(id) {
+  if (state.session?.id !== id || !state.stream || isRunning(state.session)) return false;
+  state.stream.abort();
+  state.stream = null;
+  return true;
 }
 
 const inbox = new InboxView(mission.inboxRoot, {
