@@ -233,6 +233,8 @@ pub(crate) struct SessionSnapshot {
     pub(crate) control: ControlSnapshot,
     pub(crate) watermark: u64,
     pub(crate) transcript: Vec<crate::protocol::TranscriptItem>,
+    /// Absolute transcript entry where the current provider attempt began.
+    pub(crate) attempt_start: Option<usize>,
     pub(crate) queued_followups: Vec<String>,
     pub(crate) plan: crate::plan::PlanDoc,
     pub(crate) todos: Vec<crate::todo::TodoItem>,
@@ -1231,23 +1233,22 @@ impl Controller {
         let plan = loaded.plan_store.lock().await;
         let todos = loaded.todo_store.lock().await;
         loaded.sink.domain_updated(&plan, todos.todos());
-        let (goal, watermark, transcript, events, queued_followups) = loaded
+        let (goal, subscription) = loaded
             .goal
             .with_snapshot(|goal| {
                 let goal = goal.cloned();
                 loaded.sink.goal_updated(goal.clone());
-                let (watermark, transcript, events, queued) =
-                    loaded.sink.subscribe_with_followups();
-                (goal, watermark, transcript, events, queued)
+                (goal, loaded.sink.subscribe_snapshot())
             })
             .await;
         let live = live_goal_runtime(&loaded.goal_clock);
         let sink = loaded.sink.clone();
         let mut snapshot = SessionSnapshot {
             control: control.clone(),
-            watermark,
-            transcript,
-            queued_followups,
+            watermark: subscription.watermark,
+            transcript: subscription.transcript,
+            attempt_start: subscription.attempt_start,
+            queued_followups: subscription.queued_followups,
             plan: plan.clone(),
             todos: todos.todos().to_vec(),
             goal,
@@ -1266,7 +1267,7 @@ impl Controller {
                     .await?,
             );
         }
-        Ok((snapshot, events, sink))
+        Ok((snapshot, subscription.events, sink))
     }
 
     /// Read recorded goal time and, when available, the verified live run.

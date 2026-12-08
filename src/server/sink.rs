@@ -63,6 +63,16 @@ pub(crate) struct OrderedEvent {
     pub(crate) event: SessionEvent,
 }
 
+/// Transcript metadata and its receiver share the same publication fence.
+#[derive(Debug)]
+pub(crate) struct Subscription {
+    pub(crate) watermark: u64,
+    pub(crate) transcript: Vec<TranscriptItem>,
+    pub(crate) attempt_start: Option<usize>,
+    pub(crate) queued_followups: Vec<String>,
+    pub(crate) events: broadcast::Receiver<OrderedEvent>,
+}
+
 #[derive(Debug, Default)]
 struct State {
     sequence: u64,
@@ -293,7 +303,12 @@ impl SessionSink {
     }
 
     pub(crate) fn publish(&self, event: SessionEvent) {
-        self.record(event, |_| {});
+        let terminal = matches!(&event, SessionEvent::Lifecycle {state,..} if state != "running");
+        self.record(event, |recorder| {
+            if terminal {
+                recorder.attempt_finished();
+            }
+        });
     }
 
     pub(crate) fn user_message(&self, text: &str) {
@@ -454,24 +469,19 @@ impl SessionSink {
     pub(crate) fn subscribe(
         &self,
     ) -> (u64, Vec<TranscriptItem>, broadcast::Receiver<OrderedEvent>) {
-        let (watermark, transcript, events, _) = self.subscribe_with_followups();
-        (watermark, transcript, events)
+        let snapshot = self.subscribe_snapshot();
+        (snapshot.watermark, snapshot.transcript, snapshot.events)
     }
 
-    pub(crate) fn subscribe_with_followups(
-        &self,
-    ) -> (
-        u64,
-        Vec<TranscriptItem>,
-        broadcast::Receiver<OrderedEvent>,
-        Vec<String>,
-    ) {
+    pub(crate) fn subscribe_snapshot(&self) -> Subscription {
         let state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut transcript = state.prefix.clone();
-        transcript.extend(self.recorder.snapshot());
+        let (recorded, attempt) = self.recorder.snapshot_with_attempt();
+        let attempt_start = attempt.map(|floor| transcript.len() + floor);
+        transcript.extend(recorded);
         let queued = state
             .followups
             .as_ref()
@@ -484,7 +494,13 @@ impl SessionSink {
                     .collect()
             })
             .unwrap_or_default();
-        (state.sequence, transcript, self.events.subscribe(), queued)
+        Subscription {
+            watermark: state.sequence,
+            transcript,
+            attempt_start,
+            queued_followups: queued,
+            events: self.events.subscribe(),
+        }
     }
 
     /// Replay only through the subscription watermark; reject any missing interval.

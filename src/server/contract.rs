@@ -219,7 +219,7 @@ pub(crate) fn snapshot(
 ) -> Value {
     json!({"session_id":s.control.session_id.as_i64(),"run_id":s.control.run_id,"state":s.control.state,"mode":s.control.mode.as_str(),
         "failure":s.control.failure.as_ref().map(|_|"execution_failed"),"pending":s.control.pending.iter().map(interaction).collect::<Vec<_>>(),
-        "watermark":s.watermark,"transcript":s.transcript.iter().skip(offset).take(limit).map(transcript_item).collect::<Vec<_>>(),"total":s.transcript.len(),"offset":offset,"queued_followups":s.queued_followups,
+        "watermark":s.watermark,"transcript":s.transcript.iter().skip(offset).take(limit).map(transcript_item).collect::<Vec<_>>(),"total":s.transcript.len(),"offset":offset,"attempt_start":s.attempt_start,"queued_followups":s.queued_followups,
         "plan":s.plan,"todos":s.todos,"goal":s.goal,"goal_elapsed_ms":s.goal_elapsed_ms,"budget":s.budget,"usage":{"prompt_tokens":s.usage.0,"completion_tokens":s.usage.1,"cost_micros":s.usage.2}})
 }
 

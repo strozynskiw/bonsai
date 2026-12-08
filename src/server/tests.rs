@@ -1258,8 +1258,8 @@ fn followup_delivery_is_invocation_owned_and_cannot_arrive_after_close() {
     sink.begin_followups("run-1");
     assert!(sink.register_followup("run-1", 0, "first", "Accepted text"));
     assert!(sink.register_followup("run-1", 1, "second", "Accepted text"));
-    let (_, _, _, queued) = sink.subscribe_with_followups();
-    assert_eq!(queued, vec!["first", "second"]);
+    let snapshot = sink.subscribe_snapshot();
+    assert_eq!(snapshot.queued_followups, vec!["first", "second"]);
     sink.queued_user_message_sent(0, "A callback cannot replace accepted text");
     sink.queued_user_message_sent(0, "duplicate");
     assert_eq!(
@@ -1267,10 +1267,11 @@ fn followup_delivery_is_invocation_owned_and_cannot_arrive_after_close() {
         (vec!["first".into()], vec!["second".into()])
     );
     sink.queued_user_message_sent(1, "too late");
-    let (_, transcript, _, queued) = sink.subscribe_with_followups();
-    assert!(queued.is_empty());
-    assert_eq!(transcript.len(), 2);
-    for (item, expected) in transcript
+    let snapshot = sink.subscribe_snapshot();
+    assert!(snapshot.queued_followups.is_empty());
+    assert_eq!(snapshot.transcript.len(), 2);
+    for (item, expected) in snapshot
+        .transcript
         .iter()
         .zip([FollowUpState::Delivered, FollowUpState::Interrupted])
     {
@@ -1445,6 +1446,57 @@ fn sink_retracts_attempts_preserves_typed_results_and_orders_subscription() {
         }
         event => panic!("unexpected event {event:?}"),
     }
+}
+
+#[test]
+fn mid_attempt_subscription_keeps_the_absolute_boundary_and_orders_discard() {
+    use crate::output::OutputSink;
+    use crate::protocol::TranscriptItem;
+    let sink = super::sink::SessionSink::new(vec![
+        TranscriptItem::UserMessage {
+            text: "Earlier request".into(),
+        },
+        TranscriptItem::AssistantMessage {
+            text: "Earlier answer".into(),
+        },
+    ]);
+    sink.attempt_started();
+    sink.reasoning_delta("Withdraw this thought");
+    sink.assistant_delta("Withdraw this answer");
+    sink.tool_started("retained", "read", "{}");
+    let mut snapshot = sink.subscribe_snapshot();
+    assert_eq!(snapshot.attempt_start, Some(2));
+    assert_eq!(snapshot.transcript.len(), 5);
+    sink.attempt_discarded();
+    let event = snapshot.events.try_recv().unwrap();
+    assert_eq!(event.sequence, snapshot.watermark + 1);
+    assert!(matches!(
+        event.event,
+        super::sink::SessionEvent::AttemptDiscarded
+    ));
+    let after = sink.subscribe_snapshot();
+    assert_eq!(after.attempt_start, None);
+    assert!(
+        matches!(&after.transcript[1], TranscriptItem::AssistantMessage {text} if text == "Earlier answer")
+    );
+    assert!(
+        matches!(&after.transcript[2], TranscriptItem::ToolActivity(tool) if tool.id == "retained")
+    );
+    assert_eq!(after.transcript.len(), 3);
+    sink.attempt_started();
+    sink.assistant_delta("Replacement");
+    let retry = sink.subscribe_snapshot();
+    assert_eq!(retry.attempt_start, Some(3));
+    assert_eq!(retry.transcript.len(), 4);
+    sink.publish(super::sink::SessionEvent::Lifecycle {
+        run_id: None,
+        state: "failed".into(),
+    });
+    assert_eq!(
+        sink.subscribe_snapshot().attempt_start,
+        None,
+        "even a terminal path without a completion report closes the attempt"
+    );
 }
 
 #[test]

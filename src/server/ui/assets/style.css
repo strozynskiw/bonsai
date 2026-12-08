@@ -273,6 +273,8 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .diff .more { color: var(--meta); font-family: var(--sans); font-size: 12px; }
 .plus { color: var(--added); } .minus { color: var(--removed); }
 .notice { color: var(--meta); font-size: 13px; white-space: pre-wrap; }
+.retry-notice { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.retry-notice > span { color: var(--muted); font-size: 12px; }
 .item.error { color: var(--error); }
 .run-error { border-left: 2px solid var(--error); padding: 8px 12px; background: color-mix(in srgb, var(--error) 5%, transparent); }
 .run-error-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: 13px; }

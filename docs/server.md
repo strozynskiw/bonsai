@@ -370,7 +370,7 @@ cannot drift apart.
 | `assistant_done` | `{}` | The current assistant message ended. |
 | `reasoning_delta` | `{text}` | Incremental reasoning text, when the provider streams it. |
 | `attempt_started` | `{}` | A provider attempt began; a retry starts another one. |
-| `attempt_discarded` | `{}` | Output from the current attempt was discarded and must be dropped. |
+| `attempt_discarded` | `{}` | Assistant/reasoning text from the current attempt was discarded and must be dropped; retain earlier conversation, tools and follow-ups. A client may show a quiet Retried notice when visible text was withdrawn. |
 | `tool_started` | `{id, name, arguments, timing}` | A tool call began; `arguments` stays a raw JSON string. `timing.started_at_ms` matches the recorded invocation, including after reconnect. Older servers may omit timing. |
 | `tool_output` | `{id, text}` | Current output preview from a running call. Replace the previous preview; `text` is not a delta. Large output uses a rolling head/tail window with a truncation notice. |
 | `tool_result` | `{id, result, timing}` | Terminal result carrying the typed envelope, including file diffs, and the recorder's tool chronology. |
@@ -466,6 +466,12 @@ read authorization or workspace.
 First connection sends a consistent snapshot with watermark, then ordered newer
 events. The snapshot's `transcript` is the newest entries that fit 1 MiB and 200
 entries; `offset` is where they start in the full transcript (`total` entries).
+Loaded snapshots also carry `attempt_start`: the absolute transcript entry where
+the current provider attempt began, or null outside an attempt. Capture it with
+the watermark, before expanding grouped tools into display rows. It lets clients
+withdraw only that attempt's assistant/reasoning text after a reconnect. Paging
+older history must not change which text belongs to the attempt. Older servers
+may omit the field; never assume missing metadata makes all saved text disposable.
 Page older entries with `GET /sessions/{id}?offset=&limit=`, or the newest with
 `?tail=true&limit=`, so long sessions never exceed the SSE payload bound. Keep Last-Event-ID opaque: it includes process epoch, sink/load generation
 and sequence. Reconnect with that header. Valid cursors replay within a bounded

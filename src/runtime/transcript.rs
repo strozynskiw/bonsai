@@ -70,6 +70,11 @@ impl TranscriptRecorder {
         });
     }
 
+    /// A terminal run cannot retract any previous attempt's text.
+    pub(crate) fn attempt_finished(&self) {
+        self.with_state(|state| state.attempt_floor = None);
+    }
+
     /// Retract this attempt's text, including text already flushed by a delta
     /// of another kind. Preserve earlier attempts and non-text evidence.
     pub(crate) fn attempt_discarded(&self) {
@@ -214,7 +219,13 @@ impl TranscriptRecorder {
     }
 
     /// Non-destructive view, including in-flight text and tools, for reconnects.
+    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> Vec<TranscriptItem> {
+        self.snapshot_with_attempt().0
+    }
+
+    /// Read rows and their current provider-attempt boundary under one lock.
+    pub(crate) fn snapshot_with_attempt(&self) -> (Vec<TranscriptItem>, Option<usize>) {
         let state = self
             .inner
             .lock()
@@ -230,7 +241,7 @@ impl TranscriptRecorder {
                 text: state.reasoning.clone(),
             });
         }
-        items
+        (items, state.attempt_floor)
     }
 
     /// Called only after execution has drained; updates the canonical rows once.
@@ -325,6 +336,9 @@ struct TranscriptRecorderState {
 
 impl TranscriptRecorderState {
     fn push(&mut self, item: TranscriptItem) {
+        if matches!(item, TranscriptItem::CompletionReport(_)) {
+            self.attempt_floor = None;
+        }
         if let TranscriptItem::ToolActivity(activity) = &item {
             self.tool_indices
                 .insert(activity.id.clone(), self.items.len());

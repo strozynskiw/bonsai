@@ -47,6 +47,8 @@ Build, run and verify with the `verifier-web` skill
 | 26 | ~~[Command duration in chat](#26-command-duration-in-chat)~~ (done) | runtime, server, ui | S | — |
 | 27 | ~~[Follow-up identity and delivery](#27-follow-up-identity-and-delivery)~~ (done) | protocol, storage, server, ui | M | — |
 | 28 | ~~[Tool order and stopped state in snapshots](#28-tool-order-and-stopped-state-in-snapshots)~~ (done) | runtime, server, ui | M | — |
+| 29 | ~~[Retry boundaries and withdrawn output](#29-retry-boundaries-and-withdrawn-output)~~ (done) | runtime, server, ui | S | — |
+| 30 | [Keep progress status out of saved chat](#30-keep-progress-status-out-of-saved-chat) | runtime, server, ui | S | P1 |
 
 ---
 
@@ -868,3 +870,42 @@ assets, including compiler determinism, invalid-input and size-budget checks.
 in-flight write below the follow-ups accepted after that write began. Reopening
 the stopped session also showed the same tool as "Running" beside a persisted
 "Run interrupted" report. The live client had correctly settled it.
+
+## 29. Retry boundaries and withdrawn output
+
+**Done:** loaded snapshots capture the absolute attempt boundary with their
+watermark. The client maps it before expanding tool groups and tracks text by
+identity, so reconnects and older pages cannot make earlier answers disposable.
+Only assistant/reasoning text from the discarded attempt is withdrawn; tools and
+follow-ups remain. A quiet, local Retried notice explains visible withdrawals,
+coalesces consecutive retries and omits empty ones. Terminal lifecycle paths
+close the attempt even when no completion report could be written.
+
+**Verified:** the regression check failed against the earlier reducer and now
+passes. Server tests cover prefix history, coherent subscription/discard ordering,
+absolute paged boundaries and SSE snapshots. A real mock provider connection
+closes without a terminal frame: navigating through Mission control before the
+retry preserves earlier answers and composer drafts on desktop and a 390 px
+phone, removes the partial reasoning, and shows Retried. The composer remains at
+the bottom with no horizontal overflow or browser errors. Exported JSON retains
+earlier answers and excludes discarded text/reasoning. All 5,170 Rust tests and
+28 source/compiled Node check groups pass; formatting, strict Clippy, compiler
+boundary checks and migration guards are clean.
+
+**Why:** a snapshot forgot where the current provider attempt started. A later
+`attempt_discarded` could remove earlier assistant messages too. Paging older
+entries also shifted the client's numeric boundary. The design's Retried notice
+was absent, so a response could disappear without explanation.
+
+## 30. Keep progress status out of saved chat
+
+**Why:** retry verification showed `[transport error] retrying in 1s` in a
+previous completed turn after reopening chat. It had correctly disappeared from
+the live status line. SPEC §5.2 calls for status to be replaced live and never
+persisted as history; snapshots currently turn recorded progress into notices.
+
+Separate transient execution progress from intentional command/status transcript
+entries. Stop persisting progress from the server sink, reconcile older progress
+evidence without removing useful command output, and verify success, retry, Stop,
+reload and exported histories. Keep sanitized terminal errors and completion
+reports available; do not hide an actual failed run as part of this cleanup.

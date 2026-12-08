@@ -268,6 +268,12 @@ function renderItem(item, inspect) {
       details.append(el('summary', '', item.streaming ? 'Thinking…' : 'Thought'), el('div', 'body', item.text));
       return details;
     }
+    case 'retried': {
+      const node = el('div', 'item notice retry-notice', item.count > 1 ? `Retried ${item.count} times` : 'Retried');
+      node.append(el('span', '', 'Partial response discarded'));
+      node.setAttribute('role', 'status');
+      return node;
+    }
     case 'tool':
       return renderTool(item, inspect);
     case 'completion':

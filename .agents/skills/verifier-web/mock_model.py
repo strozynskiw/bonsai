@@ -16,6 +16,7 @@ The last user message picks the behaviour:
   progress showcase  todo progress, a slow update, then resolved work
   edit showcase      create two files in one patch (multi-file edit cards)
   failure showcase   finish a write, then fail; Retry continues without replay
+  retry showcase     stream partial output, drop the connection, then recover
   anything else      answer at once with "Mock reply: <first words>"
 
 After a tool result it answers "Done." so the run ends. Requests without a
@@ -296,7 +297,18 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        deltas, delay = plan(payload)
+        unfinished = False
+        if "retry showcase" in user.lower() and payload.get("tools"):
+            key = user.lower()
+            first = key not in self.server.retry_attempts
+            self.server.retry_attempts.add(key)
+            if first:
+                deltas, delay = [{"reasoning_content":"Temporary retry reasoning"}, {"content":"Temporary answer to withdraw <script>inert</script>"}], 0
+                unfinished = True
+            else:
+                deltas, delay = [{"content":"## Recovered response\n\n"}, {"content":"Only the interrupted provider response was replaced. Earlier conversation remains available."}], 0.5
+        else:
+            deltas, delay = plan(payload)
         # The whole last request, for when the mock's choice needs explaining.
         self.server.last_request.write_text(json.dumps(payload, indent=1))
         # One line per request in mock.log: what came in and what went out.
@@ -312,17 +324,23 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         chunks = [{"choices": [{"delta": d}]} for d in deltas]
-        chunks.append({"choices": [{"delta": {}, "finish_reason": finish}]})
-        chunks.append({
-            "choices": [],
-            "usage": {"prompt_tokens": 1000, "completion_tokens": 20, "total_tokens": 1020},
-        })
+        if not unfinished:
+            chunks.append({"choices": [{"delta": {}, "finish_reason": finish}]})
+            chunks.append({
+                "choices": [],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 20, "total_tokens": 1020},
+            })
         try:
             for chunk in chunks:
                 self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
                 self.wfile.flush()
                 if delay:
                     time.sleep(delay)
+            if unfinished:
+                # Leave time to navigate away/back during the real attempt.
+                # No finish_reason or DONE: the provider retries this stream.
+                time.sleep(20)
+                return
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
@@ -334,6 +352,7 @@ def main():
         sys.exit(__doc__)
     server = Server(("127.0.0.1", 0), Handler)
     server.last_request = Path(sys.argv[1]).with_name("mock-last-request.json")
+    server.retry_attempts = set()
     Path(sys.argv[1]).write_text(f"http://127.0.0.1:{server.server_port}/v1")
     server.serve_forever()
 

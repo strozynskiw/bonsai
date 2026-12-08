@@ -3399,6 +3399,71 @@ async fn http_sse_snapshot_replay_reset_and_disconnect_does_not_interrupt() {
     drop(response);
     h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
+
+#[tokio::test]
+async fn http_snapshots_keep_retry_boundaries_absolute_when_history_is_paged() {
+    use crate::output::OutputSink;
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    let (_, sink) = h.ctl().snapshot().await.unwrap();
+    sink.user_message("Keep the previous request");
+    sink.assistant_delta("Keep the previous answer");
+    sink.assistant_done();
+    sink.attempt_started();
+    sink.reasoning_delta("Discard this thought");
+    sink.assistant_delta("Discard this partial answer");
+    let page: Value = h
+        .get(&format!("/sessions/{}?offset=1&limit=2", h.f.id))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(page["offset"], 1);
+    assert_eq!(page["attempt_start"], 2);
+    assert_eq!(
+        page["transcript"][0]["data"]["text"],
+        "Keep the previous answer"
+    );
+    let mut stream = h
+        .get(&format!("/sessions/{}/events", h.f.id))
+        .send()
+        .await
+        .unwrap();
+    let chunk = String::from_utf8(stream.chunk().await.unwrap().unwrap().to_vec()).unwrap();
+    let data: Value = serde_json::from_str(
+        chunk
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(data["attempt_start"], 2);
+    sink.attempt_discarded();
+    let next = String::from_utf8(stream.chunk().await.unwrap().unwrap().to_vec()).unwrap();
+    assert!(next.contains("attempt_discarded"), "{next}");
+    let saved: Value = h
+        .get(&format!("/sessions/{}", h.f.id))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(saved["attempt_start"].is_null());
+    assert_eq!(saved["transcript"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        saved["transcript"][1]["data"]["text"],
+        "Keep the previous answer"
+    );
+    drop(stream);
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
 #[tokio::test]
 async fn completion_artifact_scope_never_exposes_verification_or_review_secrets() {
     use crate::completion_report::{

@@ -25,7 +25,8 @@ export function emptySession(id) {
     status: '',
     /** @type {Map<string, {added: number, removed: number}>} */ files: new Map(),
     seq: 0,
-    attemptStart: 0,
+    /** Text owned by this attempt; older pages never shift this boundary. */
+    attemptItems: new Set(),
     // Index of the first durable transcript entry shown. Long sessions
     // arrive as their newest entries; older ones are paged in on request.
     offset: 0,
@@ -54,7 +55,17 @@ export function applySnapshot(session, snap) {
   next.drafting = session.drafting ?? null;
   next.usage = snap.usage ?? next.usage;
   next.offset = snap.offset ?? 0;
-  for (const entry of snap.transcript ?? []) fromTranscript(next, entry);
+  const floor = Number.isSafeInteger(snap.attempt_start) && snap.attempt_start >= 0 ? snap.attempt_start : null;
+  for (const [index,entry] of (snap.transcript ?? []).entries()) {
+    const start = next.items.length;
+    fromTranscript(next, entry);
+    if (floor !== null && next.offset + index >= floor) {
+      for (let row = start; row < next.items.length; row++) {
+        const item = next.items[row];
+        if (item.kind === 'assistant' || item.kind === 'reasoning') next.attemptItems.add(item);
+      }
+    }
+  }
   if (Array.isArray(snap.queued_followups)) next.queuedFollowups = new Set(snap.queued_followups.map(request => followupKey(next.runId, request)));
   if (snap.failure || next.state === 'failed') ensureExecutionError(next);
   return next;
@@ -210,7 +221,9 @@ function recordFollowup(session, message) {
 function streaming(session, kind) {
   const last = session.items[session.items.length - 1];
   if (last && last.kind === kind && last.streaming) return last;
-  return push(session, kind, { text: '', streaming: true });
+  const item = push(session, kind, { text: '', streaming: true });
+  session.attemptItems.add(item);
+  return item;
 }
 
 function finishStreaming(session) {
@@ -266,15 +279,22 @@ export function applyEvent(session, ev) {
       break;
     }
     case 'attempt_started':
-      session.attemptStart = session.items.length;
+      finishStreaming(session);
+      session.attemptItems.clear();
       break;
-    case 'attempt_discarded':
+    case 'attempt_discarded': {
       // Output of a discarded attempt must be dropped, not shown as final.
-      session.items = session.items.filter(
-        (item, index) => index < session.attemptStart || !(item.kind === 'assistant' || item.kind === 'reasoning'),
-      );
-      session.open = session.open.filter((item) => session.items.includes(item));
+      const visible = [...session.attemptItems].some(item => item.text?.trim());
+      session.items = session.items.filter(item => !session.attemptItems.has(item));
+      session.open = session.open.filter(item => !session.attemptItems.has(item));
+      session.attemptItems.clear();
+      if (visible) {
+        const last = session.items.at(-1);
+        if (last?.kind === 'retried') { last.count += 1; touch(last); }
+        else push(session, 'retried', {count:1});
+      }
       break;
+    }
     case 'tool_started':
       finishStreaming(session);
       push(session, 'tool', {
@@ -341,6 +361,7 @@ export function applyEvent(session, ev) {
       break;
     case 'completion':
       finishStreaming(session);
+      session.attemptItems.clear();
       settleTools(session);
       push(session, 'completion', { report: ev.report });
       break;
@@ -371,6 +392,7 @@ export function applyEvent(session, ev) {
       if (ev.state === 'failed') ensureExecutionError(session);
       if (ev.state !== 'running') {
         finishStreaming(session);
+        session.attemptItems.clear();
         settleTools(session);
         session.status = '';
         for (const key of session.queuedFollowups) {
