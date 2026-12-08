@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { Script } from 'node:vm';
+const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
+const { normalizeTheme, resolveTheme, loadTheme, saveTheme, THEME_KEY } = await import(`${dir}/theme.js`);
+const values = new Map();
+const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+assert.equal(loadTheme(storage), 'system');
+for (const value of ['light', 'dark', 'system']) {
+  assert.equal(saveTheme(value, storage), value);
+  assert.equal(loadTheme(storage), value);
+}
+for (const value of [null, '', 'sepia', '<script>', {}]) assert.equal(normalizeTheme(value), 'system');
+assert.equal(saveTheme('invalid', storage), 'system');
+assert.equal(values.get(THEME_KEY), 'system');
+assert.equal(loadTheme({ getItem() { throw new Error('blocked'); } }), 'system');
+assert.throws(() => saveTheme('light', { setItem() { throw new Error('blocked'); } }));
+assert.equal(resolveTheme('system', true), 'dark');
+assert.equal(resolveTheme('system', false), 'light');
+assert.equal(resolveTheme('invalid', false), 'light');
+assert.equal(resolveTheme('light', true), 'light', 'a manual choice overrides the system');
+assert.equal(resolveTheme('dark', false), 'dark');
+const css = await readFile(`${dir}/style.css`, 'utf8');
+const readTokens = selector => {
+  const start = css.indexOf(selector);
+  assert.ok(start >= 0, `missing theme tokens: ${selector}`);
+  const block = css.slice(start + selector.length).split('}')[0];
+  return Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[\da-f]{6});/g)].map(([,name,value]) => [name,value]));
+};
+const dark = readTokens(':root {');
+const light = readTokens(':root[data-theme="light"] {');
+function luminance(hex) {
+  const rgb = hex.slice(1).match(/../g).map(value => parseInt(value, 16) / 255)
+    .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+  return rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722;
+}
+function contrast(a, b) {
+  const values = [luminance(a), luminance(b)].sort((a,b) => a-b);
+  return (values[1] + .05) / (values[0] + .05);
+}
+for (const [scheme, colors] of [['dark', dark], ['light', light]]) {
+  for (const foreground of ['text','text-2','muted','meta','accent','attention','link','error']) {
+    for (const background of ['bg','surface','surface-active']) {
+      const ratio = contrast(colors[foreground], colors[background]);
+      assert.ok(ratio >= 4.5, `${scheme}: ${foreground} on ${background}: ${ratio.toFixed(2)}`);
+    }
+  }
+  for (const [foreground, background] of [['added','added-bg'],['removed','removed-bg'],['meta','added-bg'],['meta','removed-bg'],['on-accent','accent'],['on-accent','attention']]) {
+    assert.ok(contrast(colors[foreground], colors[background]) >= 4.5, `${scheme}: ${foreground} on ${background}`);
+  }
+  for (const background of ['bg','surface']) assert.ok(contrast(colors['control-border'], colors[background]) >= 3, `${scheme}: control on ${background}`);
+}
+const html = await readFile(`${dir}/index.html`, 'utf8');
+const startup = html.indexOf('src="/ui/theme-init.js"');
+assert.ok(startup >= 0 && startup < html.indexOf('href="/ui/style.css"'), 'theme startup precedes the render-blocking stylesheet');
+assert.doesNotMatch(html, /<script[^>]*>\s*[^<\s]/, 'startup keeps the no-inline-script policy');
+new Script(await readFile(`${dir}/theme-init.js`, 'utf8'), { filename: 'theme-init.js' });
+console.log('theme preferences and contrast checks passed');

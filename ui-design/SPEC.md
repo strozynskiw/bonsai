@@ -636,7 +636,8 @@ with an explanation.
   reap timeout.
 - **Notifications:** on/off per event kind (approval, question, done,
   failed).
-- **Appearance:** theme (bonsai dark default; light later), density.
+- **Appearance:** System theme by default, with Light/Dark overrides and density.
+  Preferences are local to the browser's UI address and never change authority.
 - **About:** hub and worker versions and the API version
   (`Bonsai-API-Version`).
 
@@ -657,28 +658,32 @@ There are no credential fields; the page points to `/authorize` in the TUI.
 - **Visual continuity with the TUI.** The palette derives from the TUI
   theme (`src/tui/theme/mod.rs`) so both surfaces read as one product.
 
-### 6.2 Tokens (dark, default)
+### 6.2 Tokens (dark and light)
 
-| Token | Value | Use |
-| --- | --- | --- |
-| `bg` | `#0e110e` | Page |
-| `surface` | `#131813` | Prompt cards, composer |
-| `surface-active` | `#1a201a` | Selected row |
-| `hairline` | `#1f251e` | Column dividers |
-| `border` | `#2c3429` | Controls, cards |
-| `text` | `#e6e2d6` | Primary text |
-| `text-2` | `#cfd3c4` | Paths, code identifiers |
-| `muted` | `#a8ae98` | Secondary controls |
-| `meta` | `#8e9a7c` | Labels, timestamps (≥ 4.5:1 on `bg`) |
-| `accent` | `#80b66c` | Primary button, running |
-| `attention` | `#d9b26a` | Needs you, in progress |
-| `link` | `#a9c9d1` | Links, plan-mode badge |
-| `added` / `added-bg` | `#98cc91` / `#18261b` | Diff additions |
-| `removed` / `removed-bg` | `#e5a08c` / `#241a17` | Diff removals |
-| `error` | `#ec8c7b` | Errors, destructive |
+| Token | Dark | Light | Use |
+| --- | --- | --- | --- |
+| `bg` | `#0e110e` | `#f5f7f3` | Page |
+| `surface` | `#131813` | `#fbfcf9` | Prompt cards, composer |
+| `surface-active` | `#1a201a` | `#e7ece2` | Selected row |
+| `hairline` | `#1f251e` | `#dbe1d5` | Column dividers |
+| `border` | `#2c3429` | `#bdc8b5` | Cards, nonessential boundaries |
+| `control-border` | `#708064` | `#718064` | Inputs and state markers (≥ 3:1) |
+| `text` | `#e6e2d6` | `#20271d` | Primary text |
+| `text-2` | `#cfd3c4` | `#36412f` | Paths, code identifiers |
+| `muted` | `#a8ae98` | `#4b5843` | Secondary controls |
+| `meta` | `#8e9a7c` | `#59664f` | Labels, timestamps, line numbers |
+| `accent` | `#80b66c` | `#38642f` | Primary button, running |
+| `attention` | `#d9b26a` | `#80580d` | Needs you, in progress |
+| `on-accent` | `#0e110e` | `#ffffff` | Text on accent/attention fills |
+| `link` | `#a9c9d1` | `#296575` | Links, plan-mode badge |
+| `added` / `added-bg` | `#98cc91` / `#18261b` | `#2f652c` / `#e5f1e2` | Diff additions |
+| `removed` / `removed-bg` | `#e5a08c` / `#241a17` | `#9d3625` / `#f9e9e3` | Diff removals |
+| `error` | `#ec8c7b` | `#ae382c` | Errors, destructive |
 
-A light theme may follow. TUI custom themes may map onto these tokens
-later.
+System follows `prefers-color-scheme`; manual Light/Dark choices take precedence.
+The saved choice applies before the stylesheet, without inline scripts or a
+weakened CSP. Text roles meet 4.5:1 against their surfaces. TUI custom themes may
+map onto these tokens later.
 
 ### 6.3 Type and spacing
 
@@ -860,6 +865,5 @@ and structured commands from the contract.
 - Should Done cards auto-archive after a merge or discard?
 - Do comment agents count against the concurrency cap (proposal: yes, as
   children of their session's worker)?
-- What is the light-theme timing, and should TUI custom themes map onto
-  the UI tokens?
+- Should TUI custom themes map onto the UI tokens?
 - Is the phone layout only remote approval, or also starting new agents?

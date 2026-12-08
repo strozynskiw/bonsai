@@ -184,6 +184,10 @@ static images, 5 MiB each and 10 MiB per message. Click a sent thumbnail to
 open the original. Unsent attachments stay with their chat while you switch
 sessions; closing or reloading the page clears unsent drafts.
 
+In **Settings → Appearance**, choose **System**, **Light**, or **Dark**.
+System follows your device's color scheme; manual choices are saved in this
+browser.
+
 ### Build and run the optimized GUI without installing
 
 After installing the prerequisites above, work from the Bonsai checkout.

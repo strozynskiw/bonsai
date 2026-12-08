@@ -14,6 +14,7 @@ import { ReviewView, collectChanges, composeMessage } from './review.js';
 import { PlanView, planIsEmpty, planToMarkdown, saveState } from './plan.js';
 import { PlanLibraryView } from './plans.js';
 import { SettingsView, loadDensity, saveDensity } from './settings.js';
+import { ThemeController } from './theme.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt, stepSession } from './route.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, prependTranscript, recordAnswer } from './store.js';
 import { answeredLine, captureToolDisclosures, el, formatCost, waitNotice, formatTokens, phoneSummary, renderContext, renderPending, renderTranscript, restoreToolDisclosures, sessionMeta, sessionTitle } from './view.js';
@@ -155,6 +156,7 @@ const state = {
 };
 
 const imageDrafts = new ImageDrafts(schedule);
+const theme = new ThemeController(schedule);
 const transcriptImages = new TranscriptImages(() => state.api, dom.conversation);
 const panels = new ResponsivePanels({
   dialog: $('side-drawer'), title: $('drawer-title'), host: $('drawer-body'), close: $('drawer-close'),
@@ -197,7 +199,7 @@ function render() {
   if (state.settings) dom.settingsOpen.setAttribute('aria-current', 'page');
   else dom.settingsOpen.removeAttribute('aria-current');
   if (state.settings) settingsView.render({ about: state.about, loading: state.aboutLoading, error: state.aboutError,
-    notifications: { supported: notifier.supported, enabled: notifier.enabled, blocked: notifier.blocked, kinds: notifier.kinds }, density: loadDensity() });
+    notifications: { supported: notifier.supported, enabled: notifier.enabled, blocked: notifier.blocked, kinds: notifier.kinds }, density: loadDensity(), theme: theme.preference });
   dom.mission.hidden = !home;
   showSessionAutonomy();
   if (home) {
@@ -1174,6 +1176,7 @@ const settingsView = new SettingsView(dom.settings, {
   toggleNotifications: () => notifier.toggle(),
   setNotificationKind: (kind, enabled) => notifier.setKind(kind, enabled),
   setDensity: (value) => { document.documentElement.dataset.density = saveDensity(value); },
+  setTheme: (value) => theme.set(value),
 });
 
 const libraryView = new PlanLibraryView(dom.library, {

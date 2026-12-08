@@ -36,7 +36,7 @@ Build, run and verify with the `verifier-web` skill
 | 15 | ~~[Plan canvas](#15-plan-canvas)~~ (done) | agent, server, ui | L | — |
 | 16 | [Rewind and fork a session](#16-rewind-and-fork-a-session) | agent, storage, ui | L | P3 |
 | 17 | [Desktop shell: native notifications, tray, hotkey](#17-desktop-shell-native-notifications-tray-hotkey) | desktop | M | P3 |
-| 18 | [Light theme](#18-light-theme) | ui | S | P3 |
+| 18 | ~~[Light theme](#18-light-theme)~~ (done) | ui | S | — |
 | 19 | [Split `app.js`](#19-split-appjs) | ui | M | P3 |
 | 20 | ~~[Chat and Mission control polish](#20-chat-and-mission-control-polish)~~ (done) | ui | M | — |
 | 21 | ~~[Present structured tool results distinctly](#21-present-structured-tool-results-distinctly)~~ (done) | server, ui | M | — |
@@ -606,6 +606,23 @@ the skill).
 native notification that opens the session.
 
 ## 18. Light theme
+
+**Done:** System is the default, with Light/Dark overrides under Settings →
+Appearance. The preference is stored locally, follows system changes when
+unoverridden, and updates other tabs at the same UI address. A small same-origin
+startup script applies the choice before styles load; CSP still forbids inline
+scripts. Both schemes use semantic tokens for text, controls, diffs, notices,
+dialogs and markers, including previously hard-coded colors.
+
+**Verified:** the isolated browser run covers Mission control, approvals, chat,
+Review and plan graphs, plus 390 px phone chat and context drawers. Switching
+themes preserves the chat draft and bottom-anchored composer. A second tab
+inherits the saved choice, receives changes live, and keeps it after reload;
+System matches the current dark system preference. Pure checks cover both
+system schemes, manual overrides, invalid/blocked storage, startup ordering,
+classic-script compatibility and text/control contrast thresholds.
+Formatting, strict Clippy, all 5,190 Rust tests, and all 32 source and compiled
+UI check groups pass; the optimized UI also passes the asset compiler checks.
 
 **Why:** SPEC §11 open question; the tokens are dark only.
 

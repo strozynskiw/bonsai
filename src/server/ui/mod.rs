@@ -518,9 +518,13 @@ mod tests {
         assert!(!csp.contains("unsafe"));
         assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY");
         let index = std::str::from_utf8(find("/").unwrap().body).unwrap();
-        // Every <script> must load a same-origin module; CSP would block inline.
+        // Only the theme bootstrap runs before styles. Everything else is a
+        // same-origin module; inline scripts remain forbidden by CSP.
         for chunk in index.split("<script").skip(1) {
-            assert!(chunk.trim_start().starts_with("type=\"module\" src=\"/ui/"));
+            let tag = chunk.split('>').next().unwrap().trim();
+            assert!(
+                tag == "src=\"/ui/theme-init.js\"" || tag.starts_with("type=\"module\" src=\"/ui/")
+            );
         }
     }
 
@@ -529,7 +533,11 @@ mod tests {
         let index = std::str::from_utf8(find("/").unwrap().body).unwrap();
         for asset in ASSETS
             .iter()
-            .filter(|a| a.content_type == JS && a.path != "/ui/app.js")
+            // The parser loads this classic script before the stylesheet;
+            // modulepreload would fetch it again with a different script type.
+            .filter(|a| {
+                a.content_type == JS && a.path != "/ui/app.js" && a.path != "/ui/theme-init.js"
+            })
         {
             let link = format!("<link rel=\"modulepreload\" href=\"{}\">", asset.path);
             assert!(
