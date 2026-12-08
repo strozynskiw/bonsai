@@ -18,7 +18,19 @@ pub(super) fn render_transcript_item(
     match item {
         TranscriptItem::FollowUpMessage(message) => render_block(
             &format!("❯ you · {}", message.state.label()),
-            &message.text,
+            &crate::protocol::image_message_text(&message.text, &message.images),
+            BlockStyle {
+                accent: theme::palette().user,
+                body_style: theme::block(theme::palette().user, theme::palette().user_block),
+                block_bg: theme::palette().user_block,
+            },
+            width,
+            options.selected,
+            options.focused,
+        ),
+        TranscriptItem::UserImageMessage { text, images } => render_block(
+            "❯ you",
+            &crate::protocol::image_message_text(text, images),
             BlockStyle {
                 accent: theme::palette().user,
                 body_style: theme::block(theme::palette().user, theme::palette().user_block),
@@ -329,9 +341,15 @@ fn render_linear_transcript_item(
 ) -> Vec<Line<'static>> {
     match item {
         TranscriptItem::UserMessage { text } => linear_block("You", text, width, options),
+        TranscriptItem::UserImageMessage { text, images } => linear_block(
+            "You",
+            &crate::protocol::image_message_text(text, images),
+            width,
+            options,
+        ),
         TranscriptItem::FollowUpMessage(message) => linear_block(
             &format!("You · {}", message.state.label()),
-            &message.text,
+            &crate::protocol::image_message_text(&message.text, &message.images),
             width,
             options,
         ),

@@ -12,6 +12,10 @@ use tokio::sync::broadcast;
 pub(crate) enum SessionEvent {
     ResyncRequired,
     UserMessage(String),
+    UserImageMessage {
+        text: String,
+        images: Vec<crate::protocol::ImageReference>,
+    },
     FollowUpMessage(crate::protocol::FollowUpMessage),
     FollowUpDelivered(crate::protocol::FollowUpMessage),
     MessageDelivery {
@@ -331,7 +335,44 @@ impl SessionSink {
         });
     }
 
-    pub(crate) fn register_followup(&self, run: &str, id: u64, request: &str, text: &str) -> bool {
+    pub(crate) fn user_image_message(
+        &self,
+        text: &str,
+        images: &[crate::protocol::ImageReference],
+    ) {
+        self.record(
+            SessionEvent::UserImageMessage {
+                text: text.into(),
+                images: images.to_vec(),
+            },
+            |r| r.user_image_message(text, images),
+        );
+    }
+
+    pub(crate) fn queued_image_bytes(&self) -> usize {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.followups.as_ref().map_or(0, |queue| {
+            queue
+                .messages
+                .values()
+                .filter(|message| message.state == crate::protocol::FollowUpState::Queued)
+                .flat_map(|message| &message.images)
+                .map(|image| image.byte_len)
+                .sum()
+        })
+    }
+
+    pub(crate) fn register_followup(
+        &self,
+        run: &str,
+        id: u64,
+        request: &str,
+        text: &str,
+        images: &[crate::protocol::ImageReference],
+    ) -> bool {
         let mut state = self
             .state
             .lock()
@@ -346,6 +387,7 @@ impl SessionSink {
             run_id: run.into(),
             request_id: request.into(),
             text: text.into(),
+            images: images.to_vec(),
             state: crate::protocol::FollowUpState::Queued,
         };
         queue.messages.insert(id, message.clone());
@@ -354,11 +396,18 @@ impl SessionSink {
         true
     }
 
-    pub(crate) fn reject_followup(&self, run: &str, request: &str, text: &str) {
+    pub(crate) fn reject_followup(
+        &self,
+        run: &str,
+        request: &str,
+        text: &str,
+        images: &[crate::protocol::ImageReference],
+    ) {
         let message = crate::protocol::FollowUpMessage {
             run_id: run.into(),
             request_id: request.into(),
             text: text.into(),
+            images: images.to_vec(),
             state: crate::protocol::FollowUpState::Interrupted,
         };
         let mut state = self

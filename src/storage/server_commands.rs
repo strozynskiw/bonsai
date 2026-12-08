@@ -7,6 +7,7 @@ pub(crate) struct ServerCommand {
 }
 
 impl Storage {
+    #[cfg(test)]
     pub(crate) async fn admit_server_followup(
         &self,
         session: SessionId,
@@ -15,9 +16,31 @@ impl Storage {
         run: &str,
         index: u64,
     ) -> Result<()> {
+        self.admit_server_followup_with_images(session, request, prompt, run, index, &[])
+            .await
+    }
+
+    pub(crate) async fn admit_server_followup_with_images(
+        &self,
+        session: SessionId,
+        request: &str,
+        prompt: &str,
+        run: &str,
+        index: u64,
+        images: &[SessionImage],
+    ) -> Result<()> {
         anyhow::ensure!(index < 64, "Goal follow-up queue is full");
-        sqlx::query("INSERT INTO server_commands(session_id, request_id, prompt, run_id, state, followup_index, followup_delivery) VALUES (?, ?, ?, ?, 'accepted', ?, 'queued')")
-            .bind(session.as_i64()).bind(request).bind(prompt).bind(run).bind(index as i64).execute(&self.pool).await?;
+        let references = images
+            .iter()
+            .map(|image| &image.reference)
+            .collect::<Vec<_>>();
+        let mut tx = self.pool.begin().await?;
+        self.insert_session_images_in_tx(&mut tx, session, images)
+            .await?;
+        sqlx::query("INSERT INTO server_commands(session_id, request_id, prompt, run_id, state, followup_index, followup_delivery, images_json) VALUES (?, ?, ?, ?, 'accepted', ?, 'queued', ?)")
+            .bind(session.as_i64()).bind(request).bind(prompt).bind(run).bind(index as i64)
+            .bind(serde_json::to_string(&references)?).execute(&mut *tx).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -28,7 +51,7 @@ impl Storage {
         items: &mut Vec<crate::protocol::TranscriptItem>,
     ) -> Result<()> {
         use crate::protocol::{FollowUpMessage, FollowUpState, TranscriptItem};
-        let rows = sqlx::query("SELECT request_id, run_id, prompt, followup_delivery FROM server_commands WHERE session_id = ? AND followup_index IS NOT NULL ORDER BY rowid")
+        let rows = sqlx::query("SELECT request_id, run_id, prompt, followup_delivery, images_json FROM server_commands WHERE session_id = ? AND followup_index IS NOT NULL ORDER BY rowid")
             .bind(session.as_i64()).fetch_all(&self.pool).await?;
         let mut positions = items
             .iter()
@@ -45,6 +68,7 @@ impl Storage {
                 run_id: row.try_get("run_id")?,
                 request_id: row.try_get("request_id")?,
                 text: row.try_get("prompt")?,
+                images: serde_json::from_str(&row.try_get::<String, _>("images_json")?)?,
                 state: FollowUpState::from_db_str(&row.try_get::<String, _>("followup_delivery")?),
             };
             // A cold read cannot prove that an unfinished delivery reached the
@@ -96,11 +120,24 @@ impl Storage {
         request: &str,
         prompt: &str,
     ) -> Result<Option<ServerCommand>> {
-        let row = sqlx::query("SELECT prompt, run_id, state FROM server_commands WHERE session_id = ? AND request_id = ?")
+        self.server_command_with_images(session, request, prompt, &[])
+            .await
+    }
+
+    pub(crate) async fn server_command_with_images(
+        &self,
+        session: SessionId,
+        request: &str,
+        prompt: &str,
+        images: &[crate::protocol::ImageReference],
+    ) -> Result<Option<ServerCommand>> {
+        let row = sqlx::query("SELECT prompt, run_id, state, images_json FROM server_commands WHERE session_id = ? AND request_id = ?")
             .bind(session.as_i64()).bind(request).fetch_optional(&self.pool).await?;
         row.map(|row| {
+            let saved_images: Vec<crate::protocol::ImageReference> =
+                serde_json::from_str(&row.try_get::<String, _>("images_json")?)?;
             anyhow::ensure!(
-                row.try_get::<String, _>("prompt")? == prompt,
+                row.try_get::<String, _>("prompt")? == prompt && saved_images == images,
                 "Request ID was already used with different content"
             );
             Ok(ServerCommand {
@@ -111,6 +148,7 @@ impl Storage {
         .transpose()
     }
 
+    #[cfg(test)]
     pub(crate) async fn admit_server_command(
         &self,
         session: SessionId,
@@ -118,8 +156,29 @@ impl Storage {
         prompt: &str,
         run: &str,
     ) -> Result<()> {
-        sqlx::query("INSERT INTO server_commands(session_id, request_id, prompt, run_id, state) VALUES (?, ?, ?, ?, 'accepted')")
-            .bind(session.as_i64()).bind(request).bind(prompt).bind(run).execute(&self.pool).await?;
+        self.admit_server_command_with_images(session, request, prompt, run, &[])
+            .await
+    }
+
+    pub(crate) async fn admit_server_command_with_images(
+        &self,
+        session: SessionId,
+        request: &str,
+        prompt: &str,
+        run: &str,
+        images: &[SessionImage],
+    ) -> Result<()> {
+        let references = images
+            .iter()
+            .map(|image| &image.reference)
+            .collect::<Vec<_>>();
+        let mut tx = self.pool.begin().await?;
+        self.insert_session_images_in_tx(&mut tx, session, images)
+            .await?;
+        sqlx::query("INSERT INTO server_commands(session_id, request_id, prompt, run_id, state, images_json) VALUES (?, ?, ?, ?, 'accepted', ?)")
+            .bind(session.as_i64()).bind(request).bind(prompt).bind(run)
+            .bind(serde_json::to_string(&references)?).execute(&mut *tx).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -185,6 +244,7 @@ mod tests {
                 run_id: "run-1".into(),
                 request_id: request.into(),
                 text: "Identical text".into(),
+                images: Vec::new(),
                 state,
             })
         };

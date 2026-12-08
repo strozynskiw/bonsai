@@ -1,4 +1,6 @@
 // Entry point: connection, session selection, event stream, and render loop.
+import { ImageDrafts, attachmentPolicy } from './image-drafts.js';
+import { TranscriptImages, renderImageDrafts } from './attachments.js';
 import { Api, ApiError, requestId } from './api.js';
 import { canRetryRun, canSendMessage, ConversationUpdates, nearConversationEnd, pendingFollowups, resizeMessageInput, RETRY_MESSAGE, retryTarget } from './chat.js';
 import { readEvents } from './sse.js';
@@ -45,6 +47,10 @@ const dom = {
   composer: /** @type {HTMLFormElement} */ ($('composer')),
   message: /** @type {HTMLTextAreaElement} */ ($('message')),
   hint: $('composer-hint'),
+  attach: $('attach-image'),
+  imageFiles: $('image-files'),
+  imageDrafts: $('image-drafts'),
+  attachmentNote: $('attachment-note'),
   stop: /** @type {HTMLButtonElement} */ ($('stop')),
   send: /** @type {HTMLButtonElement} */ ($('send')),
   goal: $('goal'),
@@ -79,6 +85,7 @@ const state = {
   /** Drafts stay with their session and never enter browser storage. */
   drafts: new Map(),
   sending: new Set(),
+  imageErrors: new Map(),
   retries: new Map(),
   retryButton: null,
   followTail: true,
@@ -146,6 +153,9 @@ const state = {
   sessionsGeneration: 0,
 };
 
+const imageDrafts = new ImageDrafts(schedule);
+const transcriptImages = new TranscriptImages(() => state.api, dom.conversation);
+
 // ---------------------------------------------------------------- render loop
 
 function schedule() {
@@ -212,7 +222,7 @@ function render() {
       ? [{ key: 'earlier', kind: 'earlier', version: `${s.offset}:${state.loadingEarlier}`, count: s.offset, loading: state.loadingEarlier }]
       : [];
     renderTranscript(dom.transcript, earlier.length ? [...earlier, ...s.items] : s.items, state.cache,
-      (id) => state.api.inspection(s.id, id));
+      (id) => state.api.inspection(s.id, id), (node, images) => transcriptImages.mount(node, s.id, images));
     if (state.toolDisclosures) {
       const saved = state.toolDisclosures;
       state.toolDisclosures = null;
@@ -259,7 +269,18 @@ function render() {
   dom.stop.hidden = !running || state.readOnly;
   dom.stop.disabled = state.stopping || offline;
   dom.stop.textContent = state.stopping ? 'Stopping…' : 'Stop';
+  transcriptImages.sweep();
+  const images = imageDrafts.list(s?.id);
+  const imagePolicy = attachmentPolicy(images, s?.supportsImages);
+  renderImageDrafts(dom.imageDrafts, images, key => {
+    imageDrafts.remove(s.id, [key]); state.imageErrors.delete(s.id);
+  });
+  const imageNote = state.imageErrors.get(s?.id) || imagePolicy;
+  dom.attachmentNote.hidden = !imageNote;
+  if (dom.attachmentNote.textContent !== imageNote) dom.attachmentNote.textContent = imageNote || '';
+  dom.attach.disabled = !s || state.readOnly;
   dom.send.disabled = !canSendMessage({ selected: !!s, text: dom.message.value,
+    images: images.length, imagesReady: !imagePolicy,
     running, goalActive: s?.goal?.state === 'active', readOnly: state.readOnly,
     offline, sending: state.sending.has(s?.id), stopping: state.stopping });
   dom.send.textContent = state.sending.has(s?.id) ? 'Sending…' : 'Send';
@@ -939,7 +960,9 @@ async function send() {
   const s = state.session;
   const draft = dom.message.value;
   const text = draft.trim();
-  if (!canSendMessage({ selected: !!s, text, running: isRunning(s),
+  const images = [...imageDrafts.list(s?.id)];
+  if (!canSendMessage({ selected: !!s, text, images: images.length,
+    imagesReady: !attachmentPolicy(images, s?.supportsImages), running: isRunning(s),
     goalActive: s?.goal?.state === 'active', readOnly: state.readOnly,
     offline: state.link === 'reconnecting', sending: state.sending.has(s?.id), stopping: state.stopping })) return;
   state.drafts.set(s.id, draft);
@@ -948,11 +971,13 @@ async function send() {
   schedule();
   try {
     if (!(await ensureLive())) return;
-    const receipt = await state.api.message(s.id, text);
+    const receipt = await state.api.message(s.id, text, null, images);
     if (receipt?.state === 'interrupted') {
       if (state.session?.id === s.id) flashHint('Not delivered — the run ended. Your draft is kept.');
       return;
     }
+    imageDrafts.remove(s.id, images.map(image => image.key));
+    state.imageErrors.delete(s.id);
     if (state.drafts.get(s.id) === draft) state.drafts.delete(s.id);
     if (state.session?.id === s.id && dom.message.value === draft) {
       dom.message.value = '';
@@ -961,7 +986,7 @@ async function send() {
     }
   } catch (e) {
     if (state.session?.id === s.id) {
-      flashHint(e.code === 'message_conflict' ? 'Agent is busy — stop it or wait' : `Not sent: ${e.code ?? e.message}`);
+      flashHint(e.code === 'message_conflict' ? 'Agent is busy — stop it or wait' : `Not sent: ${["invalid_images", "image_model_unsupported", "image_queue_full"].includes(e.code) ? e.detail ?? e.code : e.code ?? e.message}`);
     } else {
       setConn(`Message to session ${s.id} not sent: ${e.code ?? e.message}`);
     }
@@ -1856,3 +1881,41 @@ async function main() {
 }
 
 main();
+
+
+// Clipboard, file picker and drop share the same bounded, per-session drafts.
+async function addImages(files) {
+  const session = state.session;
+  if (!session || state.readOnly || !files.length) return;
+  state.imageErrors.delete(session.id);
+  const error = await imageDrafts.add(session.id, files);
+  if (error) state.imageErrors.set(session.id, error);
+  schedule();
+}
+dom.attach.addEventListener('click', () => dom.imageFiles.click());
+dom.imageFiles.addEventListener('change', () => {
+  const files = [...dom.imageFiles.files];
+  dom.imageFiles.value = '';
+  void addImages(files);
+});
+dom.message.addEventListener('paste', event => {
+  const files = [...(event.clipboardData?.items ?? [])]
+    .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+    .map(item => item.getAsFile()).filter(Boolean);
+  if (files.length) { event.preventDefault(); void addImages(files); }
+});
+dom.composer.addEventListener('dragover', event => {
+  if (event.dataTransfer?.types.includes('Files') && state.session && !state.readOnly) {
+    event.preventDefault(); event.dataTransfer.dropEffect = 'copy';
+    dom.composer.classList.add('image-drop');
+  }
+});
+dom.composer.addEventListener('dragleave', event => {
+  if (!dom.composer.contains(event.relatedTarget)) dom.composer.classList.remove('image-drop');
+});
+dom.composer.addEventListener('drop', event => {
+  dom.composer.classList.remove('image-drop');
+  if (event.dataTransfer?.files.length) {
+    event.preventDefault(); void addImages([...event.dataTransfer.files]);
+  }
+});

@@ -184,7 +184,8 @@ correlated to session/run/prompt and consumed once by the engine.
 | GET | `/sessions/{id}/worktree` | preview of landing, read-only (safe while the agent works): `{session_id, merge: {status, conflicts}, files, omitted}`; `files` are per-file diffs of the worktree (live, or its saved result) against its baseline, in the tool-diff format with secrets redacted; `omitted` lists `{path,added,removed,kind}` shown without content (binary, over 512 KiB, or past 200 files); `merge.status` is `clean` (the checkout still holds the baseline), `three_way`, `applied` (the checkout already holds the result) or `conflicts` with the conflicting paths, as a dry run against the checkout as it is now; 404 `no_worktree`, 409 `worktree_failed` |
 | GET | `/sessions/{id}/export` | the whole transcript as a download (`content-disposition: attachment; filename="bonsai-session-{id}.md"`), read scope; `?format=markdown` (default: a `##` heading per turn, tool calls as list items with results cut to 40 lines, the completion report) or `?format=json` (`{session_id,title,provider_id,model,updated_at_ms,usage,transcript}` with every entry in the session-read shape; sample under `export` in `server-contract.json`); a loaded session exports its live transcript; 400 `invalid_format` |
 | POST | `/sessions/{id}/worktree` | `{request_id,action}` with `merge`, `keep` or `discard`; lands an idle session's worktree (`{message}`), unloading it first; 409 `session_busy`, `no_worktree`, `slot_busy` (a merge waits while an agent works in the checkout) or `worktree_failed` with Git's reason (a conflicting merge applies nothing) |
-| POST | `/sessions/{id}/messages` | `{request_id,text,max_autonomy?,retry?:{after_run_id}}` → 202 + run_id, acceptance not completion. An optional canonical `max_autonomy` binds a queued first message to the user's chosen approval limit; 409 `autonomy_changed` if the live policy is higher. It never grants authority. `retry` admits only a new run after the displayed failure, never a follow-up (see Recovery below) |
+| POST | `/sessions/{id}/messages` | `{request_id,text,images?,max_autonomy?,retry?:{after_run_id}}` → 202 + run_id, acceptance not completion. An optional canonical `max_autonomy` binds a queued first message to the user's chosen approval limit; 409 `autonomy_changed` if the live policy is higher. It never grants authority. `retry` admits only a new run after the displayed failure, never a follow-up (see Recovery below). Image input and limits are described below |
+| GET | `/sessions/{id}/images/{image_id}` | `read` scope and owning-session authorization; a bounded PNG thumbnail, or the original static image with `?original=true`; 404 for absent images. Always authenticated, no-store and nosniff; credentials stay in headers |
 | POST | `/sessions/{id}/mode` | `{request_id,mode}` with `coding` or `planning` (the read-only plan agent, which writes only the plan document); switches a loaded, idle session and keeps its conversation (`{session_id,mode}`); every session's snapshot carries its persisted `mode` (a reload restores it; `start` sets it back to `coding`); 409 `resume_required`, `session_busy` |
 | POST | `/sessions/{id}/plan/tasks` | `{request_id,revision,phase?,index,done}` or `{request_id,revision,phase?,index,status}`: updates one plan task by position (`phase` omitted for flat tasks), only at the displayed `revision` → `{session_id,revision,done,status}`. `status` is `todo`, `in_progress` or `done`; supply exactly one of `done` and `status` (400 `invalid_task_status` otherwise). An unchanged status retains the revision. An idle session saves at once, a running one with its run; the `plan` event follows. 409 `resume_required`, `plan_changed`; 400 `invalid_task` |
 | POST | `/sessions/{id}/plan/comments` | session `control`; `{request_id,comment:{intent,text,selection:{revision,target,start,end,quote}}}` → 202 `{run_id,state,mode:"planning"}`. `intent` is `revise` or `finding`. Validates the exact current range, switches the idle session to the read-only planner, and sends the author's instruction with the selected context in an untrusted frame. `finding` asks the planner to record a finding through its existing tools. Retries reuse the same run even after the plan changes. 409 `resume_required`, `session_busy`, `plan_changed`, `comment_conflict`; 400 `invalid_plan_comment` or `invalid_plan_selection` |
@@ -241,6 +242,35 @@ the model receives the structured revision/range metadata as context.
 Completion requires a successful plan mutation tool (`plan_mutation` effect,
 `plan_mutated` evidence), rather than a workspace file edit. Merely replying
 or reading the plan leaves a `plan_mutation_missing` completion gap.
+
+Images are optional message parts: `images: [{name,mime_type,data_base64}]`.
+Use static PNG, JPEG or WebP, up to four images, 5 MiB each and 10 MiB combined
+per message. Decoded images must fit 8,000 pixels per side and 16 megapixels;
+animated PNG/WebP and other formats are refused. Names are nonempty, at most
+128 characters, without control characters. The server validates actual bytes,
+format and dimensions on at most two blocking workers before taking the shared
+mutation fence. Only message requests have a 15 MiB encoded-body allowance;
+other bodies retain 1 MiB, and message text remains capped at 1 MiB.
+
+Loaded snapshots expose `supports_images`, using the same catalog attachment
+feature or provider vision capability as the TUI. A nonvision model returns
+409 `image_model_unsupported`; invalid uploads return 400 `invalid_images`,
+without admitting a run or storing a blob. Text may be empty when an image is
+present. Images enter the shared engine as user content parts; they grant no
+workspace access. Goal follow-ups support images too, with 20 MiB of image
+data allowed in the current undelivered queue (409 `image_queue_full`).
+
+Image bytes and a thumbnail are stored with their session, atomically with
+the acceptance receipt. Receipts compare text and ordered image references,
+including names; changing attachments requires a new request ID. The
+`user_image_message` transcript shape is `{text,images:[{id,name,mime_type,
+byte_len,width,height}]}`; follow-up rows carry the same optional `images`.
+IDs are content hashes scoped by session, never paths. Snapshots, events and
+JSON exports carry these small references, not base64. Markdown and terminal
+views retain attachment names and dimensions. Image-only receipt recovery
+never resends uncertain input. The UI keeps unsent drafts in memory per
+session, loads authenticated thumbnails only near the visible conversation,
+and fetches the original only when the user opens it.
 
 Only one session may execute, including children/background tasks/terminals.
 During an active goal run, messages can be queued as follow-ups to that same
@@ -363,8 +393,8 @@ cannot drift apart.
 | `kind` | payload | behavior |
 | --- | --- | --- |
 | `reset` | `{resync_required: true}` | The cursor cannot continue the stream: reconnect without one and replace local state from the fresh snapshot. |
-| `user_message` | `{text,run_id?,request_id?,delivery?}` | User text received by the agent. Follow-ups include their identity and `delivery: delivered`; update their existing row instead of appending a copy. |
-| `followup_message` | `{message:{run_id,request_id,text,state}}` | Accepted follow-up display evidence. Upsert by the run and request IDs, never by text. State is `queued`, `delivered`, `interrupted`, or `unknown`. |
+| `user_message` | `{text,images?,run_id?,request_id?,delivery?}` | User content received by the agent. Optional images are session-owned references. Follow-ups include their identity and `delivery: delivered`; update their existing row instead of appending a copy. |
+| `followup_message` | `{message:{run_id,request_id,text,images?,state}}` | Accepted follow-up display evidence. Upsert by the run and request IDs, never by text. State is `queued`, `delivered`, `interrupted`, or `unknown`. |
 | `message_delivery` | `{run_id, request_id, state}` | A queued follow-up was `delivered`, or `interrupted` because its run ended first. |
 | `assistant_delta` | `{text}` | Incremental assistant text. |
 | `assistant_done` | `{}` | The current assistant message ended. |

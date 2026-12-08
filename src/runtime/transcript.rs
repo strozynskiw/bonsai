@@ -34,6 +34,20 @@ impl TranscriptRecorder {
         });
     }
 
+    pub(crate) fn user_image_message(
+        &self,
+        text: &str,
+        images: &[crate::protocol::ImageReference],
+    ) {
+        self.with_state(|state| {
+            state.flush_text_buffers();
+            state.items.push(TranscriptItem::UserImageMessage {
+                text: text.into(),
+                images: images.to_vec(),
+            });
+        });
+    }
+
     pub(crate) fn assistant_delta(&self, text: &str) {
         self.with_state(|state| {
             state.flush_reasoning();
@@ -436,6 +450,7 @@ mod tests {
             run_id: "run".into(),
             request_id: "followup".into(),
             text: "Next step".into(),
+            images: Vec::new(),
             state: FollowUpState::Queued,
         });
         recorder.tool_started("a", "read", "{}");

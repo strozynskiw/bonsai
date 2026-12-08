@@ -30,9 +30,9 @@ export function canRetryRun({ target, running = false, pending = 0, readOnly = f
 }
 
 /** A goal accepts steering while running; an ordinary turn accepts a draft. */
-export function canSendMessage({ selected, text, running = false, goalActive = false,
+export function canSendMessage({ selected, text, images = 0, imagesReady = true, running = false, goalActive = false,
   readOnly = false, offline = false, sending = false, stopping = false }) {
-  return !!selected && !!text.trim() && !readOnly && !offline && !sending && !stopping
+  return !!selected && (!!text.trim() || images > 0) && imagesReady && !readOnly && !offline && !sending && !stopping
     && (!running || goalActive);
 }
 

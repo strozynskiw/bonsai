@@ -36,7 +36,7 @@ pub(crate) enum AutonomyScope {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum MessageIntent<'a> {
+pub(crate) enum MessageIntent<'a> {
     Prompt,
     RetryAfter(Option<&'a str>),
 }
@@ -129,6 +129,7 @@ pub(crate) struct ControlSnapshot {
     /// The persona a loaded session runs, kept with the session so a reload
     /// brings it back; only the mode and start commands change it.
     pub(crate) mode: SessionMode,
+    pub(crate) supports_images: bool,
 }
 
 /// The built-in personas a browser can choose for a session.
@@ -171,6 +172,7 @@ impl SessionMode {
 #[derive(Debug)]
 enum TurnInput {
     Prompt,
+    Images(Vec<crate::storage::SessionImage>),
     PlanComment {
         display: String,
     },
@@ -496,6 +498,7 @@ impl Controller {
             pending: Vec::new(),
             failure: None,
             mode: SessionMode::Coding,
+            supports_images: false,
         }));
         // Install the receiver before runtime construction: hooks can ask trust
         // questions while building. Unattended bootstrap must fail closed.
@@ -584,6 +587,12 @@ impl Controller {
             Some(&snapshot),
         )
         .await?;
+        control.lock().await.supports_images = crate::model_resolution::model_supports_vision(
+            &core.registry,
+            Some(&core.model_catalog),
+            &snapshot.summary.provider_id,
+            &snapshot.summary.model,
+        );
         let mode = self
             .storage
             .session_agent_mode(id)
@@ -723,7 +732,7 @@ impl Controller {
         request: &str,
         prompt: &str,
     ) -> Result<crate::storage::ServerCommand> {
-        self.admit_message(id, request, prompt, MessageIntent::Prompt)
+        self.admit_message(id, request, prompt, MessageIntent::Prompt, Vec::new())
             .await
     }
 
@@ -740,27 +749,47 @@ impl Controller {
         prompt: &str,
         after_run: Option<&str>,
     ) -> Result<crate::storage::ServerCommand> {
-        self.admit_message(id, request, prompt, MessageIntent::RetryAfter(after_run))
-            .await
+        self.admit_message(
+            id,
+            request,
+            prompt,
+            MessageIntent::RetryAfter(after_run),
+            Vec::new(),
+        )
+        .await
     }
 
-    async fn admit_message(
+    pub(crate) async fn admit_message(
         &self,
         id: SessionId,
         request: &str,
         prompt: &str,
         intent: MessageIntent<'_>,
+        images: Vec<crate::storage::SessionImage>,
     ) -> Result<crate::storage::ServerCommand> {
         anyhow::ensure!(
-            !request.is_empty() && request.len() <= 128 && !prompt.trim().is_empty(),
+            !request.is_empty()
+                && request.len() <= 128
+                && (!prompt.trim().is_empty() || !images.is_empty()),
             "Invalid message or request ID"
         );
         let mut state = self.state.lock().await;
         anyhow::ensure!(!state.closed, "Controller is shut down");
         let loaded = state.loaded.as_mut().context("Resume the session first")?;
         anyhow::ensure!(loaded.id == id, "Another session owns the execution slot");
-        if let Some(command) = self.storage.server_command(id, request, prompt).await? {
+        let references = images
+            .iter()
+            .map(|image| image.reference.clone())
+            .collect::<Vec<_>>();
+        if let Some(command) = self
+            .storage
+            .server_command_with_images(id, request, prompt, &references)
+            .await?
+        {
             return Ok(command);
+        }
+        if !images.is_empty() && !loaded.control.lock().await.supports_images {
+            return Err(super::images::UnsupportedModel.into());
         }
         if let MessageIntent::RetryAfter(after_run) = intent {
             let control = loaded.control.lock().await;
@@ -805,14 +834,23 @@ impl Controller {
                 "Session is busy"
             );
             anyhow::ensure!(queue.next_id < 64, "Goal follow-up queue is full");
+            if loaded.sink.queued_image_bytes()
+                + references.iter().map(|image| image.byte_len).sum::<usize>()
+                > super::images::MAX_QUEUED_IMAGE_BYTES
+            {
+                return Err(super::images::QueueFull.into());
+            }
             let message_id = queue.next_id;
             queue.next_id += 1;
             self.storage
-                .admit_server_followup(id, request, prompt, &queue.run, message_id)
+                .admit_server_followup_with_images(
+                    id, request, prompt, &queue.run, message_id, &images,
+                )
                 .await?;
-            let registered = loaded
-                .sink
-                .register_followup(&queue.run, message_id, request, prompt);
+            let registered =
+                loaded
+                    .sink
+                    .register_followup(&queue.run, message_id, request, prompt, &references);
             let sent = registered
                 && queue
                     .sender
@@ -821,7 +859,7 @@ impl Controller {
                             id: message_id,
                             display_text: prompt.into(),
                             transcript_text: prompt.into(),
-                            input: crate::agent::UserInput::from_text(prompt),
+                            input: super::images::user_input(prompt, &images),
                         },
                     ))
                     .is_ok();
@@ -839,15 +877,27 @@ impl Controller {
                         crate::protocol::FollowUpState::Interrupted,
                     )
                     .await?;
-                loaded.sink.reject_followup(&queue.run, request, prompt);
+                loaded
+                    .sink
+                    .reject_followup(&queue.run, request, prompt, &references);
             }
             return Ok(crate::storage::ServerCommand {
                 run_id: queue.run.clone(),
                 state: if sent { "accepted" } else { "interrupted" }.into(),
             });
         }
-        self.spawn_run(loaded, id, request, prompt, TurnInput::Prompt)
-            .await
+        self.spawn_run(
+            loaded,
+            id,
+            request,
+            prompt,
+            if images.is_empty() {
+                TurnInput::Prompt
+            } else {
+                TurnInput::Images(images)
+            },
+        )
+        .await
     }
 
     /// Validate a selected plan range and send its author's comment to the
@@ -1108,8 +1158,12 @@ impl Controller {
             control.mode = SessionMode::Coding;
         }
         let run = uuid::Uuid::now_v7().to_string();
+        let images = match &input {
+            TurnInput::Images(images) => images.as_slice(),
+            _ => &[],
+        };
         self.storage
-            .admit_server_command(id, request, prompt, &run)
+            .admit_server_command_with_images(id, request, prompt, &run, images)
             .await?;
         loaded.cancellation = loaded.ownership.child_token();
         loaded
@@ -1118,10 +1172,18 @@ impl Controller {
         control.run_id = Some(run.clone());
         control.state = "running".into();
         drop(control);
-        loaded.sink.user_message(match &input {
-            TurnInput::PlanComment { display } => display,
-            _ => prompt,
-        });
+        if images.is_empty() {
+            loaded.sink.user_message(match &input {
+                TurnInput::PlanComment { display } => display,
+                _ => prompt,
+            });
+        } else {
+            let references = images
+                .iter()
+                .map(|image| image.reference.clone())
+                .collect::<Vec<_>>();
+            loaded.sink.user_image_message(prompt, &references);
+        }
         loaded.sink.publish(SessionEvent::Lifecycle {
             run_id: Some(run.clone()),
             state: "running".into(),
@@ -1810,7 +1872,16 @@ async fn execute_turn(
                 .start_task_run_with_goal_id(id, None, &goal.record.id, &goal.record.objective)
                 .await?
         }
-        None => storage.start_task_run(id, None, prompt).await?,
+        None => {
+            // Task history requires a label. Keep image-only model input empty;
+            // this display label is never injected as a user instruction.
+            let label = if prompt.trim().is_empty() && matches!(input, TurnInput::Images(_)) {
+                "Image message"
+            } else {
+                prompt
+            };
+            storage.start_task_run(id, None, label).await?
+        }
     };
     let active_ms = storage.begin_session_run(id).await?;
     let session_policy = crate::timing::TimingPolicy::from_env();
@@ -1893,6 +1964,18 @@ async fn execute_turn(
                 core.agent
                     .run_with_borrowed_queue(
                         crate::agent::UserInput::from_text(prompt),
+                        cancel.clone(),
+                        shared_sink.clone(),
+                        queued_messages,
+                    )
+                    .await
+            }
+            TurnInput::Images(images) => {
+                let input = super::images::user_input(prompt, &images);
+                drop(images);
+                core.agent
+                    .run_with_borrowed_queue(
+                        input,
                         cancel.clone(),
                         shared_sink.clone(),
                         queued_messages,

@@ -97,6 +97,12 @@ The text of the latest user message picks what the model does:
 | `retry showcase backoff` | Same broken stream, followed by a 429 with a five-second Retry-After | Live retry status during navigation/reconnect, absence from saved and exported history |
 | anything else | Answers "Mock reply: …" at once | Basic turns, titles, the session list |
 
+The isolated catalog declares `mock-model` as image-capable and
+`mock-text-model` as text-only. Attach, paste or drop a static PNG/JPEG/WebP:
+the first model confirms the number of images received; the second refuses
+image sending while keeping the draft. Inspect `mock-last-request.json` to
+verify the actual user-role image part, then reload to check the thumbnail.
+
 In the default Ask autonomy, a `write` waits on a permission prompt until
 it is answered. That holds an agent busy for as long as needed, which is
 the way to test parallel agents:

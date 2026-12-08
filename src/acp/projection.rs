@@ -64,6 +64,7 @@ pub(crate) fn carrier(event: &SessionEvent) -> Carrier {
         // The client renders its own prompt; history replay uses
         // `user_message_chunk` from the durable transcript instead.
         SessionEvent::UserMessage(_)
+        | SessionEvent::UserImageMessage { .. }
         | SessionEvent::FollowUpMessage(_)
         | SessionEvent::FollowUpDelivered(_) => Carrier::NotCarried,
         SessionEvent::MessageDelivery { .. } => Carrier::NotCarried,
@@ -233,6 +234,11 @@ pub(crate) fn replay(root: &Path, items: &[TranscriptItem]) -> Vec<SessionUpdate
     let mut updates = Vec::new();
     for item in items {
         match item {
+            TranscriptItem::UserImageMessage { text, images } => {
+                updates.push(SessionUpdate::UserMessageChunk(ContentChunk::new(
+                    text_block(&crate::protocol::image_message_text(text, images)),
+                )))
+            }
             TranscriptItem::UserMessage { text } => updates.push(SessionUpdate::UserMessageChunk(
                 ContentChunk::new(text_block(text)),
             )),
@@ -240,7 +246,10 @@ pub(crate) fn replay(root: &Path, items: &[TranscriptItem]) -> Vec<SessionUpdate
                 if message.state == crate::protocol::FollowUpState::Delivered =>
             {
                 updates.push(SessionUpdate::UserMessageChunk(ContentChunk::new(
-                    text_block(&message.text),
+                    text_block(&crate::protocol::image_message_text(
+                        &message.text,
+                        &message.images,
+                    )),
                 )))
             }
             TranscriptItem::AssistantMessage { text } => updates.push(
@@ -573,6 +582,7 @@ mod tests {
                 run_id: "run-1".into(),
                 request_id: state.as_db_str().into(),
                 text: format!("{} message", state.as_db_str()),
+                images: Vec::new(),
                 state,
             })
         })

@@ -129,9 +129,14 @@ pub enum CopyTarget {
 
 pub fn clean_transcript_item(item: &TranscriptItem) -> Cow<'_, str> {
     match item {
-        TranscriptItem::FollowUpMessage(message) => {
-            Cow::Owned(format!("{}: {}", message.state.label(), message.text))
+        TranscriptItem::UserImageMessage { text, images } => {
+            Cow::Owned(crate::protocol::image_message_text(text, images))
         }
+        TranscriptItem::FollowUpMessage(message) => Cow::Owned(format!(
+            "{}: {}",
+            message.state.label(),
+            crate::protocol::image_message_text(&message.text, &message.images)
+        )),
         TranscriptItem::UserMessage { text } | TranscriptItem::AssistantMessage { text } => {
             Cow::Borrowed(text.as_str())
         }
@@ -207,7 +212,12 @@ pub fn clean_tool_activity(activity: &crate::tui::app::ToolActivity) -> String {
 /// selection stream.
 pub fn body_text_for(item: &TranscriptItem) -> Cow<'_, str> {
     match item {
-        TranscriptItem::FollowUpMessage(message) => Cow::Borrowed(&message.text),
+        TranscriptItem::UserImageMessage { text, images } => {
+            Cow::Owned(crate::protocol::image_message_text(text, images))
+        }
+        TranscriptItem::FollowUpMessage(message) => Cow::Owned(
+            crate::protocol::image_message_text(&message.text, &message.images),
+        ),
         TranscriptItem::UserMessage { text }
         | TranscriptItem::QueuedUserMessage { text, .. }
         | TranscriptItem::AssistantMessage { text }

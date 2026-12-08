@@ -13,6 +13,7 @@ export function emptySession(id) {
     id,
     runId: /** @type {string|null} */ (null),
     state: 'unloaded',
+    supportsImages: null,
     /** @type {Item[]} */ items: [],
     /** @type {any[]} */ pending: [],
     /** @type {any[]} */ todos: [],
@@ -52,6 +53,7 @@ export function applySnapshot(session, snap) {
   next.goalElapsedMs = snap.goal_elapsed_ms ?? null;
   next.plan = snap.plan ?? null;
   next.mode = snap.mode ?? null;
+  next.supportsImages = typeof snap.supports_images === 'boolean' ? snap.supports_images : null;
   next.drafting = session.drafting ?? null;
   next.usage = snap.usage ?? next.usage;
   next.status = next.state === 'running' && typeof snap.status === 'string' ? snap.status : '';
@@ -117,7 +119,8 @@ function fromTranscript(session, entry) {
   const data = entry.data;
   switch (entry.type) {
     case 'user_message':
-      push(session, 'user', { text: data.text });
+    case 'user_image_message':
+      push(session, 'user', { text: data.text, images: data.images ?? [] });
       break;
     case 'followup_message':
       recordFollowup(session, data);
@@ -206,6 +209,7 @@ function recordFollowup(session, message) {
       if (existing.queued !== message.state || existing.text !== message.text) {
         existing.queued = message.state;
         existing.text = message.text;
+        existing.images = message.images ?? [];
         if (message.state === 'queued') session.queuedFollowups.add(key);
         else session.queuedFollowups.delete(key);
         touch(existing);
@@ -213,7 +217,7 @@ function recordFollowup(session, message) {
     }
     return;
   }
-  const item = push(session, 'user', {text:message.text,runId:message.run_id,requestId:message.request_id,queued:message.state});
+  const item = push(session, 'user', {text:message.text,runId:message.run_id,requestId:message.request_id,queued:message.state,images:message.images ?? []});
   session.followups.set(key, item);
   if (message.state === 'queued') session.queuedFollowups.add(key);
   else session.queuedFollowups.delete(key);
@@ -257,8 +261,8 @@ export function applyEvent(session, ev) {
     case 'user_message':
       finishStreaming(session);
       if (typeof ev.run_id === 'string' && typeof ev.request_id === 'string') {
-        recordFollowup(session, {run_id:ev.run_id,request_id:ev.request_id,text:ev.text,state:ev.delivery ?? 'delivered'});
-      } else push(session, 'user', { text: ev.text });
+        recordFollowup(session, {run_id:ev.run_id,request_id:ev.request_id,text:ev.text,images:ev.images ?? [],state:ev.delivery ?? 'delivered'});
+      } else push(session, 'user', { text: ev.text, images: ev.images ?? [] });
       break;
     case 'followup_message':
       finishStreaming(session);

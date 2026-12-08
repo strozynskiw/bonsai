@@ -338,8 +338,9 @@ async fn dispatch(State(api): State<Api>, req: Request) -> Response {
     // Read bounded input before locking or detaching. The outer deadline drops
     // incomplete bodies; detached work retains its concurrency permit to settle.
     let result = if matches!(*req.method(), Method::POST | Method::DELETE) {
+        let limit = request_body_limit(&req);
         let (parts, body) = req.into_parts();
-        match to_bytes(body, BODY_LIMIT).await {
+        match to_bytes(body, limit).await {
             Err(_) => Err(Failure(StatusCode::PAYLOAD_TOO_LARGE, "body_limit")),
             Ok(bytes) if serde_json::from_slice::<Value>(&bytes).is_err() => {
                 Err(Failure(StatusCode::BAD_REQUEST, "invalid_json"))
@@ -471,6 +472,8 @@ struct Message {
     text: String,
     max_autonomy: Option<String>,
     retry: Option<RetryMessage>,
+    #[serde(default)]
+    images: Vec<super::images::ImageUpload>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -584,12 +587,164 @@ struct Answer {
     run_id: String,
     answer: contract::Answer,
 }
+/// Decode user data off-thread before taking the shared mutation fence.
+async fn message(api: &Api, id: &Identity, sid: SessionId, req: Request) -> Result<Response> {
+    // Frozen first-message intents keep their established conflict response,
+    // even when a caller sends a body that is invalid for ordinary chat.
+    reject_queued(api, sid).await?;
+    let input: Message = body(req).await?;
+    request_id(&input.request_id)?;
+    if input.text.len() > BODY_LIMIT {
+        return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE, "body_limit"));
+    }
+    if input.text.trim().is_empty() && input.images.is_empty() {
+        return Err(Failure(StatusCode::BAD_REQUEST, "empty_message"));
+    }
+    static DECODERS: std::sync::LazyLock<Arc<Semaphore>> =
+        std::sync::LazyLock::new(|| Arc::new(Semaphore::new(2)));
+    let images = if input.images.is_empty() {
+        Vec::new()
+    } else {
+        let permit = DECODERS
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| Failure::internal())?;
+        let prepared = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            super::images::prepare(input.images)
+        })
+        .await
+        .map_err(|_| Failure::internal())?;
+        match prepared {
+            Ok(images) => images,
+            Err(error) => {
+                return Ok(error_with(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_images",
+                    &error.to_string(),
+                    &id.request,
+                ));
+            }
+        }
+    };
+    let _lock = api.0.mutations.lock().await;
+    authorize(api, id, "control", Some(sid.as_i64())).await?;
+    reject_queued(api, sid).await?;
+    refresh_policy(api).await?;
+    let controller =
+        loaded(api, sid).map_err(|_| Failure(StatusCode::CONFLICT, "message_conflict"))?;
+    if let Some(value) = &input.max_autonomy {
+        let maximum = crate::tool::ApprovalLevel::parse(value)
+            .filter(|level| level.label() == value)
+            .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_level"))?;
+        if controller
+            .autonomy_level()
+            .await
+            .is_none_or(|level| level > maximum)
+        {
+            return Err(Failure(StatusCode::CONFLICT, "autonomy_changed"));
+        }
+    }
+    api.0
+        .storage
+        .api_audit(
+            Some(&id.token.id),
+            Some(sid.as_i64()),
+            None,
+            &id.request,
+            "message",
+            "admit",
+        )
+        .await
+        .map_err(|_| Failure::internal())?;
+    authorize(api, id, "control", Some(sid.as_i64())).await?;
+    let intent = input
+        .retry
+        .as_ref()
+        .map_or(super::controller::MessageIntent::Prompt, |retry| {
+            super::controller::MessageIntent::RetryAfter(retry.after_run_id.as_deref())
+        });
+    let command = if images.is_empty() {
+        match input.retry {
+            Some(retry) => {
+                controller
+                    .retry_message(
+                        sid,
+                        &input.request_id,
+                        &input.text,
+                        retry.after_run_id.as_deref(),
+                    )
+                    .await
+            }
+            None => {
+                controller
+                    .message(sid, &input.request_id, &input.text)
+                    .await
+            }
+        }
+    } else {
+        controller
+            .admit_message(sid, &input.request_id, &input.text, intent, images)
+            .await
+    };
+    let command = match command {
+        Ok(command) => command,
+        Err(error) if error.downcast_ref::<super::images::QueueFull>().is_some() => {
+            return Ok(error_with(
+                StatusCode::CONFLICT,
+                "image_queue_full",
+                &error.to_string(),
+                &id.request,
+            ));
+        }
+        Err(error)
+            if error
+                .downcast_ref::<super::images::UnsupportedModel>()
+                .is_some() =>
+        {
+            return Ok(error_with(
+                StatusCode::CONFLICT,
+                "image_model_unsupported",
+                &error.to_string(),
+                &id.request,
+            ));
+        }
+        Err(_) => return Err(Failure(StatusCode::CONFLICT, "message_conflict")),
+    };
+    Ok((
+        StatusCode::ACCEPTED,
+        axum::Json(json!({"run_id":command.run_id,"state":command.state})),
+    )
+        .into_response())
+}
+
 async fn body<T: serde::de::DeserializeOwned>(req: Request) -> Result<T> {
-    let bytes = to_bytes(req.into_body(), BODY_LIMIT)
+    let limit = request_body_limit(&req);
+    let bytes = to_bytes(req.into_body(), limit)
         .await
         .map_err(|_| Failure(StatusCode::PAYLOAD_TOO_LARGE, "body_limit"))?;
     serde_json::from_slice(&bytes).map_err(|_| Failure(StatusCode::BAD_REQUEST, "invalid_json"))
 }
+/// Only message bodies may carry bounded inline images.
+fn request_body_limit(req: &Request) -> usize {
+    let parts = req
+        .uri()
+        .path()
+        .strip_prefix(PREFIX)
+        .unwrap_or("")
+        .trim_matches('/')
+        .split('/')
+        .collect::<Vec<_>>();
+    if req.method() == Method::POST
+        && matches!(parts.as_slice(), ["sessions", session, "messages"] if session.parse::<i64>().is_ok_and(|id| id > 0))
+    {
+        super::images::MESSAGE_BODY_LIMIT
+    } else {
+        BODY_LIMIT
+    }
+}
+
 fn request_id(value: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > 128
@@ -1492,6 +1647,43 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
     {
         return artifact(api, id, session, parts.get(3).copied()).await;
     }
+    if parts.len() == 4 && parts[2] == "images" && method == Method::GET {
+        let variant = match query.as_deref() {
+            None | Some("") => crate::storage::ImageVariant::Thumbnail,
+            Some("original=true") => crate::storage::ImageVariant::Original,
+            _ => return Err(Failure(StatusCode::BAD_REQUEST, "invalid_image_variant")),
+        };
+        let content = api
+            .0
+            .storage
+            .session_image(sid, parts[3], variant)
+            .await
+            .map_err(|_| Failure::internal())?
+            .ok_or(Failure(StatusCode::NOT_FOUND, "not_found"))?;
+        if !matches!(
+            content.mime_type.as_str(),
+            "image/png" | "image/jpeg" | "image/webp"
+        ) {
+            return Err(Failure(StatusCode::NOT_FOUND, "not_found"));
+        }
+        let mut output = content.bytes.into_response();
+        output.headers_mut().insert(
+            "content-type",
+            HeaderValue::from_str(&content.mime_type).map_err(|_| Failure::internal())?,
+        );
+        output.headers_mut().insert(
+            "cache-control",
+            HeaderValue::from_static("private, no-store"),
+        );
+        output.headers_mut().insert(
+            "x-content-type-options",
+            HeaderValue::from_static("nosniff"),
+        );
+        return Ok(output);
+    }
+    if method == Method::POST && parts.len() == 3 && parts[2] == "messages" {
+        return message(api, id, sid, req).await;
+    }
     if method != Method::POST {
         return Err(Failure(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -1559,64 +1751,6 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             let result = json!({"session_id": session, "state": "updated"});
             finish(api, "goal", session, &input.request_id, &result).await?;
             Ok(response(result))
-        }
-        [_, _, "messages"] => {
-            let input: Message = body(req).await?;
-            request_id(&input.request_id)?;
-            if input.text.trim().is_empty() {
-                return Err(Failure(StatusCode::BAD_REQUEST, "empty_message"));
-            }
-            if let Some(value) = &input.max_autonomy {
-                let maximum = crate::tool::ApprovalLevel::parse(value)
-                    .filter(|level| level.label() == value)
-                    .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_level"))?;
-                let controller = loaded(api, sid)?;
-                if controller
-                    .autonomy_level()
-                    .await
-                    .is_none_or(|level| level > maximum)
-                {
-                    return Err(Failure(StatusCode::CONFLICT, "autonomy_changed"));
-                }
-            }
-            api.0
-                .storage
-                .api_audit(
-                    Some(&id.token.id),
-                    Some(session),
-                    None,
-                    &id.request,
-                    "message",
-                    "admit",
-                )
-                .await
-                .map_err(|_| Failure::internal())?;
-            authorize(api, id, "control", Some(session)).await?;
-            let controller =
-                loaded(api, sid).map_err(|_| Failure(StatusCode::CONFLICT, "message_conflict"))?;
-            let command = match input.retry {
-                Some(retry) => {
-                    controller
-                        .retry_message(
-                            sid,
-                            &input.request_id,
-                            &input.text,
-                            retry.after_run_id.as_deref(),
-                        )
-                        .await
-                }
-                None => {
-                    controller
-                        .message(sid, &input.request_id, &input.text)
-                        .await
-                }
-            }
-            .map_err(|_| Failure(StatusCode::CONFLICT, "message_conflict"))?;
-            Ok((
-                StatusCode::ACCEPTED,
-                axum::Json(json!({"run_id":command.run_id,"state":command.state})),
-            )
-                .into_response())
         }
         [_, _, "mode"] => {
             let input: ModeChange = body(req).await?;

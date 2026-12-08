@@ -112,10 +112,15 @@ pub(crate) fn markdown(summary: &SessionSummary, transcript: &[TranscriptItem]) 
         in_tools = tools;
         match item {
             TranscriptItem::UserMessage { text } => section(&mut out, "You", text),
+            TranscriptItem::UserImageMessage { text, images } => section(
+                &mut out,
+                "You",
+                &crate::protocol::image_message_text(text, images),
+            ),
             TranscriptItem::FollowUpMessage(message) => section(
                 &mut out,
                 &format!("You · {}", message.state.label()),
-                &message.text,
+                &crate::protocol::image_message_text(&message.text, &message.images),
             ),
             TranscriptItem::AssistantMessage { text } => section(&mut out, "Assistant", text),
             TranscriptItem::ReasoningSummary { text } => {

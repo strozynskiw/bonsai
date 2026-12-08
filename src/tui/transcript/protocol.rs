@@ -74,6 +74,10 @@ impl From<&TranscriptItem> for p::TranscriptItem {
     fn from(item: &TranscriptItem) -> Self {
         match item {
             TranscriptItem::UserMessage { text } => Self::UserMessage { text: text.clone() },
+            TranscriptItem::UserImageMessage { text, images } => Self::UserImageMessage {
+                text: text.clone(),
+                images: images.clone(),
+            },
             TranscriptItem::FollowUpMessage(message) => Self::FollowUpMessage(message.clone()),
             TranscriptItem::QueuedUserMessage { id, text, delivery } => Self::QueuedUserMessage {
                 id: *id,
@@ -132,6 +136,9 @@ impl From<p::TranscriptItem> for TranscriptItem {
     fn from(item: p::TranscriptItem) -> Self {
         match item {
             p::TranscriptItem::UserMessage { text } => Self::UserMessage { text },
+            p::TranscriptItem::UserImageMessage { text, images } => {
+                Self::UserImageMessage { text, images }
+            }
             p::TranscriptItem::FollowUpMessage(message) => Self::FollowUpMessage(message),
             p::TranscriptItem::QueuedUserMessage { id, text, delivery } => {
                 Self::QueuedUserMessage {

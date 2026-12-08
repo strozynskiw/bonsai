@@ -8,6 +8,7 @@ use crate::server::{
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+mod image_tests;
 mod queue_tests;
 
 #[tokio::test]

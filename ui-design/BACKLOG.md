@@ -30,7 +30,7 @@ Build, run and verify with the `verifier-web` skill
 | 9 | ~~[Quiet reconnect after landing](#9-quiet-reconnect-after-landing)~~ (done) | ui | S | — |
 | 10 | ~~[Tidy landed sessions on Mission control](#10-tidy-landed-sessions-on-mission-control)~~ (done) | ui | S | — |
 | 11 | ~~[Export a session transcript](#11-export-a-session-transcript)~~ (done) | server, ui | S | — |
-| 12 | [Image paste and attachments](#12-image-paste-and-attachments) | server, ui | M | P2 |
+| 12 | ~~[Image paste and attachments](#12-image-paste-and-attachments)~~ (done) | server, ui | M | — |
 | 13 | ~~[Phone layout](#13-phone-layout)~~ (done) | ui | M | — |
 | 14 | ~~[Settings page](#14-settings-page)~~ (done) | server, ui | M | — |
 | 15 | ~~[Plan canvas](#15-plan-canvas)~~ (done) | agent, server, ui | L | — |
@@ -49,6 +49,7 @@ Build, run and verify with the `verifier-web` skill
 | 28 | ~~[Tool order and stopped state in snapshots](#28-tool-order-and-stopped-state-in-snapshots)~~ (done) | runtime, server, ui | M | — |
 | 29 | ~~[Retry boundaries and withdrawn output](#29-retry-boundaries-and-withdrawn-output)~~ (done) | runtime, server, ui | S | — |
 | 30 | ~~[Keep progress status out of saved chat](#30-keep-progress-status-out-of-saved-chat)~~ (done) | runtime, server, ui | S | — |
+| 31 | [Resolve model aliases in the picker](#31-resolve-model-aliases-in-the-picker) | server, ui | S | P2 |
 
 ---
 
@@ -405,6 +406,30 @@ sessions included.
 UI downloads a Markdown file with the expected headings.
 
 ## 12. Image paste and attachments
+
+**Done:** Attach, clipboard paste and composer drop create removable,
+per-session drafts. Static PNG/JPEG/WebP messages accept four images, up to
+5 MiB each and 10 MiB combined, including image-only input. The existing
+catalog/provider vision check refuses unsupported models without losing drafts.
+Validation checks actual bytes, dimensions and animation on bounded blocking
+workers before the mutation fence. Accepted blobs and thumbnails are saved
+atomically with command receipts; small session-owned references survive
+history, exports, TUI round trips and goal follow-up delivery. Unknown delivery
+never auto-resends images. Authenticated previews load near the viewport,
+release their object URLs when hidden or removed, and fetch originals on click.
+
+**Verified:** real mock requests receive user-role image parts. Browser checks
+cover image-only sending, saved thumbnails after restart, original dimensions,
+screenshot paste, removal, size refusal, a text-only model keeping its draft,
+switching back to a vision model, and drafts staying in their own chat. A
+390 × 844 phone check keeps the composer on the bottom without overflow; no
+browser console errors. Rust and Node checks cover receipts, cold delivery,
+access scopes, MIME/animation/pixel limits and asynchronous draft races.
+Formatting, strict Clippy, all 5,186 locked Rust tests, 30 source/compiled UI
+check groups, asset compiler boundaries and migration guards pass. Terminal
+delivery replay, plan reload, delegation and isolation checks also pass. A
+1 MiB image retains its original bytes across runtime reload while its chat
+snapshot stays about 3 KiB.
 
 **Why:** SPEC gap G6. The composer accepts text only, although
 `ToolOutput::Image` and providers with vision exist.
@@ -929,3 +954,22 @@ isolated TUI truncation/recovery case also passes.
 previous completed turn after reopening chat. It had correctly disappeared from
 the live status line. SPEC §5.2 calls for status to be replaced live and never
 persisted as history; snapshots previously turned recorded progress into notices.
+
+## 31. Resolve model aliases in the picker
+
+**Why:** attachment verification exposed a working session with raw model id
+`mock-model` shown as “not available”, while the picker offered its canonical
+`openai-compatible/mock-model` target. Selecting that canonical target removed
+the warning. A usable model should not look unavailable because its saved id
+uses a supported alias.
+
+**What:** resolve the selected provider/model through the catalog when projecting
+picker state. Keep genuinely unavailable selections explicit, and preserve the
+model's attachment capability when resolving aliases.
+
+**Where:** `src/server/models.rs`, session snapshot metadata and
+`src/server/ui/assets/models.js`.
+
+**Done when:** raw and canonical ids select the same offered model without a
+spurious warning; a retired or unknown model still shows as unavailable. Cover
+both cases in server and pure UI checks, then verify the initial mock session.

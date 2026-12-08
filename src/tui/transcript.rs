@@ -84,6 +84,10 @@ pub enum TranscriptItem {
     UserMessage {
         text: String,
     },
+    UserImageMessage {
+        text: String,
+        images: Vec<crate::protocol::ImageReference>,
+    },
     FollowUpMessage(crate::protocol::FollowUpMessage),
     QueuedUserMessage {
         id: u64,

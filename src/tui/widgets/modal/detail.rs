@@ -203,7 +203,9 @@ pub(super) fn plan_finding_detail_lines(
 
 pub(super) fn block_detail_title(item: &TranscriptItem) -> String {
     match item {
-        TranscriptItem::UserMessage { .. } => "User Message".to_string(),
+        TranscriptItem::UserMessage { .. } | TranscriptItem::UserImageMessage { .. } => {
+            "User Message".to_string()
+        }
         TranscriptItem::FollowUpMessage(message) => {
             format!("Follow-up · {}", message.state.label())
         }

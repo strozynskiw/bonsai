@@ -323,6 +323,26 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 
 .composer { flex: none; min-width: 0; margin: 12px max(24px, calc((100% - 720px) / 2)) 18px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 .composer:focus-within { border-color: var(--accent); }
+.composer.image-drop { outline: 2px dashed var(--accent); outline-offset: -5px; }
+.attachment-note { margin: 0; color: var(--attention); font-size: 12.5px; line-height: 1.5; }
+.image-drafts { display: flex; flex-wrap: wrap; gap: 8px; max-height: 168px; overflow-y: auto; }
+.image-draft { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; padding: 5px 0 5px 6px; border: 1px solid var(--border); border-radius: 6px; }
+.image-draft.failed { border-color: var(--error); }
+.image-draft-thumb { width: 44px; height: 44px; object-fit: cover; border-radius: 3px; }
+.image-draft-details { display: flex; flex-direction: column; min-width: 0; max-width: 160px; }
+.image-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.image-remove { flex: none; width: 44px; height: 44px; border: 0; background: none; color: var(--meta); cursor: pointer; font-size: 22px; }
+.image-remove:hover { color: var(--error); }
+.attach-image { min-height: 44px; }
+.message-images { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.message-image { display: grid; grid-template-rows: 108px auto; align-items: center; width: 148px; max-width: 100%; padding: 6px; gap: 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text-2); cursor: pointer; text-align: left; }
+.message-image:hover { border-color: var(--accent); }
+.image-thumbnail { width: 100%; height: 108px; object-fit: contain; }
+.image-load-status { font-size: 12px; color: var(--meta); text-align: center; }
+.image-dialog { width: min(94vw, 1100px); max-height: 92dvh; overflow: auto; padding: 20px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); }
+.image-dialog h2 { margin: 0 80px 12px 0; font-size: 15px; overflow-wrap: anywhere; }
+.image-close { position: absolute; top: 8px; right: 12px; min-height: 44px; border: 0; background: none; color: var(--text-2); cursor: pointer; }
+.image-original { display: block; width: 100%; max-height: 72dvh; object-fit: contain; }
 .composer textarea { resize: none; border: 0; outline: none; background: none; min-height: 44px; max-height: 180px; line-height: 1.6; overflow-y: auto; }
 .composer textarea::placeholder, .spawn textarea::placeholder { color: var(--meta); opacity: 1; }
 .composer-actions { display: flex; align-items: center; gap: 8px; }
@@ -755,11 +775,17 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
   .pending { flex: none; padding: 0 18px; }
   .status-line { padding: 0 18px 6px; }
   .wait-bar { flex: none; flex-wrap: wrap; margin: 0 18px 10px; }
-  .composer { position: relative; z-index: 1; flex: none; margin: 0; padding: 10px 14px max(10px, env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: 0; background: var(--bg); display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: end; }
+  .composer { position: relative; z-index: 1; flex: none; margin: 0; padding: 10px 14px max(10px, env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: 0; background: var(--bg); display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: end; }
   .composer textarea { border: 1px solid var(--border); border-radius: 18px; background: var(--surface); padding: 10px 14px; height: 48px; min-height: 48px; max-height: 144px; }
   .composer-actions { display: contents; }
   .composer-actions .meta:empty { display: none; }
-  .composer-actions .meta:not(:empty) { grid-row: 2; grid-column: 1 / -1; }
+  .composer textarea { grid-row: 2; grid-column: 2; }
+  .composer .image-drafts { grid-row: 1; grid-column: 1 / -1; }
+  .composer .attachment-note { grid-row: 3; grid-column: 1 / -1; }
+  .composer-actions .meta:not(:empty) { grid-row: 4; grid-column: 1 / -1; }
+  #attach-image { grid-row: 2; grid-column: 1; padding: 0 4px; height: 48px; }
+  #stop { grid-row: 2; grid-column: 3; }
+  #send { grid-row: 2; grid-column: 4; }
   #stop { width: 48px; height: 48px; border: 1px solid var(--error); border-radius: 50%; color: var(--error); padding: 0; }
   .prompt { padding: 14px; }
   .prompt .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }

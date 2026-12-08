@@ -1251,13 +1251,50 @@ fn snapshot_plus_events_reconstructs_user_and_assistant_transcript() {
 }
 
 #[test]
+fn image_queue_bytes_are_released_when_followups_reach_the_engine() {
+    use crate::output::OutputSink;
+    let sink = super::sink::SessionSink::new(Vec::new());
+    sink.begin_followups("images");
+    let image = crate::protocol::ImageReference {
+        id: "a".repeat(64),
+        name: "screen.png".into(),
+        mime_type: "image/png".into(),
+        byte_len: 5 * 1024 * 1024,
+        width: 10,
+        height: 10,
+    };
+    assert!(sink.register_followup(
+        "images",
+        0,
+        "first",
+        "Inspect",
+        std::slice::from_ref(&image)
+    ));
+    assert_eq!(sink.queued_image_bytes(), image.byte_len);
+    sink.queued_user_message_sent(0, "Inspect");
+    assert_eq!(sink.queued_image_bytes(), 0);
+    let message = sink
+        .transcript()
+        .into_iter()
+        .find_map(|entry| match entry {
+            crate::protocol::TranscriptItem::FollowUpMessage(message) => Some(message),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(message.images.as_slice(), std::slice::from_ref(&image));
+    assert_eq!(message.state, crate::protocol::FollowUpState::Delivered);
+    let event = super::contract::event(&super::sink::SessionEvent::FollowUpDelivered(message));
+    assert_eq!(event["images"][0]["id"], image.id);
+}
+
+#[test]
 fn followup_delivery_is_invocation_owned_and_cannot_arrive_after_close() {
     use crate::output::OutputSink;
     use crate::protocol::{FollowUpState, TranscriptItem};
     let sink = super::sink::SessionSink::new(Vec::new());
     sink.begin_followups("run-1");
-    assert!(sink.register_followup("run-1", 0, "first", "Accepted text"));
-    assert!(sink.register_followup("run-1", 1, "second", "Accepted text"));
+    assert!(sink.register_followup("run-1", 0, "first", "Accepted text", &[]));
+    assert!(sink.register_followup("run-1", 1, "second", "Accepted text", &[]));
     let snapshot = sink.subscribe_snapshot();
     assert_eq!(snapshot.queued_followups, vec!["first", "second"]);
     sink.queued_user_message_sent(0, "A callback cannot replace accepted text");

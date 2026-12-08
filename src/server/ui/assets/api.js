@@ -222,14 +222,16 @@ export class Api {
   }
 
   /** @param {number} id @param {string} text */
-  async message(id, text, maxAutonomy = null) {
+  async message(id, text, maxAutonomy = null, images = []) {
+    const imageKey = JSON.stringify(images.map(image => image.key));
     let pending = this.#messageRequests.get(id);
-    if (!pending || pending.text !== text || pending.maxAutonomy !== maxAutonomy) {
-      pending = {text,maxAutonomy,request:requestId()};
+    if (!pending || pending.text !== text || pending.maxAutonomy !== maxAutonomy || pending.imageKey !== imageKey) {
+      pending = {text,maxAutonomy,imageKey,request:requestId()};
       this.#messageRequests.set(id, pending);
     }
     try {
       const result = await this.#call('POST', `/sessions/${id}/messages`, {request_id:pending.request,text,
+        ...(images.length ? {images:images.map(image => ({name:image.name,mime_type:image.mimeType,data_base64:image.data}))} : {}),
         ...(maxAutonomy == null ? {} : {max_autonomy:maxAutonomy})});
       if (this.#messageRequests.get(id) === pending) this.#messageRequests.delete(id);
       return result;
@@ -237,6 +239,19 @@ export class Api {
       if (error.status && error.status < 500 && error.status !== 409 && this.#messageRequests.get(id) === pending) this.#messageRequests.delete(id);
       throw error;
     }
+  }
+
+  /** Fetch image bytes without putting a bearer token in an image URL. */
+  async image(session, id, original = false, signal) {
+    if (!/^[a-f0-9]{64}$/.test(id)) throw new ApiError(400, 'invalid_image_id');
+    const response = await fetch(PREFIX + `/sessions/${session}/images/${id}${original ? '?original=true' : ''}`, {
+      headers: this.#headers(), cache: 'no-store', redirect: 'error', signal,
+    });
+    if (response.headers.get('bonsai-api-version') !== VERSION) throw new ApiError(response.status, 'api_version_mismatch');
+    if (!response.ok) throw new ApiError(response.status, 'image_unavailable');
+    const type = response.headers.get('content-type');
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(type)) throw new ApiError(415, 'invalid_image_type');
+    return response.blob();
   }
 
   /** One explicitly requested recovery, fenced to the failure the user saw. */

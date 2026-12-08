@@ -66,7 +66,7 @@ export function el(tag, className, text) {
 
 /** Keeps the transcript container in sync with `items`, rebuilding only
  * items whose version changed. Returns true when it appended or replaced. */
-export function renderTranscript(container, items, cache, inspect) {
+export function renderTranscript(container, items, cache, inspect, images) {
   if (!items.length) {
     if (!container.querySelector('.empty')) {
       container.replaceChildren(el('div', 'empty', 'No messages yet. Send one to start the run.'));
@@ -92,7 +92,7 @@ export function renderTranscript(container, items, cache, inspect) {
       if (entry && updateItem(entry.node, item)) {
         entry.version = item.version;
       } else {
-        const node = renderItem(item, inspect);
+        const node = renderItem(item, inspect, images);
         if (entry) {
           // A rebuilt card stays open if the reader had opened it.
           if (entry.node instanceof HTMLDetailsElement && node instanceof HTMLDetailsElement) node.open = entry.node.open;
@@ -237,7 +237,7 @@ function renderReads(item) {
   return details;
 }
 
-function renderItem(item, inspect) {
+function renderItem(item, inspect, images) {
   switch (item.kind) {
     case 'earlier': {
       const button = el('button', 'load-earlier', item.loading ? 'Loading…' : `Show earlier messages (${item.count} more)`);
@@ -251,6 +251,7 @@ function renderItem(item, inspect) {
       return el('div', 'item answered', item.text);
     case 'user': {
       const node = speaker('user', 'You', el('div', 'body', item.text));
+      images?.(node, item.images);
       if (item.queued) {
         const label = el('span', 'message-delivery', deliveryLabel(item.queued));
         label.dataset.state = item.queued;

@@ -13,6 +13,8 @@
 <link rel="modulepreload" href="/ui/store.js">
 <link rel="modulepreload" href="/ui/view.js">
 <link rel="modulepreload" href="/ui/chat.js">
+<link rel="modulepreload" href="/ui/image-drafts.js">
+<link rel="modulepreload" href="/ui/attachments.js">
 <link rel="modulepreload" href="/ui/markdown.js">
 <link rel="modulepreload" href="/ui/review.js">
 <link rel="modulepreload" href="/ui/palette.js">
@@ -75,9 +77,13 @@
       <button type="button" class="button" id="continue-worktree" hidden>Continue in a worktree</button>
     </div>
     <form class="composer" id="composer">
+      <div id="image-drafts" class="image-drafts" aria-label="Image attachments" hidden></div>
+      <input id="image-files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
       <label class="visually-hidden" for="message">Message</label>
       <textarea id="message" rows="2" placeholder="Message bonsai — Ctrl/⌘+Enter to send"></textarea>
+      <p class="attachment-note" id="attachment-note" role="status" hidden></p>
       <div class="composer-actions">
+        <button type="button" class="button quiet attach-image" id="attach-image" aria-label="Attach images" title="Attach images (PNG, JPEG or WebP)">Attach</button>
         <span class="meta" id="composer-hint" role="status"></span>
         <button type="button" class="button quiet" id="stop" hidden>Stop</button>
         <button type="submit" class="button primary" id="send">Send</button>

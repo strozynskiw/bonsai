@@ -171,6 +171,22 @@ cmd_start() {
 
   seed_project "$root/project"
 
+  # Fixture-only catalog: image input is explicit, never inferred from the name.
+  mkdir -p "$root/bonsai/models"
+  cat > "$root/bonsai/models/verifier.toml" <<'TOML'
+[[targets]]
+connection = "openai-compatible"
+model = "mock-model"
+features = ["tool-call", "attachment"]
+pinned_fields = ["features"]
+
+[[targets]]
+connection = "openai-compatible"
+model = "mock-text-model"
+features = ["tool-call"]
+pinned_fields = ["features"]
+TOML
+
   start_mock "$root"
 
   launch_server "$root"

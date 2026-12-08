@@ -131,7 +131,7 @@ impl Answer {
 pub(crate) fn event_kind(event: &SessionEvent) -> &'static str {
     match event {
         SessionEvent::ResyncRequired => "reset",
-        SessionEvent::UserMessage(_) => "user_message",
+        SessionEvent::UserMessage(_) | SessionEvent::UserImageMessage { .. } => "user_message",
         SessionEvent::FollowUpMessage(_) => "followup_message",
         SessionEvent::FollowUpDelivered(_) => "user_message",
         SessionEvent::MessageDelivery { .. } => "message_delivery",
@@ -162,9 +162,14 @@ pub(crate) fn event(event: &SessionEvent) -> Value {
     let mut payload = match event {
         SessionEvent::ResyncRequired => json!({"resync_required":true}),
         SessionEvent::UserMessage(text) => json!({"text":text}),
+        SessionEvent::UserImageMessage { text, images } => json!({"text":text,"images":images}),
         SessionEvent::FollowUpMessage(message) => json!({"message":message}),
         SessionEvent::FollowUpDelivered(message) => {
-            json!({"text":message.text,"run_id":message.run_id,"request_id":message.request_id,"delivery":message.state})
+            let mut value = json!({"text":message.text,"run_id":message.run_id,"request_id":message.request_id,"delivery":message.state});
+            if !message.images.is_empty() {
+                value["images"] = json!(message.images);
+            }
+            value
         }
         SessionEvent::MessageDelivery {
             run_id,
@@ -218,7 +223,7 @@ pub(crate) fn snapshot(
     offset: usize,
     limit: usize,
 ) -> Value {
-    json!({"session_id":s.control.session_id.as_i64(),"run_id":s.control.run_id,"state":s.control.state,"mode":s.control.mode.as_str(),
+    json!({"session_id":s.control.session_id.as_i64(),"run_id":s.control.run_id,"state":s.control.state,"mode":s.control.mode.as_str(),"supports_images":s.control.supports_images,
         "failure":s.control.failure.as_ref().map(|_|"execution_failed"),"pending":s.control.pending.iter().map(interaction).collect::<Vec<_>>(),
         "watermark":s.watermark,"transcript":s.transcript.iter().skip(offset).take(limit).map(transcript_item).collect::<Vec<_>>(),"total":s.transcript.len(),"offset":offset,"attempt_start":s.attempt_start,"status":s.status,"queued_followups":s.queued_followups,
         "plan":s.plan,"todos":s.todos,"goal":s.goal,"goal_elapsed_ms":s.goal_elapsed_ms,"budget":s.budget,"usage":{"prompt_tokens":s.usage.0,"completion_tokens":s.usage.1,"cost_micros":s.usage.2}})
@@ -553,6 +558,7 @@ pub(crate) mod tests {
             run_id: "run-1".into(),
             request_id: "request-2".into(),
             text: "Include edge cases".into(),
+            images: Vec::new(),
             state,
         }
     }

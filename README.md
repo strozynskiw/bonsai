@@ -178,6 +178,12 @@ In either UI:
    For agents in isolated worktrees, choose **Merge**, **Keep branch**, or
    **Discard** when their work is finished.
 
+In a chat, use **Attach**, paste a screenshot, or drop images onto the
+composer. PNG, JPEG and WebP are supported with a vision model: up to four
+static images, 5 MiB each and 10 MiB per message. Click a sent thumbnail to
+open the original. Unsent attachments stay with their chat while you switch
+sessions; closing or reloading the page clears unsent drafts.
+
 ### Build and run the optimized GUI without installing
 
 After installing the prerequisites above, work from the Bonsai checkout.

@@ -80,16 +80,29 @@ pub(crate) fn entries() -> Vec<TranscriptItem> {
         TranscriptItem::UserMessage {
             text: "hello".into(),
         },
+        TranscriptItem::UserImageMessage {
+            text: "Inspect this".into(),
+            images: vec![ImageReference {
+                id: "a".repeat(64),
+                name: "screen.png".into(),
+                mime_type: "image/png".into(),
+                byte_len: 100,
+                width: 32,
+                height: 16,
+            }],
+        },
         TranscriptItem::FollowUpMessage(FollowUpMessage {
             run_id: "run-1".into(),
             request_id: "followup-1".into(),
             text: "Accepted follow-up".into(),
+            images: Vec::new(),
             state: FollowUpState::Delivered,
         }),
         TranscriptItem::FollowUpMessage(FollowUpMessage {
             run_id: "run-1".into(),
             request_id: "followup-2".into(),
             text: "Not delivered".into(),
+            images: Vec::new(),
             state: FollowUpState::Interrupted,
         }),
         TranscriptItem::QueuedUserMessage {

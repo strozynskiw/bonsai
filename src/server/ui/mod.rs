@@ -34,7 +34,7 @@ include!(concat!(env!("OUT_DIR"), "/ui-assets.rs"));
 /// Strict policy: own-origin scripts, styles and API calls only. No inline
 /// script, no framing, no form posts, no plugin content.
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
-                   img-src 'self' data:; connect-src 'self'; font-src 'self'; \
+                   img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; \
                    base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// Looks up an embedded asset by request path.

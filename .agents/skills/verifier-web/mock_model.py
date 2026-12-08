@@ -262,6 +262,12 @@ def plan(payload):
         return [{"content": f"w{i} "} for i in range(1500)], 0
     if re.search(r"\bslow\b", user):
         return [{"content": f"Slow reply {i + 1}/20. "} for i in range(20)], 0.5
+    latest = next((message for message in reversed(messages)
+                   if message.get("role") == "user" and not is_harness_note(text_of(message.get("content")))), {})
+    parts = latest.get("content")
+    images = sum(part.get("type") == "image_url" for part in parts if isinstance(part, dict)) if isinstance(parts, list) else 0
+    if images:
+        return [{"content": f"Received {images} image{'s' if images != 1 else ''}. The image content reached the mock provider."}], 0
     return [{"content": f"Mock reply: {words}"}], 0
 
 
@@ -272,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
         return
 
     def do_GET(self):
-        body = json.dumps({"data": [{"id": "mock-model"}]}).encode()
+        body = json.dumps({"data": [{"id": "mock-model"}, {"id": "mock-text-model"}]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))

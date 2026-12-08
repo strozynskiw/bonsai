@@ -1,8 +1,11 @@
 //! Experimental surface-neutral durable transcript contracts, not a public wire API.
 
 mod followup;
+mod images;
 pub mod inspection;
 pub use followup::{FollowUpMessage, FollowUpState};
+pub use images::ImageReference;
+pub(crate) use images::image_message_text;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -323,6 +326,10 @@ pub struct ExecutionGroup {
 pub enum TranscriptItem {
     UserMessage {
         text: String,
+    },
+    UserImageMessage {
+        text: String,
+        images: Vec<ImageReference>,
     },
     #[serde(rename = "followup_message")]
     FollowUpMessage(FollowUpMessage),
