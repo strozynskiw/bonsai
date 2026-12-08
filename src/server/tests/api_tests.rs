@@ -11,6 +11,57 @@ use serde_json::{Value, json};
 mod queue_tests;
 
 #[tokio::test]
+async fn embedded_ui_negotiates_gzip_without_compressing_the_api() {
+    use std::io::Read;
+    let h = HttpFixture::new().await;
+    let client = reqwest::Client::builder()
+        .no_gzip()
+        .no_brotli()
+        .build()
+        .unwrap();
+    let url = format!(
+        "{}/ui/app.js",
+        h.url.trim_end_matches("/api/experimental/v0")
+    );
+    let response = client
+        .get(&url)
+        .header("Accept-Encoding", "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-encoding"], "gzip");
+    assert_eq!(response.headers()["vary"], "Accept-Encoding");
+    assert!(response.headers().contains_key("content-security-policy"));
+    let tag = response.headers()["etag"].clone();
+    let bytes = response.bytes().await.unwrap();
+    let mut decoded = Vec::new();
+    flate2::read::GzDecoder::new(bytes.as_ref())
+        .read_to_end(&mut decoded)
+        .unwrap();
+    assert_eq!(decoded, crate::server::ui::find("/ui/app.js").unwrap().body);
+    let cached = client
+        .get(&url)
+        .header("Accept-Encoding", "gzip")
+        .header("If-None-Match", tag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+    assert!(cached.bytes().await.unwrap().is_empty());
+    let api = client
+        .get(format!("{}/sessions", h.url))
+        .bearer_auth(&h.token)
+        .header("Accept-Encoding", "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(api.status(), StatusCode::OK);
+    assert!(!api.headers().contains_key("content-encoding"));
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn failed_run_recovery_is_fenced_idempotent_and_works_after_resume() {
     for archived in [false, true] {
         let h = HttpFixture::new().await;

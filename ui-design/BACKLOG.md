@@ -43,7 +43,7 @@ Build, run and verify with the `verifier-web` skill
 | 22 | ~~[Mission control progress and verification](#22-mission-control-progress-and-verification)~~ (done) | server, ui | M | — |
 | 23 | ~~[Chat edit cards and Review navigation](#23-chat-edit-cards-and-review-navigation)~~ (done) | ui | S | — |
 | 24 | ~~[Consistent run errors and recovery](#24-consistent-run-errors-and-recovery)~~ (done) | server, ui | M | — |
-| 25 | [Restore the embedded asset budget](#25-restore-the-embedded-asset-budget) | build, server, ui | M | P1 |
+| 25 | ~~[Restore the embedded asset budget](#25-restore-the-embedded-asset-budget)~~ (done) | build, server, ui | M | — |
 
 ---
 
@@ -766,9 +766,22 @@ check groups pass, with formatting and strict Clippy clean.
 
 ## 25. Restore the embedded asset budget
 
-SPEC and issue #237 set a budget below 100 KB gzipped. The expanded application
-currently measures 105,837 bytes across 22 text assets when each is compressed
-with gzip level 9. Restore the budget without introducing a required frontend
-toolchain or removing the design's working features, preserve readable source
-and safe module imports, and enforce the budget in verification. Verify the
-served module graph and browser flows against the optimized embedded assets.
+**Done:** Cargo compiles the 22 embedded assets to 74,922 gzip bytes (243,458
+bytes uncompressed), below SPEC and issue #237's 100 KB budget. The Rust asset
+compiler removes JavaScript formatting and renames local bindings while
+preserving public properties, readable source and the module graph. Every
+profile embeds deterministic gzip copies without a separate frontend build.
+Missing or computed imports, malformed JavaScript and a gzip total of 100,000
+bytes or more fail the build.
+
+Static responses negotiate gzip or identity with quality values, representation
+ETags, `Vary: Accept-Encoding`, HEAD and conditional requests. API responses and
+event streams keep their existing behavior. CI checks both source and compiled
+modules, including compiler rejection cases and deterministic output.
+
+**Implemented and verified:** the actual optimized server passes desktop and
+390 px phone checks for multi-file edits and Review focus, saved review notes,
+plan document/board/graph views, settings, Mission control and failure recovery
+with a preserved draft and bottom composer. Browser diagnostics are clean.
+All 5,157 Rust tests and 25 Node check groups pass, with formatting and strict
+Clippy clean; the same Node groups also pass against Cargo's compiled assets.

@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
+      - uses: ./.github/actions/rust-stable
       - name: Test migration immutability guard
         run: bash scripts/test_check_migrations_immutable.sh
       - name: Verify released migrations are immutable
@@ -101,6 +102,7 @@ jobs:
             include_completions: false
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: ./.github/actions/rust-stable
       - name: Validate release verification key
         run: |
           test -n "${BONSAI_RELEASE_PUBLIC_KEY}"
@@ -256,6 +258,7 @@ jobs:
             bundles: appimage,deb
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: ./.github/actions/rust-stable
       - name: Validate updater signing key
         run: |
           test -n "${TAURI_SIGNING_PRIVATE_KEY}"

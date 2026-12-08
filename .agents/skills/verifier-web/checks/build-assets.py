@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Exercise Cargo's actual asset compiler against disposable source trees."""
+import gzip
+import os
+import random
+import string
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+compiler = str(Path(sys.argv[1]).resolve())
+
+
+def build(files, expected=None):
+    with tempfile.TemporaryDirectory(prefix="bonsai-ui-build-") as temporary:
+        root = Path(temporary)
+        assets = root / "src/server/ui/assets"
+        assets.mkdir(parents=True)
+        for name, content in files.items():
+            (assets / name).write_text(content)
+        output = root / "out"
+        output.mkdir()
+        result = subprocess.run([compiler], env={**os.environ, "CARGO_MANIFEST_DIR": str(root), "OUT_DIR": str(output)}, capture_output=True, text=True, timeout=30)
+        if expected is not None:
+            assert result.returncode != 0, f"Compiler accepted {expected}"
+            assert expected in result.stderr, result.stderr
+            return
+        assert result.returncode == 0, result.stderr
+        generated = {path.name: path.read_bytes() for path in (output / "ui").iterdir()}
+        for name, content in generated.items():
+            if name.endswith(".gz"):
+                assert gzip.decompress(content) == generated[name[:-3]]
+        return generated, (output / "ui-assets.rs").read_bytes()
+
+
+base = {
+    "index.html": '<script type="module" src="/ui/app.js"></script>',
+    "style.css": 'body { color: green }',
+    "app.js": '''import { sample } from './peer.js';
+import './peer.js';
+export { sample } from './peer.js';
+export * from './peer.js';
+export async function inspect() { return import('./peer.js'); }
+export async function inspectTemplate() { return import(`./peer.js`); }
+export const text = "import './missing.js'";
+export class Probe { #value = sample; read() { return this.#value; } }
+''',
+    "peer.js": 'export const sample = "<script>inert</script>";',
+}
+first = build(base)
+assert first == build(base), "Identical inputs must produce identical assets, gzip and validators"
+assert b'./peer.js' in first[0]['app.js']
+assert b'./missing.js' in first[0]['app.js'], "Strings that resemble imports must stay strings"
+build({**base, "app.js": "import './missing.js';"}, "imports missing JavaScript asset")
+build({**base, "app.js": "import '../outside.js';"}, "outside the UI")
+build({**base, "app.js": "export const broken = ;"}, "JavaScript parse errors")
+build({**base, "app.js": "export function load(name) { return import(name); }"}, "must name a literal module")
+build({**base, "app.js": "export function load(name) { return import(`./${name}.js`); }"}, "must name a literal module")
+build({name: content for name, content in base.items() if name != "index.html"}, "Missing required UI asset index.html")
+rng = random.Random(0)
+payload = ''.join(rng.choices(string.ascii_letters + string.digits, k=200_000))
+build({**base, "app.js": f'export const payload = "{payload}";'}, "budget is below 100000")
+print('ok   build-assets (determinism, import shapes, invalid input and size limit)')

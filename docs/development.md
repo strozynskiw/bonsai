@@ -7,7 +7,7 @@ companion and does not repeat all of it.
 
 ## Build, test, lint
 
-Stable Rust, edition 2024, no toolchain pin:
+Current stable Rust (1.98 or newer), edition 2024, no toolchain pin:
 
 ```sh
 cargo fmt --all
@@ -30,6 +30,23 @@ The desktop app is a separate crate in `desktop/` with its own lockfile;
 `rust.yml` lints and tests it on Linux. `cargo run -- ui` builds it and runs
 it on the current folder in one step, and `cargo run -- web` opens the same UI
 in a browser ([desktop.md](desktop.md#develop)).
+
+Cargo also compiles the browser assets: `build.rs` minifies local JavaScript
+bindings, validates literal module imports and embeds deterministic gzip copies.
+No Node.js, npm or separate frontend build is required to build or install
+Bonsai. Edit the readable modules in `src/server/ui/assets/` and rebuild in any
+profile. The build enforces the design's compressed asset budget below 100 KB.
+With Node.js 20+ and Python 3 installed, check both source and compiled modules:
+
+```sh
+bash .agents/skills/verifier-web/checks/run.sh
+bash .agents/skills/verifier-web/checks/compiled.sh
+```
+
+The compiled check discovers Cargo's actual output directory, exercises the
+asset compiler's rejection and determinism cases, and runs the same module
+checks on the bytes the app embeds. CI runs both checks and explicitly selects
+current stable Rust before Cargo work.
 
 Enable the pre-commit hook once per clone — it refuses a commit that edits an
 already-released migration (it does not run rustfmt or clippy):

@@ -1,0 +1,9 @@
+name: Current stable Rust
+description: Select the current stable compiler for source and asset builds
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        rustup toolchain install stable --profile minimal --component rustfmt,clippy
+        rustup override set stable

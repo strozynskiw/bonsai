@@ -111,8 +111,9 @@ When run from this checkout's build output, `bonsai ui` builds `desktop/`
 with the matching debug, release or fast profile and runs it in the foreground
 against that CLI (set `BONSAI_DESKTOP` to use another app instead). Installed
 copies use the installed app. The web UI's files live in
-`src/server/ui/assets/` and are embedded at compile time, so `cargo run`
-picks up changes to them. Source launches of the app also skip the
+`src/server/ui/assets/`. Cargo minifies and precompresses them at compile time
+in every profile, so `cargo run` picks up changes without Node.js or npm.
+Source launches of the app also skip the
 single-instance handoff. Otherwise a running installed Bonsai app would take
 over the launch and show the folder through its own, older CLI.
 

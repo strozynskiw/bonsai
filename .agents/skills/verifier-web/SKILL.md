@@ -5,8 +5,9 @@ description: Build, launch and drive the bonsai web UI (`bonsai web` / `bonsai s
 
 # verifier-web
 
-The web UI is plain ES modules in `src/server/ui/assets/`, embedded with
-`include_bytes!` (`src/server/ui/mod.rs`). Unit tests cover the server, the
+The web UI is plain ES modules in `src/server/ui/assets/`. Cargo's `build.rs`
+optimizes and precompresses them, then generates the embedded registry used by
+`src/server/ui/mod.rs`. Unit tests cover the server, the
 node checks cover the UI's pure modules, and neither proves the page works.
 The page has to be loaded and driven against a running server. This skill
 covers that loop:
@@ -28,6 +29,7 @@ Everything lives next to this file:
 2. **Check** the pure modules (a second or two):
    ```sh
    .agents/skills/verifier-web/checks/run.sh
+   bash .agents/skills/verifier-web/checks/compiled.sh
    ```
 3. **Start** a run. This builds the debug binary first, because assets are
    compiled in. A server started before an edit keeps serving the old files.
@@ -152,8 +154,11 @@ web UI. It starts its own `bonsai serve` per window through `BONSAI_BIN`.
 - **Rebuild and restart after every asset edit.** `include_bytes!` means the
   running server serves the files it was built with. `web.sh start` builds;
   `web.sh restart` does not, so run `cargo build` first.
-- **New asset file?** Add it to the table in `src/server/ui/mod.rs`, or the
-  import fails and the page loads blank.
+- **New asset file?** Cargo discovers JavaScript, CSS, HTML and SVG files in
+  the assets directory. Imports must name literal `./*.js` modules; the build
+  rejects missing imports and a gzip total of 100,000 bytes or more. Add new
+  initial modules to `index.html`'s module preloads too. Run `checks/compiled.sh`
+  to test the optimized modules, rather than only their readable sources.
 - **Browser dialogs block automation.** `window.confirm` and `alert` hang
   the pane's tools. Use the in-page dialog (`confirmInPage` in `app.js`).
 - **Keyboard shortcuts** (`j`, `k`, `g m`, `[`, `]`, ⌘K) only fire when focus

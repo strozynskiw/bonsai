@@ -158,3 +158,9 @@ tokio = { version = "1", features = ["test-util"] }
 # In-process fake MCP server for src/mcp/tests.rs (M5.2).
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-io"] }
 temp-env = { version = "0.3.6", features = ["async_closure"] }
+
+[build-dependencies]
+# Rust-only embedded UI optimization; Oxc requires Rust 1.98 or newer.
+anyhow = "1"
+flate2 = "1"
+oxc = { version = "0.162.0", default-features = false, features = ["minifier", "codegen", "ast_visit"] }

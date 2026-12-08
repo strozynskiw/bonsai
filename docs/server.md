@@ -70,6 +70,14 @@ These paths are outside `/api/experimental/v0` and grant no API access:
 | `GET /`, `GET /ui/*`, `GET /s/<id>[/review\|/plan]`, `GET /plans[/<id>]`, `GET /settings` | Embedded static assets, no token; Host policy applies; strict CSP (`script-src 'self'`, no framing). Session, review, plan, library and settings deep links serve the page itself |
 | `POST /ui/launch` | Trades the one-time code `bonsai web` put in the opened URL's fragment for the startup token. Own-origin `Origin` required; single use; expires after 120 s; `Cache-Control: no-store` |
 
+Cargo optimizes and precompresses the embedded assets without Node.js. The
+server negotiates gzip using `Accept-Encoding` quality values, with an identity
+fallback and 406 when neither representation is acceptable. GET and HEAD share
+the selected representation's headers and strong ETag; conditional requests can
+return 304. `Vary: Accept-Encoding` keeps identity and gzip caches separate.
+Only static UI responses use this path; API responses and event streams are
+unchanged. The build rejects an embedded gzip total of 100,000 bytes or more.
+
 The server's own origin is always an allowed Origin, so the page can call the
 API with the Bearer token it holds in memory; other origins still need
 `--allow-origin`.

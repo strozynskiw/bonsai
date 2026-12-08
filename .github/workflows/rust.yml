@@ -19,6 +19,7 @@ jobs:
     - uses: actions/checkout@v7.0.1
       with:
         fetch-depth: 0
+    - uses: ./.github/actions/rust-stable
     - name: Verify migrations are immutable
       run: |
         if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -46,6 +47,7 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
     - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/rust-stable
     - name: Install webview prerequisites
       if: runner.os == 'Linux'
       run: |
@@ -69,13 +71,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/rust-stable
     - uses: actions/setup-node@v7.2.0
       with:
         node-version: '26.14.0'
     - name: Check verifier shell syntax
-      run: bash -n .agents/skills/verifier-web/web.sh .agents/skills/verifier-web/checks/run.sh scripts/desktop.sh
+      run: bash -n .agents/skills/verifier-web/web.sh .agents/skills/verifier-web/checks/run.sh .agents/skills/verifier-web/checks/compiled.sh scripts/desktop.sh
     - name: Check UI modules
       run: .agents/skills/verifier-web/checks/run.sh
+    - name: Check compiled UI modules
+      run: bash .agents/skills/verifier-web/checks/compiled.sh
 
   # A macOS build of the CLI and the desktop app from master, for trying the
   # newest UI without a release: scripts/desktop.sh install --from-ci
@@ -88,6 +93,7 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
     - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/rust-stable
     - name: Cache the Tauri CLI
       id: tauri-cli
       uses: actions/cache@v6.1.0
@@ -126,6 +132,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/rust-stable
     - name: Install TUI test driver
       run: sudo apt-get update && sudo apt-get install -y tmux
     - name: Check verifier shell syntax

@@ -7,7 +7,7 @@ pub(crate) mod launch;
 use axum::{
     body::to_bytes,
     extract::{Request, State},
-    http::{HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -20,127 +20,16 @@ pub(crate) struct Asset {
     pub(crate) path: &'static str,
     pub(crate) content_type: &'static str,
     pub(crate) body: &'static [u8],
+    pub(crate) gzip: &'static [u8],
+    pub(crate) etag: &'static str,
+    pub(crate) gzip_etag: &'static str,
 }
 
-const HTML: &str = "text/html; charset=utf-8";
+#[cfg(test)]
 const JS: &str = "text/javascript; charset=utf-8";
-const CSS: &str = "text/css; charset=utf-8";
-const SVG: &str = "image/svg+xml";
 
-/// Every servable path. Anything else under the UI prefix is a 404; there is
-/// no filesystem lookup, so no traversal surface.
-pub(crate) const ASSETS: &[Asset] = &[
-    Asset {
-        path: "/",
-        content_type: HTML,
-        body: include_bytes!("assets/index.html"),
-    },
-    Asset {
-        path: "/ui/style.css",
-        content_type: CSS,
-        body: include_bytes!("assets/style.css"),
-    },
-    Asset {
-        path: "/ui/favicon.svg",
-        content_type: SVG,
-        body: include_bytes!("assets/favicon.svg"),
-    },
-    Asset {
-        path: "/ui/app.js",
-        content_type: JS,
-        body: include_bytes!("assets/app.js"),
-    },
-    Asset {
-        path: "/ui/api.js",
-        content_type: JS,
-        body: include_bytes!("assets/api.js"),
-    },
-    Asset {
-        path: "/ui/sse.js",
-        content_type: JS,
-        body: include_bytes!("assets/sse.js"),
-    },
-    Asset {
-        path: "/ui/store.js",
-        content_type: JS,
-        body: include_bytes!("assets/store.js"),
-    },
-    Asset {
-        path: "/ui/view.js",
-        content_type: JS,
-        body: include_bytes!("assets/view.js"),
-    },
-    Asset {
-        path: "/ui/chat.js",
-        content_type: JS,
-        body: include_bytes!("assets/chat.js"),
-    },
-    Asset {
-        path: "/ui/markdown.js",
-        content_type: JS,
-        body: include_bytes!("assets/markdown.js"),
-    },
-    Asset {
-        path: "/ui/review.js",
-        content_type: JS,
-        body: include_bytes!("assets/review.js"),
-    },
-    Asset {
-        path: "/ui/plan.js",
-        content_type: JS,
-        body: include_bytes!("assets/plan.js"),
-    },
-    Asset {
-        path: "/ui/plan-selection.js",
-        content_type: JS,
-        body: include_bytes!("assets/plan-selection.js"),
-    },
-    Asset {
-        path: "/ui/plan-graph.js",
-        content_type: JS,
-        body: include_bytes!("assets/plan-graph.js"),
-    },
-    Asset {
-        path: "/ui/settings.js",
-        content_type: JS,
-        body: include_bytes!("assets/settings.js"),
-    },
-    Asset {
-        path: "/ui/plans.js",
-        content_type: JS,
-        body: include_bytes!("assets/plans.js"),
-    },
-    Asset {
-        path: "/ui/palette.js",
-        content_type: JS,
-        body: include_bytes!("assets/palette.js"),
-    },
-    Asset {
-        path: "/ui/route.js",
-        content_type: JS,
-        body: include_bytes!("assets/route.js"),
-    },
-    Asset {
-        path: "/ui/mission.js",
-        content_type: JS,
-        body: include_bytes!("assets/mission.js"),
-    },
-    Asset {
-        path: "/ui/notify.js",
-        content_type: JS,
-        body: include_bytes!("assets/notify.js"),
-    },
-    Asset {
-        path: "/ui/inbox.js",
-        content_type: JS,
-        body: include_bytes!("assets/inbox.js"),
-    },
-    Asset {
-        path: "/ui/models.js",
-        content_type: JS,
-        body: include_bytes!("assets/models.js"),
-    },
-];
+// Cargo generates this registry from the optimized, validated source modules.
+include!(concat!(env!("OUT_DIR"), "/ui-assets.rs"));
 
 /// Strict policy: own-origin scripts, styles and API calls only. No inline
 /// script, no framing, no form posts, no plugin content.
@@ -198,16 +87,68 @@ fn is_page_route(path: &str) -> bool {
 /// Serves the asset for the request path with the UI security headers.
 #[cfg(test)]
 pub(crate) fn serve(method: &Method, path: &str) -> Response {
-    serve_conditional(method, path, None)
+    serve_conditional(method, path, &HeaderMap::new())
 }
 
-/// Strong validator for an embedded body: FNV-1a over its bytes. Assets are
-/// compiled in, so the tag changes exactly when a build changes the file.
-fn etag(body: &[u8]) -> String {
-    let hash = body.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    });
-    format!("\"{hash:016x}\"")
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Encoding {
+    Identity,
+    Gzip,
+    NotAcceptable,
+}
+
+/// A quality is an integer in thousandths; malformed preferences are disabled.
+fn quality(text: &str) -> u16 {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    if fraction.len() > 3 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+        return 0;
+    }
+    match whole {
+        "0" => fraction.parse::<u16>().unwrap_or(0) * 10_u16.pow(3 - fraction.len() as u32),
+        "1" if fraction.bytes().all(|byte| byte == b'0') => 1000,
+        _ => 0,
+    }
+}
+
+fn preferred_encoding(headers: &HeaderMap) -> Encoding {
+    let (mut gzip, mut identity, mut wildcard) = (None, None, None);
+    for header in headers.get_all(header::ACCEPT_ENCODING) {
+        let Ok(value) = header.to_str() else {
+            continue;
+        };
+        for token in value.split(',') {
+            let mut parts = token.split(';');
+            let name = parts.next().unwrap_or("").trim();
+            let q = parts
+                .find_map(|part| {
+                    let part = part.trim();
+                    let (name, value) = part.split_once('=').unwrap_or((part, ""));
+                    name.trim()
+                        .eq_ignore_ascii_case("q")
+                        .then(|| quality(value.trim()))
+                })
+                .unwrap_or(1000);
+            let slot = if name.eq_ignore_ascii_case("gzip") || name.eq_ignore_ascii_case("x-gzip") {
+                &mut gzip
+            } else if name.eq_ignore_ascii_case("identity") {
+                &mut identity
+            } else if name == "*" {
+                &mut wildcard
+            } else {
+                continue;
+            };
+            *slot = Some(slot.unwrap_or(0).max(q));
+        }
+    }
+    let gzip = gzip.or(wildcard).unwrap_or(0);
+    let identity = identity.unwrap_or(if wildcard == Some(0) { 0 } else { 1000 });
+    if gzip > 0 && gzip >= identity {
+        Encoding::Gzip
+    } else if identity > 0 {
+        Encoding::Identity
+    } else {
+        Encoding::NotAcceptable
+    }
 }
 
 /// True when an `If-None-Match` header names `tag` (or is `*`).
@@ -226,7 +167,7 @@ fn matches_etag(if_none_match: Option<&HeaderValue>, tag: &str) -> bool {
 pub(crate) fn serve_conditional(
     method: &Method,
     path: &str,
-    if_none_match: Option<&HeaderValue>,
+    request_headers: &HeaderMap,
 ) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
@@ -235,18 +176,37 @@ pub(crate) fn serve_conditional(
     let Some(asset) = find(path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let tag = etag(asset.body);
-    let mut response = if matches_etag(if_none_match, &tag) {
+    let encoding = preferred_encoding(request_headers);
+    let (body, tag) = match encoding {
+        Encoding::Identity => (asset.body, asset.etag),
+        Encoding::Gzip => (asset.gzip, asset.gzip_etag),
+        Encoding::NotAcceptable => {
+            let mut response = StatusCode::NOT_ACCEPTABLE.into_response();
+            response
+                .headers_mut()
+                .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+            return response;
+        }
+    };
+    let mut response = if matches_etag(request_headers.get(header::IF_NONE_MATCH), tag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else if method == Method::HEAD {
         StatusCode::OK.into_response()
     } else {
-        asset.body.into_response()
+        body.into_response()
     };
     let headers = response.headers_mut();
-    if let Ok(value) = HeaderValue::from_str(&tag) {
-        headers.insert(header::ETAG, value);
+    headers.insert(header::ETAG, HeaderValue::from_static(tag));
+    headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    if encoding == Encoding::Gzip {
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
     }
+    if response.status() != StatusCode::NOT_MODIFIED {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
+    }
+    let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static(asset.content_type),
@@ -277,11 +237,7 @@ pub(crate) async fn route(State(api): State<Api>, req: Request, next: Next) -> R
     let mut response = if path == LAUNCH_PATH {
         redeem(&api, req).await
     } else {
-        serve_conditional(
-            req.method(),
-            &path,
-            req.headers().get(header::IF_NONE_MATCH),
-        )
+        serve_conditional(req.method(), &path, req.headers())
     };
     response.headers_mut().insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -332,6 +288,117 @@ async fn redeem(api: &Api, req: Request) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_gzip_matches_the_optimized_assets_and_fits_the_budget() {
+        use std::io::Read;
+        let total: usize = ASSETS.iter().map(|asset| asset.gzip.len()).sum();
+        assert!(total < 100_000, "embedded UI is {total} gzip bytes");
+        for asset in ASSETS {
+            let mut decoded = Vec::new();
+            flate2::read::GzDecoder::new(asset.gzip)
+                .read_to_end(&mut decoded)
+                .unwrap();
+            assert_eq!(decoded, asset.body, "{}", asset.path);
+        }
+    }
+
+    #[test]
+    fn encoding_negotiation_honors_quality_exclusions_and_wildcards() {
+        for (value, expected) in [
+            ("", Encoding::Identity),
+            ("br", Encoding::Identity),
+            ("gzip", Encoding::Gzip),
+            ("x-gzip", Encoding::Gzip),
+            ("GZip;Q=1.000", Encoding::Gzip),
+            ("gzip;q=0", Encoding::Identity),
+            ("gzip;q=0,*;q=1", Encoding::Identity),
+            ("gzip;q=0.5", Encoding::Identity),
+            ("identity;q=0,gzip;q=0.5", Encoding::Gzip),
+            ("identity;q=0.5,gzip;q=0.9", Encoding::Gzip),
+            ("*;q=0", Encoding::NotAcceptable),
+            ("*;q=0,gzip", Encoding::Gzip),
+            ("identity;q=0", Encoding::NotAcceptable),
+            ("gzip;q=wrong", Encoding::Identity),
+            ("gzip;q", Encoding::Identity),
+            ("gzip;q=1.1", Encoding::Identity),
+            ("gzip;q=0.9999", Encoding::Identity),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(value));
+            assert_eq!(preferred_encoding(&headers), expected, "{value}");
+        }
+        let mut repeated = HeaderMap::new();
+        repeated.append(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity;q=0"),
+        );
+        repeated.append(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip;q=0.4"),
+        );
+        assert_eq!(preferred_encoding(&repeated), Encoding::Gzip);
+    }
+
+    #[tokio::test]
+    async fn gzip_get_head_and_cache_validation_use_the_selected_representation() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        let asset = find("/ui/app.js").unwrap();
+        let get = serve_conditional(&Method::GET, asset.path, &headers);
+        assert_eq!(get.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(get.headers()[header::VARY], "Accept-Encoding");
+        assert_eq!(get.headers()[header::ETAG], asset.gzip_etag);
+        assert_eq!(
+            get.headers()[header::CONTENT_LENGTH],
+            asset.gzip.len().to_string()
+        );
+        assert_eq!(
+            to_bytes(get.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .as_ref(),
+            asset.gzip
+        );
+        let head = serve_conditional(&Method::HEAD, asset.path, &headers);
+        assert_eq!(
+            head.headers()[header::CONTENT_LENGTH],
+            asset.gzip.len().to_string()
+        );
+        assert_eq!(head.headers()[header::CONTENT_ENCODING], "gzip");
+        assert!(
+            to_bytes(head.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // An identity validator cannot validate the distinct gzip bytes.
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static(asset.etag));
+        assert_eq!(
+            serve_conditional(&Method::GET, asset.path, &headers).status(),
+            StatusCode::OK
+        );
+        headers.insert(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_static(asset.gzip_etag),
+        );
+        let cached = serve_conditional(&Method::GET, asset.path, &headers);
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(cached.headers()[header::VARY], "Accept-Encoding");
+        assert!(
+            to_bytes(cached.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip;q=0,identity;q=0"),
+        );
+        let refused = serve_conditional(&Method::GET, asset.path, &headers);
+        assert_eq!(refused.status(), StatusCode::NOT_ACCEPTABLE);
+        assert_eq!(refused.headers()[header::VARY], "Accept-Encoding");
+    }
 
     #[test]
     fn every_asset_path_is_a_ui_path_and_unique() {
@@ -406,7 +473,9 @@ mod tests {
         let first = serve(&Method::GET, "/ui/app.js");
         assert_eq!(first.status(), StatusCode::OK);
         let tag = first.headers()[header::ETAG].clone();
-        let again = serve_conditional(&Method::GET, "/ui/app.js", Some(&tag));
+        let mut headers = HeaderMap::new();
+        headers.insert(header::IF_NONE_MATCH, tag.clone());
+        let again = serve_conditional(&Method::GET, "/ui/app.js", &headers);
         assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
         assert_eq!(again.headers()[header::ETAG], tag);
         assert!(
@@ -415,8 +484,9 @@ mod tests {
                 .contains_key(header::CONTENT_SECURITY_POLICY)
         );
         let stale = HeaderValue::from_static("\"0000000000000000\"");
+        headers.insert(header::IF_NONE_MATCH, stale);
         assert_eq!(
-            serve_conditional(&Method::GET, "/ui/app.js", Some(&stale)).status(),
+            serve_conditional(&Method::GET, "/ui/app.js", &headers).status(),
             StatusCode::OK
         );
         // Each file has its own validator.
@@ -470,37 +540,18 @@ mod tests {
         }
     }
 
-    /// Relative module specifiers in `text`: static (`… from './x.js'`,
-    /// multi-line or not), side-effect (`import './x.js'`) and dynamic
-    /// (`import('./x.js')`).
-    fn relative_imports(text: &str) -> Vec<&str> {
-        let mut found = Vec::new();
-        for prefix in ["from ", "import ", "import("] {
-            for (at, _) in text.match_indices(prefix) {
-                let rest = &text[at + prefix.len()..];
-                let Some(quote) = rest.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
-                    continue;
-                };
-                let rest = &rest[1..];
-                let Some(end) = rest.find(quote) else {
-                    continue;
-                };
-                let specifier = &rest[..end];
-                if specifier.starts_with("./") || specifier.starts_with("../") {
-                    found.push(specifier);
-                }
-            }
-        }
-        found
-    }
-
     #[test]
-    fn relative_imports_cover_every_import_shape() {
-        let text = "import { a,\n  b } from './one.js';\nimport './two.js';\nconst m = await import(\"./three.js\");\nconst s = 'from here';";
+    fn generated_graph_covers_every_embedded_module() {
         assert_eq!(
-            relative_imports(text),
-            vec!["./one.js", "./two.js", "./three.js"]
+            MODULE_IMPORTS.len(),
+            ASSETS
+                .iter()
+                .filter(|asset| asset.content_type == JS)
+                .count()
         );
+        for (path, _) in MODULE_IMPORTS {
+            assert_eq!(find(path).unwrap().content_type, JS);
+        }
     }
 
     /// The module graph the page loads: every import of every embedded
@@ -517,13 +568,11 @@ mod tests {
             .filter(|path| path.ends_with(".js"))
             .map(str::to_owned)
             .collect();
-        for asset in ASSETS.iter().filter(|a| a.content_type == JS) {
-            let text = std::str::from_utf8(asset.body).unwrap();
-            for specifier in relative_imports(text) {
+        for (from, imports) in MODULE_IMPORTS {
+            for specifier in *imports {
                 assert!(
                     specifier.starts_with("./"),
-                    "{} imports {specifier} outside the UI",
-                    asset.path
+                    "{from} imports {specifier} outside the UI"
                 );
                 entries.push(format!("/ui/{}", &specifier[2..]));
             }

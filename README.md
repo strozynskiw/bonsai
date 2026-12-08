@@ -86,7 +86,7 @@ From a Bonsai checkout with the prerequisites below installed:
 This is the source-install workflow for macOS and Linux. It builds and
 installs **both products in release mode**, ready to use from any project.
 
-**1. Install build prerequisites.** You need current stable Rust/Cargo,
+**1. Install build prerequisites.** You need current stable Rust/Cargo (Rust 1.98+),
 Git, and a C compiler/linker. There is no separate Node.js or npm build step.
 Install Rust with [rustup](https://rustup.rs/) if Cargo is not available yet.
 
@@ -317,6 +317,9 @@ For an optimized desktop app and agent installation, use the [UI guide](#ui).
 Requires current stable Rust/Cargo, Git, and a C compiler/linker (on macOS,
 install the Xcode Command Line Tools with `xcode-select --install`). The web
 UI is embedded in the Rust binary; it needs no Node.js or frontend build step.
+Cargo automatically minifies the JavaScript and embeds precompressed assets in
+every profile. Source modules stay readable in `src/server/ui/assets/`. Use
+current stable Rust (the asset compiler requires Rust 1.98 or newer).
 
 ```sh
 git clone https://github.com/strozynskiw/bonsai.git
@@ -371,6 +374,7 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --locked
 .agents/skills/verifier-web/checks/run.sh   # UI module checks; Node.js 20+
+bash .agents/skills/verifier-web/checks/compiled.sh # same checks on Cargo's optimized modules
 ```
 
 See the [development guide](docs/development.md) for
