@@ -164,6 +164,34 @@ impl SessionSink {
         self.generation
     }
 
+    /// Selection fence for a loaded runtime and its current published state.
+    pub(crate) fn checkpoint_revision(&self) -> String {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        format!("{}:{}", self.generation, state.sequence)
+    }
+
+    /// Replace history under the publication fence, invalidating all replay
+    /// before the restore and asking existing subscribers to resnapshot.
+    pub(crate) fn rewound(&self, transcript: Vec<TranscriptItem>) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.recorder.take();
+        state.prefix = transcript;
+        state.followups = None;
+        state.inspections.clear();
+        state.activity = None;
+        state.emit(&self.events, SessionEvent::ResyncRequired);
+        // The boundary itself must never replay as an ordinary event frame.
+        // Even a cursor immediately before it must obtain a fresh snapshot.
+        state.replay.clear();
+        state.replay_bytes = 0;
+    }
+
     /// Compact live progress for the board, without materializing a transcript.
     pub(crate) fn activity(&self) -> Option<String> {
         self.state

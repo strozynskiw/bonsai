@@ -92,9 +92,10 @@ and fire only while the tab is hidden. There are no credential fields.
 On Unix, foreground text/image prompts and selected plan comments save the
 same ten retained turn checkpoints as the TUI and headless surfaces. They
 record the prior conversation, transcript boundary and observed file journal
-in the session's actual execution worktree. This prepares browser recovery;
-there are no checkpoint-selection, rewind or fork endpoints yet. Recovery
-continues to use the existing workspace/trust and conflicting-edit guards.
+in the session's actual execution worktree. The checkpoint and rewind endpoints
+below support recovery clients; browser controls and isolated forks are tracked
+in UI backlog task 16. Recovery uses the existing workspace/trust and
+conflicting-edit guards.
 
 ## Parallel agents
 
@@ -169,6 +170,8 @@ correlated to session/run/prompt and consumed once by the engine.
 
 | Method | Relative path | Body / behavior |
 | --- | --- | --- |
+| GET | `/sessions/{id}/checkpoints` | Unix; session `read`; up to ten newest `{id,prompt,transcript_position,code_state}` summaries plus `{session_id,revision,ready,reason}`. Never loads an agent or decodes context/file payloads. An unloaded session has `revision:null`, `ready:false`, `reason:"resume_required"`; a running foreground/child process, active goal lease or pending interaction gives `session_busy`; failed persistence gives `recovery_required`. `code_state` is `resume_required`, `pending_journal`, `different_worktree` or `check_on_restore`. The last is provisional: actual file postimages, saved trust and journal coverage are checked on restore |
+| POST | `/sessions/{id}/rewind` | Unix; session `control`; `{request_id,checkpoint_id,revision,mode:"code"\|"conversation"\|"both"}` → `{session_id,checkpoint_id,mode,state:"rewound"}`. Requires an idle loaded owner and the exact opaque revision from the listing. Refuses queued starts, active work/children/prompts, stale selections, missing checkpoints, and overlapping edits. Code restoration requires the operator's currently saved workspace trust. Successful duplicates return the original receipt even after unload; they never execute another restore |
 | GET | `/about` | workspace-wide `read` only; `{version, api_version, workspace:{name,path,trust,session_count,last_activity_ms}, limits:{agents,loaded,daily_cost_micros,idle_policy}}`. Trust is `trusted` or `restricted`, read from the persisted workspace-trust namespace. `daily_cost_micros: null` means no global daily cap; `idle_policy: "on_demand"` means idle agents make room when a slot is needed. This is read-only and never loads an agent; it reports only the canonical workspace, not other projects in the database. Session-scoped tokens cannot read it |
 | GET | `/plans?offset=0&limit=50` | workspace-wide `read`; canonical-workspace saved plan summaries, newest first; limit 1–100; `{plans:[{id,title,branch,source_session_id,status,execution_session_id,saved_at_ms,updated_at_ms,section_count,task_count}],next_offset}`. `status` is `draft` or `started`; `next_offset` is `null` at the end |
 | GET | `/plans/{id}` | workspace-wide `read`; `{summary,plan}` containing the frozen saved document; foreign-workspace and missing IDs return 404 `not_found` |
@@ -313,6 +316,25 @@ to replayed conversation history. Retrying an uncertain HTTP response uses its
 original request ID; a newly acknowledged Send uses a new one.
 
 ### Recovery
+
+Checkpoint rewind is an explicit idle operation. `conversation` drops the
+selected prompt and later conversation while preserving files; `code` restores
+the observed file changes and keeps conversation history; `both` does both.
+Usage, verification history, goals, plans and todos are not rolled back. Code
+recovery leaves the Git index and unrelated edits alone and refuses unavailable
+journals, unsafe paths or conflicting postimages. It cannot promise recovery of
+arbitrary external effects. Read evidence is invalidated before further work.
+
+A successful rewind replaces the live transcript, clears obsolete event replay,
+and tells connected SSE clients to resnapshot. Old event cursors cannot replay
+removed messages. Return to the checkpoint listing after `checkpoint_changed`,
+`checkpoint_not_found`, `session_busy`, `workspace_untrusted` or
+`rewind_conflict`; a new reviewed selection uses a new request ID. Never create
+a new ID automatically after a lost response: retry the identical request to
+read its durable receipt. `recovery_required` means a failed commit may have
+changed files; the loaded runtime blocks execution and automatic unloading.
+Stop the server and reconcile the files and saved state through local recovery
+before resuming; restarting alone does not reconcile a failed file/state commit.
 
 The console's Retry sends a continuation as a new message with
 `retry: {after_run_id: <the snapshot's run_id>}`. Resume an archived session

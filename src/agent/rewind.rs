@@ -74,6 +74,11 @@ impl Agent {
     }
 
     pub(crate) async fn invalidate_after_code_rewind(&mut self) {
+        self.clear_rewind_read_state().await;
+        self.push_harness_note("The operator rewound workspace files. Re-read files before relying on earlier observations or verification.");
+    }
+
+    async fn clear_rewind_read_state(&mut self) {
         self.rewind.active = None;
         self.read_tracker.clear().await;
         self.read_evidence.inspection_events.clear();
@@ -81,7 +86,6 @@ impl Agent {
         self.read_evidence.delegated_read_evidence.clear();
         self.read_evidence.delegated_overlap_advised.clear();
         self.refresh_stale_read_advisory();
-        self.push_harness_note("The operator rewound workspace files. Re-read files before relying on earlier observations or verification.");
     }
 
     pub(crate) async fn restore_checkpoint_conversation(
@@ -97,5 +101,7 @@ impl Agent {
         self.restore_context_messages_with_ids_inner(checkpoint.messages, checkpoint.ids);
         self.refresh_system_context_message();
         self.rebuild_recalled_memory_from_messages();
+        self.clear_rewind_read_state().await;
+        self.push_harness_note("The operator rewound the conversation. Re-read files before relying on earlier observations or verification.");
     }
 }

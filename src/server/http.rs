@@ -1618,6 +1618,18 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
     if parts.len() == 3 && parts[2] == "worktree" && method == Method::GET {
         return worktree_preview(api, sid).await;
     }
+    #[cfg(unix)]
+    if parts.len() == 3 && parts[2] == "checkpoints" && method == Method::GET {
+        let listing = if let Some(controller) = api.0.pool.get(sid) {
+            controller.checkpoints(sid).await
+        } else {
+            super::controller::CheckpointList::read(&api.0.storage, sid, None).await
+        }
+        .map_err(|_| Failure::internal())?;
+        return Ok(response(
+            serde_json::to_value(listing).map_err(|_| Failure::internal())?,
+        ));
+    }
     if parts.len() == 3 && parts[2] == "export" && method == Method::GET {
         return export(api, sid, &summary, query.as_deref()).await;
     }
@@ -1696,13 +1708,60 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
     }
     let _lock = api.0.mutations.lock().await;
     authorize(api, id, scope, Some(session)).await?;
-    reject_queued(api, sid).await?;
+    if parts.get(2) != Some(&"rewind") {
+        reject_queued(api, sid).await?;
+    }
     // Admission observes the latest ceiling; Stop and prompt answers remain
     // available even if an unrelated agent's policy storage needs recovery.
     if matches!(parts.as_slice(), [_, _, "messages" | "start" | "resume"]) {
         refresh_policy(api).await?;
     }
     match parts.as_slice() {
+        #[cfg(unix)]
+        [_, _, "rewind"] => {
+            let input: super::controller::RewindRequest = body(req).await?;
+            request_id(&input.request_id)?;
+            if input.checkpoint_id <= 0 || input.revision.is_empty() || input.revision.len() > 128 {
+                return Err(Failure(StatusCode::BAD_REQUEST, "invalid_checkpoint"));
+            }
+            let content =
+                serde_json::to_string(&(input.checkpoint_id, &input.revision, input.mode))
+                    .map_err(|_| Failure::internal())?;
+            if let Some(result) = prior(api, "rewind", session, &input.request_id, &content).await?
+            {
+                return Ok(response(result));
+            }
+            reject_queued(api, sid).await?;
+            admit(api, id, "rewind", session, &input.request_id, &content).await?;
+            authorize(api, id, "control", Some(session)).await?;
+            loaded(api, sid)?
+                .rewind(sid, &input)
+                .await
+                .map_err(|error| {
+                    use super::controller::RewindError;
+                    match error {
+                        RewindError::ResumeRequired => {
+                            Failure(StatusCode::CONFLICT, "resume_required")
+                        }
+                        RewindError::Busy => Failure(StatusCode::CONFLICT, "session_busy"),
+                        RewindError::Changed => Failure(StatusCode::CONFLICT, "checkpoint_changed"),
+                        RewindError::NotFound => {
+                            Failure(StatusCode::NOT_FOUND, "checkpoint_not_found")
+                        }
+                        RewindError::Conflict => Failure(StatusCode::CONFLICT, "rewind_conflict"),
+                        RewindError::RecoveryRequired => {
+                            Failure(StatusCode::CONFLICT, "recovery_required")
+                        }
+                        RewindError::TrustRequired => {
+                            Failure(StatusCode::FORBIDDEN, "workspace_untrusted")
+                        }
+                        RewindError::Internal(_) => Failure::internal(),
+                    }
+                })?;
+            let result = json!({"session_id": session, "checkpoint_id": input.checkpoint_id, "mode": input.mode, "state":"rewound"});
+            finish(api, "rewind", session, &input.request_id, &result).await?;
+            Ok(response(result))
+        }
         [_, _, "model"] => {
             let input: ModelMutation = body(req).await?;
             request_id(&input.request_id)?;
@@ -2509,6 +2568,18 @@ mod contract_tests {
         assert_eq!((save.request_id.as_str(), save.revision), ("request-4", 1));
         let comment: PlanCommentRequest =
             serde_json::from_value(fixture["requests"]["plan_comment"].clone()).unwrap();
+        #[cfg(unix)]
+        {
+            let rewind: super::super::controller::RewindRequest =
+                serde_json::from_value(fixture["requests"]["rewind"].clone()).unwrap();
+            assert_eq!(rewind.checkpoint_id, 1);
+            assert_eq!(rewind.mode, crate::recovery::rewind::RewindMode::Both);
+            let mut invalid = fixture["requests"]["rewind"].clone();
+            invalid["workspace"] = json!("/outside");
+            assert!(
+                serde_json::from_value::<super::super::controller::RewindRequest>(invalid).is_err()
+            );
+        }
         assert_eq!(comment.request_id, "request-5");
         assert!(comment.comment.is_valid());
         let saved: crate::plan::PlanDoc =

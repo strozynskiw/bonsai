@@ -14,7 +14,35 @@ pub(crate) struct TurnCheckpoint {
     pub(crate) workspace_journal: Option<WorkspaceJournal>,
 }
 
+/// Bounded checkpoint metadata; listing never decodes conversation or file bytes.
+#[derive(Debug)]
+pub(crate) struct TurnCheckpointSummary {
+    pub(crate) id: i64,
+    pub(crate) prompt: String,
+    pub(crate) workspace: PathBuf,
+    pub(crate) transcript_position: usize,
+    pub(crate) journal_ready: bool,
+}
+
 impl Storage {
+    /// List retained checkpoint labels and eligibility metadata, newest first.
+    ///
+    /// # Errors
+    /// Fails if storage or a persisted position is invalid.
+    pub(crate) async fn turn_checkpoint_summaries(
+        &self,
+        session: SessionId,
+    ) -> Result<Vec<TurnCheckpointSummary>> {
+        sqlx::query("SELECT id, prompt, workspace, transcript_position, workspace_journal IS NOT NULL AS journal_ready FROM turn_checkpoints WHERE session_id = ? ORDER BY id DESC LIMIT ?")
+            .bind(session.as_i64()).bind(RETAINED_CHECKPOINTS).fetch_all(&self.pool).await?
+            .into_iter().map(|row| Ok(TurnCheckpointSummary {
+                id: row.try_get("id")?, prompt: row.try_get("prompt")?,
+                workspace: PathBuf::from(row.try_get::<String, _>("workspace")?),
+                transcript_position: usize::try_from(row.try_get::<i64, _>("transcript_position")?)?,
+                journal_ready: row.try_get("journal_ready")?,
+            })).collect()
+    }
+
     pub(crate) async fn begin_turn_checkpoint(
         &self,
         session: SessionId,

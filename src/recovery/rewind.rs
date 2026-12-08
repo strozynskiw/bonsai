@@ -14,12 +14,23 @@ use crate::agent::ContextMessageSnapshot;
 use crate::protocol::{CommandOutputKind, TranscriptItem};
 use crate::storage::{SessionId, Storage};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum RewindMode {
     Code,
     Conversation,
     Both,
 }
+
+/// A failed commit may already have changed files; callers must stop execution
+/// until local recovery reconciles durable state and the working tree.
+#[derive(Debug, thiserror::Error)]
+#[error("Rewind may have restored code but could not commit its session state")]
+pub(crate) struct RewindCommitFailure;
+
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+struct RewindOperationFailure(anyhow::Error);
 
 impl RewindMode {
     pub(crate) fn parse(text: &str) -> Option<Self> {
@@ -101,8 +112,18 @@ pub(crate) async fn rewind_session(
             .collect::<Result<Vec<_>>>()?;
         let plan = WorkspaceJournal::range_rollback(&journals)?;
         let lock = storage.acquire_workspace_write_lock(root, session).await?;
-        let restored = lock.run_while_held(plan.apply(root)).await;
-        lock.release().await?;
+        let restored = lock
+            .run_while_held(async {
+                plan.apply(root)
+                    .await
+                    .map_err(|error| RewindOperationFailure(error).into())
+            })
+            .await
+            .map_err(|error| match error.downcast::<RewindOperationFailure>() {
+                Ok(error) => error.0,
+                Err(error) => error.context(RewindCommitFailure),
+            });
+        lock.release().await.context(RewindCommitFailure)?;
         Some(restored?)
     } else {
         None
@@ -119,13 +140,16 @@ pub(crate) async fn rewind_session(
         kind: CommandOutputKind::Status,
         text: message.clone(),
     });
-    storage.save_rewound_session(session, id, &transcript, conversation.as_ref()).await.map_err(|error| {
-        if restored_paths.is_some_and(|paths| paths > 0) {
-            error.context("Code was restored, but the transcript could not be saved. Rewind can be retried.")
-        } else {
-            error
-        }
-    })?;
+    storage
+        .save_rewound_session(session, id, &transcript, conversation.as_ref())
+        .await
+        .map_err(|error| {
+            if restored_paths.is_some_and(|paths| paths > 0) {
+                error.context(RewindCommitFailure)
+            } else {
+                error
+            }
+        })?;
     Ok(RewoundSession {
         transcript,
         conversation,
@@ -528,12 +552,14 @@ impl WorkspaceRollback<'_> {
             .arg(patch)
             .stdin(Stdio::null())
             .output()
-            .await?;
+            .await
+            .context(RewindCommitFailure)?;
         if !output.status.success() {
-            bail!(
+            return Err(anyhow::anyhow!(
                 "Rewind patch could not be applied: {}",
                 String::from_utf8_lossy(&output.stderr)
-            );
+            )
+            .context(RewindCommitFailure));
         }
         Ok(pending)
     }
@@ -541,6 +567,7 @@ impl WorkspaceRollback<'_> {
 
 fn rewind_git(root: &Path) -> tokio::process::Command {
     let mut command = crate::util::git::async_inspection_command(root);
+    command.kill_on_drop(true);
     for key in [
         "GIT_DIR",
         "GIT_WORK_TREE",

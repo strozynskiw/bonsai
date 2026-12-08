@@ -578,9 +578,12 @@ checkpoints as the TUI and headless surfaces, before text/image prompts and
 plan comments. Each checkpoint keeps the prior model context, absolute
 transcript position and observed file journal in the agent's execution root.
 Positions include archived rows and pending text without copying the transcript;
-image-only prompts have a visible label. Remaining work includes the read/restore
-API, ownership/idempotency and stale state guards, conversation/code/both picker,
-stream resync, and isolated forks.
+image-only prompts have a visible label. The checkpoint/rewind API now adds
+metadata-only listing, owner/idle checks, revision fencing, durable duplicate
+receipts, fresh saved trust checks, and stream resync. A failed file/state
+commit blocks execution and automatic unloading until local recovery; a
+server restart alone does not reconcile it. Remaining work includes the
+conversation/code/both picker, browser recovery/error copy, and isolated forks.
 
 **Verified so far:** a real optimized browser session creates a file through an
 advertised Allow once decision. After stopping that isolated server, the
@@ -589,8 +592,14 @@ and conversation. The dirty starting file, a later unrelated user file, and
 the Git index remain unchanged. Unit/API coverage exercises resume, duplicate
 receipts, interruption, buffered transcript boundaries, image prefixes and
 selected plan comments.
-All 23 checkpoint-focused tests, all 5,195 Rust tests and all 32 UI check
-groups pass; formatting and strict Clippy are clean.
+Live API/browser verification also restores code and conversation without a
+model call, refreshes the open transcript, and preserves the focused draft,
+usage totals, dirty baseline, unrelated edits and index. Eleven rewind-focused
+API/recovery/surface tests pass, including stale runtime revisions, foreign
+checkpoints, revoked trust, conflicting edits, metadata-only listing, replay
+reset, duplicate receipts and a failed commit that blocks further execution.
+All 5,201 Rust tests and all 32 UI check groups pass, including the optimized
+embedded modules; formatting and strict Clippy are clean.
 
 **Why:** SPEC gap G8, issues #9 and #34. TUI/headless rewind exists (#238),
 but the browser has no selection or restore flow. Forking would also let a

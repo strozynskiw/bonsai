@@ -13,6 +13,11 @@ use crate::output::{OutputSink, SharedSink};
 use crate::runtime::{RuntimeBuildRequest, RuntimeBuilder, RuntimeCore, SurfaceKind};
 use crate::storage::{SessionId, SessionRunSelection, Storage};
 
+#[cfg(unix)]
+mod rewind;
+#[cfg(unix)]
+pub(crate) use rewind::{CheckpointList, RewindError, RewindRequest};
+
 /// Operator-owned construction. Requests cannot change workspace or authority.
 #[async_trait]
 pub(crate) trait SessionFactory: Send + Sync {
@@ -1351,7 +1356,7 @@ impl Controller {
     }
 
     /// True while the loaded session or any of its children still runs, or
-    /// a prompt waits on it.
+    /// a prompt waits on it, or it requires recovery.
     pub(crate) async fn is_busy(&self) -> bool {
         self.ensure_idle().await.is_err()
     }
@@ -1360,6 +1365,10 @@ impl Controller {
         {
             let state = self.state.lock().await;
             if let Some(loaded) = &state.loaded {
+                anyhow::ensure!(
+                    loaded.control.lock().await.failure.is_none(),
+                    "Session requires recovery before it can be unloaded"
+                );
                 anyhow::ensure!(
                     loaded.worker.as_ref().is_none_or(|w| w.is_finished()),
                     "Session is busy"
