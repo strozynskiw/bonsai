@@ -1,0 +1,111 @@
+// Responsive side panels (SPEC §5.2). The same live nodes move into a native
+// modal on narrow screens and return to their original place when it closes.
+
+/** A drawer cannot outlive its session/view or replace an inline panel. */
+export function panelState(previous, view, narrow) {
+  const key = `${view.surface}:${view.sessionId ?? ''}`;
+  const sessions = narrow.sessions && !['connect', 'home'].includes(view.surface);
+  const context = narrow.context && view.surface === 'console' && view.sessionId != null;
+  const available = { sessions, context };
+  return { key, ...available,
+    active: previous?.key === key && available[previous.active] === true ? previous.active : null };
+}
+
+export class ResponsivePanels {
+  constructor({ dialog, title, host, close, panels, buttons, filter }) {
+    Object.assign(this, { dialog, title, host, panels, buttons, filter });
+    this.media = {
+      sessions: window.matchMedia('(max-width: 760px)'),
+      context: window.matchMedia('(max-width: 1100px)'),
+    };
+    this.view = { surface: 'connect', sessionId: null };
+    this.active = null;
+    for (const [name, button] of Object.entries(buttons)) button.addEventListener('click', () => this.open(name));
+    for (const query of Object.values(this.media)) query.addEventListener('change', () => this.sync(this.view));
+    close.addEventListener('click', () => this.close());
+    dialog.addEventListener('cancel', (event) => { event.preventDefault(); this.close(); });
+    dialog.addEventListener('close', () => { if (!dialog.open) this.close(); });
+    dialog.addEventListener('keydown', (event) => this.containFocus(event));
+    // Dragging a selection out of the panel must not dismiss it.
+    dialog.addEventListener('pointerdown', (event) => { this.backdrop = this.outside(event); });
+    dialog.addEventListener('click', (event) => {
+      if (this.backdrop && this.outside(event)) this.close();
+      this.backdrop = false;
+    });
+    this.sync(this.view);
+  }
+
+  get isOpen() { return !!this.active; }
+
+  sync(view) {
+    this.view = view;
+    const next = panelState(this.state, view, {
+      sessions: this.media.sessions.matches, context: this.media.context.matches,
+    });
+    for (const name of Object.keys(this.buttons)) this.buttons[name].hidden = !next[name];
+    if (this.active && next.active !== this.active.name) {
+      this.close({ restoreFocus: this.state.key === next.key });
+    }
+    this.state = next;
+  }
+
+  open(name) {
+    if (this.state[name] !== true) return;
+    if (this.active?.name === name) { this.focus(); return; }
+    this.close({ restoreFocus: false });
+    const panel = this.panels[name];
+    const marker = document.createComment(`${name} panel`);
+    panel.before(marker);
+    this.active = { name, panel, marker };
+    this.state.active = name;
+    this.title.textContent = name === 'sessions' ? 'Sessions' : 'Run context';
+    this.dialog.dataset.panel = name;
+    this.buttons[name].setAttribute('aria-expanded', 'true');
+    this.host.append(panel);
+    this.host.scrollTop = 0;
+    this.dialog.showModal();
+    this.focus();
+  }
+
+  focus() {
+    if (!this.active) return;
+    (this.active.name === 'sessions' ? this.filter : this.title).focus({ preventScroll: true });
+  }
+
+  close({ restoreFocus = true } = {}) {
+    const active = this.active;
+    if (!active) return;
+    this.active = null;
+    this.state.active = null;
+    if (this.dialog.open) this.dialog.close();
+    active.marker.replaceWith(active.panel);
+    this.buttons[active.name].setAttribute('aria-expanded', 'false');
+    if (restoreFocus) {
+      const target = this.buttons[active.name].hidden ? active.panel : this.buttons[active.name];
+      target.focus({ preventScroll: true });
+    }
+  }
+
+  outside(event) {
+    if (event.target !== this.dialog) return false;
+    const box = this.dialog.getBoundingClientRect();
+    return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
+  }
+
+  containFocus(event) {
+    if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+    const controls = [...this.dialog.querySelectorAll('a[href], button, input, textarea, select, summary, [tabindex]')]
+      .filter(node => node.tabIndex >= 0 && !node.disabled && node.getClientRects().length);
+    const first = controls[0];
+    const last = controls.at(-1);
+    if (!first) return;
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || active === this.title)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+}

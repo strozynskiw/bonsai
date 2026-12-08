@@ -50,6 +50,7 @@ Build, run and verify with the `verifier-web` skill
 | 29 | ~~[Retry boundaries and withdrawn output](#29-retry-boundaries-and-withdrawn-output)~~ (done) | runtime, server, ui | S | — |
 | 30 | ~~[Keep progress status out of saved chat](#30-keep-progress-status-out-of-saved-chat)~~ (done) | runtime, server, ui | S | — |
 | 31 | ~~[Resolve model aliases in the picker](#31-resolve-model-aliases-in-the-picker)~~ (done) | server, ui | S | — |
+| 32 | ~~[Keep side panels available on narrow screens](#32-keep-side-panels-available-on-narrow-screens)~~ (done) | ui | S | — |
 
 ---
 
@@ -991,3 +992,44 @@ model's attachment capability when resolving aliases.
 **Done when:** raw and canonical ids select the same offered model without a
 spurious warning; a retired or unknown model still shows as unavailable. Cover
 both cases in server and pure UI checks, then verify the initial mock session.
+
+## 32. Keep side panels available on narrow screens
+
+**Done:** explicit launchers open Sessions below 760 px and Run context below
+1100 px in native modal drawers. They reuse the live panels and restore them
+inline when the window grows. Escape, Close and backdrop dismissal return focus;
+Tab wraps within the drawer, and background session/Stop shortcuts cannot act
+through it. Opening the command palette closes the drawer first. Goal editing
+and writing a message from Plan or Review return to the console before focusing
+their controls. Long objectives and file paths wrap within the panel.
+
+**Verified:** isolated desktop, tablet and phone checks at 1280, 900, 700, 390
+and 320 px cover session filtering and switching, New agent, per-chat drafts,
+unsaved goal editing, saving/cancelling, native modality and focus restoration,
+resizing both panels back inline without duplicate nodes, and navigation to
+Review and Plan. The open context updates from 1/4 to 3/4 todos during a live run;
+the run completes after background shortcuts are pressed. A 700-character word
+and a 164-character filename stay within a 295 px drawer body with no horizontal
+overflow. The phone composer stays at the bottom, and no browser errors occur.
+A successful goal response delayed by three seconds leaves focus and text in
+the desktop composer when the user has already returned to typing.
+All 5,190 Rust tests and 31 source/compiled UI check groups pass, with formatting,
+strict Clippy and asset compiler boundary checks clean.
+
+**Why:** SPEC §5.2 calls for drawers below 1100 px (Run context) and 760 px
+(Sessions). The layout instead hid the context entirely except while editing a
+goal, stacked the session list above tablet chats, and hid it on phones. Todos,
+usage, changed files and session navigation need to stay reachable.
+
+**What:** open the existing live panels in native modal drawers, with explicit
+launchers, close and Escape actions, backdrop dismissal and focus restoration.
+Keep form drafts and live updates in the same nodes. Restore inline panels when
+the window grows, and close drawers when navigating to another session or view.
+
+**Where:** `src/server/ui/assets/panels.js`, the shell and console wiring.
+
+**Done when:** desktop, tablet and phone checks cover opening, keyboard focus,
+closing, resizing, session changes, live updates and goal editing. The composer
+stays at the bottom, background shortcuts cannot act through an open drawer,
+and long context content stays inside the panel. Source and compiled UI checks
+cover the panel availability and lifecycle policy.

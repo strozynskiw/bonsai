@@ -9,6 +9,7 @@ import { InboxView, inboxEntries } from './inbox.js';
 import { Notifier, listAlerts, sessionAlerts } from './notify.js';
 import { fillModelSelect, parseChoice, sessionSelection } from './models.js';
 import { Palette, buildCommands } from './palette.js';
+import { ResponsivePanels } from './panels.js';
 import { ReviewView, collectChanges, composeMessage } from './review.js';
 import { PlanView, planIsEmpty, planToMarkdown, saveState } from './plan.js';
 import { PlanLibraryView } from './plans.js';
@@ -155,6 +156,11 @@ const state = {
 
 const imageDrafts = new ImageDrafts(schedule);
 const transcriptImages = new TranscriptImages(() => state.api, dom.conversation);
+const panels = new ResponsivePanels({
+  dialog: $('side-drawer'), title: $('drawer-title'), host: $('drawer-body'), close: $('drawer-close'),
+  panels: { sessions: $('session-panel'), context: $('context-panel') },
+  buttons: { sessions: $('sessions-open'), context: $('context-open') }, filter: dom.filter,
+});
 
 // ---------------------------------------------------------------- render loop
 
@@ -182,6 +188,9 @@ function render() {
   dom.shell.classList.toggle('browsing-plans', state.library);
   dom.shell.classList.toggle('reviewing', state.reviewing && !!s);
   dom.shell.classList.toggle('planning', state.planning && !!s);
+  panels.sync({ sessionId: s?.id ?? null,
+    surface: !state.api ? 'connect' : state.library ? 'plans' : state.settings ? 'settings'
+      : home ? 'home' : state.reviewing ? 'review' : state.planning ? 'plan' : 'console' });
   dom.library.hidden = !state.library;
   dom.settings.hidden = !state.settings;
   dom.settingsOpen.hidden = !state.api;
@@ -515,11 +524,33 @@ function syncGoalTimer(s) {
   }
 }
 
+function focusConsole(action) {
+  if (!state.session || state.settings || state.library) return;
+  const id = state.session.id;
+  state.reviewing = false;
+  state.planning = false;
+  schedule();
+  requestAnimationFrame(() => {
+    if (state.session?.id === id && !state.settings && !state.library && !state.reviewing && !state.planning) action();
+  });
+}
+
 function editGoal() {
-  dom.goalEditor.hidden = false;
-  dom.goalError.textContent = '';
-  dom.goalObjective.value = state.session?.goal?.objective ?? '';
-  dom.goalObjective.focus();
+  focusConsole(() => {
+    dom.goalEditor.hidden = false;
+    dom.goalError.textContent = '';
+    dom.goalObjective.value = state.session?.goal?.objective ?? '';
+    panels.open('context');
+    dom.goalObjective.focus();
+  });
+}
+
+function finishGoalEditing() {
+  const ownedFocus = dom.goalEditor.contains(document.activeElement);
+  dom.goalEditor.hidden = true;
+  if (!ownedFocus) return;
+  if (panels.isOpen) panels.focus();
+  else dom.goal.querySelector('button')?.focus({ preventScroll: true });
 }
 
 async function saveGoal() {
@@ -530,7 +561,7 @@ async function saveGoal() {
   try {
     if (!(await ensureLive())) return;
     await state.api.goal(s.id, 'set', objective);
-    dom.goalEditor.hidden = true;
+    if (state.session?.id === s.id) finishGoalEditing();
   } catch (e) {
     dom.goalError.textContent = `Goal not set: ${e.code ?? e.message}`;
   }
@@ -1477,6 +1508,7 @@ async function newSession() {
 
 function openPalette() {
   if (!state.api) return;
+  panels.close({ restoreFocus: false });
   const s = state.settings || state.library ? null : state.session;
   const commands = buildCommands(
     {
@@ -1515,7 +1547,7 @@ function openPalette() {
       stop,
       review: () => openReview(null),
       newSession,
-      focusMessage: () => dom.message.focus(),
+      focusMessage: () => focusConsole(() => dom.message.focus()),
       editGoal,
       goal: goalAction,
       autonomy: setAutonomyLevel,
@@ -1729,15 +1761,13 @@ function wire() {
     e.preventDefault();
     saveGoal();
   });
-  dom.goalCancel.addEventListener('click', () => {
-    dom.goalEditor.hidden = true;
-  });
+  dom.goalCancel.addEventListener('click', finishGoalEditing);
   dom.goalObjective.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       saveGoal();
     }
-    if (e.key === 'Escape') dom.goalEditor.hidden = true;
+    if (e.key === 'Escape' && !panels.isOpen) finishGoalEditing();
   });
   dom.transcript.addEventListener('click', (e) => {
     if (/** @type {Element} */ (e.target).closest('.retry-run')) retryFailedRun();
@@ -1765,7 +1795,7 @@ function wire() {
       else openPalette();
       return;
     }
-    if (palette.isOpen || dom.confirm.open) return;
+    if (palette.isOpen || dom.confirm.open || panels.isOpen) return;
     if (state.api && !state.reviewing && !state.planning && !state.settings && !state.library && isPlainKey(e)) {
       const step = { j: 1, k: -1 }[e.key];
       if (step) {
