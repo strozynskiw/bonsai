@@ -24,6 +24,16 @@ export function parseChoice(value) {
   return null;
 }
 
+/** Use the catalog-backed choice without rewriting the session's saved id.
+ * Older servers and unavailable models retain the original selection.
+ * @returns {Selection|null} */
+export function sessionSelection(summary) {
+  if (typeof summary?.provider_id !== 'string' || typeof summary?.model !== 'string') return null;
+  const model = typeof summary.model_choice === 'string' && summary.model_choice
+    ? summary.model_choice : summary.model;
+  return { provider_id: summary.provider_id, model };
+}
+
 /** @param {Models|null} models @param {string} providerId @param {string} model */
 export function isOffered(models, providerId, model) {
   return !!models?.groups.some((g) => g.provider_id === providerId && g.models.includes(model));

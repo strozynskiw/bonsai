@@ -45,6 +45,8 @@ pub(crate) struct ApiState {
     pub autonomy: crate::yolo::YoloMode,
     /// Models of authorized connections: the only ones a client may pick.
     pub models: Vec<super::models::ModelGroup>,
+    /// The engine's catalog resolves saved aliases for picker presentation.
+    pub catalog: Arc<crate::model_catalog::ModelCatalog>,
 }
 impl Api {
     pub fn new(state: ApiState) -> Self {
@@ -1410,6 +1412,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                     "completion_verification": s.completion_verification,
                     "provider_id": s.provider_id,
                     "model": s.model,
+                    "model_choice": super::models::selection_model(&api.0.models, &api.0.catalog, &s.provider_id, &s.model),
                     "loaded": loaded.contains_key(session),
                     "pending_interactions": loaded.get(session).map_or(0, |agent| agent.pending),
                     "pending_questions": loaded.get(session).map_or(0, |agent| agent.questions),
@@ -1502,7 +1505,8 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             .map(|g| json!({"provider_id": g.provider_id, "label": g.label, "models": g.models}))
             .collect();
         return Ok(response(json!({
-            "default": {"provider_id": api.0.selection.provider_id, "model": api.0.selection.model},
+            "default": {"provider_id": api.0.selection.provider_id,
+                "model": super::models::selection_model(&api.0.models, &api.0.catalog, &api.0.selection.provider_id, &api.0.selection.model).unwrap_or(&api.0.selection.model)},
             "groups": groups,
         })));
     }

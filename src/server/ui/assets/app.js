@@ -7,7 +7,7 @@ import { readEvents } from './sse.js';
 import { MissionView, agentsBusy, holdReason, rememberBrief, todayUsage } from './mission.js';
 import { InboxView, inboxEntries } from './inbox.js';
 import { Notifier, listAlerts, sessionAlerts } from './notify.js';
-import { fillModelSelect, parseChoice } from './models.js';
+import { fillModelSelect, parseChoice, sessionSelection } from './models.js';
 import { Palette, buildCommands } from './palette.js';
 import { ReviewView, collectChanges, composeMessage } from './review.js';
 import { PlanView, planIsEmpty, planToMarkdown, saveState } from './plan.js';
@@ -362,7 +362,7 @@ const review = new ReviewView(dom.review, {
     if (!s) return false;
     const summary = state.sessions.find((x) => x.id === s.id);
     const title = sessionTitle(summary ?? { id: s.id });
-    const selection = summary?.model ? { provider_id: summary.provider_id, model: summary.model } : null;
+    const selection = sessionSelection(summary);
     await spawn(composeMessage(comments, { id: s.id, title }), false, selection);
     if (state.session?.id === s.id) flashHint('Queued on Mission control');
     return true;
@@ -1087,12 +1087,12 @@ async function refreshModels() {
 function renderModelPicker(s, summary, running) {
   const show = !!s && !!state.models && !!summary?.model;
   const locked = !show || running || state.readOnly || state.stopping || state.switchingModel || state.link !== 'live';
-  const key = JSON.stringify([show, locked, s?.id, summary?.provider_id, summary?.model, !!state.models]);
+  const key = JSON.stringify([show, locked, s?.id, summary?.provider_id, summary?.model, summary?.model_choice, !!state.models]);
   if (key === state.modelKey) return;
   state.modelKey = key;
   dom.modelWrap.hidden = !show;
   if (!show) return;
-  fillModelSelect(dom.model, state.models, { provider_id: summary.provider_id, model: summary.model });
+  fillModelSelect(dom.model, state.models, sessionSelection(summary));
   dom.model.disabled = locked;
   dom.modelWrap.title = state.queue.some(entry => entry.id === s.id)
     ? 'Remove this start from the queue before changing its model'
@@ -1505,7 +1505,7 @@ function openPalette() {
       models: state.models && {
         current: (() => {
           const summary = s && state.sessions.find((x) => x.id === s.id);
-          return summary?.model ? { provider_id: summary.provider_id, model: summary.model } : null;
+          return sessionSelection(summary);
         })(),
         choices: state.models.groups.flatMap((g) => g.models.map((model) => ({ provider_id: g.provider_id, label: g.label, model }))),
       },

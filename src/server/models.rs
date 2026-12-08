@@ -22,6 +22,33 @@ impl ModelGroup {
     }
 }
 
+/// Resolve a saved selector only to a model this authorized connection offers.
+/// Unoffered and unknown selections remain absent, rather than borrowing a
+/// similarly named model from another connection.
+pub(crate) fn selection_model<'a>(
+    groups: &'a [ModelGroup],
+    catalog: &crate::model_catalog::ModelCatalog,
+    provider_id: &str,
+    saved: &str,
+) -> Option<&'a str> {
+    let group = groups
+        .iter()
+        .find(|group| group.provider_id == provider_id)?;
+    if let Some(model) = group.models.iter().find(|model| model.as_str() == saved) {
+        return Some(model);
+    }
+    let resolved = crate::model_resolution::resolved_model_for_provider_model(
+        Some(catalog),
+        provider_id,
+        saved,
+    )?;
+    group
+        .models
+        .iter()
+        .find(|model| model.as_str() == resolved.model_id.as_str())
+        .map(String::as_str)
+}
+
 /// Every authorized connection's models, in registry order.
 pub(crate) fn model_groups(runtime: &SessionRuntime) -> Vec<ModelGroup> {
     let mut seen = std::collections::HashSet::new();
@@ -66,4 +93,109 @@ pub(crate) fn model_groups(runtime: &SessionRuntime) -> Vec<ModelGroup> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (crate::model_catalog::ModelCatalog, Vec<ModelGroup>) {
+        let root = tempfile::tempdir().unwrap();
+        let providers = root.path().join("providers");
+        let models = root.path().join("models");
+        std::fs::create_dir(&providers).unwrap();
+        std::fs::create_dir(&models).unwrap();
+        std::fs::write(
+            providers.join("fixture.toml"),
+            r#"
+            [[connections]]
+            id = "alias-fixture"
+            display_name = "Alias Fixture"
+            auth = "optional-api-key"
+            transport = "openai-chat"
+            default_base_url = "http://127.0.0.1:9/v1"
+        "#,
+        )
+        .unwrap();
+        std::fs::write(
+            models.join("fixture.toml"),
+            r#"
+            [[targets]]
+            connection = "alias-fixture"
+            model = "Friendly"
+            remote_model = "vendor/wire:2026"
+            aliases = ["old-selector", "legacy/model"]
+            features = ["attachment"]
+
+            [[targets]]
+            connection = "alias-fixture"
+            model = "Retired"
+            remote_model = "old-wire"
+        "#,
+        )
+        .unwrap();
+        let catalog = crate::model_catalog::ModelCatalog::from_spec(
+            crate::model_catalog::load_catalog_with_user_dirs(&providers, &models).unwrap(),
+        );
+        let groups = vec![ModelGroup {
+            provider_id: "alias-fixture".into(),
+            label: "Alias Fixture".into(),
+            models: vec!["alias-fixture/Friendly".into()],
+            reasoning: Default::default(),
+        }];
+        (catalog, groups)
+    }
+
+    #[test]
+    fn saved_aliases_select_the_offered_target_without_losing_metadata() {
+        let (catalog, groups) = fixture();
+        for saved in [
+            "alias-fixture/Friendly",
+            "Friendly",
+            "vendor/wire:2026",
+            "old-selector",
+            "legacy/model",
+        ] {
+            let selected = selection_model(&groups, &catalog, "alias-fixture", saved).unwrap();
+            assert_eq!(selected, "alias-fixture/Friendly");
+            let original = crate::model_resolution::resolved_model_for_provider_model(
+                Some(&catalog),
+                "alias-fixture",
+                saved,
+            )
+            .unwrap();
+            let choice = crate::model_resolution::resolved_model_for_provider_model(
+                Some(&catalog),
+                "alias-fixture",
+                selected,
+            )
+            .unwrap();
+            assert_eq!(original, choice);
+            assert!(
+                choice
+                    .features
+                    .contains(&crate::model_catalog::ModelFeature::Attachment)
+            );
+        }
+    }
+
+    #[test]
+    fn alias_resolution_cannot_offer_retired_unknown_or_other_connections() {
+        let (catalog, groups) = fixture();
+        for saved in [
+            "old-wire",
+            "alias-fixture/Retired",
+            "unknown",
+            "other/Friendly",
+        ] {
+            assert_eq!(
+                selection_model(&groups, &catalog, "alias-fixture", saved),
+                None
+            );
+        }
+        assert_eq!(
+            selection_model(&groups, &catalog, "other", "Friendly"),
+            None
+        );
+    }
 }

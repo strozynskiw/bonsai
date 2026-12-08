@@ -9,6 +9,7 @@ use crate::server::{
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 mod image_tests;
+mod model_alias_tests;
 mod queue_tests;
 
 #[tokio::test]
@@ -2727,6 +2728,19 @@ impl HttpFixture {
     }
     async fn with_config(config: Config) -> Self {
         let f = Fixture::new().await;
+        let models = vec![crate::server::models::ModelGroup {
+            provider_id: f.selection.provider_id.clone(),
+            label: "Test".into(),
+            models: vec![f.selection.model.clone(), "other-model".into()],
+            reasoning: f.selection.reasoning,
+        }];
+        Self::with_fixture(f, config, models).await
+    }
+    async fn with_fixture(
+        f: Fixture,
+        config: Config,
+        models: Vec<crate::server::models::ModelGroup>,
+    ) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let root =
@@ -2753,6 +2767,7 @@ impl HttpFixture {
             storage: f.db.storage.clone(),
             root,
             selection: f.selection.clone(),
+            catalog: f.factory.runtime.catalog.clone(),
             config,
             host: address.to_string(),
             epoch: "test-epoch".into(),
@@ -2762,12 +2777,7 @@ impl HttpFixture {
             artifacts: Artifacts::new(f.db.storage.home_dir()).unwrap(),
             launch: Default::default(),
             autonomy: f.factory.runtime.autonomy.clone(),
-            models: vec![crate::server::models::ModelGroup {
-                provider_id: f.selection.provider_id.clone(),
-                label: "Test".into(),
-                models: vec![f.selection.model.clone(), "other-model".into()],
-                reasoning: f.selection.reasoning,
-            }],
+            models,
         });
         let router = api.router();
         let server = tokio::spawn(async move {

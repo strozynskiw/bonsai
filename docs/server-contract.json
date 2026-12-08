@@ -1,6 +1,7 @@
 {
   "version": "experimental-v0",
   "prefix": "/api/experimental/v0",
+  "session_model_selection": {"provider_id":"openai-compatible","model":"mock-model","model_choice":"openai-compatible/mock-model"},
   "about": {
     "version": "0.7.5",
     "api_version": "experimental-v0",

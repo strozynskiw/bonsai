@@ -58,6 +58,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
     factory.autonomy_scope = super::controller::AutonomyScope::PerSession;
     let autonomy = factory.autonomy.clone();
     let models = super::models::model_groups(&factory);
+    let catalog = factory.catalog.clone();
     let pool = Arc::new(super::pool::AgentPool::new(
         root,
         storage.clone(),
@@ -125,6 +126,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
         launch,
         autonomy,
         models,
+        catalog,
     });
     let handle = axum_server::Handle::new();
     let shutdown = handle.clone();

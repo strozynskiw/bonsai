@@ -149,7 +149,7 @@ Every response, including errors/downloads, carries
 `Bonsai-API-Version: experimental-v0`. Errors have
 `{"error":{"code":"scope_denied","message":"scope_denied","request_id":"..."}}`.
 Use code/status, not local diagnostic text. Unknown fields in command bodies
-are rejected. Message input is user text only, never system prompts or raw tool
+are rejected. Message input is user content only, never system prompts or raw tool
 results, arbitrary paths, safety settings or provider credentials.
 
 All mutation bodies contain a caller-chosen `request_id` (1–128 ASCII letters,
@@ -216,6 +216,14 @@ placement holds the entry with a reason. Ordinary session mutations return 409
 session. A server restart holds queued/in-progress admission for explicit
 confirmation (`server_restarted`), never automatic execution. Already admitted
 first messages are deduplicated durably and never replayed after a crash.
+
+Session-list entries keep their saved `model` and add nullable `model_choice`:
+the exact offered model id that selector resolves to, or `null` when unavailable.
+Resolution uses the engine's catalog within the same connection and never adds
+an option to the authorized list. Clients use `model_choice` for the picker,
+palette and new work derived from that session; unavailable selections stay
+visible using their saved id. Reading these fields never loads a runtime or
+rewrites history. `GET /models` resolves its default selection the same way.
 
 Plan task snapshots retain the existing `{text,done}` shape for ordinary
 checklists. Rich tasks may also carry `id`, `files`, `depends_on`, and

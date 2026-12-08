@@ -49,7 +49,7 @@ Build, run and verify with the `verifier-web` skill
 | 28 | ~~[Tool order and stopped state in snapshots](#28-tool-order-and-stopped-state-in-snapshots)~~ (done) | runtime, server, ui | M | — |
 | 29 | ~~[Retry boundaries and withdrawn output](#29-retry-boundaries-and-withdrawn-output)~~ (done) | runtime, server, ui | S | — |
 | 30 | ~~[Keep progress status out of saved chat](#30-keep-progress-status-out-of-saved-chat)~~ (done) | runtime, server, ui | S | — |
-| 31 | [Resolve model aliases in the picker](#31-resolve-model-aliases-in-the-picker) | server, ui | S | P2 |
+| 31 | ~~[Resolve model aliases in the picker](#31-resolve-model-aliases-in-the-picker)~~ (done) | server, ui | S | — |
 
 ---
 
@@ -957,6 +957,24 @@ persisted as history; snapshots previously turned recorded progress into notices
 
 ## 31. Resolve model aliases in the picker
 
+**Done:** session-list entries project a nullable `model_choice` through the
+engine's catalog, restricted to the same connection's offered models. The picker,
+command palette, New agent default and Review-derived work use the offered id;
+saved model ids stay unchanged. Unknown or retired selections retain their
+disabled unavailable option. Reads never load a runtime or broaden the model
+choices accepted by mutations.
+
+**Verified:** the initial mock session keeps its raw `mock-model` id while the
+picker and palette select `openai-compatible/mock-model`. Selecting the current
+palette entry leaves the session in place, and an image-only message reaches the
+vision model. An isolated historical unknown model retains its unavailable
+marker. Desktop and 390 px phone checks show no browser errors, with the phone
+composer at the bottom and no horizontal overflow.
+Catalog, HTTP and UI checks cover canonical, wire and explicit aliases,
+unoffered models, unchanged storage and image capabilities. All 5,190 Rust
+tests and 30 source/compiled UI check groups pass, with formatting, strict
+Clippy and asset compiler boundary checks clean.
+
 **Why:** attachment verification exposed a working session with raw model id
 `mock-model` shown as “not available”, while the picker offered its canonical
 `openai-compatible/mock-model` target. Selecting that canonical target removed
@@ -967,7 +985,7 @@ uses a supported alias.
 picker state. Keep genuinely unavailable selections explicit, and preserve the
 model's attachment capability when resolving aliases.
 
-**Where:** `src/server/models.rs`, session snapshot metadata and
+**Where:** `src/server/models.rs`, session-list metadata and
 `src/server/ui/assets/models.js`.
 
 **Done when:** raw and canonical ids select the same offered model without a
