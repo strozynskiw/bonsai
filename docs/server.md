@@ -371,7 +371,7 @@ cannot drift apart.
 | `reasoning_delta` | `{text}` | Incremental reasoning text, when the provider streams it. |
 | `attempt_started` | `{}` | A provider attempt began; a retry starts another one. |
 | `attempt_discarded` | `{}` | Output from the current attempt was discarded and must be dropped. |
-| `tool_started` | `{id, name, arguments}` | A tool call began; `arguments` stays a raw JSON string. |
+| `tool_started` | `{id, name, arguments, timing}` | A tool call began; `arguments` stays a raw JSON string. `timing.started_at_ms` matches the recorded invocation, including after reconnect. Older servers may omit timing. |
 | `tool_output` | `{id, text}` | Current output preview from a running call. Replace the previous preview; `text` is not a delta. Large output uses a rolling head/tail window with a truncation notice. |
 | `tool_result` | `{id, result, timing}` | Terminal result carrying the typed envelope, including file diffs, and the recorder's tool chronology. |
 | `inspection` | `{inspection}` | Updated read-only reference, matched by its opaque `id`, never by a reusable tool-call or task id. Output sections are fetched separately. |
@@ -394,6 +394,13 @@ non-negative duration measured by the recorder's monotonic clock. Use it for
 display when present; wall timestamps can move backwards. Missing durations
 stay unknown rather than being measured from event arrival at the client.
 Older servers may omit the event's `timing` field.
+
+Tool rows retain their position from the start callback; results update that
+same row, even when parallel calls finish out of order or follow-ups arrive.
+After execution and its children drain, unfinished calls become `interrupted`
+before the terminal snapshot is saved. Partial typed output and inspection
+references remain attached. Loading older completed runs also reconciles
+unfinished rows, while leaving unknown historical timing and live tails intact.
 
 `tool_result.result` is the surface-neutral envelope: `status` (`succeeded`,
 `failed`, `started`, `skipped`, `interrupted`), `preview` (the short display

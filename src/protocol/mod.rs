@@ -243,6 +243,34 @@ impl ToolActivity {
             },
         }
     }
+
+    /// Close an unfinished call while preserving partial output and identifiers.
+    /// Chronology is supplied by the recorder, never invented during hydration.
+    pub(crate) fn interrupt_if_running(&mut self) -> bool {
+        if self.status != ToolStatus::Running {
+            return false;
+        }
+        self.status = ToolStatus::Interrupted;
+        let preview = self.result.get_or_insert_with(|| {
+            self.tool_result
+                .as_ref()
+                .map(|result| result.preview.clone())
+                .filter(|preview| !preview.is_empty())
+                .unwrap_or_else(|| "Interrupted before completion".into())
+        });
+        if let Some(result) = &mut self.tool_result {
+            result.status = ToolExecutionStatus::Interrupted;
+            if result.preview.is_empty() {
+                result.preview.clone_from(preview);
+            }
+        } else {
+            self.tool_result = Some(Box::new(ToolResult::legacy(
+                preview.clone(),
+                ToolExecutionStatus::Interrupted,
+            )));
+        }
+        true
+    }
 }
 
 impl ToolCallTiming {

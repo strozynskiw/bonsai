@@ -24,7 +24,10 @@ pub(crate) enum SessionEvent {
     ReasoningDelta(String),
     AttemptStarted,
     AttemptDiscarded,
-    ToolStarted(ToolCallStart),
+    ToolStarted {
+        call: ToolCallStart,
+        timing: crate::protocol::ToolCallTiming,
+    },
     ToolOutput {
         id: String,
         text: String,
@@ -516,6 +519,32 @@ impl SessionSink {
         self.subscribe().1
     }
 
+    /// Publish canonical interruption evidence after the worker and children drain.
+    pub(crate) fn settle_running_tools(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for mut activity in self.recorder.settle_running_tools() {
+            if let Some(result) = activity.tool_result.take() {
+                self.evidence.record_tool_result(
+                    &activity.id,
+                    &result.preview,
+                    result.status,
+                    result.diff(),
+                );
+                state.emit(
+                    &self.events,
+                    SessionEvent::ToolResult {
+                        id: activity.id,
+                        result: *result,
+                        timing: activity.timing,
+                    },
+                );
+            }
+        }
+    }
+
     pub(crate) fn completion_evidence(&self) -> CompletionEvidenceSnapshot {
         self.evidence.snapshot()
     }
@@ -646,13 +675,21 @@ impl OutputSink for SessionSink {
     }
     fn tool_started(&self, id: &str, name: &str, arguments: &str) {
         self.evidence.record_tool_started(id, name, arguments);
-        self.record(
-            SessionEvent::ToolStarted(ToolCallStart {
-                id: id.into(),
-                name: name.into(),
-                arguments: arguments.into(),
-            }),
-            |r| r.tool_started(id, name, arguments),
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let timing = self.recorder.tool_started(id, name, arguments);
+        state.emit(
+            &self.events,
+            SessionEvent::ToolStarted {
+                call: ToolCallStart {
+                    id: id.into(),
+                    name: name.into(),
+                    arguments: arguments.into(),
+                },
+                timing,
+            },
         );
     }
     fn tool_calls_started(&self, calls: &[ToolCallStart]) {

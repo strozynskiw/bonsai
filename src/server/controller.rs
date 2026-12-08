@@ -1492,6 +1492,7 @@ impl Controller {
         // controller un-shutdownable: every retry replays the same failing
         // write. The last committed snapshot stays durable — crash recovery
         // promotes it — so record the loss instead of retaining ownership.
+        loaded.sink.settle_running_tools();
         let still_clean = loaded.control.lock().await.failure.is_none();
         if still_clean
             && let Err(error) = crate::runtime::session::persist(
@@ -1729,6 +1730,7 @@ async fn execute(job: TurnJob) {
             .stop_all_running(Duration::from_secs(5))
             .await;
         let _ = storage.finish_session_run(id).await;
+        sink.settle_running_tools();
         if let Some(goal) = &initial_goal
             && let Err(error) = core
                 .agent
@@ -1995,6 +1997,7 @@ async fn execute_turn(
         "Children did not drain; session retains ownership"
     );
     inspections.refresh(sink).await;
+    sink.settle_running_tools();
     let active_ms = storage.finish_session_run(id).await?;
     let exhaustion = if budget_hit.load(std::sync::atomic::Ordering::Acquire) {
         selected.and_then(|(_, reason)| reason)

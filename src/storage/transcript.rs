@@ -276,6 +276,7 @@ impl Storage {
         }
         self.restore_followup_delivery(session_id, &mut items)
             .await?;
+        reconcile_completed_tools(&mut items);
         Ok(items)
     }
 
@@ -383,6 +384,50 @@ fn is_suppressed_transcript_block(kind: &str, body: &str) -> bool {
         // misleading, non-actionable status line after crash recovery. Drop it
         // on load — pending input doesn't survive a restart. (Still shown live.)
         || kind == "queued_user"
+}
+
+/// Older servers saved in-flight rows before appending their terminal report.
+/// Repair display evidence without inventing timestamps or changing live tails.
+fn reconcile_completed_tools(items: &mut [TranscriptItem]) {
+    let mut completed = false;
+    for item in items.iter_mut().rev() {
+        match item {
+            TranscriptItem::CompletionReport(_) => completed = true,
+            TranscriptItem::ToolActivity(activity) if completed => {
+                reconcile_completed_tool(activity)
+            }
+            TranscriptItem::ExecutionGroup(group) if completed => {
+                group.finished = true;
+                for activity in &mut group.tools {
+                    reconcile_completed_tool(activity);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn reconcile_completed_tool(activity: &mut ToolActivity) {
+    use crate::protocol::{ToolExecutionStatus, ToolResultContent};
+    if activity.status != ToolStatus::Running {
+        return;
+    }
+    if let Some(result) = &activity.tool_result {
+        if result.status != ToolExecutionStatus::Started {
+            activity.status = ToolStatus::from_execution_status(result.status);
+            return;
+        }
+        if matches!(
+            result.content,
+            ToolResultContent::BackgroundTask { .. }
+                | ToolResultContent::Subagent { .. }
+                | ToolResultContent::Wait { .. }
+        ) {
+            activity.status = ToolStatus::Succeeded;
+            return;
+        }
+    }
+    activity.interrupt_if_running();
 }
 
 fn is_suppressed_transcript_item(item: &TranscriptItem) -> bool {

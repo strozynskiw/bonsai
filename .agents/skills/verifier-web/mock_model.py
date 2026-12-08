@@ -192,6 +192,10 @@ def plan(payload):
                    if "long log" in user.lower() else "git status --short")
         if "stream log" in user.lower():
             command = "python3 -u -c 'import time\nfor n in range(1, 61):\n    print(f\"check {n}: passed\")\n    time.sleep(0.15)'"
+        if "resync log" in user.lower():
+            # The full result exceeds one SSE event. Keep a small initial log
+            # long enough to open/focus it before the natural snapshot resync.
+            command = "python3 -u -c 'import time\nfor n in range(1, 61): print(f\"check {n}: passed\")\ntime.sleep(12)\nfor n in range(61, 661): print(f\"check {n}: \" + \"passed \" * 10)\ntime.sleep(4)\nprint(\"resync log complete\")'"
         if "failed command" in user.lower():
             command = "python3 -c 'import sys,time; time.sleep(0.1); print(\"check failed: <script>inert</script>\",file=sys.stderr); sys.exit(1)'"
         call = {"index": 0, "id": f"mock-command-{int(time.time() * 1000)}", "type": "function",

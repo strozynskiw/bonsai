@@ -140,7 +140,7 @@ pub(crate) fn event_kind(event: &SessionEvent) -> &'static str {
         SessionEvent::ReasoningDelta(_) => "reasoning_delta",
         SessionEvent::AttemptStarted => "attempt_started",
         SessionEvent::AttemptDiscarded => "attempt_discarded",
-        SessionEvent::ToolStarted(_) => "tool_started",
+        SessionEvent::ToolStarted { .. } => "tool_started",
         SessionEvent::ToolOutput { .. } => "tool_output",
         SessionEvent::ToolResult { .. } => "tool_result",
         SessionEvent::InspectionUpdated(_) => "inspection",
@@ -177,8 +177,8 @@ pub(crate) fn event(event: &SessionEvent) -> Value {
         SessionEvent::ReasoningDelta(text) => json!({"text":text}),
         SessionEvent::AttemptStarted => json!({}),
         SessionEvent::AttemptDiscarded => json!({}),
-        SessionEvent::ToolStarted(call) => {
-            json!({"id":call.id,"name":call.name,"arguments":call.arguments})
+        SessionEvent::ToolStarted { call, timing } => {
+            json!({"id":call.id,"name":call.name,"arguments":call.arguments,"timing":timing})
         }
         SessionEvent::ToolOutput { id, text } => json!({"id":id,"text":text}),
         SessionEvent::ToolResult { id, result, timing } => {
@@ -484,11 +484,14 @@ pub(crate) mod tests {
             SessionEvent::ReasoningDelta("thinking".into()),
             SessionEvent::AttemptStarted,
             SessionEvent::AttemptDiscarded,
-            SessionEvent::ToolStarted(crate::output::ToolCallStart {
-                id: "call-1".into(),
-                name: "read".into(),
-                arguments: "{}".into(),
-            }),
+            SessionEvent::ToolStarted {
+                call: crate::output::ToolCallStart {
+                    id: "call-1".into(),
+                    name: "read".into(),
+                    arguments: "{}".into(),
+                },
+                timing: Default::default(),
+            },
             SessionEvent::ToolOutput {
                 id: "call-1".into(),
                 text: "partial".into(),

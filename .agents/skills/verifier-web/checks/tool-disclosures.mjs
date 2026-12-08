@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
+const { toolDisclosureKey, matchToolDisclosures } = await import(`${dir}/view.js`);
+const { emptySession, applyEvent, applySnapshot } = await import(`${dir}/store.js`);
+const timing = {started_at_ms:1700000000000,finished_at_ms:null};
+const live = emptySession(4);
+applyEvent(live,{kind:'tool_started',id:'reused',name:'bash',arguments:'{}',timing});
+const row = {identity:toolDisclosureKey(live.items[0]),open:true,outputOpen:true,focus:'output'};
+const saved = applySnapshot(emptySession(4),{transcript:[{type:'tool_activity',data:{id:'reused',name:'bash',arguments:'{}',status:'running',timing}}]});
+assert.deepEqual([...matchToolDisclosures(saved.items,[row]).values()],[row], 'live and snapshot cards have the same invocation identity');
+const next = {...saved.items[0],timing:{started_at_ms:timing.started_at_ms+1}};
+assert.equal(matchToolDisclosures([next],[row]).size,0,'a reused id cannot steal focus from an earlier invocation');
+assert.equal(matchToolDisclosures([...saved.items,{...saved.items[0],key:'duplicate'}],[row]).size,0,'ambiguous new identities never transfer focus');
+assert.equal(matchToolDisclosures(saved.items,[row,{...row}]).size,0,'ambiguous old identities never transfer focus');
+assert.equal(toolDisclosureKey({...next,timing:null}),null,'legacy calls have no invented identity');
+assert.equal(toolDisclosureKey({...next,timing:{started_at_ms:NaN}}),null);
+console.log('tool disclosure reconnect checks passed');

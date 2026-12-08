@@ -517,7 +517,7 @@ async fn replacement_does_not_reuse_a_slot_before_the_old_run_stops() {
     f.wait_idle().await;
     while let Ok(event) = events.try_recv() {
         assert!(
-            !matches!(event.event, super::sink::SessionEvent::ToolStarted(ref call) if call.id == "late-call"),
+            !matches!(event.event, super::sink::SessionEvent::ToolStarted {ref call,..} if call.id == "late-call"),
             "late provider tool call executed after cancellation"
         );
     }
@@ -1292,7 +1292,20 @@ fn tool_result_events_and_snapshots_share_the_recorded_timing() {
         ToolExecutionStatus::Interrupted,
     ] {
         let sink = super::sink::SessionSink::new(Vec::new());
+        let (_, _, mut starts) = sink.subscribe();
         sink.tool_started("call", "bash", r#"{"command":"cargo test"}"#);
+        let started = starts.try_recv().unwrap();
+        let super::sink::SessionEvent::ToolStarted {
+            timing: start_timing,
+            ..
+        } = &started.event
+        else {
+            panic!("expected a timed start")
+        };
+        assert_eq!(
+            super::contract::event(&started.event)["timing"],
+            serde_json::to_value(start_timing).unwrap()
+        );
         let (_, _, mut events) = sink.subscribe();
         sink.tool_finished("call", "command output", status);
         let event = events.try_recv().unwrap();
@@ -1303,6 +1316,7 @@ fn tool_result_events_and_snapshots_share_the_recorded_timing() {
             panic!("expected a recorded tool")
         };
         assert_eq!(*timing, activity.timing);
+        assert_eq!(timing.started_at_ms, start_timing.started_at_ms);
         assert!(timing.started_at_ms.is_some());
         assert!(timing.finished_at_ms.is_some());
         assert!(
@@ -1325,6 +1339,76 @@ fn tool_result_events_and_snapshots_share_the_recorded_timing() {
         };
         assert_eq!(again, *timing);
     }
+}
+
+#[tokio::test]
+async fn interrupted_tools_settle_before_completion_and_persist_the_same_evidence() {
+    use crate::output::OutputSink;
+    use crate::protocol::{ToolExecutionStatus, ToolStatus, TranscriptItem};
+    let f = Fixture::new().await;
+    f.resume().await;
+    f.controller
+        .message(f.id, "interrupt-tool", "Explain it")
+        .await
+        .unwrap();
+    f.wait_calls(1).await;
+    let (_, sink) = f.controller.snapshot().await.unwrap();
+    let (_, _, mut events) = sink.subscribe();
+    sink.tool_started("pending-call", "write", r#"{"path":"pending.txt"}"#);
+    f.controller.interrupt(f.id).await.unwrap();
+    f.wait_idle().await;
+    let mut settled = 0;
+    let mut completed = false;
+    while let Ok(event) = events.try_recv() {
+        match event.event {
+            super::sink::SessionEvent::ToolResult { id, result, timing }
+                if id == "pending-call" =>
+            {
+                assert!(
+                    !completed,
+                    "terminal tool evidence arrived after the completion report"
+                );
+                assert_eq!(result.status, ToolExecutionStatus::Interrupted);
+                assert!(timing.finished_at_ms.is_some());
+                settled += 1;
+            }
+            super::sink::SessionEvent::Completion(_) => completed = true,
+            _ => {}
+        }
+    }
+    assert_eq!(settled, 1);
+    assert!(completed);
+    let live = sink
+        .transcript()
+        .into_iter()
+        .find_map(|item| match item {
+            TranscriptItem::ToolActivity(tool) if tool.id == "pending-call" => Some(tool),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(live.status, ToolStatus::Interrupted);
+    assert!(live.timing.legacy_duration_ms.is_some());
+    let saved =
+        f.db.storage
+            .load_session_snapshot(f.id)
+            .await
+            .unwrap()
+            .unwrap();
+    let saved = saved
+        .transcript
+        .into_iter()
+        .find_map(|item| match item {
+            TranscriptItem::ToolActivity(tool) if tool.id == "pending-call" => Some(tool),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(saved).unwrap(),
+        serde_json::to_value(live).unwrap()
+    );
+    sink.settle_running_tools();
+    assert!(events.try_recv().is_err(), "settlement must be idempotent");
+    f.controller.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 
 #[test]

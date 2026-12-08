@@ -285,6 +285,7 @@ export function applyEvent(session, ev) {
         output: '',
         preview: '',
         content: null,
+        timing: ev.timing ?? null,
         diff: null,
       });
       break;

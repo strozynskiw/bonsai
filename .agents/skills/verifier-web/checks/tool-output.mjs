@@ -31,7 +31,7 @@ const paged = emptySession(4);
 prependTranscript(paged, transcript, 0);
 assert.deepEqual(commandDetails(paged.items[0]), commandDetails(saved.items[0]), 'older pages preserve command chronology');
 applyEvent(live, {kind:'tool_started',id:'terminal',name:'bash',arguments:'{}'});
-assert.equal(live.items[1].timing, undefined, 'a reused provider call id cannot inherit the prior duration');
+assert.equal(live.items[1].timing, null, 'a reused provider call id cannot inherit the prior duration');
 applyEvent(live, {kind:'tool_result',id:'terminal',result});
 assert.match(commandDetails(live.items[1]).meta, /duration unavailable/, 'older live servers do not fabricate elapsed time');
 console.log('replacement tool output checks passed');

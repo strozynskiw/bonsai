@@ -13,7 +13,7 @@ import { PlanLibraryView } from './plans.js';
 import { SettingsView, loadDensity, saveDensity } from './settings.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt, stepSession } from './route.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, prependTranscript, recordAnswer } from './store.js';
-import { answeredLine, el, formatCost, waitNotice, formatTokens, phoneSummary, renderContext, renderPending, renderTranscript, sessionMeta, sessionTitle } from './view.js';
+import { answeredLine, captureToolDisclosures, el, formatCost, waitNotice, formatTokens, phoneSummary, renderContext, renderPending, renderTranscript, restoreToolDisclosures, sessionMeta, sessionTitle } from './view.js';
 
 const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
 const dom = {
@@ -84,6 +84,7 @@ const state = {
   followTail: true,
   updates: new ConversationUpdates(),
   resetTranscript: false,
+  toolDisclosures: null,
   /** Why the open session is read-only: the server's 409 code, or null. */
   waitCode: null,
   movingToWorktree: false,
@@ -212,6 +213,11 @@ function render() {
       : [];
     renderTranscript(dom.transcript, earlier.length ? [...earlier, ...s.items] : s.items, state.cache,
       (id) => state.api.inspection(s.id, id));
+    if (state.toolDisclosures) {
+      const saved = state.toolDisclosures;
+      state.toolDisclosures = null;
+      if (saved.id === s.id && saved.runId === s.runId) restoreToolDisclosures(s.items, state.cache, saved.rows);
+    }
   } else {
     state.queuePreviewKey = '';
     state.cache.clear();
@@ -811,6 +817,9 @@ async function stream(id) {
         const data = JSON.parse(message.data);
         if (message.event === 'snapshot') {
           const scroll = dom.conversation.scrollTop;
+          const previous = state.session;
+          state.toolDisclosures = previous ? {id:previous.id,runId:previous.runId,
+            rows:captureToolDisclosures(previous.items,state.cache)} : null;
           state.session = applySnapshot(state.session ?? emptySession(id), data);
           state.updates.reset(state.session.items, state.session.pending);
           state.resetTranscript = true;

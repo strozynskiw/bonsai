@@ -72,7 +72,7 @@ pub(crate) fn carrier(event: &SessionEvent) -> Carrier {
         SessionEvent::ReasoningDelta(_) => Carrier::Update("agent_thought_chunk"),
         SessionEvent::AttemptStarted => Carrier::NotCarried,
         SessionEvent::AttemptDiscarded => Carrier::NotCarried,
-        SessionEvent::ToolStarted(_) => Carrier::Update("tool_call"),
+        SessionEvent::ToolStarted { .. } => Carrier::Update("tool_call"),
         SessionEvent::ToolOutput { .. } => Carrier::Update("tool_call_update"),
         SessionEvent::ToolResult { .. } => Carrier::Update("tool_call_update"),
         SessionEvent::InspectionUpdated(_) => Carrier::NotCarried,
@@ -138,17 +138,14 @@ impl Projector {
             SessionEvent::ReasoningDelta(text) => Some(SessionUpdate::AgentThoughtChunk(
                 ContentChunk::new(text_block(text)),
             )),
-            SessionEvent::ToolStarted(call) => {
+            SessionEvent::ToolStarted { call, .. } => {
                 self.in_flight.push((call.id.clone(), call.name.clone()));
                 Some(SessionUpdate::ToolCall(tool_call(&self.root, call)))
             }
             SessionEvent::ToolOutput { id, text } => {
                 // `[authorization] …` lines are bonsai's audit trail (also in
                 // the session log), not output the user asked for.
-                let visible: String = text
-                    .split_inclusive('\n')
-                    .filter(|line| !line.starts_with(AUTHORIZATION_PREFIX))
-                    .collect();
+                let visible = visible_tool_text(text);
                 if visible.is_empty() {
                     return None;
                 }
@@ -303,6 +300,12 @@ fn text_content(text: &str) -> ToolCallContent {
     ToolCallContent::from(text_block(text))
 }
 
+fn visible_tool_text(text: &str) -> String {
+    text.split_inclusive('\n')
+        .filter(|line| !line.starts_with(AUTHORIZATION_PREFIX))
+        .collect()
+}
+
 fn tool_kind(name: &str) -> ToolKind {
     // `definition`, `hover`, `rename_symbol`, `workspace_symbol` and
     // `references` were retired in #243 but stay mapped: `session/load`
@@ -364,7 +367,7 @@ fn result_fields(root: &Path, result: &ToolResult) -> ToolCallUpdateFields {
         | ToolExecutionStatus::Skipped
         | ToolExecutionStatus::Interrupted => ToolCallStatus::Failed,
     };
-    let content = match &result.content {
+    let mut content = match &result.content {
         ToolResultContent::Edit { diff, .. } => diffs(root, diff, true),
         ToolResultContent::Command {
             stdout,
@@ -391,13 +394,26 @@ fn result_fields(root: &Path, result: &ToolResult) -> ToolCallUpdateFields {
         ToolResultContent::Content { parts } => parts
             .iter()
             .filter_map(|part| match part {
-                crate::protocol::ContentPart::Text { text } => Some(text_content(text)),
+                crate::protocol::ContentPart::Text { text } => {
+                    let visible = visible_tool_text(text);
+                    if result.status == ToolExecutionStatus::Interrupted
+                        && visible.trim() == "Interrupted"
+                    {
+                        return None;
+                    }
+                    (!visible.is_empty()).then(|| text_content(&visible))
+                }
                 crate::protocol::ContentPart::Image { .. } => None,
             })
             .collect(),
         _ if result.preview.is_empty() => Vec::new(),
         _ => vec![text_content(&result.preview)],
     };
+    if result.status == ToolExecutionStatus::Interrupted {
+        // Canonical settlement carries partial output now; the terminal reason
+        // must stay explicit instead of relying on the connection's fallback.
+        content.insert(0, text_content("Interrupted"));
+    }
     ToolCallUpdateFields::new().status(status).content(content)
 }
 
@@ -687,14 +703,39 @@ mod tests {
     }
 
     #[test]
+    fn canonical_interruption_keeps_the_reason_and_partial_output_without_audit_lines() {
+        let mut projector = Projector::new(Path::new("/w"));
+        let result = ToolResult::legacy(
+            "[authorization] allow · low\npartial command output\n".into(),
+            ToolExecutionStatus::Interrupted,
+        );
+        let event = SessionEvent::ToolResult {
+            id: "cancelled".into(),
+            result,
+            timing: Default::default(),
+        };
+        let update = serde_json::to_value(projector.update(&event).unwrap()).unwrap();
+        assert_eq!(update["status"], "failed");
+        assert_eq!(update["content"][0]["content"]["text"], "Interrupted");
+        assert_eq!(
+            update["content"][1]["content"]["text"],
+            "partial command output\n"
+        );
+        assert!(!update.to_string().contains("[authorization]"));
+    }
+
+    #[test]
     fn interrupted_stream_reconciles_only_finished_in_flight_tools() {
         let root = Path::new("/w");
         let mut projector = Projector::new(root);
-        projector.update(&SessionEvent::ToolStarted(ToolCallStart {
-            id: "call-1".into(),
-            name: "bash".into(),
-            arguments: r#"{"command":"ls"}"#.into(),
-        }));
+        projector.update(&SessionEvent::ToolStarted {
+            call: ToolCallStart {
+                id: "call-1".into(),
+                name: "bash".into(),
+                arguments: r#"{"command":"ls"}"#.into(),
+            },
+            timing: Default::default(),
+        });
         assert_eq!(
             projector.current_tool(),
             Some(&("call-1".into(), "bash".into()))
@@ -728,11 +769,14 @@ mod tests {
         let samples = [
             SessionEvent::AssistantDelta("Hi".into()),
             SessionEvent::ReasoningDelta("thinking".into()),
-            SessionEvent::ToolStarted(ToolCallStart {
-                id: "call-1".into(),
-                name: "bash".into(),
-                arguments: r#"{"command":"cargo test"}"#.into(),
-            }),
+            SessionEvent::ToolStarted {
+                call: ToolCallStart {
+                    id: "call-1".into(),
+                    name: "bash".into(),
+                    arguments: r#"{"command":"cargo test"}"#.into(),
+                },
+                timing: Default::default(),
+            },
             SessionEvent::ToolOutput {
                 id: "call-1".into(),
                 text: "running 1 test".into(),

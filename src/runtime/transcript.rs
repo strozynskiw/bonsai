@@ -88,19 +88,22 @@ impl TranscriptRecorder {
                     index += 1;
                     keep
                 });
+                state.reindex_tools();
             }
         });
     }
 
-    pub(crate) fn tool_started(&self, id: &str, name: &str, arguments: &str) {
+    pub(crate) fn tool_started(&self, id: &str, name: &str, arguments: &str) -> ToolCallTiming {
+        let mut timing = ToolCallTiming::default();
         self.with_state(|state| {
             state.flush_text_buffers();
             state.starts.insert(id.to_string(), Instant::now());
-            state.tools.insert(
-                id.to_string(),
-                ToolActivity::new(id.to_string(), name.to_string(), arguments.to_string()),
-            );
+            let activity =
+                ToolActivity::new(id.to_string(), name.to_string(), arguments.to_string());
+            timing = activity.timing;
+            state.push(TranscriptItem::ToolActivity(activity));
         });
+        timing
     }
 
     #[cfg(test)]
@@ -161,11 +164,7 @@ impl TranscriptRecorder {
                     crate::util::time::now_ms(),
                 );
             }
-            let activity = if state.tools.contains_key(id) {
-                state.tools.get_mut(id)
-            } else {
-                recorded_tool_activity_mut(&mut state.items, id)
-            };
+            let activity = state.tool_mut(id);
             if let Some(activity) = activity {
                 timing = activity.timing;
                 if result.status == crate::output::ToolExecutionStatus::Started
@@ -187,7 +186,7 @@ impl TranscriptRecorder {
     pub(crate) fn push(&self, item: TranscriptItem) {
         self.with_state(|state| {
             state.flush_text_buffers();
-            state.items.push(item);
+            state.push(item);
         });
     }
 
@@ -200,19 +199,7 @@ impl TranscriptRecorder {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        crate::protocol::inspection::find(&state.items, id)
-            .cloned()
-            .or_else(|| {
-                state.tools.values().find_map(|activity| {
-                    activity
-                        .tool_result
-                        .as_ref()?
-                        .inspection
-                        .as_deref()
-                        .filter(|value| &value.id == id)
-                        .cloned()
-                })
-            })
+        crate::protocol::inspection::find(&state.items, id).cloned()
     }
 
     pub(crate) fn inspection_updated(
@@ -224,10 +211,6 @@ impl TranscriptRecorder {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::protocol::inspection::update(&mut state.items, value)
-            || state
-                .tools
-                .values_mut()
-                .any(|activity| crate::protocol::inspection::update_activity(activity, value))
     }
 
     /// Non-destructive view, including in-flight text and tools, for reconnects.
@@ -247,10 +230,23 @@ impl TranscriptRecorder {
                 text: state.reasoning.clone(),
             });
         }
-        let mut tools = state.tools.values().cloned().collect::<Vec<_>>();
-        tools.sort_by(|a, b| a.id.cmp(&b.id));
-        items.extend(tools.into_iter().map(TranscriptItem::ToolActivity));
         items
+    }
+
+    /// Called only after execution has drained; updates the canonical rows once.
+    pub(crate) fn settle_running_tools(&self) -> Vec<ToolActivity> {
+        let mut settled = Vec::new();
+        self.with_state(|state| {
+            settled = state
+                .settle_running_tools()
+                .into_iter()
+                .filter_map(|index| match &state.items[index] {
+                    TranscriptItem::ToolActivity(activity) => Some(activity.clone()),
+                    _ => None,
+                })
+                .collect();
+        });
+        settled
     }
 
     pub(crate) fn take(&self) -> Vec<TranscriptItem> {
@@ -280,18 +276,15 @@ fn finish_recorded_tool(
         .starts
         .remove(id)
         .map(|start| start.elapsed().as_millis().min(i64::MAX as u128) as i64);
-    if let Some(mut activity) = state.tools.remove(id) {
-        activity.timing.legacy_duration_ms = duration_ms;
-        finish_tool_activity(&mut activity, result, status, diff, finished_at_ms);
-        state.items.push(TranscriptItem::ToolActivity(activity));
-    } else if let Some(activity) = recorded_tool_activity_mut(&mut state.items, id) {
+    if let Some(activity) = state.tool_mut(id) {
+        activity.timing.legacy_duration_ms = activity.timing.legacy_duration_ms.or(duration_ms);
         finish_tool_activity(activity, result, status, diff, finished_at_ms);
     } else {
         let mut activity = ToolActivity::new(id.to_string(), "tool".to_string(), String::new());
         // A terminal result without a start callback has no measured duration.
         activity.timing.started_at_ms = None;
         finish_tool_activity(&mut activity, result, status, diff, finished_at_ms);
-        state.items.push(TranscriptItem::ToolActivity(activity));
+        state.push(TranscriptItem::ToolActivity(activity));
     }
 }
 
@@ -317,21 +310,6 @@ fn finish_tool_activity(
     activity.timing.finish(finished_at_ms);
 }
 
-fn recorded_tool_activity_mut<'a>(
-    items: &'a mut [TranscriptItem],
-    id: &str,
-) -> Option<&'a mut ToolActivity> {
-    for item in items.iter_mut().rev() {
-        let TranscriptItem::ToolActivity(activity) = item else {
-            continue;
-        };
-        if activity.id == id {
-            return Some(activity);
-        }
-    }
-    None
-}
-
 #[derive(Debug, Default)]
 struct TranscriptRecorderState {
     items: Vec<TranscriptItem>,
@@ -339,12 +317,38 @@ struct TranscriptRecorderState {
     reasoning: String,
     /// Items before this floor belong to previous, committed attempts.
     attempt_floor: Option<usize>,
-    tools: HashMap<String, ToolActivity>,
+    /// Latest invocation of each call id; rows themselves never move on finish.
+    tool_indices: HashMap<String, usize>,
     // Runtime clocks stay in the recorder, never in durable entries.
     starts: HashMap<String, Instant>,
 }
 
 impl TranscriptRecorderState {
+    fn push(&mut self, item: TranscriptItem) {
+        if let TranscriptItem::ToolActivity(activity) = &item {
+            self.tool_indices
+                .insert(activity.id.clone(), self.items.len());
+        }
+        self.items.push(item);
+    }
+
+    fn reindex_tools(&mut self) {
+        self.tool_indices.clear();
+        for (index, item) in self.items.iter().enumerate() {
+            if let TranscriptItem::ToolActivity(activity) = item {
+                self.tool_indices.insert(activity.id.clone(), index);
+            }
+        }
+    }
+
+    fn tool_mut(&mut self, id: &str) -> Option<&mut ToolActivity> {
+        let index = *self.tool_indices.get(id)?;
+        match self.items.get_mut(index) {
+            Some(TranscriptItem::ToolActivity(activity)) => Some(activity),
+            _ => None,
+        }
+    }
+
     fn flush_text_buffers(&mut self) {
         self.flush_assistant();
         self.flush_reasoning();
@@ -370,34 +374,130 @@ impl TranscriptRecorderState {
         }
     }
 
+    fn settle_running_tools(&mut self) -> Vec<usize> {
+        let finished_at_ms = crate::util::time::now_ms();
+        let mut settled = Vec::new();
+        for (index, item) in self.items.iter_mut().enumerate() {
+            let TranscriptItem::ToolActivity(activity) = item else {
+                continue;
+            };
+            if !activity.interrupt_if_running() {
+                continue;
+            }
+            // A reused id cannot borrow another invocation's monotonic clock.
+            if self.tool_indices.get(&activity.id) == Some(&index) {
+                activity.timing.legacy_duration_ms =
+                    activity.timing.legacy_duration_ms.or_else(|| {
+                        self.starts
+                            .remove(&activity.id)
+                            .map(|start| start.elapsed().as_millis().min(i64::MAX as u128) as i64)
+                    });
+            }
+            activity.timing.finish(finished_at_ms);
+            settled.push(index);
+        }
+        self.starts.clear();
+        settled
+    }
+
     fn take(&mut self) -> Vec<TranscriptItem> {
         self.flush_text_buffers();
-        for (id, mut activity) in std::mem::take(&mut self.tools) {
-            if activity.status == ToolStatus::Running {
-                activity.status = ToolStatus::Interrupted;
-                activity
-                    .result
-                    .get_or_insert_with(|| "Interrupted before completion".to_string());
-            }
-            let mut result = crate::protocol::ToolResult::legacy(
-                activity.result.clone().unwrap_or_default(),
-                crate::output::ToolExecutionStatus::Interrupted,
-            );
-            result.inherit_identifiers(activity.tool_result.as_deref());
-            activity.tool_result = Some(Box::new(result));
-            activity.timing.legacy_duration_ms = self
-                .starts
-                .remove(&id)
-                .map(|start| start.elapsed().as_millis().min(i64::MAX as u128) as i64);
-            activity.timing.finish(crate::util::time::now_ms());
-            self.items.push(TranscriptItem::ToolActivity(activity));
-        }
+        self.settle_running_tools();
+        self.tool_indices.clear();
+        self.attempt_floor = None;
         std::mem::take(&mut self.items)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tools_keep_start_order_across_snapshots_followups_and_reverse_completion() {
+        use crate::protocol::{FollowUpMessage, FollowUpState, ToolExecutionStatus};
+        let recorder = TranscriptRecorder::default();
+        recorder.assistant_delta("Before tools");
+        let started = recorder.tool_started("z", "bash", "{}");
+        recorder.followup_message(FollowUpMessage {
+            run_id: "run".into(),
+            request_id: "followup".into(),
+            text: "Next step".into(),
+            state: FollowUpState::Queued,
+        });
+        recorder.tool_started("a", "read", "{}");
+        let snapshot = recorder.snapshot();
+        assert!(
+            matches!(&snapshot[1], TranscriptItem::ToolActivity(tool) if tool.id == "z" && tool.timing == started)
+        );
+        assert!(matches!(&snapshot[2], TranscriptItem::FollowUpMessage(_)));
+        assert!(matches!(&snapshot[3], TranscriptItem::ToolActivity(tool) if tool.id == "a"));
+        recorder.tool_finished("a", "second", ToolExecutionStatus::Succeeded, None);
+        recorder.tool_finished("z", "first", ToolExecutionStatus::Succeeded, None);
+        let finished = recorder.snapshot();
+        assert!(
+            matches!(&finished[1], TranscriptItem::ToolActivity(tool) if tool.id == "z" && tool.result.as_deref() == Some("first"))
+        );
+        assert!(matches!(&finished[2], TranscriptItem::FollowUpMessage(_)));
+        assert!(matches!(&finished[3], TranscriptItem::ToolActivity(tool) if tool.id == "a"));
+        assert_eq!(
+            serde_json::to_value(recorder.take()).unwrap(),
+            serde_json::to_value(finished).unwrap()
+        );
+    }
+
+    #[test]
+    fn discarded_text_and_reused_ids_do_not_redirect_tool_results() {
+        use crate::protocol::ToolExecutionStatus;
+        let recorder = TranscriptRecorder::default();
+        recorder.tool_started("same", "read", r#"{"path":"old"}"#);
+        recorder.tool_finished("same", "old result", ToolExecutionStatus::Succeeded, None);
+        let old = serde_json::to_value(&recorder.snapshot()[0]).unwrap();
+        recorder.attempt_started();
+        recorder.assistant_delta("discard this text");
+        recorder.tool_started("same", "read", r#"{"path":"new"}"#);
+        recorder.attempt_discarded();
+        recorder.tool_finished("same", "new result", ToolExecutionStatus::Failed, None);
+        let items = recorder.take();
+        assert_eq!(items.len(), 2);
+        assert_eq!(serde_json::to_value(&items[0]).unwrap(), old);
+        assert!(
+            matches!(&items[1], TranscriptItem::ToolActivity(tool) if tool.result.as_deref() == Some("new result") && tool.status == ToolStatus::Failed)
+        );
+    }
+
+    #[test]
+    fn settlement_preserves_partial_payload_and_publishes_only_once() {
+        use crate::protocol::{ToolExecutionStatus, ToolResultContent};
+        let recorder = TranscriptRecorder::default();
+        recorder.tool_started("pending", "bash", "{}");
+        let mut partial = crate::protocol::tests::results()
+            .into_iter()
+            .find(|result| matches!(result.content, ToolResultContent::Command { .. }))
+            .unwrap();
+        partial.status = ToolExecutionStatus::Started;
+        partial.background_task_id = Some("invocation-owned-task".into());
+        let content = serde_json::to_value(&partial.content).unwrap();
+        recorder.tool_result("pending", partial);
+        recorder.tool_started("finished", "read", "{}");
+        recorder.tool_finished("finished", "ok", ToolExecutionStatus::Succeeded, None);
+        let settled = recorder.settle_running_tools();
+        assert_eq!(settled.len(), 1);
+        let activity = &settled[0];
+        assert_eq!(activity.status, ToolStatus::Interrupted);
+        assert!(activity.timing.started_at_ms.is_some());
+        assert!(activity.timing.finished_at_ms.is_some());
+        assert!(activity.timing.legacy_duration_ms.is_some());
+        let result = activity.tool_result.as_ref().unwrap();
+        assert_eq!(result.status, ToolExecutionStatus::Interrupted);
+        assert_eq!(
+            result.background_task_id.as_deref(),
+            Some("invocation-owned-task")
+        );
+        assert_eq!(serde_json::to_value(&result.content).unwrap(), content);
+        assert!(recorder.settle_running_tools().is_empty());
+        let snapshot = serde_json::to_value(recorder.snapshot()).unwrap();
+        assert_eq!(serde_json::to_value(recorder.take()).unwrap(), snapshot);
+    }
 
     #[test]
     fn detached_launches_and_waits_keep_their_order_and_typed_content_on_drain() {

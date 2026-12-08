@@ -1829,6 +1829,101 @@ async fn completion_report_roundtrips_as_one_typed_transcript_block() {
 }
 
 #[tokio::test]
+async fn completed_legacy_tools_reconcile_without_inventing_timing_or_settling_live_tails() {
+    use crate::protocol::{ToolExecutionStatus, ToolResult, ToolResultContent};
+    let fixture = TestStorage::new().await;
+    let session_id = fixture.start_session().await;
+    let report = crate::completion_report::CompletionReport::from_evidence(
+        crate::completion_report::CompletionStatus::Interrupted,
+        crate::completion_report::CompletionEvidenceSnapshot::default(),
+        crate::completion_report::CompletionSessionEvidence {
+            completion_guard: None,
+            verification: None,
+            review: None,
+            authorization_decisions: &[],
+            usage: Default::default(),
+            session_budget: Default::default(),
+            budget_exhaustion: None,
+        },
+    );
+    let mut pending = ToolActivity::new("pending".into(), "bash".into(), "{}".into());
+    pending.timing = ToolCallTiming::default();
+    let mut partial = ToolResult::legacy("partial output".into(), ToolExecutionStatus::Started);
+    partial.background_task_id = Some("persisted-reference".into());
+    pending.tool_result = Some(Box::new(partial));
+    let mut launched = ToolActivity::new("launch".into(), "bash".into(), "{}".into());
+    let mut result = ToolResult::legacy("Started command".into(), ToolExecutionStatus::Started);
+    result.content = ToolResultContent::BackgroundTask {
+        task_id: "bg-1".into(),
+        message: "Started command".into(),
+    };
+    launched.tool_result = Some(Box::new(result));
+    let mut succeeded = ToolActivity::new("success".into(), "read".into(), "{}".into());
+    succeeded.tool_result = Some(Box::new(ToolResult::legacy(
+        "ok".into(),
+        ToolExecutionStatus::Succeeded,
+    )));
+    let live = ToolActivity::new("live-tail".into(), "read".into(), "{}".into());
+    fixture
+        .storage
+        .replace_transcript_snapshot(
+            session_id,
+            &[
+                TranscriptItem::ToolActivity(pending),
+                TranscriptItem::ExecutionGroup(ExecutionGroup {
+                    id: 1,
+                    tools: vec![launched, succeeded],
+                    finished: false,
+                }),
+                TranscriptItem::CompletionReport(Box::new(report)),
+                TranscriptItem::ToolActivity(live.clone()),
+            ],
+        )
+        .await
+        .unwrap();
+    let saved = fixture
+        .storage
+        .load_session_snapshot(session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let TranscriptItem::ToolActivity(pending) = &saved.transcript[0] else {
+        panic!("expected pending tool")
+    };
+    assert_eq!(pending.status, ToolStatus::Interrupted);
+    assert_eq!(
+        pending.timing,
+        ToolCallTiming::default(),
+        "historical timing must remain unknown"
+    );
+    let result = pending.tool_result.as_ref().unwrap();
+    assert_eq!(result.status, ToolExecutionStatus::Interrupted);
+    assert_eq!(result.preview, "partial output");
+    assert_eq!(
+        result.background_task_id.as_deref(),
+        Some("persisted-reference")
+    );
+    let TranscriptItem::ExecutionGroup(group) = &saved.transcript[1] else {
+        panic!("expected group")
+    };
+    assert!(group.finished);
+    assert!(
+        group
+            .tools
+            .iter()
+            .all(|tool| tool.status == ToolStatus::Succeeded)
+    );
+    assert!(matches!(
+        group.tools[0].tool_result.as_ref().unwrap().content,
+        ToolResultContent::BackgroundTask { .. }
+    ));
+    assert_eq!(
+        serde_json::to_value(&saved.transcript[3]).unwrap(),
+        serde_json::to_value(TranscriptItem::ToolActivity(live)).unwrap()
+    );
+}
+
+#[tokio::test]
 async fn transcript_snapshot_skips_empty_model_text_and_context_fallback_blocks() {
     let fixture = TestStorage::new().await;
     let storage = &fixture.storage;

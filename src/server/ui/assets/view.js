@@ -7,6 +7,55 @@ const commandOutputLoaders = new WeakMap();
 const editPreviewLoaders = new WeakMap();
 const inspectionViews = new WeakMap();
 
+/** A recorded start distinguishes calls whose provider id was reused. */
+export function toolDisclosureKey(item) {
+  const start = item.timing?.started_at_ms;
+  return item.kind === 'tool' && typeof item.id === 'string' && Number.isSafeInteger(start)
+    ? JSON.stringify([item.id,item.name,item.args,start]) : null;
+}
+
+/** Ambiguous legacy identities must not transfer disclosure or keyboard focus. */
+export function matchToolDisclosures(items, saved) {
+  const candidates = new Map(), previous = new Map();
+  for (const item of items) {
+    const key = toolDisclosureKey(item);
+    if (key) candidates.set(key, candidates.has(key) ? null : item.key);
+  }
+  for (const row of saved) previous.set(row.identity, previous.has(row.identity) ? null : row);
+  const matches = new Map();
+  for (const [identity,row] of previous) {
+    const key = candidates.get(identity);
+    if (row && key) matches.set(key,row);
+  }
+  return matches;
+}
+
+export function captureToolDisclosures(items, cache) {
+  const saved = [];
+  for (const item of items) {
+    const identity = toolDisclosureKey(item), node = cache.get(item.key)?.node;
+    if (!identity || !(node instanceof HTMLDetailsElement)) continue;
+    const output = node.querySelector('.command-overflow');
+    saved.push({identity,open:node.open,outputOpen:!!output?.open,
+      focus:document.activeElement === output?.querySelector(':scope > summary') ? 'output'
+        : document.activeElement === node.querySelector(':scope > summary') ? 'summary' : null});
+  }
+  return saved;
+}
+
+export function restoreToolDisclosures(items, cache, saved) {
+  for (const [key,row] of matchToolDisclosures(items,saved)) {
+    const node = cache.get(key)?.node;
+    if (!(node instanceof HTMLDetailsElement)) continue;
+    node.open = row.open;
+    const output = node.querySelector('.command-overflow');
+    if (output && row.outputOpen) { output.open = true; commandOutputLoaders.get(output)?.(); }
+    const target = row.focus === 'output' ? output?.querySelector(':scope > summary')
+      : row.focus === 'summary' ? node.querySelector(':scope > summary') : null;
+    target?.focus({preventScroll:true});
+  }
+}
+
 /** @param {string} tag @param {string} [className] @param {string} [text] */
 export function el(tag, className, text) {
   const node = document.createElement(tag);

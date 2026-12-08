@@ -46,7 +46,7 @@ Build, run and verify with the `verifier-web` skill
 | 25 | ~~[Restore the embedded asset budget](#25-restore-the-embedded-asset-budget)~~ (done) | build, server, ui | M | — |
 | 26 | ~~[Command duration in chat](#26-command-duration-in-chat)~~ (done) | runtime, server, ui | S | — |
 | 27 | ~~[Follow-up identity and delivery](#27-follow-up-identity-and-delivery)~~ (done) | protocol, storage, server, ui | M | — |
-| 28 | [Tool order and stopped state in snapshots](#28-tool-order-and-stopped-state-in-snapshots) | runtime, server, ui | M | P1 |
+| 28 | ~~[Tool order and stopped state in snapshots](#28-tool-order-and-stopped-state-in-snapshots)~~ (done) | runtime, server, ui | M | — |
 
 ---
 
@@ -839,12 +839,32 @@ Cargo's compiled assets. The TUI resume case passes and runs in Linux CI.
 
 ## 28. Tool order and stopped state in snapshots
 
-During follow-up verification, reopening a running approval session moved its
+**Done:** the recorder inserts tools when they start and updates them in place,
+so reverse completion order and later follow-ups cannot move their cards.
+Terminal settlement runs after the worker and children drain, before the saved
+snapshot and completion report. It publishes the same interrupted status and
+recorded timing that reloads use, preserving partial typed output and inspection
+references. Older completed transcripts reconcile unfinished rows without
+inventing historical timing or changing an actual live tail. ACP keeps an
+explicit interruption label and partial output, with authorization audit lines
+excluded from editor cards.
+
+Snapshot replacement restores open tool/terminal disclosures and keyboard focus
+only for unambiguous invocation identities in the same session/run. Start events
+carry the recorder's exact start time; reused or unknown legacy identities cannot
+steal focus. A bounded mock fixture exercises a natural oversize-event resync.
+
+**Verified:** real approval, queued follow-up, Mission navigation, Stop and a
+server restart keep the write before the follow-up and show Interrupted after
+reload. A large terminal result triggers a fresh snapshot while its outer log
+and full-output disclosure remain open and the output summary stays focused.
+Desktop and 390 px phone checks keep the composer at the bottom with no horizontal
+overflow or browser errors. The isolated TUI delivery/resume case also passes.
+All 5,168 Rust tests and 27 Node check groups pass, with formatting, strict
+Clippy and migration guards clean. The same Node checks pass on Cargo's compiled
+assets, including compiler determinism, invalid-input and size-budget checks.
+
+**Why:** during follow-up verification, reopening a running approval session moved its
 in-flight write below the follow-ups accepted after that write began. Reopening
 the stopped session also showed the same tool as "Running" beside a persisted
 "Run interrupted" report. The live client had correctly settled it.
-
-Preserve a tool's transcript position from its start, and settle unfinished
-tools before terminal snapshots are persisted. Verify live events, reconnects,
-Stop and server restart with interleaved follow-ups, keeping invocation IDs,
-recorded timing and expanded disclosure state consistent.
