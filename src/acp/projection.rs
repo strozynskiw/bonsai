@@ -63,7 +63,9 @@ pub(crate) fn carrier(event: &SessionEvent) -> Carrier {
         SessionEvent::ResyncRequired => Carrier::Reconcile,
         // The client renders its own prompt; history replay uses
         // `user_message_chunk` from the durable transcript instead.
-        SessionEvent::UserMessage(_) => Carrier::NotCarried,
+        SessionEvent::UserMessage(_)
+        | SessionEvent::FollowUpMessage(_)
+        | SessionEvent::FollowUpDelivered(_) => Carrier::NotCarried,
         SessionEvent::MessageDelivery { .. } => Carrier::NotCarried,
         SessionEvent::AssistantDelta(_) => Carrier::Update("agent_message_chunk"),
         SessionEvent::AssistantDone => Carrier::NotCarried,
@@ -236,6 +238,13 @@ pub(crate) fn replay(root: &Path, items: &[TranscriptItem]) -> Vec<SessionUpdate
             TranscriptItem::UserMessage { text } => updates.push(SessionUpdate::UserMessageChunk(
                 ContentChunk::new(text_block(text)),
             )),
+            TranscriptItem::FollowUpMessage(message)
+                if message.state == crate::protocol::FollowUpState::Delivered =>
+            {
+                updates.push(SessionUpdate::UserMessageChunk(ContentChunk::new(
+                    text_block(&message.text),
+                )))
+            }
             TranscriptItem::AssistantMessage { text } => updates.push(
                 SessionUpdate::AgentMessageChunk(ContentChunk::new(text_block(text))),
             ),
@@ -532,6 +541,31 @@ mod tests {
     use crate::diff::{DiffHunk, DiffLine};
     use serde_json::{Value, json};
 
+    #[test]
+    fn replay_carries_only_delivered_followups_as_user_input() {
+        use crate::protocol::{FollowUpMessage, FollowUpState};
+        let items = [
+            FollowUpState::Queued,
+            FollowUpState::Delivered,
+            FollowUpState::Interrupted,
+            FollowUpState::Unknown,
+        ]
+        .into_iter()
+        .map(|state| {
+            TranscriptItem::FollowUpMessage(FollowUpMessage {
+                run_id: "run-1".into(),
+                request_id: state.as_db_str().into(),
+                text: format!("{} message", state.as_db_str()),
+                state,
+            })
+        })
+        .collect::<Vec<_>>();
+        let updates = replay(Path::new("/workspace"), &items);
+        assert_eq!(updates.len(), 1);
+        let update = serde_json::to_value(&updates[0]).unwrap();
+        assert_eq!(update["sessionUpdate"], "user_message_chunk");
+        assert_eq!(update["content"]["text"], "delivered message");
+    }
     fn line(kind: DiffLineKind, content: &str) -> DiffLine {
         DiffLine {
             kind,

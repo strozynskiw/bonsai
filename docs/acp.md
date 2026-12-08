@@ -143,6 +143,7 @@ drift from what bonsai emits. The two surfaces cannot diverge silently.
 | `reset` | `reconcile` | The live stream lagged. Tool calls still open are settled from a fresh snapshot. |
 | `user_message` | `not carried` | The client renders its own prompt. `session/load` replays it as `user_message_chunk`. |
 | `message_delivery` | `not carried` | Goal follow-up queueing has no ACP equivalent. |
+| `followup_message` | `not carried` | HTTP follow-up admission and delivery metadata. On load, only delivered follow-ups replay as user chunks; unsent input stays display evidence. |
 | `assistant_delta` | `agent_message_chunk` | |
 | `assistant_done` | `not carried` | Implied by the next update or the prompt response. |
 | `reasoning_delta` | `agent_thought_chunk` | |

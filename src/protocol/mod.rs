@@ -1,6 +1,8 @@
 //! Experimental surface-neutral durable transcript contracts, not a public wire API.
 
+mod followup;
 pub mod inspection;
+pub use followup::{FollowUpMessage, FollowUpState};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -294,6 +296,8 @@ pub enum TranscriptItem {
     UserMessage {
         text: String,
     },
+    #[serde(rename = "followup_message")]
+    FollowUpMessage(FollowUpMessage),
     QueuedUserMessage {
         id: u64,
         text: String,

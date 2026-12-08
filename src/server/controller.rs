@@ -233,6 +233,7 @@ pub(crate) struct SessionSnapshot {
     pub(crate) control: ControlSnapshot,
     pub(crate) watermark: u64,
     pub(crate) transcript: Vec<crate::protocol::TranscriptItem>,
+    pub(crate) queued_followups: Vec<String>,
     pub(crate) plan: crate::plan::PlanDoc,
     pub(crate) todos: Vec<crate::todo::TodoItem>,
     pub(crate) goal: Option<crate::goal::GoalRecord>,
@@ -804,11 +805,11 @@ impl Controller {
             let message_id = queue.next_id;
             queue.next_id += 1;
             self.storage
-                .admit_server_command(id, request, prompt, &queue.run)
+                .admit_server_followup(id, request, prompt, &queue.run, message_id)
                 .await?;
             let registered = loaded
                 .sink
-                .register_followup(&queue.run, message_id, request);
+                .register_followup(&queue.run, message_id, request, prompt);
             let sent = registered
                 && queue
                     .sender
@@ -827,6 +828,15 @@ impl Controller {
                 self.storage
                     .interrupt_server_command(id, request, &queue.run)
                     .await?;
+                self.storage
+                    .record_followup_delivery(
+                        id,
+                        request,
+                        &queue.run,
+                        crate::protocol::FollowUpState::Interrupted,
+                    )
+                    .await?;
+                loaded.sink.reject_followup(&queue.run, request, prompt);
             }
             return Ok(crate::storage::ServerCommand {
                 run_id: queue.run.clone(),
@@ -1221,13 +1231,14 @@ impl Controller {
         let plan = loaded.plan_store.lock().await;
         let todos = loaded.todo_store.lock().await;
         loaded.sink.domain_updated(&plan, todos.todos());
-        let (goal, watermark, transcript, events) = loaded
+        let (goal, watermark, transcript, events, queued_followups) = loaded
             .goal
             .with_snapshot(|goal| {
                 let goal = goal.cloned();
                 loaded.sink.goal_updated(goal.clone());
-                let (watermark, transcript, events) = loaded.sink.subscribe();
-                (goal, watermark, transcript, events)
+                let (watermark, transcript, events, queued) =
+                    loaded.sink.subscribe_with_followups();
+                (goal, watermark, transcript, events, queued)
             })
             .await;
         let live = live_goal_runtime(&loaded.goal_clock);
@@ -1236,6 +1247,7 @@ impl Controller {
             control: control.clone(),
             watermark,
             transcript,
+            queued_followups,
             plan: plan.clone(),
             todos: todos.todos().to_vec(),
             goal,
@@ -1690,12 +1702,21 @@ async fn execute(job: TurnJob) {
                 tracing::warn!(%error, "failed to interrupt follow-up");
             }
         }
+        for (requests, delivery) in [
+            (&delivered, crate::protocol::FollowUpState::Delivered),
+            (&pending, crate::protocol::FollowUpState::Interrupted),
+        ] {
+            for request in requests {
+                if let Err(error) = storage
+                    .record_followup_delivery(id, request, &run, delivery)
+                    .await
+                {
+                    tracing::warn!(%error, "failed to record follow-up delivery");
+                }
+            }
+        }
         for request_id in pending {
-            sink.publish(SessionEvent::MessageDelivery {
-                run_id: run.clone(),
-                request_id,
-                state: "interrupted".into(),
-            });
+            sink.publish_followup_interruption(&run, &request_id);
         }
         cancel.cancel();
         core.agent.cancel_running_subagents();
@@ -2113,11 +2134,7 @@ async fn execute_turn(
         .await?;
     storage.finish_server_commands(id, run, &delivered).await?;
     for request_id in pending {
-        sink.publish(SessionEvent::MessageDelivery {
-            run_id: run.into(),
-            request_id,
-            state: "interrupted".into(),
-        });
+        sink.publish_followup_interruption(run, &request_id);
     }
     sink.forget_followups(run);
     storage

@@ -34,6 +34,7 @@ export function downloadName(header, fallback) {
 export class Api {
   #token;
   #planRequests = new Map();
+  #messageRequests = new Map();
 
   /** @param {string} token */
   constructor(token) {
@@ -221,8 +222,21 @@ export class Api {
   }
 
   /** @param {number} id @param {string} text */
-  message(id, text, maxAutonomy = null) {
-    return this.#call('POST', `/sessions/${id}/messages`, { request_id: requestId(), text, ...(maxAutonomy == null ? {} : { max_autonomy: maxAutonomy }) });
+  async message(id, text, maxAutonomy = null) {
+    let pending = this.#messageRequests.get(id);
+    if (!pending || pending.text !== text || pending.maxAutonomy !== maxAutonomy) {
+      pending = {text,maxAutonomy,request:requestId()};
+      this.#messageRequests.set(id, pending);
+    }
+    try {
+      const result = await this.#call('POST', `/sessions/${id}/messages`, {request_id:pending.request,text,
+        ...(maxAutonomy == null ? {} : {max_autonomy:maxAutonomy})});
+      if (this.#messageRequests.get(id) === pending) this.#messageRequests.delete(id);
+      return result;
+    } catch (error) {
+      if (error.status && error.status < 500 && error.status !== 409 && this.#messageRequests.get(id) === pending) this.#messageRequests.delete(id);
+      throw error;
+    }
   }
 
   /** One explicitly requested recovery, fenced to the failure the user saw. */

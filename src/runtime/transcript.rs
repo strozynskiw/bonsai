@@ -11,6 +11,20 @@ pub(crate) struct TranscriptRecorder {
 }
 
 impl TranscriptRecorder {
+    /// Update delivery evidence in place without adding model-visible input.
+    pub(crate) fn followup_message(&self, message: crate::protocol::FollowUpMessage) {
+        self.with_state(|state| {
+            state.flush_text_buffers();
+            if let Some(TranscriptItem::FollowUpMessage(existing)) = state.items.iter_mut().rev().find(|item| {
+                matches!(item, TranscriptItem::FollowUpMessage(existing) if existing.run_id == message.run_id && existing.request_id == message.request_id)
+            }) {
+                *existing = message;
+            } else {
+                state.items.push(TranscriptItem::FollowUpMessage(message));
+            }
+        });
+    }
+
     pub(crate) fn user_message(&self, text: &str) {
         self.with_state(|state| {
             state.flush_text_buffers();

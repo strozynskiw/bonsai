@@ -204,6 +204,9 @@ pub(super) fn plan_finding_detail_lines(
 pub(super) fn block_detail_title(item: &TranscriptItem) -> String {
     match item {
         TranscriptItem::UserMessage { .. } => "User Message".to_string(),
+        TranscriptItem::FollowUpMessage(message) => {
+            format!("Follow-up · {}", message.state.label())
+        }
         TranscriptItem::QueuedUserMessage { delivery, .. } => match delivery {
             crate::tui::app::FollowUpDelivery::Steer => "Steering Message".to_string(),
             crate::tui::app::FollowUpDelivery::Queue => "Queued Message".to_string(),

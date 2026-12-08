@@ -1,6 +1,6 @@
 // Entry point: connection, session selection, event stream, and render loop.
 import { Api, ApiError, requestId } from './api.js';
-import { canRetryRun, canSendMessage, ConversationUpdates, nearConversationEnd, resizeMessageInput, RETRY_MESSAGE, retryTarget } from './chat.js';
+import { canRetryRun, canSendMessage, ConversationUpdates, nearConversationEnd, pendingFollowups, resizeMessageInput, RETRY_MESSAGE, retryTarget } from './chat.js';
 import { readEvents } from './sse.js';
 import { MissionView, agentsBusy, holdReason, rememberBrief, todayUsage } from './mission.js';
 import { InboxView, inboxEntries } from './inbox.js';
@@ -263,7 +263,7 @@ function render() {
     dom.hint.textContent = !running || state.stopping
       ? ''
       : s.goal && s.goal.state === 'active'
-        ? 'Running — messages queue for the goal run'
+        ? pendingFollowups(s) ? `Running — ${pendingFollowups(s)} follow-up${pendingFollowups(s) === 1 ? '' : 's'} queued` : 'Running — messages queue for the goal run'
         : 'Working — draft a reply, or stop the run to send it';
   }
   // On Mission control the list knows the loaded session's prompts.
@@ -939,7 +939,11 @@ async function send() {
   schedule();
   try {
     if (!(await ensureLive())) return;
-    await state.api.message(s.id, text);
+    const receipt = await state.api.message(s.id, text);
+    if (receipt?.state === 'interrupted') {
+      if (state.session?.id === s.id) flashHint('Not delivered — the run ended. Your draft is kept.');
+      return;
+    }
     if (state.drafts.get(s.id) === draft) state.drafts.delete(s.id);
     if (state.session?.id === s.id && dom.message.value === draft) {
       dom.message.value = '';

@@ -3629,6 +3629,11 @@ fn shutdown_app_stats(app: &AppState) -> ShutdownAppStats {
 
 fn accumulate_transcript_item_stats(item: &TranscriptItem, stats: &mut ShutdownAppStats) {
     match item {
+        TranscriptItem::FollowUpMessage(message) => {
+            stats.transcript_text_bytes = stats
+                .transcript_text_bytes
+                .saturating_add(message.text.len());
+        }
         TranscriptItem::UserMessage { text }
         | TranscriptItem::QueuedUserMessage { text, .. }
         | TranscriptItem::AssistantMessage { text }

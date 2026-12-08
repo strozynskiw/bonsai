@@ -84,6 +84,7 @@ pub enum TranscriptItem {
     UserMessage {
         text: String,
     },
+    FollowUpMessage(crate::protocol::FollowUpMessage),
     QueuedUserMessage {
         id: u64,
         text: String,
@@ -136,7 +137,9 @@ pub enum TranscriptItem {
 
 impl TranscriptItem {
     pub(crate) fn counts_toward_checkpoint(&self) -> bool {
-        !self.is_suppressed() && !matches!(self, Self::QueuedUserMessage { .. })
+        !self.is_suppressed()
+            && !matches!(self, Self::QueuedUserMessage { .. })
+            && !matches!(self, Self::FollowUpMessage(message) if message.state != crate::protocol::FollowUpState::Delivered)
     }
 
     pub(crate) fn is_suppressed(&self) -> bool {

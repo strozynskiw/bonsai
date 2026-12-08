@@ -12,6 +12,8 @@ use tokio::sync::broadcast;
 pub(crate) enum SessionEvent {
     ResyncRequired,
     UserMessage(String),
+    FollowUpMessage(crate::protocol::FollowUpMessage),
+    FollowUpDelivered(crate::protocol::FollowUpMessage),
     MessageDelivery {
         run_id: String,
         request_id: String,
@@ -77,7 +79,7 @@ struct State {
 struct Followups {
     run: String,
     open: bool,
-    messages: std::collections::BTreeMap<u64, (String, bool)>,
+    messages: std::collections::BTreeMap<u64, crate::protocol::FollowUpMessage>,
 }
 
 impl State {
@@ -309,7 +311,7 @@ impl SessionSink {
         });
     }
 
-    pub(crate) fn register_followup(&self, run: &str, id: u64, request: &str) -> bool {
+    pub(crate) fn register_followup(&self, run: &str, id: u64, request: &str, text: &str) -> bool {
         let mut state = self
             .state
             .lock()
@@ -320,8 +322,69 @@ impl SessionSink {
         if !queue.open || queue.run != run || queue.messages.len() >= 64 {
             return false;
         }
-        queue.messages.insert(id, (request.into(), false));
+        let message = crate::protocol::FollowUpMessage {
+            run_id: run.into(),
+            request_id: request.into(),
+            text: text.into(),
+            state: crate::protocol::FollowUpState::Queued,
+        };
+        queue.messages.insert(id, message.clone());
+        self.recorder.followup_message(message.clone());
+        state.emit(&self.events, SessionEvent::FollowUpMessage(message));
         true
+    }
+
+    pub(crate) fn reject_followup(&self, run: &str, request: &str, text: &str) {
+        let message = crate::protocol::FollowUpMessage {
+            run_id: run.into(),
+            request_id: request.into(),
+            text: text.into(),
+            state: crate::protocol::FollowUpState::Interrupted,
+        };
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(queue) = state.followups.as_mut().filter(|queue| queue.run == run) {
+            for existing in queue
+                .messages
+                .values_mut()
+                .filter(|m| m.request_id == request)
+            {
+                existing.state = message.state;
+            }
+        }
+        self.recorder.followup_message(message.clone());
+        state.emit(&self.events, SessionEvent::FollowUpMessage(message));
+    }
+
+    pub(crate) fn publish_followup_interruption(&self, run: &str, request: &str) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let message = state
+            .followups
+            .as_ref()
+            .filter(|queue| queue.run == run)
+            .and_then(|queue| {
+                queue
+                    .messages
+                    .values()
+                    .find(|message| message.request_id == request)
+            })
+            .cloned();
+        if let Some(message) = message {
+            state.emit(&self.events, SessionEvent::FollowUpMessage(message));
+        }
+        state.emit(
+            &self.events,
+            SessionEvent::MessageDelivery {
+                run_id: run.into(),
+                request_id: request.into(),
+                state: "interrupted".into(),
+            },
+        );
     }
 
     pub(crate) fn has_pending_followups(&self, run: &str) -> bool {
@@ -329,10 +392,12 @@ impl SessionSink {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state
-            .followups
-            .as_ref()
-            .is_some_and(|q| q.run == run && q.messages.values().any(|(_, delivered)| !delivered))
+        state.followups.as_ref().is_some_and(|q| {
+            q.run == run
+                && q.messages
+                    .values()
+                    .any(|message| message.state == crate::protocol::FollowUpState::Queued)
+        })
     }
 
     pub(crate) fn close_followups(&self, run: &str) -> (Vec<String>, Vec<String>) {
@@ -346,12 +411,25 @@ impl SessionSink {
         queue.open = false;
         let (delivered, pending): (Vec<_>, Vec<_>) = queue
             .messages
-            .values()
-            .cloned()
-            .partition(|(_, delivered)| *delivered);
+            .values_mut()
+            .partition(|message| message.state == crate::protocol::FollowUpState::Delivered);
+        for message in &pending {
+            let mut message = (**message).clone();
+            message.state = crate::protocol::FollowUpState::Interrupted;
+            self.recorder.followup_message(message);
+        }
         (
-            delivered.into_iter().map(|(request, _)| request).collect(),
-            pending.into_iter().map(|(request, _)| request).collect(),
+            delivered
+                .into_iter()
+                .map(|message| message.request_id.clone())
+                .collect(),
+            pending
+                .into_iter()
+                .map(|message| {
+                    message.state = crate::protocol::FollowUpState::Interrupted;
+                    message.request_id.clone()
+                })
+                .collect(),
         )
     }
 
@@ -373,13 +451,37 @@ impl SessionSink {
     pub(crate) fn subscribe(
         &self,
     ) -> (u64, Vec<TranscriptItem>, broadcast::Receiver<OrderedEvent>) {
+        let (watermark, transcript, events, _) = self.subscribe_with_followups();
+        (watermark, transcript, events)
+    }
+
+    pub(crate) fn subscribe_with_followups(
+        &self,
+    ) -> (
+        u64,
+        Vec<TranscriptItem>,
+        broadcast::Receiver<OrderedEvent>,
+        Vec<String>,
+    ) {
         let state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut transcript = state.prefix.clone();
         transcript.extend(self.recorder.snapshot());
-        (state.sequence, transcript, self.events.subscribe())
+        let queued = state
+            .followups
+            .as_ref()
+            .map(|queue| {
+                queue
+                    .messages
+                    .values()
+                    .filter(|message| message.state == crate::protocol::FollowUpState::Queued)
+                    .map(|message| message.request_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        (state.sequence, transcript, self.events.subscribe(), queued)
     }
 
     /// Replay only through the subscription watermark; reject any missing interval.
@@ -428,7 +530,7 @@ impl SessionSink {
 }
 
 impl OutputSink for SessionSink {
-    fn queued_user_message_sent(&self, id: u64, text: &str) {
+    fn queued_user_message_sent(&self, id: u64, _text: &str) {
         let mut state = self
             .state
             .lock()
@@ -436,17 +538,21 @@ impl OutputSink for SessionSink {
         let Some(queue) = state.followups.as_mut() else {
             return;
         };
-        let Some((request, delivered)) = queue.messages.get_mut(&id) else {
-            return;
-        };
-        if *delivered {
+        if !queue.open {
             return;
         }
-        *delivered = true;
-        let request = request.clone();
+        let Some(message) = queue.messages.get_mut(&id) else {
+            return;
+        };
+        if message.state != crate::protocol::FollowUpState::Queued {
+            return;
+        }
+        message.state = crate::protocol::FollowUpState::Delivered;
+        let message = message.clone();
+        let request = message.request_id.clone();
         let run = queue.run.clone();
-        self.recorder.user_message(text);
-        state.emit(&self.events, SessionEvent::UserMessage(text.into()));
+        self.recorder.followup_message(message.clone());
+        state.emit(&self.events, SessionEvent::FollowUpDelivered(message));
         state.emit(
             &self.events,
             SessionEvent::MessageDelivery {

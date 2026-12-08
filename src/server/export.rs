@@ -112,6 +112,11 @@ pub(crate) fn markdown(summary: &SessionSummary, transcript: &[TranscriptItem]) 
         in_tools = tools;
         match item {
             TranscriptItem::UserMessage { text } => section(&mut out, "You", text),
+            TranscriptItem::FollowUpMessage(message) => section(
+                &mut out,
+                &format!("You · {}", message.state.label()),
+                &message.text,
+            ),
             TranscriptItem::AssistantMessage { text } => section(&mut out, "Assistant", text),
             TranscriptItem::ReasoningSummary { text } => {
                 out.push('\n');

@@ -759,6 +759,10 @@ pub(crate) fn transcript_signature(transcript: &[TranscriptItem]) -> u64 {
                 "user".hash(&mut hasher);
                 text.hash(&mut hasher);
             }
+            TranscriptItem::FollowUpMessage(message) => {
+                "followup".hash(&mut hasher);
+                message.hash(&mut hasher);
+            }
             TranscriptItem::QueuedUserMessage { id, text, delivery } => {
                 "queued_user".hash(&mut hasher);
                 id.hash(&mut hasher);

@@ -252,6 +252,21 @@ crash, unresolved accepted requests are marked interrupted on resume. Switching
 sessions may release an idle runtime, never silently cancel an active runtime.
 Status, interrupt and interaction responses remain responsive during execution.
 
+New follow-ups emit `followup_message` as soon as admission is recorded. Their
+durable transcript entries use `type: followup_message` with the same run and
+request identity, text and state. Updates replace that row, so equal text from
+different requests stays distinct. Live snapshots include `queued_followups`,
+the current run's queued request IDs, under the same watermark as the transcript;
+this keeps the queue count correct even when its rows are outside the history
+page. JSON and Markdown exports retain delivery evidence.
+
+An undelivered follow-up remains visible after a normal stop with state
+`interrupted`. If a crash leaves no proof of receipt, state is `unknown` and the
+UI says "Delivery unknown (run interrupted)". Neither state becomes model input
+on resume, and neither automatically resends. Only delivered follow-ups belong
+to replayed conversation history. Retrying an uncertain HTTP response uses its
+original request ID; a newly acknowledged Send uses a new one.
+
 ### Recovery
 
 The console's Retry sends a continuation as a new message with
@@ -348,7 +363,8 @@ cannot drift apart.
 | `kind` | payload | behavior |
 | --- | --- | --- |
 | `reset` | `{resync_required: true}` | The cursor cannot continue the stream: reconnect without one and replace local state from the fresh snapshot. |
-| `user_message` | `{text}` | User text accepted for a run. |
+| `user_message` | `{text,run_id?,request_id?,delivery?}` | User text received by the agent. Follow-ups include their identity and `delivery: delivered`; update their existing row instead of appending a copy. |
+| `followup_message` | `{message:{run_id,request_id,text,state}}` | Accepted follow-up display evidence. Upsert by the run and request IDs, never by text. State is `queued`, `delivered`, `interrupted`, or `unknown`. |
 | `message_delivery` | `{run_id, request_id, state}` | A queued follow-up was `delivered`, or `interrupted` because its run ended first. |
 | `assistant_delta` | `{text}` | Incremental assistant text. |
 | `assistant_done` | `{}` | The current assistant message ended. |

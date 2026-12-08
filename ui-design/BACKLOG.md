@@ -45,6 +45,8 @@ Build, run and verify with the `verifier-web` skill
 | 24 | ~~[Consistent run errors and recovery](#24-consistent-run-errors-and-recovery)~~ (done) | server, ui | M | — |
 | 25 | ~~[Restore the embedded asset budget](#25-restore-the-embedded-asset-budget)~~ (done) | build, server, ui | M | — |
 | 26 | ~~[Command duration in chat](#26-command-duration-in-chat)~~ (done) | runtime, server, ui | S | — |
+| 27 | ~~[Follow-up identity and delivery](#27-follow-up-identity-and-delivery)~~ (done) | protocol, storage, server, ui | M | — |
+| 28 | [Tool order and stopped state in snapshots](#28-tool-order-and-stopped-state-in-snapshots) | runtime, server, ui | M | P1 |
 
 ---
 
@@ -807,3 +809,42 @@ keyboard disclosure, a bottom composer and no horizontal overflow. Browser
 diagnostics are clean. All 5,159 Rust tests and 25 Node check groups pass, with
 formatting and strict Clippy clean; the same Node groups also pass against
 Cargo's compiled assets and the asset compiler's boundary checks pass.
+
+## 27. Follow-up identity and delivery
+
+**Why:** SPEC §5.2 calls for queued follow-ups to show delivery on the message
+itself. The old UI showed no accepted text until delivery and appended a
+disconnected notice afterward; reconnects lost that association.
+
+**Done:** follow-ups carry stable run/request identity and typed delivery evidence.
+Admission receipts retain their text through an abrupt server loss even when
+no transcript checkpoint exists. Live updates replace the accepted row, while
+equal text from distinct requests remains distinct. The composer counts the
+current run's queue independently of transcript paging. A lost HTTP response
+reuses its receipt; a new acknowledged Send creates a new request.
+
+Delivered, not-delivered and uncertain messages survive saved history, exports
+and TUI projection. A crash without receipt evidence says "Delivery unknown
+(run interrupted)". Unsent and uncertain input never becomes model history or
+an automatically restored execution queue.
+
+Verification covers two identical queued requests, Mission control navigation,
+delivery after approval, Stop, abrupt server termination with no transcript
+checkpoint, JSON/Markdown exports, 390 px phone geometry and clean browser
+diagnostics. The isolated TUI case restores all labels and checks actual model
+requests for absence of unsent input.
+All 5,162 Rust tests and 26 Node check groups pass, with formatting, strict
+Clippy and migration immutability guards clean. The same Node checks pass on
+Cargo's compiled assets. The TUI resume case passes and runs in Linux CI.
+
+## 28. Tool order and stopped state in snapshots
+
+During follow-up verification, reopening a running approval session moved its
+in-flight write below the follow-ups accepted after that write began. Reopening
+the stopped session also showed the same tool as "Running" beside a persisted
+"Run interrupted" report. The live client had correctly settled it.
+
+Preserve a tool's transcript position from its start, and settle unfinished
+tools before terminal snapshots are persisted. Verify live events, reconnects,
+Stop and server restart with interleaved follow-ups, keeping invocation IDs,
+recorded timing and expanded disclosure state consistent.

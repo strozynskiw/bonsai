@@ -4,6 +4,11 @@ const inputSizes = new WeakMap();
 /** A retry continues from completed work, instead of replaying tool calls. */
 export const RETRY_MESSAGE = 'Continue my last request after the failed run. Keep the existing conversation and completed work. Check the current workspace before repeating any action.';
 
+/** Count input awaiting this run's safe delivery point, not server start jobs. */
+export function pendingFollowups(session) {
+  return session?.queuedFollowups?.size ?? 0;
+}
+
 /** Only the newest failed turn can offer recovery; earlier errors stay history. */
 export function retryTarget(session) {
   if (!session || session.state === 'running' || session.state === 'failed') return null;

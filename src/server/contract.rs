@@ -132,6 +132,8 @@ pub(crate) fn event_kind(event: &SessionEvent) -> &'static str {
     match event {
         SessionEvent::ResyncRequired => "reset",
         SessionEvent::UserMessage(_) => "user_message",
+        SessionEvent::FollowUpMessage(_) => "followup_message",
+        SessionEvent::FollowUpDelivered(_) => "user_message",
         SessionEvent::MessageDelivery { .. } => "message_delivery",
         SessionEvent::AssistantDelta(_) => "assistant_delta",
         SessionEvent::AssistantDone => "assistant_done",
@@ -159,6 +161,10 @@ pub(crate) fn event(event: &SessionEvent) -> Value {
     let mut payload = match event {
         SessionEvent::ResyncRequired => json!({"resync_required":true}),
         SessionEvent::UserMessage(text) => json!({"text":text}),
+        SessionEvent::FollowUpMessage(message) => json!({"message":message}),
+        SessionEvent::FollowUpDelivered(message) => {
+            json!({"text":message.text,"run_id":message.run_id,"request_id":message.request_id,"delivery":message.state})
+        }
         SessionEvent::MessageDelivery {
             run_id,
             request_id,
@@ -213,7 +219,7 @@ pub(crate) fn snapshot(
 ) -> Value {
     json!({"session_id":s.control.session_id.as_i64(),"run_id":s.control.run_id,"state":s.control.state,"mode":s.control.mode.as_str(),
         "failure":s.control.failure.as_ref().map(|_|"execution_failed"),"pending":s.control.pending.iter().map(interaction).collect::<Vec<_>>(),
-        "watermark":s.watermark,"transcript":s.transcript.iter().skip(offset).take(limit).map(transcript_item).collect::<Vec<_>>(),"total":s.transcript.len(),"offset":offset,
+        "watermark":s.watermark,"transcript":s.transcript.iter().skip(offset).take(limit).map(transcript_item).collect::<Vec<_>>(),"total":s.transcript.len(),"offset":offset,"queued_followups":s.queued_followups,
         "plan":s.plan,"todos":s.todos,"goal":s.goal,"goal_elapsed_ms":s.goal_elapsed_ms,"budget":s.budget,"usage":{"prompt_tokens":s.usage.0,"completion_tokens":s.usage.1,"cost_micros":s.usage.2}})
 }
 
@@ -419,6 +425,8 @@ pub(crate) mod tests {
         }
         let events = [
             SessionEvent::UserMessage("Hello".into()),
+            SessionEvent::FollowUpMessage(followup(crate::protocol::FollowUpState::Queued)),
+            SessionEvent::FollowUpDelivered(followup(crate::protocol::FollowUpState::Delivered)),
             SessionEvent::AssistantDelta("Hi".into()),
             SessionEvent::AssistantDone,
             SessionEvent::Lifecycle {
@@ -464,6 +472,8 @@ pub(crate) mod tests {
         vec![
             SessionEvent::ResyncRequired,
             SessionEvent::UserMessage("Hello".into()),
+            SessionEvent::FollowUpMessage(followup(crate::protocol::FollowUpState::Queued)),
+            SessionEvent::FollowUpDelivered(followup(crate::protocol::FollowUpState::Delivered)),
             SessionEvent::MessageDelivery {
                 run_id: "run-1".into(),
                 request_id: "request-2".into(),
@@ -528,6 +538,15 @@ pub(crate) mod tests {
                 state: "running".into(),
             },
         ]
+    }
+
+    fn followup(state: crate::protocol::FollowUpState) -> crate::protocol::FollowUpMessage {
+        crate::protocol::FollowUpMessage {
+            run_id: "run-1".into(),
+            request_id: "request-2".into(),
+            text: "Include edge cases".into(),
+            state,
+        }
     }
 
     /// A successful mutation result, so the published diff shape stays pinned.

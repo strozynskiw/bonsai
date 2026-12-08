@@ -208,6 +208,9 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .tool.command { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface); }
 .tool.command > summary { padding: 9px 12px; }
 .tool.command > summary .name { flex: none; white-space: nowrap; }
+.user .who { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.message-delivery { color: var(--meta); font-size: 12px; font-weight: normal; }
+.message-delivery[data-state="interrupted"], .message-delivery[data-state="unknown"] { color: var(--attention); }
 .tool.command[open] > summary { border-bottom: 1px solid var(--hairline); }
 .tool.command pre { margin: 0; border: 0; border-radius: 0; background: transparent; padding: 10px 12px; max-height: none; overflow-y: visible; }
 .tool.command .command-line { color: var(--text); background: var(--bg); }

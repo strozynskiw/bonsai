@@ -200,8 +200,15 @@ function renderItem(item, inspect) {
       return renderReads(item);
     case 'answered':
       return el('div', 'item answered', item.text);
-    case 'user':
-      return speaker('user', 'You', el('div', 'body', item.text + (item.queued ? ` · ${item.queued}` : '')));
+    case 'user': {
+      const node = speaker('user', 'You', el('div', 'body', item.text));
+      if (item.queued) {
+        const label = el('span', 'message-delivery', deliveryLabel(item.queued));
+        label.dataset.state = item.queued;
+        node.querySelector('.who').append(label);
+      }
+      return node;
+    }
     case 'assistant': {
       const body = el('div', `body md${item.streaming ? ' streaming' : ''}`);
       patchMarkdown(body, item.text);
@@ -242,6 +249,12 @@ function speaker(kind, who, body) {
   const node = el('div', `item ${kind}`);
   node.append(el('div', 'who', who), body);
   return node;
+}
+
+/** Delivery is separate metadata; request text stays unchanged and selectable. */
+export function deliveryLabel(state) {
+  return {queued:'Queued',queue:'Queued',steer:'Queued',delivered:'Delivered',
+    interrupted:'Not delivered (run ended)',unknown:'Delivery unknown (run interrupted)'}[state] ?? 'Delivery unknown';
 }
 
 function renderTool(item, inspect) {

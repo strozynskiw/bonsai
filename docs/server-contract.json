@@ -51,7 +51,7 @@
     {"kind": "question", "choices": [0]}
   ],
   "event_kinds": [
-    "reset", "user_message", "message_delivery", "assistant_delta",
+    "reset", "user_message", "followup_message", "message_delivery", "assistant_delta",
     "assistant_done", "reasoning_delta", "attempt_started", "attempt_discarded",
     "tool_started", "tool_output", "tool_result", "inspection", "usage", "plan", "todos",
     "goal", "completion", "status", "error", "interaction",
@@ -59,6 +59,8 @@
   ],
   "events": [
     {"kind": "user_message", "text": "Hello"},
+    {"kind":"followup_message","message":{"run_id":"run-1","request_id":"request-2","text":"Include edge cases","state":"queued"}},
+    {"kind":"user_message","run_id":"run-1","request_id":"request-2","text":"Include edge cases","delivery":"delivered"},
     {"kind": "assistant_delta", "text": "Hi"},
     {"kind": "assistant_done"},
     {"kind": "lifecycle", "run_id": "run-1", "state": "running"},

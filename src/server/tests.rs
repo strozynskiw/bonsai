@@ -587,6 +587,9 @@ async fn goal_followups_are_delivered_once_and_recorded_in_order() {
         .unwrap();
     assert_eq!(first.run_id, second.run_id);
     assert_eq!(first.run_id, third.run_id);
+    let (queued, _) = f.controller.subscribe().await.unwrap();
+    assert_eq!(queued.queued_followups, vec!["second", "third"]);
+    assert_eq!(queued.transcript.iter().filter(|item| matches!(item, crate::protocol::TranscriptItem::FollowUpMessage(message) if message.state == crate::protocol::FollowUpState::Queued)).count(), 2);
     assert_eq!(
         f.controller
             .message(f.id, "second", "Include edge cases")
@@ -610,6 +613,13 @@ async fn goal_followups_are_delivered_once_and_recorded_in_order() {
     );
     f.mock.release.notify_one();
     f.wait_idle().await;
+    let saved =
+        f.db.storage
+            .load_session_snapshot(f.id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(saved.transcript.iter().filter(|item| matches!(item, crate::protocol::TranscriptItem::FollowUpMessage(message) if message.state == crate::protocol::FollowUpState::Delivered)).count(), 2);
     for (request, prompt) in [
         ("second", "Include edge cases"),
         ("third", "Keep it concise"),
@@ -721,7 +731,15 @@ async fn goal_followup_not_delivered_before_interrupt_is_interrupted() {
             .unwrap();
     assert_eq!(command.state, "interrupted");
     let (_, sink) = f.controller.snapshot().await.unwrap();
-    assert!(!format!("{:?}", sink.transcript()).contains("Do not lose this"));
+    assert!(sink.transcript().iter().any(|item| matches!(item, crate::protocol::TranscriptItem::FollowUpMessage(message) if message.text == "Do not lose this" && message.state == crate::protocol::FollowUpState::Interrupted)));
+    assert!(
+        f.mock
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|request| !request.contains("Do not lose this"))
+    );
     let mut interrupted = false;
     while let Ok(event) = events.try_recv() {
         if let super::sink::SessionEvent::MessageDelivery {
@@ -1230,6 +1248,38 @@ fn snapshot_plus_events_reconstructs_user_and_assistant_transcript() {
         serde_json::to_value(reconstructed).unwrap(),
         serde_json::to_value(fresh_transcript).unwrap(),
     );
+}
+
+#[test]
+fn followup_delivery_is_invocation_owned_and_cannot_arrive_after_close() {
+    use crate::output::OutputSink;
+    use crate::protocol::{FollowUpState, TranscriptItem};
+    let sink = super::sink::SessionSink::new(Vec::new());
+    sink.begin_followups("run-1");
+    assert!(sink.register_followup("run-1", 0, "first", "Accepted text"));
+    assert!(sink.register_followup("run-1", 1, "second", "Accepted text"));
+    let (_, _, _, queued) = sink.subscribe_with_followups();
+    assert_eq!(queued, vec!["first", "second"]);
+    sink.queued_user_message_sent(0, "A callback cannot replace accepted text");
+    sink.queued_user_message_sent(0, "duplicate");
+    assert_eq!(
+        sink.close_followups("run-1"),
+        (vec!["first".into()], vec!["second".into()])
+    );
+    sink.queued_user_message_sent(1, "too late");
+    let (_, transcript, _, queued) = sink.subscribe_with_followups();
+    assert!(queued.is_empty());
+    assert_eq!(transcript.len(), 2);
+    for (item, expected) in transcript
+        .iter()
+        .zip([FollowUpState::Delivered, FollowUpState::Interrupted])
+    {
+        let TranscriptItem::FollowUpMessage(message) = item else {
+            panic!("expected one follow-up row per request")
+        };
+        assert_eq!(message.text, "Accepted text");
+        assert_eq!(message.state, expected);
+    }
 }
 
 #[test]

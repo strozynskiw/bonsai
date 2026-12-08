@@ -80,6 +80,18 @@ pub(crate) fn entries() -> Vec<TranscriptItem> {
         TranscriptItem::UserMessage {
             text: "hello".into(),
         },
+        TranscriptItem::FollowUpMessage(FollowUpMessage {
+            run_id: "run-1".into(),
+            request_id: "followup-1".into(),
+            text: "Accepted follow-up".into(),
+            state: FollowUpState::Delivered,
+        }),
+        TranscriptItem::FollowUpMessage(FollowUpMessage {
+            run_id: "run-1".into(),
+            request_id: "followup-2".into(),
+            text: "Not delivered".into(),
+            state: FollowUpState::Interrupted,
+        }),
         TranscriptItem::QueuedUserMessage {
             id: 9,
             text: "next".into(),

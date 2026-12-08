@@ -198,6 +198,14 @@ impl Storage {
             }
             items.push(match kind.as_str() {
                 "user" => TranscriptItem::UserMessage { text: body },
+                "followup" => {
+                    let mut value: Value = serde_json::from_str(&metadata_json)
+                        .context("Invalid follow-up metadata")?;
+                    value["text"] = body.into();
+                    TranscriptItem::FollowUpMessage(
+                        serde_json::from_value(value).context("Invalid follow-up record")?,
+                    )
+                }
                 "assistant" => TranscriptItem::AssistantMessage { text: body },
                 "thinking" => TranscriptItem::ReasoningSummary { text: body },
                 "status" => TranscriptItem::CommandOutput {
@@ -266,6 +274,8 @@ impl Storage {
                 },
             });
         }
+        self.restore_followup_delivery(session_id, &mut items)
+            .await?;
         Ok(items)
     }
 
@@ -558,6 +568,11 @@ async fn insert_tool_call(
 fn transcript_block_record(item: &TranscriptItem) -> Result<TranscriptBlockRecord> {
     match item {
         TranscriptItem::UserMessage { text } => Ok(block("user", "", text, Some("user"))),
+        TranscriptItem::FollowUpMessage(message) => Ok(TranscriptBlockRecord {
+            kind: "followup", title: String::new(), body: message.text.clone(),
+            metadata_json: json!({"run_id":message.run_id,"request_id":message.request_id,"state":message.state}).to_string(),
+            message_role: (message.state == crate::protocol::FollowUpState::Delivered).then_some("user"),
+        }),
         TranscriptItem::QueuedUserMessage { id, text, delivery } => Ok(TranscriptBlockRecord {
             kind: "queued_user",
             title: String::new(),

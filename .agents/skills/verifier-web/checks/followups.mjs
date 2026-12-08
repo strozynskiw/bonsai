@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
+const dir=process.argv[2]??fileURLToPath(new URL('../../../../src/server/ui/assets',import.meta.url));
+const {emptySession,applyEvent,applySnapshot,prependTranscript}=await import(`${dir}/store.js`);
+const {pendingFollowups}=await import(`${dir}/chat.js`);
+const {deliveryLabel}=await import(`${dir}/view.js`);
+const {Api}=await import(`${dir}/api.js`);
+const message=(request,state='queued')=>({run_id:'run-1',request_id:request,text:'Same text <script>inert</script>',state});
+const s=emptySession(1);
+applyEvent(s,{kind:'lifecycle',state:'running',run_id:'run-1'});
+for (const request of ['a','b']) applyEvent(s,{kind:'followup_message',message:message(request)});
+assert.equal(s.items.length,2,'identical text can be two distinct requests');
+assert.equal(pendingFollowups(s),2);
+const originalKey=s.items[0].key;
+applyEvent(s,{kind:'user_message',...message('a'),delivery:'delivered'});
+applyEvent(s,{kind:'message_delivery',run_id:'run-1',request_id:'a',state:'delivered'});
+assert.equal(s.items.length,2,'delivery updates the queued row in place');
+assert.equal(s.items[0].key,originalKey);
+assert.equal(s.items[0].queued,'delivered');
+const version=s.items[0].version;
+applyEvent(s,{kind:'user_message',...message('a'),delivery:'delivered'});
+applyEvent(s,{kind:'followup_message',message:message('a')});
+assert.equal(s.items[0].version,version,'duplicate events and late queue acknowledgements do not roll back delivery');
+applyEvent(s,{kind:'followup_message',message:message('b','interrupted')});
+applyEvent(s,{kind:'message_delivery',run_id:'run-1',request_id:'b',state:'interrupted'});
+assert.equal(pendingFollowups(s),0);
+assert.equal(s.items[1].queued,'interrupted');
+assert.equal(s.items.length,2,'no disconnected delivery notices');
+assert.equal(deliveryLabel('interrupted'),'Not delivered (run ended)');
+assert.equal(deliveryLabel('unknown'),'Delivery unknown (run interrupted)');
+assert.equal(deliveryLabel('queued'),'Queued');
+assert.equal(deliveryLabel('delivered'),'Delivered');
+const entry=(request,state)=>({type:'followup_message',data:message(request,state)});
+const saved=applySnapshot(emptySession(1),{run_id:'run-1',transcript:[entry('a','delivered'),entry('b','interrupted')]});
+assert.deepEqual(saved.items.map(item=>[item.text,item.queued]),s.items.map(item=>[item.text,item.queued]));
+const tail=applySnapshot(emptySession(1),{run_id:'run-1',queued_followups:['a','b'],transcript:[]});
+assert.equal(pendingFollowups(tail),2,'the current queue is independent of the transcript page');
+applyEvent(tail,{kind:'user_message',...message('a'),delivery:'delivered'});
+assert.equal(pendingFollowups(tail),1);
+prependTranscript(tail,[entry('a','delivered')],0);
+assert.equal(tail.items.length,1,'paging a queued row already materialized by delivery cannot duplicate it');
+applyEvent(tail,{kind:'followup_message',message:message('b','interrupted')});
+assert.equal(pendingFollowups(tail),0);
+applyEvent(tail,{kind:'followup_message',message:message('c')});
+applyEvent(tail,{kind:'lifecycle',state:'idle',run_id:'run-1'});
+assert.equal(pendingFollowups(tail),0);
+assert.equal(tail.items.at(-1).queued,'unknown','a terminal run cannot retain a phantom queue');
+
+const originalFetch=globalThis.fetch,requests=[];
+let lose=true;
+try {
+  globalThis.fetch=async (url,options)=>{
+    requests.push({url,body:JSON.parse(options.body)});
+    if (lose) {lose=false;throw new TypeError('Response lost');}
+    return new Response(JSON.stringify({run_id:'run-1',state:'accepted'}),{headers:{'Bonsai-API-Version':'experimental-v0'}});
+  };
+  const api=new Api('test-only-token');
+  await assert.rejects(api.message(1,'Same follow-up'));
+  await api.message(1,'Same follow-up');
+  assert.deepEqual(requests[0],requests[1],'retrying uncertain delivery reuses the admitted receipt');
+  await api.message(1,'Same follow-up');
+  assert.notEqual(requests[1].body.request_id,requests[2].body.request_id,'sending identical text again after acknowledgement is a new intent');
+  lose=true;
+  await assert.rejects(api.message(1,'Old draft'));
+  await api.message(1,'Edited draft');
+  assert.notEqual(requests[3].body.request_id,requests[4].body.request_id,'editing the draft does not replay the older message');
+} finally {globalThis.fetch=originalFetch;}
+console.log('follow-up identity, delivery, paging and receipt checks passed');

@@ -136,13 +136,13 @@ jobs:
     - name: Install TUI test driver
       run: sudo apt-get update && sudo apt-get install -y tmux
     - name: Check verifier shell syntax
-      run: bash -n e2e/verifier.sh e2e/lock.sh e2e/lib.sh e2e/run.sh e2e/tests/verifier_isolation.sh
+      run: bash -n e2e/verifier.sh e2e/lock.sh e2e/lib.sh e2e/run.sh e2e/tests/verifier_isolation.sh e2e/cases/39_followup_delivery.sh
     - name: Verify verifier isolation contract
       run: bash e2e/tests/verifier_isolation.sh
     - name: Verify native keyring isolation
       run: cargo test --locked isolated_verifier
     - name: Verify isolated real TUI
-      run: ./e2e/run.sh cases/00_startup.sh cases/08_state_isolation.sh
+      run: ./e2e/run.sh cases/00_startup.sh cases/08_state_isolation.sh cases/39_followup_delivery.sh
     - name: Retain TUI replay evidence
       if: always()
       uses: actions/upload-artifact@v7.0.2

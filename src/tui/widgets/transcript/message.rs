@@ -16,6 +16,18 @@ pub(super) fn render_transcript_item(
     }
 
     match item {
+        TranscriptItem::FollowUpMessage(message) => render_block(
+            &format!("❯ you · {}", message.state.label()),
+            &message.text,
+            BlockStyle {
+                accent: theme::palette().user,
+                body_style: theme::block(theme::palette().user, theme::palette().user_block),
+                block_bg: theme::palette().user_block,
+            },
+            width,
+            options.selected,
+            options.focused,
+        ),
         TranscriptItem::UserMessage { text } => render_block(
             "❯ you",
             text,
@@ -317,6 +329,12 @@ fn render_linear_transcript_item(
 ) -> Vec<Line<'static>> {
     match item {
         TranscriptItem::UserMessage { text } => linear_block("You", text, width, options),
+        TranscriptItem::FollowUpMessage(message) => linear_block(
+            &format!("You · {}", message.state.label()),
+            &message.text,
+            width,
+            options,
+        ),
         TranscriptItem::QueuedUserMessage { text, delivery, .. } => linear_block(
             match delivery {
                 crate::tui::app::FollowUpDelivery::Steer => "Steering message",

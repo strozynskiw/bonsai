@@ -32,6 +32,8 @@ export function emptySession(id) {
     // Indexes that keep per-event work independent of transcript length.
     /** Tool items by call id. @type {Map<string, Item>} */ tools: new Map(),
     /** Invocation-owned evidence; provider call ids can be reused. */ inspections: new Map(),
+    /** Follow-up rows indexed by run and request, never by message text. */ followups: new Map(),
+    /** Bounded current-run queue, including rows outside the history page. */ queuedFollowups: new Set(),
     /** Items still streaming. @type {Item[]} */ open: [],
     /** Tool items still running. @type {Set<Item>} */ running: new Set(),
     /** Status of the newest completion report, if any. @type {string|null} */ outcome: null,
@@ -53,6 +55,7 @@ export function applySnapshot(session, snap) {
   next.usage = snap.usage ?? next.usage;
   next.offset = snap.offset ?? 0;
   for (const entry of snap.transcript ?? []) fromTranscript(next, entry);
+  if (Array.isArray(snap.queued_followups)) next.queuedFollowups = new Set(snap.queued_followups.map(request => followupKey(next.runId, request)));
   if (snap.failure || next.state === 'failed') ensureExecutionError(next);
   return next;
 }
@@ -67,10 +70,11 @@ export function prependTranscript(session, entries, offset) {
   const older = emptySession(session.id);
   older.seq = session.seq;
   for (const entry of entries) fromTranscript(older, entry);
-  session.items = older.items.concat(session.items);
+  session.items = older.items.filter(item => !item.requestId || !session.followups.has(followupKey(item.runId, item.requestId))).concat(session.items);
   session.seq = older.seq;
   for (const [id, tool] of older.tools) if (!session.tools.has(id)) session.tools.set(id, tool);
   for (const [id, tool] of older.inspections) if (!session.inspections.has(id)) session.inspections.set(id, tool);
+  for (const [id, item] of older.followups) if (!session.followups.has(id)) session.followups.set(id, item);
   if (session.outcome === null) session.outcome = older.outcome;
   for (const [path, count] of older.files) {
     const known = session.files.get(path);
@@ -102,6 +106,9 @@ function fromTranscript(session, entry) {
   switch (entry.type) {
     case 'user_message':
       push(session, 'user', { text: data.text });
+      break;
+    case 'followup_message':
+      recordFollowup(session, data);
       break;
     case 'queued_user_message':
       push(session, 'user', { text: data.text, queued: data.delivery });
@@ -177,6 +184,29 @@ function findTool(session, id) {
   return session.tools.get(id) ?? null;
 }
 
+function followupKey(run, request) { return JSON.stringify([run, request]); }
+
+function recordFollowup(session, message) {
+  const key = followupKey(message.run_id, message.request_id);
+  const existing = session.followups.get(key);
+  if (existing) {
+    if (existing.queued === 'queued' || message.state !== 'queued') {
+      if (existing.queued !== message.state || existing.text !== message.text) {
+        existing.queued = message.state;
+        existing.text = message.text;
+        if (message.state === 'queued') session.queuedFollowups.add(key);
+        else session.queuedFollowups.delete(key);
+        touch(existing);
+      }
+    }
+    return;
+  }
+  const item = push(session, 'user', {text:message.text,runId:message.run_id,requestId:message.request_id,queued:message.state});
+  session.followups.set(key, item);
+  if (message.state === 'queued') session.queuedFollowups.add(key);
+  else session.queuedFollowups.delete(key);
+}
+
 function streaming(session, kind) {
   const last = session.items[session.items.length - 1];
   if (last && last.kind === kind && last.streaming) return last;
@@ -212,7 +242,13 @@ export function applyEvent(session, ev) {
   switch (ev.kind) {
     case 'user_message':
       finishStreaming(session);
-      push(session, 'user', { text: ev.text });
+      if (typeof ev.run_id === 'string' && typeof ev.request_id === 'string') {
+        recordFollowup(session, {run_id:ev.run_id,request_id:ev.request_id,text:ev.text,state:ev.delivery ?? 'delivered'});
+      } else push(session, 'user', { text: ev.text });
+      break;
+    case 'followup_message':
+      finishStreaming(session);
+      recordFollowup(session, ev.message);
       break;
     case 'assistant_delta': {
       const item = streaming(session, 'assistant');
@@ -336,11 +372,25 @@ export function applyEvent(session, ev) {
         finishStreaming(session);
         settleTools(session);
         session.status = '';
+        for (const key of session.queuedFollowups) {
+          const item = session.followups.get(key);
+          if (item?.queued === 'queued') { item.queued = 'unknown'; touch(item); }
+        }
+        session.queuedFollowups.clear();
       }
       break;
-    case 'message_delivery':
-      push(session, 'notice', { text: `Follow-up ${ev.state === 'delivered' ? 'delivered' : 'not delivered (run ended)'}` });
+    case 'message_delivery': {
+      const key = followupKey(ev.run_id, ev.request_id);
+      const item = session.followups.get(key);
+      const knownQueued = session.queuedFollowups.delete(key);
+      if (item) {
+        if (item.queued !== ev.state) { item.queued = ev.state; touch(item); }
+      } else if (!knownQueued) {
+        // Older servers omit follow-up identities on their user-message event.
+        push(session, 'notice', { text: `Follow-up ${ev.state === 'delivered' ? 'delivered' : 'not delivered (run ended)'}` });
+      }
       break;
+    }
     default:
       break;
   }
