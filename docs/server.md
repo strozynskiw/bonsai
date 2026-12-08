@@ -92,10 +92,12 @@ and fire only while the tab is hidden. There are no credential fields.
 On Unix, foreground text/image prompts and selected plan comments save the
 same ten retained turn checkpoints as the TUI and headless surfaces. They
 record the prior conversation, transcript boundary and observed file journal
-in the session's actual execution worktree. The checkpoint and rewind endpoints
-below support recovery clients; browser controls and isolated forks are tracked
-in UI backlog task 16. Recovery uses the existing workspace/trust and
-conflicting-edit guards.
+in the session's actual execution worktree. Rewind is available in Review, run
+context and the command palette. The picker requires an explicit checkpoint
+selection and explains conversation, files and combined restoration. Browsing
+checkpoints never loads an agent; an archived session offers an explicit Load
+session action. Recovery uses the existing workspace/trust and conflicting-edit
+guards. Isolated forks remain tracked in UI backlog task 16.
 
 ## Parallel agents
 
@@ -335,6 +337,14 @@ read its durable receipt. `recovery_required` means a failed commit may have
 changed files; the loaded runtime blocks execution and automatic unloading.
 Stop the server and reconcile the files and saved state through local recovery
 before resuming; restarting alone does not reconcile a failed file/state commit.
+
+The browser keeps an uncertain restore request in tab memory even if its
+dialog is closed or another session is opened. Check rewind result resends
+the exact selection and request ID; it never creates another restore. New
+work in that session waits for the result, while its editable draft and
+attachments remain intact. A known refusal of the initial restore offers
+Refresh checkpoints and requires another reviewed selection. Local recovery
+errors remain blocked.
 
 The console's Retry sends a continuation as a new message with
 `retry: {after_run_id: <the snapshot's run_id>}`. Resume an archived session

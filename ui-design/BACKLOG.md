@@ -582,8 +582,10 @@ image-only prompts have a visible label. The checkpoint/rewind API now adds
 metadata-only listing, owner/idle checks, revision fencing, durable duplicate
 receipts, fresh saved trust checks, and stream resync. A failed file/state
 commit blocks execution and automatic unloading until local recovery; a
-server restart alone does not reconcile it. Remaining work includes the
-conversation/code/both picker, browser recovery/error copy, and isolated forks.
+server restart alone does not reconcile it. The browser now offers a
+conversation/files/both picker from Review, run context and the command
+palette, with explicit archive loading, stale/conflict recovery and retained
+receipts for uncertain results. Remaining work includes isolated forks.
 
 **Verified so far:** a real optimized browser session creates a file through an
 advertised Allow once decision. After stopping that isolated server, the
@@ -598,11 +600,19 @@ usage totals, dirty baseline, unrelated edits and index. Eleven rewind-focused
 API/recovery/surface tests pass, including stale runtime revisions, foreign
 checkpoints, revoked trust, conflicting edits, metadata-only listing, replay
 reset, duplicate receipts and a failed commit that blocks further execution.
-All 5,201 Rust tests and all 32 UI check groups pass, including the optimized
-embedded modules; formatting and strict Clippy are clean.
+Browser verification exercises all three restore modes, including a lost
+response followed by the identical saved receipt. Drafts remain editable and
+new messages wait for an uncertain result. Stale selections require a refreshed,
+explicit selection. Review and palette entry points, explicit archived-session
+loading without model work, empty checkpoints, keyboard wrap/Escape, and
+390px light/dark layouts are verified against the optimized app.
+An access-denied receipt check also retains the original request; restoring
+access returns the same saved result. All 5,201 Rust tests and 33 UI check
+groups pass, including the optimized embedded modules; formatting and strict
+Clippy are clean, and the embedded UI stays below its 100 KB gzip budget.
 
-**Why:** SPEC gap G8, issues #9 and #34. TUI/headless rewind exists (#238),
-but the browser has no selection or restore flow. Forking would also let a
+**Why:** SPEC gap G8, issues #9 and #34. Browser recovery must reuse the
+TUI/headless rewind guards (#238). Forking would also let a
 session with history move to a worktree cleanly (compare task 1).
 
 **What:**

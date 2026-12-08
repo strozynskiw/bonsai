@@ -189,8 +189,10 @@ export class ReviewView {
    * session with unlanded worktree work reviews the worktree's whole change
    * against its baseline, with the landing buttons.
    * @param {any} session @param {string} title @param {any} [summary] its list entry
+   * @param {{locked?: boolean}} [options] awaiting an uncertain rewind result
    */
-  render(session, title, summary = null) {
+  render(session, title, summary = null, { locked = false } = {}) {
+    this.locked = locked;
     const edits = collectChanges(session.items);
     const inWorktree = !!summary?.worktree;
     if (inWorktree) this.syncWorktree(summary, edits);
@@ -207,6 +209,7 @@ export class ReviewView {
       this.composing && [this.composing.anchor, this.composing.intent],
       this.error,
       this.busy,
+      this.locked,
       inWorktree && [this.worktree?.preview?.merge, this.worktree?.preview?.omitted, this.worktree?.error, idle, this.landing],
     ]);
     if (key === this.key) return;
@@ -299,6 +302,13 @@ export class ReviewView {
     heading.dataset.reviewFocus = 'heading';
     back.dataset.reviewFocus = 'back';
     head.append(back, heading, el('span', 'meta', summary.join(' · ')), el('span', 'spacer'));
+    if (this.actions.rewind) {
+      const rewind = el('button', 'button', 'Rewind…');
+      rewind.type = 'button'; rewind.setAttribute('aria-haspopup', 'dialog');
+      rewind.dataset.reviewFocus = 'rewind';
+      rewind.addEventListener('click', () => this.actions.rewind());
+      head.append(rewind);
+    }
     if (this.error) {
       const error = el('span', 'review-error', this.error);
       error.setAttribute('role', 'alert');
@@ -307,12 +317,12 @@ export class ReviewView {
     const pending = this.openComments();
     const send = el('button', 'button primary', pending.length ? `Send ${pending.length} open comment${pending.length === 1 ? '' : 's'}` : 'No open comments');
     send.type = 'button';
-    send.disabled = !pending.length || this.busy;
+    send.disabled = !pending.length || this.busy || this.locked;
     send.addEventListener('click', () => this.send(pending));
     const handoff = el('button', 'button', 'New agent');
     handoff.type = 'button';
     handoff.title = 'Hand the open comments to a new agent instead of this one';
-    handoff.disabled = !pending.length || this.busy;
+    handoff.disabled = !pending.length || this.busy || this.locked;
     handoff.addEventListener('click', () => this.send(pending, true));
     head.append(handoff, send);
     return head;

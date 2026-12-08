@@ -10,6 +10,7 @@ import { Notifier, listAlerts, sessionAlerts } from './notify.js';
 import { fillModelSelect, parseChoice, sessionSelection } from './models.js';
 import { Palette, buildCommands } from './palette.js';
 import { ResponsivePanels } from './panels.js';
+import { RewindDialog } from './rewind.js';
 import { ReviewView, collectChanges, composeMessage } from './review.js';
 import { PlanView, planIsEmpty, planToMarkdown, saveState } from './plan.js';
 import { PlanLibraryView } from './plans.js';
@@ -27,6 +28,8 @@ const dom = {
   waitBar: $('wait-bar'),
   waitText: $('wait-text'),
   continueWorktree: $('continue-worktree'),
+  rewindOpen: $('rewind-open'),
+  rewindCheck: $('rewind-check'),
   usage: $('usage'),
   phoneSummary: $('phone-summary'),
   paletteOpen: $('palette-open'),
@@ -159,6 +162,30 @@ const panels = new ResponsivePanels({
   buttons: { sessions: $('sessions-open'), context: $('context-open') }, filter: dom.filter,
 });
 
+const rewind = new RewindDialog($('rewind'), {
+  api: () => state.api,
+  loadSession: async (id) => {
+    if (state.session?.id !== id) throw new ApiError(409, 'checkpoint_changed');
+    if (!(await ensureLive())) throw new ApiError(409, state.waitCode ?? 'resume_required');
+  },
+  changed: schedule,
+  restored: (id, mode, active) => {
+    refreshSessions().catch(() => {});
+    if (state.session?.id !== id) return;
+    state.followTail = true;
+    if (active) focusConsole(() => dom.message.focus({ preventScroll: true }));
+    flashHint(mode === 'conversation' ? 'Rewound conversation' : mode === 'code' ? 'Restored files' : 'Rewound files and conversation');
+    schedule();
+  },
+});
+
+function openRewind() {
+  const s = state.session;
+  if (!s) return;
+  panels.close();
+  rewind.open(s.id, sessionTitle(state.sessions.find(row => row.id === s.id) ?? { id: s.id }));
+}
+
 // ---------------------------------------------------------------- render loop
 
 function schedule() {
@@ -174,6 +201,10 @@ function schedule() {
 
 function render() {
   const s = state.session;
+  rewind.sync(state.settings || state.library ? null : s?.id);
+  const rewindBlocked = rewind.flow.blocked(s?.id);
+  dom.rewindOpen.hidden = !s;
+  dom.rewindOpen.textContent = rewindBlocked ? 'Check rewind…' : 'Rewind…';
   renderSessions();
   const summary = s && state.sessions.find((x) => x.id === s.id);
   const queued = s && state.queue.find(entry => entry.id === s.id);
@@ -262,9 +293,11 @@ function render() {
   dom.linkBar.hidden = state.link === 'live';
   dom.linkBar.className = `link-bar ${state.link}`;
   dom.linkBar.textContent = state.link === 'reconnecting' ? 'Reconnecting…' : 'Updated from server';
-  const wait = queued ? {text: `${queued.state === 'held' ? holdReason(queued.reason) : 'Queued on the server. It starts when a slot is free.'} Manage this start from Mission control.`, canMove:false}
+  const wait = rewindBlocked ? { text: rewind.flow.notice(s.id), canMove: false }
+    : queued ? {text: `${queued.state === 'held' ? holdReason(queued.reason) : 'Queued on the server. It starts when a slot is free.'} Manage this start from Mission control.`, canMove:false}
     : s && state.readOnly ? waitNotice(state.waitCode) : null;
   dom.waitBar.hidden = !wait;
+  dom.rewindCheck.hidden = !rewindBlocked;
   if (wait) {
     dom.waitText.textContent = wait.text;
     dom.continueWorktree.hidden = !wait.canMove;
@@ -287,7 +320,7 @@ function render() {
   dom.attach.disabled = !s || state.readOnly;
   dom.send.disabled = !canSendMessage({ selected: !!s, text: dom.message.value,
     images: images.length, imagesReady: !imagePolicy,
-    running, goalActive: s?.goal?.state === 'active', readOnly: state.readOnly,
+    running, goalActive: s?.goal?.state === 'active', readOnly: state.readOnly || rewindBlocked,
     offline, sending: state.sending.has(s?.id), stopping: state.stopping });
   dom.send.textContent = state.sending.has(s?.id) ? 'Sending…' : 'Send';
   dom.message.disabled = !s || state.readOnly;
@@ -323,9 +356,9 @@ function render() {
   dom.plan.hidden = !(state.planning && s && !state.settings && !state.library);
   renderPlanLink(s);
   syncUrl();
-  if (state.reviewing && s && !state.settings && !state.library) review.render(s, sessionTitle(summary ?? { id: s.id }), summary);
+  if (state.reviewing && s && !state.settings && !state.library) review.render(s, sessionTitle(summary ?? { id: s.id }), summary, { locked: rewindBlocked });
   if (state.planning && s && !state.settings && !state.library) {
-    planView.render(s, sessionTitle(summary ?? { id: s.id }), { mode: s.mode, running, readOnly: state.readOnly, drafting: s.drafting, savedPlans: state.savedPlans, libraryError: state.savedPlansError });
+    planView.render(s, sessionTitle(summary ?? { id: s.id }), { mode: s.mode, running, readOnly: state.readOnly || rewindBlocked, drafting: s.drafting, savedPlans: state.savedPlans, libraryError: state.savedPlansError });
   }
 }
 
@@ -358,7 +391,7 @@ function todayLine(today) {
 const review = new ReviewView(dom.review, {
   send: async (text) => {
     const s = state.session;
-    if (!s || state.readOnly) throw new Error('read_only');
+    if (!s || state.readOnly || rewind.flow.blocked(s.id)) throw new Error('read_only');
     await state.api.message(s.id, text);
   },
   // A fresh agent on the same model; it starts now or waits its turn on
@@ -376,6 +409,7 @@ const review = new ReviewView(dom.review, {
   preview: (id) => state.api.worktree(id),
   land: (id, action) => landWorktree(id, action),
   close: () => closeReview(),
+  rewind: openRewind,
   rerender: () => schedule(),
 });
 
@@ -823,6 +857,7 @@ async function continueInWorktree() {
  */
 async function ensureLive() {
   const s = state.session;
+  if (rewind.flow.blocked(s?.id)) return false;
   if (s && state.queue.some(entry => entry.id === s.id)) return false;
   if (!s || !state.dormant) return !!s && !state.readOnly;
   await attach(s.id, state.selectGeneration);
@@ -1000,7 +1035,7 @@ async function send() {
   const images = [...imageDrafts.list(s?.id)];
   if (!canSendMessage({ selected: !!s, text, images: images.length,
     imagesReady: !attachmentPolicy(images, s?.supportsImages), running: isRunning(s),
-    goalActive: s?.goal?.state === 'active', readOnly: state.readOnly,
+    goalActive: s?.goal?.state === 'active', readOnly: state.readOnly || rewind.flow.blocked(s?.id),
     offline: state.link === 'reconnecting', sending: state.sending.has(s?.id), stopping: state.stopping })) return;
   state.drafts.set(s.id, draft);
   state.sending.add(s.id);
@@ -1036,7 +1071,7 @@ async function send() {
 function retryPolicy(s, target) {
   const attempt = state.retries.get(s?.id);
   return { target, running: isRunning(s), pending: s?.pending.length ?? 0,
-    readOnly: state.readOnly, offline: state.link === 'reconnecting',
+    readOnly: state.readOnly || rewind.flow.blocked(s?.id), offline: state.link === 'reconnecting',
     sending: state.sending.has(s?.id), stopping: state.stopping,
     accepted: attempt?.token === target?.token && attempt.accepted };
 }
@@ -1123,7 +1158,7 @@ async function refreshModels() {
 /** The open session's model; switching needs it idle and owned here. */
 function renderModelPicker(s, summary, running) {
   const show = !!s && !!state.models && !!summary?.model;
-  const locked = !show || running || state.readOnly || state.stopping || state.switchingModel || state.link !== 'live';
+  const locked = !show || running || state.readOnly || rewind.flow.blocked(s?.id) || state.stopping || state.switchingModel || state.link !== 'live';
   const key = JSON.stringify([show, locked, s?.id, summary?.provider_id, summary?.model, summary?.model_choice, !!state.models]);
   if (key === state.modelKey) return;
   state.modelKey = key;
@@ -1142,7 +1177,7 @@ function renderModelPicker(s, summary, running) {
 
 async function switchModel(providerId, model) {
   const s = state.session;
-  if (!s || state.readOnly || isRunning(s) || state.switchingModel) return;
+  if (!s || state.readOnly || rewind.flow.blocked(s.id) || isRunning(s) || state.switchingModel) return;
   state.switchingModel = true;
   state.modelKey = '';
   schedule();
@@ -1525,7 +1560,7 @@ function openPalette() {
       session: s && {
         id: s.id,
         running: isRunning(s),
-        readOnly: state.readOnly,
+        readOnly: state.readOnly || rewind.flow.blocked(s.id),
         stopping: state.stopping,
         goalState: s.goal?.state ?? null,
         hasChanges: collectChanges(s.items).size > 0,
@@ -1540,7 +1575,7 @@ function openPalette() {
         title: sessionTitle(summary),
         meta: sessionMeta(summary, null).text,
       })),
-      autonomy: s && !state.readOnly && state.sessionAutonomy && {
+      autonomy: s && !state.readOnly && !rewind.flow.blocked(s.id) && state.sessionAutonomy && {
         level: state.sessionAutonomy.level,
         levels: state.sessionAutonomy.levels.map((level) => ({ id: level.id, label: MODE_LABELS[level.id] ?? level.id, summary: level.summary })),
       },
@@ -1556,6 +1591,7 @@ function openPalette() {
     {
       stop,
       review: () => openReview(null),
+      rewind: openRewind,
       newSession,
       focusMessage: () => focusConsole(() => dom.message.focus()),
       editGoal,
@@ -1638,7 +1674,7 @@ function showSessionAutonomy() {
       : `${current?.summary ?? ''} · this agent only · up to ${MODE_LABELS[info.ceiling] ?? info.ceiling}, the level saved in bonsai`;
     dom.modeWrap.dataset.level = info.level;
   }
-  dom.mode.disabled = info.levels.length < 2 || state.readOnly || state.changingAutonomy;
+  dom.mode.disabled = info.levels.length < 2 || state.readOnly || rewind.flow.blocked(state.session?.id) || state.changingAutonomy;
   dom.modeWrap.hidden = false;
 }
 
@@ -1758,6 +1794,8 @@ function wire() {
   });
   dom.stop.addEventListener('click', stop);
   dom.continueWorktree.addEventListener('click', continueInWorktree);
+  dom.rewindOpen.addEventListener('click', openRewind);
+  dom.rewindCheck.addEventListener('click', openRewind);
   dom.exportRow.addEventListener('click', (e) => {
     const format = /** @type {HTMLElement} */ (e.target).closest('button')?.dataset.format;
     if (format === 'markdown' || format === 'json') exportSession(format);

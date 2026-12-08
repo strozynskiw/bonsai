@@ -178,6 +178,15 @@ In either UI:
    For agents in isolated worktrees, choose **Merge**, **Keep branch**, or
    **Discard** when their work is finished.
 
+To undo a turn, open **Rewind…** in **Review**, the chat's run context, or
+the command palette. Choose a saved message to return to the point just
+before it, then choose **Conversation**, **Files**, or **Files and conversation**.
+Stop foreground and background work first. File restoration checks for conflicts
+and keeps unrelated edits; usage, goals, plans and todos stay unchanged. If
+the result cannot be confirmed, use **Check rewind result** to check the
+same request before continuing. Checkpoint rewind is available on macOS and
+Linux.
+
 In a chat, use **Attach**, paste a screenshot, or drop images onto the
 composer. PNG, JPEG and WebP are supported with a vision model: up to four
 static images, 5 MiB each and 10 MiB per message. Click a sent thumbnail to

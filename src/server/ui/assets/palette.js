@@ -27,6 +27,7 @@ const MAX_ROWS = 60;
  *   model?: (providerId: string, model: string) => void,
  *   land?: (action: 'merge'|'keep'|'discard') => void,
  *   continueInWorktree?: () => void,
+ *   rewind?: () => void,
  *   exportSession?: (format: 'markdown'|'json') => void,
  *   openPlan?: () => void,
  *   setMode?: (mode: 'coding'|'planning') => void,
@@ -55,6 +56,7 @@ export function buildCommands(ctx, act) {
   if (s?.readOnly && s.canMoveToWorktree && act.continueInWorktree) {
     commands.push({ id: 'worktree-continue', group: 'Worktree', label: 'Continue in a worktree', detail: 'stop waiting for the checkout', keywords: 'isolate move busy checkout parallel', run: act.continueInWorktree });
   }
+  if (s && act.rewind) commands.push({ id: 'rewind', group: 'Run', label: 'Rewind to a checkpoint…', detail: 'conversation, files or both', keywords: 'undo restore history recovery', run: act.rewind });
   // A finished worktree agent's changes: offered only once it is idle.
   if (s && !s.readOnly && !s.running && s.worktree && act.land) {
     commands.push(

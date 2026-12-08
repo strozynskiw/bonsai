@@ -51,13 +51,14 @@ export class Api {
    * @param {string} path
    * @param {object} [body]
    */
-  async #call(method, path, body) {
+  async #call(method, path, body, signal) {
     const response = await fetch(PREFIX + path, {
       method,
       headers: this.#headers(body ? { 'Content-Type': 'application/json' } : {}),
       body: body ? JSON.stringify(body) : undefined,
       cache: 'no-store',
       redirect: 'error',
+      signal,
     });
     if (response.headers.get('bonsai-api-version') !== VERSION) {
       throw new ApiError(response.status, 'api_version_mismatch');
@@ -104,6 +105,16 @@ export class Api {
 
   inspection(session, id) {
     return this.#call('GET', `/sessions/${session}/inspections/${encodeURIComponent(id)}`);
+  }
+
+  checkpoints(id) { return this.#call('GET', `/sessions/${id}/checkpoints`); }
+
+  /** The caller keeps this exact request until its result is known. */
+  async rewind(id, request) {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 30000);
+    try { return await this.#call('POST', `/sessions/${id}/rewind`, request, abort.signal); }
+    finally { clearTimeout(timer); }
   }
 
   /** The newest `limit` transcript entries. @param {number} id */

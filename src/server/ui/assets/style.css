@@ -455,6 +455,31 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .button.danger { border-color: var(--error); color: var(--error); }
 .button.danger:hover { background: color-mix(in srgb, var(--error) 12%, transparent); }
 
+/* Recovery keeps the selected message, effects and final action together. */
+.rewind-open { align-self: flex-start; margin-top: 12px; min-height: 32px; }
+.rewind-dialog { width: min(620px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 32px); padding: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); overflow: hidden; }
+.rewind-dialog[open] { display: flex; flex-direction: column; }
+.rewind-dialog::backdrop { background: var(--connect-backdrop); }
+.rewind-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 22px; border-bottom: 1px solid var(--hairline); flex: none; }
+.rewind-head h2 { margin: 0; font-size: 18px; font-weight: 600; }
+.rewind-head h2:focus { outline: none; }
+.rewind-body { padding: 18px 22px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.rewind-target { margin: 0 0 18px; color: var(--text-2); overflow-wrap: anywhere; }
+.rewind-body .meta { font-size: 13px; }
+.rewind-label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+.rewind-body select { width: 100%; min-width: 0; height: 40px; padding: 0 10px; border: 1px solid var(--control-border); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; text-overflow: ellipsis; }
+.rewind-modes { min-width: 0; padding: 0; margin: 22px 0 0; border: 0; }
+.rewind-mode { display: flex; align-items: flex-start; gap: 10px; padding: 12px 0; cursor: pointer; }
+.rewind-mode + .rewind-mode { border-top: 1px solid var(--hairline); }
+.rewind-mode input { margin: 4px 0 0; accent-color: var(--accent); flex: none; }
+.rewind-mode strong { display: block; font-size: 14px; font-weight: 600; color: var(--text-2); }
+.rewind-mode span span { display: block; margin-top: 3px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.rewind-mode:has(input:checked) strong { color: var(--accent); }
+.rewind-mode:has(input:disabled) { cursor: default; opacity: .6; }
+.rewind-footnote { margin: 18px 0 0; font-size: 12px; line-height: 1.6; color: var(--meta); }
+.rewind-error { margin: 0 0 16px; color: var(--error); font-size: 13px; line-height: 1.5; }
+.rewind-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--hairline); flex: none; }
+
 @media (max-width: 1100px) {
   .shell { grid-template-columns: 220px minmax(0, 1fr); }
   .context { display: none; }
