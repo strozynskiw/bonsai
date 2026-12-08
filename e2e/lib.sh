@@ -149,7 +149,13 @@ tui_alive() { tx has-session -t "$E2E_SESSION" 2>/dev/null; }
 # or cleanup can kill its tmux server.
 tui_quit() {
   local attempt
-  tui_keys "/quit" Enter
+  # A clean exit can remove the pane before tui_keys captures its screen.
+  # Observe process shutdown here, rather than asking a closed pane to redraw.
+  printf '%04d /quit Enter\n' "$E2E_LAUNCH_SEQUENCE" >> "$E2E_EVIDENCE/inputs.log"
+  if ! tx send-keys -t "$E2E_SESSION" "/quit" Enter; then
+    _fail "quit could not be sent"
+    return 1
+  fi
   for (( attempt=0; attempt<30; attempt++ )); do
     if ! tui_alive; then
       _pass "quit finishes before terminal cleanup"
