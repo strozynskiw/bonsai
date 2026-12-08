@@ -28,7 +28,13 @@ class SubagentServer(BatchingServer):
                     return 6
                 return 4
             return 2
-        if any(message.get("role") == "tool" for message in payload["messages"]):
+        if not any(name.startswith("mcp__") for name in names):
+            return 7
+        calls = {call.get("id"): call.get("function", {}).get("name")
+                 for message in payload["messages"]
+                 for call in message.get("tool_calls") or []}
+        if any(message.get("role") == "tool" and calls.get(message.get("tool_call_id")) == "agent"
+               for message in payload["messages"]):
             return 3
         return 1
 
@@ -76,6 +82,7 @@ def main():
     SCRIPT[4] = ("", [{"name": "skill", "arguments": '{"name":"trace-fixture"}'}])
     SCRIPT[5] = ("Loaded trace-fixture.", [])
     SCRIPT[6] = ("The skill did not load.", [])
+    SCRIPT[7] = ("", [{"name": "discover_tools", "arguments": '{"query":"regression"}'}])
     with SubagentServer(("127.0.0.1", 0), request_log) as server:
         ready_file.write_text(f"http://127.0.0.1:{server.server_port}/v1", encoding="utf-8")
         server.serve_forever()

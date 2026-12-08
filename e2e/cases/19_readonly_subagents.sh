@@ -80,7 +80,11 @@ with open(sys.argv[2], "w", encoding="utf-8") as evidence:
     for request in requests:
         evidence.write(json.dumps(request) + "\n")
 parents = [p for p in requests if any(t["function"]["name"] == "agent" for t in p.get("tools", []))]
-assert any(t["function"]["name"].startswith("mcp__") for t in parents[0]["tools"]), "MCP fixture was not discovered"
+assert not any(t["function"]["name"].startswith("mcp__") for t in parents[0]["tools"]), "MCP schemas must start lazy"
+assert any(t["function"]["name"].startswith("mcp__") for parent in parents for t in parent["tools"]), "MCP fixture was not discovered"
+assert any(call.get("function", {}).get("name") == "discover_tools"
+           for parent in parents for message in parent["messages"]
+           for call in message.get("tool_calls") or []), "parent did not explicitly discover MCP"
 results = "\n".join(str(m.get("content", "")) for p in parents for m in p["messages"] if m.get("role") == "tool")
 for name in ("explore", "research", "review", "security-review", "skill-reader"):
     assert f"({name}). I will resume when it finishes." in results, f"{name} did not launch in background: {results}"
