@@ -636,6 +636,8 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
 .inbox-count { color: var(--attention); font-family: var(--mono); font-size: 12px; font-weight: 400; }
 .inbox-empty { margin: 0; }
 .inbox-empty[hidden] { display: none; }
+.inbox-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.inbox-status .button { min-height: 32px; }
 .inbox-list { display: flex; flex-direction: column; gap: 12px; }
 .inbox-list:empty { display: none; }
 .prompt.inbox-card { margin: 0; padding: 12px; gap: 8px; border-color: var(--attention); }
@@ -711,7 +713,7 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
   .mission { display: flex; flex-direction: column; overflow-y: auto; }
   .mission-main { overflow: visible; flex: none; }
   .inbox { border-right: 0; border-bottom: 1px solid var(--hairline); overflow: visible; flex: none; }
-  .inbox:has(.inbox-list:empty) { display: none; }
+  .inbox[data-state="empty"] { display: none; }
 }
 @media (max-width: 760px) {
   .mission { grid-column: 1; grid-row: 3; }
@@ -876,6 +878,7 @@ code, .mono, pre { font-family: var(--mono); font-size: 12.5px; }
   .inbox-session { display: flex; align-items: center; }
   .inbox-source { align-items: center; }
   .prompt.inbox-card .actions .button { min-height: 44px; }
+  .inbox-status .button { min-height: 44px; }
   .prompt.inbox-card .actions .button.primary { min-height: 48px; }
   .show-older { padding: 8px; }
   .palette { margin-top: 6vh; }

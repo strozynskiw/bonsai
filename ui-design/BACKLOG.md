@@ -51,6 +51,7 @@ Build, run and verify with the `verifier-web` skill
 | 30 | ~~[Keep progress status out of saved chat](#30-keep-progress-status-out-of-saved-chat)~~ (done) | runtime, server, ui | S | — |
 | 31 | ~~[Resolve model aliases in the picker](#31-resolve-model-aliases-in-the-picker)~~ (done) | server, ui | S | — |
 | 32 | ~~[Keep side panels available on narrow screens](#32-keep-side-panels-available-on-narrow-screens)~~ (done) | ui | S | — |
+| 33 | ~~[Keep the approval inbox truthful while loading](#33-keep-the-approval-inbox-truthful-while-loading)~~ (done) | ui | S | — |
 
 ---
 
@@ -1050,3 +1051,42 @@ closing, resizing, session changes, live updates and goal editing. The composer
 stays at the bottom, background shortcuts cannot act through an open drawer,
 and long context content stays inside the panel. Source and compiled UI checks
 cover the panel availability and lifecycle policy.
+
+## 33. Keep the approval inbox truthful while loading
+
+**Done:** the inbox distinguishes checking, failed reads and confirmed emptiness,
+keeps successfully loaded prompts, and offers Retry. Returning home refreshes
+immediately. Slow identical reads are shared across polls; successful answers
+invalidate older snapshots. Cards and first-seen ages belong to their run.
+
+**Verified:** the isolated optimized browser run shows checking during an
+eight-second read, which completes despite four-second polling. A partial
+outage leaves the other agent's card usable; a full prompt outage and failed
+agent-list reads show Retry at 390 px, even with no cards. The retry target is
+44 px high and the page has no horizontal overflow. Both cards return after
+recovery. Answering while snapshots wait removes only that prompt, and delayed
+responses do not restore it. Confirmed emptiness returns after both answers.
+No unexpected browser errors remain. Pure checks also cover out-of-order reads,
+run-bound identities and ages, unknown runs, retries and concurrent answers.
+A separate outage/recovery pass keeps the original prompt age (29 seconds on
+reappearance) rather than resetting it to "now".
+Formatting, strict Clippy, all 5,190 Rust tests and all 32 source/compiled UI
+check groups pass, including the asset compiler boundary checks.
+
+**Why:** Mission control draws pending counts before it fetches prompt bodies.
+During that gap, or after a failed read, the inbox claimed "Nothing needs you".
+Phone styles hid the empty list even when the board knew agents were waiting.
+A snapshot fetched before an answer could also restore the answered card.
+
+**What:** distinguish confirmed emptiness from loading and failed reads, offer
+Retry, retain prompts from successful reads, and refresh immediately on returning
+home. Coalesce identical in-flight reads so periodic polling cannot starve a
+slow response. Invalidate pre-answer snapshots and key cards by session, run and
+request so a new run cannot inherit an old answer callback or prompt age.
+
+**Where:** `src/server/ui/assets/inbox.js`, Mission control wiring and styles.
+
+**Done when:** source and compiled checks cover loading, failures, retries,
+out-of-order snapshots, slow polling, concurrent answers and reused request ids.
+The live browser shows loading and Retry on desktop and phone, recovers prompts
+without losing other agents, and keeps answered cards gone after delayed reads.

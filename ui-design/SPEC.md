@@ -290,7 +290,11 @@ blocking.
   - question: one button per choice, plus cancel.
 - A footer line states that there is no approve-all and that each answer is
   bound to its run.
-- When empty: "Nothing needs you."
+- When confirmed empty: "Nothing needs you." While waiting for prompt bodies,
+  show "Checking for waiting prompts…". Failed reads offer Retry and keep
+  prompts that loaded from other agents. These states stay visible on phones.
+- A prompt card belongs to its session, run and request. Refreshes cannot
+  restore an answered prompt or reuse a previous run's decision buttons.
 
 **Board columns:**
 - Cards come from goal state and run lifecycle:

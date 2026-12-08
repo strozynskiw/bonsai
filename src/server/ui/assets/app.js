@@ -5,7 +5,7 @@ import { Api, ApiError, requestId } from './api.js';
 import { canRetryRun, canSendMessage, ConversationUpdates, nearConversationEnd, pendingFollowups, resizeMessageInput, RETRY_MESSAGE, retryTarget } from './chat.js';
 import { readEvents } from './sse.js';
 import { MissionView, agentsBusy, holdReason, rememberBrief, todayUsage } from './mission.js';
-import { InboxView, inboxEntries } from './inbox.js';
+import { InboxState, InboxView, inboxEntries } from './inbox.js';
 import { Notifier, listAlerts, sessionAlerts } from './notify.js';
 import { fillModelSelect, parseChoice, sessionSelection } from './models.js';
 import { Palette, buildCommands } from './palette.js';
@@ -146,12 +146,7 @@ const state = {
   leader: 0,
   /** Agents waiting for the execution slot, oldest first. */
   queue: [],
-  /** Prompts waiting on loaded sessions, for the inbox. @type {Map<number, {runId: string|null, pending: any[]}>} */
-  waiting: new Map(),
-  /** When this page first saw each inbox prompt. @type {Map<string, number>} */
-  seen: new Map(),
-  /** Bumped per inbox refresh; an older refresh never overwrites a newer one. */
-  inboxGeneration: 0,
+  inbox: new InboxState(),
   sessionsGeneration: 0,
 };
 
@@ -205,7 +200,7 @@ function render() {
   if (home) {
     mission.setLimit(state.agentLimit);
     mission.render(state.sessions, state.queue, state.autonomy?.level ?? null);
-    inbox.render(inboxEntries(state.sessions, state.waiting, state.seen));
+    inbox.render(inboxEntries(state.sessions, state.inbox.waiting, state.inbox.seen), state.inbox.status(state.sessions));
   }
   dom.usage.textContent = state.settings || state.library ? '' : s
     ? `${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tok · ${formatCost(s.usage.cost_micros)}`
@@ -634,13 +629,21 @@ async function refreshSessions() {
   const all = [];
   const queue = [];
   let after = 0;
-  for (;;) {
-    const page = await state.api.listSessions(after);
-    if (page.agents?.limit) state.agentLimit = page.agents.limit;
-    all.push(...page.sessions);
-    queue.push(...(page.queue ?? []));
-    if (!page.next_after || page.sessions.length < 100) break;
-    after = page.next_after;
+  try {
+    for (;;) {
+      const page = await state.api.listSessions(after);
+      if (page.agents?.limit) state.agentLimit = page.agents.limit;
+      all.push(...page.sessions);
+      queue.push(...(page.queue ?? []));
+      if (!page.next_after || page.sessions.length < 100) break;
+      after = page.next_after;
+    }
+  } catch (error) {
+    if (generation === state.sessionsGeneration) {
+      state.inbox.failList();
+      schedule();
+    }
+    throw error;
   }
   if (generation !== state.sessionsGeneration) return;
   all.sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0) || b.id - a.id);
@@ -667,31 +670,32 @@ async function refreshSessions() {
 
 /** Reads the prompts of every session the list says is waiting on you. */
 async function refreshInbox() {
-  const generation = ++state.inboxGeneration;
-  const ids = state.sessions.filter((x) => x.pending_interactions > 0).map((x) => x.id);
+  const request = state.inbox.begin(state.sessions);
+  if (!request) return;
+  const { generation, ids } = request;
+  schedule();
   const results = await Promise.all(
     ids.map((id) =>
       state.api
         .sessionTail(id, 1)
-        .then((snap) => [id, { runId: snap.run_id ?? null, pending: snap.pending ?? [] }])
-        .catch(() => null),
+        .then((snap) => [id, snap])
+        .catch(() => [id, null]),
     ),
   );
-  if (generation !== state.inboxGeneration) return;
-  state.waiting = new Map(/** @type {[number, any][]} */ (results.filter(Boolean)).filter(([, w]) => w.pending.length));
+  if (!state.inbox.finish(generation, results)) return;
   schedule();
 }
 
 /** Answers a prompt from the inbox, bound to the run that asked. */
 async function answerFromInbox(entry, value) {
   if (!entry.runId) throw new Error('no_active_run');
-  await state.api.answer(entry.sessionId, entry.request.request_id, entry.runId, value);
-  const waiting = state.waiting.get(entry.sessionId);
-  if (waiting) {
-    const pending = waiting.pending.filter((p) => p.request_id !== entry.request.request_id);
-    if (pending.length) state.waiting.set(entry.sessionId, { ...waiting, pending });
-    else state.waiting.delete(entry.sessionId);
+  try {
+    await state.api.answer(entry.sessionId, entry.request.request_id, entry.runId, value);
+  } catch (error) {
+    refreshSessions().catch(() => {});
+    throw error;
   }
+  state.inbox.answered(entry);
   schedule();
   refreshSessions().catch(() => {});
 }
@@ -1344,6 +1348,8 @@ function goHome() {
   state.planning = false;
   state.pendingKey = null;
   dom.goalEditor.hidden = true;
+  state.inbox.checkList();
+  if (state.api) refreshSessions().catch(() => {});
   schedule();
 }
 
@@ -1464,6 +1470,7 @@ function detachStream(id) {
 const inbox = new InboxView(mission.inboxRoot, {
   answer: answerFromInbox,
   open: (id) => select(id, { live: true }).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
+  retry: () => { refreshSessions().catch(() => {}); },
 });
 
 /** "+", ⌘K → New agent, and g m: Mission control with the composer ready. */

@@ -11,8 +11,80 @@ import { el, renderPrompt, sessionTitle, toolAction } from './view.js';
  */
 
 /** Stable identity of one prompt across refreshes. */
-export function entryKey(sessionId, request) {
-  return `${sessionId}:${request.request_id}`;
+export function entryKey(sessionId, request, runId = null) {
+  return `${sessionId}:${runId ?? ''}:${request.request_id}`;
+}
+
+/** Prompt fetches and answers can finish in either order. Only the current
+ * refresh may publish, and a successful answer invalidates older snapshots. */
+export class InboxState {
+  constructor() {
+    this.waiting = new Map();
+    this.seen = new Map();
+    this.generation = 0;
+    this.initialized = false;
+    this.loading = false;
+    this.failed = 0;
+    this.listFailed = false;
+  }
+
+  checkList() {
+    this.generation += 1;
+    this.initialized = false;
+    this.loading = false;
+  }
+
+  failList() {
+    this.listFailed = true;
+  }
+
+  begin(sessions) {
+    const ids = sessions.filter(session => session.pending_interactions > 0).map(session => session.id);
+    const requestKey = JSON.stringify(sessions.filter(session => session.pending_interactions > 0)
+      .map(session => [session.id, session.pending_interactions]).sort((a, b) => a[0] - b[0]));
+    // Polling must not continually supersede a slow, still-useful fetch.
+    if (this.loading && this.requestKey === requestKey) return null;
+    this.requestKey = requestKey;
+    const keep = new Set(ids);
+    for (const id of this.waiting.keys()) if (!keep.has(id)) this.waiting.delete(id);
+    this.initialized = true;
+    this.loading = ids.length > 0;
+    this.listFailed = false;
+    if (!ids.length) this.failed = 0;
+    return { generation: ++this.generation, ids };
+  }
+
+  finish(generation, results) {
+    if (generation !== this.generation) return false;
+    const waiting = new Map();
+    let failed = 0;
+    for (const [id, snapshot] of results) {
+      if (!snapshot || (snapshot.pending?.length && !snapshot.run_id)) { failed += 1; continue; }
+      if (snapshot.pending?.length) waiting.set(id, { runId: snapshot.run_id, pending: snapshot.pending });
+    }
+    this.waiting = waiting;
+    this.failed = failed;
+    this.loading = false;
+    return true;
+  }
+
+  answered(entry) {
+    this.generation += 1;
+    this.loading = false;
+    const waiting = this.waiting.get(entry.sessionId);
+    if (waiting?.runId !== entry.runId) return;
+    const pending = waiting.pending.filter(request => request.request_id !== entry.request.request_id);
+    if (pending.length) this.waiting.set(entry.sessionId, { ...waiting, pending });
+    else this.waiting.delete(entry.sessionId);
+  }
+
+  status(sessions) {
+    if (this.listFailed) return { text: 'Could not check agents for waiting prompts.', retry: true, busy: this.loading };
+    if (this.failed) return { text: `Could not load prompts from ${this.failed} agent${this.failed === 1 ? '' : 's'}.`, retry: true, busy: this.loading };
+    const expected = sessions.reduce((count, session) => count + (session.pending_interactions ?? 0), 0);
+    const loaded = [...this.waiting.values()].reduce((count, session) => count + session.pending.length, 0);
+    return { text: !this.initialized || expected > loaded ? 'Checking for waiting prompts…' : '', retry: false, busy: this.loading };
+  }
 }
 
 /**
@@ -31,14 +103,16 @@ export function inboxEntries(sessions, waiting, seen, now = Date.now()) {
   const entries = [];
   for (const [sessionId, { runId, pending }] of waiting) {
     for (const request of pending) {
-      const key = entryKey(sessionId, request);
+      const key = entryKey(sessionId, request, runId);
       if (!seen.has(key)) seen.set(key, now);
       entries.push({ key, sessionId, title: titles.get(sessionId) ?? sessionTitle({ id: sessionId }), runId, request, seenAt: seen.get(key) ?? now });
     }
   }
-  // Forget prompts that are gone, so the map does not grow without bound.
+  // A missing body is not evidence that a prompt closed. Keep its age while
+  // the list still reports a waiting agent whose prompts we could not read.
   const live = new Set(entries.map((e) => e.key));
-  for (const key of seen.keys()) if (!live.has(key)) seen.delete(key);
+  const unavailable = new Set(sessions.filter(session => session.pending_interactions > 0 && !waiting.has(session.id)).map(session => session.id));
+  for (const key of seen.keys()) if (!live.has(key) && !unavailable.has(Number(key.split(':')[0]))) seen.delete(key);
   return entries.sort((a, b) => a.seenAt - b.seenAt || a.sessionId - b.sessionId || Number(a.request.request_id) - Number(b.request.request_id));
 }
 
@@ -73,7 +147,7 @@ export function ageLabel(ms) {
 export class InboxView {
   /**
    * @param {HTMLElement} root
-   * @param {{ answer: (entry: Entry, value: any) => Promise<void>, open: (id: number) => void }} hooks
+   * @param {{ answer: (entry: Entry, value: any) => Promise<void>, open: (id: number) => void, retry: () => void }} hooks
    */
   constructor(root, hooks) {
     this.root = root;
@@ -84,9 +158,17 @@ export class InboxView {
     this.list = el('div', 'inbox-list');
     this.list.setAttribute('aria-live', 'polite');
     this.empty = el('p', 'meta inbox-empty', 'Nothing needs you.');
+    this.status = el('div', 'inbox-status');
+    this.status.setAttribute('role', 'status');
+    this.statusText = el('span', 'meta');
+    this.retry = el('button', 'button', 'Retry');
+    this.retry.type = 'button';
+    this.retry.setAttribute('aria-label', 'Retry loading waiting prompts');
+    this.retry.addEventListener('click', hooks.retry);
+    this.status.append(this.statusText, this.retry);
     const foot = el('p', 'meta inbox-foot', 'No approve-all. Each answer is bound to its run and consumed once.');
-    root.replaceChildren(head, this.empty, this.list, foot);
-    /** Cards by entry key, kept across renders so focus and state survive. @type {Map<string, {node: HTMLElement, age: HTMLElement}>} */
+    root.replaceChildren(head, this.status, this.empty, this.list, foot);
+    /** Cards by entry key, kept across renders so focus and state survive. @type {Map<string, {node: HTMLElement, age: HTMLElement, open: HTMLButtonElement}>} */
     this.cards = new Map();
   }
 
@@ -95,10 +177,15 @@ export class InboxView {
     return [...this.list.children];
   }
 
-  /** @param {Entry[]} entries @param {number} [now] */
-  render(entries, now = Date.now()) {
+  /** @param {Entry[]} entries @param {{text: string, retry: boolean, busy: boolean}} status @param {number} [now] */
+  render(entries, status, now = Date.now()) {
     this.count.textContent = entries.length ? `${entries.length} pending` : '';
-    this.empty.hidden = entries.length > 0;
+    this.statusText.textContent = status.text;
+    this.status.hidden = !status.text;
+    this.retry.hidden = !status.retry;
+    this.retry.disabled = status.busy;
+    this.empty.hidden = entries.length > 0 || !!status.text;
+    this.root.dataset.state = !this.empty.hidden ? 'empty' : 'waiting';
     const keep = new Set(entries.map((e) => e.key));
     for (const [key, card] of this.cards) {
       if (!keep.has(key)) {
@@ -113,6 +200,8 @@ export class InboxView {
         card = this.#card(entry);
         this.cards.set(entry.key, card);
       }
+      card.open.textContent = `${entry.title} · ${promptKind(entry.request)}`;
+      card.open.title = `Open ${entry.title}`;
       card.age.textContent = ageLabel(now - entry.seenAt);
       const expected = previous ? previous.nextSibling : this.list.firstChild;
       if (expected !== card.node) this.list.insertBefore(card.node, expected);
@@ -132,6 +221,6 @@ export class InboxView {
     const age = el('span', 'meta mono');
     source.append(open, age);
     node.prepend(source);
-    return { node, age };
+    return { node, age, open };
   }
 }
