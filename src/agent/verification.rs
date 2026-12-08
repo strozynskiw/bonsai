@@ -501,7 +501,7 @@ impl Agent {
         } else {
             "Post-edit verification"
         };
-        sink.status(&format!(
+        sink.transient_status(&format!(
             "{label}: running the configured {} profile…",
             kind.label()
         ));

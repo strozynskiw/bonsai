@@ -378,7 +378,7 @@ fn titled_body(title: String, body: String) -> String {
 
 fn is_suppressed_transcript_block(kind: &str, body: &str) -> bool {
     (matches!(kind, "assistant" | "thinking" | "worklog") && body.trim().is_empty())
-        || (kind == "status" && is_noisy_context_fallback_status(body))
+        || (kind == "status" && (is_noisy_context_fallback_status(body) || super::legacy_progress::is_progress(body)))
         // Queued user input is ephemeral: the loader has no `QueuedUserMessage`
         // arm, so a restored `queued_user` block would otherwise resurface as a
         // misleading, non-actionable status line after crash recovery. Drop it
@@ -439,7 +439,7 @@ fn is_suppressed_transcript_item(item: &TranscriptItem) -> bool {
         TranscriptItem::CommandOutput {
             kind: CommandOutputKind::Status,
             text,
-        } => is_noisy_context_fallback_status(text),
+        } => is_noisy_context_fallback_status(text) || super::legacy_progress::is_progress(text),
         TranscriptItem::ExecutionGroup(group) => group.tools.is_empty(),
         _ => false,
     }

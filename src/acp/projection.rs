@@ -83,6 +83,7 @@ pub(crate) fn carrier(event: &SessionEvent) -> Carrier {
         // Only an unsuccessful run produces a line; success is the reply itself.
         SessionEvent::Completion(_) => Carrier::Update("agent_message_chunk"),
         SessionEvent::Status(_) => Carrier::NotCarried,
+        SessionEvent::Notice(_) => Carrier::NotCarried,
         // A local child of the user's own editor: show the secret-redacted
         // reason in the thread instead of ending the turn silently.
         SessionEvent::Error(_) => Carrier::Update("agent_message_chunk"),

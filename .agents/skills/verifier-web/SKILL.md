@@ -94,6 +94,7 @@ The text of the latest user message picks what the model does:
 | `edit showcase` | Creates `review-example.py` and `review-notes.md` in one patch | Eight-line chat preview, additional files, safe source text and file-specific Review links |
 | `failure showcase` | Completes a write, then returns a provider error; Retry reads the existing file and streams for six seconds | Sanitized errors, preserved completed work and drafts, terminal-only recovery and stale-history actions |
 | `retry showcase` | Streams partial text/reasoning for 20 s, closes without a terminal frame, then recovers | Retried notice and safe withdrawal after navigation/reconnect; add a unique suffix for each scenario |
+| `retry showcase backoff` | Same broken stream, followed by a 429 with a five-second Retry-After | Live retry status during navigation/reconnect, absence from saved and exported history |
 | anything else | Answers "Mock reply: …" at once | Basic turns, titles, the session list |
 
 In the default Ask autonomy, a `write` waits on a permission prompt until

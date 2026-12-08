@@ -637,7 +637,7 @@ impl Agent {
                             attempt + 1,
                         )
                     };
-                    sink.status(&retry_status);
+                    sink.transient_status(&retry_status);
                     tokio::select! {
                         _ = cancellation_token.cancelled() => {
                             return Ok(RetriedStream {

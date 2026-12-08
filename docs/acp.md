@@ -159,6 +159,7 @@ drift from what bonsai emits. The two surfaces cannot diverge silently.
 | `goal` | `not carried` | |
 | `completion` | `agent_message_chunk` | Only for a run that ends `failed`, `blocked` or `budget_exhausted`: one short notice line. The provider's error text stays in the session log. |
 | `status` | `not carried` | |
+| `notice` | `not carried` | Durable Bonsai notices remain in its saved transcript, like earlier status notes. |
 | `error` | `agent_message_chunk` | The secret-redacted reason, shown as `**Error:** …` in the thread. A run that fails outright also ends the prompt with a fixed JSON-RPC error. |
 | `interaction` | `session/request_permission` | See [Permissions](#permissions). |
 | `interaction_resolved` | `not carried` | |

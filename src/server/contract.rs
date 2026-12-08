@@ -150,6 +150,7 @@ pub(crate) fn event_kind(event: &SessionEvent) -> &'static str {
         SessionEvent::Goal(_) => "goal",
         SessionEvent::Completion(_) => "completion",
         SessionEvent::Status(_) => "status",
+        SessionEvent::Notice(_) => "notice",
         SessionEvent::Error(_) => "error",
         SessionEvent::Interaction(_) => "interaction",
         SessionEvent::InteractionResolved(_) => "interaction_resolved",
@@ -196,7 +197,7 @@ pub(crate) fn event(event: &SessionEvent) -> Value {
         SessionEvent::Todos(todos) => json!({"todos":todos}),
         SessionEvent::Goal(goal) => json!({"goal":goal}),
         SessionEvent::Completion(report) => json!({"report":report}),
-        SessionEvent::Status(text) => json!({"text":text}),
+        SessionEvent::Status(text) | SessionEvent::Notice(text) => json!({"text":text}),
         // Internal errors may contain paths, provider diagnostics, or credentials.
         SessionEvent::Error(_) => {
             json!({"code":EXECUTION_FAILED_CODE,"message":EXECUTION_FAILED_MESSAGE})
@@ -219,7 +220,7 @@ pub(crate) fn snapshot(
 ) -> Value {
     json!({"session_id":s.control.session_id.as_i64(),"run_id":s.control.run_id,"state":s.control.state,"mode":s.control.mode.as_str(),
         "failure":s.control.failure.as_ref().map(|_|"execution_failed"),"pending":s.control.pending.iter().map(interaction).collect::<Vec<_>>(),
-        "watermark":s.watermark,"transcript":s.transcript.iter().skip(offset).take(limit).map(transcript_item).collect::<Vec<_>>(),"total":s.transcript.len(),"offset":offset,"attempt_start":s.attempt_start,"queued_followups":s.queued_followups,
+        "watermark":s.watermark,"transcript":s.transcript.iter().skip(offset).take(limit).map(transcript_item).collect::<Vec<_>>(),"total":s.transcript.len(),"offset":offset,"attempt_start":s.attempt_start,"status":s.status,"queued_followups":s.queued_followups,
         "plan":s.plan,"todos":s.todos,"goal":s.goal,"goal_elapsed_ms":s.goal_elapsed_ms,"budget":s.budget,"usage":{"prompt_tokens":s.usage.0,"completion_tokens":s.usage.1,"cost_micros":s.usage.2}})
 }
 
@@ -434,6 +435,7 @@ pub(crate) mod tests {
                 state: "running".into(),
             },
             SessionEvent::Error("private diagnostic must not cross wire".into()),
+            SessionEvent::Notice("Verification skipped: no checks configured.".into()),
             SessionEvent::ResyncRequired,
             SessionEvent::ToolResult {
                 id: "call-1".into(),
@@ -529,6 +531,9 @@ pub(crate) mod tests {
             })),
             SessionEvent::Completion(Box::new(completion_report())),
             SessionEvent::Status("working".into()),
+            SessionEvent::Notice(
+                "Post-edit verification skipped: no checks are configured or detected.".into(),
+            ),
             SessionEvent::Error("private diagnostic must not cross wire".into()),
             SessionEvent::Interaction(R::Permission {
                 request_id: 7,

@@ -269,7 +269,7 @@ impl Agent {
         if estimate.input_tokens >= self.automatic_compaction_trigger_tokens()
             && estimate.input_tokens > target_tokens
         {
-            sink.status("Compacting conversation…");
+            sink.transient_status("Compacting conversation…");
             let mut request =
                 CompactionRequest::automatic(target_tokens, cancellation_token.clone());
             if self.smol_applies_to_active_persona() {

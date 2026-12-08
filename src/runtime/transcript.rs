@@ -52,7 +52,7 @@ impl TranscriptRecorder {
         });
     }
 
-    pub(crate) fn status(&self, text: &str) {
+    pub(crate) fn notice(&self, text: &str) {
         self.with_state(|state| {
             state.flush_text_buffers();
             state.items.push(TranscriptItem::CommandOutput {

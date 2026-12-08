@@ -48,7 +48,7 @@ Build, run and verify with the `verifier-web` skill
 | 27 | ~~[Follow-up identity and delivery](#27-follow-up-identity-and-delivery)~~ (done) | protocol, storage, server, ui | M | — |
 | 28 | ~~[Tool order and stopped state in snapshots](#28-tool-order-and-stopped-state-in-snapshots)~~ (done) | runtime, server, ui | M | — |
 | 29 | ~~[Retry boundaries and withdrawn output](#29-retry-boundaries-and-withdrawn-output)~~ (done) | runtime, server, ui | S | — |
-| 30 | [Keep progress status out of saved chat](#30-keep-progress-status-out-of-saved-chat) | runtime, server, ui | S | P1 |
+| 30 | ~~[Keep progress status out of saved chat](#30-keep-progress-status-out-of-saved-chat)~~ (done) | runtime, server, ui | S | — |
 
 ---
 
@@ -899,13 +899,33 @@ was absent, so a response could disappear without explanation.
 
 ## 30. Keep progress status out of saved chat
 
+**Done:** execution progress uses the transient sink path; durable warnings and
+results use an explicit `notice` event. Both live and recorded notices now appear
+in the transcript, with terminal controls removed and recognized credentials
+redacted. Retry, compaction, self-review and verification-start progress no longer
+create history rows. A coherent snapshot restores the current progress line while
+running and clears it after terminal lifecycle transitions.
+
+Older recorded progress is reconciled by matching complete, known internal
+messages. Warnings, command output, quoted progress, user messages, compaction
+summaries, errors and completion reports remain available. No migration or broad
+deletion of status-tagged evidence is needed. The ACP decision and server contract
+document the new notice event explicitly.
+
+**Verified:** the actual session from retry verification contained three stale
+progress rows. Reopening it with this build keeps the earlier answers and removes
+all three lines. A new transport drop and 429 backoff show current progress in
+Mission control and restore it on reopening the chat. Success and Stop clear it;
+a verification warning from a real source-file edit remains after reopening and
+in JSON/Markdown exports, alongside the interruption report. Desktop/390 px phone
+checks keep the composer at the bottom with no horizontal overflow or browser
+errors. Tests cover legacy filtering without losing evidence, coherent live
+snapshots, notice persistence and known-credential/control sanitization.
+All 5,175 Rust tests and 29 source/compiled Node check groups pass, with formatting,
+strict Clippy, asset compiler boundary checks and migration guards clean. The
+isolated TUI truncation/recovery case also passes.
+
 **Why:** retry verification showed `[transport error] retrying in 1s` in a
 previous completed turn after reopening chat. It had correctly disappeared from
 the live status line. SPEC §5.2 calls for status to be replaced live and never
-persisted as history; snapshots currently turn recorded progress into notices.
-
-Separate transient execution progress from intentional command/status transcript
-entries. Stop persisting progress from the server sink, reconcile older progress
-evidence without removing useful command output, and verify success, retry, Stop,
-reload and exported histories. Keep sanitized terminal errors and completion
-reports available; do not hide an actual failed run as part of this cleanup.
+persisted as history; snapshots previously turned recorded progress into notices.

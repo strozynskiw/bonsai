@@ -54,7 +54,7 @@
     "reset", "user_message", "followup_message", "message_delivery", "assistant_delta",
     "assistant_done", "reasoning_delta", "attempt_started", "attempt_discarded",
     "tool_started", "tool_output", "tool_result", "inspection", "usage", "plan", "todos",
-    "goal", "completion", "status", "error", "interaction",
+    "goal", "completion", "status", "notice", "error", "interaction",
     "interaction_resolved", "lifecycle"
   ],
   "events": [
@@ -65,6 +65,7 @@
     {"kind": "assistant_done"},
     {"kind": "lifecycle", "run_id": "run-1", "state": "running"},
     {"kind": "error", "code": "execution_failed", "message": "Execution failed; inspect local diagnostics"},
+    {"kind": "notice", "text": "Verification skipped: no checks configured."},
     {"kind": "reset", "resync_required": true},
     {
       "kind": "tool_result",

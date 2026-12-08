@@ -235,6 +235,7 @@ pub(crate) struct SessionSnapshot {
     pub(crate) transcript: Vec<crate::protocol::TranscriptItem>,
     /// Absolute transcript entry where the current provider attempt began.
     pub(crate) attempt_start: Option<usize>,
+    pub(crate) status: Option<String>,
     pub(crate) queued_followups: Vec<String>,
     pub(crate) plan: crate::plan::PlanDoc,
     pub(crate) todos: Vec<crate::todo::TodoItem>,
@@ -1248,6 +1249,9 @@ impl Controller {
             watermark: subscription.watermark,
             transcript: subscription.transcript,
             attempt_start: subscription.attempt_start,
+            status: (control.state == "running")
+                .then_some(subscription.status)
+                .flatten(),
             queued_followups: subscription.queued_followups,
             plan: plan.clone(),
             todos: todos.todos().to_vec(),

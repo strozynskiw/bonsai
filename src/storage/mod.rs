@@ -44,6 +44,7 @@ mod goals;
 pub(crate) use episodes::content_snippet as episode_content_snippet;
 mod garbage_collection;
 mod inspection_stats;
+mod legacy_progress;
 mod memory;
 mod peers;
 mod permissions;

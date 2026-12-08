@@ -2023,6 +2023,84 @@ async fn queued_user_blocks_are_dropped_on_restore() {
 }
 
 #[tokio::test]
+async fn legacy_progress_is_filtered_without_removing_warnings_errors_or_command_results() {
+    let f = TestStorage::new().await;
+    let id = f.start_session().await;
+    let progress = "[transport error] retrying in 1s (attempt 1/3)";
+    let warning = "Post-edit verification skipped: no checks are configured or detected.";
+    let mut command = ToolActivity::new("command".into(), "bash".into(), "{}".into());
+    command.status = ToolStatus::Succeeded;
+    command.result = Some(progress.into());
+    f.storage
+        .replace_transcript_snapshot(
+            id,
+            &[
+                TranscriptItem::ToolActivity(command),
+                TranscriptItem::CommandOutput {
+                    kind: CommandOutputKind::Status,
+                    text: progress.into(),
+                },
+                TranscriptItem::CommandOutput {
+                    kind: CommandOutputKind::Status,
+                    text: warning.into(),
+                },
+                TranscriptItem::CommandOutput {
+                    kind: CommandOutputKind::Error,
+                    text: progress.into(),
+                },
+                TranscriptItem::UserMessage {
+                    text: progress.into(),
+                },
+                TranscriptItem::CommandOutput {
+                    kind: CommandOutputKind::CompactionStatus,
+                    text: "Compacted conversation: messages omitted: 2; restore: available".into(),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(f.storage.count_transcript_blocks(id).await.unwrap(), 5);
+    // Older builds stored progress with the same status tag as real notices.
+    for (seq, text) in [
+        (10, progress),
+        (11, "Self-review: delegating to reviewer subagent…"),
+        (12, "Output: [transport error] retrying in 1s (attempt 1/3)"),
+    ] {
+        f.storage
+            .insert_legacy_transcript_block(id, seq, "status", text)
+            .await
+            .unwrap();
+    }
+    let saved = f.storage.load_session_snapshot(id).await.unwrap().unwrap();
+    assert_eq!(saved.transcript.len(), 6);
+    assert!(
+        matches!(&saved.transcript[0],TranscriptItem::ToolActivity(tool) if tool.result.as_deref() == Some(progress))
+    );
+    assert!(
+        matches!(&saved.transcript[1],TranscriptItem::CommandOutput {kind:CommandOutputKind::Status,text} if text == warning)
+    );
+    assert!(
+        matches!(&saved.transcript[2],TranscriptItem::CommandOutput {kind:CommandOutputKind::Error,text} if text == progress)
+    );
+    assert!(matches!(&saved.transcript[3],TranscriptItem::UserMessage {text} if text == progress));
+    assert!(matches!(
+        &saved.transcript[4],
+        TranscriptItem::CommandOutput {
+            kind: CommandOutputKind::CompactionStatus,
+            ..
+        }
+    ));
+    assert!(
+        matches!(&saved.transcript[5],TranscriptItem::CommandOutput {text,..} if text.starts_with("Output: "))
+    );
+    f.storage
+        .replace_transcript_snapshot(id, &saved.transcript)
+        .await
+        .unwrap();
+    assert_eq!(f.storage.count_transcript_blocks(id).await.unwrap(), 6);
+}
+
+#[tokio::test]
 async fn duplicate_tool_call_id_does_not_abort_transcript_snapshot() {
     use crate::protocol::{ToolActivity, ToolStatus};
 

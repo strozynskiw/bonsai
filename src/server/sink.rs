@@ -48,6 +48,7 @@ pub(crate) enum SessionEvent {
     },
     InspectionUpdated(ToolInspection),
     Status(String),
+    Notice(String),
     Error(String),
     Interaction(InteractionRequest),
     InteractionResolved(u64),
@@ -70,6 +71,7 @@ pub(crate) struct Subscription {
     pub(crate) transcript: Vec<TranscriptItem>,
     pub(crate) attempt_start: Option<usize>,
     pub(crate) queued_followups: Vec<String>,
+    pub(crate) status: Option<String>,
     pub(crate) events: broadcast::Receiver<OrderedEvent>,
 }
 
@@ -499,6 +501,7 @@ impl SessionSink {
             transcript,
             attempt_start,
             queued_followups: queued,
+            status: state.activity.clone(),
             events: self.events.subscribe(),
         }
     }
@@ -754,7 +757,15 @@ impl OutputSink for SessionSink {
         self.evidence.record_workspace_changes(paths, intent);
     }
     fn status(&self, message: &str) {
-        self.record(SessionEvent::Status(message.into()), |r| r.status(message));
+        let mut message = message.to_owned();
+        crate::util::ansi::strip_terminal_controls_in_place(&mut message);
+        crate::redact::redact_in_place(&mut message);
+        self.record(SessionEvent::Notice(message.clone()), |r| {
+            r.notice(&message)
+        });
+    }
+    fn transient_status(&self, message: &str) {
+        self.thinking(message);
     }
     fn error(&self, message: &str) {
         self.record(SessionEvent::Error(message.into()), |r| {

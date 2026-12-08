@@ -300,8 +300,22 @@ class Handler(BaseHTTPRequestHandler):
         unfinished = False
         if "retry showcase" in user.lower() and payload.get("tools"):
             key = user.lower()
-            first = key not in self.server.retry_attempts
-            self.server.retry_attempts.add(key)
+            attempt = self.server.retry_attempts.get(key, 0)
+            self.server.retry_attempts[key] = attempt + 1
+            first = attempt == 0
+            if attempt == 1 and "backoff" in key:
+                self.server.last_request.write_text(json.dumps(payload, indent=1))
+                print('retry showcase: bounded five-second rate-limit backoff', file=sys.stderr, flush=True)
+                body = json.dumps({"error":{"message":"Synthetic rate limit"}}).encode()
+                self.close_connection = True
+                self.send_response(429)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Retry-After", "5")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if first:
                 deltas, delay = [{"reasoning_content":"Temporary retry reasoning"}, {"content":"Temporary answer to withdraw <script>inert</script>"}], 0
                 unfinished = True
@@ -352,7 +366,7 @@ def main():
         sys.exit(__doc__)
     server = Server(("127.0.0.1", 0), Handler)
     server.last_request = Path(sys.argv[1]).with_name("mock-last-request.json")
-    server.retry_attempts = set()
+    server.retry_attempts = {}
     Path(sys.argv[1]).write_text(f"http://127.0.0.1:{server.server_port}/v1")
     server.serve_forever()
 

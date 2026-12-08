@@ -380,7 +380,8 @@ cannot drift apart.
 | `todos` | `{todos}` | Todo list replacement. |
 | `goal` | `{goal}` | Current goal record, or null after removal. |
 | `completion` | `{report}` | Terminal completion report, published only after its writes land. |
-| `status` | `{text}` | Progress line for humans; never authoritative state. |
+| `status` | `{text}` | Replaceable live progress; never authoritative state or saved transcript history. |
+| `notice` | `{text}` | Durable result or warning, shown as a transcript note and retained across reload/export. |
 | `error` | `{code, message}` | Fixed, sanitized class of execution failure. |
 | `interaction` | `{request}` | A prompt awaiting an answer; the shapes are above. |
 | `interaction_resolved` | `{request_id}` | That prompt was answered, cancelled, or invalidated. |
@@ -472,6 +473,11 @@ the watermark, before expanding grouped tools into display rows. It lets clients
 withdraw only that attempt's assistant/reasoning text after a reconnect. Paging
 older history must not change which text belongs to the attempt. Older servers
 may omit the field; never assume missing metadata makes all saved text disposable.
+The optional `status` field restores the current sanitized progress line for a
+running session; it is null when idle and never becomes a transcript entry.
+Durable notices use the `notice` event and `command_output` transcript entries.
+Older recorded internal retry/review/verification progress is excluded on load;
+intentional notices, tool output, errors and completion reports remain available.
 Page older entries with `GET /sessions/{id}?offset=&limit=`, or the newest with
 `?tail=true&limit=`, so long sessions never exceed the SSE payload bound. Keep Last-Event-ID opaque: it includes process epoch, sink/load generation
 and sequence. Reconnect with that header. Valid cursors replay within a bounded

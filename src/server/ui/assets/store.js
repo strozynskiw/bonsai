@@ -54,6 +54,7 @@ export function applySnapshot(session, snap) {
   next.mode = snap.mode ?? null;
   next.drafting = session.drafting ?? null;
   next.usage = snap.usage ?? next.usage;
+  next.status = next.state === 'running' && typeof snap.status === 'string' ? snap.status : '';
   next.offset = snap.offset ?? 0;
   const floor = Number.isSafeInteger(snap.attempt_start) && snap.attempt_start >= 0 ? snap.attempt_start : null;
   for (const [index,entry] of (snap.transcript ?? []).entries()) {
@@ -367,6 +368,9 @@ export function applyEvent(session, ev) {
       break;
     case 'status':
       session.status = ev.text ?? '';
+      break;
+    case 'notice':
+      push(session, 'notice', {text:ev.text ?? ''});
       break;
     case 'error':
       push(session, 'error', { code: ev.code ?? 'execution_failed', text: ev.message });

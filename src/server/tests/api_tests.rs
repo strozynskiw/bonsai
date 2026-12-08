@@ -3464,6 +3464,77 @@ async fn http_snapshots_keep_retry_boundaries_absolute_when_history_is_paged() {
     drop(stream);
     h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
+
+#[tokio::test]
+async fn progress_restores_live_but_only_notices_survive_completion_and_export() {
+    use crate::output::OutputSink;
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    h.ctl()
+        .message(h.f.id, "progress-run", "Explain it")
+        .await
+        .unwrap();
+    h.f.wait_calls(1).await;
+    let (_, sink) = h.ctl().snapshot().await.unwrap();
+    let progress = "[transport error] retrying in 1s (attempt 1/3)";
+    let warning = "Post-edit verification skipped: no checks are configured or detected.";
+    sink.transient_status(progress);
+    sink.status(warning);
+    let path = format!("/sessions/{}", h.f.id);
+    let snapshot: Value = h.get(&path).send().await.unwrap().json().await.unwrap();
+    assert_eq!(snapshot["status"], progress);
+    let transcript = snapshot["transcript"].to_string();
+    assert!(!transcript.contains(progress));
+    assert!(transcript.contains(warning));
+    let mut stream = h.get(&format!("{path}/events")).send().await.unwrap();
+    let chunk = String::from_utf8(stream.chunk().await.unwrap().unwrap().to_vec()).unwrap();
+    let data: Value = serde_json::from_str(
+        chunk
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(data["status"], progress);
+    drop(stream);
+    h.f.mock.release.notify_one();
+    wait_http_idle(&h).await;
+    let finished: Value = h.get(&path).send().await.unwrap().json().await.unwrap();
+    assert!(finished["status"].is_null());
+    for format in ["json", "markdown"] {
+        let export = h
+            .get(&format!("{path}/export?format={format}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(export.contains(warning));
+        assert!(!export.contains(progress));
+        assert!(
+            export.contains(if format == "json" {
+                "completion_report"
+            } else {
+                "### Result"
+            }),
+            "{export}"
+        );
+    }
+    let saved =
+        h.f.db
+            .storage
+            .load_session_snapshot(h.f.id)
+            .await
+            .unwrap()
+            .unwrap();
+    let saved = serde_json::to_string(&saved.transcript).unwrap();
+    assert!(saved.contains(warning));
+    assert!(!saved.contains(progress));
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
 #[tokio::test]
 async fn completion_artifact_scope_never_exposes_verification_or_review_secrets() {
     use crate::completion_report::{

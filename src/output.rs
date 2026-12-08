@@ -186,6 +186,8 @@ pub trait OutputSink: Send + Sync {
     fn transient_status(&self, text: &str) {
         self.status(text);
     }
+    /// A readable result, warning or notice that transcript surfaces retain.
+    /// Use `thinking` or `transient_status` for replaceable execution progress.
     fn status(&self, _text: &str) {}
     /// A status specifically about context compaction. Routes to `status` by
     /// default; the TUI overrides it so consecutive compaction rows collapse.

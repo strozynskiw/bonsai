@@ -281,7 +281,7 @@ impl HeadlessSink {
         &self,
         report: &crate::completion_report::CompletionReport,
     ) {
-        self.recorder.status(&report.render_compact());
+        self.recorder.notice(&report.render_compact());
     }
 
     fn remember_write_error(&self, message: String) {

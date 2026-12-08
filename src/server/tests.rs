@@ -1524,6 +1524,36 @@ fn progress_lines_are_transient_status_not_reasoning() {
     );
 }
 
+#[test]
+fn progress_and_durable_notices_have_separate_events_and_snapshot_evidence() {
+    use crate::output::OutputSink;
+    let sink = super::sink::SessionSink::new(Vec::new());
+    let (_, _, mut events) = sink.subscribe();
+    sink.transient_status("[transport error] retrying in 1s (attempt 1/3)");
+    sink.status("Post-edit verification skipped: no checks are configured or detected.");
+    let progress = events.try_recv().unwrap();
+    let notice = events.try_recv().unwrap();
+    assert!(matches!(
+        progress.event,
+        super::sink::SessionEvent::Status(_)
+    ));
+    assert!(matches!(notice.event, super::sink::SessionEvent::Notice(_)));
+    let snapshot = sink.subscribe_snapshot();
+    assert_eq!(
+        snapshot.status.as_deref(),
+        Some("[transport error] retrying in 1s (attempt 1/3)")
+    );
+    let json = serde_json::to_string(&snapshot.transcript).unwrap();
+    assert!(!json.contains("retrying"));
+    assert!(json.contains("Post-edit verification skipped"));
+    assert_eq!(snapshot.transcript.len(), 1);
+    sink.status("\u{1b}[31mWarning: Bearer synthetic-secret-never-publish\u{1b}[0m");
+    let safe = serde_json::to_string(&sink.transcript()).unwrap();
+    assert!(!safe.contains("synthetic-secret-never-publish"));
+    assert!(safe.contains("Bearer [REDACTED]"));
+    assert!(!safe.contains("\\u001b"));
+}
+
 #[tokio::test]
 async fn heartbeat_failure_cancels_run_and_blocks_new_work() {
     let f = Fixture::new().await;

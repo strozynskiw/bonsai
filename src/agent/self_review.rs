@@ -386,9 +386,9 @@ impl Agent {
         }
 
         if self.subagent_runner.is_some() {
-            sink.status("Self-review: delegating to reviewer subagent…");
+            sink.transient_status("Self-review: delegating to reviewer subagent…");
         } else {
-            sink.status("Self-review: checking the changes against your request…");
+            sink.transient_status("Self-review: checking the changes against your request…");
         }
         self.run_self_review_pass(
             &diff,
