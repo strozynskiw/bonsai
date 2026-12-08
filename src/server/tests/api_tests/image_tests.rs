@@ -26,6 +26,91 @@ async fn wait_image_idle(h: &HttpFixture) {
     .unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn image_turn_checkpoints_keep_the_prior_context_and_attachment_prefix() {
+    let h = HttpFixture::new().await;
+    h.f.mock.immediate.store(true, Ordering::SeqCst);
+    h.resume().await;
+    let path = format!("/sessions/{}/messages", h.f.id);
+    h.post(
+        &path,
+        json!({"request_id":"before-checkpoint-image","text":"Previous image context"}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    wait_image_idle(&h).await;
+    let prefix = h.ctl().snapshot().await.unwrap().1.transcript().len();
+    let image_body = json!({"request_id":"checkpoint-image","text":"","images":[image()]});
+    h.post(&path, image_body.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    wait_image_idle(&h).await;
+    let entries = h.f.db.storage.list_turn_checkpoints(h.f.id).await.unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries[0].1, "Image message",
+        "image-only turns need a visible checkpoint label"
+    );
+    let checkpoint =
+        h.f.db
+            .storage
+            .load_turn_checkpoints_from(h.f.id, entries[0].0)
+            .await
+            .unwrap()
+            .remove(0);
+    assert_eq!(checkpoint.transcript_position, prefix);
+    assert!(
+        matches!(&h.ctl().snapshot().await.unwrap().1.transcript()[prefix], crate::protocol::TranscriptItem::UserImageMessage { text, .. } if text.is_empty())
+    );
+    let before_image = serde_json::to_string(&checkpoint.conversation.messages).unwrap();
+    assert!(before_image.contains("Previous image context"));
+    assert!(!before_image.contains("data:image/png;base64,"));
+    h.post(
+        &path,
+        json!({"request_id":"after-checkpoint-image","text":"After image context"}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    wait_image_idle(&h).await;
+    h.post(&path, image_body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let entries = h.f.db.storage.list_turn_checkpoints(h.f.id).await.unwrap();
+    assert_eq!(
+        entries.len(),
+        3,
+        "replaying an old image receipt cannot add a checkpoint"
+    );
+    let checkpoint =
+        h.f.db
+            .storage
+            .load_turn_checkpoints_from(h.f.id, entries[0].0)
+            .await
+            .unwrap()
+            .remove(0);
+    assert!(
+        serde_json::to_string(&checkpoint.conversation.messages)
+            .unwrap()
+            .contains("data:image/png;base64,"),
+        "forking after an image must retain the model-visible attachment prefix"
+    );
+    assert!(checkpoint.workspace_journal.is_some());
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
 #[tokio::test]
 async fn image_message_reaches_provider_and_survives_reload_without_snapshot_bytes() {
     let h = HttpFixture::new().await;

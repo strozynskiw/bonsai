@@ -317,10 +317,22 @@ impl SessionSink {
         });
     }
 
-    pub(crate) fn user_message(&self, text: &str) {
-        self.record(SessionEvent::UserMessage(text.into()), |r| {
+    /// Record a prompt and return its absolute pre-message checkpoint position.
+    pub(crate) fn user_message(&self, text: &str) -> usize {
+        self.record_input(SessionEvent::UserMessage(text.into()), |r| {
             r.user_message(text)
-        });
+        })
+    }
+
+    fn record_input(&self, event: SessionEvent, record: impl FnOnce(&TranscriptRecorder)) -> usize {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let position = state.prefix.len() + self.recorder.checkpoint_position();
+        record(&self.recorder);
+        state.emit(&self.events, event);
+        position
     }
 
     pub(crate) fn begin_followups(&self, run: &str) {
@@ -335,18 +347,19 @@ impl SessionSink {
         });
     }
 
+    /// Record an image prompt with the same checkpoint boundary as a text prompt.
     pub(crate) fn user_image_message(
         &self,
         text: &str,
         images: &[crate::protocol::ImageReference],
-    ) {
-        self.record(
+    ) -> usize {
+        self.record_input(
             SessionEvent::UserImageMessage {
                 text: text.into(),
                 images: images.to_vec(),
             },
             |r| r.user_image_message(text, images),
-        );
+        )
     }
 
     pub(crate) fn queued_image_bytes(&self) -> usize {

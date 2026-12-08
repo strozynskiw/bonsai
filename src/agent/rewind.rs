@@ -27,12 +27,17 @@ impl Agent {
         let Some(session) = self.parent_session_id() else {
             return;
         };
+        let prompt = if input.text.trim().is_empty() && input.has_images() {
+            "Image message"
+        } else {
+            &input.text
+        };
         match storage
             .begin_turn_checkpoint(
                 session,
                 &self.project_root,
                 position,
-                &input.text,
+                prompt,
                 &self.context_message_snapshot(),
             )
             .await

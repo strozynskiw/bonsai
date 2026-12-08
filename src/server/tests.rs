@@ -193,6 +193,8 @@ impl SessionFactory for Factory {
 }
 
 mod api_tests;
+#[cfg(unix)]
+mod checkpoint_tests;
 mod pool_tests;
 
 struct Fixture {

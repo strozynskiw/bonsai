@@ -573,9 +573,28 @@ plan.
 
 ## 16. Rewind and fork a session
 
-**Why:** SPEC gap G8, issues #9 and #34. Undoing a bad turn means starting
-over. Forking would also let a session with history move to a worktree
-cleanly (compare task 1).
+**In progress:** Unix server runtimes now record the same retained turn
+checkpoints as the TUI and headless surfaces, before text/image prompts and
+plan comments. Each checkpoint keeps the prior model context, absolute
+transcript position and observed file journal in the agent's execution root.
+Positions include archived rows and pending text without copying the transcript;
+image-only prompts have a visible label. Remaining work includes the read/restore
+API, ownership/idempotency and stale state guards, conversation/code/both picker,
+stream resync, and isolated forks.
+
+**Verified so far:** a real optimized browser session creates a file through an
+advertised Allow once decision. After stopping that isolated server, the
+existing headless rewind consumes its saved checkpoint and restores both code
+and conversation. The dirty starting file, a later unrelated user file, and
+the Git index remain unchanged. Unit/API coverage exercises resume, duplicate
+receipts, interruption, buffered transcript boundaries, image prefixes and
+selected plan comments.
+All 23 checkpoint-focused tests, all 5,195 Rust tests and all 32 UI check
+groups pass; formatting and strict Clippy are clean.
+
+**Why:** SPEC gap G8, issues #9 and #34. TUI/headless rewind exists (#238),
+but the browser has no selection or restore flow. Forking would also let a
+session with history move to a worktree cleanly (compare task 1).
 
 **What:**
 - Fork a session at a message: a new session with the prefix transcript in

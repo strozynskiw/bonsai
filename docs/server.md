@@ -89,6 +89,13 @@ and comfortable/compact density are saved in browser storage. They do not
 change server policy. Desktop alerts still require an explicit browser opt-in
 and fire only while the tab is hidden. There are no credential fields.
 
+On Unix, foreground text/image prompts and selected plan comments save the
+same ten retained turn checkpoints as the TUI and headless surfaces. They
+record the prior conversation, transcript boundary and observed file journal
+in the session's actual execution worktree. This prepares browser recovery;
+there are no checkpoint-selection, rewind or fork endpoints yet. Recovery
+continues to use the existing workspace/trust and conflicting-edit guards.
+
 ## Parallel agents
 
 One server runs up to `--agents` sessions at once (default 3). Two agents never

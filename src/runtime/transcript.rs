@@ -258,6 +258,16 @@ impl TranscriptRecorder {
         (items, state.attempt_floor)
     }
 
+    /// Commit pending text and return the row boundary without cloning history.
+    pub(crate) fn checkpoint_position(&self) -> usize {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.flush_text_buffers();
+        state.items.len()
+    }
+
     /// Called only after execution has drained; updates the canonical rows once.
     pub(crate) fn settle_running_tools(&self) -> Vec<ToolActivity> {
         let mut settled = Vec::new();
@@ -439,6 +449,22 @@ impl TranscriptRecorderState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_position_tracks_canonical_rows_after_a_discarded_attempt() {
+        let recorder = TranscriptRecorder::default();
+        recorder.user_message("Before retry");
+        recorder.attempt_started();
+        recorder.reasoning_delta("Discarded reasoning");
+        recorder.assistant_delta("Discarded answer");
+        recorder.attempt_discarded();
+        recorder.reasoning_delta("Kept reasoning");
+        recorder.assistant_delta("Kept answer");
+        assert_eq!(recorder.checkpoint_position(), 3);
+        recorder.assistant_delta(" \n ");
+        assert_eq!(recorder.checkpoint_position(), 3);
+        assert_eq!(recorder.snapshot().len(), 3);
+    }
 
     #[test]
     fn tools_keep_start_order_across_snapshots_followups_and_reverse_completion() {

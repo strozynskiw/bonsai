@@ -1014,6 +1014,32 @@ async fn plan_selection_comments_validate_scope_range_revision_and_retry_without
     assert!(request.contains("Explain the parser risk"));
     assert!(request.contains("plan-selection"));
     assert!(request.contains("untrusted-content"));
+    #[cfg(unix)]
+    {
+        let entries = h.f.db.storage.list_turn_checkpoints(h.f.id).await.unwrap();
+        assert_eq!(
+            entries.len(),
+            1,
+            "a replayed selection comment must not add another checkpoint"
+        );
+        let checkpoint =
+            h.f.db
+                .storage
+                .load_turn_checkpoints_from(h.f.id, entries[0].0)
+                .await
+                .unwrap()
+                .remove(0);
+        let transcript = h.ctl().snapshot().await.unwrap().1.transcript();
+        assert!(
+            matches!(&transcript[checkpoint.transcript_position], crate::protocol::TranscriptItem::UserMessage { text } if text.contains("Explain the parser risk"))
+        );
+        assert!(
+            !serde_json::to_string(&checkpoint.conversation.messages)
+                .unwrap()
+                .contains("Explain the parser risk")
+        );
+        assert!(checkpoint.workspace_journal.is_some());
+    }
     h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
 }
 

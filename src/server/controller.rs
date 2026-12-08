@@ -1172,18 +1172,18 @@ impl Controller {
         control.run_id = Some(run.clone());
         control.state = "running".into();
         drop(control);
-        if images.is_empty() {
+        let checkpoint_position = if images.is_empty() {
             loaded.sink.user_message(match &input {
                 TurnInput::PlanComment { display } => display,
                 _ => prompt,
-            });
+            })
         } else {
             let references = images
                 .iter()
                 .map(|image| image.reference.clone())
                 .collect::<Vec<_>>();
-            loaded.sink.user_image_message(prompt, &references);
-        }
+            loaded.sink.user_image_message(prompt, &references)
+        };
         loaded.sink.publish(SessionEvent::Lifecycle {
             run_id: Some(run.clone()),
             state: "running".into(),
@@ -1210,6 +1210,7 @@ impl Controller {
             run: run.clone(),
             prompt: prompt.to_owned(),
             input,
+            checkpoint_position,
             request: request.to_owned(),
             initial_goal: goal,
             queued_messages: receiver,
@@ -1708,6 +1709,7 @@ struct TurnJob {
     run: String,
     prompt: String,
     input: TurnInput,
+    checkpoint_position: usize,
     request: String,
     initial_goal: Option<crate::goal::GoalRunLease>,
     queued_messages: mpsc::UnboundedReceiver<crate::agent::QueuedUserMessageCommand>,
@@ -1730,6 +1732,7 @@ async fn execute(job: TurnJob) {
         run,
         prompt,
         input,
+        checkpoint_position,
         request,
         initial_goal,
         mut queued_messages,
@@ -1749,6 +1752,7 @@ async fn execute(job: TurnJob) {
             run: &run,
             prompt: &prompt,
             input,
+            checkpoint_position,
             request: &request,
             goal: initial_goal.as_ref(),
             queued_messages: &mut queued_messages,
@@ -1837,6 +1841,7 @@ struct ServerTurn<'a> {
     run: &'a str,
     prompt: &'a str,
     input: TurnInput,
+    checkpoint_position: usize,
     request: &'a str,
     goal: Option<&'a crate::goal::GoalRunLease>,
     queued_messages: &'a mut mpsc::UnboundedReceiver<crate::agent::QueuedUserMessageCommand>,
@@ -1860,6 +1865,7 @@ async fn execute_turn(
         run,
         prompt,
         input,
+        checkpoint_position,
         request,
         goal,
         queued_messages,
@@ -1949,6 +1955,7 @@ async fn execute_turn(
         match input {
             TurnInput::PlanComment { .. } => {
                 let mut input = crate::agent::UserInput::from_text(prompt);
+                input.checkpoint_position = Some(checkpoint_position);
                 input.completion_contract =
                     Some(crate::agent::TaskCompletionContract::plan_action());
                 core.agent
@@ -1961,9 +1968,11 @@ async fn execute_turn(
                     .await
             }
             TurnInput::Prompt => {
+                let mut input = crate::agent::UserInput::from_text(prompt);
+                input.checkpoint_position = Some(checkpoint_position);
                 core.agent
                     .run_with_borrowed_queue(
-                        crate::agent::UserInput::from_text(prompt),
+                        input,
                         cancel.clone(),
                         shared_sink.clone(),
                         queued_messages,
@@ -1971,7 +1980,8 @@ async fn execute_turn(
                     .await
             }
             TurnInput::Images(images) => {
-                let input = super::images::user_input(prompt, &images);
+                let mut input = super::images::user_input(prompt, &images);
+                input.checkpoint_position = Some(checkpoint_position);
                 drop(images);
                 core.agent
                     .run_with_borrowed_queue(
