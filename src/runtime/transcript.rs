@@ -3,7 +3,7 @@ use std::sync::Mutex as StdMutex;
 use std::time::Instant;
 
 use crate::diff::FileDiff;
-use crate::protocol::{ToolActivity, ToolStatus, TranscriptItem};
+use crate::protocol::{ToolActivity, ToolCallTiming, ToolStatus, TranscriptItem};
 
 #[derive(Debug, Default)]
 pub(crate) struct TranscriptRecorder {
@@ -113,7 +113,13 @@ impl TranscriptRecorder {
         });
     }
 
-    pub(crate) fn tool_result(&self, id: &str, mut result: crate::protocol::ToolResult) {
+    /// Record the result and return its exact stored chronology under one lock.
+    pub(crate) fn tool_result(
+        &self,
+        id: &str,
+        mut result: crate::protocol::ToolResult,
+    ) -> ToolCallTiming {
+        let mut timing = ToolCallTiming::default();
         self.with_state(|state| {
             // These calls have returned successfully; their detached work or
             // registered wait has its own lifecycle. Commit the launch here so
@@ -147,6 +153,7 @@ impl TranscriptRecorder {
                 recorded_tool_activity_mut(&mut state.items, id)
             };
             if let Some(activity) = activity {
+                timing = activity.timing;
                 if result.status == crate::output::ToolExecutionStatus::Started
                     && activity.status != ToolStatus::Running
                     && !launched
@@ -160,6 +167,7 @@ impl TranscriptRecorder {
                 }
             }
         });
+        timing
     }
 
     pub(crate) fn push(&self, item: TranscriptItem) {
@@ -266,6 +274,8 @@ fn finish_recorded_tool(
         finish_tool_activity(activity, result, status, diff, finished_at_ms);
     } else {
         let mut activity = ToolActivity::new(id.to_string(), "tool".to_string(), String::new());
+        // A terminal result without a start callback has no measured duration.
+        activity.timing.started_at_ms = None;
         finish_tool_activity(&mut activity, result, status, diff, finished_at_ms);
         state.items.push(TranscriptItem::ToolActivity(activity));
     }
@@ -455,6 +465,25 @@ mod tests {
         assert!(
             matches!(&items[0], TranscriptItem::ReasoningSummary { text } if text == "committed thought")
         );
+    }
+
+    #[test]
+    fn result_without_a_start_keeps_its_duration_unknown() {
+        let recorder = TranscriptRecorder::default();
+        let timing = recorder.tool_result(
+            "orphan",
+            crate::protocol::ToolResult::legacy(
+                "command returned".into(),
+                crate::output::ToolExecutionStatus::Failed,
+            ),
+        );
+        assert_eq!(timing.started_at_ms, None);
+        assert_eq!(timing.legacy_duration_ms, None);
+        assert!(timing.finished_at_ms.is_some());
+        let TranscriptItem::ToolActivity(activity) = &recorder.take()[0] else {
+            panic!("expected a recorded result")
+        };
+        assert_eq!(activity.timing, timing);
     }
 
     #[test]

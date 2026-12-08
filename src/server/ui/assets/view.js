@@ -255,8 +255,9 @@ function renderTool(item, inspect) {
   const subject = el('span', 'subject', summarizeArgs(item.args));
   subject.title = subject.textContent;
   const status = { running: 'Running', succeeded: 'Done', failed: 'Failed', interrupted: 'Interrupted', skipped: 'Skipped' };
+  const duration = command ? commandDuration(item.timing) : null;
   summary.append(el('span', 'name', command ? 'Terminal' : item.name), subject,
-    el('span', 'tool-state', status[item.status] ?? item.status));
+    el('span', 'tool-state', `${status[item.status] ?? item.status}${duration ? ` · ${duration}` : ''}`));
   details.append(summary);
   const content = item.content;
   if (content?.type === 'command') {
@@ -422,6 +423,8 @@ export function commandDetails(item) {
   } catch { /* Partial or unavailable arguments must not be presented as a command. */ }
   const content = item.content ?? {};
   const notes = [];
+  const duration = commandDuration(item.timing);
+  notes.push(duration ?? 'duration unavailable');
   if (content.timed_out) notes.push('timed out');
   if (content.truncation) notes.push('output truncated');
   return {
@@ -429,6 +432,22 @@ export function commandDetails(item) {
     output: [content.stdout, content.stderr].filter(Boolean).join('\n'),
     meta: `exit ${content.exit_code ?? '?'}${notes.length ? ` · ${notes.join(' · ')}` : ''}`,
   };
+}
+
+/** Use the recorded monotonic duration; wall chronology is a legacy fallback. */
+export function commandDuration(timing) {
+  let ms = timing?.legacy_duration_ms;
+  if (!Number.isSafeInteger(ms) || ms < 0) {
+    const start = timing?.started_at_ms;
+    const end = timing?.finished_at_ms;
+    ms = Number.isSafeInteger(start) && Number.isSafeInteger(end) ? end - start : null;
+  }
+  if (!Number.isSafeInteger(ms) || ms < 0) return null;
+  if (ms < 1000) return `${ms} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
+  const seconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes >= 60 ? `${Math.floor(minutes / 60)}h ` : ''}${minutes % 60}m ${seconds % 60}s`;
 }
 
 function summarizeArgs(raw) {

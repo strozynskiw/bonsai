@@ -165,6 +165,8 @@ def plan(payload):
     if acted:
         # Tool results are in, possibly followed by bonsai's own
         # checkpoint notes: the turn's work is done.
+        if "showcase failed command" in user.lower():
+            return [{"content": "The command returned **exit 1**. Its error output remains in the terminal card."}], 0
         if showcase:
             return [{"content": "## Workspace checked\n\nThe working tree has **one modified file**. Review the diff before committing.\n\n- Check the calculation in `calc.py`\n- Run the focused tests\n\n```python\ndef add(a, b):\n    return a + b\n```\n\nNo files were changed by this inspection."}], 0
         return [{"content": "Done."}], 0
@@ -190,6 +192,8 @@ def plan(payload):
                    if "long log" in user.lower() else "git status --short")
         if "stream log" in user.lower():
             command = "python3 -u -c 'import time\nfor n in range(1, 61):\n    print(f\"check {n}: passed\")\n    time.sleep(0.15)'"
+        if "failed command" in user.lower():
+            command = "python3 -c 'import sys,time; time.sleep(0.1); print(\"check failed: <script>inert</script>\",file=sys.stderr); sys.exit(1)'"
         call = {"index": 0, "id": f"mock-command-{int(time.time() * 1000)}", "type": "function",
                 "function": {"name": "bash", "arguments": json.dumps({"command": command})}}
         return [{"reasoning_content": "I will inspect the working tree before summarizing the changes."},

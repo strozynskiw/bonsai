@@ -39,6 +39,7 @@ pub(crate) enum SessionEvent {
     ToolResult {
         id: String,
         result: ToolResult,
+        timing: crate::protocol::ToolCallTiming,
     },
     InspectionUpdated(ToolInspection),
     Status(String),
@@ -516,7 +517,7 @@ impl OutputSink for SessionSink {
                 r.tool_result(
                     id,
                     ToolResult::legacy(output.into(), ToolExecutionStatus::Started),
-                )
+                );
             },
         );
     }
@@ -557,12 +558,20 @@ impl OutputSink for SessionSink {
         self.attach_inspection(&mut result);
         self.evidence
             .record_tool_result(id, &result.preview, result.status, result.diff());
-        self.record(
+        // Record and publish the same timing under the subscription fence, so
+        // reconnecting cannot change the duration the UI already displayed.
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let timing = self.recorder.tool_result(id, result.clone());
+        state.emit(
+            &self.events,
             SessionEvent::ToolResult {
                 id: id.into(),
-                result: result.clone(),
+                result,
+                timing,
             },
-            |r| r.tool_result(id, result),
         );
     }
     fn tool_finished(&self, id: &str, result: &str, status: ToolExecutionStatus) {

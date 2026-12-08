@@ -175,7 +175,9 @@ pub(crate) fn event(event: &SessionEvent) -> Value {
             json!({"id":call.id,"name":call.name,"arguments":call.arguments})
         }
         SessionEvent::ToolOutput { id, text } => json!({"id":id,"text":text}),
-        SessionEvent::ToolResult { id, result } => json!({"id":id,"result":tool_result(result)}),
+        SessionEvent::ToolResult { id, result, timing } => {
+            json!({"id":id,"result":tool_result(result),"timing":timing})
+        }
         SessionEvent::InspectionUpdated(inspection) => json!({"inspection":inspection.reference()}),
         SessionEvent::Usage {
             prompt_tokens,
@@ -345,6 +347,7 @@ pub(crate) mod tests {
             event(&SessionEvent::ToolResult {
                 id: "call".into(),
                 result,
+                timing: Default::default(),
             }),
             event(&SessionEvent::InspectionUpdated(inspection)),
         ] {
@@ -427,6 +430,11 @@ pub(crate) mod tests {
             SessionEvent::ToolResult {
                 id: "call-1".into(),
                 result: edit_result(),
+                timing: crate::protocol::ToolCallTiming {
+                    started_at_ms: Some(1_700_000_000_000),
+                    finished_at_ms: Some(1_700_000_001_250),
+                    legacy_duration_ms: Some(1250),
+                },
             },
         ];
         assert_eq!(
@@ -478,6 +486,7 @@ pub(crate) mod tests {
             SessionEvent::ToolResult {
                 id: "call-1".into(),
                 result: edit_result(),
+                timing: Default::default(),
             },
             SessionEvent::Usage {
                 prompt_tokens: 10,

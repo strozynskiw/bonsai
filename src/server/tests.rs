@@ -1233,6 +1233,51 @@ fn snapshot_plus_events_reconstructs_user_and_assistant_transcript() {
 }
 
 #[test]
+fn tool_result_events_and_snapshots_share_the_recorded_timing() {
+    use crate::output::{OutputSink, ToolExecutionStatus};
+    use crate::protocol::TranscriptItem;
+    for status in [
+        ToolExecutionStatus::Succeeded,
+        ToolExecutionStatus::Failed,
+        ToolExecutionStatus::Interrupted,
+    ] {
+        let sink = super::sink::SessionSink::new(Vec::new());
+        sink.tool_started("call", "bash", r#"{"command":"cargo test"}"#);
+        let (_, _, mut events) = sink.subscribe();
+        sink.tool_finished("call", "command output", status);
+        let event = events.try_recv().unwrap();
+        let super::sink::SessionEvent::ToolResult { timing, .. } = &event.event else {
+            panic!("expected a timed result")
+        };
+        let TranscriptItem::ToolActivity(activity) = &sink.transcript()[0] else {
+            panic!("expected a recorded tool")
+        };
+        assert_eq!(*timing, activity.timing);
+        assert!(timing.started_at_ms.is_some());
+        assert!(timing.finished_at_ms.is_some());
+        assert!(
+            timing
+                .legacy_duration_ms
+                .is_some_and(|duration| duration >= 0)
+        );
+        assert_eq!(
+            super::contract::event(&event.event)["timing"],
+            super::contract::transcript_item(&TranscriptItem::ToolActivity(activity.clone()))["data"]
+                ["timing"]
+        );
+        // A late preview or repeated finish cannot extend the measured call.
+        sink.tool_output("call", "late preview");
+        events.try_recv().unwrap();
+        sink.tool_finished("call", "command output", status);
+        let repeated = events.try_recv().unwrap();
+        let super::sink::SessionEvent::ToolResult { timing: again, .. } = repeated.event else {
+            panic!("expected repeated result")
+        };
+        assert_eq!(again, *timing);
+    }
+}
+
+#[test]
 fn sink_retracts_attempts_preserves_typed_results_and_orders_subscription() {
     use crate::output::{OutputSink, ToolExecutionStatus};
     let sink = super::sink::SessionSink::new(Vec::new());

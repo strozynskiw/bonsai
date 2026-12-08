@@ -154,6 +154,7 @@ function toolFromActivity(session, a) {
     output: '',
     preview: result?.preview ?? a.result ?? '',
     content: result?.content ?? null,
+    timing: a.timing ?? null,
     inspection: result?.inspection ?? null,
     diff: a.diff ?? (result?.content?.type === 'edit' ? result.content.diff : null),
   });
@@ -269,6 +270,7 @@ export function applyEvent(session, ev) {
       if (item.status !== 'running') session.running.delete(item);
       item.preview = ev.result?.preview ?? '';
       item.content = ev.result?.content ?? null;
+      item.timing = ev.timing ?? item.timing ?? null;
       item.inspection = ev.result?.inspection ?? item.inspection;
       if (item.inspection?.id) session.inspections.set(item.inspection.id, item);
       if (item.content?.type === 'edit') {

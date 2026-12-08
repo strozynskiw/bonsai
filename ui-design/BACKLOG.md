@@ -44,6 +44,7 @@ Build, run and verify with the `verifier-web` skill
 | 23 | ~~[Chat edit cards and Review navigation](#23-chat-edit-cards-and-review-navigation)~~ (done) | ui | S | — |
 | 24 | ~~[Consistent run errors and recovery](#24-consistent-run-errors-and-recovery)~~ (done) | server, ui | M | — |
 | 25 | ~~[Restore the embedded asset budget](#25-restore-the-embedded-asset-budget)~~ (done) | build, server, ui | M | — |
+| 26 | ~~[Command duration in chat](#26-command-duration-in-chat)~~ (done) | runtime, server, ui | S | — |
 
 ---
 
@@ -785,3 +786,24 @@ plan document/board/graph views, settings, Mission control and failure recovery
 with a preserved draft and bottom composer. Browser diagnostics are clean.
 All 5,157 Rust tests and 25 Node check groups pass, with formatting and strict
 Clippy clean; the same Node groups also pass against Cargo's compiled assets.
+
+## 26. Command duration in chat
+
+**Why:** SPEC §5.2 calls for command duration beside the exit code. The engine
+already records tool chronology, but live results omitted it and the client
+dropped it from saved transcript entries.
+
+**Done:** tool results publish the recorder's exact timing under the
+subscription fence. Terminal summaries and expanded details show the recorded
+duration, preserving it across snapshots and earlier-history pages. The UI
+prefers monotonic duration over wall timestamps, and unavailable timing stays
+unknown, including results without a start callback. The terminal label stays
+on one line beside long commands on narrow screens.
+
+**Implemented and verified:** real success and failure commands show matching
+duration in their summary and exit details. Desktop and 390 px phone checks
+cover saved history after a server restart, long output folding, safe stderr,
+keyboard disclosure, a bottom composer and no horizontal overflow. Browser
+diagnostics are clean. All 5,159 Rust tests and 25 Node check groups pass, with
+formatting and strict Clippy clean; the same Node groups also pass against
+Cargo's compiled assets and the asset compiler's boundary checks pass.

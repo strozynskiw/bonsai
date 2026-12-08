@@ -87,6 +87,7 @@ The text of the latest user message picks what the model does:
 | `showcase` | Reasoning, `git status --short`, then a formatted answer | Chat hierarchy, command output, code blocks and disclosure states |
 | `showcase long log` | Same showcase, with a Python command printing 60 lines | Terminal preview, lazy expansion and scroll navigation |
 | `showcase stream log` | Prints 60 lines over nine seconds | Expanded output, keyboard focus and follow mode during live tool updates |
+| `showcase failed command` | Prints safe test text to stderr and exits 1 | Failed command styling, exit details and recorded duration |
 | `activity showcase` | Background command, detached explorer, task output and a wait | Typed activity cards and read-only inspection, live and recorded |
 | `progress showcase` | Updates todos, streams for 15 s, then resolves the list | Live Mission control progress, cancelled counts and absent verification |
 | `edit showcase` | Creates `review-example.py` and `review-notes.md` in one patch | Eight-line chat preview, additional files, safe source text and file-specific Review links |

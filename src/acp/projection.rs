@@ -166,7 +166,7 @@ impl Projector {
                         .content(vec![text_content(buffer)]),
                 )))
             }
-            SessionEvent::ToolResult { id, result } => {
+            SessionEvent::ToolResult { id, result, .. } => {
                 if !matches!(result.status, ToolExecutionStatus::Started) {
                     self.finish(id);
                 }
@@ -706,6 +706,7 @@ mod tests {
             SessionEvent::ToolResult {
                 id: "call-2".into(),
                 result: crate::server::contract::tests::edit_result(),
+                timing: Default::default(),
             },
             SessionEvent::Todos(vec![crate::todo::TodoItem {
                 content: "Ship it".into(),

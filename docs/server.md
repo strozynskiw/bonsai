@@ -357,7 +357,7 @@ cannot drift apart.
 | `attempt_discarded` | `{}` | Output from the current attempt was discarded and must be dropped. |
 | `tool_started` | `{id, name, arguments}` | A tool call began; `arguments` stays a raw JSON string. |
 | `tool_output` | `{id, text}` | Current output preview from a running call. Replace the previous preview; `text` is not a delta. Large output uses a rolling head/tail window with a truncation notice. |
-| `tool_result` | `{id, result}` | Terminal result carrying the typed envelope, including file diffs. |
+| `tool_result` | `{id, result, timing}` | Terminal result carrying the typed envelope, including file diffs, and the recorder's tool chronology. |
 | `inspection` | `{inspection}` | Updated read-only reference, matched by its opaque `id`, never by a reusable tool-call or task id. Output sections are fetched separately. |
 | `usage` | `{prompt_tokens, completion_tokens, cost_micros}` | Cumulative session usage; `cost_micros` is null when pricing is unknown. |
 | `plan` | `{plan}` | Plan-canvas document replacement. |
@@ -371,6 +371,13 @@ cannot drift apart.
 | `lifecycle` | `{run_id, state}` | Run lifecycle transition; `run_id` is null when no run owns it. |
 
 ### Tool results and diffs
+
+`tool_result.timing` matches the recorded `tool_activity.timing`: optional
+`started_at_ms`, `finished_at_ms` and `legacy_duration_ms`. The last field is a
+non-negative duration measured by the recorder's monotonic clock. Use it for
+display when present; wall timestamps can move backwards. Missing durations
+stay unknown rather than being measured from event arrival at the client.
+Older servers may omit the event's `timing` field.
 
 `tool_result.result` is the surface-neutral envelope: `status` (`succeeded`,
 `failed`, `started`, `skipped`, `interrupted`), `preview` (the short display

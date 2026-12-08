@@ -67,6 +67,7 @@
     {
       "kind": "tool_result",
       "id": "call-1",
+      "timing": {"started_at_ms": 1700000000000, "finished_at_ms": 1700000001250, "legacy_duration_ms": 1250},
       "result": {
         "status": "succeeded",
         "preview": "Edited src/main.rs",
