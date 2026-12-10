@@ -196,7 +196,7 @@ def run_attempt(task: dict, rep: int, args: argparse.Namespace, key: tuple[str, 
                "XDG_DATA_HOME": str(home / "data"), "LANG": "C.UTF-8", "NO_COLOR": "1",
                "BONSAI_PROVIDER": args.provider, "BONSAI_DOTENV": "0",
                "BONSAI_SELF_REVIEW": "auto" if args.self_review else "off",
-               key[0]: key[1],
+               key[0]: key[1], **extra_env(args),
                # toolchain caches stay shared so builds are not cold every attempt
                "CARGO_HOME": os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")),
                "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")),
@@ -257,6 +257,11 @@ def run_attempt(task: dict, rep: int, args: argparse.Namespace, key: tuple[str, 
         }
 
 
+def extra_env(args: argparse.Namespace) -> dict[str, str]:
+    """`--env KEY=VALUE` pairs passed through to bonsai (A/B switches)."""
+    return dict(item.split("=", 1) for item in args.env)
+
+
 def static_budget(task: dict, args: argparse.Namespace, key: tuple[str, str]) -> dict | None:
     """Static first-request token budget (`--prompt-budget`)."""
     with tempfile.TemporaryDirectory(prefix="tier-a-") as tmp:
@@ -265,7 +270,7 @@ def static_budget(task: dict, args: argparse.Namespace, key: tuple[str, str]) ->
         home.mkdir()
         prepare(task, ws)
         env = {"PATH": os.environ["PATH"], "HOME": str(home), "BONSAI_HOME": str(home / ".bonsai"),
-               "BONSAI_PROVIDER": args.provider, "BONSAI_DOTENV": "0", key[0]: key[1]}
+               "BONSAI_PROVIDER": args.provider, "BONSAI_DOTENV": "0", key[0]: key[1], **extra_env(args)}
         r = subprocess.run([args.bonsai, "-p", "--prompt-budget",
                             "--model", args.model, "--isolation", "off"],
                            cwd=ws, env=env, capture_output=True, text=True, timeout=120)
@@ -286,7 +291,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     bonsai = Path(args.bonsai).resolve()
     args.bonsai = str(bonsai)
-    header = {"type": "header", "suite_digest": suite_digest(tasks), "label": args.label,
+    header = {"type": "header", "suite_digest": suite_digest(tasks), "label": args.label, "env": args.env,
               "provider": args.provider, "model": args.model, "effort": args.effort, "reps": args.reps,
               "bonsai_sha256": hashlib.sha256(bonsai.read_bytes()).hexdigest()[:16],
               "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -415,6 +420,8 @@ def main() -> int:
     pr.add_argument("--provider", required=True)
     pr.add_argument("--model", required=True)
     pr.add_argument("--label", default="", help="free-form name for this arm, recorded in the header")
+    pr.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
+                    help="extra environment for bonsai, repeatable (recorded in the header)")
     pr.add_argument("--effort")
     pr.add_argument("--reps", type=int, default=3)
     pr.add_argument("--jobs", type=int, default=4)
