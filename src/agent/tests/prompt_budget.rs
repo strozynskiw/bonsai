@@ -167,3 +167,30 @@ async fn steering_is_off_only_under_lean_without_the_gates_experiment() {
     assert!(!build(HarnessProfile::Lean, false).steering_enabled());
     assert!(build(HarnessProfile::Lean, true).steering_enabled());
 }
+
+#[tokio::test]
+async fn lean_honors_explicit_self_review_and_keeps_feature_tools() {
+    use crate::self_review::SelfReviewMode;
+    let fixture = TestFixture::new();
+    let mut agent = Agent::builder(
+        MockProvider::empty(),
+        registry_with(&["read", "memory_write", "set_session_title", "git"]),
+        registry_with(&["read"]),
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .system_context(String::new())
+    .harness_profile(HarnessProfile::default())
+    .build()
+    .unwrap();
+    assert_eq!(agent.harness_profile(), HarnessProfile::Lean);
+    assert!(!agent.steering_enabled());
+    assert!(!agent.self_review_explicitly_requested());
+    agent.set_self_review_mode(SelfReviewMode::On);
+    assert!(agent.self_review_explicitly_requested());
+    assert!(!agent.after_edit_verification_configured());
+    let budget = agent.prompt_budget();
+    let names: Vec<_> = budget.tools.iter().map(|tool| tool.name.as_str()).collect();
+    assert!(names.contains(&"memory_write") && names.contains(&"set_session_title"));
+    assert!(!names.contains(&"git"));
+}

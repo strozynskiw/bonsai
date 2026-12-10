@@ -166,6 +166,10 @@ diff is trivial.
 | `ask` | prompts each time (skipped when noninteractive) |
 | `off` | never |
 
+Under the default `lean` harness profile `auto` does not run the pass;
+`on` and `ask` still do. `--harness-profile full` restores the old `auto`
+behavior.
+
 Set a startup default with `BONSAI_SELF_REVIEW=auto|on|ask|off`. Reviewer
 disposition (fixed / none-needed / rebutted) and finding counts are recorded
 and surfaced in the [completion report](headless.md#the-completion-report).

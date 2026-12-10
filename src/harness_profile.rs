@@ -1,8 +1,9 @@
 //! Harness profiles: which prompt, tool surface and runtime steering layers
 //! the agent runs with (#265).
 //!
-//! `Full` is today's harness. `Lean` is the benchmark-gated simplification
-//! target, and `Pure` the minimal reference agent. Profiles change *what the
+//! `Lean` is the default since Tier A showed it matches `Full` on pass rate
+//! at lower cost (#265); `Full` remains for one release as a rollback, and
+//! `Pure` is the planned minimal reference agent. Profiles change *what the
 //! model sees*, never the safety boundary: permissions, sandbox, write scope
 //! and untrusted-content framing are identical in every profile.
 
@@ -15,10 +16,11 @@ pub(crate) const HARNESS_PROFILE_ENV: &str = "BONSAI_HARNESS_PROFILE";
 /// The harness variant an agent runs with.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(crate) enum HarnessProfile {
-    /// Current production harness: full persona, full tool surface, all steering.
-    #[default]
+    /// The previous harness: full persona, full tool surface, all steering.
+    /// Kept for one release as a rollback (`--harness-profile full`).
     Full,
-    /// Slim persona and tool surface, report-only steering.
+    /// The default: short persona, trimmed tools, no steering turns.
+    #[default]
     Lean,
     /// Minimal reference coding agent.
     Pure,
@@ -74,20 +76,17 @@ impl HarnessExperiments {
     }
 }
 
-/// Built-in coding tools the `lean` profile leaves out. Everything else —
-/// the core tools, user MCP servers and extensions — stays. Each entry is a
-/// hypothesis that Tier A ablation confirms or rejects.
+/// Built-in coding tools the `lean` profile leaves out: capabilities that
+/// bash, read or automatic diagnostics already cover. Tools that back a
+/// product feature (memory, session titles, plan canvas, peers) stay, and so
+/// do user MCP servers and extensions. Tier A showed no loss without these.
 pub(crate) const LEAN_DROPPED_TOOLS: &[&str] = &[
     "apply_patch",
     "diagnostics",
     "git",
-    "memory_write",
-    "peers",
     "project_info",
     "read_region",
     "read_symbol",
-    "set_session_title",
-    "start_new_plan",
     "symbol_search",
 ];
 
@@ -171,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn default_is_full() {
-        assert_eq!(HarnessProfile::default(), HarnessProfile::Full);
+    fn default_is_lean() {
+        assert_eq!(HarnessProfile::default(), HarnessProfile::Lean);
     }
 }

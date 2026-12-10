@@ -754,6 +754,21 @@ impl Agent {
         ) || self.harness_experiments.gates
     }
 
+    /// The user asked for self-review explicitly (`on`/`ask`), which lean
+    /// honors even though it skips the default `auto` pass.
+    pub(crate) fn self_review_explicitly_requested(&self) -> bool {
+        matches!(
+            self.self_review_mode(),
+            SelfReviewMode::On | SelfReviewMode::Ask
+        )
+    }
+
+    /// Post-edit verification was configured (`[verification] after_edit`),
+    /// which lean honors; the default is off.
+    pub(crate) fn after_edit_verification_configured(&self) -> bool {
+        self.config.verification.after_edit != crate::verification::VerifyAfterEdit::Off
+    }
+
     /// The harness variant this agent runs with.
     pub(crate) const fn harness_profile(&self) -> crate::harness_profile::HarnessProfile {
         self.harness_profile

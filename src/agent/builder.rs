@@ -344,6 +344,8 @@ impl Agent {
         agent.messages.push(agent.active_system_message());
         agent.rebuild_project_system_context();
         agent.set_smol_preference(smol_preference);
+        // Start from the profile's tool surface, not the full coding set.
+        agent.tool_registry = agent.registry_for_mode(agent.mode);
         agent.refresh_project_info_runtime();
         Ok(agent)
     }

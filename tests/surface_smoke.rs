@@ -702,6 +702,8 @@ async fn scenario_at(
         .env("BONSAI_DISABLE_MODELS_FETCH", "1")
         .env("BONSAI_MEMORY_EMBEDDINGS", "off")
         .env("BONSAI_EPISODES", "0")
+        // The scenarios drive git/project_info, which only the full surface has.
+        .env("BONSAI_HARNESS_PROFILE", "full")
         .env("BONSAI_SANDBOX", "1")
         .env("BONSAI_PROVIDER", "openai-compatible")
         .env("OPENAI_COMPATIBLE_MODEL", "acceptance-model")

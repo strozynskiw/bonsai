@@ -593,7 +593,8 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         match self.agent.finalization_step() {
             FinalizationStep::Review => {
                 let injected = !permission_denied
-                    && self.agent.steering_enabled()
+                    && (self.agent.steering_enabled()
+                        || self.agent.self_review_explicitly_requested())
                     && self
                         .agent
                         .maybe_self_review(&self.sink, self.cancellation_token.clone())
@@ -624,7 +625,8 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             let already_running = self.agent.verification_is_active();
             let injected = already_running
                 || !permission_denied
-                    && self.agent.steering_enabled()
+                    && (self.agent.steering_enabled()
+                        || self.agent.after_edit_verification_configured())
                     && self
                         .agent
                         .maybe_verify_after_edit(&self.sink, self.cancellation_token.clone())
@@ -669,8 +671,6 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         }
         match verdict {
             CompletionGuardVerdict::Accept => {}
-            // Lean records the verdict but never spends an extra turn on it.
-            CompletionGuardVerdict::Continue { .. } if !self.agent.steering_enabled() => {}
             CompletionGuardVerdict::Continue { note } => {
                 deferred_sink.discard();
                 tracing::warn!(

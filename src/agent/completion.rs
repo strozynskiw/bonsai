@@ -1103,7 +1103,8 @@ impl Agent {
             self.completion.disposition = Some(CompletionGuardDisposition::Accepted);
             return CompletionGuardVerdict::Accept;
         }
-        if !self.completion.continuation_used {
+        // Lean reports the gap instead of buying an automatic retry turn.
+        if !self.completion.continuation_used && self.steering_enabled() {
             self.completion.continuation_used = true;
             self.completion.disposition = Some(CompletionGuardDisposition::Continued);
             let detail = gaps
