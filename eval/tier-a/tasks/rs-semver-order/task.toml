@@ -1,0 +1,5 @@
+id = "rs-semver-order"
+language = "rust"
+category = "bugfix"
+prompt = """Our release tool sorts versions wrong: `1.10.0` comes before `1.9.0`, and pre-releases like `2.0.0-rc.1` sort after `2.0.0`. Make `Version` ordering follow SemVer 2.0.0 precedence (build metadata is ignored for ordering and equality)."""
+allowed = ["src/**", "tests/**"]
