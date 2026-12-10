@@ -710,7 +710,10 @@ async fn run_read_storm_replay(fixture: &ReplayFixture) {
         .await
         .unwrap();
 
-    assert_eq!(result, AgentRunResult::Completed("recovered".to_string()));
+    let AgentRunResult::Completed(output) = result else {
+        panic!("an ordinary non-goal run must complete without verification evidence");
+    };
+    assert_eq!(output, "recovered");
     let tools = replay_tool_messages(&agent.messages);
     let rejected = tools
         .iter()
@@ -841,10 +844,10 @@ async fn run_delegated_reread_replay(fixture: &ReplayFixture) {
         .await
         .unwrap();
 
-    assert_eq!(
-        result,
-        AgentRunResult::Completed("delegated recovery complete".to_string())
-    );
+    let AgentRunResult::Completed(output) = result else {
+        panic!("an ordinary non-goal run must complete without verification evidence");
+    };
+    assert_eq!(output, "delegated recovery complete");
     let tools = replay_tool_messages(&agent.messages);
     let rejected = tools
         .iter()
@@ -947,10 +950,10 @@ async fn run_stale_edit_replay(fixture: &ReplayFixture) {
         .await
         .unwrap();
 
-    assert_eq!(
-        result,
-        AgentRunResult::Completed("stale recovery complete".to_string())
-    );
+    let AgentRunResult::Completed(output) = result else {
+        panic!("an ordinary non-goal run must complete without verification evidence");
+    };
+    assert_eq!(output, "stale recovery complete");
     let tools = replay_tool_messages(&agent.messages);
     let rejected = tools
         .iter()

@@ -944,7 +944,10 @@ impl Agent {
         self.finalize_pending_self_review(response);
         let signals = response_signals(response);
         let evidence = self.completion_decision_evidence(signals).await;
-        let mut gaps = completion_gaps(&evidence);
+        // Verification/review evidence is reported, but only an explicit goal
+        // run waits on it: the harness cannot reliably see checks the model ran
+        // itself, and Tier A showed it downgrading 41 of 42 passing runs (#265).
+        let mut gaps = completion_gaps(&evidence, self.goal_run_id.is_some());
         if matches!(
             evidence.contract.intent,
             TaskIntent::Review | TaskIntent::Diagnosis
@@ -1045,34 +1048,7 @@ impl Agent {
             self.completion.disposition = Some(CompletionGuardDisposition::Accepted);
             return CompletionGuardVerdict::Accept;
         }
-        // Lean reports the gap instead of buying an automatic retry turn.
-        if !self.completion.continuation_used && self.steering_enabled() {
-            self.completion.continuation_used = true;
-            self.completion.disposition = Some(CompletionGuardDisposition::Continued);
-            let detail = gaps
-                .iter()
-                .map(CompletionGap::label)
-                .collect::<Vec<_>>()
-                .join("; ");
-            let check_guidance = if gaps.iter().any(|gap| {
-                matches!(
-                    gap,
-                    CompletionGap::VerificationMissing | CompletionGap::VerificationStale
-                )
-            }) && (!self.verification.requested_shell_checks.is_empty()
-                || !self.verification.requested_cargo_checks.is_empty())
-            {
-                " Each directly requested check needs a successful result on the delivered workspace. Run checks separately or join them only with && so failures cannot be masked; preserve the requested arguments and permissions."
-            } else {
-                ""
-            };
-            return CompletionGuardVerdict::Continue {
-                note: format!(
-                    "Completion gate: structured work remains ({detail}). Continue now in this same run. Resolve the listed state with tools or explicit typed skip/block evidence, update every todo to completed/cancelled, and then give the final answer.{check_guidance} This is the only automatic completion retry."
-                ),
-            };
-        }
-
+        // A gap is reported, never retried automatically (#265).
         let failure = CompletionGuardFailure::from_gaps(gaps);
         self.reject_reported_completion(failure.outcome, failure.gaps, &failure.detail)
     }
@@ -1343,7 +1319,10 @@ impl Agent {
     }
 }
 
-fn completion_gaps(evidence: &CompletionDecisionEvidence) -> Vec<CompletionGap> {
+fn completion_gaps(
+    evidence: &CompletionDecisionEvidence,
+    include_checks: bool,
+) -> Vec<CompletionGap> {
     let mut gaps: Vec<_> = evidence
         .permission_denials
         .iter()
@@ -1373,8 +1352,10 @@ fn completion_gaps(evidence: &CompletionDecisionEvidence) -> Vec<CompletionGap> 
         | CompletionEffectRequirement::WorkspaceMutation
         | CompletionEffectRequirement::PlanMutation => {}
     }
-    push_check_gap(&mut gaps, &evidence.verification, true);
-    push_check_gap(&mut gaps, &evidence.review, false);
+    if include_checks {
+        push_check_gap(&mut gaps, &evidence.verification, true);
+        push_check_gap(&mut gaps, &evidence.review, false);
+    }
     let structured_work = evidence.contract.goal_kind == CompletionGoalKind::Action
         || evidence.pending_work_started
         || evidence.todos.pending > 0
@@ -1848,15 +1829,15 @@ mod tests {
         let mut plan = evidence(TaskCompletionContract::plan_action());
         plan.action_observed = true;
         assert_eq!(
-            completion_gaps(&plan),
+            completion_gaps(&plan, true),
             vec![CompletionGap::PlanMutationMissing]
         );
         plan.plan_mutated = true;
-        assert!(completion_gaps(&plan).is_empty());
+        assert!(completion_gaps(&plan, true).is_empty());
         let mut coding = evidence(TaskCompletionContract::workspace_action());
         coding.plan_mutated = true;
         assert_eq!(
-            completion_gaps(&coding),
+            completion_gaps(&coding, true),
             vec![CompletionGap::WorkspaceMutationMissing]
         );
         assert_eq!(
@@ -1920,7 +1901,9 @@ mod tests {
 
     #[test]
     fn informational_answer_without_structured_work_is_complete() {
-        assert!(completion_gaps(&evidence(TaskCompletionContract::informational())).is_empty());
+        assert!(
+            completion_gaps(&evidence(TaskCompletionContract::informational()), true).is_empty()
+        );
     }
 
     #[test]
@@ -1964,7 +1947,7 @@ mod tests {
         evidence.workspace_mutated = true;
 
         assert_eq!(
-            completion_gaps(&evidence),
+            completion_gaps(&evidence, true),
             vec![
                 CompletionGap::PendingTodos(2),
                 CompletionGap::InProgressTodos(1)
@@ -1979,7 +1962,7 @@ mod tests {
 
         assert!(signals.promises_future_action);
         assert_eq!(
-            completion_gaps(&evidence),
+            completion_gaps(&evidence, true),
             vec![CompletionGap::WorkspaceMutationMissing]
         );
     }
@@ -1991,7 +1974,7 @@ mod tests {
             response_signals("No change was needed; it is already implemented.")
                 .mutation_unnecessary;
 
-        assert!(completion_gaps(&evidence).is_empty());
+        assert!(completion_gaps(&evidence, true).is_empty());
     }
 
     #[test]
@@ -2000,13 +1983,13 @@ mod tests {
         stale.action_observed = true;
         stale.verification = CompletionCheckEvidence::Stale;
         assert_eq!(
-            completion_gaps(&stale),
+            completion_gaps(&stale, true),
             vec![CompletionGap::VerificationStale]
         );
 
         stale.verification = CompletionCheckEvidence::Blocked("tests_failed".to_string());
         assert_eq!(
-            completion_gaps(&stale),
+            completion_gaps(&stale, true),
             vec![CompletionGap::VerificationBlocked(
                 "tests_failed".to_string()
             )]
@@ -2018,7 +2001,7 @@ mod tests {
         let mut evidence = evidence(TaskCompletionContract::verification_action());
         evidence.action_observed = true;
         evidence.verification = CompletionCheckEvidence::Skipped("user_skipped".to_string());
-        assert!(completion_gaps(&evidence).is_empty());
+        assert!(completion_gaps(&evidence, true).is_empty());
     }
 
     #[test]
@@ -2028,18 +2011,18 @@ mod tests {
         evidence.pending.subagents = 1;
         evidence.pending.background_tasks = 1;
         evidence.pending.terminals = 1;
-        assert_eq!(completion_gaps(&evidence).len(), 3);
+        assert_eq!(completion_gaps(&evidence, true).len(), 3);
     }
 
     #[test]
     fn preexisting_runtime_work_is_ignored_until_this_task_starts_work() {
         let mut evidence = evidence(TaskCompletionContract::informational());
         evidence.pending.background_tasks = 1;
-        assert!(completion_gaps(&evidence).is_empty());
+        assert!(completion_gaps(&evidence, true).is_empty());
 
         evidence.pending_work_started = true;
         assert_eq!(
-            completion_gaps(&evidence),
+            completion_gaps(&evidence, true),
             vec![CompletionGap::BackgroundTaskPending(1)]
         );
     }
@@ -2191,7 +2174,7 @@ mod tests {
         ));
         assert_eq!(ask.intent, TaskIntent::Review);
         assert_eq!(ask.effect, CompletionEffectRequirement::None);
-        assert!(completion_gaps(&evidence(ask)).is_empty());
+        assert!(completion_gaps(&evidence(ask), true).is_empty());
     }
 
     #[test]

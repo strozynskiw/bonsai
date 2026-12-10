@@ -6,7 +6,7 @@ mod agent;
 pub(crate) mod apply_patch;
 pub(crate) mod arg_repair;
 mod bash;
-pub(crate) mod diagnostics;
+pub(crate) mod cargo_output;
 mod edit;
 mod edit_recovery;
 mod file_mutation;

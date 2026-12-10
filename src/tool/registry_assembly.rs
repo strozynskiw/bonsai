@@ -7,11 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::background::BackgroundTaskRegistry;
-use crate::lsp::LspHub;
 use crate::permissions::PermissionManager;
 use crate::storage::Storage;
 use crate::tool::apply_patch::ApplyPatchTool;
-use crate::tool::diagnostics::DiagnosticsTool;
 use crate::tool::git::GitTool;
 use crate::tool::glob::GlobTool;
 use crate::tool::grep::GrepTool;
@@ -42,7 +40,6 @@ pub(crate) struct ToolRegistryDeps {
     pub(crate) project_root: std::path::PathBuf,
     pub(crate) read_tracker: ReadTracker,
     pub(crate) path_evidence: crate::tool::PathEvidence,
-    pub(crate) lsp_hub: Arc<LspHub>,
     pub(crate) project_info_runtime: Arc<ProjectInfoRuntime>,
     pub(crate) permissions: PermissionManager,
     /// Per-domain allowlist for the WebFetch tool. A separate manager from
@@ -283,7 +280,6 @@ pub(crate) fn build_tool_registries(
         project_root,
         read_tracker,
         path_evidence,
-        lsp_hub,
         project_info_runtime,
         permissions,
         domain_permissions,
@@ -533,7 +529,6 @@ pub(crate) fn build_tool_registries(
         .with_verification_scheduler(verification_scheduler),
     )));
     let mut coding_instances = ToolInstances::default();
-    coding_instances.insert(ToolFactoryKey::ProjectInfo, project_info_tool.clone());
     coding_instances.insert(ToolFactoryKey::Read, read_tool.clone());
     insert_file_mutation_tools(
         &mut coding_instances,
@@ -549,10 +544,6 @@ pub(crate) fn build_tool_registries(
     coding_instances.insert(ToolFactoryKey::Terminal, terminal_tool.clone());
     coding_instances.insert(ToolFactoryKey::Glob, core.glob.clone());
     coding_instances.insert(ToolFactoryKey::Grep, grep_tool.clone());
-    coding_instances.insert(ToolFactoryKey::SymbolSearch, core.symbol.clone());
-    coding_instances.insert(ToolFactoryKey::Git, core.git.clone());
-    coding_instances.insert(ToolFactoryKey::ReadRegion, read_region_tool.clone());
-    coding_instances.insert(ToolFactoryKey::ReadSymbol, read_symbol_tool.clone());
     coding_instances.insert(ToolFactoryKey::Skill, skill_tool.clone());
     coding_instances.insert(
         ToolFactoryKey::StartNewPlan,
@@ -561,15 +552,6 @@ pub(crate) fn build_tool_registries(
     if let Some(agent_tool) = &agent_tool {
         coding_instances.insert(ToolFactoryKey::Agent, agent_tool.clone());
     }
-    coding_instances.insert(
-        ToolFactoryKey::Diagnostics,
-        Arc::new(DiagnosticsTool::with_lsp(
-            project_root.clone(),
-            lsp_hub.clone(),
-            sandbox.clone(),
-            action_policy.clone(),
-        )),
-    );
     let todo_write_tool = Arc::new(TodoWriteTool::new(todo_store));
     coding_instances.insert(ToolFactoryKey::TodoWrite, todo_write_tool.clone());
     let set_session_title_tool = Arc::new(SetSessionTitleTool::new(
@@ -912,7 +894,6 @@ mod tests {
             project_root: project_root.clone(),
             read_tracker: ReadTracker::new(),
             path_evidence: crate::tool::PathEvidence::new(&project_root).unwrap(),
-            lsp_hub: Arc::new(crate::lsp::LspHub::new(project_root)),
             project_info_runtime: Arc::new(crate::tool::ProjectInfoRuntime::default()),
             permissions: PermissionManager::memory_only(),
             domain_permissions: PermissionManager::memory_only_domains(),
@@ -975,21 +956,14 @@ mod tests {
             );
         }
         let mut expected_coding = vec![
-            "project_info",
             "read",
             "glob",
             "grep",
-            "symbol_search",
-            "git",
-            "read_region",
-            "read_symbol",
             "write",
-            "apply_patch",
             "edit",
             "bash",
             "terminal",
             "skill",
-            "diagnostics",
             "todowrite",
             "set_session_title",
             "tasks",
@@ -1095,9 +1069,27 @@ mod tests {
                 planning.get(tool).is_some(),
                 "planning registry must include {tool}"
             );
+        }
+
+        for tool in ["read", "glob", "grep", "question", "skill", "webfetch"] {
             assert!(
                 coding.get(tool).is_some(),
                 "coding registry must include {tool}"
+            );
+        }
+
+        for tool in [
+            "project_info",
+            "read_region",
+            "read_symbol",
+            "symbol_search",
+            "git",
+            "apply_patch",
+            "diagnostics",
+        ] {
+            assert!(
+                coding.get(tool).is_none(),
+                "the coding registry no longer carries {tool}"
             );
         }
 
@@ -1110,18 +1102,7 @@ mod tests {
             "coding and planning must agree on websearch availability"
         );
 
-        let tool = "diagnostics";
-        assert!(
-            coding.get(tool).is_some(),
-            "coding registry must include {tool}"
-        );
-        assert!(
-            planning.get(tool).is_none(),
-            "planning registry must not include {tool}"
-        );
-
-        // The LSP navigation tools were retired in #243; only `diagnostics`
-        // keeps the managed language servers on the tool surface.
+        // The LSP navigation tools were retired in #243.
         for tool in [
             "definition",
             "references",
@@ -1169,7 +1150,6 @@ mod tests {
             project_root: project_root.clone(),
             read_tracker: ReadTracker::new(),
             path_evidence: crate::tool::PathEvidence::new(&project_root).unwrap(),
-            lsp_hub: Arc::new(crate::lsp::LspHub::new(project_root)),
             project_info_runtime: Arc::new(crate::tool::ProjectInfoRuntime::default()),
             permissions: PermissionManager::memory_only(),
             domain_permissions: PermissionManager::memory_only_domains(),
@@ -1234,7 +1214,6 @@ mod tests {
             project_root: project_root.clone(),
             read_tracker: ReadTracker::new(),
             path_evidence: crate::tool::PathEvidence::new(&project_root).unwrap(),
-            lsp_hub: Arc::new(crate::lsp::LspHub::new(project_root)),
             project_info_runtime: Arc::new(crate::tool::ProjectInfoRuntime::default()),
             permissions: PermissionManager::memory_only(),
             domain_permissions: PermissionManager::memory_only_domains(),
@@ -1303,7 +1282,6 @@ mod tests {
                 project_root: project_root.clone(),
                 read_tracker: ReadTracker::new(),
                 path_evidence: crate::tool::PathEvidence::new(&project_root).unwrap(),
-                lsp_hub: Arc::new(crate::lsp::LspHub::new(project_root)),
                 project_info_runtime: Arc::new(crate::tool::ProjectInfoRuntime::default()),
                 permissions: PermissionManager::memory_only(),
                 domain_permissions: PermissionManager::memory_only_domains(),
@@ -1448,7 +1426,6 @@ mod tests {
             project_root: project_root.clone(),
             read_tracker: ReadTracker::new(),
             path_evidence: crate::tool::PathEvidence::new(&project_root).unwrap(),
-            lsp_hub: Arc::new(crate::lsp::LspHub::new(project_root)),
             project_info_runtime: Arc::new(crate::tool::ProjectInfoRuntime::default()),
             permissions: PermissionManager::memory_only(),
             domain_permissions: PermissionManager::memory_only_domains(),

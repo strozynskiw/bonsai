@@ -5,6 +5,14 @@ agent's only way to act; every tool declares a static **effect policy** and a
 **parallel policy**, and mutating tools authorize through the same permission
 engine regardless of which tool fired.
 
+The coding agent gets a small surface: `read`, `edit`, `write`, `bash`,
+`terminal`, `glob`, `grep`, `agent`, `todowrite`, `tasks`, `skill`, `question`,
+`webfetch`, `recall`, plus the feature tools (`memory_write`,
+`set_session_title`, `start_new_plan`, `peers`). `git`, `project_info`,
+`symbol_search`, `read_region` and `read_symbol` remain on the planning and
+subagent surfaces, and `apply_patch` only for custom subagents that grant it;
+the coding agent uses `bash` and `read` for the same jobs (#265).
+
 ## Concepts
 
 **Effect policy** — the authorization boundary, declared per tool (a new tool
@@ -174,12 +182,6 @@ without provider turns. `output_threshold` can request an earlier semantic
 wake. Headless waits and interactive-terminal deadlines accept
 `wait_seconds` ≤60 per call.
 
-### `diagnostics`
-Run the project's type-checker in check mode and return structured
-diagnostics (`kind` ∈ `all | error | warning`, `package` for Cargo, `path`
-routes to the file's language server). Self-authorized (it executes a
-compiler) and sandboxed.
-
 ---
 
 ## Delegation
@@ -312,7 +314,7 @@ collision with a built-in visibly degrades that server rather than shadowing.
 | --- | --- |
 | `ReadPath` | read, read_region, read_symbol, glob, grep, symbol_search; read-only `agent` delegations |
 | `WritePath` | write, edit (→ `GlobalWrite` in yolo) |
-| `GlobalWrite` | apply_patch, bash (default), terminal, diagnostics, todowrite, set_session_title, tasks, peers, question, memory_write, recall, start_new_plan, goal_complete, all `plan_*`, write-capable/unresolvable `agent`, unparseable/unknown calls, blocking-hook-matched tools |
+| `GlobalWrite` | apply_patch, bash (default), terminal, todowrite, set_session_title, tasks, peers, question, memory_write, recall, start_new_plan, goal_complete, all `plan_*`, write-capable/unresolvable `agent`, unparseable/unknown calls, blocking-hook-matched tools |
 | `ParallelBash` | bash with `parallel:true` or `run_in_background:true` |
 | `Independent` | project_info, git, skill, webfetch, websearch |
 

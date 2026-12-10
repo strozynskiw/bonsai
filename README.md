@@ -20,8 +20,9 @@ desktop app, or headless command.
 - **Broad model support** — OpenAI, Codex, Anthropic, Google Gemini, DeepSeek,
   xAI, Mistral, OpenCode, MiniMax, Z.AI, Moonshot/Kimi, Qwen, MiMo, Tencent,
   Meta, OpenRouter, and compatible endpoints.
-- **Real coding tools** — structured file edits, shell and PTY execution, Git,
-  diagnostics, web access, todos, plans, and background tasks.
+- **Real coding tools** — structured file edits, shell and PTY execution, web
+  access, todos, plans, and background tasks, with a deliberately small tool
+  surface.
 - **Language intelligence** — built-in symbol search for Rust, TypeScript,
   JavaScript, Python, and Go, plus managed language-server diagnostics.
 - **Safe execution** — configurable autonomy, permissions, command

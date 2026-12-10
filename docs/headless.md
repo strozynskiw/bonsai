@@ -31,7 +31,6 @@ Flags (both `--flag value` and `--flag=value` forms):
 | `--max-generation-seconds <s>` | cap each provider attempt (overrides `BONSAI_MAX_GENERATION_SECONDS`) |
 | `--max-output-chars <n>` | cap streamed reasoning+output per attempt (overrides `BONSAI_MAX_STREAMED_CHARS`) |
 | `--max-tool-seconds <s>` | cap each tool execution; a stalled call is cancelled without killing the run |
-| `--harness-profile full\|lean\|pure` | harness variant for this run (overrides `BONSAI_HARNESS_PROFILE`; default `lean`, `full` is the previous harness kept as a rollback) |
 | `--prompt-budget` | print the static first-request token breakdown (persona, project context, each tool schema) as JSON and exit; reads no prompt and makes no model call |
 | `--append-system-prompt <text>` | trusted operator instructions appended before generated project context |
 | `--timeout <s>` | cancel the whole run with exit 124 |
@@ -97,7 +96,7 @@ waiting 308000ms | model parent 251000ms, user wait parent 303000ms`. In
   "schema_version": 1,
   "status": "completed | failed | budget_exhausted | interrupted | …",
   "output": "…",
-  "provider": "anthropic", "model": "…", "harness_profile": "lean", "session_id": 42,
+  "provider": "anthropic", "model": "…", "session_id": 42,
   "usage": { "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
              "cost_micros": 0, "input_cache": { "read_tokens": 0, "creation_tokens": 0,
              "total_input_tokens": 0, "hit_rate_percent": 0 } },

@@ -249,7 +249,6 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
     let mut max_streamed_chars: Option<usize> = None;
     let mut max_tool_duration: Option<Duration> = None;
     let mut append_system_prompt: Option<String> = None;
-    let mut harness_profile: Option<crate::harness_profile::HarnessProfile> = None;
     let mut prompt_budget = false;
     let mut timeout: Option<Duration> = None;
     let mut isolation: Option<RecoveryMode> = None;
@@ -441,14 +440,6 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
                 prompt_budget = true;
                 remember_headless_flag(&mut headless_only_seen, "--prompt-budget");
             }
-            "--harness-profile" => {
-                index += 1;
-                let value = args.get(index).ok_or_else(|| {
-                    anyhow::anyhow!("--harness-profile requires one of: full, lean, pure.")
-                })?;
-                set_harness_profile(&mut harness_profile, value)?;
-                remember_headless_flag(&mut headless_only_seen, "--harness-profile");
-            }
             "--append-system-prompt" => {
                 index += 1;
                 let value = args.get(index).ok_or_else(|| {
@@ -545,9 +536,6 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
                 } else if let Some(value) = arg.strip_prefix("--max-tool-seconds=") {
                     set_positive_duration(&mut max_tool_duration, "--max-tool-seconds", value)?;
                     remember_headless_flag(&mut headless_only_seen, "--max-tool-seconds");
-                } else if let Some(value) = arg.strip_prefix("--harness-profile=") {
-                    set_harness_profile(&mut harness_profile, value)?;
-                    remember_headless_flag(&mut headless_only_seen, "--harness-profile");
                 } else if let Some(value) = arg.strip_prefix("--append-system-prompt=") {
                     set_optional_string(
                         &mut append_system_prompt,
@@ -613,7 +601,6 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
                 max_streamed_chars,
                 max_tool_duration,
                 append_system_prompt,
-                harness_profile,
                 prompt_budget,
                 timeout,
                 isolation: isolation.unwrap_or_default(),
@@ -1027,17 +1014,6 @@ fn set_reasoning(
     Ok(())
 }
 
-fn set_harness_profile(
-    slot: &mut Option<crate::harness_profile::HarnessProfile>,
-    value: &str,
-) -> anyhow::Result<()> {
-    let profile = value.parse()?;
-    if slot.replace(profile).is_some() {
-        anyhow::bail!("--harness-profile can only be provided once.");
-    }
-    Ok(())
-}
-
 fn set_optional_string(slot: &mut Option<String>, flag: &str, value: &str) -> anyhow::Result<()> {
     if value.trim().is_empty() {
         anyhow::bail!("{flag} requires a non-empty value.");
@@ -1254,7 +1230,6 @@ Headless print mode:
     --max-generation-seconds <secs>
     --max-output-chars <n>
     --max-tool-seconds <secs>
-    --harness-profile full|lean|pure
     --prompt-budget
     --append-system-prompt <text>
     --timeout <secs>
@@ -1368,7 +1343,6 @@ mod tests {
             max_streamed_chars: None,
             max_tool_duration: None,
             append_system_prompt: None,
-            harness_profile: None,
             prompt_budget: false,
             timeout: None,
             isolation: RecoveryMode::Auto,
@@ -2270,38 +2244,6 @@ mod tests {
         );
         assert!(parse_cli_args(&cli(&["recovery", "diff", "123-test", "--path"])).is_err());
         assert!(parse_cli_args(&cli(&["recovery", "diff", "123-test", "--color"])).is_err());
-    }
-
-    #[test]
-    fn parse_cli_args_reads_harness_profile() {
-        for form in [
-            vec!["--harness-profile", "lean"],
-            vec!["--harness-profile=lean"],
-        ] {
-            let mut args = vec!["bonsai", "-p", "hello"];
-            args.extend(form);
-            let args: Vec<String> = args.into_iter().map(str::to_string).collect();
-            let CliMode::Print { config } = parse_cli_args(&args).unwrap() else {
-                panic!("expected print mode");
-            };
-            assert_eq!(
-                config.harness_profile,
-                Some(crate::harness_profile::HarnessProfile::Lean)
-            );
-        }
-    }
-
-    #[test]
-    fn parse_cli_args_rejects_bad_or_repeated_harness_profile() {
-        for extra in [
-            vec!["--harness-profile=slim"],
-            vec!["--harness-profile", "lean", "--harness-profile", "full"],
-        ] {
-            let mut args = vec!["bonsai", "-p", "hello"];
-            args.extend(extra);
-            let args: Vec<String> = args.into_iter().map(str::to_string).collect();
-            assert!(parse_cli_args(&args).is_err());
-        }
     }
 
     #[test]

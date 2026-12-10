@@ -5788,7 +5788,7 @@ async fn implement_plan_task_runs_section_only_plan() {
     .expect("implement plan run should finish");
 
     let requests = requests.lock().await;
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 1);
     assert!(
         requests[0]
             .iter()
@@ -5840,7 +5840,7 @@ async fn commit_handoff_starts_coding_agent_with_commit_workflow_prompt() {
     .expect("commit workflow run should finish");
 
     let requests = requests.lock().await;
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 1);
     assert!(
         requests[0]
             .iter()
@@ -5903,7 +5903,7 @@ async fn init_handoff_starts_coding_agent_with_project_aware_workflow_prompt() {
     .expect("init workflow run should finish");
 
     let requests = requests.lock().await;
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 1);
     assert!(
         requests[0]
             .iter()
@@ -5949,7 +5949,7 @@ async fn pr_handoff_starts_coding_agent_with_pr_workflow_prompt() {
     .expect("pr workflow run should finish");
 
     let requests = requests.lock().await;
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 1);
     assert!(
         requests[0]
             .iter()
@@ -6017,7 +6017,7 @@ async fn test_handoff_uses_detected_profile_and_bounded_workflow_prompt() {
     .await
     .expect("verification workflow should finish");
     let requests = requests.lock().await;
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 1);
     let prompt = requests[0].join("\n");
     assert!(prompt.contains("cargo test --locked"));
     assert!(prompt.contains("Run each command once"));
@@ -6070,7 +6070,7 @@ async fn start_handoff_seeds_visible_todos_and_sends_plan_context() {
     .expect("implement plan run should finish");
 
     let requests = requests.lock().await;
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 1);
     assert!(
         requests[0]
             .iter()
@@ -6149,7 +6149,7 @@ async fn start_handoff_uses_markdown_checklist_fallback_as_todos() {
     .expect("implement plan run should finish");
 
     let requests = requests.lock().await;
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 1);
     assert!(
         requests[0]
             .iter()

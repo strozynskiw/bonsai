@@ -74,7 +74,6 @@ pub(crate) struct HeadlessConfig {
     pub max_tool_duration: Option<Duration>,
     pub append_system_prompt: Option<String>,
     /// `--harness-profile`; overrides `BONSAI_HARNESS_PROFILE` for this run.
-    pub harness_profile: Option<crate::harness_profile::HarnessProfile>,
     /// `--prompt-budget`: print the static prompt token breakdown and exit
     /// without reading a prompt or calling the model.
     pub prompt_budget: bool,
@@ -919,10 +918,6 @@ async fn run_inner_with_provider_runtime(
         subagents,
         ..
     } = runtime;
-    if let Some(profile) = config.harness_profile {
-        agent.set_harness_profile(profile);
-    }
-    let harness_profile = agent.harness_profile();
     if config.prompt_budget {
         let budget = agent.prompt_budget();
         let json = serde_json::to_string_pretty(&budget).map_err(anyhow::Error::from)?;
@@ -1477,7 +1472,6 @@ async fn run_inner_with_provider_runtime(
         output,
         provider: selection.provider,
         model: selection.model,
-        harness_profile: harness_profile.as_str(),
         session_id: current_session_id.as_i64(),
         usage: HeadlessUsage::from_totals(usage_totals),
         persistence_duration_ms: 0,
@@ -2022,8 +2016,6 @@ pub(crate) struct HeadlessFinalOutput {
     pub output: String,
     pub provider: String,
     pub model: String,
-    /// Harness profile the run used (`full`, `lean` or `pure`; #265).
-    pub harness_profile: &'static str,
     pub session_id: i64,
     pub usage: HeadlessUsage,
     /// Wall-clock time spent durably writing the final shared session snapshot.
@@ -2445,7 +2437,6 @@ mod tests {
             max_streamed_chars: None,
             max_tool_duration: None,
             append_system_prompt: None,
-            harness_profile: None,
             prompt_budget: false,
             timeout: None,
             isolation: RecoveryMode::Off,

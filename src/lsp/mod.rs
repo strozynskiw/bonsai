@@ -112,7 +112,7 @@ impl LspHub {
         path: &str,
         query: &str,
         recheck: bool,
-    ) -> Result<LspReadResult<Vec<LspSymbol>>, LspError> {
+    ) -> Result<Vec<LspSymbol>, LspError> {
         let anchor = self.resolve_existing_path(path, "search workspace symbols", recheck)?;
         let file = self.file_for_spec_resolution(&anchor)?;
         let client = self.client_for_file(&file).await?;
@@ -125,24 +125,7 @@ impl LspHub {
                 TOOL_REQUEST_TIMEOUT,
             )
             .await?;
-        Ok(LspReadResult {
-            value: protocol::parse_workspace_symbols(outcome.response?)?,
-            recovery_notice: outcome.recovery_notice,
-        })
-    }
-
-    pub(crate) async fn diagnostics_for_path(
-        &self,
-        path: &str,
-        include_warnings: bool,
-    ) -> Result<LspReadResult<Vec<LspDiagnostic>>, LspError> {
-        let file = self.resolve_existing_file(path, "diagnose", false)?;
-        self.refresh_diagnostics_for_file(&file, include_warnings)
-            .await
-            .map(|(diagnostics, _, recovery_notice)| LspReadResult {
-                value: diagnostics,
-                recovery_notice,
-            })
+        protocol::parse_workspace_symbols(outcome.response?)
     }
 
     pub(crate) async fn error_snapshot_for_files(
@@ -670,13 +653,6 @@ struct SafeRequestOutcome {
     recovery_notice: Option<String>,
 }
 
-/// A read-only LSP result plus an optional one-time recovery notice.
-#[derive(Debug)]
-pub(crate) struct LspReadResult<T> {
-    pub(crate) value: T,
-    pub(crate) recovery_notice: Option<String>,
-}
-
 impl std::ops::Deref for ManagedClient {
     type Target = LspClient;
 
@@ -898,7 +874,7 @@ mod recovery_tests {
             .unwrap();
 
         assert!(message.contains("Restarted Rust"));
-        assert!(outcome.value.is_empty());
+        assert!(outcome.is_empty());
     }
 
     #[test]

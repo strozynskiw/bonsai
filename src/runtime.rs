@@ -225,11 +225,6 @@ impl RuntimeBuilder {
                 .await?;
         }
         let smol_preference = storage.smol_preference().await?;
-        let harness_profile = crate::harness_profile::HarnessProfile::from_env()
-            .map_err(anyhow::Error::from)?
-            .unwrap_or_default();
-        let harness_experiments =
-            crate::harness_profile::HarnessExperiments::from_env().map_err(anyhow::Error::from)?;
 
         let project_id = storage.ensure_project(&session_project_root).await?;
         let permissions = PermissionManager::load(storage.clone(), project_id).await?;
@@ -406,7 +401,6 @@ impl RuntimeBuilder {
             project_root: project_root.clone(),
             read_tracker: read_tracker.clone(),
             path_evidence: path_evidence.clone(),
-            lsp_hub: lsp_hub.clone(),
             project_info_runtime: project_info_runtime.clone(),
             permissions: permissions.clone(),
             domain_permissions: domain_permissions.clone(),
@@ -495,8 +489,6 @@ impl RuntimeBuilder {
         .project_context_snapshot(project_context)
         .context_budget_tokens(context_budget_tokens)
         .smol_preference(smol_preference)
-        .harness_profile(harness_profile)
-        .harness_experiments(harness_experiments)
         .active_model_identity(model_identity)
         .project_info_runtime(project_info_runtime)
         .lsp_hub(lsp_hub)

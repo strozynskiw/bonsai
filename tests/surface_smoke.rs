@@ -702,8 +702,6 @@ async fn scenario_at(
         .env("BONSAI_DISABLE_MODELS_FETCH", "1")
         .env("BONSAI_MEMORY_EMBEDDINGS", "off")
         .env("BONSAI_EPISODES", "0")
-        // The scenarios drive git/project_info, which only the full surface has.
-        .env("BONSAI_HARNESS_PROFILE", "full")
         .env("BONSAI_SANDBOX", "1")
         .env("BONSAI_PROVIDER", "openai-compatible")
         .env("OPENAI_COMPATIBLE_MODEL", "acceptance-model")
@@ -801,7 +799,6 @@ async fn restricted_startup_and_inspection_do_not_run_git_clean_filters() -> Res
     std::fs::remove_file(project.path().join("git-invocation"))?;
 
     for (name, args, autonomy) in [
-        ("project_info", serde_json::json!({}), "ask"),
         ("read", serde_json::json!({"path": "missing.txt"}), "ask"),
         (
             "agent",
@@ -813,8 +810,6 @@ async fn restricted_startup_and_inspection_do_not_run_git_clean_filters() -> Res
             serde_json::json!({"command": "cargo test --locked"}),
             "ask",
         ),
-        ("git", serde_json::json!({"op": "status"}), "ask"),
-        ("git", serde_json::json!({"op": "status"}), "yolo"),
     ] {
         let (_output, requests) =
             scenario(project.path(), tool_response(name, args), autonomy, "off").await?;
@@ -822,13 +817,6 @@ async fn restricted_startup_and_inspection_do_not_run_git_clean_filters() -> Res
             !feedback(&requests).is_empty(),
             "{name} did not reach tool execution"
         );
-        if name == "git" {
-            assert!(
-                feedback(&requests)
-                    .iter()
-                    .any(|message| message.contains("untrusted workspace"))
-            );
-        }
         if name == "agent" {
             assert!(
                 feedback(&requests)

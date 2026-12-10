@@ -1242,15 +1242,6 @@ async fn failed_bash_output_stays_detailed_for_model_context() {
             usage: None,
             ..StreamedResponse::default()
         }),
-        Ok(StreamedResponse {
-            content: "The failing test remains unresolved.".to_string(),
-            tool_calls: Vec::new(),
-            terminal: crate::provider::StreamTerminal::Completed(
-                crate::provider::FinishReason::Stop,
-            ),
-            usage: None,
-            ..StreamedResponse::default()
-        }),
     ]);
     let mut agent = Agent::new(
         Box::new(provider),
@@ -1267,16 +1258,15 @@ async fn failed_bash_output_stays_detailed_for_model_context() {
         .await
         .unwrap();
 
-    assert!(matches!(
-        result,
-        AgentRunResult::Incomplete {
-            failure: crate::agent::CompletionGuardFailure {
-                outcome: crate::agent::CompletionFailureOutcome::Blocked,
-                ..
-            },
-            ..
-        }
-    ));
+    // The failed check no longer blocks the run, but the requested action was
+    // never observed as successful, so the hard gap still fails it.
+    let AgentRunResult::Incomplete { failure, .. } = result else {
+        panic!("a missing requested action must still fail an ordinary run");
+    };
+    assert_eq!(
+        failure.outcome,
+        crate::agent::CompletionFailureOutcome::Failed
+    );
     let model_text = tool_message_text(&agent, "bash-1");
     assert!(
         model_text.starts_with("error[E0609]"),

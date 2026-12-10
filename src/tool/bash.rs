@@ -975,7 +975,7 @@ impl BashTool {
 
         if canonical_check.is_some() {
             body = cargo_output.unwrap_or_else(|| {
-                crate::tool::diagnostics::format_cargo_json_for_bash(&stdout, &stderr)
+                crate::tool::cargo_output::format_cargo_json_for_bash(&stdout, &stderr)
             });
             stdout = body.clone();
             stderr.clear();

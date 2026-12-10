@@ -70,12 +70,7 @@ fn mode_picker_note_for(app: &AppState, axis: ModeAxisId) -> Option<&'static str
     match axis {
         ModeAxisId::Autonomy => None,
         ModeAxisId::SelfReview => match app.modes.self_review_mode {
-            crate::self_review::SelfReviewMode::Auto
-                if app.modes.approval_level >= crate::tool::ApprovalLevel::Balanced =>
-            {
-                Some("on at current autonomy")
-            }
-            crate::self_review::SelfReviewMode::Auto => Some("off at current autonomy"),
+            crate::self_review::SelfReviewMode::Auto => Some("off by default"),
             _ => None,
         },
         ModeAxisId::SandboxConfinement => match app.sandbox.as_ref() {

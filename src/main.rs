@@ -18,7 +18,6 @@ mod episode;
 mod eval;
 mod extension;
 mod goal;
-mod harness_profile;
 mod headless;
 mod hooks;
 mod image_input;

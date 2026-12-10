@@ -17,7 +17,6 @@ pub(crate) struct ToolBudget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct PromptBudget {
     pub(crate) schema_version: u32,
-    pub(crate) harness_profile: &'static str,
     pub(crate) mode: &'static str,
     /// Persona system prompt plus any operator suffix.
     pub(crate) persona_tokens: usize,
@@ -61,7 +60,6 @@ impl Agent {
         let tool_schema_tokens = tools.iter().map(|tool| tool.tokens).sum();
         PromptBudget {
             schema_version: 1,
-            harness_profile: self.harness_profile.as_str(),
             mode: self.mode.label(),
             persona_tokens,
             project_context_tokens,

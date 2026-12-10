@@ -1756,7 +1756,7 @@ fn messages_contain_self_review(messages: &[ChatCompletionRequestMessage]) -> bo
 }
 
 #[tokio::test]
-async fn completion_guard_unverified_keeps_the_retry_and_non_success_contract() {
+async fn completion_guard_unverified_completes_without_a_retry() {
     let fixture = TestFixture::new();
     let mut agent = Agent::new(
         Box::new(MockProvider::new(vec![])),
@@ -1771,29 +1771,24 @@ async fn completion_guard_unverified_keeps_the_retry_and_non_success_contract() 
         super::super::completion::TaskCompletionContract::verification_action(),
     );
     agent.note_completion_action();
-    assert!(matches!(
-        agent.completion_guard_verdict("Work completed.").await,
-        super::super::completion::CompletionGuardVerdict::Continue { .. }
-    ));
-    let super::super::completion::CompletionGuardVerdict::Reject(failure) =
-        agent.completion_guard_verdict("Work completed.").await
-    else {
-        panic!("missing verification must remain non-success after retry");
-    };
-    assert_eq!(
-        failure.outcome,
-        crate::agent::CompletionFailureOutcome::Unverified
-    );
-    assert_eq!(
-        failure.gaps,
-        vec![crate::agent::CompletionGap::VerificationMissing]
-    );
+    let verdict = agent.completion_guard_verdict("Work completed.").await;
     assert!(
-        agent
-            .completion_guard_trace()
-            .unwrap()
-            .render_compact()
-            .starts_with("unverified")
+        matches!(
+            &verdict,
+            super::super::completion::CompletionGuardVerdict::Accept
+        ),
+        "an ordinary non-goal run must not fail for missing verification: {verdict:?}"
+    );
+    let trace = agent.completion_guard_trace().expect("completion trace");
+    assert_eq!(
+        trace.attempts.len(),
+        1,
+        "the gap must not buy an automatic retry turn"
+    );
+    assert_eq!(
+        trace.verification_is_unresolved(),
+        Some(true),
+        "the completion report must still record the missing verification"
     );
 }
 
@@ -1932,12 +1927,11 @@ async fn completion_guard_delivers_analysis_of_inline_evidence_without_tools() {
 }
 
 #[tokio::test]
-async fn completion_guard_retries_once_then_rejects_open_todos() {
+async fn completion_guard_rejects_open_todos_without_a_retry() {
     let fixture = TestFixture::new();
-    let provider = MockProvider::new(vec![
-        finished_response("I will finish the remaining work next."),
-        finished_response("I will continue with it shortly."),
-    ]);
+    let provider = MockProvider::new(vec![finished_response(
+        "I will finish the remaining work next.",
+    )]);
     let requests = provider.requests();
     let mut agent = Agent::new(
         Box::new(provider),
@@ -1967,7 +1961,7 @@ async fn completion_guard_retries_once_then_rejects_open_todos() {
     let AgentRunResult::Incomplete { output, failure } = result else {
         panic!("open todos must not produce a successful result");
     };
-    assert_eq!(output, "I will continue with it shortly.");
+    assert_eq!(output, "I will finish the remaining work next.");
     assert_eq!(
         failure.outcome,
         crate::agent::CompletionFailureOutcome::Failed
@@ -1981,13 +1975,13 @@ async fn completion_guard_retries_once_then_rejects_open_todos() {
     ));
     assert_eq!(
         requests.lock().await.len(),
-        2,
-        "the guard may inject exactly one bounded continuation"
+        1,
+        "a completion gap is reported instead of buying a retry turn"
     );
     let trace = agent
         .completion_guard_trace()
         .expect("terminal guard decision should be retained");
-    assert_eq!(trace.attempts.len(), 2);
+    assert_eq!(trace.attempts.len(), 1);
     assert!(trace.render_compact().starts_with("failed"));
     assert!(trace.render_compact().contains("todo(s) in progress"));
 }
@@ -1995,10 +1989,7 @@ async fn completion_guard_retries_once_then_rejects_open_todos() {
 #[tokio::test]
 async fn completion_guard_does_not_accept_future_prose_as_mutation_evidence() {
     let fixture = TestFixture::new();
-    let provider = MockProvider::new(vec![
-        finished_response("I will implement the fix now."),
-        finished_response("Next I will edit the parser."),
-    ]);
+    let provider = MockProvider::new(vec![finished_response("I will implement the fix now.")]);
     let requests = provider.requests();
     let mut agent = Agent::new(
         Box::new(provider),
@@ -2029,24 +2020,13 @@ async fn completion_guard_does_not_accept_future_prose_as_mutation_evidence() {
             ..
         }
     ));
-    assert_eq!(requests.lock().await.len(), 2);
+    assert_eq!(requests.lock().await.len(), 1);
 }
 
 #[tokio::test]
-async fn completion_guard_continues_promised_research_until_a_read_is_observed() {
+async fn completion_guard_reports_promised_research_without_a_retry() {
     let fixture = TestFixture::new();
-    let provider = MockProvider::new(vec![
-        finished_response("I will research the parser next."),
-        Ok(StreamedResponse {
-            tool_calls: vec![test_tool_call(
-                "read-1",
-                "read",
-                r#"{"title":"inspect parser"}"#,
-            )],
-            ..StreamedResponse::default()
-        }),
-        finished_response("The parser state is confirmed."),
-    ]);
+    let provider = MockProvider::new(vec![finished_response("I will research the parser next.")]);
     let requests = provider.requests();
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(MockTool::new("read", "parser source")));
@@ -2069,14 +2049,22 @@ async fn completion_guard_continues_promised_research_until_a_read_is_observed()
         .await
         .unwrap();
 
+    let AgentRunResult::Incomplete { output, failure } = result else {
+        panic!("promised research must not complete the run");
+    };
+    assert_eq!(output, "I will research the parser next.");
     assert_eq!(
-        result,
-        AgentRunResult::Completed("The parser state is confirmed.".to_string())
+        failure.outcome,
+        crate::agent::CompletionFailureOutcome::Failed
     );
-    assert_eq!(requests.lock().await.len(), 3);
+    assert_eq!(
+        failure.gaps,
+        vec![crate::agent::CompletionGap::RequestedActionMissing]
+    );
+    assert_eq!(requests.lock().await.len(), 1);
     let trace = agent.completion_guard_trace().unwrap();
-    assert_eq!(trace.attempts.len(), 2);
-    assert!(trace.render_compact().starts_with("accepted"));
+    assert_eq!(trace.attempts.len(), 1);
+    assert!(trace.render_compact().starts_with("failed"));
 }
 
 #[tokio::test]
@@ -2303,7 +2291,10 @@ async fn self_review_injects_one_critique_turn_then_completes() {
         .await
         .unwrap();
 
-    assert_eq!(result, AgentRunResult::Completed("looks good".to_string()));
+    let AgentRunResult::Completed(output) = result else {
+        panic!("an ordinary non-goal run must complete without verification evidence");
+    };
+    assert_eq!(output, "looks good");
     assert_eq!(capture.assistant_text(), "looks good");
     assert_eq!(capture.assistant_done_count(), 1);
     assert_eq!(
@@ -2377,7 +2368,10 @@ async fn observed_foreground_bash_mutation_arms_self_review() {
         .await
         .unwrap();
 
-    assert_eq!(result, AgentRunResult::Completed("reviewed".to_string()));
+    let AgentRunResult::Completed(output) = result else {
+        panic!("an ordinary non-goal run must complete without verification evidence");
+    };
+    assert_eq!(output, "reviewed");
     assert_eq!(requests.lock().await.len(), 3);
     assert!(messages_contain_self_review(&agent.messages));
 }
@@ -2436,7 +2430,10 @@ async fn self_review_on_skips_trivially_small_diff() {
         .await
         .unwrap();
 
-    assert_eq!(result, AgentRunResult::Completed("done".to_string()));
+    let AgentRunResult::Completed(output) = result else {
+        panic!("an ordinary non-goal run must complete without verification evidence");
+    };
+    assert_eq!(output, "done");
     assert_eq!(
         requests.lock().await.len(),
         2,
@@ -2477,7 +2474,10 @@ async fn self_review_on_skips_noop_write() {
         .await
         .unwrap();
 
-    assert_eq!(result, AgentRunResult::Completed("done".to_string()));
+    let AgentRunResult::Completed(output) = result else {
+        panic!("an ordinary non-goal run must complete without verification evidence");
+    };
+    assert_eq!(output, "done");
     assert_eq!(
         requests.lock().await.len(),
         2,
@@ -2487,22 +2487,20 @@ async fn self_review_on_skips_noop_write() {
 }
 
 #[tokio::test]
-async fn self_review_auto_runs_for_larger_diff() {
+async fn self_review_auto_does_not_run_a_reviewer_pass() {
     let fixture = TestFixture::new();
     let root = &fixture.project_root;
     init_repo(root);
     commit_file(root, "lib.rs", "fn old() {}\n", "baseline");
 
-    // A multi-line rewrite crosses the size threshold, so `auto` runs the
-    // reviewer pass at the default autonomy — one extra model call, critique
-    // injected.
+    // `auto` is the persisted default and means off, so even a large rewrite
+    // finishes without a reviewer round-trip.
     let large = (0..80)
         .map(|index| format!("fn changed_{index}() {{}}\n"))
         .collect::<String>();
     let provider = MockProvider::new(vec![
         write_file_response("call-1", "lib.rs", &large),
         finished_response("first pass"),
-        finished_response("looks good"),
     ]);
     let requests = provider.requests();
     let mut agent = Agent::new(
@@ -2526,13 +2524,16 @@ async fn self_review_auto_runs_for_larger_diff() {
         .await
         .unwrap();
 
-    assert_eq!(result, AgentRunResult::Completed("looks good".to_string()));
+    let AgentRunResult::Completed(output) = result else {
+        panic!("an ordinary non-goal run must complete without verification evidence");
+    };
+    assert_eq!(output, "first pass");
     assert_eq!(
         requests.lock().await.len(),
-        3,
-        "a larger diff should drive exactly one extra auto self-review call"
+        2,
+        "auto self-review is off by default, so no reviewer call is made"
     );
-    assert!(messages_contain_self_review(&agent.messages));
+    assert!(!messages_contain_self_review(&agent.messages));
 }
 
 #[tokio::test]
@@ -2898,7 +2899,10 @@ async fn write_capable_delegation_reviews_low_confidence_window_paths() {
         .await
         .unwrap();
 
-    assert_eq!(result, AgentRunResult::Completed("reviewed".to_string()));
+    let AgentRunResult::Completed(output) = result else {
+        panic!("an ordinary non-goal run must complete without verification evidence");
+    };
+    assert_eq!(output, "reviewed");
     assert!(capture.workspace_changes().is_empty());
     let messages = format!("{:?}", agent.messages);
     assert!(messages.contains("new.rs"), "{messages}");
@@ -3506,7 +3510,10 @@ async fn queued_message_does_not_replace_self_review_baseline() {
         .await
         .unwrap();
 
-    assert_eq!(result, AgentRunResult::Completed("done".to_string()));
+    let AgentRunResult::Completed(output) = result else {
+        panic!("an ordinary non-goal run must complete without verification evidence");
+    };
+    assert_eq!(output, "done");
     assert_eq!(
         requests.lock().await.len(),
         3,
@@ -4886,7 +4893,10 @@ async fn successful_rust_edit_injects_new_lsp_errors_once() {
         .await
         .unwrap();
 
-    assert_eq!(result, AgentRunResult::Completed("done".to_string()));
+    let AgentRunResult::Completed(output) = result else {
+        panic!("an ordinary non-goal run must complete without verification evidence");
+    };
+    assert_eq!(output, "done");
     let requests = requests.lock().await;
     assert_eq!(requests.len(), 2);
     let second_request_users = user_messages_in(&requests[1]);
@@ -4966,7 +4976,10 @@ async fn nested_steering_is_injected_before_a_planned_mutation_and_requires_retr
         .await
         .unwrap();
 
-    assert_eq!(result, AgentRunResult::Completed("done".to_string()));
+    let AgentRunResult::Completed(output) = result else {
+        panic!("an ordinary non-goal run must complete without verification evidence");
+    };
+    assert_eq!(output, "done");
     assert_eq!(
         std::fs::read_to_string(fixture.project_root.join("nested/new.rs")).unwrap(),
         "fn second() {}\n",

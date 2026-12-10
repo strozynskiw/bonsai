@@ -2,7 +2,7 @@
 
 A small, frozen, polyglot set of coding tasks that runs `bonsai -p` against real
 models and grades the result with hidden checks. It exists to compare **harness
-variants** (`--harness-profile full|lean|pure`) on the same model, not to rank
+changes** (two bonsai binaries, `--bonsai`) on the same model, not to rank
 models. See issue #265.
 
 It needs no Docker: Rust, Python 3.11+, Node 24+ and Go must be on `PATH`.
@@ -15,11 +15,11 @@ python3 -I eval/tier-a/run.py preflight
 
 # Paid: run tasks against a model. Results append to a new JSONL file.
 python3 -I eval/tier-a/run.py run --provider deepseek --model deepseek/deepseek-flash \
-  --profile full --reps 3 --out target/tier-a/full-flash.jsonl
+  --label baseline --reps 1 --out target/tier-a/baseline-flash.jsonl
 
 # Summaries and paired comparison.
-python3 -I eval/tier-a/run.py report target/tier-a/full-flash.jsonl
-python3 -I eval/tier-a/run.py compare target/tier-a/full-flash.jsonl target/tier-a/lean-flash.jsonl
+python3 -I eval/tier-a/run.py report target/tier-a/baseline-flash.jsonl
+python3 -I eval/tier-a/run.py compare target/tier-a/baseline-flash.jsonl target/tier-a/candidate-flash.jsonl
 ```
 
 `run` uses `target/release/bonsai` unless `--bonsai` is given. Each attempt

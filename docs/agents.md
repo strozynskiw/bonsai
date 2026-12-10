@@ -161,14 +161,10 @@ diff is trivial.
 
 | Mode | Runs |
 | --- | --- |
-| `auto` *(default)* | follows autonomy — on at `balanced` and above |
+| `auto` *(default)* | off — the pass costs turns without measured gains; opt in with `on` |
 | `on` | always |
 | `ask` | prompts each time (skipped when noninteractive) |
 | `off` | never |
-
-Under the default `lean` harness profile `auto` does not run the pass;
-`on` and `ask` still do. `--harness-profile full` restores the old `auto`
-behavior.
 
 Set a startup default with `BONSAI_SELF_REVIEW=auto|on|ask|off`. Reviewer
 disposition (fixed / none-needed / rebutted) and finding counts are recorded

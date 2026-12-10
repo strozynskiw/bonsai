@@ -17,7 +17,7 @@ use crate::tool::ApprovalLevel;
 /// action anyway. The explicit modes override that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, serde::Serialize)]
 pub(crate) enum SelfReviewMode {
-    /// On at `balanced` and higher, off at `ask`/`conservative`. The default.
+    /// The default: off. Kept as a variant because it is persisted.
     #[default]
     Auto,
     /// Never self-review.
@@ -312,35 +312,20 @@ impl SelfReviewMode {
     }
 
     /// Resolve against the autonomy level into a concrete action.
-    pub(crate) fn decision(self, level: ApprovalLevel) -> SelfReviewDecision {
+    pub(crate) fn decision(self, _level: ApprovalLevel) -> SelfReviewDecision {
         match self {
-            Self::Off => SelfReviewDecision::Skip,
+            // `auto` is the persisted default and now means off (#265): Tier A
+            // showed the reviewer pass costs turns without extra passes.
+            Self::Off | Self::Auto => SelfReviewDecision::Skip,
             Self::On => SelfReviewDecision::Run,
             Self::Ask => SelfReviewDecision::Ask,
-            Self::Auto => {
-                // Runs by default (`balanced`) and above, so an implementation
-                // gets a fresh-eyes reviewer pass without an opt-in; skipped only
-                // at the tight-control levels (`ask`/`conservative`) where the
-                // human is already gating each action and the pass is redundant.
-                if level >= ApprovalLevel::Balanced {
-                    SelfReviewDecision::Run
-                } else {
-                    SelfReviewDecision::Skip
-                }
-            }
         }
     }
 
     /// Human-readable status line, spelling out what `auto` resolves to right now.
-    pub(crate) fn describe(self, level: ApprovalLevel) -> String {
+    pub(crate) fn describe(self, _level: ApprovalLevel) -> String {
         match self {
-            Self::Auto => {
-                let resolved = match self.decision(level) {
-                    SelfReviewDecision::Skip => "off",
-                    _ => "on",
-                };
-                format!("auto ({resolved} at the current autonomy level)")
-            }
+            Self::Auto => "off (default)".to_string(),
             other => other.label().to_string(),
         }
     }
@@ -361,29 +346,20 @@ mod tests {
     }
 
     #[test]
-    fn auto_follows_autonomy_level() {
-        // Off only at the tight-control levels where the human gates each action.
-        assert_eq!(
-            SelfReviewMode::Auto.decision(ApprovalLevel::Ask),
-            SelfReviewDecision::Skip
-        );
-        assert_eq!(
-            SelfReviewMode::Auto.decision(ApprovalLevel::Conservative),
-            SelfReviewDecision::Skip
-        );
-        // On from the default level upward.
-        assert_eq!(
-            SelfReviewMode::Auto.decision(ApprovalLevel::Balanced),
-            SelfReviewDecision::Run
-        );
-        assert_eq!(
-            SelfReviewMode::Auto.decision(ApprovalLevel::AutoAccept),
-            SelfReviewDecision::Run
-        );
-        assert_eq!(
-            SelfReviewMode::Auto.decision(ApprovalLevel::Yolo),
-            SelfReviewDecision::Run
-        );
+    fn auto_is_off_at_every_autonomy_level() {
+        for level in [
+            ApprovalLevel::Conservative,
+            ApprovalLevel::Ask,
+            ApprovalLevel::Balanced,
+            ApprovalLevel::AutoAccept,
+            ApprovalLevel::Yolo,
+        ] {
+            assert_eq!(
+                SelfReviewMode::Auto.decision(level),
+                SelfReviewDecision::Skip,
+                "auto is the persisted default and means off"
+            );
+        }
     }
 
     #[test]
@@ -405,12 +381,8 @@ mod tests {
     #[test]
     fn describe_spells_out_auto() {
         assert_eq!(
-            SelfReviewMode::Auto.describe(ApprovalLevel::Conservative),
-            "auto (off at the current autonomy level)"
-        );
-        assert_eq!(
             SelfReviewMode::Auto.describe(ApprovalLevel::Balanced),
-            "auto (on at the current autonomy level)"
+            "off (default)"
         );
         assert_eq!(SelfReviewMode::On.describe(ApprovalLevel::Ask), "on");
     }

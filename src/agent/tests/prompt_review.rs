@@ -275,70 +275,6 @@ fn empty_context_omits_project_section() {
 }
 
 #[test]
-fn coding_prompt_says_bash_starts_in_project_cwd() {
-    let content = system_content(AgentMode::Coding, "");
-    assert!(content.contains("Bash commands start in the project cwd"));
-    assert!(content.contains("Do not prefix commands with `cd <repo> &&`"));
-    assert!(content.contains("workdir"));
-}
-
-#[test]
-fn coding_prompt_requires_professional_implementation_loop() {
-    let content = system_content(AgentMode::Coding, "");
-    assert!(content.contains("Operating principles"));
-    assert!(content.contains("Instruction priority"));
-    assert!(content.contains("ask only when blocked"));
-    assert!(content.contains("smallest coherent change"));
-    assert!(content.contains("For non-trivial implementation work"));
-    assert!(content.contains("for each /start phase"));
-    assert!(content.contains("make a short plan"));
-    assert!(content.contains("Run targeted verification such as cargo check, clippy, formatters, or equivalent project tools."));
-    assert!(content.contains("mini self-review"));
-    assert!(content.contains("same standard as /review"));
-    assert!(content.contains("Run full verification"));
-}
-
-#[test]
-fn coding_prompt_keeps_progress_in_todowrite() {
-    let content = system_content(AgentMode::Coding, "");
-    assert!(content.contains(
-        "Track anything larger than a single trivial answer or one tiny edit with todowrite"
-    ));
-    assert!(content.contains("Do not use plan-canvas tools to mark implementation progress"));
-    assert!(content.contains("review findings in the prompt as implementation work"));
-    assert!(!content.contains("plan_findings"));
-}
-
-#[test]
-fn coding_prompt_requires_worktree_protection() {
-    let content = system_content(AgentMode::Coding, "");
-    assert!(content.contains("changes you did not make"));
-    assert!(content.contains("do not remove them"));
-    assert!(content.contains("reset git state"));
-    assert!(content.contains("Stay on the current branch"));
-}
-
-#[test]
-fn coding_prompt_forbids_telegraphic_narration_fragments() {
-    let content = system_content(AgentMode::Coding, "");
-    // The anti-telegraphic guardrail must be present: visible narration is
-    // complete sentences, fragments/notes-to-self are banned and routed to
-    // thinking. Exact phrasing may evolve; each assertion pins one of those
-    // three commitments rather than a full sentence.
-    assert!(content.contains("complete sentence"));
-    assert!(
-        content.contains("No fragments or notes-to-self"),
-        "the fragment ban must stay in the coding prompt"
-    );
-    assert!(content.contains("belongs in thinking"));
-    // ...and the permissive phrasing that caused the leak must be gone.
-    assert!(
-        !content.contains("narrate as you go"),
-        "the regressed permissive narration phrasing must not return"
-    );
-}
-
-#[test]
 fn planning_prompt_forbids_telegraphic_notes() {
     let content = system_content(AgentMode::Planning, "");
     assert!(content.contains("never telegraphic notes-to-self"));
@@ -467,21 +403,6 @@ fn planning_prompt_synthesizes_detail_into_a_decision_complete_draft() {
     }
     assert!(content.contains("Later user details refine the existing draft"));
     assert!(content.contains("instead of replacing the whole draft"));
-}
-
-#[test]
-fn coding_prompt_names_memory_tiers_and_capture_triggers() {
-    let content = system_content(AgentMode::Coding, "");
-    assert!(content.contains("save it with memory_write"));
-    assert!(content.contains("tier user is global memory that follows the user across projects"));
-    assert!(content.contains("tier project is stored in this repo's .bonsai/memory"));
-    // Capture corner cases: explicit remember requests, hard-won discoveries,
-    // the shared project tier, and one-off vs standing instructions.
-    assert!(content.contains("explicitly asks you to remember"));
-    assert!(content.contains("non-obvious gotcha the hard way"));
-    assert!(content.contains("personal or sensitive facts never go there"));
-    assert!(content.contains("save the non-obvious part instead"));
-    assert!(content.contains("Standing means it outlives this task"));
 }
 
 #[test]

@@ -53,7 +53,6 @@ pub(crate) enum ToolFactoryKey {
     ReadSymbol,
     Skill,
     Agent,
-    Diagnostics,
     TodoWrite,
     SetSessionTitle,
     Tasks,
@@ -140,9 +139,10 @@ use ToolFactoryKey::*;
 /// existing provider-wire order even where historical profiles differ.
 ///
 /// Retired ordinals (never reuse): 10–14 (`definition`, `references`,
-/// `hover`, `workspace_symbol`, `rename_symbol`; removed in #243), 30, 31,
-/// 33–39 and 41–44 (granular `plan_*` tools folded into `plan_patch_section`,
-/// `plan_tasks` and `plan_findings` in #244).
+/// `hover`, `workspace_symbol`, `rename_symbol`; removed in #243), 20
+/// (`diagnostics`; retired with the full harness), 30, 31, 33–39 and 41–44
+/// (granular `plan_*` tools folded into `plan_patch_section`, `plan_tasks` and
+/// `plan_findings` in #244).
 pub(crate) const TOOL_DESCRIPTORS: &[ToolDescriptor] = &[
     descriptor(
         0,
@@ -150,7 +150,7 @@ pub(crate) const TOOL_DESCRIPTORS: &[ToolDescriptor] = &[
         "project_info",
         ReadOnly,
         AlwaysSafe,
-        [0, 0, ABSENT, 0, 0],
+        [ABSENT, 0, ABSENT, 0, 0],
         [false; 5],
         Standard,
     ),
@@ -180,7 +180,7 @@ pub(crate) const TOOL_DESCRIPTORS: &[ToolDescriptor] = &[
         "apply_patch",
         SelfAuthorized,
         Serialized,
-        [13, ABSENT, ABSENT, ABSENT, 13],
+        [ABSENT, ABSENT, ABSENT, ABSENT, 13],
         [false; 5],
         Standard,
     ),
@@ -240,7 +240,7 @@ pub(crate) const TOOL_DESCRIPTORS: &[ToolDescriptor] = &[
         "symbol_search",
         ReadOnly,
         PathScoped,
-        [4, 4, ABSENT, 4, 4],
+        [ABSENT, 4, ABSENT, 4, 4],
         [false; 5],
         Standard,
     ),
@@ -250,7 +250,7 @@ pub(crate) const TOOL_DESCRIPTORS: &[ToolDescriptor] = &[
         "git",
         ReadOnly,
         AlwaysSafe,
-        [9, 9, ABSENT, 9, 9],
+        [ABSENT, 9, ABSENT, 9, 9],
         [false; 5],
         Standard,
     ),
@@ -260,7 +260,7 @@ pub(crate) const TOOL_DESCRIPTORS: &[ToolDescriptor] = &[
         "read_region",
         ReadOnly,
         PathScoped,
-        [10, 10, ABSENT, 10, 10],
+        [ABSENT, 10, ABSENT, 10, 10],
         [false; 5],
         Standard,
     ),
@@ -270,7 +270,7 @@ pub(crate) const TOOL_DESCRIPTORS: &[ToolDescriptor] = &[
         "read_symbol",
         ReadOnly,
         PathScoped,
-        [11, 11, ABSENT, 11, 11],
+        [ABSENT, 11, ABSENT, 11, 11],
         [false; 5],
         Standard,
     ),
@@ -292,16 +292,6 @@ pub(crate) const TOOL_DESCRIPTORS: &[ToolDescriptor] = &[
         Serialized,
         [19, 15, ABSENT, ABSENT, ABSENT],
         [true, true, false, false, false],
-        Standard,
-    ),
-    descriptor(
-        20,
-        Diagnostics,
-        "diagnostics",
-        SelfAuthorized,
-        Serialized,
-        [20, ABSENT, ABSENT, ABSENT, ABSENT],
-        [false; 5],
         Standard,
     ),
     descriptor(
@@ -525,8 +515,9 @@ mod tests {
         let builtin_subagent = names(ToolProfile::BuiltinSubagent);
         let custom_subagent = names(ToolProfile::CustomSubagent);
 
-        assert_eq!(&coding[..8], &planning[..8]);
-        assert_eq!(&coding[..8], &builtin_subagent[..8]);
-        assert_eq!(&coding[..8], &custom_subagent[..8]);
+        assert_eq!(&coding[..3], ["read", "glob", "grep"]);
+        assert_eq!(&planning[1..4], &coding[..3]);
+        assert_eq!(&builtin_subagent[1..4], &coding[..3]);
+        assert_eq!(&custom_subagent[1..4], &coding[..3]);
     }
 }

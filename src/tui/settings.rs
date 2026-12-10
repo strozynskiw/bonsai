@@ -449,12 +449,7 @@ fn parse_cost_micros(label: &str) -> Option<u64> {
 
 fn self_review_note(app: &AppState) -> Option<String> {
     match app.modes.self_review_mode {
-        crate::self_review::SelfReviewMode::Auto
-            if app.modes.approval_level >= crate::tool::ApprovalLevel::AutoAccept =>
-        {
-            Some("on at current autonomy".to_string())
-        }
-        crate::self_review::SelfReviewMode::Auto => Some("off at current autonomy".to_string()),
+        crate::self_review::SelfReviewMode::Auto => Some("off by default".to_string()),
         _ => None,
     }
 }

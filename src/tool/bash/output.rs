@@ -453,7 +453,7 @@ pub(super) struct OutputAccumulators {
     combined: CombinedOutput,
     last_output: LastOutputLines,
     live_output: Option<LiveCommandOutput>,
-    cargo_output: Option<crate::tool::diagnostics::CargoOutputCapture>,
+    cargo_output: Option<crate::tool::cargo_output::CargoOutputCapture>,
 }
 
 /// The finished captures a command run needs after the streaming loop ends:
@@ -484,7 +484,7 @@ impl OutputAccumulators {
             last_output: LastOutputLines::new(budget),
             live_output: context.map(|context| LiveCommandOutput::new(context, budget)),
             cargo_output: capture_cargo_output
-                .then(crate::tool::diagnostics::CargoOutputCapture::new),
+                .then(crate::tool::cargo_output::CargoOutputCapture::new),
         }
     }
 

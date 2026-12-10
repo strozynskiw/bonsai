@@ -157,11 +157,6 @@ impl Agent {
         let smol_preference = builder.smol_preference;
         let review_registry = Self::review_registry_from(&builder.planning_registry);
         let read_only_registry = Self::read_only_registry_from(&builder.coding_registry);
-        let lean_registry = Arc::new(
-            builder
-                .coding_registry
-                .filtered(|name| !crate::harness_profile::LEAN_DROPPED_TOOLS.contains(&name)),
-        );
         let smol_registry = builder.smol_registry.unwrap_or_else(|| {
             Self::smol_registry_from(
                 &builder.coding_registry,
@@ -202,7 +197,6 @@ impl Agent {
                 planning: builder.planning_registry,
                 smol: smol_registry,
                 review: review_registry,
-                lean: lean_registry,
                 pure: Arc::new(ToolRegistry::new()),
                 read_only: read_only_registry,
             },
@@ -216,8 +210,6 @@ impl Agent {
             smol_preference: crate::smol::SmolPreference::Off,
             smol_mode: false,
             pure_mode: false,
-            harness_profile: builder.harness_profile,
-            harness_experiments: builder.harness_experiments,
             active_persona: ActivePersona::Builtin(mode),
             read_tracker: builder.read_tracker,
             lsp_hub: builder.lsp_hub,
@@ -342,8 +334,6 @@ impl Agent {
         agent.messages.push(agent.active_system_message());
         agent.rebuild_project_system_context();
         agent.set_smol_preference(smol_preference);
-        // Start from the profile's tool surface, not the full coding set.
-        agent.tool_registry = agent.registry_for_mode(agent.mode);
         agent.refresh_project_info_runtime();
         Ok(agent)
     }
@@ -367,8 +357,6 @@ pub(crate) struct AgentBuilder {
     pub(super) context_budget_tokens: usize,
     pub(super) context_gc_trigger_percent: usize,
     pub(super) smol_preference: crate::smol::SmolPreference,
-    pub(super) harness_profile: crate::harness_profile::HarnessProfile,
-    pub(super) harness_experiments: crate::harness_profile::HarnessExperiments,
     /// Off in eval harnesses so scripted mock bash calls stay foreground and
     /// deterministic (a mock cannot wait on a dynamically-assigned task id).
     pub(super) auto_background_verification: bool,
@@ -433,8 +421,6 @@ impl AgentBuilder {
             context_budget_tokens: DEFAULT_CONTEXT_WINDOW_TOKENS as usize,
             context_gc_trigger_percent: configured_context_gc_trigger_percent(),
             smol_preference: crate::smol::SmolPreference::Off,
-            harness_profile: crate::harness_profile::HarnessProfile::Full,
-            harness_experiments: crate::harness_profile::HarnessExperiments::default(),
             auto_background_verification: true,
             max_generation_duration: None,
             max_streamed_chars: None,
@@ -520,22 +506,6 @@ impl AgentBuilder {
 
     pub(crate) fn smol_preference(mut self, smol_preference: crate::smol::SmolPreference) -> Self {
         self.smol_preference = smol_preference;
-        self
-    }
-
-    pub(crate) fn harness_profile(
-        mut self,
-        profile: crate::harness_profile::HarnessProfile,
-    ) -> Self {
-        self.harness_profile = profile;
-        self
-    }
-
-    pub(crate) fn harness_experiments(
-        mut self,
-        experiments: crate::harness_profile::HarnessExperiments,
-    ) -> Self {
-        self.harness_experiments = experiments;
         self
     }
 

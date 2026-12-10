@@ -2595,7 +2595,7 @@ async fn context_gc_stubs_old_successful_bash_output() {
     let fixture = TestFixture::new();
     let (mut agent, _requests) = gc_agent(&fixture);
     agent.set_context_budget_tokens(33_000);
-    let old_output = format!("{}VERY_END", "successful output\n".repeat(3_200));
+    let old_output = format!("{}VERY_END", "successful output\n".repeat(4_200));
     push_bash(&mut agent, "call-bash", "cargo test", &old_output, 0);
     for idx in 0..4 {
         push_read(
@@ -2670,7 +2670,7 @@ async fn context_gc_keeps_already_stubbed_old_output_stable() {
     let fixture = TestFixture::new();
     let (mut agent, _requests) = gc_agent(&fixture);
     agent.set_context_budget_tokens(33_000);
-    let old_output = format!("{}VERY_END", "successful output\n".repeat(3_200));
+    let old_output = format!("{}VERY_END", "successful output\n".repeat(4_200));
     push_bash(&mut agent, "call-bash", "cargo test", &old_output, 0);
     for idx in 0..4 {
         push_read(
@@ -2754,7 +2754,7 @@ async fn context_gc_reclaims_old_output_under_pressure() {
     ));
     // This output plus message/tool wrappers clears the live GC trigger; the
     // reclaim brings it back below the automatic compaction trigger.
-    let old_output = format!("{}VERY_END", "successful output\n".repeat(3_200));
+    let old_output = format!("{}VERY_END", "successful output\n".repeat(4_200));
     push_bash(&mut agent, "call-bash", "cargo test", &old_output, 0);
     for idx in 0..4 {
         push_read(

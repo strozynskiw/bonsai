@@ -354,8 +354,6 @@ struct ToolRegistrySet {
     planning: Arc<ToolRegistry>,
     smol: Arc<ToolRegistry>,
     review: Arc<ToolRegistry>,
-    /// Coding registry for the `lean` harness profile.
-    lean: Arc<ToolRegistry>,
     /// Empty registry for pure mode.
     pure: Arc<ToolRegistry>,
     /// Read-only registry a custom switcher persona scopes its `tools:` from (no
@@ -520,10 +518,6 @@ pub struct Agent {
     smol_mode: bool,
     /// Ultra-minimal mode: empty tools, slim prompt, environment-only context.
     pure_mode: bool,
-    /// Harness variant this agent runs with (#265); recorded on every run.
-    harness_profile: crate::harness_profile::HarnessProfile,
-    /// Eval-only ablation toggles layered on the lean profile.
-    harness_experiments: crate::harness_profile::HarnessExperiments,
     /// The active persona: a built-in mode or a custom agent.
     active_persona: ActivePersona,
     read_tracker: ReadTracker,
@@ -740,55 +734,9 @@ impl Agent {
         self.self_review.mode()
     }
 
-    /// Whether runtime steering layers run: completion-guard continuations,
-    /// the post-edit verification gate and auto self-review. Off under `lean`
-    /// unless the `gates` experiment is set. Safety and state layers never
-    /// consult this.
-    pub(crate) const fn steering_enabled(&self) -> bool {
-        !matches!(
-            self.harness_profile,
-            crate::harness_profile::HarnessProfile::Lean
-        ) || self.harness_experiments.gates
-    }
-
-    /// The user asked for self-review explicitly (`on`/`ask`), which lean
-    /// honors even though it skips the default `auto` pass.
-    pub(crate) fn self_review_explicitly_requested(&self) -> bool {
-        matches!(
-            self.self_review_mode(),
-            SelfReviewMode::On | SelfReviewMode::Ask
-        )
-    }
-
-    /// Post-edit verification was configured (`[verification] after_edit`),
-    /// which lean honors; the default is off.
+    /// Post-edit verification was configured (`[verification] after_edit`).
     pub(crate) fn after_edit_verification_configured(&self) -> bool {
         self.config.verification.after_edit != crate::verification::VerifyAfterEdit::Off
-    }
-
-    /// The harness variant this agent runs with.
-    pub(crate) const fn harness_profile(&self) -> crate::harness_profile::HarnessProfile {
-        self.harness_profile
-    }
-
-    /// Select the harness variant. Returns whether it changed.
-    pub(crate) fn set_harness_profile(
-        &mut self,
-        profile: crate::harness_profile::HarnessProfile,
-    ) -> bool {
-        if self.harness_profile == profile {
-            return false;
-        }
-        self.harness_profile = profile;
-        if self.active_persona.builtin().is_some() {
-            self.tool_registry = self.registry_for_mode(self.mode);
-            self.set_system_context_message(self.system_message_for_mode(self.mode));
-            self.refresh_project_info_runtime();
-        }
-        self.clear_tool_schema_cache();
-        self.caches.last_prompt_estimate = None;
-        self.caches.last_sent_prompt_estimate = None;
-        true
     }
 
     /// Restrict the next run to one provider turn with no callable tools.
@@ -1188,11 +1136,6 @@ impl Agent {
             ));
         } else if self.smol_applies_to_mode(mode) {
             smol_coding_system_prompt()
-        } else if mode == AgentMode::Coding
-            && self.harness_profile == crate::harness_profile::HarnessProfile::Lean
-            && self.active_persona.builtin().is_some()
-        {
-            lean_coding_system_prompt()
         } else {
             let prompt = persona::persona_for(mode).system_prompt();
             if matches!(mode, AgentMode::Review | AgentMode::Planning) {
@@ -2135,11 +2078,6 @@ impl Agent {
         }
         match mode {
             AgentMode::Coding if self.smol_mode => self.registries.smol.clone(),
-            AgentMode::Coding
-                if self.harness_profile == crate::harness_profile::HarnessProfile::Lean =>
-            {
-                self.registries.lean.clone()
-            }
             AgentMode::Coding => self.registries.coding.clone(),
             AgentMode::Planning => self.registries.planning.clone(),
             AgentMode::Review => self.registries.review.clone(),

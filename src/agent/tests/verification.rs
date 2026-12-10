@@ -510,23 +510,27 @@ async fn completion_rejects_missing_or_failed_requested_script() {
 }
 
 #[tokio::test]
-async fn missing_requested_checks_explain_how_to_produce_evidence() {
+async fn missing_requested_checks_complete_but_stay_recorded_in_the_report() {
     let fixture = TestFixture::new();
     let mut agent = verification_agent(&fixture);
     let prompt = "Fix the feature, run cargo test and run sh check_task.sh.";
     agent.begin_inferred_completion_task(prompt);
     agent.begin_requested_shell_checks(prompt, None);
+    // Isolate the missing requested checks from the unobserved mutation.
+    agent.note_completion_workspace_mutation();
     let verdict = agent.completion_guard_verdict("Done.").await;
-    let crate::agent::completion::CompletionGuardVerdict::Continue { note } = verdict else {
-        panic!("expected a continuation for missing checks");
-    };
     assert!(
-        note.contains("separately or join them only with &&"),
-        "{note}"
+        matches!(
+            &verdict,
+            crate::agent::completion::CompletionGuardVerdict::Accept
+        ),
+        "requested-check evidence must not fail an ordinary non-goal run: {verdict:?}"
     );
-    assert!(
-        note.contains("preserve the requested arguments and permissions"),
-        "{note}"
+    let trace = agent.completion_guard_trace().expect("completion trace");
+    assert_eq!(
+        trace.verification_is_unresolved(),
+        Some(true),
+        "the completion report must still record the missing requested checks"
     );
 }
 

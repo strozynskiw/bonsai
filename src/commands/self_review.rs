@@ -87,7 +87,7 @@ mod tests {
     fn status_message_spells_out_auto() {
         assert_eq!(
             self_review_status_message(SelfReviewMode::Auto, ApprovalLevel::AutoAccept),
-            "Self-review is auto (on at the current autonomy level)."
+            "Self-review is off (default)."
         );
         assert_eq!(
             self_review_set_message(SelfReviewMode::Off, ApprovalLevel::Yolo),
