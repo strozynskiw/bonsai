@@ -1,0 +1,10 @@
+id = "ts-emitter-once-off"
+language = "typescript"
+category = "feature"
+prompt = """Our `Emitter` in src/emitter.ts only supports `on` and `emit`. Please add two methods:
+
+- `once(listener)` registers a listener that runs at most once, then removes itself.
+- `off(listener)` removes the most recently added registration of that listener (whether it was added with `on` or `once`), so it no longer runs on future emissions. Calling `off` with a listener that isn't registered is a no-op.
+
+Keep `on` and `emit` working exactly as they do now."""
+allowed = ["src/**", "*.test.ts", "test/**", "tests/**", "package.json"]

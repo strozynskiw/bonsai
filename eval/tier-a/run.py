@@ -263,7 +263,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     if out.exists() and not args.append:
         raise SystemExit(f"{out} exists; pass --append to add to it")
     out.parent.mkdir(parents=True, exist_ok=True)
-    bonsai = Path(args.bonsai)
+    bonsai = Path(args.bonsai).resolve()
+    args.bonsai = str(bonsai)
     header = {"type": "header", "suite_digest": suite_digest(tasks), "profile": args.profile,
               "provider": args.provider, "model": args.model, "effort": args.effort, "reps": args.reps,
               "bonsai_sha256": hashlib.sha256(bonsai.read_bytes()).hexdigest()[:16],
@@ -329,7 +330,7 @@ def fmt(v, kind="") -> str:
 def cmd_report(args: argparse.Namespace) -> int:
     headers, rows = read_results(args.results)
     for h in headers:
-        print(f"# {h['profile']} · {h['provider']}/{h['model']} · suite {h['suite_digest']} · bonsai {h['bonsai_sha256']}")
+        print(f"# {h['profile']} · {h['model']} via {h['provider']} · suite {h['suite_digest']} · bonsai {h['bonsai_sha256']}")
     s = summarize(rows)
     print(f"attempts {s['attempts']}  pass {fmt(s['pass_rate'], '%')}  cost {fmt(s['cost_usd'], '$')}  "
           f"cost/pass {fmt(s['cost_per_pass'], '$')}  median {fmt(s['median_s'])}s  "

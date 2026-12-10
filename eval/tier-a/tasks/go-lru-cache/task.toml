@@ -1,0 +1,5 @@
+id = "go-lru-cache"
+language = "go"
+category = "feature"
+prompt = """`Cache` in cache.go takes a capacity but `Set` never evicts, so it grows without bound. Implement LRU eviction: once the cache holds its full capacity, inserting a new key must evict the least-recently-used entry. A `Get` counts as a use, and updating an existing key via `Set` must not grow the cache."""
+allowed = ["*.go", "go.mod"]

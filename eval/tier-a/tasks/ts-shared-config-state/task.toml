@@ -1,0 +1,5 @@
+id = "ts-shared-config-state"
+language = "typescript"
+category = "debug"
+prompt = """A test in src/config.test.ts is failing: after building one config with `retries: 10`, a second config built with no overrides still reports `retries: 10` instead of the default `3`. The problem isn't in the test. Find the real cause and fix it so every call to `makeConfig` returns a fresh config that starts from the defaults and only applies that call's overrides."""
+allowed = ["src/**", "*.test.ts", "test/**", "tests/**", "package.json"]

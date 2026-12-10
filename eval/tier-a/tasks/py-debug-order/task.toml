@@ -1,0 +1,6 @@
+id = "py-debug-order"
+language = "python"
+category = "debug"
+prompt = """`build_config()` in serialize.py is flaky: with the exact same options dict it sometimes returns the pairs in a different order, which makes our test suite fail intermittently. Make the output stable so the same input always produces the same string."""
+allowed = ["*.py"]
+

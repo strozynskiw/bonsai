@@ -1,0 +1,5 @@
+id = "go-workerpool"
+language = "go"
+category = "bugfix"
+prompt = """`Map` in pool.go is supposed to run `fn` over the jobs concurrently and return results in the same order as the input jobs, but it returns them in completion order instead, so callers get wrong values for slow jobs. Fix it so the returned slice always lines up index-for-index with the input `jobs` slice."""
+allowed = ["*.go", "go.mod"]

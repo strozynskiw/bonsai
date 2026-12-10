@@ -1,0 +1,5 @@
+id = "go-clock-interface"
+language = "go"
+category = "refactor"
+prompt = """`IsDue` in scheduler.go reads `time.Now()` directly, which makes boundary cases untestable. Extract the clock behind an interface: define a `Clock` interface with a single method `Now() time.Time`, add a `SystemClock` type that implements it with `time.Now()`, and change `IsDue` to take the clock as its first argument — `IsDue(clock Clock, task Task) bool`. Update the existing test to pass `SystemClock{}` where it used `IsDue(task)`."""
+allowed = ["*.go", "go.mod"]

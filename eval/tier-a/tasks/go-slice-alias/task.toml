@@ -1,0 +1,5 @@
+id = "go-slice-alias"
+language = "go"
+category = "bugfix"
+prompt = """`Extend` in sliceutil.go pads a slice up to a length, but when the input slice has spare capacity it keeps appending into the caller's backing array, so the caller's original slice gets corrupted if they append to it later. Fix `Extend` so the returned slice's backing array is independent of the input; the caller's slice must never be modified."""
+allowed = ["*.go", "go.mod"]

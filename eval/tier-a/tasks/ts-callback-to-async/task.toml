@@ -1,0 +1,10 @@
+id = "ts-callback-to-async"
+language = "typescript"
+category = "refactor"
+prompt = """src/client.ts uses error-first callbacks. Please convert it to async/await (Promise-returning functions). Keep the exported names `getUser` and `getUsers`; their new signatures are:
+
+- `getUser(id: number): Promise<User>` — resolves with the user, rejects with an Error for an unknown id.
+- `getUsers(ids: number[]): Promise<User[]>` — resolves with users in the same order as `ids`, rejects with an Error if any id is unknown.
+
+Keep the behavior identical to today (the data source in src/data.ts is already Promise-based), and update src/index.ts, the demo entry point, to use the new promise-based API."""
+allowed = ["src/**", "*.test.ts", "test/**", "tests/**", "package.json"]

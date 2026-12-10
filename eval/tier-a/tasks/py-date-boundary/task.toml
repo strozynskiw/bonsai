@@ -1,0 +1,6 @@
+id = "py-date-boundary"
+language = "python"
+category = "bugfix"
+prompt = """`add_months()` in dateplan.py is wrong at month boundaries. For example, `add_months(date(2024, 1, 31), 1)` should give February 29 (clamped to the end of the shorter month), but it always drops the day back to the 28th, and `add_months(date(2024, 6, 30), 1)` should stay on the 30th but returns the 28th. Fix `add_months` so the day is clamped to the target month's real length, for both positive and negative month offsets, and keep the other functions working."""
+allowed = ["*.py"]
+

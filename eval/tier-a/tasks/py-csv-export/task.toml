@@ -1,0 +1,6 @@
+id = "py-csv-export"
+language = "python"
+category = "feature"
+prompt = """`export_csv()` in exporter.py breaks whenever a cell contains a comma, a double quote, or a newline. Update it to follow RFC 4180 quoting: wrap such fields in double quotes and double any embedded double quotes. `None` should become an empty field. Rows without special characters must stay exactly as they are."""
+allowed = ["*.py"]
+

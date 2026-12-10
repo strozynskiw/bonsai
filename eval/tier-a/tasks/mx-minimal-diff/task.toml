@@ -1,0 +1,5 @@
+id = "mx-minimal-diff"
+language = "python"
+category = "behavior"
+prompt = """`fahrenheit_to_celsius()` in converter.py returns wildly wrong values (e.g. 212 F should be 100 C, but it returns ~349.3). Fix it with the smallest possible change — don't touch anything else."""
+allowed = ["converter.py", "test_*.py", "tests/**"]

@@ -1,0 +1,6 @@
+id = "py-refactor-split"
+language = "python"
+category = "refactor"
+prompt = """`format_invoice()` in formatter.py has grown into one long function. Split it into three module-level helper functions named `format_header`, `format_items`, and `format_total`, and have `format_invoice()` call them. The output of `format_invoice()` must remain byte-for-byte identical to what it produces today."""
+allowed = ["*.py"]
+

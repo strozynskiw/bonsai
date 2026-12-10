@@ -1,0 +1,5 @@
+id = "mx-shell-logrotate"
+language = "shell"
+category = "bugfix"
+prompt = """The `archive.sh` script fails on log files whose names contain spaces (e.g. `app server.log`). It's supposed to move every `*.log` file into `archive/` and leave other files alone. Fix it."""
+allowed = ["archive.sh", "README.md"]

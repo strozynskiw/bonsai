@@ -1,0 +1,5 @@
+id = "rs-config-overlay"
+language = "rust"
+category = "bugfix"
+prompt = """Keys in this config crate are supposed to be case-insensitive. `src/parse.rs` stores keys lowercased, but `lookup` and `overlay` in `src/layers.rs` don't honor that: `lookup(&cfg, "HOST")` returns `None` even when `host=…` was parsed, and overlaying `HOST=…` leaves both `host` and `HOST` entries instead of overriding. Make key handling consistently case-insensitive in `layers.rs`."""
+allowed = ["src/**", "tests/**"]

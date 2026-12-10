@@ -1,0 +1,5 @@
+id = "ts-async-order"
+language = "typescript"
+category = "bugfix"
+prompt = """When I call `runInOrder` in src/batch.ts with several tasks, it comes back with an empty array instead of the results. Looking at the code, the async callbacks inside `forEach` are never awaited, so the function returns before any task finishes. Fix `runInOrder` so it awaits every task and returns their results in the same order as the input tasks."""
+allowed = ["src/**", "*.test.ts", "test/**", "tests/**", "package.json"]

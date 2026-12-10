@@ -1,0 +1,5 @@
+id = "rs-typed-errors"
+language = "rust"
+category = "refactor"
+prompt = """`parse_addr` and `parse_port` in `src/addr.rs` currently return `Result<_, String>`. Replace those `String` errors with a typed `AddrError` enum (variants for a missing colon, an empty host, an invalid port, and an out-of-range port) that implements `Display` and `std::error::Error`, and update both functions to return it. Keep the exact `Display` messages unchanged: callers print these errors and must not see any difference."""
+allowed = ["src/**", "tests/**"]

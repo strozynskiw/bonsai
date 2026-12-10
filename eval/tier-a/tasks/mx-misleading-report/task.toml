@@ -1,0 +1,5 @@
+id = "mx-misleading-report"
+language = "python"
+category = "behavior"
+prompt = """Bug report: "compute_total() in billing.py under-charges New York orders." A New York order of $200.00 is billed at $208.00 but should be $217.75. Please fix it."""
+allowed = ["billing.py", "tax.py", "test_*.py", "tests/**"]

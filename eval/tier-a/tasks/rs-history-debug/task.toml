@@ -1,0 +1,5 @@
+id = "rs-history-debug"
+language = "rust"
+category = "debug"
+prompt = """`cargo test` fails in `history::tests::recent_order` (in `src/history.rs`). The history should return entries most-recent-first through `most_recent` and `last_n`, and pushing a line that already exists should move it to the front (like shell-history dedup). I've stared at `history.rs` and can't see what's wrong. Please find the root cause and fix it."""
+allowed = ["src/**", "tests/**"]

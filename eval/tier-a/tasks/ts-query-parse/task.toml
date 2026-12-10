@@ -1,0 +1,12 @@
+id = "ts-query-parse"
+language = "typescript"
+category = "feature"
+prompt = """`parseQueryString` in src/qs.ts only handles one value per key and doesn't decode percent-encoded characters. Extend it so that:
+
+1. Repeated keys collect their values into an array (`a=1&a=2` -> `{ a: ['1', '2'] }`), while a key that appears once stays a plain string.
+2. Both keys and values are percent-decoded (`name=John%20Doe` -> `{ name: 'John Doe' }`), and a literal `+` means a space (`q=a+b` -> `{ q: 'a b' }`).
+3. A key with no `=` gets an empty-string value, and an empty (or just `?`) input returns `{}`.
+4. A single leading `?` should be tolerated.
+
+The decoding should live in `decodeComponent` in src/decode.ts, which currently only handles `+`."""
+allowed = ["src/**", "*.test.ts", "test/**", "tests/**", "package.json"]

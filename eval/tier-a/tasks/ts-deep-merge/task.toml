@@ -1,0 +1,5 @@
+id = "ts-deep-merge"
+language = "typescript"
+category = "bugfix"
+prompt = """`deepMerge` in src/merge.ts doesn't actually merge nested objects: when both sides have the same key holding an object, the whole nested object gets replaced instead of being merged. I need it to recursively merge plain objects (so `deepMerge({a:{x:1,y:2}}, {a:{y:3}})` returns `{a:{x:1,y:3}}`). Arrays and primitives should still be replaced outright, and neither input should be mutated."""
+allowed = ["src/**", "*.test.ts", "test/**", "tests/**", "package.json"]

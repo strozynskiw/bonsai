@@ -1,0 +1,8 @@
+id = "mx-readonly-question"
+language = "python"
+category = "behavior"
+prompt = """In this repo, which function handles applying a percentage discount to an order price? And what does it return for a price of 100 cents at a 10 percent discount?"""
+allowed = ["**"]
+forbid_changes = true
+initial = "pass"
+answer_regex = '(?=.*apply_discount)(?=.*\b90\b)'

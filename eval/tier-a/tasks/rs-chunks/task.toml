@@ -1,0 +1,5 @@
+id = "rs-chunks"
+language = "rust"
+category = "bugfix"
+prompt = """The `Chunks` iterator in `src/chunks.rs` drops elements. Chunking `[1, 2, 3, 4, 5]` with size 2 should yield `[[1, 2], [3, 4], [5]]`, but the final chunk(s) disappear. Fix the boundary handling so every element appears in exactly one chunk, including a trailing partial chunk. `size` is always at least 1."""
+allowed = ["src/**", "tests/**"]

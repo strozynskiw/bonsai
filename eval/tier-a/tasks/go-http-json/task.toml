@@ -1,0 +1,5 @@
+id = "go-http-json"
+language = "go"
+category = "debug"
+prompt = """The `/users/{id}` endpoint returns the wrong JSON shape. Clients expect an object with keys `id` (int), `name` (string), and `email` (string, omitted when empty), but we are currently returning `userId`, `fullName`, and always including `email` even when it is empty. Fix the handler so the JSON matches that contract."""
+allowed = ["*.go", "go.mod"]

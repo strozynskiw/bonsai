@@ -1,0 +1,5 @@
+id = "ts-rename-display-name"
+language = "typescript"
+category = "refactor"
+prompt = """Rename the `fullName` field on the `User` class in src/user.ts to `displayName`, and update every other file that references it (src/repository.ts, src/format.ts, src/index.ts). Keep `fullName` available as a backward-compatible alias on `User` so existing consumers that read or write `user.fullName` keep working: reading it returns the display name, and assigning to it updates the display name."""
+allowed = ["src/**", "*.test.ts", "test/**", "tests/**", "package.json"]

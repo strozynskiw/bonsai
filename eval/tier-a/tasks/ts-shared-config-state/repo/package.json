@@ -1,0 +1,5 @@
+{
+  "name": "shared-config-state",
+  "private": true,
+  "type": "module"
+}

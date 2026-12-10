@@ -1,0 +1,6 @@
+id = "py-filter-pagination"
+language = "python"
+category = "feature"
+prompt = """Add pagination to `filter_products()` in catalog.py: an optional `limit` keyword argument (maximum number of results to return) and an optional `offset` keyword argument (number of results to skip). Defaults must keep the current behavior unchanged (return everything that matches). It should compose correctly with the existing `category` and `max_price` filters."""
+allowed = ["*.py"]
+

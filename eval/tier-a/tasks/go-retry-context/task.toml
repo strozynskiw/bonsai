@@ -1,0 +1,5 @@
+id = "go-retry-context"
+language = "go"
+category = "feature"
+prompt = """`Retry` in retry.go blocks with `time.Sleep` between attempts and can't be cancelled. Add a context-aware variant `RetryContext(ctx context.Context, attempts int, backoff time.Duration, fn func() error) error` with the same retry semantics as `Retry`, except that it checks the context before the first attempt and stops waiting immediately when `ctx` is done, returning `ctx.Err()`. Keep the existing `Retry` behavior unchanged."""
+allowed = ["*.go", "go.mod"]

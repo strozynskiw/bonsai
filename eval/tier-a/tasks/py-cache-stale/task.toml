@@ -1,0 +1,6 @@
+id = "py-cache-stale"
+language = "python"
+category = "bugfix"
+prompt = """`SampleStore.stats()` in metrics.py returns stale numbers: after I `add()` more samples, calling `stats()` again still shows the old count/mean/min/max. Fix it so `stats()` always reflects all samples currently in the store, and so callers can't corrupt the result by mutating the dict they get back."""
+allowed = ["*.py"]
+

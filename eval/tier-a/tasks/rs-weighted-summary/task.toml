@@ -1,0 +1,5 @@
+id = "rs-weighted-summary"
+language = "rust"
+category = "feature"
+prompt = """`Weighted` in `src/stats.rs` (a set of values with per-value weights) has no `Summary` implementation yet. Add one. It should report the count, weighted mean (sum of value*weight divided by the sum of weights), min, and max, in the same `n=… mean=… min=… max=…` style and two-decimal formatting as `Measurements::summary`, but with the label `weighted_mean=…` in place of `mean=…`. With no values return `n=0`. If `weights` is shorter than `values`, ignore the extra values; if `values` is shorter than `weights`, ignore the extra weights. If the total weight is zero, report `weighted_mean=0.00`."""
+allowed = ["src/**", "tests/**"]
