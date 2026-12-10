@@ -47,11 +47,11 @@ Twelve built-ins ship in the binary:
   agent every bonsai extension surface ("add my Ollama models", "make me a
   darker theme", "write a deploy skill"); their examples are CI-checked
   against the real schemas so they can't drift from the binary.
-- **Language writers** — `rust-writer`, `typescript-writer`,
-  `javascript-writer`, `python-writer`, `go-writer`, `java-writer`,
-  `php-writer`, `ruby-writer`, `shell-writer`, `web-writer` — each gated on
-  an activation rule (e.g. `Cargo.toml`/`*.rs` for `rust-writer`), so only
-  the relevant ones ride a given project's prompt.
+
+There are no built-in language style guides: current models write idiomatic
+code without them, and project conventions belong in the project's own
+steering files or skills. A project or global skill can still carry an
+`activation` rule to scope itself to matching projects.
 
 ## How the model uses skills
 

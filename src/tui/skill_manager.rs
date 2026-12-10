@@ -150,7 +150,6 @@ mod tests {
     fn rows_cover_user_skills_and_all_builtins() {
         let root = tempfile::TempDir::new().unwrap();
         let home = tempfile::TempDir::new().unwrap();
-        write(&root.path().join("Cargo.toml"), "[package]");
         write(
             &root.path().join(".bonsai/skills/deploy/SKILL.md"),
             "---\nname: deploy\ndescription: Ship it\n---\nrun deploy",
@@ -169,43 +168,35 @@ mod tests {
         assert!(!deploy.disabled);
         assert_eq!(deploy.body, "run deploy");
 
-        // rust-writer is an active built-in in a Rust project.
-        let rust = find(&rows, "rust-writer");
-        assert_eq!(rust.kind, SkillRowKind::Builtin(BuiltinSkillState::Active));
-        assert!(rust.disablable);
-        assert!(!rust.disabled);
-        assert!(rust.kind.is_advertised());
-        assert!(!rust.loaded);
-        assert!(rust.body.contains("cargo"), "built-in body resolved");
-
-        // go-writer is inactive here; still reviewable with a hint.
-        let go = find(&rows, "go-writer");
-        assert_eq!(go.kind, SkillRowKind::Builtin(BuiltinSkillState::Inactive));
-        assert!(!go.kind.is_advertised());
-        assert!(go.activation_hint.contains("go.mod"));
-        assert!(!go.body.is_empty());
+        // Every built-in is active without any project marker: toggleable,
+        // advertised, and reviewable with its resolved body.
+        for name in crate::resource::builtin::ALWAYS_ACTIVE_BUILTINS {
+            let row = find(&rows, name);
+            assert_eq!(row.kind, SkillRowKind::Builtin(BuiltinSkillState::Active));
+            assert!(row.disablable);
+            assert!(!row.disabled);
+            assert!(row.kind.is_advertised());
+            assert!(!row.loaded);
+            assert!(!row.body.is_empty(), "built-in body resolved");
+        }
     }
 
     #[test]
     fn disabled_builtin_row_reflects_state() {
         let root = tempfile::TempDir::new().unwrap();
         let home = tempfile::TempDir::new().unwrap();
-        write(&root.path().join("Cargo.toml"), "[package]");
-        write(
-            &root.path().join(".bonsai/skills/.disabled"),
-            "rust-writer\n",
-        );
+        write(&root.path().join(".bonsai/skills/.disabled"), "customize\n");
         let registry = SkillRegistry::load_from(root.path(), home.path());
 
         let rows = skill_rows(&registry, &BTreeSet::new());
-        let rust = find(&rows, "rust-writer");
+        let customize = find(&rows, "customize");
         assert_eq!(
-            rust.kind,
+            customize.kind,
             SkillRowKind::Builtin(BuiltinSkillState::Disabled)
         );
-        assert!(rust.disabled);
-        assert!(rust.disablable);
+        assert!(customize.disabled);
+        assert!(customize.disablable);
         // Reviewable even while disabled.
-        assert!(!rust.body.is_empty());
+        assert!(!customize.body.is_empty());
     }
 }

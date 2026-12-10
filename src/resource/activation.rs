@@ -1,14 +1,14 @@
 //! Declarative per-skill activation rules. A skill's frontmatter can
-//! scope it to projects that match — so a built-in like `rust-writer` only
-//! surfaces in Rust projects and plain projects pay nothing in the prefix:
+//! scope it to projects that match — so a `go-deploy` skill only
+//! surfaces in Go projects and plain projects pay nothing in the prefix:
 //!
 //! ```text
 //! ---
-//! name: rust-writer
+//! name: go-deploy
 //! description: …
 //! activation:
-//!   markers: [Cargo.toml, rust-toolchain.toml]
-//!   extensions: [rs]
+//!   markers: [go.mod, go.work]
+//!   extensions: [go]
 //! ---
 //! ```
 //!

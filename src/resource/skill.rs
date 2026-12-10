@@ -3,7 +3,7 @@
 //! merge with [`crate::resource::builtin`] skills (project > global >
 //! built-in), and every skill's `activation:` rule is evaluated against the
 //! project root at load — an inactive skill never enters the registry, so a
-//! non-Rust project never sees `rust-writer`. The byte-stable
+//! `go-deploy` skill never shows up outside a Go project. The byte-stable
 //! [`SkillRegistry::index_section`] advertises what exists in the cacheable
 //! prompt prefix; full bodies load only when the model calls the `skill` tool or
 //! the user runs `/skill <name>`, so dynamism stays in the conversation tail.
@@ -755,12 +755,12 @@ mod tests {
         let home = tempfile::TempDir::new().unwrap();
         write(&root.path().join("Cargo.toml"), "[package]");
         write(
-            &home.path().join("skills/rust-writer/SKILL.md"),
-            "---\nname: rust-writer\ndescription: our own\n---\nbody",
+            &home.path().join("skills/customize/SKILL.md"),
+            "---\nname: customize\ndescription: our own\n---\nbody",
         );
 
         let registry = SkillRegistry::load_from(root.path(), home.path());
-        assert_eq!(registry.scope_for("rust-writer"), Some(SkillScope::Global));
+        assert_eq!(registry.scope_for("customize"), Some(SkillScope::Global));
     }
 
     #[test]
@@ -841,11 +841,7 @@ mod tests {
             SkillRegistry::load_from_with_project_resources(root.path(), home.path(), false);
         assert!(registry.get("project").is_none());
         assert!(registry.get("global").is_some_and(SkillDef::is_global));
-        assert!(
-            registry
-                .get("rust-writer")
-                .is_some_and(SkillDef::is_builtin)
-        );
+        assert!(registry.get("customize").is_some_and(SkillDef::is_builtin));
 
         let shared = shared_registry_untrusted(registry);
         assert!(!shared.include_project_resources);
@@ -869,47 +865,17 @@ mod tests {
     }
 
     #[test]
-    fn builtin_rust_writer_surfaces_in_rust_project() {
-        let root = tempfile::TempDir::new().unwrap();
-        let home = tempfile::TempDir::new().unwrap();
-        write(&root.path().join("Cargo.toml"), "[package]");
-
-        let registry = SkillRegistry::load_from(root.path(), home.path());
-        let skill = registry.get("rust-writer").expect("built-in rust-writer");
-        assert!(skill.is_builtin());
-        assert!(registry.index_section().contains("- rust-writer"));
-    }
-
-    #[test]
-    fn builtin_stays_hidden_in_non_matching_project() {
-        let root = tempfile::TempDir::new().unwrap();
-        let home = tempfile::TempDir::new().unwrap();
-        write(&root.path().join("README.md"), "# plain project");
-
-        let registry = SkillRegistry::load_from(root.path(), home.path());
-        assert!(registry.get("rust-writer").is_none());
-        // Only the always-active product skills remain; no ecosystem writer
-        // leaks into a project it doesn't match.
-        assert!(
-            registry
-                .iter()
-                .all(|skill| !skill.name.ends_with("-writer"))
-        );
-        assert!(registry.get("customize").is_some());
-    }
-
-    #[test]
     fn project_skill_shadows_builtin_of_same_name() {
         let root = tempfile::TempDir::new().unwrap();
         let home = tempfile::TempDir::new().unwrap();
         write(&root.path().join("Cargo.toml"), "[package]");
         write(
-            &root.path().join(".bonsai/skills/rust-writer/SKILL.md"),
-            "---\nname: rust-writer\ndescription: our own\n---\nproject body",
+            &root.path().join(".bonsai/skills/customize/SKILL.md"),
+            "---\nname: customize\ndescription: our own\n---\nproject body",
         );
 
         let registry = SkillRegistry::load_from(root.path(), home.path());
-        let skill = registry.get("rust-writer").unwrap();
+        let skill = registry.get("customize").unwrap();
         assert!(!skill.is_builtin());
         assert_eq!(skill.description, "our own");
     }
@@ -924,48 +890,43 @@ mod tests {
     }
 
     #[test]
-    fn builtin_status_records_active_and_inactive() {
+    fn builtin_status_records_active() {
         let root = tempfile::TempDir::new().unwrap();
         let home = tempfile::TempDir::new().unwrap();
-        write(&root.path().join("Cargo.toml"), "[package]");
 
         let registry = SkillRegistry::load_from(root.path(), home.path());
-        // Every built-in is accounted for, sorted by name.
-        assert!(!registry.builtin_status().is_empty());
-        assert_eq!(
-            builtin_state(&registry, "rust-writer"),
-            BuiltinSkillState::Active
-        );
-        // A non-Rust built-in is present but inactive, with an activation hint.
-        assert_eq!(
-            builtin_state(&registry, "go-writer"),
-            BuiltinSkillState::Inactive
-        );
-        let go = registry
+        // Every built-in is accounted for, sorted by name — and active without
+        // any project marker, since none is ecosystem-gated.
+        let names: Vec<&str> = registry
             .builtin_status()
             .iter()
-            .find(|status| status.name == "go-writer")
-            .unwrap();
-        assert!(go.activation_hint.contains("go.mod"));
+            .map(|status| status.name.as_str())
+            .collect();
+        assert_eq!(names, crate::resource::builtin::ALWAYS_ACTIVE_BUILTINS);
+        for name in names {
+            assert_eq!(builtin_state(&registry, name), BuiltinSkillState::Active);
+        }
+        assert!(
+            registry
+                .builtin_status()
+                .iter()
+                .all(|status| status.activation_hint.is_empty())
+        );
     }
 
     #[test]
     fn disabled_builtin_is_suppressed_and_marked() {
         let root = tempfile::TempDir::new().unwrap();
         let home = tempfile::TempDir::new().unwrap();
-        write(&root.path().join("Cargo.toml"), "[package]");
-        write(
-            &root.path().join(".bonsai/skills/.disabled"),
-            "rust-writer\n",
-        );
+        write(&root.path().join(".bonsai/skills/.disabled"), "customize\n");
 
         let registry = SkillRegistry::load_from(root.path(), home.path());
         // Suppressed from the advertised set and the `skill` tool.
-        assert!(registry.get("rust-writer").is_none());
-        assert!(!registry.index_section().contains("rust-writer"));
+        assert!(registry.get("customize").is_none());
+        assert!(!registry.index_section().contains("customize"));
         // But surfaced in the status list as disabled.
         assert_eq!(
-            builtin_state(&registry, "rust-writer"),
+            builtin_state(&registry, "customize"),
             BuiltinSkillState::Disabled
         );
     }
@@ -974,15 +935,14 @@ mod tests {
     fn shadowed_builtin_is_marked_shadowed() {
         let root = tempfile::TempDir::new().unwrap();
         let home = tempfile::TempDir::new().unwrap();
-        write(&root.path().join("Cargo.toml"), "[package]");
         write(
-            &root.path().join(".bonsai/skills/rust-writer/SKILL.md"),
-            "---\nname: rust-writer\ndescription: our own\n---\nbody",
+            &root.path().join(".bonsai/skills/customize/SKILL.md"),
+            "---\nname: customize\ndescription: our own\n---\nbody",
         );
 
         let registry = SkillRegistry::load_from(root.path(), home.path());
         assert_eq!(
-            builtin_state(&registry, "rust-writer"),
+            builtin_state(&registry, "customize"),
             BuiltinSkillState::Shadowed
         );
     }
@@ -995,23 +955,19 @@ mod tests {
         // so the built-in reads as Shadowed rather than silently taking over.
         let root = tempfile::TempDir::new().unwrap();
         let home = tempfile::TempDir::new().unwrap();
-        write(&root.path().join("Cargo.toml"), "[package]");
         write(
-            &root.path().join(".bonsai/skills/rust-writer/SKILL.md"),
-            "---\nname: rust-writer\ndescription: our own\n---\nbody",
+            &root.path().join(".bonsai/skills/customize/SKILL.md"),
+            "---\nname: customize\ndescription: our own\n---\nbody",
         );
-        write(
-            &root.path().join(".bonsai/skills/.disabled"),
-            "rust-writer\n",
-        );
+        write(&root.path().join(".bonsai/skills/.disabled"), "customize\n");
 
         let registry = SkillRegistry::load_from(root.path(), home.path());
         assert!(
-            registry.get("rust-writer").is_none(),
+            registry.get("customize").is_none(),
             "a disabled user skill is not advertised"
         );
         assert!(
-            !registry.index_section().contains("rust-writer"),
+            !registry.index_section().contains("customize"),
             "and it contributes nothing to the prompt"
         );
         assert_eq!(
@@ -1019,11 +975,11 @@ mod tests {
                 .disabled_user_skills()
                 .next()
                 .map(|s| s.name.as_str()),
-            Some("rust-writer"),
+            Some("customize"),
             "still listed so /skills can re-enable it"
         );
         assert_eq!(
-            builtin_state(&registry, "rust-writer"),
+            builtin_state(&registry, "customize"),
             BuiltinSkillState::Shadowed
         );
     }
@@ -1032,12 +988,11 @@ mod tests {
     fn builtin_renders_with_provenance_note() {
         let root = tempfile::TempDir::new().unwrap();
         let home = tempfile::TempDir::new().unwrap();
-        write(&root.path().join("Cargo.toml"), "[package]");
 
         let registry = SkillRegistry::load_from(root.path(), home.path());
-        let rendered = registry.get("rust-writer").unwrap().render_for_context();
+        let rendered = registry.get("customize").unwrap().render_for_context();
         assert!(rendered.contains("Built-in bonsai skill"));
-        assert!(rendered.contains("cargo check"));
+        assert!(rendered.contains("# Customize bonsai"));
     }
 
     #[test]
@@ -1053,12 +1008,12 @@ mod tests {
         let registry = SkillRegistry::load_from(root.path(), home.path());
         assert!(registry.has_user_skills());
         let full = registry.index_section();
-        assert!(full.contains("- rust-writer"));
+        assert!(full.contains("- customize"));
         assert!(full.contains("- deploy"));
 
         let user_only = registry.user_index_section();
         assert!(user_only.contains("- deploy"));
-        assert!(!user_only.contains("rust-writer"));
+        assert!(!user_only.contains("customize"));
     }
 
     #[test]

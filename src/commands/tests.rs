@@ -2556,14 +2556,12 @@ async fn skills_lists_available_skills() {
 }
 
 #[tokio::test]
-async fn skills_shows_builtin_active_inactive_and_disabled() {
-    // A Rust project (rust-writer active), with go-writer inactive and
-    // shell-writer disabled via a .disabled list.
+async fn skills_shows_builtin_active_and_disabled() {
+    // Both built-ins are always active; one is disabled via a .disabled list.
     let dir = tempdir().unwrap();
-    std::fs::write(dir.path().join("Cargo.toml"), "[package]").unwrap();
     let skills_dir = dir.path().join(".bonsai/skills");
     std::fs::create_dir_all(&skills_dir).unwrap();
-    std::fs::write(skills_dir.join(".disabled"), "shell-writer\n").unwrap();
+    std::fs::write(skills_dir.join(".disabled"), "customize\n").unwrap();
     let skills =
         crate::resource::skill::SkillRegistry::load_from(dir.path(), &dir.path().join("home"));
 
@@ -2582,25 +2580,14 @@ async fn skills_shows_builtin_active_inactive_and_disabled() {
         .join("\n");
 
     assert!(text.contains("Built-in skills:"), "{text}");
-    assert!(
-        text.contains("rust-writer") && text.contains("(active)"),
-        "{text}"
-    );
-    assert!(
-        text.contains("go-writer") && text.contains("activate with"),
-        "{text}"
-    );
-    assert!(
-        text.contains("shell-writer") && text.contains("(disabled)"),
-        "{text}"
-    );
+    assert!(text.contains("provider-setup (active)"), "{text}");
+    assert!(text.contains("customize (disabled)"), "{text}");
     assert!(text.contains(".disabled"), "{text}");
 }
 
 #[tokio::test]
 async fn skills_disable_and_enable_edit_the_disabled_file() {
     let dir = tempdir().unwrap();
-    std::fs::write(dir.path().join("Cargo.toml"), "[package]").unwrap();
     let skills =
         crate::resource::skill::SkillRegistry::load_from(dir.path(), &dir.path().join("home"));
     let mut agent = agent_with_skills(skills);
@@ -2608,7 +2595,7 @@ async fn skills_disable_and_enable_edit_the_disabled_file() {
 
     // Disable a real built-in: writes the file and applies live (no relaunch).
     let out = handle_command(
-        "/skills disable rust-writer",
+        "/skills disable customize",
         &mut agent,
         &mut store,
         dir.path(),
@@ -2618,17 +2605,17 @@ async fn skills_disable_and_enable_edit_the_disabled_file() {
     .await
     .unwrap();
     assert!(out.messages.iter().any(|message| {
-        message.text.contains("Disabled skill 'rust-writer'") && !message.text.contains("Relaunch")
+        message.text.contains("Disabled skill 'customize'") && !message.text.contains("Relaunch")
     }));
     let disabled_path = dir.path().join(".bonsai/skills/.disabled");
     assert_eq!(
         std::fs::read_to_string(&disabled_path).unwrap(),
-        "rust-writer\n"
+        "customize\n"
     );
 
     // Re-enabling removes it from the file.
     let out = handle_command(
-        "/skills enable rust-writer",
+        "/skills enable customize",
         &mut agent,
         &mut store,
         dir.path(),
@@ -2640,7 +2627,7 @@ async fn skills_disable_and_enable_edit_the_disabled_file() {
     assert!(
         out.messages
             .iter()
-            .any(|message| { message.text.contains("Re-enabled skill 'rust-writer'") })
+            .any(|message| { message.text.contains("Re-enabled skill 'customize'") })
     );
     assert_eq!(std::fs::read_to_string(&disabled_path).unwrap(), "");
 }

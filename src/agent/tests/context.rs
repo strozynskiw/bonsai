@@ -1434,19 +1434,16 @@ async fn disabling_a_builtin_updates_prompt_index_and_tool_live() {
     .build()
     .unwrap();
 
-    // rust-writer (a built-in) is advertised in the prompt and loadable at start.
+    // customize (a built-in) is advertised in the prompt and loadable at start.
     let system = message_content(&agent.context_message_snapshot().messages[0]);
-    assert!(
-        system.contains("rust-writer"),
-        "built-in advertised at start"
-    );
-    assert!(agent.skills().get("rust-writer").is_some());
+    assert!(system.contains("customize"), "built-in advertised at start");
+    assert!(agent.skills().get("customize").is_some());
 
     // Disable it on disk and reload live — no relaunch, no agent rebuild.
     let disable = |on: bool| {
         crate::resource::discovery::set_disabled(
             root.path(),
-            "rust-writer",
+            "customize",
             on,
             crate::resource::discovery::ResourceKind::Skills,
         )
@@ -1456,12 +1453,9 @@ async fn disabling_a_builtin_updates_prompt_index_and_tool_live() {
     agent.reload_skills();
 
     let system = message_content(&agent.context_message_snapshot().messages[0]);
+    assert!(!system.contains("customize"), "prompt index drops it live");
     assert!(
-        !system.contains("rust-writer"),
-        "prompt index drops it live"
-    );
-    assert!(
-        agent.skills().get("rust-writer").is_none(),
+        agent.skills().get("customize").is_none(),
         "the skill tool can no longer load it"
     );
 
@@ -1469,8 +1463,8 @@ async fn disabling_a_builtin_updates_prompt_index_and_tool_live() {
     disable(false);
     agent.reload_skills();
     let system = message_content(&agent.context_message_snapshot().messages[0]);
-    assert!(system.contains("rust-writer"), "back after re-enable");
-    assert!(agent.skills().get("rust-writer").is_some());
+    assert!(system.contains("customize"), "back after re-enable");
+    assert!(agent.skills().get("customize").is_some());
 }
 
 #[tokio::test]
@@ -1519,8 +1513,7 @@ async fn builtin_subagent_setting_updates_prompt_index_live() {
 async fn smol_registry_includes_skill_tool_only_with_user_skills() {
     fn skills_registry(with_user_skill: bool) -> crate::resource::skill::SkillRegistry {
         let dir = tempfile::TempDir::new().unwrap();
-        // A Rust marker activates the built-in rust-writer either way.
-        std::fs::write(dir.path().join("Cargo.toml"), "[package]").unwrap();
+        // Built-ins are always active, with or without project markers.
         if with_user_skill {
             let path = dir.path().join(".bonsai/skills/deploy/SKILL.md");
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

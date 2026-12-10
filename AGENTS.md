@@ -187,8 +187,8 @@ authors too, not just the model:
   color; keep auth labels in the legend only and don't show a separate
   current-provider marker unless requested.
 
-Rust-specific style (from the `rust-writer` skill in
-`skills/builtin/rust-writer/`, which agents must follow):
+Rust-specific style (from `.agents/skills/rust-code-writer/SKILL.md`,
+which agents must follow):
 
 - No `unwrap()`/`expect()` in library code; `Result` + `?` for recoverable
   errors, `thiserror` enums at module boundaries, `anyhow` at the
