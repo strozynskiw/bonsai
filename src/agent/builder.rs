@@ -228,7 +228,6 @@ impl Agent {
             goal_run_lease: None,
             active_run_tool_schema: None,
             defer_goal_finalization: false,
-            read_only_task_progress: ReadOnlyTaskProgress::default(),
             finalization: FinalizationState::default(),
             messages: Vec::new(),
             budget: SessionBudget {
@@ -259,7 +258,6 @@ impl Agent {
             project_context: builder.project_context,
             scoped_steering,
             advisories: Advisories {
-                repair_advisory: String::new(),
                 read_coverage_advisory: String::new(),
                 planning_advisory: String::new(),
                 subagent_status_advisory: String::new(),

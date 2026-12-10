@@ -388,7 +388,6 @@ pub(crate) struct SessionBudget {
 /// Grouped into a sub-struct following the `ToolRegistrySet` pattern.
 #[derive(Debug, Clone)]
 pub(crate) struct Advisories {
-    pub(crate) repair_advisory: String,
     pub(crate) read_coverage_advisory: String,
     pub(crate) planning_advisory: String,
     pub(crate) subagent_status_advisory: String,
@@ -531,7 +530,6 @@ pub struct Agent {
     lsp_hub: Option<Arc<LspHub>>,
     todo_store: Option<SharedTodoStore>,
     completion: CompletionGuardState,
-    read_only_task_progress: ReadOnlyTaskProgress,
     /// Runtime-owned review/repair/final-gate sequence for the active task.
     finalization: FinalizationState,
     messages: Vec<ChatCompletionRequestMessage>,
@@ -743,10 +741,9 @@ impl Agent {
     }
 
     /// Whether runtime steering layers run: completion-guard continuations,
-    /// the post-edit verification gate, auto self-review, the contract
-    /// checkpoint, batching/delegation/read-only nudges and the repair
-    /// advisory. Off under `lean` unless the `gates` experiment is set.
-    /// Safety and state layers never consult this.
+    /// the post-edit verification gate and auto self-review. Off under `lean`
+    /// unless the `gates` experiment is set. Safety and state layers never
+    /// consult this.
     pub(crate) const fn steering_enabled(&self) -> bool {
         !matches!(
             self.harness_profile,
@@ -1135,7 +1132,6 @@ impl Agent {
             return append_volatile_advisories(
                 context.render_smol(),
                 &[
-                    &self.advisories.repair_advisory,
                     &self.advisories.read_coverage_advisory,
                     &self.advisories.planning_advisory,
                     &self.advisories.subagent_status_advisory,
@@ -1168,7 +1164,6 @@ impl Agent {
         append_volatile_advisories(
             context.render_with_resources(skills, subagents),
             &[
-                &self.advisories.repair_advisory,
                 &self.advisories.read_coverage_advisory,
                 &self.advisories.planning_advisory,
                 &self.advisories.subagent_status_advisory,
@@ -1905,10 +1900,6 @@ impl Agent {
         self.rebuild_project_system_context();
     }
 
-    pub(in crate::agent) fn has_repair_advisory(&self) -> bool {
-        !self.advisories.repair_advisory.is_empty()
-    }
-
     /// Normalize `advisory` into a harness note and write it to `field`,
     /// returning whether it actually changed. Rebuilding the system context is
     /// left to the caller so this borrows only the one field, not all of `self`.
@@ -1921,12 +1912,6 @@ impl Agent {
         }
         *field = next;
         true
-    }
-
-    pub(in crate::agent) fn set_repair_advisory(&mut self, advisory: Option<String>) {
-        if Self::apply_advisory(&mut self.advisories.repair_advisory, advisory) {
-            self.rebuild_project_system_context();
-        }
     }
 
     pub(in crate::agent) fn set_planning_advisory(&mut self, advisory: Option<String>) {
@@ -1982,7 +1967,6 @@ impl Agent {
             append_volatile_advisories(
                 context.render(),
                 &[
-                    &self.advisories.repair_advisory,
                     &self.advisories.read_coverage_advisory,
                     &self.advisories.planning_advisory,
                     &self.advisories.subagent_status_advisory,
@@ -2030,7 +2014,6 @@ impl Agent {
         let volatile = append_volatile_advisories(
             context.volatile_tail(),
             &[
-                &self.advisories.repair_advisory,
                 &self.advisories.read_coverage_advisory,
                 &self.advisories.planning_advisory,
                 &self.advisories.subagent_status_advisory,
@@ -2232,7 +2215,7 @@ mod verification;
 use batching::*;
 use compaction::*;
 pub use completion::{CompletionFailureOutcome, CompletionGap, CompletionGuardFailure};
-use completion::{CompletionGuardState, CompletionGuardVerdict, ReadOnlyTaskProgress};
+use completion::{CompletionGuardState, CompletionGuardVerdict};
 pub(crate) use completion::{
     CompletionGuardTrace, TaskCompletionContract, only_goal_continuation_gaps,
 };

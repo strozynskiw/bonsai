@@ -2109,7 +2109,6 @@ async fn inspection_batching_records_dependent_serial_and_parallel_turns() {
         "The inspection is complete; no changes are needed.",
     ));
     let provider = MockProvider::new(responses);
-    let requests = provider.requests();
     let mut registry = ToolRegistry::new();
     for name in [
         "file0.rs", "file1.rs", "file2.rs", "file3.rs", "a.rs", "b.rs",
@@ -2145,14 +2144,6 @@ async fn inspection_batching_records_dependent_serial_and_parallel_turns() {
         .collect();
     assert_eq!(diagnostics.len(), 5);
     assert_eq!(
-        diagnostics
-            .iter()
-            .filter(|row| row.advisory_emitted)
-            .count(),
-        1
-    );
-    assert!(diagnostics[2].advisory_emitted);
-    assert_eq!(
         diagnostics[3].classification,
         InspectionBatchClass::Dependent
     );
@@ -2166,13 +2157,6 @@ async fn inspection_batching_records_dependent_serial_and_parallel_turns() {
     assert_eq!(diagnostics[4].classification, InspectionBatchClass::Batched);
     assert_eq!(diagnostics[4].planned_widths, vec![2]);
     assert_eq!(diagnostics[4].actual_widths, vec![2]);
-    assert_eq!(diagnostics[4].singleton_streak, 0);
-    let requests = requests.lock().await;
-    assert!(
-        requests[3]
-            .iter()
-            .any(|message| message_content(message).contains("Inspection batching advisory:"))
-    );
 }
 
 #[tokio::test]

@@ -60,14 +60,11 @@ struct TurnPolicies {
     repeated_inspection: RepeatedInspectionGuard,
     read_storm: ReadStormGuard,
     repeated_failure: RepeatedFailureGuard,
-    single_call_streak: SingleCallStreakGuard,
-    serial_delegation: SerialDelegationGuard,
     implementation_stall: ImplementationStallGuard,
     goal_progress: ImplementationStallGuard,
     recovery: super::recovery::RecoveryAdvisory,
     empty_response_nudges: usize,
     truncated_response_nudges: usize,
-    contract_checkpoint_sent: bool,
 }
 
 impl TurnPolicies {
@@ -87,13 +84,10 @@ impl TurnPolicies {
         self.read_storm.reset();
         self.repeated_failure.reset();
         self.recovery = super::recovery::RecoveryAdvisory::default();
-        self.single_call_streak = SingleCallStreakGuard::default();
-        self.serial_delegation = SerialDelegationGuard::default();
         self.reset_implementation_stall_for_external_progress("user steering received");
         self.goal_progress.reset();
         self.empty_response_nudges = 0;
         self.truncated_response_nudges = 0;
-        self.contract_checkpoint_sent = false;
     }
 
     fn observe_tool_execution(&mut self, execution: &ToolExecutionOutcome) {
@@ -116,8 +110,6 @@ impl TurnPolicies {
             self.delegated_read.reset();
             self.repeated_inspection.reset();
             self.read_storm.reset();
-            self.single_call_streak = SingleCallStreakGuard::default();
-            self.serial_delegation = SerialDelegationGuard::default();
             self.reset_implementation_stall_for_external_progress(
                 "queued user steering interrupted the tool batch",
             );
@@ -348,20 +340,6 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             )
         {
             self.agent.push_harness_note(&note);
-        }
-        if !self.state.policies.contract_checkpoint_sent
-            && self.agent.steering_enabled()
-            && self.agent.mode == AgentMode::Coding
-            && self.agent.execution_lane.kind == ExecutionLaneKind::Parent
-            && self.agent.self_review.workspace_mutated()
-        {
-            self.state.policies.contract_checkpoint_sent = true;
-            self.agent.push_message(ChatCompletionRequestMessage::User(
-                async_openai::types::chat::ChatCompletionRequestUserMessage {
-                    name: MessageProvenance::Harness.wire_name().map(str::to_string),
-                    content: "Behavioral contract checkpoint: before final delivery, compare the changed implementation with the user's requirements and existing interfaces, not only the passing examples. Identify required outcomes not exercised by your checks. Use focused behavioral tests or direct code reasoning to close those gaps; derive expectations from the specification, never from the current implementation. For stateful or concurrent code, trace transitions and terminal outcomes. Reuse current passing evidence; do not repeat checks without a reason. If coverage is already sufficient, deliver the result. This checkpoint runs once and does not authorize new effects.".into(),
-                },
-            ));
         }
         self.agent.caches.last_perf_report = None;
         let deferred_sink = DeferredAssistantSink::new(self.sink.clone());
@@ -788,11 +766,9 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         let mut repeated_inspection_action = if self.agent.persona_planning_budget() {
             None
         } else {
-            policies.repeated_inspection.action_for_with_versions(
-                &response.tool_calls,
-                self.agent.has_repair_advisory(),
-                &read_target_versions,
-            )
+            policies
+                .repeated_inspection
+                .action_for_with_versions(&response.tool_calls, &read_target_versions)
         };
         let read_storm_action = if self.agent.persona_planning_budget() {
             None
@@ -826,20 +802,6 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             repeated_failure_action,
             &response,
         )?;
-        let batching_hint = policies.single_call_streak.hint_for(&response.tool_calls).map(|hint| {
-            let versions: Vec<_> = self.agent.read_evidence_snapshot().into_iter().rev().take(8).map(|record| {
-                let baseline = record.evidence.freshness_baseline();
-                serde_json::json!({
-                    "path": baseline.canonical_path().to_string_lossy(),
-                    "current_digest": baseline.current_file_digest().map(|digest| digest.to_hex().to_string()),
-                    "freshness": record.evidence.freshness().label(),
-                    "observed_content_digest": record.target_content_digest.to_hex().to_string(),
-                })
-            }).collect();
-            format!("{hint}\n{}", crate::tool::wrap_untrusted_content(
-                "inspection batching versions", &serde_json::Value::Array(versions).to_string(),
-            ))
-        });
         if response
             .tool_calls
             .iter()
@@ -853,18 +815,11 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
                     actual_widths: Vec::new(),
                     classification,
                     dependency_reason,
-                    singleton_streak: policies.single_call_streak.streak,
-                    advisory_emitted: batching_hint.is_some(),
+                    singleton_streak: 0,
+                    advisory_emitted: false,
                 });
             }
         }
-        let serial_delegation_hint =
-            policies
-                .serial_delegation
-                .hint_for(is_serial_read_only_delegation(
-                    &response.tool_calls,
-                    &self.tool_registry,
-                ));
         let read_records = if response
             .tool_calls
             .iter()
@@ -1034,21 +989,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
 
         // Harness notes are appended after tool results so they remain the
         // final model-visible message without invalidating the prompt prefix.
-        let steering = self.agent.steering_enabled();
-        if let Some(nudge) = self
-            .agent
-            .read_only_conclusion_nudge(&response.tool_calls)
-            .filter(|_| steering)
-        {
-            tracing::info!(
-                target: "bonsai::guard",
-                guard = "read_only_conclusion",
-                action = "nudge",
-                "guard bounded read-only inspection"
-            );
-            self.agent.push_harness_note(nudge);
-            self.agent.emit_context_updated(&self.sink);
-        } else if let Some(transition) = implementation_stall.transition {
+        if let Some(transition) = implementation_stall.transition {
             let turns = self
                 .state
                 .policies
@@ -1072,24 +1013,6 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
                     failure,
                 }));
             }
-        } else if let Some(hint) = serial_delegation_hint.filter(|_| steering) {
-            tracing::info!(
-                target: "bonsai::guard",
-                guard = "serial_delegation",
-                action = "nudge",
-                "guard nudged model to fan out delegations"
-            );
-            self.agent.push_harness_note(hint);
-            self.agent.emit_context_updated(&self.sink);
-        } else if let Some(hint) = batching_hint.filter(|_| steering) {
-            tracing::info!(
-                target: "bonsai::guard",
-                guard = "single_call_streak",
-                action = "nudge",
-                "guard nudged model to batch calls"
-            );
-            self.agent.push_harness_note(&hint);
-            self.agent.emit_context_updated(&self.sink);
         }
 
         Ok(TurnOutcome::Continue)
@@ -1271,13 +1194,11 @@ mod tests {
             ..TurnPolicies::default()
         };
         policies.implementation_stall.turns_without_progress = 5;
-        policies.single_call_streak.streak = 4;
 
         policies.reset_for_user_steering();
 
         assert_eq!(policies.empty_response_nudges, 0);
         assert_eq!(policies.implementation_stall.turns_without_progress, 0);
-        assert_eq!(policies.single_call_streak.streak, 0);
     }
 
     #[test]

@@ -18,11 +18,6 @@ const STRUCTURED_READ_REPEAT_TURN_LIMIT: usize = 3;
 /// as re-visiting a small set — not just byte-identical consecutive repeats
 ///.
 const INSPECTION_WINDOW: usize = 6;
-/// Consecutive one-small-call turns before the batching advisory fires.
-/// Static prompt guidance alone is not enough: a gpt-5.5 run averaged
-/// 1.16 tool calls per turn across 86 turns with the batching rule already in
-/// its system prompt, and every extra round-trip re-sends the full prompt.
-const BATCHING_HINT_STREAK: usize = 3;
 /// Distinct model turns that may touch the same file-read target before Bonsai
 /// treats it as a loop: one real read, one compact pointer, and one explicit
 /// refresh. Counts turns, not calls, so one batched multi-window inspection is
@@ -2034,10 +2029,6 @@ fn todo_resolution_made_progress(before: &[TodoItem], after: &[TodoItem]) -> boo
     })
 }
 
-fn tool_clears_repair_advisory(name: &str) -> bool {
-    is_mutation_tool(name) || matches!(name, "bash" | "agent")
-}
-
 fn completed_tool_workspace_effect(
     tool_call: &ToolCall,
     result: &ToolOutput,
@@ -2256,34 +2247,6 @@ fn bash_command_should_keep_output(command: &str) -> bool {
         return matches!(tokens.next(), Some("test"));
     }
     false
-}
-
-fn repair_advisory_for_tool_result(
-    tool_call: &ToolCall,
-    result: &ToolOutput,
-    failed: bool,
-) -> Option<String> {
-    match result {
-        ToolOutput::Command {
-            exit_code,
-            timed_out,
-            ..
-        } if failed && (*timed_out || matches!(exit_code, Some(code) if *code != 0)) => {
-            Some(repair_advisory())
-        }
-        ToolOutput::Text(_)
-            if failed && matches!(tool_call.name.as_str(), "edit" | "write" | "bash") =>
-        {
-            Some(repair_advisory())
-        }
-        _ => None,
-    }
-}
-
-fn repair_advisory() -> String {
-    // Tool output and arguments are untrusted. They remain in the tool history;
-    // never copy them into the higher-authority project context.
-    "### Current repair target\nA tool failed. Review its result and choose the next step within the user's request and permissions. Read files when needed; avoid repeating unchanged inspections.".to_string()
 }
 
 fn tool_argument_string(arguments: &str, key: &str) -> Option<String> {
@@ -3681,19 +3644,14 @@ fn normalize_inspection_path(path: &str) -> String {
 
 impl RepeatedInspectionGuard {
     #[cfg(test)]
-    fn action_for(
-        &mut self,
-        tool_calls: &[ToolCall],
-        repair_advisory_active: bool,
-    ) -> Option<RepeatedInspectionAction> {
+    fn action_for(&mut self, tool_calls: &[ToolCall]) -> Option<RepeatedInspectionAction> {
         let versions = ReadTargetVersions::assume_unchanged(tool_calls);
-        self.action_for_with_versions(tool_calls, repair_advisory_active, &versions)
+        self.action_for_with_versions(tool_calls, &versions)
     }
 
     fn action_for_with_versions(
         &mut self,
         tool_calls: &[ToolCall],
-        repair_advisory_active: bool,
         versions: &ReadTargetVersions,
     ) -> Option<RepeatedInspectionAction> {
         if versions.has_changed_or_untracked_file() {
@@ -3726,25 +3684,6 @@ impl RepeatedInspectionGuard {
             return None;
         }
         self.rejected_signature = None;
-
-        if repair_advisory_active {
-            // A *fresh* inspection while repairing is legitimate recovery — a
-            // failed build points at files the model has to read before it can
-            // fix them. Rejecting those reads was observed to
-            // push models into bypassing the read tool with bash `cat`. Only
-            // repeating the *same* inspection while the failure summary is
-            // already in context is a loop worth breaking.
-            if self.last_signature.as_deref() != Some(signature.as_str()) {
-                self.last_signature = Some(signature);
-                self.turns = 1;
-                return None;
-            }
-            return Some(self.reject_or_stop(
-                signature,
-                repair_read_only_loop_message(),
-                repair_read_only_stop_message(),
-            ));
-        }
 
         // A "repeat" is either the same batch as last turn, or a batch the model
         // cycled back to within the recent window — so read↔git alternation
@@ -3808,102 +3747,6 @@ impl RepeatedInspectionGuard {
 
 type RepeatedInspectionAction = GuardAction<String>;
 
-/// Nudges the model to batch independent tool calls, at the point of failure.
-/// Fires after [`BATCHING_HINT_STREAK`] consecutive turns that each carried
-/// exactly one cheap inspection or todo-bookkeeping call. Fires once per
-/// streak; a multi-call turn or any other tool rearms the advisory. Distinct from
-/// [`RepeatedInspectionGuard`]: that guard breaks loops re-running the *same*
-/// inspection, this one addresses fresh-but-serialized single calls that
-/// should have shared one turn.
-#[derive(Default)]
-struct SingleCallStreakGuard {
-    streak: usize,
-    hints_emitted: usize,
-    targets: Vec<String>,
-    inspection_turn: usize,
-    mutation_turn: usize,
-}
-
-const SERIAL_DELEGATION_NUDGE: &str =
-    "the previous delegation was serial — batch remaining scans in one call.";
-
-#[derive(Default)]
-struct SerialDelegationGuard {
-    turn: usize,
-    last_read_only_turn: Option<usize>,
-}
-
-impl SerialDelegationGuard {
-    fn hint_for(&mut self, serial_read_only_delegation: bool) -> Option<&'static str> {
-        self.turn = self.turn.saturating_add(1);
-        if !serial_read_only_delegation {
-            return None;
-        }
-        let hint = self
-            .last_read_only_turn
-            .is_some_and(|previous| self.turn.saturating_sub(previous) <= 3)
-            .then_some(SERIAL_DELEGATION_NUDGE);
-        self.last_read_only_turn = Some(self.turn);
-        hint
-    }
-}
-
-fn is_serial_read_only_delegation(tool_calls: &[ToolCall], tool_registry: &ToolRegistry) -> bool {
-    let [tool_call] = tool_calls else {
-        return false;
-    };
-    let Ok(arguments) = serde_json::from_str(&tool_call.arguments) else {
-        return false;
-    };
-    tool_registry
-        .get(&tool_call.name)
-        .and_then(|tool| tool.delegation_is_read_only(&arguments))
-        == Some(true)
-}
-
-impl SingleCallStreakGuard {
-    fn hint_for(&mut self, tool_calls: &[ToolCall]) -> Option<String> {
-        let is_single_batchable_call =
-            matches!(tool_calls, [only] if batchable_single_call_tool(&only.name));
-        if tool_calls.iter().any(|call| is_mutation_tool(&call.name)) {
-            self.mutation_turn = self.mutation_turn.saturating_add(1);
-        }
-        if !is_single_batchable_call {
-            self.streak = 0;
-            self.hints_emitted = 0;
-            self.targets.clear();
-            return None;
-        }
-        self.inspection_turn = self.inspection_turn.saturating_add(1);
-        self.streak = self.streak.saturating_add(1);
-        if let Some(call) = tool_calls.first() {
-            let args = serde_json::from_str::<serde_json::Value>(&call.arguments).ok();
-            let path = args.as_ref().and_then(path_arg).unwrap_or(".");
-            // Keep target data bounded; frame it as untrusted below.
-            let path: String = path.chars().take(256).collect();
-            let target = serde_json::json!({"tool": call.name, "path": path}).to_string();
-            if self.targets.len() == 8 {
-                self.targets.remove(0);
-            }
-            self.targets.push(target);
-        }
-        if self.streak != BATCHING_HINT_STREAK || self.hints_emitted != 0 {
-            return None;
-        }
-        self.hints_emitted = 1;
-        Some(format!(
-            "Inspection batching advisory: {}\n{}\nRun-local inspection turn: {}; mutation-tool turn: {} (counters, not filesystem freshness).\nChoices: batch independent targets; explain the dependency; mutate; ask a focused question; conclude. For a dependent singleton, put `Inspection dependency: <why the previous result was needed>` in assistant text alongside the calls; for known independent targets issued serially use `Inspection independent: <why>`. These declarations are recorded, not enforced; serial reads remain allowed.",
-            batching_hint_message(),
-            crate::tool::wrap_untrusted_content(
-                "inspection targets",
-                &format!("[{}]", self.targets.join(","))
-            ),
-            self.inspection_turn,
-            self.mutation_turn,
-        ))
-    }
-}
-
 /// Tools cheap and side-effect-free enough that several of them should ride
 /// one turn: the read-only inspectors plus `todowrite` (one observed run spent
 /// whole turns on todo updates, four of them no-ops).
@@ -3931,16 +3774,6 @@ fn inspection_declaration(content: &str) -> (InspectionBatchClass, Option<String
         }
     }
     (InspectionBatchClass::Unexplained, None)
-}
-
-fn batching_hint_message() -> String {
-    // Deliberately no "extra turns are expensive" cost framing: a model given that framing
-    // read that as "do everything in one turn" and answered with a single
-    // 70k-token reasoning marathon instead of acting. The hint is about
-    // emitting several tool calls per response, never about doing more
-    // thinking before acting.
-    "Recent turns each issued exactly one small tool call. When the next checks are already clear, emit a small batch of 2-4 independent read/glob/grep/diagnostics/todowrite calls; they run in parallel. Sequence calls that depend on earlier output. Once several related edit sites are understood, prefer one multi-file apply_patch over one edit turn per file, but keep uncertain or repair-driven changes serial. This is only about tool emission: do not front-load extra design or private reasoning to make a turn \"bigger\"."
-        .to_string()
 }
 
 /// How many consecutive blank turns (no tool calls, no answer text) are
@@ -4270,18 +4103,10 @@ fn repeated_inspection_loop_message(turn_limit: usize) -> String {
     )
 }
 
-fn repair_read_only_loop_message() -> String {
-    "Error: this exact inspection already ran while repairing, and the failed tool's output is summarized in the system context. Do not repeat the same read/grep/project_info/git call; act on what you have — use edit/write, run a targeted command that changes or verifies the fix, inspect a different relevant file, ask a focused question if blocked, or provide the final answer with assumptions. One explicit retry is allowed if evidence is genuinely missing; it restarts this inspection budget instead of terminating the run.".to_string()
-}
-
 fn repeated_inspection_stop_message(turn_limit: usize) -> String {
     format!(
         "Agent stopped after a repeated inspection loop: one recovery budget was admitted after the first rejection, but the model requested the same unchanged read-only batch more than {turn_limit} additional times without making progress."
     )
-}
-
-fn repair_read_only_stop_message() -> String {
-    "Agent stopped after a repair inspection loop: one recovery retry was admitted, but the model repeated the same unchanged inspection again without acting on the available failure evidence.".to_string()
 }
 
 fn read_storm_loop_message(target: &str) -> String {
@@ -4981,52 +4806,6 @@ mod tests {
     }
 
     #[test]
-    fn single_call_streak_guard_emits_once_per_streak() {
-        let mut guard = SingleCallStreakGuard::default();
-        // Fresh targets each turn — RepeatedInspectionGuard territory this is not.
-        assert!(
-            guard
-                .hint_for(&[call("read", r#"{"path":"a.rs"}"#)])
-                .is_none()
-        );
-        assert!(
-            guard
-                .hint_for(&[call("grep", r#"{"pattern":"x"}"#)])
-                .is_none()
-        );
-        let hint = guard.hint_for(&[call("todowrite", r#"{"todos":[]}"#)]);
-        assert!(
-            hint.is_some_and(|text| text.contains("batch")),
-            "third consecutive single call must produce the batching hint",
-        );
-        for index in 1..30 {
-            assert!(
-                guard
-                    .hint_for(&[call("read", &format!(r#"{{"path":"b{index}.rs"}}"#))])
-                    .is_none(),
-                "repeat hint fired before the long re-arm threshold"
-            );
-        }
-        assert_eq!(guard.hints_emitted, 1);
-        assert_eq!(guard.targets.len(), 8);
-        assert!(guard.hint_for(&[call("question", "{}")]).is_none());
-        for index in 0..2 {
-            assert!(
-                guard
-                    .hint_for(&[call("read", &format!(r#"{{"path":"new{index}.rs"}}"#))])
-                    .is_none()
-            );
-        }
-        let hint = guard
-            .hint_for(&[call("read", r#"{"path":"third.rs"}"#)])
-            .unwrap();
-        assert!(hint.contains("third.rs"));
-        assert!(hint.contains("Inspection dependency:"));
-        assert!(hint.contains("Choices:"));
-        assert_eq!(guard.hints_emitted, 1);
-    }
-
-    #[test]
     fn inspection_declarations_are_explicit_bounded_and_optional() {
         assert_eq!(
             inspection_declaration("reading next"),
@@ -5047,75 +4826,6 @@ mod tests {
             inspection_declaration(&format!("Inspection independent: {}", "x".repeat(900)));
         assert_eq!(class, InspectionBatchClass::IndependentSerial);
         assert_eq!(reason.unwrap().len(), 512);
-    }
-
-    #[test]
-    fn serial_delegation_guard_nudges_on_second_nearby_scan() {
-        let mut guard = SerialDelegationGuard::default();
-
-        assert_eq!(guard.hint_for(true), None);
-        assert_eq!(guard.hint_for(false), None);
-        assert_eq!(guard.hint_for(true), Some(SERIAL_DELEGATION_NUDGE));
-
-        assert_eq!(guard.hint_for(false), None);
-        assert_eq!(guard.hint_for(false), None);
-        assert_eq!(guard.hint_for(false), None);
-        assert_eq!(
-            guard.hint_for(true),
-            None,
-            "a delegation outside the three-turn window starts a new sequence"
-        );
-    }
-
-    #[test]
-    fn single_call_streak_guard_resets_on_batched_or_mutating_turns() {
-        let mut guard = SingleCallStreakGuard::default();
-        assert!(
-            guard
-                .hint_for(&[call("read", r#"{"path":"a.rs"}"#)])
-                .is_none()
-        );
-        assert!(
-            guard
-                .hint_for(&[call("read", r#"{"path":"b.rs"}"#)])
-                .is_none()
-        );
-        // A two-call turn is exactly the behavior we want — reset.
-        assert!(
-            guard
-                .hint_for(&[
-                    call("read", r#"{"path":"c.rs"}"#),
-                    call("read", r#"{"path":"d.rs"}"#),
-                ])
-                .is_none()
-        );
-        assert!(
-            guard
-                .hint_for(&[call("read", r#"{"path":"e.rs"}"#)])
-                .is_none()
-        );
-        // A mutating turn resets too: edit → build → fix sequencing is legitimate.
-        assert!(
-            guard
-                .hint_for(&[call("edit", r#"{"path":"e.rs"}"#)])
-                .is_none()
-        );
-        assert!(
-            guard
-                .hint_for(&[call("read", r#"{"path":"f.rs"}"#)])
-                .is_none()
-        );
-        assert!(
-            guard
-                .hint_for(&[call("read", r#"{"path":"g.rs"}"#)])
-                .is_none()
-        );
-        assert!(
-            guard
-                .hint_for(&[call("read", r#"{"path":"h.rs"}"#)])
-                .is_some(),
-            "a full new streak after resets must still hint",
-        );
     }
 
     fn stall_observation(
@@ -5605,10 +5315,10 @@ mod tests {
     fn inspection_guard_trips_on_identical_consecutive_reads() {
         let mut guard = RepeatedInspectionGuard::default();
         let batch = [call("read", r#"{"path":"a.rs"}"#)];
-        assert!(guard.action_for(&batch, false).is_none()); // turn 1
-        assert!(guard.action_for(&batch, false).is_none()); // turn 2
-        assert!(guard.action_for(&batch, false).is_none()); // turn 3
-        assert!(is_reject(guard.action_for(&batch, false))); // turn 4 → reject
+        assert!(guard.action_for(&batch).is_none()); // turn 1
+        assert!(guard.action_for(&batch).is_none()); // turn 2
+        assert!(guard.action_for(&batch).is_none()); // turn 3
+        assert!(is_reject(guard.action_for(&batch))); // turn 4 → reject
     }
 
     #[test]
@@ -5616,18 +5326,18 @@ mod tests {
         let mut guard = RepeatedInspectionGuard::default();
         let batch = [call("read", r#"{"path":"a.rs"}"#)];
         for _ in 0..STRUCTURED_READ_REPEAT_TURN_LIMIT {
-            assert!(guard.action_for(&batch, false).is_none());
+            assert!(guard.action_for(&batch).is_none());
         }
-        assert!(is_reject(guard.action_for(&batch, false)));
+        assert!(is_reject(guard.action_for(&batch)));
         assert!(
-            guard.action_for(&batch, false).is_none(),
+            guard.action_for(&batch).is_none(),
             "the rejected inspection must have a non-terminal escape hatch"
         );
         for _ in 1..STRUCTURED_READ_REPEAT_TURN_LIMIT {
-            assert!(guard.action_for(&batch, false).is_none());
+            assert!(guard.action_for(&batch).is_none());
         }
         assert!(matches!(
-            guard.action_for(&batch, false),
+            guard.action_for(&batch),
             Some(RepeatedInspectionAction::Stop(_))
         ));
     }
@@ -5646,13 +5356,13 @@ mod tests {
         for _ in 0..STRUCTURED_READ_REPEAT_TURN_LIMIT {
             assert!(
                 inspection
-                    .action_for_with_versions(&batch, false, &unchanged)
+                    .action_for_with_versions(&batch, &unchanged)
                     .is_none()
             );
         }
         assert!(
             inspection
-                .action_for_with_versions(&batch, false, &changed)
+                .action_for_with_versions(&batch, &changed)
                 .is_none(),
             "a changed file is a new inspection, even with identical arguments"
         );
@@ -5689,9 +5399,9 @@ mod tests {
             let batch = [call(name, arguments)];
             let mut repeat_guard = RepeatedInspectionGuard::default();
             for _ in 0..STRUCTURED_READ_REPEAT_TURN_LIMIT {
-                assert!(repeat_guard.action_for(&batch, false).is_none());
+                assert!(repeat_guard.action_for(&batch).is_none());
             }
-            assert!(is_reject(repeat_guard.action_for(&batch, false)));
+            assert!(is_reject(repeat_guard.action_for(&batch)));
 
             let mut storm_guard = ReadStormGuard::default();
             for _ in 0..READ_STORM_TARGET_TURN_LIMIT {
@@ -5790,10 +5500,10 @@ mod tests {
         let mut guard = RepeatedInspectionGuard::default();
         let read = [call("read", r#"{"path":"parser.rs","offset":220}"#)];
         let git = [call("git", r#"{"op":"status"}"#)];
-        assert!(guard.action_for(&read, false).is_none()); // t1 read (new)
-        assert!(guard.action_for(&git, false).is_none()); // t2 git (new)
-        assert!(guard.action_for(&read, false).is_none()); // t3 read (repeat) turns=2
-        assert!(is_reject(guard.action_for(&git, false))); // t4 git (repeat) turns=3
+        assert!(guard.action_for(&read).is_none()); // t1 read (new)
+        assert!(guard.action_for(&git).is_none()); // t2 git (new)
+        assert!(guard.action_for(&read).is_none()); // t3 read (repeat) turns=2
+        assert!(is_reject(guard.action_for(&git))); // t4 git (repeat) turns=3
     }
 
     #[test]
@@ -5803,7 +5513,7 @@ mod tests {
         for path in ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "f.rs", "g.rs"] {
             let batch = [call("read", &format!(r#"{{"path":"{path}"}}"#))];
             assert!(
-                guard.action_for(&batch, false).is_none(),
+                guard.action_for(&batch).is_none(),
                 "distinct reads must not trip: {path}"
             );
         }
@@ -5817,15 +5527,15 @@ mod tests {
             "edit",
             r#"{"path":"a.rs","old_string":"x","new_string":"y"}"#,
         )];
-        guard.action_for(&read, false);
-        guard.action_for(&read, false);
-        guard.action_for(&read, false);
+        guard.action_for(&read);
+        guard.action_for(&read);
+        guard.action_for(&read);
         // A mutation (non-inspection) turn is progress → the guard resets.
-        assert!(guard.action_for(&edit, false).is_none());
-        assert!(guard.action_for(&read, false).is_none());
-        assert!(guard.action_for(&read, false).is_none());
-        assert!(guard.action_for(&read, false).is_none());
-        assert!(is_reject(guard.action_for(&read, false)));
+        assert!(guard.action_for(&edit).is_none());
+        assert!(guard.action_for(&read).is_none());
+        assert!(guard.action_for(&read).is_none());
+        assert!(guard.action_for(&read).is_none());
+        assert!(is_reject(guard.action_for(&read)));
     }
 
     #[test]

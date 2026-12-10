@@ -401,50 +401,8 @@ impl TaskCompletionContract {
             bounded_read_only: self.bounded_read_only && other.bounded_read_only,
         }
     }
-
-    const fn is_read_only_task(self) -> bool {
-        self.bounded_read_only
-            && matches!(
-                self.intent,
-                TaskIntent::Informational | TaskIntent::Diagnosis | TaskIntent::Review
-            )
-    }
 }
 
-#[derive(Debug, Default)]
-pub(super) struct ReadOnlyTaskProgress {
-    inspection_turns: usize,
-    conclusion_nudge_sent: bool,
-}
-
-impl ReadOnlyTaskProgress {
-    fn reset(&mut self) {
-        *self = Self::default();
-    }
-
-    pub(super) fn observe_inspection_turn(
-        &mut self,
-        tool_calls: &[ToolCall],
-    ) -> Option<&'static str> {
-        if tool_calls.is_empty()
-            || tool_calls
-                .iter()
-                .any(|tool_call| tool_call.name == "set_session_title")
-        {
-            return None;
-        }
-        self.inspection_turns = self.inspection_turns.saturating_add(1);
-        if self.inspection_turns >= 8 && !self.conclusion_nudge_sent {
-            self.conclusion_nudge_sent = true;
-            return Some(
-                "Read-only inspection checkpoint: eight tool turns have elapsed. Check the evidence against the requested scope. If it is sufficient, update your todos to reflect actual progress and deliver the explanation or findings. Otherwise inspect the specific remaining gap. This checkpoint grants no authority for commands or mutations.",
-            );
-        }
-        None
-    }
-}
-
-/// Todo state captured at a terminal candidate.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CompletionTodoEvidence {
     pub(crate) pending: usize,
@@ -873,7 +831,6 @@ impl Agent {
             self.verification.verification_runs.len(),
             self.self_review_runs.len(),
         );
-        self.read_only_task_progress.reset();
         self.finalization.begin_task();
     }
 
@@ -909,25 +866,10 @@ impl Agent {
                 self.self_review_runs.len(),
             );
         }
-        self.read_only_task_progress.reset();
         // Queued human steering is explicit authority for more work. It must
         // reopen finalization so a prior green gate blocks only unsolicited
         // model activity, never a newly requested review or verification.
         self.finalization.begin_task();
-    }
-
-    pub(super) fn read_only_conclusion_nudge(
-        &mut self,
-        tool_calls: &[ToolCall],
-    ) -> Option<&'static str> {
-        self.completion
-            .contract
-            .is_read_only_task()
-            .then(|| {
-                self.read_only_task_progress
-                    .observe_inspection_turn(tool_calls)
-            })
-            .flatten()
     }
 
     pub(super) fn note_completion_action(&mut self) {
@@ -2102,25 +2044,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn read_only_progress_advises_once_and_resets_for_new_tasks() {
-        let inspection = || ToolCall {
-            id: "read".to_string(),
-            name: "read".to_string(),
-            arguments: r#"{"path":"src/lib.rs"}"#.to_string(),
-        };
-        let mut progress = ReadOnlyTaskProgress::default();
-
-        for _ in 0..7 {
-            assert!(progress.observe_inspection_turn(&[inspection()]).is_none());
-        }
-        assert!(progress.observe_inspection_turn(&[inspection()]).is_some());
-        assert!(progress.observe_inspection_turn(&[inspection()]).is_none());
-
-        progress.reset();
-        assert!(progress.observe_inspection_turn(&[inspection()]).is_none());
-    }
-
     /// BACKLOG #5: a live run answered "Without using any tools: … Quote
     /// that line exactly, then create nothing." with no tool calls and was
     /// reported failed ("requested workspace mutation not observed"): the
@@ -2194,7 +2117,6 @@ mod tests {
         );
         assert_eq!(review.intent, TaskIntent::Review);
         assert_eq!(review.effect, CompletionEffectRequirement::AnyAction);
-        assert!(review.is_read_only_task());
 
         for prompt in [
             "Apply this patch",
