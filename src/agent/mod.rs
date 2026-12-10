@@ -354,6 +354,8 @@ struct ToolRegistrySet {
     planning: Arc<ToolRegistry>,
     smol: Arc<ToolRegistry>,
     review: Arc<ToolRegistry>,
+    /// Coding registry for the `lean` harness profile.
+    lean: Arc<ToolRegistry>,
     /// Empty registry for pure mode.
     pure: Arc<ToolRegistry>,
     /// Read-only registry a custom switcher persona scopes its `tools:` from (no
@@ -753,7 +755,9 @@ impl Agent {
         }
         self.harness_profile = profile;
         if self.active_persona.builtin().is_some() {
+            self.tool_registry = self.registry_for_mode(self.mode);
             self.set_system_context_message(self.system_message_for_mode(self.mode));
+            self.refresh_project_info_runtime();
         }
         self.clear_tool_schema_cache();
         self.caches.last_prompt_estimate = None;
@@ -2119,6 +2123,11 @@ impl Agent {
         }
         match mode {
             AgentMode::Coding if self.smol_mode => self.registries.smol.clone(),
+            AgentMode::Coding
+                if self.harness_profile == crate::harness_profile::HarnessProfile::Lean =>
+            {
+                self.registries.lean.clone()
+            }
             AgentMode::Coding => self.registries.coding.clone(),
             AgentMode::Planning => self.registries.planning.clone(),
             AgentMode::Review => self.registries.review.clone(),

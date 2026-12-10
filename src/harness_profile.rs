@@ -29,6 +29,23 @@ pub(crate) enum HarnessProfile {
 #[error("unknown harness profile '{0}'; expected one of: full, lean, pure")]
 pub(crate) struct UnknownHarnessProfile(pub(crate) String);
 
+/// Built-in coding tools the `lean` profile leaves out. Everything else —
+/// the core tools, user MCP servers and extensions — stays. Each entry is a
+/// hypothesis that Tier A ablation confirms or rejects.
+pub(crate) const LEAN_DROPPED_TOOLS: &[&str] = &[
+    "apply_patch",
+    "diagnostics",
+    "git",
+    "memory_write",
+    "peers",
+    "project_info",
+    "read_region",
+    "read_symbol",
+    "set_session_title",
+    "start_new_plan",
+    "symbol_search",
+];
+
 impl HarnessProfile {
     /// Every profile, in declaration order.
     pub(crate) const ALL: [Self; 3] = [Self::Full, Self::Lean, Self::Pure];

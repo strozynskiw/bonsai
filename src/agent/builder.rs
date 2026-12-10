@@ -157,6 +157,11 @@ impl Agent {
         let smol_preference = builder.smol_preference;
         let review_registry = Self::review_registry_from(&builder.planning_registry);
         let read_only_registry = Self::read_only_registry_from(&builder.coding_registry);
+        let lean_registry = Arc::new(
+            builder
+                .coding_registry
+                .filtered(|name| !crate::harness_profile::LEAN_DROPPED_TOOLS.contains(&name)),
+        );
         let smol_registry = builder.smol_registry.unwrap_or_else(|| {
             Self::smol_registry_from(
                 &builder.coding_registry,
@@ -197,6 +202,7 @@ impl Agent {
                 planning: builder.planning_registry,
                 smol: smol_registry,
                 review: review_registry,
+                lean: lean_registry,
                 pure: Arc::new(ToolRegistry::new()),
                 read_only: read_only_registry,
             },

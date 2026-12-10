@@ -104,3 +104,36 @@ async fn lean_profile_swaps_in_the_short_coding_persona() {
     let system = super::message_content(&agent.context_message_snapshot().messages[0]);
     assert!(system.contains("You are Bonsai, a coding agent"));
 }
+
+#[tokio::test]
+async fn lean_profile_drops_listed_builtins_and_keeps_the_rest() {
+    let fixture = TestFixture::new();
+    let mut agent = Agent::builder(
+        MockProvider::empty(),
+        registry_with(&[
+            "read",
+            "edit",
+            "bash",
+            "git",
+            "project_info",
+            "mcp__docs__search",
+        ]),
+        registry_with(&["read"]),
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .system_context(String::new())
+    .build()
+    .unwrap();
+
+    agent.set_harness_profile(HarnessProfile::Lean);
+    let mut lean: Vec<_> = agent.tool_registry.names().collect();
+    lean.sort_unstable();
+    assert_eq!(lean, ["bash", "edit", "mcp__docs__search", "read"]);
+
+    agent.set_harness_profile(HarnessProfile::Full);
+    assert!(
+        agent.tool_registry.get("git").is_some(),
+        "full restores the whole surface"
+    );
+}
