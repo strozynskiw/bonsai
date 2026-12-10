@@ -182,13 +182,9 @@ macro_rules! lean_coding_tail {
 }
 
 /// Coding persona for the `lean` harness profile (#265): product context,
-/// authority and judgment only. Tool usage lives in tool descriptions.
+/// authority, judgment and the efficiency rules that Tier A showed pay for
+/// themselves. Tool usage lives in tool descriptions.
 pub(super) fn lean_coding_system_prompt() -> &'static str {
-    concat!(lean_coding_head!(), lean_coding_tail!())
-}
-
-/// Lean persona plus the efficiency block (`BONSAI_HARNESS_EXPERIMENT=efficiency`).
-pub(super) fn lean_efficient_coding_system_prompt() -> &'static str {
     concat!(
         lean_coding_head!(),
         "\nEfficiency (each model round trip costs time and money):\n\

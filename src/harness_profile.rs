@@ -30,7 +30,7 @@ pub(crate) enum HarnessProfile {
 pub(crate) struct UnknownHarnessProfile(pub(crate) String);
 
 /// Environment variable naming eval-only harness experiments (#265), as a
-/// comma-separated list such as `efficiency,gates`. Unknown names are
+/// comma-separated list such as `gates`. Unknown names are
 /// rejected so a typo cannot silently run the wrong arm.
 pub(crate) const HARNESS_EXPERIMENT_ENV: &str = "BONSAI_HARNESS_EXPERIMENT";
 
@@ -38,8 +38,6 @@ pub(crate) const HARNESS_EXPERIMENT_ENV: &str = "BONSAI_HARNESS_EXPERIMENT";
 /// which parts of the full harness earn their cost; none changes `full`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct HarnessExperiments {
-    /// Add the efficiency block back to the lean persona.
-    pub(crate) efficiency: bool,
     /// Keep the runtime steering layers (gates, advisories) on under lean.
     pub(crate) gates: bool,
 }
@@ -58,7 +56,6 @@ impl HarnessExperiments {
             .filter(|name| !name.is_empty())
         {
             match name {
-                "efficiency" => experiments.efficiency = true,
                 "gates" => experiments.gates = true,
                 other => return Err(UnknownHarnessProfile(format!("experiment {other}"))),
             }
@@ -165,13 +162,12 @@ mod tests {
 
     #[test]
     fn experiments_parse_and_reject_typos() {
-        let parsed = HarnessExperiments::parse(" efficiency , gates ").unwrap();
-        assert!(parsed.efficiency && parsed.gates);
+        assert!(HarnessExperiments::parse(" gates ").unwrap().gates);
         assert_eq!(
             HarnessExperiments::parse("").unwrap(),
             HarnessExperiments::default()
         );
-        assert!(HarnessExperiments::parse("efficency").is_err());
+        assert!(HarnessExperiments::parse("gate").is_err());
     }
 
     #[test]

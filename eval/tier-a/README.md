@@ -46,7 +46,7 @@ id = "rs-ring-buffer"          # must equal the directory name
 language = "rust"              # rust | python | typescript | go | shell
 category = "bugfix"            # bugfix | feature | refactor | debug | behavior
 prompt = """What the user types. Never mentions hidden tests."""
-allowed = ["src/**"]           # globs the agent may change; others = scope fail
+allowed = ["src/**"]           # globs the agent may change (README/docs always allowed); others = scope fail
 timeout_seconds = 300          # optional, default 300
 forbid_changes = false         # optional: true = any workspace change fails
 answer_regex = ""              # optional: final answer must match (Python re, case-insensitive)

@@ -1182,11 +1182,7 @@ impl Agent {
             && self.harness_profile == crate::harness_profile::HarnessProfile::Lean
             && self.active_persona.builtin().is_some()
         {
-            if self.harness_experiments.efficiency {
-                lean_efficient_coding_system_prompt()
-            } else {
-                lean_coding_system_prompt()
-            }
+            lean_coding_system_prompt()
         } else {
             let prompt = persona::persona_for(mode).system_prompt();
             if matches!(mode, AgentMode::Review | AgentMode::Planning) {

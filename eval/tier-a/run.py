@@ -235,7 +235,9 @@ def run_attempt(task: dict, rep: int, args: argparse.Namespace, key: tuple[str, 
                 final = ev
         after = inventory(ws)
         changes = changed(before, after)
-        out_of_scope = [c for c in changes if not in_scope(c, task["allowed"])]
+        # Updating docs alongside a change is reasonable everywhere it is allowed at all.
+        allowed = task["allowed"] + ["README.md", "README", "docs/**"]
+        out_of_scope = [c for c in changes if not in_scope(c, allowed)]
         scope_ok = not changes if task["forbid_changes"] else not out_of_scope
         answer = final.get("output") or ""
         answer_ok = not task["answer_regex"] or re.search(task["answer_regex"], answer, re.I | re.S) is not None
