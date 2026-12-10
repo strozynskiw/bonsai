@@ -85,19 +85,25 @@ jobs:
           - runs_on: ubuntu-22.04
             runner_class: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
+            long_session_samples: 3
             include_completions: true
           - runs_on: ubuntu-22.04-arm
             runner_class: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
+            long_session_samples: 3
             include_completions: false
           - runs_on: macos-15
             runner_class: macos-15
             target: aarch64-apple-darwin
+            long_session_samples: 3
             macos_deployment_target: "13.0"
             include_completions: false
           - runs_on: macos-15-intel
             runner_class: macos-15-intel
             target: x86_64-apple-darwin
+            # The shared Intel host is the slowest release runner; one pair
+            # keeps the reviewed evidence inside the job time limit.
+            long_session_samples: 1
             macos_deployment_target: "13.0"
             include_completions: false
     steps:
@@ -136,7 +142,7 @@ jobs:
           BONSAI_PERF_PRE_EVICTION_BINARY: target/${{ matrix.target }}/release/bonsai-pre-eviction
           BONSAI_PERF_REPORT: dist/bonsai-${{ github.ref_name }}-${{ matrix.target }}.performance.json
           BONSAI_PERF_SAMPLES: "5"
-          BONSAI_PERF_LONG_SESSION_SAMPLES: "3"
+          BONSAI_PERF_LONG_SESSION_SAMPLES: "${{ matrix.long_session_samples }}"
           # Qualify the 500 ms bar on a pinned development runner; shared
           # release hosts record timings for per-target baseline review.
           BONSAI_PERF_STARTUP_BUDGET_MS: "record"

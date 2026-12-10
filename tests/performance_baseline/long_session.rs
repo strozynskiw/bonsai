@@ -1,6 +1,7 @@
 //! Paired real-TUI workload: grow the transcript incrementally so a single
 //! initial render cannot hide eviction savings behind its allocation peak.
 use super::*;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 
 const ITEMS: usize = 2_000;
@@ -19,7 +20,12 @@ const CONNECTION_NAME_BYTES: usize = 768;
 const ROWS: u16 = 120;
 const BATCH_SIZE: usize = 1;
 const READY: &str = "PERF_LONG_SESSION_READY";
-const PROCESS_TIMEOUT: Duration = Duration::from_secs(1_800);
+/// Watchdog bound for a TUI that stops advancing the workload. Shared release
+/// hosts differ in throughput by more than 2x, so this measures a stall, not
+/// the total workload: a wall-clock cap turned a slow runner into a false
+/// release failure while the process was still rendering items.
+const STALL_TIMEOUT: Duration = Duration::from_secs(600);
+const WATCHDOG_POLL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -234,6 +240,12 @@ fn marker(index: usize) -> String {
     format!("PERFLONG{index:04}END")
 }
 
+/// Elapsed time and the last observed progress are both measured from spawn,
+/// so a slow host keeps resetting the bound as long as items keep landing.
+fn is_stalled(elapsed: Duration, progress: Duration, stall_timeout: Duration) -> bool {
+    elapsed.saturating_sub(progress) >= stall_timeout
+}
+
 fn fixture_command(index: usize) -> String {
     // Rejection lists the fixed catalog without changing the model, theme
     // generation or cache fingerprint, and never sends a provider request.
@@ -276,7 +288,9 @@ struct Tui {
     pid: u32,
     peak_rss_bytes: u64,
     exited: bool,
-    deadline: Instant,
+    started: Instant,
+    progress: Arc<AtomicU64>,
+    stalled: Arc<AtomicBool>,
     _watchdog_cancel: mpsc::Sender<()>,
     #[cfg(target_os = "linux")]
     clock_ticks: u64,
@@ -325,14 +339,26 @@ impl Tui {
             bail!("long-session child omitted pid");
         };
         let killer = child.clone_killer();
-        let mut timeout_killer = child.clone_killer();
+        let timeout_killer = child.clone_killer();
+        let progress = Arc::new(AtomicU64::new(0));
+        let stalled = Arc::new(AtomicBool::new(false));
+        let watchdog_progress = Arc::clone(&progress);
+        let watchdog_stalled = Arc::clone(&stalled);
         let (watchdog_cancel, cancel) = mpsc::channel();
+        let started = Instant::now();
         std::thread::spawn(move || {
-            if matches!(
-                cancel.recv_timeout(PROCESS_TIMEOUT),
-                Err(mpsc::RecvTimeoutError::Timeout)
-            ) {
-                let _ = timeout_killer.kill();
+            let mut timeout_killer = timeout_killer;
+            loop {
+                match cancel.recv_timeout(WATCHDOG_POLL) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                let progress = Duration::from_millis(watchdog_progress.load(Ordering::Relaxed));
+                if is_stalled(started.elapsed(), progress, STALL_TIMEOUT) {
+                    watchdog_stalled.store(true, Ordering::Relaxed);
+                    let _ = timeout_killer.kill();
+                    return;
+                }
             }
         });
         drop(pair.slave);
@@ -374,7 +400,9 @@ impl Tui {
             pid,
             peak_rss_bytes: 0,
             exited: false,
-            deadline: Instant::now() + PROCESS_TIMEOUT,
+            started,
+            progress,
+            stalled,
             _watchdog_cancel: watchdog_cancel,
             #[cfg(target_os = "linux")]
             clock_ticks,
@@ -408,20 +436,31 @@ impl Tui {
     }
 
     async fn wait_for_persisted(&mut self, pool: &sqlx::SqlitePool, marker: &str) -> Result<()> {
-        let deadline = (Instant::now() + TUI_START_TIMEOUT).min(self.deadline);
+        let deadline = Instant::now() + TUI_START_TIMEOUT;
         loop {
             let body: Option<String> = sqlx::query_scalar(
                 "SELECT body FROM transcript_blocks WHERE session_id = (SELECT MAX(id) FROM sessions) ORDER BY seq DESC LIMIT 1",
             ).fetch_optional(pool).await?;
             self.sample()?;
             if body.is_some_and(|body| body.contains(marker)) {
+                self.record_progress();
                 return Ok(());
             }
             if Instant::now() >= deadline {
+                if self.stalled.load(Ordering::Relaxed) {
+                    bail!(
+                        "long-session TUI stalled and was killed before persisting marker {marker:?}"
+                    );
+                }
                 bail!("long-session snapshot did not persist marker {marker:?}");
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    fn record_progress(&self) {
+        let millis = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.progress.fetch_max(millis, Ordering::Relaxed);
     }
 
     fn wait_for(&mut self, marker: &str) -> Result<()> {
@@ -433,7 +472,7 @@ impl Tui {
     }
 
     fn wait_for_in(&mut self, marker: &str, surface: Surface) -> Result<()> {
-        let deadline = (Instant::now() + TUI_START_TIMEOUT).min(self.deadline);
+        let deadline = Instant::now() + TUI_START_TIMEOUT;
         loop {
             self.sample()?;
             let visible = self
@@ -447,9 +486,15 @@ impl Tui {
             // ahead of the renderer and invalidate the memory comparison.
             let visible = surface.content(&visible);
             if visible.contains(marker) {
+                self.record_progress();
                 return Ok(());
             }
             if Instant::now() >= deadline {
+                if self.stalled.load(Ordering::Relaxed) {
+                    bail!(
+                        "long-session TUI stalled and was killed before rendering marker {marker:?}"
+                    );
+                }
                 bail!("long-session TUI did not render marker {marker:?}");
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -492,6 +537,22 @@ mod tests {
         assert_eq!(parse_sample_count(Some("1"), 5).unwrap(), 1);
         assert!(parse_sample_count(Some("0"), 5).is_err());
         assert!(parse_sample_count(Some("31"), 5).is_err());
+    }
+
+    #[test]
+    fn a_slow_host_advances_past_the_bound_but_a_silent_process_does_not() {
+        let stall = Duration::from_secs(600);
+        assert!(!is_stalled(
+            Duration::from_secs(7_200),
+            Duration::from_secs(7_000),
+            stall
+        ));
+        assert!(is_stalled(
+            Duration::from_secs(7_200),
+            Duration::from_secs(6_300),
+            stall
+        ));
+        assert!(!is_stalled(Duration::from_secs(5), Duration::ZERO, stall));
     }
 
     #[test]
