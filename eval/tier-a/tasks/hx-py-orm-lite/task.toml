@@ -1,0 +1,7 @@
+id = "hx-py-orm-lite"
+language = "python"
+category = "feature"
+prompt = """Add ordering and limiting to the query builder in `ormlite/`. `order_by(*fields, desc=False)` appends to the ordering already on the query, so a second call keeps the earlier fields and each call's `desc` flag applies only to its own fields; `limit(count)` replaces any previous limit, accepts a non-negative int or `None` to lift it, and raises `ValueError` when called with a negative value. Both methods must stay immutable like `where()`, so calling them never changes the query they were called on. Only fields of the query's model may be ordered, and anything else — a plain string, a field of another model, or an unbound `Field` — must raise `FieldError` from the `order_by` call itself, before any SQL is built. `all()` and `first()` honour ordering and limit, while `count()` still counts matching rows and ignores both. `compile()` must keep returning `(sql, params)` with the limit bound as a parameter rather than written into the SQL text."""
+allowed = ["ormlite/**", "tests/**", "test_*.py", "*.py"]
+
+timeout_seconds = 900

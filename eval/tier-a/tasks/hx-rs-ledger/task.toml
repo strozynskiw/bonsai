@@ -1,0 +1,7 @@
+id = "hx-rs-ledger"
+language = "rust"
+category = "bugfix"
+prompt = """After a day of supplier invoices our ledger is a few cents out of balance. Every entry is supposed to keep the `sum of postings == 0` invariant, but `Journal::validate()` now reports unbalanced entries and the trial balance shows a non-zero `imbalance()`; it only happens when the tax has to be spread over lines whose net amounts do not divide evenly, and refunds (negative tax) are off in the other direction. Allocation is meant to be proportional: the shares must always add up to exactly the amount being allocated, and no share may be more than one minor unit away from its exact proportional value. Lines with a zero net amount must receive nothing, and totals near `i64::MAX` or `i64::MIN` minor units must split correctly instead of panicking. `record_split` has the same problem, so please fix the allocation properly rather than patching one caller."""
+allowed = ["src/**", "tests/**", "Cargo.toml"]
+
+timeout_seconds = 900

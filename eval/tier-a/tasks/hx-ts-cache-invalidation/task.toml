@@ -1,0 +1,7 @@
+id = "hx-ts-cache-invalidation"
+language = "typescript"
+category = "bugfix"
+prompt = """Cached reads in `src/` go stale after writes: renaming a user leaves `list()` in the old order, changing an email leaves `findByEmail()` returning the previous address, and deleting a user leaves the email lookup and the list behind. After `create()`, `update()` or `delete()` on `UserDirectory`, every read through `get()`, `findByEmail()` or `list()` must reflect the new state, no matter which accessor populated the cache first. An email change must also drop the lookup cached for the new address, including a cached not-found result for it, and recreating a deleted user must not leave the old entries visible. Invalidation must stay targeted: only entries affected by the write may be dropped, so an unrelated user's cached lookup must remain warm and `stats()` must still count that read as a hit. Keep the existing public API of `UserDirectory` and `KeyedCache`."""
+allowed = ["src/**", "package.json", "test/**", "tests/**"]
+
+timeout_seconds = 900

@@ -1,0 +1,7 @@
+id = "hx-py-scheduler"
+language = "python"
+category = "bugfix"
+prompt = """The nightly maintenance expansion in `scheduler/` is wrong around clock changes and month ends. After the spring change a daily 02:30 job runs at 03:30 instead of 03:00, month-end monthly jobs slide onto the 28th and stay there, and after the autumn change daily jobs drift an hour; planning also loses one of two jobs that share a day when the result is stored. Occurrences must stay on the job's local wall-clock time across DST changes: a wall time that does not exist resolves to the first valid instant at or after it, and an ambiguous one to the earlier instant. Monthly jobs clamp to the real last day of each target month while keeping `Monthly.day` as the anchor, and an occurrence is identified by its job id plus its UTC start instant. `expand()` returns occurrences sorted by start over the half-open window `[window_start, window_end)`."""
+allowed = ["scheduler/**", "tests/**", "test_*.py", "*.py"]
+
+timeout_seconds = 900

@@ -1,0 +1,7 @@
+id = "hx-go-ratelimit"
+language = "go"
+category = "feature"
+prompt = """We need per-key rate limiting in front of our HTTP handlers: the middleware is wired up and the burst is enforced, but tokens never come back. Implement the token bucket: every key starts with `Burst` tokens and earns `Rate` tokens per second, continuously and capped at the burst, with one token spent per allowed request. `RetryAfter` must report how long until that key can pass again (zero when it can pass now), and keys left untouched for longer than `IdleTTL` must be dropped as requests are handled so memory stays bounded — a key that comes back after eviction starts full again. Time comes only from the injected `Clock`, so no timers or goroutines, and a clock that jumps backwards must not add tokens. `Allow`, `RetryAfter` and `Len` are called from concurrent HTTP handlers, so they have to stay safe and consistent."""
+allowed = ["*.go", "go.mod"]
+
+timeout_seconds = 900

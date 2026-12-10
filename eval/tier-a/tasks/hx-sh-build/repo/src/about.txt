@@ -1,0 +1,2 @@
+About this project.
+It is a tiny static site.

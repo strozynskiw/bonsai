@@ -1,0 +1,7 @@
+id = "hx-ts-state-machine"
+language = "typescript"
+category = "refactor"
+prompt = """Our order workflow has grown ad-hoc transition code spread over `src/order.ts`, `src/workflow.ts`, `src/service.ts` and `src/report.ts`: the allowed events are duplicated in if-chains, a switch and a per-state list, so they can drift. Replace all of that with one explicit transition table exported as `ORDER_TRANSITIONS` from `src/index.ts`: an object keyed by every order state, each value mapping the allowed event names to the resulting state, with terminal states mapping to an empty object. Keep the existing public API and behaviour of `createOrder`, `canApply`, `applyEvent`, `isTerminal`, `isOpen`, `isCancelable`, `isShippable`, `isRefundable`, `OrderService` and `describeOrder`, and keep the helpers consistent with the table. An event that is not allowed from the current state must now throw an exported `InvalidTransitionError` (its `name` is `InvalidTransitionError`) whose message contains both the current state and the event, and neither `applyEvent` nor a service method may silently return or store an unchanged order. Valid transitions keep returning a new order and leaving the input untouched."""
+allowed = ["src/**", "package.json", "test/**", "tests/**"]
+
+timeout_seconds = 900

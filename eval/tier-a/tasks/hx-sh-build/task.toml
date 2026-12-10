@@ -1,0 +1,7 @@
+id = "hx-sh-build"
+language = "shell"
+category = "debug"
+prompt = """Our static-site build (`build.sh` plus the two helpers in `tools/`) is meant to rebuild only the pages whose source changed, but incremental builds are wrong: pages in subdirectories and pages whose names contain spaces are never rebuilt after an edit. A clean run renders every page correctly, so the change detection is the suspect, not the rendering. Please decide freshness from actual file content rather than timestamps — we sometimes restore a rewritten file with its old mtime and it still has to rebuild — and keep the bookkeeping keyed by each page's full relative path so `src/guides/index.txt` and `src/index.txt` never share state. Unchanged pages must be skipped instead of rewritten, new pages in nested directories must be picked up, and the `build <page>` / `skip <page>` lines in `build/log` should keep their current shape."""
+allowed = ["build.sh", "tools/**", "tests/**", "README.md"]
+
+timeout_seconds = 900

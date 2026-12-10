@@ -1,0 +1,7 @@
+id = "hx-rs-tokenizer"
+language = "rust"
+category = "feature"
+prompt = """Our config files need string escapes: `\\"`, `\\\\`, `\\n`, `\\t` and `\\r` should decode inside a quoted value, an unknown escape is an error, and a string that hits a raw newline or the end of the input before its closing quote is unterminated. The bigger problem is diagnostics: errors say what went wrong but never where. Please make `LexError` and `ParseError` expose `line()` and `column()`, both 1-based, with columns counted in characters rather than bytes. An unexpected character points at that character, an unterminated string at its opening quote, an invalid escape at the backslash, and a parser error at the first character of the token that did not fit (one character past the end when the input ends early); a duplicate key points at the repeated key. Keep the token kinds, the `Document`/`Value` API and plain string values working as they do today."""
+allowed = ["src/**", "tests/**", "Cargo.toml"]
+
+timeout_seconds = 900

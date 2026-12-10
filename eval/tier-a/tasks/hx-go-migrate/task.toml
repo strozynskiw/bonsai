@@ -1,0 +1,7 @@
+id = "hx-go-migrate"
+language = "go"
+category = "bugfix"
+prompt = """Our migration runner gets confused after a failure. When migration 3 of 4 fails, the state file forgets the migrations that already succeeded, so the next run tries to re-apply tables 1 and 2 and dies on "already exists"; sometimes the failed migration is even recorded as done, and the runner then silently skips it. The state must always name exactly the migrations that fully applied, in ascending numeric order, with at most one failed record naming the version that stopped the run — and nothing after a failure may run. A rerun must skip what is applied, retry the failed migration (clearing its failed record once it succeeds), and do nothing at all when everything is already applied. Migrations must run by numeric version, so 10 comes after 9; the ordinary visible tests only cover versions 1 to 3, which is how this slipped through."""
+allowed = ["*.go", "go.mod"]
+
+timeout_seconds = 900
