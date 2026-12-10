@@ -150,7 +150,7 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read a project file, directory, or image. Text is line-numbered; use read_region when an exact range matters."
+        "Read a project file, directory, or image. Text is line-numbered; pass offset and limit for a range of a large file."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {

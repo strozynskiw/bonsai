@@ -129,7 +129,7 @@ fn build_with_budget(root: &Path, char_budget: usize) -> String {
     out.push('\n');
     out.push_str(
         "Key symbols per file (ranked, truncated to a token budget). \
-         Use `symbol_search` with `path` for one file's full structure or `query` to locate a symbol.\n\n",
+         Use `grep` to locate a symbol and `read` for a file's full structure.\n\n",
     );
     for outline in &chosen {
         out.push_str(&render_file(outline));

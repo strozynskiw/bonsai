@@ -117,17 +117,10 @@ impl Tool for StartNewPlanTool {
     }
 
     fn description(&self) -> &str {
-        "Ask the user to start a fresh plan on the live plan canvas. \
-         Call this when the user asks you to plan, design, or scope a feature rather than \
-         implement it now — or proactively, when you judge the task is large or risky enough \
-         that a reviewed plan should precede implementation (multi-file feature work, \
-         architectural changes, ambiguous scope). The user confirms or declines the switch, so \
-         offering it is cheap. On confirmation any existing non-empty canvas is saved to the \
-         plan library, then the conversation continues under the planning persona with a fresh \
-         canvas; if the user declines, keep working in the coding agent. \
-         Do not create ad-hoc plan files (e.g. *.plan.md) by default — the canvas is the plan \
-         surface — but honor an explicit user request to save or export a plan or existing output \
-         to a project file."
+        "Offer to switch to planning on a fresh plan canvas. Use it when the user asks to \
+         plan, design or scope rather than build, or when a large or risky change deserves a \
+         reviewed plan first. The user confirms or declines; on decline keep working here. \
+         The canvas is the plan surface: write plan files only when the user asks."
     }
 
     fn parallel_policy(&self) -> crate::tool::ParallelPolicy {
