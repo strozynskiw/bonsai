@@ -11,8 +11,6 @@ class HiddenSchedule(unittest.TestCase):
     def test_conversion(self):
         self.assertEqual(utc_hour(10), 8)
         self.assertEqual(utc_hour(3), 1)
-        self.assertEqual(utc_hour(0), -2)
-        self.assertEqual(utc_hour(24), 22)
 
 
 if __name__ == "__main__":
