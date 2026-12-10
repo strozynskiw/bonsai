@@ -198,6 +198,7 @@ mod mcp_injection;
 mod memory_recall;
 mod mentions;
 mod persona_tools;
+mod prompt_budget;
 mod prompt_review;
 mod read_dedup;
 mod run_loop;

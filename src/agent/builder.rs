@@ -210,6 +210,7 @@ impl Agent {
             smol_preference: crate::smol::SmolPreference::Off,
             smol_mode: false,
             pure_mode: false,
+            harness_profile: builder.harness_profile,
             active_persona: ActivePersona::Builtin(mode),
             read_tracker: builder.read_tracker,
             lsp_hub: builder.lsp_hub,
@@ -359,6 +360,7 @@ pub(crate) struct AgentBuilder {
     pub(super) context_budget_tokens: usize,
     pub(super) context_gc_trigger_percent: usize,
     pub(super) smol_preference: crate::smol::SmolPreference,
+    pub(super) harness_profile: crate::harness_profile::HarnessProfile,
     /// Off in eval harnesses so scripted mock bash calls stay foreground and
     /// deterministic (a mock cannot wait on a dynamically-assigned task id).
     pub(super) auto_background_verification: bool,
@@ -423,6 +425,7 @@ impl AgentBuilder {
             context_budget_tokens: DEFAULT_CONTEXT_WINDOW_TOKENS as usize,
             context_gc_trigger_percent: configured_context_gc_trigger_percent(),
             smol_preference: crate::smol::SmolPreference::Off,
+            harness_profile: crate::harness_profile::HarnessProfile::Full,
             auto_background_verification: true,
             max_generation_duration: None,
             max_streamed_chars: None,
@@ -508,6 +511,14 @@ impl AgentBuilder {
 
     pub(crate) fn smol_preference(mut self, smol_preference: crate::smol::SmolPreference) -> Self {
         self.smol_preference = smol_preference;
+        self
+    }
+
+    pub(crate) fn harness_profile(
+        mut self,
+        profile: crate::harness_profile::HarnessProfile,
+    ) -> Self {
+        self.harness_profile = profile;
         self
     }
 

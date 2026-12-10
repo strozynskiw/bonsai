@@ -615,6 +615,7 @@ mod tests {
             output: "done".to_string(),
             provider: "provider-a".to_string(),
             model: "model-a".to_string(),
+            harness_profile: "full",
             session_id: 42,
             usage: HeadlessUsage::from_totals(crate::agent::UsageTotals {
                 prompt_tokens: 10,

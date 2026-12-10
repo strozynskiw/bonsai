@@ -1,0 +1,78 @@
+//! The static prompt budget adds up, lists every tool once, and records the
+//! harness profile the agent runs with (#265).
+
+use std::sync::Arc;
+
+use crate::harness_profile::HarnessProfile;
+use crate::tool::ToolRegistry;
+use crate::tool::test_utils::TestFixture;
+
+use super::Agent;
+use super::mocks::{MockProvider, MockTool};
+
+fn registry_with(names: &[&'static str]) -> Arc<ToolRegistry> {
+    let mut registry = ToolRegistry::new();
+    for name in names {
+        registry.register(Arc::new(MockTool::new(name, "ok")));
+    }
+    Arc::new(registry)
+}
+
+#[tokio::test]
+async fn budget_totals_and_tools_are_consistent() {
+    let fixture = TestFixture::new();
+    let agent = Agent::builder(
+        MockProvider::empty(),
+        registry_with(&["read", "edit", "bash"]),
+        registry_with(&["read"]),
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .system_context(String::new())
+    .harness_profile(HarnessProfile::Lean)
+    .build()
+    .unwrap();
+
+    let budget = agent.prompt_budget();
+    assert_eq!(budget.harness_profile, "lean");
+    assert_eq!(budget.mode, agent.mode.label());
+    assert!(
+        budget.persona_tokens > 0,
+        "the coding persona is never empty"
+    );
+    let mut names: Vec<_> = budget.tools.iter().map(|tool| tool.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["bash", "edit", "read"]);
+    assert_eq!(
+        budget.tool_schema_tokens,
+        budget.tools.iter().map(|tool| tool.tokens).sum::<usize>()
+    );
+    assert_eq!(
+        budget.total_tokens,
+        budget.persona_tokens + budget.project_context_tokens + budget.tool_schema_tokens
+    );
+    assert_eq!(budget.harness_digest.len(), 16);
+}
+
+#[tokio::test]
+async fn digest_changes_with_tool_surface_not_profile_label_alone() {
+    let fixture = TestFixture::new();
+    let build = |tools: &[&'static str], profile| {
+        Agent::builder(
+            MockProvider::empty(),
+            registry_with(tools),
+            registry_with(&["read"]),
+            fixture.read_tracker.clone(),
+            fixture.project_root.clone(),
+        )
+        .system_context(String::new())
+        .harness_profile(profile)
+        .build()
+        .unwrap()
+        .prompt_budget()
+    };
+    let full = build(&["read", "bash"], HarnessProfile::Full);
+    let smaller = build(&["read"], HarnessProfile::Full);
+    assert_ne!(full.harness_digest, smaller.harness_digest);
+    assert!(smaller.tool_schema_tokens < full.tool_schema_tokens);
+}

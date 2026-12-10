@@ -519,6 +519,8 @@ pub struct Agent {
     smol_mode: bool,
     /// Ultra-minimal mode: empty tools, slim prompt, environment-only context.
     pure_mode: bool,
+    /// Harness variant this agent runs with (#265); recorded on every run.
+    harness_profile: crate::harness_profile::HarnessProfile,
     /// The active persona: a built-in mode or a custom agent.
     active_persona: ActivePersona,
     read_tracker: ReadTracker,
@@ -734,6 +736,26 @@ impl Agent {
 
     pub(crate) fn self_review_mode(&self) -> SelfReviewMode {
         self.self_review.mode()
+    }
+
+    /// The harness variant this agent runs with.
+    pub(crate) const fn harness_profile(&self) -> crate::harness_profile::HarnessProfile {
+        self.harness_profile
+    }
+
+    /// Select the harness variant. Returns whether it changed.
+    pub(crate) fn set_harness_profile(
+        &mut self,
+        profile: crate::harness_profile::HarnessProfile,
+    ) -> bool {
+        if self.harness_profile == profile {
+            return false;
+        }
+        self.harness_profile = profile;
+        self.clear_tool_schema_cache();
+        self.caches.last_prompt_estimate = None;
+        self.caches.last_sent_prompt_estimate = None;
+        true
     }
 
     /// Restrict the next run to one provider turn with no callable tools.
@@ -2138,6 +2160,7 @@ mod output;
 mod perf;
 mod persona;
 mod policy_snapshot;
+mod prompt_budget;
 mod prompts;
 mod read_persistence;
 mod retry;
