@@ -752,6 +752,9 @@ impl Agent {
             return false;
         }
         self.harness_profile = profile;
+        if self.active_persona.builtin().is_some() {
+            self.set_system_context_message(self.system_message_for_mode(self.mode));
+        }
         self.clear_tool_schema_cache();
         self.caches.last_prompt_estimate = None;
         self.caches.last_sent_prompt_estimate = None;
@@ -1157,6 +1160,11 @@ impl Agent {
             ));
         } else if self.smol_applies_to_mode(mode) {
             smol_coding_system_prompt()
+        } else if mode == AgentMode::Coding
+            && self.harness_profile == crate::harness_profile::HarnessProfile::Lean
+            && self.active_persona.builtin().is_some()
+        {
+            lean_coding_system_prompt()
         } else {
             let prompt = persona::persona_for(mode).system_prompt();
             if matches!(mode, AgentMode::Review | AgentMode::Planning) {

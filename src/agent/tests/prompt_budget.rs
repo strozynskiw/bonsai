@@ -76,3 +76,31 @@ async fn digest_changes_with_tool_surface_not_profile_label_alone() {
     assert_ne!(full.harness_digest, smaller.harness_digest);
     assert!(smaller.tool_schema_tokens < full.tool_schema_tokens);
 }
+
+#[tokio::test]
+async fn lean_profile_swaps_in_the_short_coding_persona() {
+    let fixture = TestFixture::new();
+    let mut agent = Agent::builder(
+        MockProvider::empty(),
+        registry_with(&["read", "edit", "bash"]),
+        registry_with(&["read"]),
+        fixture.read_tracker.clone(),
+        fixture.project_root.clone(),
+    )
+    .system_context(String::new())
+    .build()
+    .unwrap();
+    let full = agent.prompt_budget();
+
+    assert!(agent.set_harness_profile(HarnessProfile::Lean));
+    let lean = agent.prompt_budget();
+    assert!(
+        lean.persona_tokens * 3 < full.persona_tokens,
+        "lean persona ({}) should be well under a third of full ({})",
+        lean.persona_tokens,
+        full.persona_tokens
+    );
+    assert_ne!(lean.harness_digest, full.harness_digest);
+    let system = super::message_content(&agent.context_message_snapshot().messages[0]);
+    assert!(system.contains("You are Bonsai, a coding agent"));
+}
