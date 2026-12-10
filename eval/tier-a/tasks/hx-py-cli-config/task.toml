@@ -2,6 +2,6 @@ id = "hx-py-cli-config"
 language = "python"
 category = "feature"
 prompt = """The service needs one real configuration layer instead of the current half-wired one: built-in defaults, then `app.json` in the working directory, then environment variables (`APP_HOST`, `APP_PORT`, `APP_TIMEOUT`, `APP_DEBUG`, `APP_LOG_LEVEL`), then command-line flags (`--config`, `--host`, `--port`, `--timeout`, `--debug`/`--no-debug`, `--log-level`). `main(argv, env)` must return a `Config` resolved from exactly those layers, and a flag that was not passed must never override a value from a lower layer. Text from the environment or the command line is coerced to the field's type — `port` int, `timeout` float, `debug` a bool accepting 1/0/true/false/yes/no/on/off case-insensitively — while `app.json` must already contain the right JSON types, and `log_level` must be one of debug, info, warning, error. Every bad value must raise `ConfigError` with the offending key in its message: unparsable numbers, unknown booleans, a port outside 1-65535, a timeout at or below 0, a wrong JSON type, an unknown log level, invalid JSON, a non-object document, or a file named by `--config`/`APP_CONFIG` that does not exist. A missing `app.json` at the default location is fine, unknown keys in the file or environment are ignored, and values from one `main()` call must not leak into the next."""
-allowed = ["app/**", "tests/**", "test_*.py", "*.py"]
+allowed = ["app/**", "tests/**", "test_*.py", "*.py", "README.md", "docs/**"]
 
 timeout_seconds = 900
