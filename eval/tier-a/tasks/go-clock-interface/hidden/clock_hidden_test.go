@@ -5,31 +5,31 @@ import (
 	"time"
 )
 
-type fakeClock struct {
+type hiddenFakeClock struct {
 	now time.Time
 }
 
-func (f fakeClock) Now() time.Time { return f.now }
+func (f hiddenFakeClock) Now() time.Time { return f.now }
 
-// dueAt exercises IsDue through the Clock interface.
-func dueAt(clock Clock, due time.Time) bool {
+// hiddenDueAt exercises IsDue through the Clock interface.
+func hiddenDueAt(clock Clock, due time.Time) bool {
 	return IsDue(clock, Task{Due: due})
 }
 
-func TestIsDueUsesProvidedClock(t *testing.T) {
+func TestHiddenIsDueUsesProvidedClock(t *testing.T) {
 	base := time.Date(2024, 3, 4, 12, 0, 0, 0, time.UTC)
-	clock := fakeClock{now: base}
+	clock := hiddenFakeClock{now: base}
 
 	// Exactly at the due time: due.
-	if !dueAt(clock, base) {
+	if !hiddenDueAt(clock, base) {
 		t.Fatal("task due exactly now should be due")
 	}
 	// Due in the future: not due.
-	if dueAt(clock, base.Add(time.Second)) {
+	if hiddenDueAt(clock, base.Add(time.Second)) {
 		t.Fatal("future task should not be due")
 	}
 	// Due in the past: due.
-	if !dueAt(clock, base.Add(-time.Second)) {
+	if !hiddenDueAt(clock, base.Add(-time.Second)) {
 		t.Fatal("past task should be due")
 	}
 }

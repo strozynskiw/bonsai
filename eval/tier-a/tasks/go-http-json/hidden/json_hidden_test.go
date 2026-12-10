@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func getBody(t *testing.T, path string) map[string]any {
+func hiddenGetBody(t *testing.T, path string) map[string]any {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	rec := httptest.NewRecorder()
@@ -22,8 +22,8 @@ func getBody(t *testing.T, path string) map[string]any {
 	return body
 }
 
-func TestUserJSONUsesExpectedFieldNames(t *testing.T) {
-	body := getBody(t, "/users/1")
+func TestHiddenUserJSONUsesExpectedFieldNames(t *testing.T) {
+	body := hiddenGetBody(t, "/users/1")
 	if v, ok := body["id"]; !ok || v != float64(1) {
 		t.Fatalf("id = %v, present=%v; want 1, true", v, ok)
 	}
@@ -40,8 +40,8 @@ func TestUserJSONUsesExpectedFieldNames(t *testing.T) {
 	}
 }
 
-func TestUserJSONOmitsEmptyEmail(t *testing.T) {
-	body := getBody(t, "/users/2")
+func TestHiddenUserJSONOmitsEmptyEmail(t *testing.T) {
+	body := hiddenGetBody(t, "/users/2")
 	if _, ok := body["email"]; ok {
 		t.Fatalf("email should be omitted when empty, got %v", body)
 	}

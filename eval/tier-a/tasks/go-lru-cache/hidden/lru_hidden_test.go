@@ -2,7 +2,7 @@ package cache
 
 import "testing"
 
-func TestEvictsLeastRecentlyUsed(t *testing.T) {
+func TestHiddenEvictsLeastRecentlyUsed(t *testing.T) {
 	c := New(2)
 	c.Set("a", 1)
 	c.Set("b", 2)
@@ -22,7 +22,7 @@ func TestEvictsLeastRecentlyUsed(t *testing.T) {
 	}
 }
 
-func TestUpdateDoesNotGrow(t *testing.T) {
+func TestHiddenUpdateDoesNotGrow(t *testing.T) {
 	c := New(2)
 	c.Set("a", 1)
 	c.Set("b", 2)
@@ -39,7 +39,7 @@ func TestUpdateDoesNotGrow(t *testing.T) {
 	}
 }
 
-func TestCapacityOne(t *testing.T) {
+func TestHiddenCapacityOne(t *testing.T) {
 	c := New(1)
 	c.Set("a", 1)
 	c.Set("b", 2)

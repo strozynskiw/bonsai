@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func TestMapPreservesInputOrder(t *testing.T) {
+func TestHiddenMapPreservesInputOrder(t *testing.T) {
 	jobs := []int{30, 5, 20, 10, 1}
 	got := Map(jobs, len(jobs), func(j int) int {
 		time.Sleep(time.Duration(j) * time.Millisecond)
@@ -18,7 +18,7 @@ func TestMapPreservesInputOrder(t *testing.T) {
 	}
 }
 
-func TestMapLimitedWorkersStillOrdered(t *testing.T) {
+func TestHiddenMapLimitedWorkersStillOrdered(t *testing.T) {
 	jobs := []int{20, 1, 15, 2, 10, 3}
 	got := Map(jobs, 2, func(j int) int {
 		time.Sleep(time.Duration(j) * time.Millisecond)

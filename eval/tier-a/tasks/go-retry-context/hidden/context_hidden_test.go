@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func TestRetryContextStopsWhenCancelled(t *testing.T) {
+func TestHiddenRetryContextStopsWhenCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0
 	var err error
@@ -37,7 +37,7 @@ func TestRetryContextStopsWhenCancelled(t *testing.T) {
 	}
 }
 
-func TestRetryContextAlreadyCancelled(t *testing.T) {
+func TestHiddenRetryContextAlreadyCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	calls := 0
@@ -53,7 +53,7 @@ func TestRetryContextAlreadyCancelled(t *testing.T) {
 	}
 }
 
-func TestRetryContextStillSucceeds(t *testing.T) {
+func TestHiddenRetryContextStillSucceeds(t *testing.T) {
 	ctx := context.Background()
 	calls := 0
 	err := RetryContext(ctx, 4, time.Millisecond, func() error {

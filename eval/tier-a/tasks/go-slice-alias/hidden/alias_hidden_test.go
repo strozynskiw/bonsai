@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestExtendDoesNotAliasCaller(t *testing.T) {
+func TestHiddenExtendDoesNotAliasCaller(t *testing.T) {
 	src := make([]int, 0, 6)
 	src = append(src, 1, 2)
 	out := Extend(src, 5, 0)
@@ -21,7 +21,7 @@ func TestExtendDoesNotAliasCaller(t *testing.T) {
 	}
 }
 
-func TestExtendIndependentBackingArray(t *testing.T) {
+func TestHiddenExtendIndependentBackingArray(t *testing.T) {
 	src := make([]int, 2, 4)
 	src[0], src[1] = 10, 20
 	out := Extend(src, 4, -1)
