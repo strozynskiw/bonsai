@@ -350,6 +350,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             self.agent.push_harness_note(&note);
         }
         if !self.state.policies.contract_checkpoint_sent
+            && self.agent.steering_enabled()
             && self.agent.mode == AgentMode::Coding
             && self.agent.execution_lane.kind == ExecutionLaneKind::Parent
             && self.agent.self_review.workspace_mutated()
@@ -592,6 +593,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         match self.agent.finalization_step() {
             FinalizationStep::Review => {
                 let injected = !permission_denied
+                    && self.agent.steering_enabled()
                     && self
                         .agent
                         .maybe_self_review(&self.sink, self.cancellation_token.clone())
@@ -622,6 +624,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             let already_running = self.agent.verification_is_active();
             let injected = already_running
                 || !permission_denied
+                    && self.agent.steering_enabled()
                     && self
                         .agent
                         .maybe_verify_after_edit(&self.sink, self.cancellation_token.clone())
@@ -666,6 +669,8 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         }
         match verdict {
             CompletionGuardVerdict::Accept => {}
+            // Lean records the verdict but never spends an extra turn on it.
+            CompletionGuardVerdict::Continue { .. } if !self.agent.steering_enabled() => {}
             CompletionGuardVerdict::Continue { note } => {
                 deferred_sink.discard();
                 tracing::warn!(
@@ -1029,7 +1034,12 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
 
         // Harness notes are appended after tool results so they remain the
         // final model-visible message without invalidating the prompt prefix.
-        if let Some(nudge) = self.agent.read_only_conclusion_nudge(&response.tool_calls) {
+        let steering = self.agent.steering_enabled();
+        if let Some(nudge) = self
+            .agent
+            .read_only_conclusion_nudge(&response.tool_calls)
+            .filter(|_| steering)
+        {
             tracing::info!(
                 target: "bonsai::guard",
                 guard = "read_only_conclusion",
@@ -1062,7 +1072,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
                     failure,
                 }));
             }
-        } else if let Some(hint) = serial_delegation_hint {
+        } else if let Some(hint) = serial_delegation_hint.filter(|_| steering) {
             tracing::info!(
                 target: "bonsai::guard",
                 guard = "serial_delegation",
@@ -1071,7 +1081,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             );
             self.agent.push_harness_note(hint);
             self.agent.emit_context_updated(&self.sink);
-        } else if let Some(hint) = batching_hint {
+        } else if let Some(hint) = batching_hint.filter(|_| steering) {
             tracing::info!(
                 target: "bonsai::guard",
                 guard = "single_call_streak",

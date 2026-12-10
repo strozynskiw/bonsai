@@ -29,6 +29,54 @@ pub(crate) enum HarnessProfile {
 #[error("unknown harness profile '{0}'; expected one of: full, lean, pure")]
 pub(crate) struct UnknownHarnessProfile(pub(crate) String);
 
+/// Environment variable naming eval-only harness experiments (#265), as a
+/// comma-separated list such as `efficiency,gates`. Unknown names are
+/// rejected so a typo cannot silently run the wrong arm.
+pub(crate) const HARNESS_EXPERIMENT_ENV: &str = "BONSAI_HARNESS_EXPERIMENT";
+
+/// Ablation toggles layered on the `lean` profile. They exist to measure
+/// which parts of the full harness earn their cost; none changes `full`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct HarnessExperiments {
+    /// Add the efficiency block back to the lean persona.
+    pub(crate) efficiency: bool,
+    /// Keep the runtime steering layers (gates, advisories) on under lean.
+    pub(crate) gates: bool,
+}
+
+impl HarnessExperiments {
+    /// Parse a comma-separated experiment list.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first unknown experiment name.
+    pub(crate) fn parse(value: &str) -> Result<Self, UnknownHarnessProfile> {
+        let mut experiments = Self::default();
+        for name in value
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            match name {
+                "efficiency" => experiments.efficiency = true,
+                "gates" => experiments.gates = true,
+                other => return Err(UnknownHarnessProfile(format!("experiment {other}"))),
+            }
+        }
+        Ok(experiments)
+    }
+
+    /// Read experiments from `BONSAI_HARNESS_EXPERIMENT`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first unknown experiment name.
+    pub(crate) fn from_env() -> Result<Self, UnknownHarnessProfile> {
+        std::env::var(HARNESS_EXPERIMENT_ENV)
+            .map_or(Ok(Self::default()), |value| Self::parse(&value))
+    }
+}
+
 /// Built-in coding tools the `lean` profile leaves out. Everything else —
 /// the core tools, user MCP servers and extensions — stays. Each entry is a
 /// hypothesis that Tier A ablation confirms or rejects.
@@ -113,6 +161,17 @@ mod tests {
         let err = "slim".parse::<HarnessProfile>().unwrap_err();
         assert_eq!(err, UnknownHarnessProfile("slim".to_string()));
         assert!(err.to_string().contains("full, lean, pure"));
+    }
+
+    #[test]
+    fn experiments_parse_and_reject_typos() {
+        let parsed = HarnessExperiments::parse(" efficiency , gates ").unwrap();
+        assert!(parsed.efficiency && parsed.gates);
+        assert_eq!(
+            HarnessExperiments::parse("").unwrap(),
+            HarnessExperiments::default()
+        );
+        assert!(HarnessExperiments::parse("efficency").is_err());
     }
 
     #[test]

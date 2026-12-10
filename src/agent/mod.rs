@@ -523,6 +523,8 @@ pub struct Agent {
     pure_mode: bool,
     /// Harness variant this agent runs with (#265); recorded on every run.
     harness_profile: crate::harness_profile::HarnessProfile,
+    /// Eval-only ablation toggles layered on the lean profile.
+    harness_experiments: crate::harness_profile::HarnessExperiments,
     /// The active persona: a built-in mode or a custom agent.
     active_persona: ActivePersona,
     read_tracker: ReadTracker,
@@ -738,6 +740,18 @@ impl Agent {
 
     pub(crate) fn self_review_mode(&self) -> SelfReviewMode {
         self.self_review.mode()
+    }
+
+    /// Whether runtime steering layers run: completion-guard continuations,
+    /// the post-edit verification gate, auto self-review, the contract
+    /// checkpoint, batching/delegation/read-only nudges and the repair
+    /// advisory. Off under `lean` unless the `gates` experiment is set.
+    /// Safety and state layers never consult this.
+    pub(crate) const fn steering_enabled(&self) -> bool {
+        !matches!(
+            self.harness_profile,
+            crate::harness_profile::HarnessProfile::Lean
+        ) || self.harness_experiments.gates
     }
 
     /// The harness variant this agent runs with.
@@ -1168,7 +1182,11 @@ impl Agent {
             && self.harness_profile == crate::harness_profile::HarnessProfile::Lean
             && self.active_persona.builtin().is_some()
         {
-            lean_coding_system_prompt()
+            if self.harness_experiments.efficiency {
+                lean_efficient_coding_system_prompt()
+            } else {
+                lean_coding_system_prompt()
+            }
         } else {
             let prompt = persona::persona_for(mode).system_prompt();
             if matches!(mode, AgentMode::Review | AgentMode::Planning) {

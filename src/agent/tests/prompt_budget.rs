@@ -137,3 +137,38 @@ async fn lean_profile_drops_listed_builtins_and_keeps_the_rest() {
         "full restores the whole surface"
     );
 }
+
+#[test]
+fn lean_prompt_sections_are_separated_by_one_blank_line() {
+    let lean = super::super::prompts::lean_coding_system_prompt();
+    assert!(lean.contains("in one turn.\n\nCommunication:"));
+    let efficient = super::super::prompts::lean_efficient_coding_system_prompt();
+    assert!(efficient.contains("in one turn.\n\nEfficiency"));
+    assert!(efficient.contains("of its own.\n\nCommunication:"));
+}
+
+#[tokio::test]
+async fn steering_is_off_only_under_lean_without_the_gates_experiment() {
+    use crate::harness_profile::HarnessExperiments;
+    let fixture = TestFixture::new();
+    let build = |profile, gates| {
+        Agent::builder(
+            MockProvider::empty(),
+            registry_with(&["read"]),
+            registry_with(&["read"]),
+            fixture.read_tracker.clone(),
+            fixture.project_root.clone(),
+        )
+        .system_context(String::new())
+        .harness_profile(profile)
+        .harness_experiments(HarnessExperiments {
+            gates,
+            ..HarnessExperiments::default()
+        })
+        .build()
+        .unwrap()
+    };
+    assert!(build(HarnessProfile::Full, false).steering_enabled());
+    assert!(!build(HarnessProfile::Lean, false).steering_enabled());
+    assert!(build(HarnessProfile::Lean, true).steering_enabled());
+}

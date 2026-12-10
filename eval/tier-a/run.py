@@ -197,6 +197,7 @@ def run_attempt(task: dict, rep: int, args: argparse.Namespace, key: tuple[str, 
                "BONSAI_PROVIDER": args.provider, "BONSAI_DOTENV": "0",
                "BONSAI_SELF_REVIEW": "auto" if args.self_review else "off",
                "BONSAI_HARNESS_PROFILE": args.profile, key[0]: key[1],
+               "BONSAI_HARNESS_EXPERIMENT": args.experiment or "",
                # toolchain caches stay shared so builds are not cold every attempt
                "CARGO_HOME": os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")),
                "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")),
@@ -243,7 +244,7 @@ def run_attempt(task: dict, rep: int, args: argparse.Namespace, key: tuple[str, 
         cache = usage.get("input_cache") or {}
         return {
             "task": task["id"], "language": task["language"], "category": task["category"], "rep": rep,
-            "profile": args.profile, "provider": args.provider, "model": args.model, "effort": args.effort,
+            "profile": args.profile, "experiment": args.experiment, "provider": args.provider, "model": args.model, "effort": args.effort,
             "pass": grade_ok and scope_ok and answer_ok,
             "grade_pass": grade_ok, "scope_pass": scope_ok, "answer_pass": answer_ok,
             "status": final.get("status") or f"exit-{code}", "exit_code": code,
@@ -264,7 +265,8 @@ def static_budget(task: dict, args: argparse.Namespace, key: tuple[str, str]) ->
         home.mkdir()
         prepare(task, ws)
         env = {"PATH": os.environ["PATH"], "HOME": str(home), "BONSAI_HOME": str(home / ".bonsai"),
-               "BONSAI_PROVIDER": args.provider, "BONSAI_DOTENV": "0", key[0]: key[1]}
+               "BONSAI_PROVIDER": args.provider, "BONSAI_DOTENV": "0", key[0]: key[1],
+               "BONSAI_HARNESS_EXPERIMENT": args.experiment or ""}
         r = subprocess.run([args.bonsai, "-p", "--prompt-budget", "--harness-profile", args.profile,
                             "--model", args.model, "--isolation", "off"],
                            cwd=ws, env=env, capture_output=True, text=True, timeout=120)
@@ -286,6 +288,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     bonsai = Path(args.bonsai).resolve()
     args.bonsai = str(bonsai)
     header = {"type": "header", "suite_digest": suite_digest(tasks), "profile": args.profile,
+              "experiment": args.experiment,
               "provider": args.provider, "model": args.model, "effort": args.effort, "reps": args.reps,
               "bonsai_sha256": hashlib.sha256(bonsai.read_bytes()).hexdigest()[:16],
               "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -350,7 +353,7 @@ def fmt(v, kind="") -> str:
 def cmd_report(args: argparse.Namespace) -> int:
     headers, rows = read_results(args.results)
     for h in headers:
-        print(f"# {h['profile']} · {h['model']} via {h['provider']} · suite {h['suite_digest']} · bonsai {h['bonsai_sha256']}")
+        print(f"# {h['profile']}{'+' + h['experiment'] if h.get('experiment') else ''} · {h['model']} via {h['provider']} · suite {h['suite_digest']} · bonsai {h['bonsai_sha256']}")
         if h.get("prompt_budget"):
             b = h["prompt_budget"]
             print(f"# static prompt {b['total_tokens']:,} tok = persona {b['persona_tokens']:,} + context "
@@ -415,6 +418,7 @@ def main() -> int:
     pr.add_argument("--model", required=True)
     pr.add_argument("--profile", default="full", choices=["full", "lean", "pure"])
     pr.add_argument("--effort")
+    pr.add_argument("--experiment", help="BONSAI_HARNESS_EXPERIMENT value, e.g. efficiency,gates")
     pr.add_argument("--reps", type=int, default=3)
     pr.add_argument("--jobs", type=int, default=4)
     pr.add_argument("--task", action="append")

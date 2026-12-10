@@ -188,6 +188,7 @@ impl Agent {
         }
         if let Some(advisory) =
             repair_advisory_for_tool_result(&tool_call, &result, status.is_failure())
+                .filter(|_| self.steering_enabled())
         {
             self.set_repair_advisory(Some(advisory));
         } else if success && tool_clears_repair_advisory(&tool_call.name) {
