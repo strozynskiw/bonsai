@@ -7,12 +7,12 @@ code alone.
 ## What bonsai is
 
 A Rust TUI coding agent — direct competitor to Claude Code / Codex CLI. Single
-static binary, switchable mid-conversation across twenty-three built-in
+static binary, switchable mid-conversation across twenty-four built-in
 connections (`models/builtin/connections.toml` is the list: OpenCode Go/Zen,
 OpenAI API, Codex, Anthropic, MiniMax API and Coding Plan, Z.AI API and Coding
 Plan, Moonshot AI API, Kimi Coding Plan, OpenRouter, `openai-compatible`,
 `anthropic-compatible`, and others). These are **not**
-twenty-three hand-written backends: each is a
+twenty-four hand-written backends: each is a
 declarative entry in `models/builtin/connections.toml` bound to one of three wire
 transports (`openai-chat`, `anthropic-messages`, `codex-responses`), with model
 definitions (context windows, pricing, reasoning support) sourced from

@@ -10,7 +10,7 @@ per-model TOML files — see [Models](models.md).
 
 ## Built-in connections
 
-23 connections ship in the binary, in this registry/picker order:
+24 connections ship in the binary, in this registry/picker order:
 
 | id | Display name | Transport | Auth | Default model | Env vars (key / model / base URL) |
 | --- | --- | --- | --- | --- | --- |
@@ -37,6 +37,7 @@ per-model TOML files — see [Models](models.md).
 | `xai` | xAI Grok | openai-chat | api-key | `xai/grok-build-0.1` | `XAI_API_KEY` / `XAI_MODEL` / `XAI_BASE_URL` |
 | `mistral` | Mistral AI | openai-chat | api-key | `mistral/mistral-medium-latest` | `MISTRAL_API_KEY` / `MISTRAL_MODEL` / `MISTRAL_BASE_URL` |
 | `tencent` | Tencent Hunyuan | openai-chat | api-key | `tencent/hy3` | `HUNYUAN_API_KEY` / `HUNYUAN_MODEL` / `HUNYUAN_BASE_URL` |
+| `meta` | Meta Muse API | openai-chat | api-key | `meta/muse-ember-1.1` | `META_MODEL_API_KEY` / `META_MODEL` / `META_BASE_URL` |
 
 `openai-compatible` defaults its base URL to `http://localhost:11434/v1`
 (Ollama) and `anthropic-compatible` to `http://localhost:8080`. The guided

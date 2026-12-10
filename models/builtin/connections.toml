@@ -587,3 +587,35 @@ prompt_cache_policy = "token-hub"
 # Hy3 preserved thinking requires every returned reasoning_content value to be
 # replayed exactly on its assistant turn, including plain non-tool replies.
 reasoning_content_echo = true
+
+[[connections]]
+id = "meta"
+display_name = "Meta Muse API"
+auth = "api-key"
+transport = "openai-chat"
+default_base_url = "https://api.meta.ai/v1"
+# Meta's docs name the key `MODEL_API_KEY`; that is too generic to claim as a
+# process-wide override, so Bonsai uses the vendor-prefixed name models.dev
+# records for this provider.
+api_key_env = "META_MODEL_API_KEY"
+model_env = "META_MODEL"
+base_url_env = "META_BASE_URL"
+default_model = "meta/muse-ember-1.1"
+default_endpoint_path = "chat/completions"
+default_token_counter = "heuristic"
+# Live ids are bare (`muse-ember-1.1`) and models.dev stores them under `meta`.
+models_dev_provider = "meta"
+# Contributor variants are discounted because Meta trains on their traffic.
+# Keep them out of live discovery so nobody opts in from a picker row.
+model_exclude_prefixes = [
+  "muse-spark-1.2-contributor",
+  "muse-spark-1.3-contributor",
+]
+# Chat Completions takes top-level `reasoning_effort` and `max_completion_tokens`.
+# Muse models reject `reasoning_effort: "none"`, so targets declare effort-only
+# options. Reasoning content is redacted for external keys; nothing to replay.
+reasoning_codec = "openai-chat-completions"
+# Automatic prefix caching; an optional body `prompt_cache_key` routes the lane
+# and hits are reported in prompt_tokens_details.cached_tokens.
+prompt_cache = true
+prompt_cache_policy = "rolling-history"

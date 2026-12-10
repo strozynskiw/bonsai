@@ -162,6 +162,10 @@ const BUILTIN_TARGETS: &[TomlSource<'static>] = &[
         name: "models/builtin/tencent.toml",
         content: include_str!("../../models/builtin/tencent.toml"),
     },
+    TomlSource {
+        name: "models/builtin/meta.toml",
+        content: include_str!("../../models/builtin/meta.toml"),
+    },
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -1930,8 +1934,8 @@ mod tests {
     fn builtin_toml_parses_and_preserves_explicit_empty_reasoning() {
         let catalog = load_builtin_catalog().unwrap();
 
-        assert_eq!(catalog.connections.len(), 23);
-        assert_eq!(catalog.targets.len(), 249);
+        assert_eq!(catalog.connections.len(), 24);
+        assert_eq!(catalog.targets.len(), 252);
         assert!(
             catalog
                 .connections
@@ -2776,7 +2780,7 @@ default_base_url = "http://localhost:11434/v1"
         }
 
         let catalog = ModelCatalog::load_builtin().unwrap();
-        assert_eq!(catalog.list_resolved_models().unwrap().len(), 249);
+        assert_eq!(catalog.list_resolved_models().unwrap().len(), 252);
 
         let cases = [
             EquivalenceCase {
@@ -4982,6 +4986,70 @@ default_base_url = "http://localhost:11434/v1"
         assert_eq!(preview.remote_model_id.as_ref(), "hy3-preview");
         assert_eq!(preview.output_limit, Some(128_000));
         assert_eq!(preview.pricing, None);
+    }
+
+    #[test]
+    fn meta_builtin_defaults_to_muse_ember_1_1_with_effort_only_reasoning() {
+        let catalog = ModelCatalog::load_builtin().unwrap();
+        let meta_id = connection_id("meta");
+        let connection = catalog.connection(&meta_id).unwrap();
+
+        assert_eq!(connection.discovery, DiscoveryKind::Generic);
+        assert_eq!(
+            connection
+                .models_dev_provider
+                .as_ref()
+                .map(ConnectionId::as_str),
+            Some("meta")
+        );
+        assert_eq!(
+            connection.reasoning_codec,
+            Some(ReasoningCodec::OpenAiChatCompletions)
+        );
+        assert!(connection.prompt_cache);
+        assert_eq!(
+            connection.prompt_cache_policy,
+            PromptCachePolicy::RollingHistory
+        );
+        assert_eq!(
+            connection.default_model.as_ref().map(ModelId::as_str),
+            Some("meta/muse-ember-1.1")
+        );
+
+        let ember = catalog
+            .resolve_connection_model(&meta_id, "muse-ember-1.1")
+            .unwrap();
+        assert_eq!(ember.model_id.as_str(), "meta/muse-ember-1.1");
+        assert_eq!(ember.remote_model_id.as_ref(), "muse-ember-1.1");
+        assert_eq!(ember.context_window, Some(1_048_576));
+        assert_eq!(ember.output_limit, Some(131_072));
+        assert_eq!(ember.reasoning_codec, ReasoningCodec::OpenAiChatCompletions);
+        // Muse rejects `reasoning_effort: "none"`, so no Off selection.
+        assert!(
+            !ember
+                .reasoning_selections()
+                .contains(&ReasoningSelection::Off)
+        );
+        assert!(
+            ember
+                .reasoning_selections()
+                .contains(&ReasoningSelection::Max)
+        );
+        assert_eq!(
+            ember.pricing.map(|pricing| (
+                pricing.input_micros_per_million,
+                pricing.output_micros_per_million,
+                pricing.cache_read_micros_per_million,
+            )),
+            Some((70_000, 350_000, Some(2_000)))
+        );
+        for feature in [
+            ModelFeature::ToolCall,
+            ModelFeature::Reasoning,
+            ModelFeature::Attachment,
+        ] {
+            assert!(ember.features.contains(&feature), "{feature:?}");
+        }
     }
 
     #[test]

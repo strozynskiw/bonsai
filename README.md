@@ -19,7 +19,7 @@ desktop app, or headless command.
   completion needs evidence from the run.
 - **Broad model support** — OpenAI, Codex, Anthropic, Google Gemini, DeepSeek,
   xAI, Mistral, OpenCode, MiniMax, Z.AI, Moonshot/Kimi, Qwen, MiMo, Tencent,
-  OpenRouter, and compatible endpoints.
+  Meta, OpenRouter, and compatible endpoints.
 - **Real coding tools** — structured file edits, shell and PTY execution, Git,
   diagnostics, web access, todos, plans, and background tasks.
 - **Language intelligence** — built-in symbol search for Rust, TypeScript,
