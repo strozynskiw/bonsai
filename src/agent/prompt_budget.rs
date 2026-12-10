@@ -45,7 +45,12 @@ impl Agent {
         let mut hasher = blake3::Hasher::new();
         hasher.update(persona.as_bytes());
         let mut tools = Vec::new();
-        for tool in self.tool_registry.to_openai_tools() {
+        // Measure what the first request advertises: discoverable tools (MCP,
+        // plan, peers, memory, recall) stay hidden behind discover_tools.
+        let advertised = crate::tool::discovery::ToolDiscovery::default()
+            .project(self.tool_registry.snapshot_extensions())
+            .map_or_else(|_| self.tool_registry.clone(), |(_, advertised)| advertised);
+        for tool in advertised.to_openai_tools() {
             let schema = serde_json::to_string(&tool).unwrap_or_default();
             hasher.update(schema.as_bytes());
             tools.push(ToolBudget {
