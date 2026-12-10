@@ -247,13 +247,33 @@ def run_attempt(task: dict, rep: int, args: argparse.Namespace, key: tuple[str, 
             "pass": grade_ok and scope_ok and answer_ok,
             "grade_pass": grade_ok, "scope_pass": scope_ok, "answer_pass": answer_ok,
             "status": final.get("status") or f"exit-{code}", "exit_code": code,
-            "elapsed_s": round(elapsed, 1), "tool_calls": tools, "first_prompt_tokens": first_prompt,
+            "elapsed_s": round(elapsed, 1), "tool_calls": tools, "first_context_tokens": first_prompt,
             "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
             "cache_read_tokens": cache.get("read_tokens"), "cost_micros": usage.get("cost_micros"),
             "changed": changes, "out_of_scope": out_of_scope, "session_id": final.get("session_id"),
             "grade_tail": None if grade_ok else grade_tail[-600:],
             "stderr_tail": None if final else stderr[-600:],
         }
+
+
+def static_budget(task: dict, args: argparse.Namespace, key: tuple[str, str]) -> dict | None:
+    """Static first-request token budget for this profile (`--prompt-budget`)."""
+    with tempfile.TemporaryDirectory(prefix="tier-a-") as tmp:
+        tmp = Path(tmp)
+        ws, home = tmp / "ws", tmp / "home"
+        home.mkdir()
+        prepare(task, ws)
+        env = {"PATH": os.environ["PATH"], "HOME": str(home), "BONSAI_HOME": str(home / ".bonsai"),
+               "BONSAI_PROVIDER": args.provider, "BONSAI_DOTENV": "0", key[0]: key[1]}
+        r = subprocess.run([args.bonsai, "-p", "--prompt-budget", "--harness-profile", args.profile,
+                            "--model", args.model, "--isolation", "off"],
+                           cwd=ws, env=env, capture_output=True, text=True, timeout=120)
+    try:
+        budget = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        return None
+    return {k: budget.get(k) for k in ("persona_tokens", "project_context_tokens", "tool_schema_tokens",
+                                       "total_tokens", "harness_digest")} | {"tools": len(budget.get("tools", []))}
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -268,7 +288,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     header = {"type": "header", "suite_digest": suite_digest(tasks), "profile": args.profile,
               "provider": args.provider, "model": args.model, "effort": args.effort, "reps": args.reps,
               "bonsai_sha256": hashlib.sha256(bonsai.read_bytes()).hexdigest()[:16],
-              "started": time.strftime("%Y-%m-%dT%H:%M:%S")}
+              "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+              "prompt_budget": static_budget(tasks[0], args, key)}
     from concurrent.futures import ThreadPoolExecutor
     jobs = [(t, r) for r in range(1, args.reps + 1) for t in tasks]
     with out.open("a") as fh:
@@ -313,7 +334,6 @@ def summarize(rows: list[dict]) -> dict:
             "cost_per_pass": cost / passed if passed else None,
             "median_s": median([r["elapsed_s"] for r in rows]),
             "median_tools": median([r["tool_calls"] for r in rows]),
-            "median_first_prompt": median([r["first_prompt_tokens"] for r in rows]),
             "median_prompt_tokens": median([r["prompt_tokens"] for r in rows])}
 
 
@@ -331,10 +351,14 @@ def cmd_report(args: argparse.Namespace) -> int:
     headers, rows = read_results(args.results)
     for h in headers:
         print(f"# {h['profile']} · {h['model']} via {h['provider']} · suite {h['suite_digest']} · bonsai {h['bonsai_sha256']}")
+        if h.get("prompt_budget"):
+            b = h["prompt_budget"]
+            print(f"# static prompt {b['total_tokens']:,} tok = persona {b['persona_tokens']:,} + context "
+                  f"{b['project_context_tokens']:,} + {b['tools']} tools {b['tool_schema_tokens']:,}")
     s = summarize(rows)
     print(f"attempts {s['attempts']}  pass {fmt(s['pass_rate'], '%')}  cost {fmt(s['cost_usd'], '$')}  "
           f"cost/pass {fmt(s['cost_per_pass'], '$')}  median {fmt(s['median_s'])}s  "
-          f"tools {fmt(s['median_tools'])}  first-prompt {fmt(s['median_first_prompt'])} tok\n")
+          f"tools {fmt(s['median_tools'])}\n")
     by_task: dict[str, list[dict]] = {}
     for r in rows:
         by_task.setdefault(r["task"], []).append(r)
@@ -345,15 +369,16 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
-    (_, a), (_, b) = read_results(args.a), read_results(args.b)
+    (ha, a), (hb, b) = read_results(args.a), read_results(args.b)
     sa, sb = summarize(a), summarize(b)
     print(f"{'':<22}{'A':>14}{'B':>14}")
     for label, key, kind in [("pass rate", "pass_rate", "%"), ("cost", "cost_usd", "$"),
                              ("cost per pass", "cost_per_pass", "$"), ("median seconds", "median_s", ""),
                              ("median tool calls", "median_tools", ""),
-                             ("median first prompt", "median_first_prompt", ""),
-                             ("median prompt tokens", "median_prompt_tokens", "")]:
+                                                          ("median prompt tokens", "median_prompt_tokens", "")]:
         print(f"{label:<22}{fmt(sa[key], kind):>14}{fmt(sb[key], kind):>14}")
+    budget = lambda hs: next((h["prompt_budget"]["total_tokens"] for h in hs if h.get("prompt_budget")), None)
+    print(f"{'static prompt tokens':<22}{fmt(budget(ha)):>14}{fmt(budget(hb)):>14}")
     # Paired per-task pass-rate difference (B - A) with a normal-approx 95% CI.
     rate = lambda rs: sum(r["pass"] for r in rs) / len(rs)
     ta, tb = {}, {}
