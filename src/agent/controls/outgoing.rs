@@ -116,12 +116,6 @@ impl Agent {
         } else {
             super::super::message_injection::harness_note(&advisory)
         };
-        let coverage = self.live_read_evidence_index().render_volatile_coverage();
-        let coverage = if coverage.is_empty() {
-            String::new()
-        } else {
-            super::super::message_injection::harness_note(&coverage)
-        };
         let Some(context) = self.project_context.as_mut() else {
             return;
         };
@@ -129,49 +123,9 @@ impl Agent {
         if stale_changed {
             context.stale_read_advisory = advisory;
         }
-        let coverage_changed = self.advisories.read_coverage_advisory != coverage;
-        if coverage_changed {
-            self.advisories.read_coverage_advisory = coverage;
-        }
-        if stale_changed || coverage_changed {
+        if stale_changed {
             self.rebuild_project_system_context();
         }
-    }
-
-    fn live_read_evidence_index(&self) -> crate::tool::read_evidence::ReadEvidenceIndex {
-        use crate::tool::read_evidence::{ReadEvidenceIndex, ReadProvenance};
-
-        let mut evidence_index = ReadEvidenceIndex::default();
-        for (index, message) in self.messages.iter().enumerate() {
-            if self.message_has_control(index, message, |state| {
-                state.stubbed || state.drop_next_turn
-            }) {
-                continue;
-            }
-            if let Some(call_id) = tool_message_call_id(message)
-                && let Some(evidence) = self
-                    .tool_context_details
-                    .get(&call_id)
-                    .and_then(|detail| detail.read_evidence.as_ref())
-            {
-                evidence_index.insert(call_id, ReadProvenance::ParentVisible, evidence);
-            }
-            if let Some(message_id) = self.message_ids.get(index)
-                && let Some(evidence) = self.read_evidence.mention_read_evidence.get(message_id)
-            {
-                for (evidence_index_in_message, evidence) in evidence.iter().enumerate() {
-                    evidence_index.insert(
-                        format!("{message_id}-mention-{evidence_index_in_message}"),
-                        ReadProvenance::MentionVisible,
-                        evidence,
-                    );
-                }
-            }
-        }
-        for delegated in &self.read_evidence.delegated_read_evidence {
-            evidence_index.insert_delegated(delegated);
-        }
-        evidence_index
     }
 
     fn render_stale_read_advisory(&self) -> String {

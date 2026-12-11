@@ -2694,7 +2694,7 @@ async fn stale_read_advisory_appends_and_leaves_prior_request_byte_identical() {
     agent.messages.push(tool_result_message("read-1", rendered));
 
     agent.refresh_stale_read_advisory();
-    assert!(agent.append_volatile_context_if_changed());
+    agent.append_volatile_context_if_changed();
     // IMPORTANT CACHE INVARIANT: a later state change may only append. Do not
     // weaken this regression to compare the system head alone: GPT caching
     // needs the complete prior request to remain a byte-identical prefix.
@@ -2706,10 +2706,6 @@ async fn stale_read_advisory_appends_and_leaves_prior_request_byte_identical() {
     let fresh_system = serde_json::to_value(&fresh_outgoing[0]).unwrap();
     let fresh_system_content = fresh_system["content"].as_str().unwrap();
     assert!(!fresh_system_content.contains("### Current read coverage"));
-    let fresh_states = project_state_messages_in(&fresh_outgoing);
-    assert_eq!(fresh_states.len(), 1);
-    assert!(fresh_states[0].contains("### Current read coverage"));
-    assert!(fresh_states[0].contains("- foo.rs: full file (fresh, visible)"));
 
     tokio::fs::write(&file_path, "aaaaa changed").await.unwrap();
     agent.refresh_read_evidence_freshness().await;
@@ -2734,10 +2730,9 @@ async fn stale_read_advisory_appends_and_leaves_prior_request_byte_identical() {
     assert_eq!(system_content, fresh_system_content);
     assert!(!system_content.contains("Files changed since you read them"));
     let stale_states = project_state_messages_in(&outgoing);
-    assert_eq!(stale_states.len(), 2);
-    assert!(stale_states[1].contains("Files changed since you read them"));
-    assert!(stale_states[1].contains("- foo.rs — changed after your read"));
-    assert!(!stale_states[1].contains("- foo.rs: full file (fresh, visible)"));
+    assert_eq!(stale_states.len(), 1);
+    assert!(stale_states[0].contains("Files changed since you read them"));
+    assert!(stale_states[0].contains("- foo.rs — changed after your read"));
     let stale_wire = outgoing
         .iter()
         .map(|message| serde_json::to_string(message).unwrap())
@@ -2820,10 +2815,6 @@ async fn stale_read_advisory_appends_and_leaves_prior_request_byte_identical() {
     assert!(
         !latest.contains("Files changed since you read them"),
         "a fresh re-probe should clear the advisory"
-    );
-    assert!(
-        latest.contains("- foo.rs: full file (fresh, visible)"),
-        "the new current observation should restore visible coverage"
     );
 }
 

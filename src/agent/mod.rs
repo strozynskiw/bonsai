@@ -386,7 +386,6 @@ pub(crate) struct SessionBudget {
 /// Grouped into a sub-struct following the `ToolRegistrySet` pattern.
 #[derive(Debug, Clone)]
 pub(crate) struct Advisories {
-    pub(crate) read_coverage_advisory: String,
     pub(crate) planning_advisory: String,
     pub(crate) subagent_status_advisory: String,
     pub(crate) last_volatile_context_message: Option<String>,
@@ -1080,7 +1079,6 @@ impl Agent {
             return append_volatile_advisories(
                 context.render_smol(),
                 &[
-                    &self.advisories.read_coverage_advisory,
                     &self.advisories.planning_advisory,
                     &self.advisories.subagent_status_advisory,
                 ],
@@ -1112,7 +1110,6 @@ impl Agent {
         append_volatile_advisories(
             context.render_with_resources(skills, subagents),
             &[
-                &self.advisories.read_coverage_advisory,
                 &self.advisories.planning_advisory,
                 &self.advisories.subagent_status_advisory,
             ],
@@ -1910,7 +1907,6 @@ impl Agent {
             append_volatile_advisories(
                 context.render(),
                 &[
-                    &self.advisories.read_coverage_advisory,
                     &self.advisories.planning_advisory,
                     &self.advisories.subagent_status_advisory,
                 ],
@@ -1957,7 +1953,6 @@ impl Agent {
         let volatile = append_volatile_advisories(
             context.volatile_tail(),
             &[
-                &self.advisories.read_coverage_advisory,
                 &self.advisories.planning_advisory,
                 &self.advisories.subagent_status_advisory,
             ],

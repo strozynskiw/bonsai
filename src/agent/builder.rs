@@ -250,7 +250,6 @@ impl Agent {
             project_context: builder.project_context,
             scoped_steering,
             advisories: Advisories {
-                read_coverage_advisory: String::new(),
                 planning_advisory: String::new(),
                 subagent_status_advisory: String::new(),
                 last_volatile_context_message: None,

@@ -407,14 +407,6 @@ async fn delegated_full_read_rejects_unjustified_then_allows_reasoned_parent_rea
     agent.refresh_stale_read_advisory();
 
     assert!(!fixture.read_tracker.is_read(&canonical).await);
-    let outgoing = agent.outgoing_messages_for(&agent.messages);
-    let system = serde_json::to_value(&outgoing[0]).unwrap();
-    let system = system["content"].as_str().unwrap();
-    assert!(system.contains("### Delegated read coverage"), "{system}");
-    assert!(
-        system.contains("observed by group-4/sub-7; cited in result"),
-        "{system}"
-    );
 
     let narrow = test_tool_call(
         "call-narrow",

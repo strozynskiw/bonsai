@@ -40,7 +40,6 @@ impl Agent {
         self.last_background_status_report = None;
         self.volatile_terminal_context = None;
         self.pending_peer_delivery_receipts.clear();
-        self.advisories.read_coverage_advisory.clear();
         self.advisories.subagent_status_advisory.clear();
         self.tool_context_details.clear();
         self.read_evidence.inspection_events.clear();
