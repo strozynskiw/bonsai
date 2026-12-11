@@ -15,7 +15,10 @@ const MAX_MATCHES: usize = 8;
 fn is_discoverable(name: &str) -> bool {
     name.starts_with("mcp__")
         || name.starts_with("plan_")
-        || matches!(name, "peers" | "recall" | "memory_write")
+        || matches!(
+            name,
+            "peers" | "recall" | "memory_write" | "webfetch" | "tasks" | "terminal" | "question"
+        )
 }
 
 #[derive(Debug, Deserialize)]
@@ -90,7 +93,7 @@ impl Tool for DiscoverTools {
     }
 
     fn description(&self) -> &str {
-        "Find and load additional tools for the current task. Search by namespace or capability, such as browser, desktop, plan, peers, recall, or memory. Matching tool schemas become available in the next model turn."
+        "Find and load additional tools for the current task. Search by name or capability: webfetch, tasks (background jobs), terminal (interactive shells), question (multiple-choice ask), plan, peers, recall, memory, or an MCP server name. Matching tool schemas become available in the next model turn."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -122,17 +125,28 @@ impl Tool for DiscoverTools {
             !terms.is_empty(),
             "Give a tool name or capability to search for."
         );
+        // Any term may match: models describe a capability in several words
+        // ("background tasks wait"), and requiring all of them finds nothing.
+        // Names matching more terms rank first.
+        let hits = |name: &str| terms.iter().filter(|term| name.contains(*term)).count();
         let mut matches: Vec<_> = self
             .available
             .iter()
-            .filter(|name| terms.iter().all(|term| name.contains(term)))
+            .filter(|name| hits(name) > 0)
             .collect();
         matches.sort_by(|left, right| {
-            (left.as_str() != query, left.len(), left.as_str()).cmp(&(
-                right.as_str() != query,
-                right.len(),
-                right.as_str(),
-            ))
+            (
+                left.as_str() != query,
+                std::cmp::Reverse(hits(left)),
+                left.len(),
+                left.as_str(),
+            )
+                .cmp(&(
+                    right.as_str() != query,
+                    std::cmp::Reverse(hits(right)),
+                    right.len(),
+                    right.as_str(),
+                ))
         });
         let total = matches.len();
         matches.truncate(MAX_MATCHES);
@@ -221,6 +235,15 @@ mod tests {
             .unwrap();
         let (_, updated) = discovery.project(base.clone()).unwrap();
         assert!(updated.get("peers").is_some());
+
+        let message = tool
+            .execute(serde_json::json!({"query":"peers background wait"}))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&message, ToolOutput::Text(text) if text.contains("peers")),
+            "a multi-word query must match on any term: {message:?}"
+        );
         let (_, stable) = discovery.project(base).unwrap();
         assert!(Arc::ptr_eq(&updated, &stable));
     }

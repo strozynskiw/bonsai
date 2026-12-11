@@ -13,6 +13,12 @@ The coding agent gets a small surface: `read`, `edit`, `write`, `bash`,
 subagent surfaces, and `apply_patch` only for custom subagents that grant it;
 the coding agent uses `bash` and `read` for the same jobs (#265).
 
+Only the core schemas are sent up front. `webfetch`, `tasks`, `terminal`,
+`question`, `recall`, `memory_write`, `peers`, the `plan_*` tools and every MCP
+tool are listed by name in `discover_tools`, and their schemas load when the
+model asks for them. They stay callable by name the whole time; hiding them
+saves about 900 tokens on every request.
+
 ## Concepts
 
 **Effect policy** — the authorization boundary, declared per tool (a new tool
