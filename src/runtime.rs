@@ -224,7 +224,13 @@ impl RuntimeBuilder {
                 .register_peer_execution_root(id, &project_root)
                 .await?;
         }
-        let smol_preference = storage.smol_preference().await?;
+        // BONSAI_SMOL=on|off overrides the saved preference for one process
+        // (headless runs and evals have no TUI toggle).
+        let smol_preference = match std::env::var("BONSAI_SMOL") {
+            Ok(value) => crate::smol::SmolPreference::parse(&value)
+                .ok_or_else(|| anyhow::anyhow!("BONSAI_SMOL must be on or off, got {value:?}"))?,
+            Err(_) => storage.smol_preference().await?,
+        };
 
         let project_id = storage.ensure_project(&session_project_root).await?;
         let permissions = PermissionManager::load(storage.clone(), project_id).await?;

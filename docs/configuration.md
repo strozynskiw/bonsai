@@ -207,6 +207,7 @@ variables are listed in [Providers](providers.md#built-in-connections).
 | `BONSAI_PROVIDER` | Provider for a new headless run |
 | `BONSAI_AUTONOMY` | Startup autonomy level |
 | `BONSAI_SELF_REVIEW` | `auto\|on\|ask\|off` startup self-review mode |
+| `BONSAI_SMOL` | `on\|off` overrides the saved `/smol` preference for this process |
 | `BONSAI_EPISODES` | `0/false/off/no/disabled` disables task episodes |
 | `BONSAI_SANDBOX`, `BONSAI_SANDBOX_NETWORK`, `BONSAI_SANDBOX_WRITABLE_ROOTS` | [Sandbox](sandbox.md) posture |
 | `BONSAI_MAX_GENERATION_SECONDS`, `BONSAI_MAX_STREAMED_CHARS` | Per-attempt generation caps |
