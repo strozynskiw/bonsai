@@ -187,8 +187,7 @@ authors too, not just the model:
   color; keep auth labels in the legend only and don't show a separate
   current-provider marker unless requested.
 
-Rust-specific style (from `.agents/skills/rust-code-writer/SKILL.md`,
-which agents must follow):
+Rust-specific style, which agents must follow:
 
 - No `unwrap()`/`expect()` in library code; `Result` + `?` for recoverable
   errors, `thiserror` enums at module boundaries, `anyhow` at the
@@ -363,7 +362,6 @@ next agent doesn't have to relearn them:
 ## References
 
 - GitHub milestones and issues — current delivery plan and exit bars.
-- `.agents/skills/rust-code-writer/SKILL.md` — full Rust style guide.
 - `models/builtin/connections.toml` — declarative provider registry; the place
   to add a provider on an existing transport.
 - `plans/external_benchmark_adapters.plan` — external benchmark adapter design.
