@@ -64,7 +64,15 @@ impl ToolDiscovery {
             return Ok((projection.dispatch.clone(), projection.advertised.clone()));
         }
 
-        let available: Vec<_> = base.names().filter(|name| is_discoverable(name)).collect();
+        // The planning surface drives its canvas through plan_* and question;
+        // hiding them there costs the planner a discovery turn before it can
+        // draft. Its registry is the only one that carries plan_replace_draft.
+        let planning = base.get("plan_replace_draft").is_some();
+        let hidden = move |name: &str| {
+            is_discoverable(name)
+                && !(planning && (name.starts_with("plan_") || name == "question"))
+        };
+        let available: Vec<_> = base.names().filter(|name| hidden(name)).collect();
         if available.is_empty() || base.get(DISCOVERY_NAME).is_some() {
             return Ok((base.clone(), base));
         }
@@ -73,9 +81,8 @@ impl ToolDiscovery {
             enabled: self.enabled.clone(),
         }))?;
         let selection = enabled.clone();
-        let advertised = Arc::new(
-            dispatch.filtered(move |name| !is_discoverable(name) || selection.contains(name)),
-        );
+        let advertised =
+            Arc::new(dispatch.filtered(move |name| !hidden(name) || selection.contains(name)));
         self.projection = Some(DiscoveryProjection {
             base: key,
             enabled,

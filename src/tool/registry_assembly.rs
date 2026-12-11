@@ -935,6 +935,18 @@ mod tests {
             episode_store: None,
         });
 
+        // The planning persona drives the canvas through question and the
+        // plan_* tools, so discovery must never hide them there.
+        let (_, advertised) = crate::tool::discovery::ToolDiscovery::default()
+            .project(planning.clone())
+            .unwrap();
+        for name in ["question", "plan_replace_draft", "plan_tasks"] {
+            assert!(
+                advertised.get(name).is_some(),
+                "planning must advertise {name} up front"
+            );
+        }
+
         let websearch_configured = coding.get("websearch").is_some();
         const TOOL_SCHEMA_TOKEN_BUDGET: usize = 1_500;
         let estimator = crate::provider::PromptEstimator::for_tests(
