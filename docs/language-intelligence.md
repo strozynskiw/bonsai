@@ -8,7 +8,8 @@ installed), and **web research** for everything outside the repository.
 
 Grammars for **Rust, TypeScript/TSX, JavaScript/JSX, Python, and Go** are
 compiled into the binary — no network, no server. They power
-`symbol_search`, `read_symbol`, and the startup repository map.
+`symbol_search` and `read_symbol` (planning agent and subagents; the coding
+agent uses `grep` and `read`) and the startup repository map.
 
 What the extractors index per language: functions, methods, structs/classes,
 enums, traits/interfaces, impls, modules, type aliases, constants and
@@ -34,8 +35,8 @@ turn; headless builds it eagerly. Smol mode omits it.
 
 ## Language servers
 
-The `diagnostics` tool and the automatic post-edit diagnostics use a managed
-server when its command is installed:
+Automatic post-edit diagnostics use a managed server when its command is
+installed:
 
 | Language | Server | Install | Override |
 | --- | --- | --- | --- |
@@ -50,17 +51,16 @@ Mechanics:
   root found by walking up to the nearest manifest (`Cargo.toml`,
   `tsconfig.json`/`package.json`, `pyproject.toml`/…, `go.mod`/`go.work`).
   Documents sync incrementally and only when content changed.
-- If a server is absent, `diagnostics` returns one setup hint and the
-  tree-sitter/grep path stays available — nothing degrades silently.
+- If a server is absent, edits proceed without post-edit diagnostics; the
+  agent checks its work by running the project's own build or tests.
 - There are no LSP navigation tools. `definition`, `references`, `hover`,
   `workspace_symbol` and `rename_symbol` were removed in 0.7: across 222
   sessions they were called 9 times in total, while models navigated with
   `grep`, `symbol_search`, `read_symbol` and `read_region`. Dropping them
   removes five schemas from every prompt.
-- **`diagnostics`** runs the project's checker: with a `path` it uses the
-  file's language server (pull diagnostics, falling back to pushed ones);
-  pathless Rust runs `cargo check` through the normal authorization and
-  sandbox path.
+- There is no `diagnostics` tool. It was removed in the harness
+  simplification (#265); the agent runs `cargo check`, `tsc`, `pytest` and
+  the like through `bash`, and `/lsp restart <path>` restarts a server.
 - **Automatic post-edit diagnostics** (Rust): each mutation batch snapshots
   the error baseline and, after the edits, any *new* errors are injected as
   an `[Automatic diagnostics after edits]` note — framed as tool data, not
@@ -123,6 +123,6 @@ The execution side of "run, debug, verify":
 | Tree-sitter extractors | `src/symbol/` |
 | Repository map | `src/tool/repo_map.rs` |
 | LSP hub, clients, specs | `src/lsp/` |
-| LSP tools & diagnostics | `src/tool/lsp.rs`, `src/tool/diagnostics.rs` |
+| Post-edit diagnostics | `src/agent/run_loop/verification.rs` |
 | Web tools | `src/tool/webfetch.rs`, `src/tool/websearch.rs` |
 | Background tasks & PTYs | `src/background.rs`, `src/terminal/` |

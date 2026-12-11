@@ -157,9 +157,11 @@ tracking, byte-identical disabled tool arrays, no persistence).
 
 `/smol` (or the Context row in `/settings`) switches to a compact profile
 for small models: lower compaction thresholds and reserve, a reduced system
-prompt (bash/terminal/todowrite/set_session_title tools), no repo map or
-built-in skill/subagent/memory indices, 2 KiB steering cap, deterministic
-compaction summaries only, and memory recall off.
+prompt (read/write/edit/bash/terminal/todowrite/set_session_title tools),
+no repo map or built-in skill/subagent/memory indices, 2 KiB steering cap,
+deterministic compaction summaries only, and memory recall off.
+`BONSAI_SMOL=on|off` overrides the saved choice for one process, which is
+how headless runs and evals select it.
 
 ## `/ctx`
 

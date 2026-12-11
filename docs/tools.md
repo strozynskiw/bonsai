@@ -47,7 +47,8 @@ Path conflicts are detected by prefix overlap, not exact match. Any call with
 unparseable arguments, an unknown name, or a matching blocking `PreToolUse`
 hook is serialized defensively.
 
-**Registries.** Four tool registries exist: **coding** (full set),
+**Registries.** Four tool registries exist: **coding** (core set up front,
+optional tools through `discover_tools`),
 **planning** (read-only + plan canvas), **smol** (minimal set for cheap
 side-model turns), and per-run **subagent** registries (built-in subagents
 get the read-only core; custom subagents may be granted more — see
