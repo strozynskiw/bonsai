@@ -1472,11 +1472,19 @@ fn user_content_part_children(
                 .and_then(|value| value.get("detail"))
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("auto");
+            // Count an inline image the way the prompt estimator does: as a
+            // placeholder, not its base64 payload. Tokenizing a megabyte data
+            // URL overstates the cost and stalls every report built mid-run.
+            let shown = if image_url.starts_with("data:") {
+                "[image]"
+            } else {
+                image_url
+            };
             let text = format!(
                 "image_url bytes: {}\ndetail: {}\n{}",
                 image_url.len(),
                 detail,
-                image_url
+                shown
             );
             children.push(
                 ctx.leaf(

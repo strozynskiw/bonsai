@@ -2474,6 +2474,51 @@ async fn context_report_ledger_splits_chat_text_mentions_and_image_parts() {
 }
 
 #[tokio::test]
+async fn context_report_counts_inline_images_as_placeholders_not_base64() {
+    let fixture = TestFixture::new();
+    let mut agent = Agent::new(
+        MockProvider::empty(),
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    // A ~1.4 MB data URL: tokenizing it made every report take seconds.
+    let payload = "A".repeat(1_400_000);
+    let message: ChatCompletionRequestMessage = serde_json::from_value(serde_json::json!({
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "look"},
+            {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{payload}")}},
+        ],
+    }))
+    .unwrap();
+    agent.messages.push(message);
+
+    let started = std::time::Instant::now();
+    let report = agent.context_report();
+    let image = find_context_node(
+        &report.ledger,
+        ContextNodeKind::Attachment,
+        "Image attachment",
+    )
+    .expect("image part should be an attachment leaf");
+    assert!(
+        image.tokens < 100,
+        "image counted as {} tokens",
+        image.tokens
+    );
+    assert!(!image.preview.contains("AAAAAAAA"));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "report took {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
 async fn context_report_ledger_splits_tool_inputs_and_structured_outputs() {
     let fixture = TestFixture::new();
     let mut agent = Agent::new(
