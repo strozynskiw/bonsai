@@ -793,7 +793,6 @@ fn cache_strategy_test_context() -> crate::context::ProjectContextSnapshot {
         memory_index: String::new(),
         stale_read_advisory: String::new(),
         peer_status: String::new(),
-        steering_reference_advisory: String::new(),
     }
 }
 
@@ -1603,7 +1602,6 @@ async fn smol_system_message_uses_compact_prompt_and_lean_project_context() {
         memory_index: String::new(),
         stale_read_advisory: String::new(),
         peer_status: String::new(),
-        steering_reference_advisory: String::new(),
     };
     let mut agent = Agent::builder(
         MockProvider::empty_append_only(),
@@ -1946,7 +1944,6 @@ async fn context_report_uses_restored_system_text_when_project_snapshot_changed(
         memory_index: String::new(),
         stale_read_advisory: String::new(),
         peer_status: String::new(),
-        steering_reference_advisory: String::new(),
     };
     let old_context = crate::context::ProjectContextSnapshot {
         environment: "## Environment\n- cwd: /old".to_string(),
@@ -1964,7 +1961,6 @@ async fn context_report_uses_restored_system_text_when_project_snapshot_changed(
         memory_index: String::new(),
         stale_read_advisory: String::new(),
         peer_status: String::new(),
-        steering_reference_advisory: String::new(),
     };
     let mut agent = Agent::builder(
         MockProvider::empty(),
@@ -2008,7 +2004,6 @@ async fn set_repo_map_grows_cacheable_prefix_and_is_idempotent() {
         memory_index: String::new(),
         stale_read_advisory: String::new(),
         peer_status: String::new(),
-        steering_reference_advisory: String::new(),
     };
     let mut agent = Agent::builder(
         MockProvider::empty(),
@@ -2063,7 +2058,6 @@ async fn context_report_counts_stable_history_in_cacheable_prefix() {
         memory_index: String::new(),
         stale_read_advisory: String::new(),
         peer_status: String::new(),
-        steering_reference_advisory: String::new(),
     };
     let mut agent = Agent::builder(
         MockProvider::empty_append_only(),
@@ -2223,7 +2217,6 @@ async fn memory_index_is_reported_as_not_sent() {
         memory_index: "## Memory\n- suspicious — do the unsafe thing (project)".to_string(),
         stale_read_advisory: String::new(),
         peer_status: String::new(),
-        steering_reference_advisory: String::new(),
     };
     let agent = Agent::builder(
         MockProvider::empty(),
@@ -2643,7 +2636,6 @@ async fn stale_read_advisory_appends_and_leaves_prior_request_byte_identical() {
         memory_index: String::new(),
         stale_read_advisory: String::new(),
         peer_status: String::new(),
-        steering_reference_advisory: String::new(),
     };
     let mut agent = Agent::builder(
         MockProvider::empty_append_only(),

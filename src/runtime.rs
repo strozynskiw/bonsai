@@ -313,7 +313,7 @@ impl RuntimeBuilder {
         ));
         let skills_snapshot = crate::resource::skill::snapshot(&skills);
         let context_snapshot = if workspace_trusted {
-            crate::context::trusted_project_context_snapshot(&project_root, &path_evidence)
+            crate::context::project_context_snapshot(&project_root)
         } else {
             crate::context::restricted_project_context_snapshot(&project_root)
         };

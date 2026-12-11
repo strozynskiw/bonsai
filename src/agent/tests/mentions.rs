@@ -299,7 +299,6 @@ async fn live_mention_read_evidence_surfaces_stale_advisory_without_rewriting_hi
         memory_index: String::new(),
         stale_read_advisory: String::new(),
         peer_status: String::new(),
-        steering_reference_advisory: String::new(),
     };
     let mut agent = Agent::builder(
         Box::new(provider),
@@ -372,7 +371,6 @@ async fn live_mention_read_evidence_rebaselines_after_agent_mutation() {
         memory_index: String::new(),
         stale_read_advisory: String::new(),
         peer_status: String::new(),
-        steering_reference_advisory: String::new(),
     };
     let mut agent = Agent::builder(
         Box::new(provider),

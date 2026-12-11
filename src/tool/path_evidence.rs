@@ -126,10 +126,6 @@ impl PathEvidence {
         self.inner.git_inspection == GitInspection::Enabled
     }
 
-    pub(crate) fn canonical_root(&self) -> &Path {
-        &self.inner.canonical_root
-    }
-
     pub(crate) fn is_for_root(&self, project_root: &Path) -> bool {
         project_root.canonicalize().is_ok_and(|root| {
             root == self.inner.canonical_root
@@ -222,12 +218,6 @@ impl PathEvidence {
         };
         self.entries().insert(relative, entry);
         Some(evidence)
-    }
-
-    pub(crate) fn forget(&self, raw_path: &str) {
-        if let Some((relative, _)) = self.normalized_target(raw_path) {
-            self.remove(&relative);
-        }
     }
 
     fn normalized_target(&self, raw_path: &str) -> Option<(PathBuf, PathBuf)> {
@@ -502,7 +492,7 @@ mod tests {
     }
 
     fn miss(cache: &PathEvidence, path: &str) {
-        let error = std::fs::canonicalize(cache.canonical_root().join(path)).unwrap_err();
+        let error = std::fs::canonicalize(cache.inner.canonical_root.join(path)).unwrap_err();
         cache.record_missing(path, String::new(), &error).unwrap();
     }
 

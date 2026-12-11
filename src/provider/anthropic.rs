@@ -4295,7 +4295,6 @@ mod tests {
             memory_index: String::new(),
             stale_read_advisory: String::new(),
             peer_status: String::new(),
-            steering_reference_advisory: String::new(),
         };
         assert!(
             snapshot
