@@ -125,6 +125,19 @@ impl Storage {
             .and_then(|metadata_json| serde_json::from_str(&metadata_json).ok()))
     }
 
+    /// Session header plus its durable transcript, for transcript export.
+    /// `None` when the session does not exist.
+    pub(crate) async fn load_session_export(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Option<(SessionSummary, Vec<TranscriptItem>)>> {
+        let Some(summary) = self.session_summary(session_id).await? else {
+            return Ok(None);
+        };
+        let transcript = self.load_transcript_items(session_id).await?;
+        Ok(Some((summary, transcript)))
+    }
+
     pub(super) async fn load_transcript_items(
         &self,
         session_id: SessionId,

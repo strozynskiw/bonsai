@@ -557,6 +557,8 @@ pub(in crate::tui::run) enum PersistenceCommand<'a> {
     /// library record.
     NewPlan,
     ExportPlan(&'a str),
+    /// `/export session [path] [--json] [--reasoning]`.
+    ExportSession(&'a str),
     Plans,
     Sessions,
     DiagnosticSessions,
@@ -619,7 +621,12 @@ pub(in crate::tui::run) fn persistence_command(input: &str) -> Option<Persistenc
         "/save" => Some(PersistenceCommand::SavePlan),
         "/discard" => Some(PersistenceCommand::DiscardPlan),
         "/new-plan" => Some(PersistenceCommand::NewPlan),
-        "/export" => Some(PersistenceCommand::ExportPlan(arg)),
+        "/export" => Some(match arg.strip_prefix("session") {
+            Some(rest) if rest.is_empty() || rest.starts_with(char::is_whitespace) => {
+                PersistenceCommand::ExportSession(rest.trim())
+            }
+            _ => PersistenceCommand::ExportPlan(arg),
+        }),
         "/plans" => Some(PersistenceCommand::Plans),
         "/sessions" if arg == "all" => Some(PersistenceCommand::DiagnosticSessions),
         "/sessions" => Some(PersistenceCommand::Sessions),
@@ -653,6 +660,40 @@ pub(in crate::tui::run) async fn apply_persistence_command(
                 app.project_root.clone()
             };
             export_current_plan(app, &workspace_root, path).await?;
+        }
+        PersistenceCommand::ExportSession(args) => {
+            let request = crate::session_export::TuiExportRequest::parse(args)?;
+            let workspace_root = if app.project_root.as_os_str().is_empty() {
+                deps.project_root.to_path_buf()
+            } else {
+                app.project_root.clone()
+            };
+            let session_id = *state.current_session_id;
+            // Export reads storage so the TUI and `bonsai export` render the
+            // same rows; flush first so the file includes the latest turn.
+            persist_changed_snapshots(
+                deps.storage,
+                session_id,
+                app,
+                deps.agent.clone(),
+                state.signatures,
+            )
+            .await;
+            let format = request.resolved_format();
+            let raw_path = request
+                .path
+                .clone()
+                .unwrap_or_else(|| crate::session_export::default_file_name(session_id, format));
+            let target =
+                crate::session_export::prepare_workdir_target(&workspace_root, &raw_path).await?;
+            let text = crate::session_export::export_session(
+                deps.storage,
+                session_id,
+                crate::session_export::ExportOptions::local(format, request.reasoning),
+            )
+            .await?;
+            crate::session_export::write_new_file(&target, &text).await?;
+            push_transient_notice(app, &format!("Exported session to {raw_path}."));
         }
         PersistenceCommand::Plans => {
             let plans = deps

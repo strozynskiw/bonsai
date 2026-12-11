@@ -110,7 +110,7 @@ their explicit approval requirements.
 | `/continue` | — | resume phased plan implementation from the next pending phase | no |
 | `/save`, `/discard`, `/new-plan` | — | save / discard / reset the plan canvas | no |
 | `/plans` | — | saved-plans picker | no |
-| `/export` | `<path>` | export the plan to a file | no |
+| `/export` | `<path>` \| `session [path] [--json] [--reasoning]` | export the plan to a file; `session` writes the redacted transcript (default `bonsai-session-<id>.md`, `.json` path or `--json` for JSON, same output as `bonsai export`) | no |
 | `/review` | — | read-only review of pending changes (scope picker: uncommitted / last commit / branch) | no |
 | `/security-review` | — | read-only security audit of uncommitted changes | no |
 | `/test`, `/build` | — | run the [verification profiles](configuration.md#verification) | yes (`bonsai -p /test`) |

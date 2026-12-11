@@ -108,6 +108,10 @@ Manual backup/rollback procedure: [Compatibility](compatibility.md).
    every section is redacted and reviewable, and raw prompts, code and
    credentials are never included. `--include-log` adds a short, redacted
    session-log tail.
+1. `bonsai export <session-id> [--format md|json] [--reasoning] [--output <path>]`
+   (or `/export session` in the TUI) writes a redacted transcript of the
+   session — prompts, replies, tool calls with trimmed results, diffs and the
+   completion report — to share without screenshots.
 2. `/config validate` output if config-related.
 3. The `$BONSAI_HOME/logs/` file covering the session.
 4. For provider issues: provider id, model, and whether `--online` doctor

@@ -375,9 +375,9 @@ pub(crate) const COMMANDS: &[CommandMetadata] = &[
     },
     CommandMetadata {
         name: "/export",
-        description: "Export the current plan to a file",
-        usage_hint: Some("<path>"),
-        surface: tui_only("Plan commands are a TUI feature."),
+        description: "Export the current plan, or the session transcript, to a file",
+        usage_hint: Some("<path> | session [path] [--json] [--reasoning]"),
+        surface: tui_only("Plan and session exports are a TUI feature; use `bonsai export`."),
     },
     CommandMetadata {
         name: "/plans",

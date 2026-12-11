@@ -1933,10 +1933,16 @@ fn command_metadata_builds_completion_preview() {
         command_completion_preview("/wizard").as_deref(),
         Some("Alias for /providers add (create or edit a custom provider) [<provider-id>]")
     );
-    assert_eq!(command_usage_hint("/export"), Some("<path>"));
+    assert_eq!(
+        command_usage_hint("/export"),
+        Some("<path> | session [path] [--json] [--reasoning]")
+    );
     assert_eq!(
         command_completion_preview("/export").as_deref(),
-        Some("Export the current plan to a file [<path>]")
+        Some(
+            "Export the current plan, or the session transcript, to a file \
+             [<path> | session [path] [--json] [--reasoning]]"
+        )
     );
 }
 

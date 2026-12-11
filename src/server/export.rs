@@ -1,15 +1,10 @@
 //! `GET /sessions/{id}/export`: a whole transcript as one file to share or
-//! keep outside bonsai. Markdown is for reading; JSON carries the transcript
-//! entries with retained inspection evidence (ordinary API pages omit sections).
+//! keep outside bonsai. The rendering is shared with `bonsai export` and
+//! `/export session` in [`crate::session_export`]; this module owns only the
+//! HTTP side (query parsing, content type, file name).
 
-use serde_json::{Value, json};
-
-use crate::protocol::{CommandOutputKind, ToolActivity, ToolStatus, TranscriptItem};
+use crate::protocol::TranscriptItem;
 use crate::storage::SessionSummary;
-
-/// Lines of a tool's result kept in the Markdown export; the JSON export
-/// keeps everything.
-const RESULT_LINES: usize = 40;
 
 /// The file formats `?format=` accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,201 +49,49 @@ impl Format {
     }
 }
 
-fn title(summary: &SessionSummary) -> Option<&str> {
-    Some(summary.summary.trim()).filter(|t| !t.is_empty())
+impl From<Format> for crate::session_export::ExportFormat {
+    fn from(format: Format) -> Self {
+        match format {
+            Format::Markdown => Self::Markdown,
+            Format::Json => Self::Json,
+        }
+    }
 }
 
-/// The JSON export: the session's header fields and every transcript entry.
-pub(crate) fn json(summary: &SessionSummary, transcript: &[TranscriptItem]) -> Value {
-    json!({
-        "session_id": summary.id.as_i64(),
-        "title": title(summary),
-        "provider_id": summary.provider_id,
-        "model": summary.model,
-        "updated_at_ms": summary.updated_at_ms,
-        "usage": {
-            "prompt_tokens": summary.prompt_token_count,
-            "completion_tokens": summary.completion_token_count,
-            "cost_micros": crate::storage::decode_cost_micros(summary.cost_micros),
+/// Render the download. Browser clients get reasoning (as before) but never
+/// internal error diagnostics, and every export is redacted.
+pub(crate) fn render(
+    format: Format,
+    summary: &SessionSummary,
+    transcript: &[TranscriptItem],
+) -> String {
+    crate::session_export::render(
+        summary,
+        transcript,
+        crate::session_export::ExportOptions {
+            format: format.into(),
+            reasoning: crate::session_export::ReasoningInclusion::Include,
+            diagnostics: crate::session_export::DiagnosticsInclusion::Omit,
         },
-        "transcript": transcript.iter().map(super::contract::without_error_diagnostics).collect::<Vec<_>>(),
-    })
-}
-
-/// The Markdown export: one `##` heading per turn, tool calls as list items
-/// with their results trimmed, and the run's completion report.
-pub(crate) fn markdown(summary: &SessionSummary, transcript: &[TranscriptItem]) -> String {
-    let session = summary.id.as_i64();
-    let mut out = String::new();
-    match title(summary) {
-        Some(title) => out.push_str(&format!("# {}\n\n", one_line(title))),
-        None => out.push_str(&format!("# Session {session}\n\n")),
-    }
-    out.push_str(&format!("- Session: {session}\n"));
-    out.push_str(&format!(
-        "- Model: {}/{}\n",
-        summary.provider_id, summary.model
-    ));
-    if let Some(cost) = crate::storage::decode_cost_micros(summary.cost_micros) {
-        out.push_str(&format!("- Cost: ${:.4}\n", cost as f64 / 1_000_000.0));
-    }
-    out.push_str(&format!(
-        "- Tokens: {} in, {} out\n",
-        summary.prompt_token_count, summary.completion_token_count
-    ));
-
-    // Consecutive tool calls share one heading.
-    let mut in_tools = false;
-    for item in transcript {
-        let projected = super::contract::without_error_diagnostics(item);
-        let item = projected.as_ref();
-        let tools = matches!(
-            item,
-            TranscriptItem::ToolActivity(_) | TranscriptItem::ExecutionGroup(_)
-        );
-        if tools && !in_tools {
-            out.push_str("\n### Tools\n\n");
-        }
-        in_tools = tools;
-        match item {
-            TranscriptItem::UserMessage { text } => section(&mut out, "You", text),
-            TranscriptItem::UserImageMessage { text, images } => section(
-                &mut out,
-                "You",
-                &crate::protocol::image_message_text(text, images),
-            ),
-            TranscriptItem::FollowUpMessage(message) => section(
-                &mut out,
-                &format!("You · {}", message.state.label()),
-                &crate::protocol::image_message_text(&message.text, &message.images),
-            ),
-            TranscriptItem::AssistantMessage { text } => section(&mut out, "Assistant", text),
-            TranscriptItem::ReasoningSummary { text } => {
-                out.push('\n');
-                quote(&mut out, &format!("Reasoning: {text}"));
-            }
-            TranscriptItem::ToolActivity(tool) => tool_item(&mut out, tool),
-            TranscriptItem::ExecutionGroup(group) => {
-                group
-                    .tools
-                    .iter()
-                    .for_each(|tool| tool_item(&mut out, tool));
-            }
-            TranscriptItem::CommandOutput { kind, text } => {
-                let label = match kind {
-                    CommandOutputKind::Error => "Error",
-                    CommandOutputKind::Status | CommandOutputKind::CompactionStatus => "Note",
-                };
-                out.push('\n');
-                quote(&mut out, &format!("{label}: {text}"));
-            }
-            TranscriptItem::CompletionReport(report) => {
-                out.push_str("\n### Result\n\n");
-                fenced(&mut out, "", &report.render_compact());
-            }
-            TranscriptItem::Error { error } => {
-                out.push('\n');
-                quote(
-                    &mut out,
-                    &format!("Error: {}\n\n{}", error.title, error.detail),
-                );
-            }
-            TranscriptItem::Edit { text } => {
-                out.push('\n');
-                fenced(&mut out, "", text);
-            }
-            TranscriptItem::TodoUpdate { text } => section(&mut out, "Todos", text),
-            TranscriptItem::WorkLog { text } => {
-                out.push('\n');
-                quote(&mut out, text);
-            }
-            TranscriptItem::PeerMessage {
-                session_id,
-                outgoing,
-                text,
-                ..
-            } => {
-                let heading = if *outgoing {
-                    format!("To session {session_id}")
-                } else {
-                    format!("From session {session_id}")
-                };
-                section(&mut out, &heading, text);
-            }
-            // Never delivered, so not part of the conversation.
-            TranscriptItem::QueuedUserMessage { .. } => {}
-        }
-    }
-    out
-}
-
-fn section(out: &mut String, heading: &str, text: &str) {
-    out.push_str(&format!("\n## {heading}\n\n{}\n", text.trim_end()));
-}
-
-fn quote(out: &mut String, text: &str) {
-    for line in text.trim_end().lines() {
-        if line.is_empty() {
-            out.push_str(">\n");
-        } else {
-            out.push_str(&format!("> {line}\n"));
-        }
-    }
-}
-
-/// A fenced block whose fence is longer than any backtick run inside it.
-fn fenced(out: &mut String, info: &str, text: &str) {
-    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    let fence = "`".repeat(longest.max(2) + 1);
-    out.push_str(&format!("{fence}{info}\n{}\n{fence}\n", text.trim_end()));
-}
-
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn tool_item(out: &mut String, tool: &ToolActivity) {
-    let status = match tool.status {
-        ToolStatus::Succeeded => "",
-        ToolStatus::Running => " — running",
-        ToolStatus::Failed => " — failed",
-        ToolStatus::Interrupted => " — interrupted",
-    };
-    let arguments = one_line(&tool.arguments);
-    let arguments = if arguments.chars().count() > 120 {
-        format!("{}…", arguments.chars().take(120).collect::<String>())
-    } else {
-        arguments
-    };
-    out.push_str(&format!("- **{}**{status}", tool.name));
-    if !arguments.is_empty() && arguments != "{}" {
-        out.push_str(&format!(" `{}`", arguments.replace('`', "'")));
-    }
-    out.push('\n');
-    let Some(result) = tool.result.as_deref().filter(|r| !r.trim().is_empty()) else {
-        return;
-    };
-    let lines: Vec<&str> = result.trim_end().lines().collect();
-    let mut kept = lines
-        .iter()
-        .take(RESULT_LINES)
-        .copied()
-        .collect::<Vec<_>>()
-        .join("\n");
-    if lines.len() > RESULT_LINES {
-        kept.push_str(&format!("\n… {} more lines", lines.len() - RESULT_LINES));
-    }
-    let mut block = String::new();
-    fenced(&mut block, "", &kept);
-    for line in block.lines() {
-        out.push_str(&format!("  {line}\n"));
-    }
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{ExecutionGroup, ToolCallTiming, TranscriptError};
+    use crate::protocol::{
+        CommandOutputKind, ExecutionGroup, ToolActivity, ToolCallTiming, ToolStatus,
+        TranscriptError,
+    };
+    use serde_json::{Value, json};
+
+    fn markdown(summary: &SessionSummary, transcript: &[TranscriptItem]) -> String {
+        render(Format::Markdown, summary, transcript)
+    }
+
+    fn json(summary: &SessionSummary, transcript: &[TranscriptItem]) -> Value {
+        serde_json::from_str(&render(Format::Json, summary, transcript)).unwrap()
+    }
 
     fn summary(title: &str) -> SessionSummary {
         SessionSummary {

@@ -10545,3 +10545,75 @@ fn background_output_is_sanitized_before_transcript_capture() {
     assert!(!captured.contains(&token[12..]));
     assert!(captured.contains("[REDACTED:GitHub token]"));
 }
+
+#[tokio::test]
+async fn export_session_command_flushes_and_matches_the_cli_render() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let storage = Storage::open_at(temp_dir.path().join("bonsai.db"))
+        .await
+        .unwrap();
+    let current_session_id = storage
+        .start_session(
+            temp_dir.path(),
+            "codex",
+            "test-model",
+            crate::provider::ReasoningSelection::default(),
+        )
+        .await
+        .unwrap();
+    let mut current_session_id_mut = current_session_id;
+    let mut signatures = PersistedSnapshotSignatures::default();
+    let mut state = PersistenceCommandState {
+        current_session_id: &mut current_session_id_mut,
+        signatures: &mut signatures,
+    };
+    let mut app = app();
+    app.transcript.push(TranscriptItem::UserMessage {
+        text: "deploy with AKIAIOSFODNN7EXAMPLE".to_string(),
+    });
+    app.transcript.push(TranscriptItem::AssistantMessage {
+        text: "Deployed.".to_string(),
+    });
+
+    let command = persistence_command("/export session exports/run.md").unwrap();
+    assert_eq!(command, PersistenceCommand::ExportSession("exports/run.md"));
+    assert_eq!(
+        persistence_command("/export sessions.md"),
+        Some(PersistenceCommand::ExportPlan("sessions.md"))
+    );
+    apply_persistence_command(
+        command,
+        &mut app,
+        PersistenceCommandDeps {
+            storage: &storage,
+            agent: test_agent(Box::new(CompleteProvider)),
+            memory: None,
+            session_store: Arc::new(Mutex::new(SessionStore::default())),
+            registry: Arc::new(ProviderRegistry::default_registry()),
+            model_catalog: test_model_catalog(),
+            todo_store: Arc::new(Mutex::new(crate::todo::TodoStore::new())),
+            plan_store: Arc::new(Mutex::new(crate::plan::PlanDoc::default())),
+            project_root: temp_dir.path(),
+            active_session_id: Arc::new(Mutex::new(Some(current_session_id))),
+        },
+        &mut state,
+    )
+    .await
+    .unwrap();
+
+    let written = std::fs::read_to_string(temp_dir.path().join("exports/run.md")).unwrap();
+    // The un-flushed turn reached storage before the export read it.
+    assert!(written.contains("deploy with [REDACTED:AWS access key]"));
+    assert!(written.contains("Deployed."));
+    let cli = crate::session_export::export_session(
+        &storage,
+        current_session_id,
+        crate::session_export::ExportOptions::local(
+            crate::session_export::ExportFormat::Markdown,
+            crate::session_export::ReasoningInclusion::Omit,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(written, cli);
+}

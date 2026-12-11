@@ -2152,10 +2152,7 @@ async fn export(
                 .transcript
         }
     };
-    let body = match format {
-        Format::Markdown => super::export::markdown(summary, &transcript),
-        Format::Json => super::export::json(summary, &transcript).to_string(),
-    };
+    let body = super::export::render(format, summary, &transcript);
     let disposition = format!(
         "attachment; filename=\"{}\"",
         format.file_name(sid.as_i64())

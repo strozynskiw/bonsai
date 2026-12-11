@@ -55,6 +55,10 @@ pub(crate) enum CliMode {
     Recovery {
         command: RecoveryCommand,
     },
+    /// `bonsai export <id>` — write a redacted session transcript.
+    Export {
+        command: crate::session_export::ExportCommand,
+    },
     Completions {
         shell: CompletionShell,
     },
@@ -225,6 +229,16 @@ pub(crate) fn parse_cli_args(args: &[String]) -> anyhow::Result<CliMode> {
         return Ok(CliMode::Bug {
             description,
             include_log,
+        });
+    }
+
+    if args.get(1).is_some_and(|arg| arg == "export") {
+        let export_args = args.get(2..).unwrap_or_default();
+        if matches!(export_args, [flag] if matches!(flag.as_str(), "--help" | "-h")) {
+            return Ok(CliMode::Help);
+        }
+        return Ok(CliMode::Export {
+            command: crate::session_export::ExportCommand::parse(export_args)?,
         });
     }
 
@@ -1155,6 +1169,7 @@ Usage:
   bonsai doctor [--json] [--online | --gc]
   bonsai update [--check]
   bonsai bug --description <text> [--include-log]
+  bonsai export <session-id> [--format md|json] [--reasoning] [--output <path>]
   bonsai recovery list|inspect <id>|diff <id> [--stat] [--path <file>]...|merge <id>|keep <id> [branch]|discard <id>
   bonsai completions bash|zsh|fish
   bonsai serve [--bind <addr>] [--tls-cert <pem> --tls-key <pem>] [--allow-host <host>] [--allow-origin <origin>] [--allow-remote] [--agents <1-8>]

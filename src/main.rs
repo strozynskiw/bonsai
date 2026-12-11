@@ -52,6 +52,7 @@ mod self_review;
 mod server;
 mod session;
 mod session_activity;
+mod session_export;
 mod session_persist;
 mod smol;
 mod startup;
@@ -211,6 +212,35 @@ fn main() -> anyhow::Result<()> {
             logging::init_tracing();
             match block_on_with_shutdown(recovery::execute(command))? {
                 Ok(()) => Ok(()),
+                Err(err) => {
+                    eprintln!("{err:#}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        CliMode::Export { command } => {
+            logging::init_headless_tracing();
+            match block_on_with_shutdown(session_export::run_cli(command))? {
+                Ok(written) => {
+                    match written {
+                        session_export::CliOutput::Stdout(text) => {
+                            use std::io::Write as _;
+                            let mut stdout = std::io::stdout().lock();
+                            // A closed pipe (`| head`) is the reader's choice, not an error.
+                            if let Err(err) = stdout
+                                .write_all(text.as_bytes())
+                                .and_then(|()| stdout.flush())
+                                && err.kind() != std::io::ErrorKind::BrokenPipe
+                            {
+                                return Err(err.into());
+                            }
+                        }
+                        session_export::CliOutput::File(path) => {
+                            println!("Exported session to {}", path.display());
+                        }
+                    }
+                    Ok(())
+                }
                 Err(err) => {
                     eprintln!("{err:#}");
                     std::process::exit(1);
