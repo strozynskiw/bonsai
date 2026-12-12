@@ -549,7 +549,7 @@ export function createWorkspace({ state, dom, $ }) {
         canGoHome: state.settings || state.library,
       },
       {
-        toggleFocus, stop: () => chat.stop(run), inbox: () => openInbox(1),
+        toggleFocus, find: () => chat.focusConsole(chat.find), stop: () => chat.stop(run), inbox: () => openInbox(1),
         review: () => views.openReview(null),
         rewind: chat.openRewind,
         fork: chat.openFork,
@@ -621,6 +621,12 @@ export function createWorkspace({ state, dom, $ }) {
         return;
       }
       if (palette.isOpen || dom.confirm.open || panels.isOpen) return;
+      if (state.session && !state.reviewing && !state.planning && !state.library && !state.settings &&
+          (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        chat.find();
+        return;
+      }
       if (panels.state.canFocus && e.key === '\\' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
         e.preventDefault();
         if (!e.repeat) toggleFocus();

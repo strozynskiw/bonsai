@@ -301,6 +301,13 @@ the top. You can also use **Show earlier messages** or retry a failed page
 there. New replies wait below while you read. Select **Jump to latest** to
 follow the conversation again.
 
+Choose **Find in chat** or press **⌘F** on macOS or **Ctrl+F** on Linux.
+Search starts with the latest match in loaded messages, code and edit
+previews. Turn on **Tool output** to include retained logs and file reads.
+Use **Load earlier** to include another page of the conversation. **Enter**
+moves to the next match, **Shift+Enter** goes back and **Esc** closes
+search. Searches stay in this window and never go to the agent.
+
 Choose **Copy code** on a code block to copy just the snippet, including
 indentation. If the browser blocks clipboard access, Bonsai selects the
 code so you can press **⌘C** or **Ctrl+C**. On phones, long lines wrap

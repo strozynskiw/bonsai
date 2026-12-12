@@ -1,0 +1,182 @@
+// Find reads the rendered chat only. Do not fetch inspections, images, or
+// additional history just because the user typed a query.
+import { prepareSearch } from './view.js';
+
+const CHAT = '.user .body, .review-request .open-review, .assistant .md :is(p,li,h1,h2,h3,h4,h5,h6,pre,td,th), .edit-head .path, .edit-preview-row, .run-error-message';
+const TOOLS = '.tool:not(.activity-card) > pre, .command-overflow pre, .context-content, .tool:not(.activity-card, :has(> .command-line)) > summary .subject';
+const LIMIT = 5000;
+
+// Keep offsets in the original UTF-16 text for DOM ranges. Treat the query
+// literally, including punctuation in identifiers, paths and regexes.
+export function findMatches(blocks, query) {
+  const hits = [];
+  if (!query) return hits;
+  const pattern = new RegExp(query.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&'), 'giu');
+  for (const block of blocks) {
+    for (const match of block.textContent.matchAll(pattern)) {
+      hits.push({ block, start: match.index, end: match.index + match[0].length });
+      if (hits.length > LIMIT) return hits;
+    }
+  }
+  return hits;
+}
+
+function matchRange({ block, start, end }) {
+  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (start >= 0 && start < node.length) range.setStart(node, start);
+    if (end <= node.length) {
+      range.setEnd(node, end);
+      return range;
+    }
+    start -= node.length;
+    end -= node.length;
+  }
+}
+
+export function chatFind({ $, state, dom, schedule, loadEarlier }) {
+  const bar = $('chat-find');
+  const field = $('find-text');
+  const tools = $('find-tools');
+  const count = $('find-count');
+  const prev = $('find-prev');
+  const next = $('find-next');
+  const earlier = $('find-earlier');
+  const trigger = $('find-open');
+  let session, origin, timer, hits = [], index = -1;
+  const observer = new MutationObserver(() => {
+    if (!timer && field.value) timer = setTimeout(() => refresh(false), 150);
+  });
+
+  function clearMark() {
+    hits[index]?.block.classList.remove('find-active');
+    globalThis.CSS?.highlights?.delete('chat-match');
+  }
+
+  function show(position, scroll) {
+    clearMark();
+    index = position;
+    const hit = hits[index];
+    const capped = hits.length > LIMIT;
+    count.textContent = !field.value ? '' : capped ? 'Too many matches. Keep typing.' : hit ? `${index + 1} of ${hits.length}` : 'No matches';
+    prev.disabled = next.disabled = !hit;
+    if (!hit) return;
+    const range = matchRange(hit);
+    if (range && globalThis.CSS?.highlights && globalThis.Highlight) {
+      CSS.highlights.set('chat-match', new Highlight(range));
+    } else hit.block.classList.add('find-active');
+    if (!scroll) return;
+    state.followTail = false;
+    for (let node = hit.block.parentElement; node && node !== dom.transcript; node = node.parentElement) {
+      if (node.tagName === 'DETAILS') node.open = true;
+    }
+    hit.block.scrollIntoView({ block: 'center', inline: 'nearest' });
+    // A code block or log can be much taller than the viewport.
+    if (range) {
+      const box = dom.conversation;
+      for (let node = hit.block; node && node !== box; node = node.parentElement) {
+        const area = node.getBoundingClientRect();
+        const rect = range.getBoundingClientRect();
+        if (node.scrollHeight > node.clientHeight && (rect.top < area.top || rect.bottom > area.bottom))
+          node.scrollTop += rect.top - area.top - node.clientHeight / 2;
+        if (node.scrollWidth > node.clientWidth && (rect.left < area.left || rect.right > area.right))
+          node.scrollLeft += rect.left - area.left - node.clientWidth / 2;
+      }
+      const rect = range.getBoundingClientRect();
+      const bounds = box.getBoundingClientRect();
+      if (rect.height) box.scrollTop += rect.top - bounds.top - (box.clientHeight - rect.height) / 2;
+    }
+    schedule();
+  }
+
+  function refresh(scroll, previousFirst = null) {
+    clearTimeout(timer);
+    timer = null;
+    const active = hits[index];
+    clearMark();
+    if (field.value) prepareSearch(dom.transcript, tools.checked);
+    const selector = tools.checked ? CHAT + ', ' + TOOLS : CHAT;
+    hits = findMatches(dom.transcript.querySelectorAll(selector), field.value);
+    index = -1;
+    const same = active ? hits.findIndex(hit => hit.block === active.block && hit.start === active.start) : -1;
+    const first = previousFirst && hits.findIndex(hit => hit.block === previousFirst.block && hit.start === previousFirst.start);
+    const position = first > 0 ? first - 1 : same >= 0 && !scroll ? same : hits.length - 1;
+    show(hits.length > LIMIT ? -1 : position, scroll || first > 0);
+  }
+
+  function move(step) {
+    if (timer) refresh(false);
+    if (index >= 0) show((index + step + hits.length) % hits.length, true);
+  }
+
+  function close(restore = true) {
+    observer.disconnect();
+    clearTimeout(timer);
+    timer = null;
+    clearMark();
+    hits = [];
+    index = -1;
+    bar.hidden = true;
+    state.finding = false;
+    trigger.setAttribute('aria-expanded', 'false');
+    field.value = '';
+    tools.checked = false;
+    if (restore) (origin?.isConnected ? origin : dom.conversation).focus({preventScroll:true});
+    origin = session = null;
+  }
+
+  function sync() {
+    const current = state.settings || state.library || state.reviewing || state.planning ? null : state.session;
+    trigger.hidden = !current;
+    if (bar.hidden) return;
+    if (!current || current.id !== session) return close(false);
+    earlier.hidden = !current.offset;
+    earlier.disabled = current.paging === 'loading';
+    earlier.textContent = earlier.disabled ? 'Loading…' : current.paging === 'failed' ? 'Retry earlier' : `Load earlier (${current.offset})`;
+  }
+
+  function open() {
+    if (!state.session || trigger.hidden) return;
+    if (bar.hidden) {
+      session = state.session.id;
+      origin = document.activeElement;
+      bar.hidden = false;
+      state.finding = true;
+      trigger.setAttribute('aria-expanded', 'true');
+      sync();
+      refresh(false);
+      observer.observe(dom.transcript, { childList: true, subtree: true, characterData: true });
+    }
+    field.focus({preventScroll:true});
+    field.select();
+  }
+
+  trigger.addEventListener('click', () => bar.hidden ? open() : close());
+  $('find-close').addEventListener('click', () => close());
+  prev.addEventListener('click', () => move(-1));
+  next.addEventListener('click', () => move(1));
+  earlier.addEventListener('click', async () => {
+    const before = state.session;
+    const offset = before.offset;
+    const first = hits[0];
+    const query = field.value;
+    const includeTools = tools.checked;
+    await loadEarlier();
+    if (!bar.hidden && before === state.session && before.offset < offset &&
+        field.value === query && tools.checked === includeTools) {
+      refresh(!first, first);
+      if (earlier.hidden) field.focus();
+    }
+  });
+  field.addEventListener('input', () => refresh(true));
+  tools.addEventListener('change', () => refresh(true));
+  bar.addEventListener('keydown', event => {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') close();
+    else if (event.target === field && event.key === 'Enter') move(event.shiftKey ? -1 : 1);
+    else return;
+    event.preventDefault();
+  });
+  return { open, sync };
+}

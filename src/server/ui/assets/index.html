@@ -27,6 +27,7 @@
       <select id="mode" aria-label="Autonomy"></select>
     </label>
     <span class="meta mono" id="usage"></span>
+    <button class="panel-open" id="find-open" type="button" aria-label="Find in chat" aria-controls="chat-find" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></svg></button>
     <button class="panel-open" id="focus-mode" type="button" aria-label="Focus mode" aria-pressed="false" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg></button>
     <button class="panel-open" id="context-open" type="button" aria-label="Show run context" title="Run context" aria-controls="side-drawer" aria-haspopup="dialog" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM15 4v16"/></svg></button>
     <button class="notify-toggle" id="notify" type="button" aria-pressed="false" aria-label="Alerts off" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10a7 7 0 1 1 14 0c0 4 2 6 2 7H3c0-1 2-3 2-7Zm5 10q2 2 4 0"/></svg></button>
@@ -52,6 +53,19 @@
 
   <main class="main">
     <div class="link-bar" id="link-bar" role="status" hidden></div>
+    <div id="chat-find" role="search" aria-label="Find in chat" hidden>
+      <div class="find-row">
+        <input id="find-text" type="search" aria-label="Find in chat" placeholder="Find in chat" autocomplete="off" spellcheck="false" maxlength="512">
+        <button id="find-prev" type="button" aria-label="Previous match" title="Previous match (Shift+Enter)">↑</button>
+        <button id="find-next" type="button" aria-label="Next match" title="Next match (Enter)">↓</button>
+        <button id="find-close" type="button" aria-label="Close search" title="Close search (Esc)">×</button>
+      </div>
+      <div class="find-row">
+        <label><input id="find-tools" type="checkbox"> Tool output</label>
+        <button class="link-button" id="find-earlier" type="button" hidden>Load earlier</button>
+        <span id="find-count" role="status"></span>
+      </div>
+    </div>
     <div class="conversation-wrap">
       <div class="conversation" id="conversation" role="region" aria-label="Conversation" tabindex="0">
         <div class="transcript" id="transcript" aria-label="Transcript"></div>

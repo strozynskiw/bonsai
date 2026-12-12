@@ -59,6 +59,13 @@ const page = (offset, length = 100) => ({
 // additional scroll events during a request must not duplicate it.
 scroll(1400);
 scroll(200);
+state.finding = true;
+scroll(0);
+assert.equal(requests.length, 0, 'revealing a match does not request history');
+scroll(1400);
+assert.equal(state.followTail, false, 'a match at the bottom stays put during streaming');
+state.finding = false;
+scroll(200);
 conversation.scrollTop = 90;
 trackReadingPosition(); // disclosure toggle
 scroll(120);

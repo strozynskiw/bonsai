@@ -32,7 +32,7 @@ const PAGE_SIZE = 12;
  *   openPlan?: () => void,
  *   setMode?: (mode: 'coding'|'planning') => void,
  *   startPlan?: (phase: number|null) => void,
- *   settings?: () => void, toggleFocus?: () => void, inbox?: () => void,
+ *   settings?: () => void, toggleFocus?: () => void, find?: () => void, inbox?: () => void,
  *   library?: () => void, savePlan?: () => void,
  * }} act
  * @returns {Command[]}
@@ -64,6 +64,8 @@ export function buildCommands(ctx, act) {
   if (s?.readOnly && s.canMoveToWorktree && act.continueInWorktree) {
     commands.push({ id: 'worktree-continue', group: 'Worktree', label: 'Continue in a worktree', detail: 'stop waiting for the checkout', keywords: 'isolate move busy checkout parallel', run: act.continueInWorktree });
   }
+  if (s && act.find) commands.push({ id: 'find-chat', group: 'View', label: 'Find in chat',
+    detail: mod + 'F', keywords: 'search messages code logs', run: act.find });
   if (s && !s.running && act.fork) commands.push({ id: 'fork', group: 'Run', label: 'Fork session…', detail: 'copy chat into a new worktree', keywords: 'branch copy history', run: act.fork });
   if (s && act.rewind) commands.push({ id: 'rewind', group: 'Run', label: 'Rewind to a checkpoint…', detail: 'conversation, files or both', keywords: 'undo restore history recovery', run: act.rewind });
   // A finished worktree agent's changes: offered only once it is idle.

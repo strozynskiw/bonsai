@@ -1,5 +1,6 @@
 // Selected session, live events, transcript and composer.
 import { ImageDrafts, attachmentPolicy } from './image-drafts.js';
+import { chatFind } from './find.js';
 import { TranscriptImages, renderImageDrafts } from './attachments.js';
 import { ApiError, requestId } from './api.js';
 import { canRetryRun, canSendMessage, nearConversationEnd, pendingFollowups, resizeMessageInput, RETRY_MESSAGE, retryTarget } from './chat.js';
@@ -55,6 +56,7 @@ export function createConsole({
   const openFork = () => openCheckpoint('fork');
 
   function renderConsole(s, summary, queued, requests) {
+    find.sync();
     rewind.sync(state.settings || state.library ? null : s?.id);
     const rewindBlocked = rewind.flow.blocked(s?.id);
     const checkingFork = rewindBlocked && rewind.flow.state(s.id).mode === 'fork';
@@ -804,6 +806,8 @@ export function createConsole({
   }
 
   const { trackReadingPosition, loadEarlier, reflow } = conversationHistory(state, dom, schedule, renderWorkspace);
+  const find = chatFind({ $, state, dom, schedule, loadEarlier });
+  $('find-open').title = MAC ? 'Find in chat (⌘F)' : 'Find in chat (Ctrl+F)';
 
   function wire(exportSession) {
     dom.message.addEventListener('input', () => {
@@ -911,7 +915,7 @@ export function createConsole({
   }
 
   return {
-    render: renderConsole, wire, reflow, select, ensureLive, switchDraft, stop, focusConsole,
+    render: renderConsole, wire, reflow, select, ensureLive, switchDraft, stop, focusConsole, find: find.open,
     refreshAutonomy, refreshModels, setAutonomyLevel, switchModel, editGoal, goalAction,
     continueInWorktree, detachStream, stream, notice, flashHint, openRewind, openFork,
     rewindBlocked: (id) => rewind.flow.blocked(id),
@@ -939,6 +943,11 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
   function trackReadingPosition(event) {
     if (!box.clientHeight) return;
     if (pinned && box.scrollTop !== pinned.top) pinned = null;
+    // Finding a match at either edge must not silently page or follow a stream.
+    if (state.finding && !state.followTail) {
+      previousTop = box.scrollTop;
+      return;
+    }
     const following = nearConversationEnd(box);
     if (following !== state.followTail) {
       state.followTail = following;

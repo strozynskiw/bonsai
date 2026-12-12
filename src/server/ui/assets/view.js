@@ -555,7 +555,7 @@ function appendCommandOutput(container, output) {
       more.append(el('pre', 'command-output', remaining));
       loaded = true;
     }
-    summary.textContent = 'Show fewer lines';
+    if (more.open) summary.textContent = 'Show fewer lines';
   };
   commandOutputLoaders.set(more, load);
   more.addEventListener('toggle', () => {
@@ -563,6 +563,15 @@ function appendCommandOutput(container, output) {
     summary.textContent = more.open ? 'Show fewer lines' : `Show all ${lines} lines`;
   });
   container.append(more);
+}
+
+// Materialize retained text for search without expanding unrelated cards
+// or requesting server inspections. Only the selected match is revealed.
+export function prepareSearch(root, tools) {
+  for (const extra of root.querySelectorAll('.edit-extra')) editPreviewLoaders.get(extra)?.();
+  if (tools) for (const more of root.querySelectorAll('.command-overflow')) {
+    if (!more.querySelector('pre')) commandOutputLoaders.get(more)?.();
+  }
 }
 
 /** `rendered` is model-visible output, never the command that was executed. */

@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
+const { findMatches } = await import(`${dir}/find.js`);
+const { buildCommands } = await import(`${dir}/palette.js`);
+
+const a = { textContent: 'Use add(a, b) twice. ADD(a, b)' };
+const b = { textContent: '🪴 add(a, b) and [x].*' };
+const hits = query => findMatches([a, b], query);
+assert.deepEqual(hits(''), []);
+assert.deepEqual(hits('add(a, b)').map(hit => [hit.block,hit.start,hit.end]), [[a,4,13],[a,21,30],[b,3,12]]);
+assert.deepEqual(hits('[x].*'), [{block:b,start:17,end:22}]);
+assert.equal(hits('ADD').length, 3);
+assert.deepEqual(hits('a.*b'), []);
+assert.equal(findMatches([{textContent:'a'.repeat(100000)}], 'a').length, 5001);
+let opened = 0;
+const find = session => buildCommands({session, sessions:[], mac:true}, {find:()=>opened++}).find(c => c.id === 'find-chat');
+assert.equal(find(null), undefined);
+assert.equal(find({readOnly:true}).detail, '⌘F');
+find({running:true}).run();
+assert.equal(opened, 1);
