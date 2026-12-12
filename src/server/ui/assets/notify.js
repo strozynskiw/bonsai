@@ -34,8 +34,24 @@ export function saveNotificationKind(kind, enabled, storage = localStorage) {
 }
 
 /**
- * @typedef {{ id: number, kind: 'approval'|'question'|'done'|'failed', key: string }} Alert
+ * @typedef {{ run_id: string, request_id: number }} PromptTarget
+ * @typedef {{ id: number, kind: 'approval'|'question'|'done'|'failed', key: string, target?: PromptTarget }} Alert
  */
+
+// Use the same identity across polling, live events and notification clicks.
+// Request numbers alone can be reused after a session is reloaded.
+function promptAlert(id, run, request) {
+  const kind = request.kind === 'question' ? 'question' : 'approval';
+  return { id, kind, key: `${id}:${run}:${request.request_id}`,
+    target: run ? { run_id: run, request_id: request.request_id } : undefined };
+}
+
+/** A stale alert must never select a different waiting request. */
+export function promptIndex(session, target) {
+  if (!target) return 0;
+  if (target.run_id !== session.runId) return -1;
+  return session.pending.findIndex(p => p.request_id === target.request_id);
+}
 
 /**
  * What changed between two session-list polls that is worth a notification:
@@ -53,14 +69,23 @@ export function listAlerts(prev, next, skip) {
   const alerts = [];
   for (const s of next) {
     const old = before.get(s.id);
-    if (!old || s.id === skip) continue;
+    if (s.id === skip) continue;
     const pending = s.pending_interactions ?? 0;
+    if (s.pending_requests) {
+      for (const request of s.pending_requests) {
+        if (!request.run_id || old?.pending_requests?.some(p =>
+          p.request_id === request.request_id && p.run_id === request.run_id)) continue;
+        alerts.push(promptAlert(s.id, request.run_id, request));
+      }
+    }
+    if (!old) continue;
+    // Older servers only publish aggregate prompt counts.
     const questions = Math.min(pending, s.pending_questions ?? 0);
     const oldQuestions = Math.min(old.pending_interactions ?? 0, old.pending_questions ?? 0);
-    if (questions > oldQuestions) {
+    if (!s.pending_requests && questions > oldQuestions) {
       alerts.push({ id: s.id, kind: 'question', key: `${s.id}:question:${questions}:${s.updated_at_ms}` });
     }
-    if (pending - questions > (old.pending_interactions ?? 0) - oldQuestions) {
+    if (!s.pending_requests && pending - questions > (old.pending_interactions ?? 0) - oldQuestions) {
       alerts.push({ id: s.id, kind: 'approval', key: `${s.id}:approval:${pending - questions}:${s.updated_at_ms}` });
     }
     if (old.working && !s.working && !pending) {
@@ -75,8 +100,8 @@ export function listAlerts(prev, next, skip) {
  * What changed in the open session between two renders: new pending
  * requests (by id), or the run ending.
  * `outcome` is the status of the newest completion report, if any.
- * @param {{ id: number, pending: string[], running: boolean }|null} prev
- * @param {{ id: number, pending: {request_id: string, kind: string}[], running: boolean, outcome: string|null }} next
+ * @param {{ id: number, runId: string|null, pending: number[], running: boolean }|null} prev
+ * @param {{ id: number, runId: string|null, pending: {request_id: number, kind: string}[], running: boolean, outcome: string|null }} next
  * @returns {Alert[]}
  */
 export function sessionAlerts(prev, next) {
@@ -84,8 +109,8 @@ export function sessionAlerts(prev, next) {
   /** @type {Alert[]} */
   const alerts = [];
   for (const request of next.pending) {
-    if (prev.pending.includes(request.request_id)) continue;
-    alerts.push({ id: next.id, kind: request.kind === 'question' ? 'question' : 'approval', key: `${next.id}:${request.request_id}` });
+    if (prev.runId === next.runId && prev.pending.includes(request.request_id)) continue;
+    alerts.push(promptAlert(next.id, next.runId, request));
   }
   if (prev.running && !next.running && !next.pending.length) {
     const failed = !!next.outcome && next.outcome !== 'completed';
@@ -112,7 +137,7 @@ export const desktop = /** @type {any} */ (globalThis).__BONSAI_DESKTOP__;
 export class Notifier {
   /** @type {Set<string>} */ #sent = new Set();
 
-  /** @param {{ open: (id: number) => void, title: (id: number) => string }} hooks */
+  /** @param {{ open: (id: number, target?: PromptTarget) => void, title: (id: number) => string }} hooks */
   constructor(hooks, native = desktop) {
     this.hooks = hooks;
     this.native = native;
@@ -202,9 +227,12 @@ export class Notifier {
     for (const alert of alerts) {
       if (!kinds[alert.kind]) continue;
       if (this.#sent.has(alert.key)) continue;
+      if (this.#sent.size >= 512) this.#sent.delete(this.#sent.values().next().value);
       if (this.native) {
         this.#sent.add(alert.key);
-        this.native.send({ type: 'alert', id: alert.id, kind: alert.kind }).catch(() => this.#sent.delete(alert.key));
+        const event = { type: 'alert', id: alert.id, kind: alert.kind };
+        if (this.native.promptTargets && alert.target) event.target = alert.target;
+        this.native.send(event).catch(() => this.#sent.delete(alert.key));
         continue;
       }
       // Some webviews expose Notification but reject its constructor.
@@ -213,7 +241,7 @@ export class Notifier {
       try {
         notification = new Notification('bonsai', {
           body: alertText(alert, this.hooks.title(alert.id)),
-          tag: `bonsai-${alert.id}`,
+          tag: `bonsai-${alert.target ? alert.key : alert.id}`,
           silent: alert.kind === 'done',
         });
       } catch { continue; }
@@ -221,7 +249,7 @@ export class Notifier {
       notification.onclick = () => {
         window.focus();
         notification.close();
-        this.hooks.open(alert.id);
+        this.hooks.open(alert.id, alert.target);
       };
     }
   }

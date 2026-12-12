@@ -641,9 +641,18 @@ export function verificationSummary(evidence) {
   return { label: 'Not verified', tone: 'muted', detail };
 }
 
-/** Interaction cards with only the advertised decisions. */
-export function renderPending(container, pending, onAnswer) {
-  container.replaceChildren(...pending.map((request) => renderPrompt(request, onAnswer)));
+/** Preserve keyboard focus, expanded rules and multiple-choice selections
+ * when another prompt arrives or closes. Never reuse a card across runs. */
+export function renderPending(container, pending, onAnswer, sessionId, runId) {
+  const keys = pending.map(request => `${sessionId}:${runId}:${request.request_id}`);
+  const cards = new Map([...container.children].map(card => [card.dataset.prompt, card]));
+  for (const [key, card] of cards) if (!keys.includes(key)) card.remove();
+  pending.forEach((request, i) => {
+    const key = keys[i];
+    const card = cards.get(key) ?? renderPrompt(request, (prompt, value) => onAnswer(prompt, value, sessionId, runId));
+    card.dataset.prompt = key;
+    if (card !== container.children[i]) container.insertBefore(card, container.children[i] ?? null);
+  });
 }
 
 const DECISION_LABELS = {
@@ -693,13 +702,14 @@ export function renderPrompt(request, onAnswer) {
   /** @type {HTMLButtonElement[]} */
   const buttons = [];
   const answer = async (value) => {
-    for (const b of buttons) b.disabled = true;
+    const enabled = buttons.filter(b => !b.disabled);
+    for (const b of enabled) b.disabled = true;
     error.textContent = '';
     try {
       await onAnswer(request, value);
     } catch (e) {
       error.textContent = `Not answered: ${e.code ?? e.message}`;
-      for (const b of buttons) b.disabled = false;
+      for (const b of enabled) b.disabled = false;
     }
   };
   const button = (label, style, onClick) => {

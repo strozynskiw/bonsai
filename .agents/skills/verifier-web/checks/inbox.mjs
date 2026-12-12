@@ -94,6 +94,21 @@ cache.finish(home.generation, [[1, { run_id: null, pending: [bash] }], [2, { pen
 assert.equal(cache.waiting.size, 0, 'prompts without a run cannot offer an unbound answer');
 assert.equal(cache.status(needs).retry, true);
 
+// A same-count replacement in the list retires stale controls even before
+// the new snapshot arrives. It must not be hidden by an older fetch.
+const listed = (run, id) => [{ id: 1, pending_interactions: 1, pending_requests: [{ run_id: run, request_id: id }] }];
+const initial = cache.begin(listed('r1', 4));
+cache.finish(initial.generation, [[1, snapshot]]);
+const slow = cache.begin(listed('r1', 4));
+const replacement = cache.begin(listed('r2', 4));
+assert.ok(replacement);
+assert.equal(cache.waiting.size, 0);
+assert.equal(cache.finish(slow.generation, [[1, snapshot]]), false);
+cache.finish(replacement.generation, [[1, { run_id: 'r2', pending: [bash] }]]);
+assert.equal(cache.waiting.size, 1);
+cache.begin(listed('r2', 5));
+assert.equal(cache.waiting.size, 0);
+
 assert.equal(promptKind(bash), 'bash');
 assert.equal(promptKind(write), 'write');
 assert.equal(promptKind(question), 'question');

@@ -106,10 +106,10 @@ export function createConsole({
     dom.jumpLatest.textContent = unread ? `${unread} new · Jump to latest ↓` : 'Jump to latest ↓';
     dom.jumpLatest.setAttribute('aria-label', unread
       ? `Jump to latest, ${unread} new update${unread === 1 ? '' : 's'}` : 'Jump to latest');
-    const pendingKey = pending.map((p) => p.request_id).join(',');
+    const pendingKey = JSON.stringify([s?.id, s?.runId, state.readOnly, pending.map(p => p.request_id)]);
     if (pendingKey !== state.pendingKey) {
       state.pendingKey = pendingKey;
-      renderPending(dom.pending, state.readOnly ? [] : pending, answer);
+      renderPending(dom.pending, state.readOnly ? [] : pending, answer, s?.id, s?.runId);
     }
     dom.statusLine.textContent = s?.status ?? '';
     const running = isRunning(s);
@@ -493,11 +493,12 @@ export function createConsole({
     schedule();
   }
 
-  async function answer(request, value) {
+  async function answer(request, value, id, run) {
     const s = state.session;
-    if (!s?.runId) throw new Error('no_active_run');
-    await state.api.answer(s.id, request.request_id, s.runId, value);
-    if (state.session === s) {
+    if (!run || s?.id !== id || s.runId !== run || state.readOnly ||
+        !s.pending.some(p => p.request_id === request.request_id)) throw new Error('Request expired');
+    await state.api.answer(id, request.request_id, run, value);
+    if (state.session === s && s.runId === run) {
       recordAnswer(s, request.request_id, answeredLine(request, value));
       schedule();
     }

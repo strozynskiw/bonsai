@@ -2,7 +2,7 @@
 import { ApiError } from './api.js';
 import { MissionView, todayUsage } from './mission.js';
 import { InboxView, inboxEntries, needsInbox, pendingCount } from './inbox.js';
-import { Notifier, listAlerts, sessionAlerts } from './notify.js';
+import { Notifier, listAlerts, promptIndex, sessionAlerts } from './notify.js';
 import { sessionSelection } from './models.js';
 import { Palette, buildCommands, wireCompletions } from './palette.js';
 import { ResponsivePanels } from './panels.js';
@@ -34,26 +34,33 @@ export function createWorkspace({ state, dom, $ }) {
   );
 
   let focusWaiting = null;
+  function focusRequest(session, target) {
+    const card = dom.pending.children[promptIndex(session, target)];
+    if (card) focusPrompt(card);
+    else if (target) {
+      dom.conversation.focus({ preventScroll: true });
+      chat.notice('This request is no longer waiting');
+    }
+    else dom.conversation.scrollTop = dom.conversation.scrollHeight;
+  }
+
+  async function openWaiting(id, target) {
+    if (!state.api || (state.session?.id !== id && !state.sessions.some(s => s.id === id))) return;
+    if (palette.isOpen) palette.close();
+    panels.close({ restoreFocus: false });
+    if (state.session?.id !== id || (target && state.dormant)) {
+      // The first snapshot may arrive after select() resolves.
+      focusWaiting = { id, target, generation: state.selectGeneration + 1 };
+      try { await select(id, { live: !!target }); }
+      catch (e) { setConn(`Could not open session: ${e.code ?? e.message}`); }
+      return;
+    }
+    state.settings = state.library = false;
+    chat.focusConsole(() => focusRequest(state.session, target));
+  }
+
   const notifier = new Notifier({
-    open: async (id) => {
-      if (!state.api || (state.session?.id !== id && !state.sessions.some(s => s.id === id))) return;
-      if (palette.isOpen) palette.close();
-      panels.close({ restoreFocus: false });
-      if (state.session?.id !== id) {
-        // The stream's first snapshot can arrive after select() resolves.
-        // Consume this focus request once, and only on that selection.
-        focusWaiting = { id, generation: state.selectGeneration + 1 };
-        try { await select(id); }
-        catch (e) { setConn(`Could not open session: ${e.code ?? e.message}`); return; }
-        return;
-      }
-      state.settings = state.library = false;
-      chat.focusConsole(() => {
-        const card = dom.pending.firstElementChild;
-        if (card) focusPrompt(card);
-        else dom.conversation.scrollTop = dom.conversation.scrollHeight;
-      });
-    },
+    open: openWaiting,
     title: (id) => sessionTitle(state.sessions.find((x) => x.id === id) ?? { id }),
   });
 
@@ -86,7 +93,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   const inbox = new InboxView(mission.inboxRoot, {
     answer: answerFromInbox,
-    open: (id) => select(id, { live: true }).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
+    open: openWaiting,
     retry: () => { refreshSessions().catch(() => {}); },
   });
 
@@ -186,8 +193,9 @@ export function createWorkspace({ state, dom, $ }) {
           state.settings || state.library || state.planning || state.reviewing || state.readOnly || state.dormant) {
         focusWaiting = null;
       } else if (dom.pending.firstElementChild || s.state !== 'unloaded') {
+        const { target } = focusWaiting;
         focusWaiting = null;
-        if (dom.pending.firstElementChild) focusPrompt(dom.pending.firstElementChild);
+        focusRequest(s, target);
       }
     }
     updateAttention();
@@ -361,9 +369,9 @@ export function createWorkspace({ state, dom, $ }) {
       state.alertSeen = null;
       return;
     }
-    const now = { id: s.id, pending: s.pending, running: isRunning(s), outcome: s.outcome };
-    notifier.fire(sessionAlerts(state.alertSeen, now));
-    state.alertSeen = { id: now.id, pending: now.pending.map((p) => p.request_id), running: now.running };
+    const now = { id: s.id, runId: s.runId, pending: s.pending, running: isRunning(s), outcome: s.outcome };
+    notifier.fire(sessionAlerts(state.alertSeen, now), state.settings || state.library || state.reviewing || state.planning);
+    state.alertSeen = { id: now.id, runId: now.runId, pending: now.pending.map((p) => p.request_id), running: now.running };
   }
 
   function toggleNotifications() {
@@ -620,8 +628,16 @@ export function createWorkspace({ state, dom, $ }) {
         return;
       }
       if (palette.isOpen || dom.confirm.open || panels.isOpen) return;
-      if (state.api && !state.reviewing && !state.planning && !state.settings && !state.library && isPlainKey(e)) {
-        const step = { j: 1, k: -1 }[e.key];
+      if (state.api && isPlainKey(e)) {
+        const otherView = state.reviewing || state.planning || state.settings || state.library;
+        const prompt = { ']': 1, '[': -1 }[e.key];
+        if (prompt) {
+          e.preventDefault();
+          if (!otherView) stepPending(prompt);
+          else if (pendingCount(state.sessions, liveSession())) openInbox(prompt);
+          return;
+        }
+        const step = !otherView && { j: 1, k: -1 }[e.key];
         if (step) {
           e.preventDefault();
           stepSidebar(step);
@@ -635,12 +651,6 @@ export function createWorkspace({ state, dom, $ }) {
           e.preventDefault();
           state.leader = 0;
           goHome();
-          return;
-        }
-        const prompt = { ']': 1, '[': -1 }[e.key];
-        if (prompt) {
-          e.preventDefault();
-          stepPending(prompt);
           return;
         }
       }

@@ -73,8 +73,10 @@ bonsai           # terminal UI, as always
 
 Open **Settings → Notifications**, turn on **Desktop alerts**, and choose
 approvals, questions, finished runs or stopped runs. Keep the workspace
-open. Clicking an alert opens the session. You still decide how to answer
-each request in Bonsai.
+open. Clicking an approval or question alert focuses that request in
+chat. If the request has already closed, Bonsai tells you. Selecting
+the session name on an inbox card takes you to the same place. Opening
+a request leaves it unanswered.
 
 The desktop app remembers your choices per folder. Native alerts show only
 the session number and event, so commands, questions and project names stay
@@ -87,11 +89,15 @@ hidden. Sleeping tabs can delay delivery.
 | Open a waiting session in the desktop app | ⌘⇧J | Ctrl+Shift+J |
 | Open the command palette in either UI | ⌘K | Ctrl+K |
 | Send a message | ⌘Enter | Ctrl+Enter |
+| Previous or next request outside text fields | `[` or `]` | `[` or `]` |
+| Return to Mission control outside text fields | `g` then `m` | `g` then `m` |
 
 The desktop tray counts sessions with pending requests across open windows.
 **Needs you** counts individual requests in the current workspace.
 **Folder → Open Waiting Session** works even with alerts off or the tray
-hidden. Find more keys in **Settings → Keyboard shortcuts**.
+hidden. When a request is waiting, the bracket keys also open the inbox
+from Review, Plan and Settings. Use Tab to focus a decision, then Enter
+to select it. Find more keys in **Settings → Keyboard shortcuts**.
 
 - **macOS** — Launch the installed `Bonsai.app` for native alerts. An
   unbundled development binary cannot request permission. If alerts are

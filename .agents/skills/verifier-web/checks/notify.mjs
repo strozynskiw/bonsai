@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 // The assets under test; defaults to this repository's embedded UI.
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { listAlerts, sessionAlerts, alertText, notificationKinds, readNotificationKinds, saveNotificationKind, Notifier } = await import(`${dir}/notify.js`);
+const { listAlerts, sessionAlerts, promptIndex, alertText, notificationKinds, readNotificationKinds, saveNotificationKind, Notifier } = await import(`${dir}/notify.js`);
 
 const s = (id, extra = {}) => ({ id, updated_at_ms: 1, working: false, pending_interactions: 0, goal_state: null, ...extra });
 const kinds = (alerts) => alerts.map((a) => [a.id, a.kind]);
@@ -34,6 +34,26 @@ assert.deepEqual(kinds(sessionAlerts(before, { id: 5, pending: [], running: fals
 // Keys are unique per prompt so the notifier never repeats one.
 assert.notEqual(listAlerts(prev, next, null)[0].key, listAlerts(next, [s(1, { working: true, pending_interactions: 2 })], null)[0].key);
 
+// The count can stay the same while one request replaces another.
+const ref = (id, run = 'r1') => ({ run_id: run, request_id: id, kind: 'approval' });
+const listed = (...refs) => [s(5, { pending_interactions: refs.length, pending_requests: refs })];
+const replaced = listAlerts(listed(ref(1), ref(2)), listed(ref(1), ref(3)), null);
+assert.equal(replaced.length, 1);
+const target = { run_id: 'r1', request_id: 3 };
+assert.deepEqual(replaced[0].target, target);
+assert.deepEqual(listAlerts(listed(ref(1)), listed(ref(2)), 5), []);
+assert.deepEqual(listAlerts(null, listed(ref(1)), null), []);
+assert.deepEqual(kinds(listAlerts([], listed(ref(1)), null)), [[5, 'approval']]);
+assert.equal(listAlerts(listed(ref(1)), listed(ref(1, 'r2')), null).length, 1);
+const snapshot = { id: 5, runId: 'r1', running: true, pending: [ref(1), ref(3)] };
+const live = sessionAlerts({ ...snapshot, pending: [1] }, snapshot);
+assert.deepEqual(live, replaced, 'poll and SSE must deduplicate');
+assert.equal(sessionAlerts({ ...snapshot, runId: 'r0', pending: [1, 3] }, snapshot).length, 2);
+assert.equal(promptIndex(snapshot, target), 1);
+assert.equal(promptIndex(snapshot, null), 0);
+assert.equal(promptIndex(snapshot, ref(2)), -1, 'resolved request');
+assert.equal(promptIndex(snapshot, ref(3, 'r0')), -1, 'different run');
+
 // Text names the session and the situation, never the command.
 assert.equal(alertText({ id: 1, kind: 'approval' }, 'fix auth'), 'fix auth needs your approval');
 assert.equal(alertText({ id: 1, kind: 'failed' }, 'Session 1'), 'Session 1 stopped without finishing');
@@ -56,7 +76,7 @@ saveNotificationKind('approval', false, storage);
 saveNotificationKind('failed', false, storage);
 assert.equal(readNotificationKinds(storage).approval, false);
 assert.throws(() => saveNotificationKind('unknown', true, storage));
-const saved = Object.fromEntries(['localStorage', 'Notification', 'document'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+const saved = Object.fromEntries(['localStorage', 'Notification', 'document', 'window'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 const delivered = [];
 try {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
@@ -70,6 +90,22 @@ try {
   assert.deepEqual(delivered.map((n) => n.body), ['fix auth has a question for you', 'fix auth finished']);
   notifier.fire([{ id: 1, kind: 'question', key: 'question' }]);
   assert.equal(delivered.length, 2, 'still deduplicates enabled events');
+  const clicks = [];
+  const banners = [];
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { focus() {} } });
+  Object.defineProperty(globalThis, 'Notification', { configurable: true, value: class {
+    static permission = 'granted';
+    constructor(title, options) { this.tag = options.tag; banners.push(this); }
+    close() {}
+  } });
+  saveNotificationKind('approval', true, storage);
+  const links = new Notifier({ title: () => 'Session 5', open: (...args) => clicks.push(args) });
+  links.fire(listAlerts([], listed(ref(1), ref(3)), null));
+  links.fire(live);
+  assert.equal(banners.length, 2);
+  assert.notEqual(banners[0].tag, banners[1].tag);
+  banners[1].onclick();
+  assert.deepEqual(clicks, [[5, target]]);
   Object.defineProperty(globalThis, 'Notification', { configurable: true, value: class {
     static permission = 'granted';
     constructor() { throw new TypeError('webview does not support construction'); }
@@ -98,7 +134,7 @@ const opened = [];
 const native = { prefs: { enabled: false, kinds: {} }, async send(event) { if (event.type === 'load') return this.prefs; sent.push(event); } };
 try {
   Object.defineProperty(globalThis, 'document', { configurable: true, value: page });
-  const shell = new Notifier({ title: () => assert.fail('native alerts must not contain titles'), open: id => opened.push(id) }, native);
+  const shell = new Notifier({ title: () => assert.fail('native alerts must not contain titles'), open: (...args) => opened.push(args) }, native);
   await shell.ready;
   assert.equal(shell.supported, true);
   assert.equal(shell.blocked, false);
@@ -115,7 +151,15 @@ try {
   shell.fire([event], true);
   assert.deepEqual(sent.splice(0), [{ type: 'alert', id: 7, kind: 'approval' }]);
   native.open(7);
-  assert.deepEqual(opened, [7]);
+  assert.deepEqual(opened, [[7]]);
+  shell.fire(live, true);
+  assert.deepEqual(sent.pop(), { type: 'alert', id: 5, kind: 'approval' }, 'legacy shell');
+  native.promptTargets = true;
+  const newer = listAlerts([], listed(ref(3, 'r2')), null);
+  shell.fire(newer, true);
+  assert.deepEqual(sent.pop(), { type: 'alert', id: 5, kind: 'approval', target: newer[0].target });
+  native.open(5, newer[0].target);
+  assert.deepEqual(opened.pop(), [5, newer[0].target]);
   page.hasFocus = () => false;
   shell.fire([{ ...event, key: 'b', kind: 'failed' }]);
   assert.deepEqual(sent.pop(), { type: 'alert', id: 7, kind: 'failed' });

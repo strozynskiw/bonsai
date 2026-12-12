@@ -252,8 +252,10 @@ look under **Recent** for the same status. Finished worktrees stay visible
 until you merge, keep or discard them.
 
 The **Needs you** count includes approvals and questions across the workspace.
-Click it to open the inbox without losing your chat draft. Press `[` or `]`
-outside a text field to move between requests, then Tab to a decision.
+Click it to open the inbox without losing your chat draft. Select the session
+name on a request to see that exact prompt in chat. Outside a text field,
+press `[` or `]` to move between requests, including from Review, Plan or
+Settings. Tab to a decision and press Enter to confirm it.
 When **Allow once** is available, look under **More options** for matching,
 session or project rules offered by that request.
 

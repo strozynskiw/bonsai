@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { renderPrompt, renderTranscript } = await import(`${dir}/view.js`);
+const { renderPending, renderPrompt, renderTranscript } = await import(`${dir}/view.js`);
 
 // Exercise the real renderers, including the decision attached to each button.
 class Element {
   constructor(tag) { this.tag = tag; }
   children = [];
+  dataset = {};
   dataset = {};
   classList = { toggle() {} };
   append(...nodes) { this.children.push(...nodes); }
@@ -14,7 +15,11 @@ class Element {
   addEventListener(type, handler) { this[type] = handler; }
   setAttribute(name, value) { this[name] = value; }
   querySelector() { return null; }
-  insertBefore(node) { this.append(node); }
+  insertBefore(node, next) {
+    node.remove?.();
+    this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, node);
+    node.remove = () => this.children.splice(this.children.indexOf(node), 1);
+  }
   all(tag) {
     return [...(this.tag === tag ? [this] : []), ...this.children.flatMap(n => n.all(tag))];
   }
@@ -42,6 +47,29 @@ for (const decisions of [['allow_once', 'deny'], ['deny'], ['allow_for_project',
   const primary = prompt.all('button').filter(b => b.className.includes('primary'));
   assert.deepEqual(labels(primary), decisions.includes('allow_once') ? ['Allow once'] : []);
 }
+
+// An unrelated prompt changing must not reset the question under review.
+const container = new Element('div');
+const question = { kind: 'question', request_id: 8, prompt: 'Pick', multiple: true, options: [{ label: 'A' }] };
+const replies = [];
+const reply = (...args) => replies.push(args);
+renderPending(container, [request, question], reply, 5, 'first');
+const second = container.children[1];
+const [option, submit] = second.all('button');
+option.click();
+renderPending(container, [{ ...question }], reply, 5, 'first');
+assert.equal(container.children[0], second);
+assert.equal(option['aria-pressed'], 'true');
+await submit.click();
+assert.deepEqual(replies, [[question, { kind: 'question', choices: [0] }, 5, 'first']]);
+renderPending(container, [question], reply, 5, 'next');
+assert.notEqual(container.children[0], second);
+assert.equal(container.all('button')[0]['aria-pressed'], 'false');
+const retry = renderPrompt(question, async () => { throw new Error('offline'); });
+const [, emptySubmit, dismiss] = retry.all('button');
+await dismiss.click();
+assert.equal(emptySubmit.disabled, true, 'a failed dismissal cannot enable an empty answer');
+assert.equal(dismiss.disabled, false);
 
 function render(item) {
   const transcript = new Element('div');

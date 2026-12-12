@@ -58,12 +58,21 @@ export class InboxState {
   begin(sessions) {
     const ids = sessions.filter(session => session.pending_interactions > 0).map(session => session.id);
     const requestKey = JSON.stringify(sessions.filter(session => session.pending_interactions > 0)
-      .map(session => [session.id, session.pending_interactions]).sort((a, b) => a[0] - b[0]));
+      .map(session => [session.id, session.pending_requests ?? session.pending_interactions]).sort((a, b) => a[0] - b[0]));
     // Polling must not continually supersede a slow, still-useful fetch.
     if (this.loading && this.requestKey === requestKey) return null;
     this.requestKey = requestKey;
     const keep = new Set(ids);
     for (const id of this.waiting.keys()) if (!keep.has(id)) this.waiting.delete(id);
+    // Retire resolved cards immediately, even if the next snapshot is slow
+    // and a different prompt has taken its place in the count.
+    for (const session of sessions) {
+      const row = this.waiting.get(session.id);
+      if (!row || !session.pending_requests) continue;
+      row.pending = row.pending.filter(request => session.pending_requests.some(ref =>
+        ref.run_id === row.runId && ref.request_id === request.request_id));
+      if (!row.pending.length) this.waiting.delete(session.id);
+    }
     this.initialized = true;
     this.loading = ids.length > 0;
     this.listFailed = false;
@@ -164,7 +173,7 @@ export function ageLabel(ms) {
 export class InboxView {
   /**
    * @param {HTMLElement} root
-   * @param {{ answer: (entry: Entry, value: any) => Promise<void>, open: (id: number) => void, retry: () => void }} hooks
+   * @param {{ answer: (entry: Entry, value: any) => Promise<void>, open: (id: number, target: {run_id: string|null, request_id: number}) => void, retry: () => void }} hooks
    */
   constructor(root, hooks) {
     this.root = root;
@@ -235,7 +244,7 @@ export class InboxView {
     const open = el('button', 'inbox-session', `${entry.title} · ${promptKind(entry.request)}`);
     open.type = 'button';
     open.title = `Open ${entry.title}`;
-    open.addEventListener('click', () => this.hooks.open(entry.sessionId));
+    open.addEventListener('click', () => this.hooks.open(entry.sessionId, { run_id: entry.runId, request_id: entry.request.request_id }));
     const age = el('span', 'meta mono');
     source.append(open, age);
     node.prepend(source);
