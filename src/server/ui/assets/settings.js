@@ -5,14 +5,31 @@ import { NOTIFICATION_KINDS } from './notify.js';
 import { THEMES } from './theme.js';
 
 const DENSITY_KEY = 'bonsai.density';
+const SIZE_KEY = 'bonsai.textSize';
+const TEXT_SIZES = [['standard', 'Standard'], ['large', 'Large'], ['larger', 'Larger']];
 export const DENSITIES = [['comfortable', 'Comfortable'], ['compact', 'Compact']];
+
+function textSize(value) {
+  return TEXT_SIZES.some(([id]) => id === value) ? value : 'standard';
+}
+
+export function loadTextSize(storage) {
+  try { return textSize((storage ?? localStorage).getItem(SIZE_KEY)); }
+  catch { return 'standard'; }
+}
+
+export function saveTextSize(value, storage = localStorage) {
+  const size = textSize(value);
+  storage.setItem(SIZE_KEY, size);
+  return size;
+}
 
 export function normalizeDensity(value) {
   return value === 'compact' ? 'compact' : 'comfortable';
 }
 
-export function loadDensity(storage = localStorage) {
-  try { return normalizeDensity(storage.getItem(DENSITY_KEY)); }
+export function loadDensity(storage) {
+  try { return normalizeDensity((storage ?? localStorage).getItem(DENSITY_KEY)); }
   catch { return 'comfortable'; }
 }
 
@@ -136,10 +153,12 @@ export class SettingsView {
     });
     notifications.body.append(master.row, this.notice, kinds);
     const theme = preferenceSelect('Theme', THEMES, value => this.#change(() => hooks.setTheme(value)));
+    const size = preferenceSelect('Text size', TEXT_SIZES, value => this.#change(() => hooks.setTextSize(value)));
+    this.size = size.input;
     const density = preferenceSelect('Density', DENSITIES, value => this.#change(() => hooks.setDensity(value)));
     this.theme = theme.input;
     this.density = density.input;
-    appearance.body.append(theme.row, density.row);
+    appearance.body.append(theme.row, size.row, density.row);
     this.preferenceError = el('p', 'error');
     this.preferenceError.setAttribute('role', 'alert');
     const inner = el('div', 'settings-inner');
@@ -185,6 +204,7 @@ export class SettingsView {
         : notifications.enabled ? 'Alerts are on. Choose which events can notify you.' : 'Alerts are off. Event choices are kept for when you enable them.';
     for (const [id, input] of this.kindInputs) input.checked = notifications.kinds[id];
     this.density.value = density;
+    this.size.value = loadTextSize();
     this.theme.value = theme;
   }
 }

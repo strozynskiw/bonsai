@@ -14,7 +14,7 @@ import { RewindDialog } from './rewind.js';
 import { ReviewView, collectChanges, composeMessage } from './review.js';
 import { PlanView, planIsEmpty, planToMarkdown, saveState } from './plan.js';
 import { PlanLibraryView } from './plans.js';
-import { SettingsView, loadDensity, saveDensity } from './settings.js';
+import { SettingsView, loadDensity, loadTextSize, saveDensity, saveTextSize } from './settings.js';
 import { ThemeController } from './theme.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt, stepSession } from './route.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, prependTranscript, recordAnswer } from './store.js';
@@ -230,7 +230,7 @@ function render() {
   const queued = s && state.queue.find(entry => entry.id === s.id);
   const home = !s && !!state.api && !state.settings && !state.library;
   dom.title.textContent = state.library ? 'Saved plans' : state.settings ? 'Settings' : s ? `${sessionTitle(summary ?? { id: s.id })}${summary?.worktree ? ' · worktree' : ''}${queued ? queued.state === 'held' ? ' · held' : ' · queued' : state.readOnly ? ' · read-only' : ''}` : home ? 'Mission control' : '';
-  dom.title.title = summary?.worktree ? 'Runs in its own Git worktree; merge, keep or discard its changes from ⌘K or Mission control' : '';
+  dom.title.title = summary?.worktree ? 'Runs in its own Git worktree. Merge, keep or discard its changes from the command palette or Mission control.' : '';
   dom.shell.classList.toggle('home', home);
   dom.shell.classList.toggle('configuring', state.settings);
   dom.shell.classList.toggle('browsing-plans', state.library);
@@ -311,8 +311,8 @@ function render() {
   const running = isRunning(s);
   dom.phoneSummary.textContent = !state.settings && !state.library && s ? phoneSummary(s) : '';
   dom.message.placeholder = mission.phone.matches
-    ? running ? s?.goal?.state === 'active' ? 'Steer the run…' : 'Draft a reply…' : 'Message bonsai…'
-    : 'Message bonsai — Ctrl/⌘+Enter to send';
+    ? running ? s?.goal?.state === 'active' ? 'Steer…' : 'Draft…' : 'Message…'
+    : `Message bonsai — ${MAC ? '⌘' : 'Ctrl+'}Enter to send`;
   if (!running) state.stopping = false;
   const offline = state.link === 'reconnecting';
   dom.linkBar.hidden = state.link === 'live';
@@ -638,7 +638,7 @@ function renderSessions() {
   const query = dom.filter.value.trim().toLowerCase();
   const s = state.session;
   const now = Date.now();
-  const live = s ? { pending: s.pending, running: isRunning(s), goal: s.goal?.state ?? null } : null;
+  const live = liveSession() ? { pending: s.pending, running: isRunning(s), goal: s.goal?.state ?? null } : null;
   // Minute resolution is enough for the relative times in the meta column.
   const key = JSON.stringify([query, state.sessionsVersion, s?.id, live, state.showOlder, Math.floor(now / 60000)]);
   if (key === state.sessionsKey) return;
@@ -1247,6 +1247,7 @@ const settingsView = new SettingsView(dom.settings, {
   toggleNotifications: () => notifier.toggle(),
   setNotificationKind: (kind, enabled) => notifier.setKind(kind, enabled),
   setDensity: (value) => { document.documentElement.dataset.density = saveDensity(value); },
+  setTextSize: (value) => { document.documentElement.dataset.textSize = saveTextSize(value); },
   setTheme: (value) => theme.set(value),
 });
 
@@ -1956,6 +1957,7 @@ function wire() {
   });
   window.addEventListener('storage', () => {
     document.documentElement.dataset.density = loadDensity();
+    document.documentElement.dataset.textSize = loadTextSize();
     schedule();
   });
   /** @type {HTMLElement} */ (document.querySelector('.brand')).addEventListener('click', (e) => {

@@ -116,9 +116,9 @@ export const MODES = /** @type {const} */ ([
 
 // ------------------------------------------------------------ persistence
 
-function readJson(key, fallback, storage = localStorage) {
+function readJson(key, fallback) {
   try {
-    const value = JSON.parse(storage.getItem(key) ?? '');
+    const value = JSON.parse(localStorage.getItem(key) ?? '');
     return value ?? fallback;
   } catch {
     return fallback;
@@ -150,18 +150,15 @@ export function cardActivity(card) {
   if (card.held) return '';
   if (card.queued) return 'queued · starts when a slot frees';
   switch (card.column) {
-    case 'needs': {
-      const n = summary.pending_interactions;
-      return `? waiting on you · ${n} prompt${n === 1 ? '' : 's'}`;
-    }
+    case 'needs':
+      // The card header already names the kind and count of requests.
+      return '';
     case 'paused':
       if (summary.goal_state === 'active') return 'Ready to start';
       return summary.goal_state === 'paused' ? 'paused by you' : summary.goal_state;
     case 'running':
       return summary.activity?.trim() || '▸ working';
     default:
-      // The list only names unlanded worktrees.
-      if (summary.worktree) return 'changes wait in its worktree';
       if (summary.completion_status && summary.completion_status !== 'completed') return ({
         failed: 'Run failed', interrupted: 'Run interrupted', blocked: 'Run blocked',
         unverified: 'Verification not confirmed', budget_exhausted: 'Budget exhausted',
@@ -503,7 +500,7 @@ export class MissionView {
       wrapper.append(bar, el('span', 'meta', progress.label));
       open.append(wrapper);
     }
-    if (summary.worktree) open.append(el('p', 'card-worktree', 'In its own worktree'));
+    if (summary.worktree) open.append(el('p', 'card-worktree', landable(summary) ? 'Worktree ready for review' : 'In its own worktree'));
     else if (landedLabel(summary.landed)) open.append(el('p', `card-landed ${summary.landed.outcome}`, landedLabel(summary.landed)));
     const activity = cardActivity(card);
     if (activity) open.append(el('p', `card-activity mono${card.column === 'needs' ? ' attention' : ''}`, activity));

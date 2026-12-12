@@ -55,5 +55,15 @@ const html = await readFile(`${dir}/index.html`, 'utf8');
 const startup = html.indexOf('src="/ui/theme-init.js"');
 assert.ok(startup >= 0 && startup < html.indexOf('href="/ui/style.css"'), 'theme startup precedes the render-blocking stylesheet');
 assert.doesNotMatch(html, /<script[^>]*>\s*[^<\s]/, 'startup keeps the no-inline-script policy');
-new Script(await readFile(`${dir}/theme-init.js`, 'utf8'), { filename: 'theme-init.js' });
+const startupScript = new Script(await readFile(`${dir}/theme-init.js`, 'utf8'), { filename: 'theme-init.js' });
+for (const size of ['large', 'larger', 'standard', 'invalid']) {
+  const dataset = {};
+  startupScript.runInNewContext({
+    document: { documentElement: { dataset } }, matchMedia: () => ({ matches: true }),
+    localStorage: { getItem: key => key === 'bonsai.textSize' ? size : 'light' },
+  });
+  assert.equal(dataset.theme, 'light');
+  assert.equal(dataset.textSize ?? 'standard', size === 'invalid' ? 'standard' : size);
+}
+assert.doesNotMatch(css, /font(?:-size)?:\s*\d+(?:\.\d+)?px/, 'fixed pixels defeat text size choices');
 console.log('theme preferences and contrast checks passed');

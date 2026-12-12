@@ -207,8 +207,8 @@ open the original. Unsent attachments stay with their chat while you switch
 sessions; closing or reloading the page clears unsent drafts.
 
 In **Settings → Appearance**, choose **System**, **Light**, or **Dark**.
-System follows your device's color scheme; manual choices are saved in this
-browser.
+Use **Text size** to enlarge messages, code and controls together. **Density**
+adjusts spacing separately. These choices are saved locally for this UI address.
 
 ### Build and run the optimized GUI without installing
 

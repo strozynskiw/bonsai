@@ -2,7 +2,24 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { canSendMessage, ConversationUpdates, nearConversationEnd } = await import(`${dir}/chat.js`);
+const { canSendMessage, ConversationUpdates, nearConversationEnd, resizeMessageInput } = await import(`${dir}/chat.js`);
+
+// Changing text size can reflow an unchanged draft without resizing its column.
+const input = { clientWidth: 450, value: 'Keep my draft', style: {}, scrollHeight: 55 };
+const computed = { fontSize: '15px', minHeight: '44px', maxHeight: '180px' };
+const original = Object.getOwnPropertyDescriptor(globalThis, 'getComputedStyle');
+try {
+  Object.defineProperty(globalThis, 'getComputedStyle', { configurable: true, value: () => computed });
+  resizeMessageInput(input);
+  assert.equal(input.style.height, '55px');
+  computed.fontSize = '18.75px';
+  input.scrollHeight = 91;
+  resizeMessageInput(input);
+  assert.equal(input.style.height, '91px');
+} finally {
+  if (original) Object.defineProperty(globalThis, 'getComputedStyle', original);
+  else delete globalThis.getComputedStyle;
+}
 
 const ready = { selected: true, text: 'Follow up' };
 assert.equal(canSendMessage(ready), true);

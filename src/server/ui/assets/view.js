@@ -962,11 +962,11 @@ const GOAL_META = { paused: 'paused', blocked: 'blocked', 'budget-limited': 'bud
  * Colour never stands alone: the text always names the state.
  */
 export function sessionMeta(summary, live, now = Date.now()) {
-  const pending = live?.pending ?? [];
-  if (pending.length) {
-    const questions = pending.filter((p) => p.kind === 'question').length;
-    const approvals = pending.length - questions;
-    const text = approvals ? `${approvals} approval${approvals > 1 ? 's' : ''}` : 'question';
+  const count = live ? live.pending.length : summary.pending_interactions ?? 0;
+  if (count) {
+    const questions = live ? live.pending.filter(p => p.kind === 'question').length : summary.pending_questions ?? 0;
+    const kind = !questions ? 'approval' : questions === count ? 'question' : 'request';
+    const text = count === 1 && kind === 'question' ? kind : `${count} ${kind}${count > 1 ? 's' : ''}`;
     return { dot: 'attention', tone: 'attention', text };
   }
   const running = live ? live.running : summary.working;

@@ -81,13 +81,14 @@ assert.equal(isHeld({state:'held'}),true);
 {
   const { cardActivity, modelLabel, todayUsage } = await import(`${dir}/mission.js`);
   const card = (column, summary, extra = {}) => ({ column, summary: s(9, summary), queued: false, held: false, brief: '', ...extra });
-  assert.equal(cardActivity(card('needs', { pending_interactions: 2 })), '? waiting on you · 2 prompts');
+  assert.equal(cardActivity(card('needs', { pending_interactions: 2 })), '', 'the header already carries the request count');
   assert.equal(cardActivity(card('paused', { goal_state: 'paused' })), 'paused by you');
   assert.equal(cardActivity(card('paused', { goal_state: 'budget-limited' })), 'budget-limited');
   assert.equal(cardActivity(card('running', { working: true })), '▸ working');
   assert.equal(cardActivity(card('running', {}, { queued: true })), 'queued · starts when a slot frees');
   assert.equal(cardActivity(card('done', { goal_state: 'complete' })), '✓ goal complete');
-  assert.equal(cardActivity(card('done', { worktree: { id: 1, state: 'ready' } })), 'changes wait in its worktree');
+  assert.equal(cardActivity(card('done', { worktree: { id: 1, state: 'ready' } })), '');
+  assert.equal(cardActivity(card('done', { worktree: { id: 1 }, completion_status: 'failed' })), 'Run failed');
   assert.equal(cardActivity(card('done', {})), '');
 
   assert.equal(modelLabel('mimo-coding-plan/mimo-v2.5'), 'mimo-v2.5');

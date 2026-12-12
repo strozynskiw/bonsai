@@ -85,9 +85,9 @@ export function resizeMessageInput(input) {
   const maximum = Number.parseFloat(style.maxHeight) || 180;
   const previous = inputSizes.get(input);
   if (previous?.value === input.value && previous.width === input.clientWidth
-    && previous.minimum === minimum && previous.maximum === maximum) return;
+    && previous.minimum === minimum && previous.maximum === maximum && previous.fontSize === style.fontSize) return;
   input.style.height = '0px';
   const border = (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.borderBottomWidth) || 0);
   input.style.height = `${Math.max(minimum, Math.min(maximum, input.scrollHeight + border))}px`;
-  inputSizes.set(input, { value: input.value, width: input.clientWidth, minimum, maximum });
+  inputSizes.set(input, { value: input.value, width: input.clientWidth, minimum, maximum, fontSize: style.fontSize });
 }
