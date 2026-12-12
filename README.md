@@ -262,7 +262,10 @@ When **Allow once** is available, look under **More options** for matching,
 session or project rules offered by that request.
 
 Turn on **Settings → Notifications → Desktop alerts** to choose which events
-notify you. In the desktop app, press **⌘⇧J** on macOS or **Ctrl+Shift+J** on
+notify you. Use **Send test alert** to check delivery without starting a run.
+If all four events are off, only the test can notify you.
+
+In the desktop app, press **⌘⇧J** on macOS or **Ctrl+Shift+J** on
 Linux to open a waiting session, even with alerts off. See **Settings →
 Keyboard shortcuts** or the [notifications and shortcuts guide](docs/desktop.md#notifications-and-shortcuts).
 

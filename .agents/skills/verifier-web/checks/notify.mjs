@@ -106,12 +106,52 @@ try {
   assert.notEqual(banners[0].tag, banners[1].tag);
   banners[1].onclick();
   assert.deepEqual(clicks, [[5, target]]);
+
+  // The explicit test works in a foreground tab and cannot answer a prompt.
+  document.hidden = false;
+  const preview = links.test();
+  const test = banners.at(-1);
+  assert.equal(test.tag, 'bonsai-test');
+  assert.equal(test.onclick, undefined);
+  test.onshow();
+  await preview;
+  const rejected = links.test();
+  banners.at(-1).onerror();
+  await assert.rejects(rejected, error => /Check browser/.test(error));
+  const timeout = globalThis.setTimeout;
+  try {
+    let expire;
+    globalThis.setTimeout = (callback, ms) => { assert.equal(ms, 8000); expire = callback; };
+    const silent = links.test();
+    expire();
+    await assert.rejects(silent, error => /Check browser/.test(error));
+  } finally { globalThis.setTimeout = timeout; }
+  document.hidden = true;
   Object.defineProperty(globalThis, 'Notification', { configurable: true, value: class {
     static permission = 'granted';
     constructor() { throw new TypeError('webview does not support construction'); }
   } });
   assert.doesNotThrow(() => notifier.fire([{ id: 9, kind: 'done', key: 'unsupported' }]));
+  await assert.rejects(notifier.test(), error => /Check browser/.test(error));
   await notifier.toggle();
+  await assert.rejects(notifier.test(), error => /Turn on/.test(error));
+  let grant, requests = 0;
+  Object.defineProperty(globalThis, 'Notification', { configurable: true, value: class {
+    static permission = 'default';
+    static requestPermission() {
+      requests++;
+      return new Promise(resolve => { grant = resolve; });
+    }
+  } });
+  await assert.rejects(notifier.test(), error => /Turn on/.test(error));
+  assert.equal(requests, 0, 'test never prompts');
+  const asking = notifier.toggle();
+  assert.ok(notifier.busy);
+  await notifier.toggle();
+  assert.equal(requests, 1, 'no second permission prompt');
+  grant('denied');
+  assert.equal(await asking, false);
+  assert.equal(notifier.busy, false);
   notifier.fire([{ id: 9, kind: 'done', key: 'off' }]);
   assert.equal(delivered.length, 2, 'master off still prevents every event');
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('storage blocked'); } });
@@ -138,11 +178,22 @@ try {
   await shell.ready;
   assert.equal(shell.supported, true);
   assert.equal(shell.blocked, false);
+  await assert.rejects(shell.test(), error => /Turn on/.test(error));
   const event = { id: 7, kind: 'approval', key: 'secret-request' };
   shell.fire([event], true);
   assert.equal(sent.length, 0);
   assert.equal(await shell.toggle(), true);
   assert.equal(sent.pop().type, 'configure');
+  await assert.rejects(shell.test(), error => /Update/.test(error));
+  native.testAlert = true;
+  await shell.test();
+  assert.deepEqual(sent.pop(), { type: 'test' });
+  assert.deepEqual(opened, []);
+  const bridge = native.send;
+  native.send = async () => { throw 'No notification service'; };
+  await assert.rejects(shell.test(), error => error === 'No notification service');
+  assert.equal(shell.enabled, true, 'a failed delivery does not modify the opt-in');
+  native.send = bridge;
   await shell.setKind('question', false);
   assert.equal(sent.pop().prefs.kinds.question, false);
   shell.fire([event]);

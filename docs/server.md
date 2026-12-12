@@ -88,8 +88,10 @@ Settings shows this server's workspace trust and agent limits read-only.
 Trust remains TUI-only; changing the agent limit requires restarting the server
 with `--agents`. Notification event choices (approval, question, done, failed)
 and comfortable/compact density are saved in browser storage. They do not
-change server policy. Browser notifications require an explicit opt-in and
-fire only while the tab is hidden. The [desktop app](desktop.md#notifications-and-shortcuts)
+change server policy. Browser notifications require an explicit opt-in.
+Session alerts fire only while the tab is hidden. **Send test alert** in
+Settings checks delivery in the foreground without using session data.
+The [desktop app](desktop.md#notifications-and-shortcuts)
 manages native notifications separately for each workspace. There are no
 credential fields.
 

@@ -69,6 +69,7 @@ export function createWorkspace({ state, dom, $ }) {
     refresh: refreshSettings,
     changed: schedule,
     toggleNotifications,
+    testAlert: () => notifier.test(),
     setNotificationKind: (kind, enabled) => notifier.setKind(kind, enabled),
     setDensity: (value) => { document.documentElement.dataset.density = saveDensity(value); },
     setTextSize: (value) => { document.documentElement.dataset.textSize = saveTextSize(value); },
@@ -384,8 +385,18 @@ export function createWorkspace({ state, dom, $ }) {
     dom.notify.hidden = !notifier.supported || !state.api;
     dom.notify.disabled = !!notifier.busy;
     const on = notifier.enabled;
-    dom.notify.setAttribute('aria-label', on ? 'Alerts on' : 'Alerts off');
+    const muted = on && !Object.values(notifier.kinds).some(Boolean);
+    dom.notify.setAttribute('aria-label', muted ? 'All alert events off' : on ? 'Alerts on' : 'Alerts off');
     dom.notify.setAttribute('aria-pressed', String(on));
+    if (on && settingsView.testError.textContent) {
+      dom.notify.setAttribute('aria-label', 'Last alert test failed');
+      dom.notify.title = 'Last alert test failed. Retry in Settings → Notifications.';
+      return;
+    }
+    if (muted) {
+      dom.notify.title = 'Choose events in Settings → Notifications to receive alerts';
+      return;
+    }
     if (notifier.native) {
       dom.notify.title = on ? 'Turn off background alerts for this workspace' : 'Get native alerts for background sessions in this workspace';
       return;
@@ -604,6 +615,7 @@ export function createWorkspace({ state, dom, $ }) {
       search: (query, signal) => state.api.mentions(state.session.id, query, signal),
     });
     chat.wire(views.exportSession);
+    window.addEventListener('focus', schedule);
     notifier.ready?.then(schedule, () => setConn('Desktop alerts are unavailable. Reopen this workspace to retry.'));
     dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';
     dom.paletteOpen.addEventListener('click', openPalette);

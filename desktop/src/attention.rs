@@ -87,6 +87,7 @@ pub(crate) struct PromptTarget {
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum Event {
     Load,
+    Test {},
     Waiting {
         count: u32,
         first: Option<u64>,
@@ -114,6 +115,22 @@ pub(crate) async fn attention(
         Event::Load => {
             let open = shell.open.lock().map_err(|_| CLOSED)?;
             return Ok(Some(open.get(label).ok_or(CLOSED)?.alerts.clone()));
+        }
+        Event::Test {} => {
+            let enabled = shell
+                .open
+                .lock()
+                .map_err(|_| CLOSED)?
+                .get(label)
+                .ok_or(CLOSED)?
+                .alerts
+                .enabled;
+            if !enabled {
+                return Err("Turn on Desktop alerts first.");
+            }
+            tokio::time::timeout(Duration::from_secs(8), test_alert())
+                .await
+                .map_err(|_| "No response from the notification service. Try again.")??;
         }
         Event::Waiting { count, first } => {
             if (count == 0) != first.is_none() || first == Some(0) {
@@ -208,6 +225,63 @@ pub(super) fn focus(
     }
 }
 
+// A test has no session, action, workspace name or caller-supplied content.
+// Never ask for permission here. Only enabling alerts may prompt the user.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const TEST_BODY: &str = "This is a test alert from Bonsai.";
+
+#[cfg(target_os = "macos")]
+fn check_banners(
+    authorization: mac_usernotifications::AuthorizationStatus,
+    alerts: mac_usernotifications::NotificationSettingStatus,
+) -> Result<(), &'static str> {
+    use mac_usernotifications::{AuthorizationStatus, NotificationSettingStatus};
+    match authorization {
+        AuthorizationStatus::Authorized | AuthorizationStatus::Ephemeral
+            if alerts == NotificationSettingStatus::Enabled =>
+        {
+            Ok(())
+        }
+        AuthorizationStatus::Denied | AuthorizationStatus::NotDetermined => {
+            Err("Allow Bonsai in System Settings → Notifications, then try again.")
+        }
+        AuthorizationStatus::Unknown => Err("Could not check notification permissions."),
+        _ => Err("Turn on banners for Bonsai in System Settings → Notifications."),
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn test_alert() -> Result<(), &'static str> {
+    use mac_usernotifications::{Notification, get_notification_settings, send};
+    mac_usernotifications::check_bundle()
+        .map_err(|_| "Open the installed Bonsai.app to test alerts.")?;
+    let settings = get_notification_settings()
+        .await
+        .map_err(|_| "Could not read notification settings.")?;
+    check_banners(settings.authorization_status, settings.alert_enabled)?;
+    send(Notification::new().title("Bonsai").message(TEST_BODY))
+        .await
+        .map(|_| ())
+        .map_err(|_| "macOS could not send the test alert. Check System Settings → Notifications.")
+}
+
+#[cfg(target_os = "linux")]
+async fn test_alert() -> Result<(), &'static str> {
+    notify_rust::Notification::new()
+        .appname("Bonsai")
+        .summary("Bonsai")
+        .body(TEST_BODY)
+        .show_async()
+        .await
+        .map(|_| ())
+        .map_err(|_| "Could not send the test alert. Check your desktop notification service.")
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+async fn test_alert() -> Result<(), &'static str> {
+    Err("Native alerts are unavailable on this platform.")
+}
+
 #[cfg(target_os = "macos")]
 async fn authorize() -> Result<(), &'static str> {
     mac_usernotifications::check_bundle()
@@ -267,6 +341,44 @@ async fn clicked(_: u64, _: Kind) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_alerts_distinguish_blocked_permissions_from_silent_delivery() {
+        use mac_usernotifications::{
+            AuthorizationStatus as Auth, NotificationSettingStatus as Alert,
+        };
+        assert_eq!(check_banners(Auth::Authorized, Alert::Enabled), Ok(()));
+        for auth in [Auth::Denied, Auth::NotDetermined] {
+            assert!(
+                check_banners(auth, Alert::Disabled)
+                    .unwrap_err()
+                    .contains("Allow Bonsai")
+            );
+        }
+        for auth in [Auth::Provisional, Auth::Authorized] {
+            assert!(
+                check_banners(auth, Alert::Disabled)
+                    .unwrap_err()
+                    .contains("banners")
+            );
+        }
+        assert!(check_banners(Auth::Unknown, Alert::Enabled).is_err());
+    }
+
+    #[test]
+    fn test_alerts_cannot_target_sessions_or_carry_content() {
+        assert!(matches!(
+            serde_json::from_str::<Event>(r#"{"type":"test"}"#),
+            Ok(Event::Test {})
+        ));
+        for data in [
+            r#"{"type":"test","id":9}"#,
+            r#"{"type":"test","body":"private"}"#,
+        ] {
+            assert!(serde_json::from_str::<Event>(data).is_err());
+        }
+    }
 
     #[test]
     fn only_known_events_cross_the_bridge() {

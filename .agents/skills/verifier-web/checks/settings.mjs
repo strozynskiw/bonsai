@@ -38,3 +38,64 @@ assert.match(settingsError('scope_denied'), /workspace-wide read token/);
 assert.match(settingsError('unauthorized'), /Reload/);
 assert.match(settingsError('network'), /Refresh/);
 console.log('settings checks passed');
+
+// The master opt-in, OS permission and event filters are separate states.
+const { SettingsView } = await import(`${dir}/settings.js`);
+class Element extends EventTarget {
+  children = [];
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  setAttribute(name, value) { this[name] = value; }
+}
+globalThis.document = { createElement: () => new Element() };
+const notifications = { supported: true, enabled: false, kinds: { done: false } };
+let attempts = 0, accept, fail;
+const update = () => settings.render({ notifications });
+const settings = new SettingsView(new Element(), {
+  home() {}, refresh() {}, changed: update,
+  setNotificationKind(id, value) { notifications.kinds[id] = value; },
+  testAlert() {
+    attempts++;
+    return new Promise((resolve, reject) => { accept = resolve; fail = reject; });
+  },
+});
+update();
+assert.equal(settings.test.disabled, true);
+notifications.blocked = true;
+update();
+assert.equal(settings.test.hidden, true);
+assert.match(settings.notice.textContent, /blocked/);
+notifications.blocked = false;
+notifications.enabled = true;
+update();
+assert.match(settings.notice.textContent, /All events are off/);
+assert.equal(settings.test.disabled, false);
+const send = () => settings.test.dispatchEvent(new Event('click'));
+send();
+send();
+assert.equal(attempts, 1);
+assert.ok(settings.test.disabled && settings.master.disabled);
+assert.match(settings.notice.textContent, /Sending/);
+fail('No notification service');
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(settings.testError.textContent, 'No notification service');
+const choice = settings.kindInputs.get('done');
+choice.checked = true;
+choice.dispatchEvent(new Event('change'));
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(settings.testError.textContent, 'No notification service', 'preference edits do not fix delivery');
+assert.doesNotMatch(settings.notice.textContent, /All events are off/);
+choice.checked = false;
+choice.dispatchEvent(new Event('change'));
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(settings.test.disabled, false);
+send();
+accept();
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(settings.testError.textContent, '');
+assert.match(settings.notice.textContent, /Test sent/);
+assert.match(settings.notice.textContent, /All events are off/);
+notifications.enabled = false;
+update();
+assert.doesNotMatch(settings.notice.textContent, /Test sent/);
+console.log('Notification test, feedback and retry checks passed');

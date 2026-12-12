@@ -167,7 +167,25 @@ export class SettingsView {
     });
     this.alertError = el('p', 'error');
     this.alertError.setAttribute('role', 'alert');
-    notifications.body.append(master.row, this.notice, this.alertError, kinds);
+    this.testError = el('p', 'error');
+    this.testError.setAttribute('role', 'alert');
+    this.test = button('Send test alert', async () => {
+      if (this.testing) return;
+      this.testing = this.test.disabled = true;
+      this.tested = false;
+      hooks.changed();
+      this.testError.textContent = '';
+      try {
+        await hooks.testAlert();
+        this.tested = true;
+      } catch (error) {
+        this.testError.textContent = typeof error === 'string' ? error : 'Could not send the test alert. Try again.';
+      } finally {
+        this.testing = false;
+        hooks.changed();
+      }
+    });
+    notifications.body.append(master.row, this.notice, this.test, this.testError, this.alertError, kinds);
     const theme = preferenceSelect('Theme', THEMES, value => this.#change(() => hooks.setTheme(value)));
     const size = preferenceSelect('Text size', TEXT_SIZES, value => this.#change(() => hooks.setTextSize(value)));
     this.size = size.input;
@@ -192,6 +210,18 @@ export class SettingsView {
     this.hooks.changed();
   }
 
+  alertStatus({ busy, supported, blocked, enabled, kinds }) {
+    if (this.testing) return 'Sending test alert…';
+    if (busy) return 'Waiting for notification permission. Check your system prompt.';
+    if (!supported) return 'Desktop notifications are unavailable in this browser.';
+    if (blocked) return 'Notifications are blocked. Allow them for this site in your browser settings.';
+    if (!enabled) return this.test.hidden ? 'Alerts are off.' : 'Turn on alerts to send a test. Your event choices are saved.';
+    const help = this.tested ? 'Test sent. No banner? Check system notifications and Do Not Disturb. ' : '';
+    return help + (Object.values(kinds).some(Boolean)
+      ? 'Choose which events can notify you.'
+      : 'All events are off. Select at least one to receive session alerts.');
+  }
+
   render({ about, loading, error, notifications, density, theme }) {
     this.refresh.disabled = loading;
     this.status.textContent = loading ? 'Reading workspace details…' : '';
@@ -213,12 +243,15 @@ export class SettingsView {
         this.about.append(rows([['Bonsai', about.version], ['API', about.api_version]]), el('p', 'meta', 'Manage providers and credentials with /authorize in the TUI.'));
       }
     }
+    if (!notifications.enabled) {
+      this.tested = false;
+      this.testError.textContent = '';
+    }
     this.master.checked = notifications.enabled;
-    this.master.disabled = !notifications.supported || notifications.blocked || notifications.busy || this.toggling;
-    this.notice.textContent = notifications.busy ? 'Waiting for notification permission. Check your system prompt.'
-      : !notifications.supported ? 'Desktop notifications are unavailable in this browser. You can still choose event preferences below.'
-      : notifications.blocked ? 'Notifications are blocked. Allow them for this site in your browser settings to enable alerts.'
-        : notifications.enabled ? 'Alerts are on. Choose which events can notify you.' : 'Alerts are off. Event choices are kept for when you enable them.';
+    this.test.hidden = !notifications.supported || notifications.blocked || (!!desktop && !desktop.testAlert);
+    this.test.disabled = !notifications.enabled || notifications.busy || !!this.testing;
+    this.master.disabled = !!this.testing || !notifications.supported || notifications.blocked || notifications.busy || this.toggling;
+    this.notice.textContent = this.alertStatus(notifications);
     for (const [id, input] of this.kindInputs) { input.disabled = !!notifications.busy; input.checked = notifications.kinds[id]; }
     this.density.value = density;
     this.size.value = loadTextSize();

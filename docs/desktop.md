@@ -83,6 +83,14 @@ the session number and event, so commands, questions and project names stay
 off the lock screen. In the browser, alerts appear only when the tab is
 hidden. Sleeping tabs can delay delivery.
 
+To check delivery, choose **Send test alert** under **Settings →
+Notifications**. The test works in the foreground with desktop alerts
+enabled. It uses a fixed message and leaves your event choices alone.
+If the test succeeds but you see no banner, check Focus or Do Not Disturb
+and your system’s notification settings. For session alerts, also check
+that you selected at least one event. The test button requires a desktop
+app with test support or a browser that allows notifications.
+
 | Action | macOS | Linux |
 | --- | --- | --- |
 | Show the last active Bonsai window from another app | ⌘⌥B | Ctrl+Alt+B |

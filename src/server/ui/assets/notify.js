@@ -200,23 +200,40 @@ export class Notifier {
     return saveNotificationKind(kind, enabled);
   }
 
+  /** A test needs an existing opt-in. It never navigates or asks for permission. */
+  async test() {
+    if (!this.enabled || this.busy) throw 'Turn on Desktop alerts first.';
+    if (this.native) {
+      if (!this.native.testAlert) throw 'Update the desktop app to test alerts.';
+      return this.native.send({ type: 'test' });
+    }
+    return new Promise((resolve, reject) => {
+      const fail = () => reject('Could not show a test alert. Check browser and system notifications.');
+      try {
+        const test = new Notification('Bonsai', { body: 'This is a test alert from Bonsai.', tag: 'bonsai-test' });
+        const timer = setTimeout(fail, 8000);
+        test.onshow = () => { clearTimeout(timer); resolve(); };
+        test.onerror = () => { clearTimeout(timer); fail(); };
+      } catch { fail(); }
+    });
+  }
+
   /** Must run from a click: browsers only ask in response to a gesture. */
   async toggle() {
-    if (this.native) {
-      if (this.busy) return this.enabled;
-      this.busy = true;
-      try { return await this.configure(prefs => { prefs.enabled = !prefs.enabled; }); }
-      finally { this.busy = false; }
-    }
-    if (!this.supported) return false;
-    if (this.enabled) {
-      localStorage.removeItem(PREF_KEY);
-      return false;
-    }
-    const permission = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
-    if (permission !== 'granted') return false;
-    localStorage.setItem(PREF_KEY, 'on');
-    return true;
+    if (this.busy) return this.enabled;
+    this.busy = true;
+    try {
+      if (this.native) return await this.configure(prefs => { prefs.enabled = !prefs.enabled; });
+      if (!this.supported) return false;
+      if (this.enabled) {
+        localStorage.removeItem(PREF_KEY);
+        return false;
+      }
+      const permission = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
+      if (permission !== 'granted') return false;
+      localStorage.setItem(PREF_KEY, 'on');
+      return true;
+    } finally { this.busy = false; }
   }
 
   /** @param {Alert[]} alerts */
