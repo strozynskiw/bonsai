@@ -2845,15 +2845,14 @@ async fn start_refresh(app: &mut AppState, deps: RuntimeActionDeps<'_>) {
     }
 
     let generation = app.next_local_model_wizard_request_id();
-    app.modal_ui.modal_scroll = 0;
-    app.pending_question_visibility = false;
-    app.modal_ui.modal_return_focus = Some(app.focus);
-    app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Refresh {
-        sources,
-        cursor: 0,
-        generation,
-    }));
-    app.focus = Focus::Modal;
+    app.open_modal(
+        ModalKind::Detail(crate::tui::event::DetailModal::Refresh {
+            sources,
+            cursor: 0,
+            generation,
+        }),
+        crate::tui::app::ModalReturn::Caller,
+    );
 
     let catalog = deps.model_catalog.clone();
     let sender = deps.runtime_sender.clone();

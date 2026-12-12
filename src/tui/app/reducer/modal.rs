@@ -4,7 +4,7 @@ mod low_volume;
 mod mode_picker_seeding;
 use mode_picker_seeding::seed_mode_picker_rows;
 
-use super::super::{AppState, ModelPickerPane, move_index};
+use super::super::{AppState, ModalReturn, ModelPickerPane, move_index};
 use super::ActionResult;
 
 /// Preserve a modal list's selection across a refresh: if the previously
@@ -38,13 +38,10 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 } else {
                     (app.background_tasks.clone(), 0)
                 };
-            app.modal_ui.modal_scroll = 0;
-            app.pending_question_visibility = false;
-            app.modal_ui.modal_return_focus = Some(app.focus);
-            app.modal = Some(ModalKind::Manager(
-                crate::tui::event::ManagerModal::TaskList { tasks, cursor },
-            ));
-            app.focus = Focus::Modal;
+            app.open_modal(
+                ModalKind::Manager(crate::tui::event::ManagerModal::TaskList { tasks, cursor }),
+                ModalReturn::Caller,
+            );
         }
         AppAction::RefreshTaskList { tasks } => {
             app.background_tasks = tasks.clone();
@@ -95,13 +92,10 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 } else {
                     0
                 };
-            app.modal_ui.modal_scroll = 0;
-            app.pending_question_visibility = false;
-            app.modal_ui.modal_return_focus = Some(app.focus);
-            app.modal = Some(ModalKind::Manager(
-                crate::tui::event::ManagerModal::PeerList { peers, cursor },
-            ));
-            app.focus = Focus::Modal;
+            app.open_modal(
+                ModalKind::Manager(crate::tui::event::ManagerModal::PeerList { peers, cursor }),
+                ModalReturn::Caller,
+            );
         }
         AppAction::RefreshPeerList { peers } => {
             if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::PeerList {
@@ -148,13 +142,13 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 } else {
                     UsageTab::Activity
                 };
-            app.modal_ui.modal_scroll = 0;
-            app.pending_question_visibility = false;
-            app.modal_ui.modal_return_focus = Some(app.focus);
-            app.modal = Some(ModalKind::Detail(
-                crate::tui::event::DetailModal::UsageDashboard { dashboard, tab },
-            ));
-            app.focus = Focus::Modal;
+            app.open_modal(
+                ModalKind::Detail(crate::tui::event::DetailModal::UsageDashboard {
+                    dashboard,
+                    tab,
+                }),
+                ModalReturn::Caller,
+            );
         }
         AppAction::UsageDashboardCycleTab(steps) => {
             if let Some(ModalKind::Detail(crate::tui::event::DetailModal::UsageDashboard {
@@ -236,17 +230,14 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 } else {
                     (app.subtasks.clone(), 0, SubtaskListPane::List)
                 };
-            app.modal_ui.modal_scroll = 0;
-            app.pending_question_visibility = false;
-            app.modal_ui.modal_return_focus = Some(app.focus);
-            app.modal = Some(ModalKind::Manager(
-                crate::tui::event::ManagerModal::SubtaskList {
+            app.open_modal(
+                ModalKind::Manager(crate::tui::event::ManagerModal::SubtaskList {
                     subtasks,
                     cursor,
                     pane,
-                },
-            ));
-            app.focus = Focus::Modal;
+                }),
+                ModalReturn::Caller,
+            );
         }
         AppAction::RefreshSubtaskList { subtasks } => {
             app.subtasks = subtasks.clone();
@@ -324,9 +315,6 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             }
         }
         AppAction::OpenModal(mut kind) => {
-            app.modal_ui.modal_scroll = 0;
-            app.pending_question_visibility = false;
-            app.modal_ui.modal_return_focus = None;
             if let ModalKind::Detail(crate::tui::event::DetailModal::Context(report)) = &kind {
                 app.init_context_view_state(report);
                 app.latest_context_report = Some((**report).clone());
@@ -451,8 +439,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                     ModalKind::Picker(crate::tui::event::PickerModal::ModePicker { rows, cursor });
             }
             clamp_open_cursor(&mut kind);
-            app.modal = Some(kind);
-            app.focus = Focus::Modal;
+            app.open_modal(kind, ModalReturn::Input);
         }
         AppAction::CloseModal => {
             app.modal = None;

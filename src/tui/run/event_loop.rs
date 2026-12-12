@@ -3855,16 +3855,14 @@ fn apply_interaction_request(
             command,
             origin,
         } => {
-            app.pending_question_visibility = false;
-            app.modal_ui.modal_scroll = 0;
-            app.modal = Some(ModalKind::Detail(
-                crate::tui::event::DetailModal::PermissionPrompt {
+            app.open_modal(
+                ModalKind::Detail(crate::tui::event::DetailModal::PermissionPrompt {
                     request_id,
                     command: command.clone(),
                     origin,
-                },
-            ));
-            app.focus = Focus::Modal;
+                }),
+                crate::tui::app::ModalReturn::Caller,
+            );
             app.reduce(AppAction::ResetPermissionToolTimer {
                 command,
                 at: std::time::Instant::now(),
@@ -3876,17 +3874,15 @@ fn apply_interaction_request(
             origin,
             kind,
         } => {
-            app.pending_question_visibility = false;
-            app.modal_ui.modal_scroll = 0;
-            app.modal = Some(ModalKind::Detail(
-                crate::tui::event::DetailModal::SandboxEscalationPrompt {
+            app.open_modal(
+                ModalKind::Detail(crate::tui::event::DetailModal::SandboxEscalationPrompt {
                     request_id,
                     command,
                     origin,
                     kind,
-                },
-            ));
-            app.focus = Focus::Modal;
+                }),
+                crate::tui::app::ModalReturn::Caller,
+            );
         }
         InteractionRequest::WebDomain {
             request_id,
@@ -3895,18 +3891,16 @@ fn apply_interaction_request(
             redirected_from,
             origin,
         } => {
-            app.pending_question_visibility = false;
-            app.modal_ui.modal_scroll = 0;
-            app.modal = Some(ModalKind::Detail(
-                crate::tui::event::DetailModal::WebDomainPrompt {
+            app.open_modal(
+                ModalKind::Detail(crate::tui::event::DetailModal::WebDomainPrompt {
                     request_id,
                     url: url.clone(),
                     host,
                     redirected_from,
                     origin,
-                },
-            ));
-            app.focus = Focus::Modal;
+                }),
+                crate::tui::app::ModalReturn::Caller,
+            );
             app.reduce(AppAction::ResetPermissionToolTimer {
                 command: url,
                 at: std::time::Instant::now(),
@@ -3919,18 +3913,16 @@ fn apply_interaction_request(
             capabilities,
             args_preview,
         } => {
-            app.pending_question_visibility = false;
-            app.modal_ui.modal_scroll = 0;
-            app.modal = Some(ModalKind::Detail(
-                crate::tui::event::DetailModal::ExtensionToolPrompt {
+            app.open_modal(
+                ModalKind::Detail(crate::tui::event::DetailModal::ExtensionToolPrompt {
                     request_id,
                     id: id.clone(),
                     server,
                     capabilities,
                     args_preview,
-                },
-            ));
-            app.focus = Focus::Modal;
+                }),
+                crate::tui::app::ModalReturn::Caller,
+            );
             app.reduce(AppAction::ResetPermissionToolTimer {
                 command: id,
                 at: std::time::Instant::now(),
@@ -3943,18 +3935,16 @@ fn apply_interaction_request(
             action_kind,
             action_preview,
         } => {
-            app.pending_question_visibility = false;
-            app.modal_ui.modal_scroll = 0;
-            app.modal = Some(ModalKind::Detail(
-                crate::tui::event::DetailModal::HookTrustPrompt {
+            app.open_modal(
+                ModalKind::Detail(crate::tui::event::DetailModal::HookTrustPrompt {
                     request_id,
                     name: name.clone(),
                     event,
                     action_kind,
                     action_preview,
-                },
-            ));
-            app.focus = Focus::Modal;
+                }),
+                crate::tui::app::ModalReturn::Caller,
+            );
             app.reduce(AppAction::ResetPermissionToolTimer {
                 command: name,
                 at: std::time::Instant::now(),
@@ -3972,10 +3962,8 @@ fn apply_interaction_request(
             // state, so a review-style question (/bug's section picker) can
             // start with its recommended set checked.
             let selected = options.iter().map(|option| option.preselected).collect();
-            app.pending_question_visibility = false;
-            app.modal_ui.modal_scroll = 0;
-            app.modal = Some(ModalKind::Detail(
-                crate::tui::event::DetailModal::QuestionPrompt {
+            app.open_modal(
+                ModalKind::Detail(crate::tui::event::DetailModal::QuestionPrompt {
                     request_id,
                     prompt,
                     header,
@@ -3984,9 +3972,9 @@ fn apply_interaction_request(
                     origin,
                     cursor: 0,
                     selected,
-                },
-            ));
-            app.focus = Focus::Modal;
+                }),
+                crate::tui::app::ModalReturn::Caller,
+            );
         }
     }
     true

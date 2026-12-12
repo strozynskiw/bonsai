@@ -399,6 +399,17 @@ fn move_index(current: usize, delta: i16, max: usize) -> usize {
     .min(max)
 }
 
+/// Where focus goes when a modal opened by [`AppState::open_modal`] closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModalReturn {
+    /// The composer (the default close target).
+    Input,
+    /// The pane that had focus when the modal opened.
+    Caller,
+    /// A specific pane, e.g. the transcript a tool detail was opened from.
+    Pane(Focus),
+}
+
 impl AppState {
     /// The current composer draft. Derived from `composer.text` rather than
     /// stored, so it can never drift out of sync with the editing buffer.
@@ -591,6 +602,26 @@ impl AppState {
             session_choices: Vec::new(),
             path_search: None,
         }
+    }
+
+    /// Opens `kind` as the active modal: resets the body scroll and question
+    /// visibility, records where focus returns on close, and moves focus into
+    /// the modal.
+    pub(crate) fn open_modal(&mut self, kind: ModalKind, return_to: ModalReturn) {
+        self.modal_ui.modal_scroll = 0;
+        self.pending_question_visibility = false;
+        self.modal_ui.modal_return_focus = match return_to {
+            ModalReturn::Input => None,
+            // Replacing an open modal keeps that modal's return target:
+            // returning to `Focus::Modal` with no modal open would strand focus.
+            ModalReturn::Caller if matches!(self.focus, Focus::Modal) => {
+                self.modal_ui.modal_return_focus
+            }
+            ModalReturn::Caller => Some(self.focus),
+            ModalReturn::Pane(focus) => Some(focus),
+        };
+        self.modal = Some(kind);
+        self.focus = Focus::Modal;
     }
 
     pub(crate) fn next_local_model_wizard_request_id(&mut self) -> u64 {
@@ -4321,11 +4352,11 @@ mod tests {
 
         app.reduce(AppAction::MoveTranscriptFocus(1));
         assert_eq!(app.transcript_selection, selection);
-        assert_eq!(app.transcript_focus, None);
 
         app.reduce(AppAction::MoveTranscriptFocus(1));
         app.reduce(AppAction::ClearSelection);
         assert_eq!(app.transcript_selection, None);
+        assert_eq!(app.transcript_focus, None);
     }
 
     #[test]

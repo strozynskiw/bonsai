@@ -1,45 +1,36 @@
-use crate::tui::event::{AppAction, Focus, ModalKind};
+use crate::tui::event::{AppAction, ModalKind};
 
-use super::super::AppState;
+use super::super::{AppState, ModalReturn};
 use super::ActionResult;
 
 pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
     match action {
         AppAction::OpenContextModal => {
             if let Some(report) = app.latest_context_report.clone() {
-                app.modal_ui.modal_scroll = 0;
                 app.init_context_view_state(&report);
-                app.pending_question_visibility = false;
-                app.modal_ui.modal_return_focus = Some(app.focus);
-                app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-                    Box::new(report),
-                )));
-                app.focus = Focus::Modal;
+                app.open_modal(
+                    ModalKind::Detail(crate::tui::event::DetailModal::Context(Box::new(report))),
+                    ModalReturn::Caller,
+                );
             }
         }
         AppAction::OpenEpisodesModal => {
             if let Some(report) = app.latest_context_report.clone() {
-                app.modal_ui.modal_scroll = 0;
-                app.pending_question_visibility = false;
-                app.modal_ui.modal_return_focus = Some(app.focus);
-                app.modal = Some(ModalKind::Detail(
-                    crate::tui::event::DetailModal::Episodes {
+                app.open_modal(
+                    ModalKind::Detail(crate::tui::event::DetailModal::Episodes {
                         report: Box::new(report),
                         cursor: 0,
-                    },
-                ));
-                app.focus = Focus::Modal;
+                    }),
+                    ModalReturn::Caller,
+                );
             }
         }
         AppAction::OpenContextPreviewModal(report) => {
-            app.modal_ui.modal_scroll = 0;
             app.init_context_view_state(&report);
-            app.pending_question_visibility = false;
-            app.modal_ui.modal_return_focus = Some(app.focus);
-            app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-                Box::new(report),
-            )));
-            app.focus = Focus::Modal;
+            app.open_modal(
+                ModalKind::Detail(crate::tui::event::DetailModal::Context(Box::new(report))),
+                ModalReturn::Caller,
+            );
         }
         AppAction::RefreshContextModal(report) => {
             app.latest_context_report = Some(report.clone());

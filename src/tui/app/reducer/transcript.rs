@@ -1,7 +1,7 @@
 use crate::tui::event::{AppAction, Focus, ModalKind};
 
 use super::super::{
-    AppState, ModalSelection, MouseArea, PlanPosition, PlanSelection, SelectionKind,
+    AppState, ModalReturn, ModalSelection, MouseArea, PlanPosition, PlanSelection, SelectionKind,
     TranscriptItem, next_mouse_click,
 };
 use super::ActionResult;
@@ -279,12 +279,12 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
         }
         AppAction::OpenPlanFindings => {
             if !app.plan.findings.is_empty() {
-                app.modal_ui.modal_scroll = 0;
-                app.modal_ui.modal_return_focus = Some(Focus::Plan);
-                app.modal = Some(ModalKind::Detail(
-                    crate::tui::event::DetailModal::PlanFindingDetail { index: 0 },
-                ));
-                app.focus = Focus::Modal;
+                app.open_modal(
+                    ModalKind::Detail(crate::tui::event::DetailModal::PlanFindingDetail {
+                        index: 0,
+                    }),
+                    ModalReturn::Pane(Focus::Plan),
+                );
             }
         }
         AppAction::CyclePlanFinding(delta) => {
@@ -333,17 +333,15 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
         }
         AppAction::OpenToolDetail(tool_id) => {
             let focused_tool = app.focus_tool_for_activation(&tool_id);
-            app.modal_ui.modal_scroll = 0;
-            app.modal_ui.modal_return_focus =
-                if focused_tool || app.inline_selection_matches_tool(&tool_id) {
-                    Some(Focus::Transcript)
-                } else {
-                    None
-                };
-            app.modal = Some(ModalKind::Detail(
-                crate::tui::event::DetailModal::ToolDetail { tool_id },
-            ));
-            app.focus = Focus::Modal;
+            let return_to = if focused_tool || app.inline_selection_matches_tool(&tool_id) {
+                ModalReturn::Pane(Focus::Transcript)
+            } else {
+                ModalReturn::Input
+            };
+            app.open_modal(
+                ModalKind::Detail(crate::tui::event::DetailModal::ToolDetail { tool_id }),
+                return_to,
+            );
         }
         AppAction::OpenDiffPreview(tool_id) => {
             if app
@@ -351,16 +349,15 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 .and_then(|activity| activity.diff.clone())
                 .is_some()
             {
-                app.modal_ui.modal_scroll = 0;
-                app.modal_ui.modal_return_focus = if app.inline_selection_matches_tool(&tool_id) {
-                    Some(Focus::Transcript)
+                let return_to = if app.inline_selection_matches_tool(&tool_id) {
+                    ModalReturn::Pane(Focus::Transcript)
                 } else {
-                    None
+                    ModalReturn::Input
                 };
-                app.modal = Some(ModalKind::Detail(
-                    crate::tui::event::DetailModal::DiffPreview { tool_id },
-                ));
-                app.focus = Focus::Modal;
+                app.open_modal(
+                    ModalKind::Detail(crate::tui::event::DetailModal::DiffPreview { tool_id }),
+                    return_to,
+                );
             }
         }
         action => return ActionResult::unhandled(action),

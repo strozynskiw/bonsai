@@ -1,6 +1,6 @@
 use crate::tui::event::{AppAction, Focus, ModalKind};
 
-use super::super::AppState;
+use super::super::{AppState, ModalReturn};
 use super::ActionResult;
 
 pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
@@ -42,12 +42,10 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 .selected_execution_group_tool()
                 .map(|activity| activity.id.clone())
             {
-                app.modal_ui.modal_scroll = 0;
-                app.modal_ui.modal_return_focus = Some(Focus::Transcript);
-                app.modal = Some(ModalKind::Detail(
-                    crate::tui::event::DetailModal::ToolDetail { tool_id },
-                ));
-                app.focus = Focus::Modal;
+                app.open_modal(
+                    ModalKind::Detail(crate::tui::event::DetailModal::ToolDetail { tool_id }),
+                    ModalReturn::Pane(Focus::Transcript),
+                );
             }
         }
         AppAction::OpenSelectedExecutionGroupDiff => {
@@ -56,12 +54,10 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 .filter(|activity| activity.diff.is_some())
                 .map(|activity| activity.id.clone())
             {
-                app.modal_ui.modal_scroll = 0;
-                app.modal_ui.modal_return_focus = Some(Focus::Transcript);
-                app.modal = Some(ModalKind::Detail(
-                    crate::tui::event::DetailModal::DiffPreview { tool_id },
-                ));
-                app.focus = Focus::Modal;
+                app.open_modal(
+                    ModalKind::Detail(crate::tui::event::DetailModal::DiffPreview { tool_id }),
+                    ModalReturn::Pane(Focus::Transcript),
+                );
             }
         }
         action => return ActionResult::unhandled(action),
