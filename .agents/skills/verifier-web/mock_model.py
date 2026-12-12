@@ -104,6 +104,13 @@ def plan(payload):
     """Return (chunks, delay_seconds) for one request."""
     messages = payload.get("messages") or []
     user, acted = current_turn(messages)
+    if user.startswith("Answer these code review questions without changing files."):
+        if any(has_tool(payload, name) for name in ("write", "edit", "apply_patch", "bash", "agent")):
+            return [{"content": "Unexpected editing tools available."}], 0
+        if not acted and has_tool(payload, "read"):
+            return [{"tool_calls": [{"index": 0, "id": f"review-read-{time.time_ns()}", "type": "function",
+                                     "function": {"name": "read", "arguments": json.dumps({"path": "calc.py"})}}]}], 0
+        return [{"content": "Read-only review complete. The addition returns the sum of both inputs."}], 0
     if user.lower() == "markdown sample":
         return [{"content": part} for part in [
             "## Test results\n\nThe focused checks passed on both platforms.\n\n",

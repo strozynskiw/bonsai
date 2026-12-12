@@ -1181,7 +1181,8 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
   .review-head .button, .composer-row .button { padding-inline: 8px; font-size: var(--type-small); }
   .review-head > .link-button { max-width: 60%; }
   .review-send { flex: 1 0 100%; }
-  .review-send .primary { flex: 1; }
+  .review-send .button { flex: 1 1 min-content; min-width: min-content; line-height: 1.35; padding: 4px 6px; }
+  .review-send .primary { flex-grow: 2; }
   .review-panels { justify-content: space-between; gap: 6px; }
   .composer-row .spacer { display: none; }
   .review-diff { padding: 14px 10px 36px; }

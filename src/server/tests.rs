@@ -33,6 +33,8 @@ struct Mock {
     fail_next: AtomicBool,
     ignore_cancel: AtomicBool,
     late_tool_call: AtomicBool,
+    probe_edit: AtomicBool,
+    advertised: std::sync::Mutex<Vec<Vec<String>>>,
     first_wait_task: std::sync::Mutex<Option<String>>,
     release: Notify,
     requests: std::sync::Mutex<Vec<String>>,
@@ -69,6 +71,11 @@ impl Provider for MockProvider {
             .lock()
             .unwrap()
             .push(serde_json::to_string(messages).unwrap());
+        self.0
+            .advertised
+            .lock()
+            .unwrap()
+            .push(tools.iter().map(|t| t.function.name.clone()).collect());
         let call = self.0.calls.fetch_add(1, Ordering::SeqCst);
         if self.0.fail_next.swap(false, Ordering::SeqCst) {
             return Err(crate::provider::ProviderFailure::Configuration {
@@ -92,7 +99,13 @@ impl Provider for MockProvider {
         sink.assistant_done();
         Ok(StreamedResponse {
             content: "Test answer.".into(),
-            tool_calls: if call == 0 && self.0.first_wait_task.lock().unwrap().is_some() {
+            tool_calls: if self.0.probe_edit.swap(false, Ordering::SeqCst) {
+                vec![crate::provider::ToolCall {
+                    id: "review-probe".into(),
+                    name: "write".into(),
+                    arguments: r#"{"path":"review-probe.txt","content":"unexpected"}"#.into(),
+                }]
+            } else if call == 0 && self.0.first_wait_task.lock().unwrap().is_some() {
                 let task = self.0.first_wait_task.lock().unwrap().clone().unwrap();
                 vec![crate::provider::ToolCall {
                     id: "wait-call".into(),

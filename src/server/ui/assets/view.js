@@ -365,11 +365,11 @@ function reviewMessage(comments, text) {
     link.dataset.reviewPath = comment.path;
     link.dataset.reviewTarget = 'comment:' + comment.id;
     link.setAttribute('aria-label', 'Open review comment on ' + comment.location);
-    row.append(el('span', 'chip', comment.intent), link, el('div', 'body', comment.text));
+    row.append(el('span', 'chip', comment.readOnly ? 'Ask · read-only' : comment.intent), link, el('div', 'body', comment.text));
     body.append(row);
   }
   const original = el('details', 'request-source');
-  original.append(el('summary', '', 'Full message to agent'), el('div', '', text));
+  original.append(el('summary', '', comments[0]?.readOnly ? 'Questions and selected lines' : 'Full message to agent'), el('div', '', text));
   body.append(original);
   return body;
 }

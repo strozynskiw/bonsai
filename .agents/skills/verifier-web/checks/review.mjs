@@ -29,6 +29,27 @@ assert.match(text, /1\. Ask — calc\.py:2\n {3}Line: `return a \+ b`\n {3}Comme
 assert.match(text, /2\. Fix — calc\.py\n {3}Comment: Add a docstring\n {3}with an example/);
 console.log('review checks passed');
 {
+  const { Api } = await import(`${dir}/api.js`);
+  const previous = globalThis.fetch;
+  const requests = [];
+  try {
+    globalThis.fetch = async (url, options) => {
+      requests.push({url, body: JSON.parse(options.body)});
+      if (requests.length === 1) throw new TypeError('response lost');
+      return new Response('{"state":"accepted"}', { headers: { 'Bonsai-API-Version': 'experimental-v0' } });
+    };
+    const api = new Api('synthetic-token');
+    const questions = [{location:'x:4-6 (old)', code:'@file', text:'Why?'}];
+    await assert.rejects(api.askReview(8, questions));
+    await api.askReview(8, questions);
+    assert.deepEqual(requests[0], requests[1]);
+    assert.equal(requests[1].url, '/api/experimental/v0/sessions/8/review/questions');
+    assert.deepEqual(requests[1].body.questions, questions);
+    await api.askReview(8, questions);
+    assert.notEqual(requests[1].body.request_id, requests[2].body.request_id);
+  } finally { globalThis.fetch = previous; }
+}
+{
   const fix = { id:'fix', state:'sent', batch:'both', path:'a.py', intent:'fix', line:1, code:'a', text:'Simplify' };
   const ask = { ...fix, id:'ask', intent:'ask', text:'Why?' };
   const batch = [fix, ask];

@@ -44,8 +44,11 @@ pub(crate) enum AutonomyScope {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum MessageIntent<'a> {
     Prompt,
+    ReviewQuestions(&'a str),
     RetryAfter(Option<&'a str>),
 }
+
+pub(super) const QUESTION_HEADER: &str = "Read-only review questions\n\n";
 
 pub(crate) struct SessionRuntime {
     pub(crate) root: PathBuf,
@@ -187,6 +190,9 @@ impl SessionMode {
 #[derive(Debug)]
 enum TurnInput {
     Prompt,
+    ReviewQuestions {
+        display: String,
+    },
     Images(Vec<crate::storage::SessionImage>),
     PlanComment {
         display: String,
@@ -807,6 +813,10 @@ impl Controller {
         if !images.is_empty() && !loaded.control.lock().await.supports_images {
             return Err(super::images::UnsupportedModel.into());
         }
+        let mut questions = match intent {
+            MessageIntent::ReviewQuestions(display) => Some(display.to_owned()),
+            _ => None,
+        };
         if let MessageIntent::RetryAfter(after_run) = intent {
             let control = loaded.control.lock().await;
             anyhow::ensure!(
@@ -821,9 +831,8 @@ impl Controller {
                 "Session is busy"
             );
             anyhow::ensure!(control.failure.is_none(), "Session requires local recovery");
-            let failed = loaded
-                .sink
-                .transcript()
+            let transcript = loaded.sink.transcript();
+            let failed = transcript
                 .iter()
                 .rev()
                 .find_map(|item| match item {
@@ -834,6 +843,41 @@ impl Controller {
                 })
                 .unwrap_or(false);
             anyhow::ensure!(failed, "The latest run did not fail");
+            // After a restart only the transcript survives. A matching prefix
+            // can only narrow a retry's tools, never grant new capabilities.
+            if transcript.iter().rev().find_map(|item| match item {
+                crate::protocol::TranscriptItem::UserMessage { text } => {
+                    Some(text.starts_with(QUESTION_HEADER))
+                }
+                crate::protocol::TranscriptItem::UserImageMessage { .. } => Some(false),
+                _ => None,
+            }) == Some(true)
+            {
+                questions = Some(format!("{QUESTION_HEADER}{prompt}"));
+            }
+        }
+        if let Some(display) = questions {
+            anyhow::ensure!(
+                images.is_empty(),
+                "Review questions do not accept attachments"
+            );
+            anyhow::ensure!(
+                loaded
+                    .worker
+                    .as_ref()
+                    .is_none_or(|worker| worker.is_finished())
+                    && loaded.goal.active_run_lease().await.is_none(),
+                "Review questions need an idle session"
+            );
+            return self
+                .spawn_run(
+                    loaded,
+                    id,
+                    request,
+                    prompt,
+                    TurnInput::ReviewQuestions { display },
+                )
+                .await;
         }
         if loaded
             .worker
@@ -1190,7 +1234,9 @@ impl Controller {
         drop(control);
         let checkpoint_position = if images.is_empty() {
             loaded.sink.user_message(match &input {
-                TurnInput::PlanComment { display } => display,
+                TurnInput::PlanComment { display } | TurnInput::ReviewQuestions { display } => {
+                    display
+                }
                 _ => prompt,
             })
         } else {
@@ -1995,6 +2041,13 @@ async fn execute_turn(
         ))
     } else {
         match input {
+            TurnInput::ReviewQuestions { .. } => {
+                let mut input = crate::agent::UserInput::from_text(prompt);
+                input.checkpoint_position = Some(checkpoint_position);
+                core.agent
+                    .answer_review_questions(input, cancel.clone(), shared_sink.clone())
+                    .await
+            }
             TurnInput::PlanComment { .. } => {
                 let mut input = crate::agent::UserInput::from_text(prompt);
                 input.checkpoint_position = Some(checkpoint_position);

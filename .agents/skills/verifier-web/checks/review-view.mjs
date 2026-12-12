@@ -116,7 +116,7 @@ click('Save changes');
 assert.equal(loadComments(1).length, 2);
 locked = true;
 render();
-assert.equal(find('Send now').disabled, true);
+assert.equal(find('Ask read-only').disabled, true);
 await view.send(view.openComments());
 assert.equal(messages.length, 0);
 locked = false;
@@ -131,6 +131,8 @@ assert.equal(line('one').value, 'Other');
 finish();
 await sending;
 assert.deepEqual(loadComments(1).map(c => c.state), ['note', 'sent']);
+assert.equal(loadComments(1)[1].readOnly, true);
+assert.equal(view.requests(1).get(messages[0])[0].readOnly, true);
 assert.deepEqual(loadComments(2), []);
 
 // An earlier preview with the same signature must not replace the reopened view.
@@ -276,6 +278,29 @@ assert.equal(state.reviewing, true);
 assert.equal(loadComments(8).at(-1).state, 'draft');
 assert.ok(find('Send now'));
 console.log('Review navigation, editing, privacy, resume and async isolation passed');
+
+// An Ask can be sent without releasing any pending Fix, even on a retry.
+state.session = { id: 10, items };
+const asked = [];
+state.api.askReview = async (id, questions) => {
+  asked.push({id, questions});
+  if (asked.length === 1) throw {code:'message_conflict'};
+};
+views.openReview('a');
+line('one').input('Change this');
+click('Add to review');
+line('one').input('Why this value?');
+click('Ask');
+click('Add to review');
+for (let i = 0; i < 2; i++) {
+  click('Ask separately');
+  resume(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(asked[i], {id:10, questions:[{location:'a:1',code:'one',text:'Why this value?'}]});
+  assert.deepEqual(loadComments(10).map(c => c.state), ['draft', i ? 'sent' : 'draft']);
+}
+assert.equal(state.reviewing, false);
+assert.equal(views.reviewRequests(10).get('Read-only review questions\n\n1. a:1\nWhy this value?\none')[0].readOnly, true);
 
 // Context stays visible while the shell hides its separate Context panel.
 const lines = [

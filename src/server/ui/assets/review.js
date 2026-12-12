@@ -5,7 +5,8 @@ import { editFiles, el, renderEditPreview, reportVerification, uniqueReviewReque
 import { renderMarkdown } from './markdown.js';
 
 /** @typedef {'ask'|'fix'|'note'} Intent */
-/** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number, batch?: string, resolved?: boolean, replyTo?: string}} Comment */
+/** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number, batch?: string, readOnly?: boolean, resolved?: boolean, replyTo?: string}} Comment */
+/** @typedef {{location: string, code: string, text: string}} ReviewQuestion */
 
 const LAYOUT = 'bonsai.review.layout';
 
@@ -112,6 +113,17 @@ export function composeMessage(comments, from = null) {
   return lines.join('\n');
 }
 
+function questionFor(c) {
+  const location = c.line ? c.path + ':' + locationOf(c) : c.path;
+  return { location, code: c.code, text: c.text };
+}
+
+// Match the author-facing transcript, not the model's untrusted-data frame.
+function questionDisplay(questions) {
+  return 'Read-only review questions\n\n' + questions.map((q, i) =>
+    `${i + 1}. ${q.location}\n${q.text}\n${q.code}`).join('\n\n');
+}
+
 // A presentation index only. Never infer delivery, authorship or run status
 // from transcript text. Require a complete locally sent batch, retain the
 // original message, and fall back to plain text for ambiguous matches.
@@ -124,9 +136,11 @@ export function reviewRequests(comments) {
     batches.get(c.batch).push(c);
   }
   for (const batch of batches.values()) {
-    const text = composeMessage(batch);
+    const readOnly = batch.every(c => c.readOnly && c.intent === 'ask');
+    const text = readOnly ? questionDisplay(batch.map(questionFor)) : composeMessage(batch);
     requests.set(text, requests.has(text) ? null : batch.map(c => ({
       id: c.id, path: c.path, text: c.text, intent: INTENT_LABEL[c.intent],
+      readOnly,
       location: c.line ? c.path + ':' + locationOf(c) : c.path,
     })));
   }
@@ -270,7 +284,7 @@ function saveComments(sessionId, comments) {
 export class ReviewView {
   /**
    * @param {HTMLElement} root
-   * @param {{send: (text: string, id: number) => Promise<void>, handoff: (comments: Comment[], id: number) => Promise<boolean>, preview: (id: number) => Promise<any>, land: (id: number, action: 'merge'|'keep'|'discard') => Promise<void>, close: () => void, rerender: () => void}} actions
+   * @param {{send: (text: string, id: number, questions?: ReviewQuestion[]) => Promise<void>, handoff: (comments: Comment[], id: number) => Promise<boolean>, preview: (id: number) => Promise<any>, land: (id: number, action: 'merge'|'keep'|'discard') => Promise<void>, close: () => void, rerender: () => void}} actions
    */
   constructor(root, actions) {
     this.root = root;
@@ -550,17 +564,29 @@ export class ReviewView {
     }
     const pending = this.openComments();
     if (pending.length) {
-      const send = el('button', 'button primary', `Send ${pending.length} open comment${pending.length === 1 ? '' : 's'}`);
+      const questions = pending.filter(c => c.intent === 'ask');
+      const allAsk = questions.length === pending.length;
+      const send = el('button', 'button primary', allAsk ? 'Ask read-only' :
+        `Send ${pending.length} open comment${pending.length === 1 ? '' : 's'}`);
       send.type = 'button';
       send.disabled = this.current.busy || this.locked;
       send.addEventListener('click', () => this.send(pending));
-      const handoff = el('button', 'button', 'New agent');
+      const handoff = el('button', 'button', allAsk ? 'New coding agent' : 'New agent');
       handoff.type = 'button';
       handoff.title = 'Hand the open comments to a new agent instead of this one';
       handoff.disabled = this.current.busy || this.locked;
       handoff.addEventListener('click', () => this.send(pending, true));
       const actions = el('div', 'review-send');
-      actions.append(handoff, send);
+      actions.append(handoff);
+      if (questions.length && !allAsk) {
+        const ask = el('button', 'button', 'Ask separately');
+        ask.type = 'button';
+        ask.title = 'Send only the questions read-only. Keep fixes as drafts.';
+        ask.disabled = send.disabled;
+        ask.addEventListener('click', () => this.send(questions));
+        actions.append(ask);
+      }
+      actions.append(send);
       head.append(actions);
     }
     const panels = el('div', 'review-panels');
@@ -830,7 +856,7 @@ export class ReviewView {
       actions.append(toggle);
     }
     if (comment.state === 'draft' && comment.intent !== 'note') {
-      const send = this.textButton('Send now', () => this.send([comment]));
+      const send = this.textButton(comment.intent === 'ask' ? 'Ask read-only' : 'Send now', () => this.send([comment]));
       send.disabled = this.current.busy || this.locked;
       actions.append(send);
     }
@@ -914,7 +940,7 @@ export class ReviewView {
     const add = el('button', 'button', draft.intent === 'note' ? 'Save note' : draft.id ? 'Save changes' : 'Add to review');
     add.type = 'button';
     add.addEventListener('click', () => this.addComment(draft, false));
-    const now = el('button', 'button primary', 'Send now');
+    const now = el('button', 'button primary', draft.intent === 'ask' ? 'Ask read-only' : 'Send now');
     now.type = 'button';
     now.addEventListener('click', () => this.addComment(draft, true));
     update();
@@ -968,16 +994,17 @@ export class ReviewView {
     // Mark them sent before a hand-off navigates away from this review.
     const sessionId = this.sessionId;
     const ids = new Set(comments.map((c) => c.id));
+    const questions = !handoff && comments.every(c => c.intent === 'ask') ? comments.map(questionFor) : undefined;
     const sent = () => {
       review.comments = review.comments.map(c => ids.has(c.id)
-        ? { ...c, state: 'sent', batch: handoff ? undefined : comments[0].id } : c);
+        ? { ...c, state: 'sent', readOnly: !!questions, batch: handoff ? undefined : comments[0].id } : c);
       saveComments(sessionId, review.comments);
     };
     try {
       if (handoff) {
         if (await this.actions.handoff(comments, sessionId)) sent();
       } else {
-        await this.actions.send(composeMessage(comments), sessionId);
+        await this.actions.send(questions ? questionDisplay(questions) : composeMessage(comments), sessionId, questions);
         sent();
       }
     } catch (e) {
@@ -1040,7 +1067,7 @@ export class ReviewView {
       list.append(li);
     }
     comments.append(list);
-    const note = el('p', 'meta fine', 'Open comments go to the agent as one follow-up in this session, or to a new agent. Notes stay here.');
+    const note = el('p', 'meta fine', 'Ask read-only keeps editing tools off for this reply. Batches with fixes and new agents can edit files. Notes stay here.');
     aside.append(comments, note, this.reportPanel(report), this.historyButtons());
     return aside;
   }

@@ -83,6 +83,7 @@ export class Api {
   openSavedPlan(id) { return this.#planMutation(`open:${id}`, `/plans/${id}/open`, {}); }
   savePlan(id, revision) { return this.#planMutation(`save:${id}:${revision}`, `/sessions/${id}/plan/save`, { revision }); }
   commentPlan(id, comment) { return this.#planMutation(`comment:${id}:${JSON.stringify(comment)}`, `/sessions/${id}/plan/comments`, { comment }); }
+  askReview(id, questions) { return this.#planMutation(`ask:${id}:${JSON.stringify(questions)}`, `/sessions/${id}/review/questions`, { questions }); }
 
   /** A lost response retries the same admitted request, never a new copy. */
   async #planMutation(key, path, body) {

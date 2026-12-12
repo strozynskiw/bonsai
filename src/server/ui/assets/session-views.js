@@ -53,13 +53,14 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
         link.scrollIntoView({ block: 'center' });
       });
     },
-    send: async (text, id) => {
+    send: async (text, id, questions) => {
       if (state.session?.id !== id) throw new Error('Session changed');
       const origin = reviewOrigin;
       const path = review.path;
       if (!(await ensureLive())) throw new Error('Open the session in chat to resume it');
       if (state.session?.id !== id || rewindBlocked(id)) throw new Error('Session changed');
-      await state.api.message(id, text);
+      if (questions) await state.api.askReview(id, questions);
+      else await state.api.message(id, text);
       // The response can arrive after the reviewer has switched away,
       // reopened Review or started writing another comment.
       if (state.session?.id !== id || !state.reviewing || state.settings || state.library ||
