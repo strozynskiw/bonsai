@@ -119,35 +119,69 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-// Only drop standalone stylesheet comments. Let the CSS tokenizer skip
-// nested blocks, quoted strings, escaped identifiers and URL contents. Leave
-// token separators, license comments and custom property values untouched.
+// Only skip whitespace between complete rules or declarations. In particular,
+// keep descendant combinators, calc() operators and custom property values.
 fn compact_stylesheet(source: &str) -> String {
-    use cssparser::{Parser, Token};
-    let mut parser = Parser::new(source);
+    use cssparser::{ParseError, Parser, Token};
+
+    fn compact(
+        parser: &mut Parser<'_>,
+        source: &str,
+        output: &mut String,
+        kept: &mut usize,
+        rules: bool,
+    ) -> Result<(), ParseError<()>> {
+        let mut between = true;
+        let mut group = false;
+        loop {
+            let start = parser.position().byte_index();
+            let Ok(token) = parser.next_including_whitespace_and_comments() else {
+                break;
+            };
+            match token {
+                Token::WhiteSpace(_) if between => {}
+                Token::Comment(comment)
+                    if rules && between && !comment.starts_with(['!', '#', '@']) => {}
+                Token::Comment(_) => continue,
+                Token::CurlyBracketBlock if rules => {
+                    parser
+                        .parse_nested_block(|inner| compact(inner, source, output, kept, group))?;
+                    group = false;
+                    between = true;
+                    continue;
+                }
+                Token::Semicolon => {
+                    group = false;
+                    between = true;
+                    continue;
+                }
+                other => {
+                    if let Token::AtKeyword(name) = other {
+                        group = matches!(&**name, "media" | "container" | "supports");
+                    }
+                    between = false;
+                    continue;
+                }
+            };
+            let end = parser.position().byte_index();
+            output.push_str(&source[*kept..start]);
+            *kept = end;
+        }
+        Ok(())
+    }
+
     let mut output = String::with_capacity(source.len());
     let mut kept = 0;
-    while let Ok(token) = parser.next_including_whitespace_and_comments() {
-        let Token::Comment(comment) = token else {
-            continue;
-        };
-        if comment.starts_with(['!', '#', '@']) {
-            continue;
-        }
-        let length = comment.len() + 4;
-        let end = parser.position().byte_index();
-        let Some(start) = end.checked_sub(length) else {
-            continue;
-        };
-        if (start == 0 || source.as_bytes()[start - 1] == b'\n')
-            && (end == source.len() || matches!(source.as_bytes()[end], b'\n' | b'\r'))
-            && source
-                .get(start..end)
-                .is_some_and(|s| s.starts_with("/*") && s.ends_with("*/"))
-        {
-            output.push_str(&source[kept..start]);
-            kept = end;
-        }
+    if compact(
+        &mut Parser::new(source),
+        source,
+        &mut output,
+        &mut kept,
+        true,
+    )
+    .is_err()
+    {
+        return source.to_owned();
     }
     output.push_str(&source[kept..]);
     output

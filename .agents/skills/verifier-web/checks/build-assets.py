@@ -52,7 +52,7 @@ first = build(base)
 assert first == build(base), "Identical inputs must produce identical assets, gzip and validators"
 assert b'./peer.js' in first[0]['app.js']
 assert b'./missing.js' in first[0]['app.js'], "Strings that resemble imports must stay strings"
-# Preserve CSS token boundaries, licenses, and text inside rule bodies.
+# Trim between rules and declarations without changing selectors or values.
 css = """/*! license */
 /* top level
    explanation */
@@ -60,7 +60,21 @@ css = """/*! license */
 @media screen { .c { color: red } }
 """.replace("\n", "\r\n")
 compiled = build({**base, "style.css": css})[0]["style.css"].decode()
-assert compiled == css.replace("/* top level\r\n   explanation */", "")
+assert compiled == ('/*! license */.a/**/.b {content: "/* literal */";--theme: /**/ green;}'
+                    '@media screen {.c {color: red }}')
+nested = """@container (width > 20px) {
+  .a .b:hover {
+    --tokens: { one; two } three;
+    padding: calc(2px + 3px);
+    content: "; }";
+    background: url("data:text/plain; hello");
+  }
+}
+"""
+assert build({**base, "style.css": nested})[0]["style.css"].decode() == (
+    '@container (width > 20px) {.a .b:hover {--tokens: { one; two } three;'
+    'padding: calc(2px + 3px);content: "; }";background: url("data:text/plain; hello");}}'
+)
 # A discarded value can still invoke a getter. Keep WebView and browser
 # global reads observable through the compression pass.
 probe = build({**base, "app.js": """
