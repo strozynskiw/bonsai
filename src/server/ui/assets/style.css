@@ -88,7 +88,7 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .library-error { grid-column: 1 / -1; grid-row: 2; color: var(--error); margin: 0; padding: 10px 24px; }
 .library-error:empty { display: none; }
 .library-list { grid-column: 1; grid-row: 3; overflow-y: auto; min-height: 0; padding: 18px 12px; border-right: 1px solid var(--hairline); }
-.library-list input { width: 100%; height: 36px; border: 1px solid var(--control-border); border-radius: 6px; background: var(--bg); padding: 0 10px; }
+.library-list input, .mission-tools input { width: 100%; height: 36px; border: 1px solid var(--control-border); border-radius: 6px; background: var(--bg); padding: 0 10px; }
 .library-list ul { list-style: none; margin: 12px 0; padding: 0; }
 .library-row { all: unset; box-sizing: border-box; display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 4px 8px; width: 100%; min-height: 64px; padding: 12px 4px; cursor: pointer; border-bottom: 1px solid var(--hairline); }
 .library-row:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
@@ -726,10 +726,11 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .mission { grid-column: 2 / -1; grid-row: 2; display: grid; grid-template-columns: 300px minmax(0, 1fr); min-height: 0; }
 .mission[hidden] { display: none; }
 .mission-main { overflow-y: auto; padding: 20px; display: grid; align-content: start; grid-template-columns: minmax(0, 1fr) auto; gap: 20px 12px; min-height: 0; min-width: 0; container-type: inline-size; }
-.mission-capacity { margin: 0; align-self: center; grid-row: 1; grid-column: 1; }
+.mission-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; min-width: 0; grid-row: 1; grid-column: 1; }
+.mission-tools input { min-width: 0; max-width: 220px; }
 .spawn-panel { grid-row: 1; grid-column: 2; }
 .spawn-panel[open], .board { grid-column: 1 / -1; }
-.spawn-panel[open] + .mission-capacity { grid-row: auto; grid-column: 1 / -1; }
+.spawn-panel[open] + .mission-tools { grid-row: auto; grid-column: 1 / -1; }
 .card-progress { display: flex; flex-direction: column; gap: 4px; }
 .card-progress progress { display: block; appearance: none; width: 100%; height: 4px; border: 0; border-radius: 2px; overflow: hidden; background: var(--hairline); accent-color: var(--accent); }
 .card-progress progress::-webkit-progress-bar { background: var(--hairline); }
@@ -744,8 +745,8 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .inbox { background: var(--surface); border-right: 1px solid var(--hairline); padding: 20px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 .inbox > .label { margin: 0; color: var(--text); font-size: var(--type-small); font-weight: 600; }
 .inbox-count { color: var(--attention); font-family: var(--mono); font-size: var(--type-meta); font-weight: 400; }
-.inbox-empty { margin: 0; }
-.inbox-empty[hidden] { display: none; }
+.inbox[hidden] + .mission-main { grid-column: 1 / -1; }
+.inbox:not([hidden]) + .mission-main .needs .column-empty { display: none; }
 .inbox-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .inbox-status .button { min-height: 32px; }
 .inbox-list { display: flex; flex-direction: column; gap: 12px; }
@@ -829,7 +830,6 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
   .mission { display: flex; flex-direction: column; overflow-y: auto; }
   .mission-main { overflow: visible; flex: none; }
   .inbox { border-right: 0; border-bottom: 1px solid var(--hairline); overflow: visible; flex: none; }
-  .inbox[data-state="empty"] { display: none; }
 }
 @media (max-width: 760px) {
   .mission { grid-column: 1; grid-row: 3; }
@@ -974,7 +974,10 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
   input, textarea, select, .mode select, .spawn textarea { font-size: 1rem; }
   .mode select { padding-top: 8px; padding-bottom: 8px; }
   summary { align-content: center; }
-  .mission-main { padding: 14px 18px 28px; gap: 22px; }
+  .mission-main { padding: 14px 18px 28px; gap: 16px 10px; }
+  .mission-tools { display: contents; }
+  .mission-tools .meta { grid-column: 1 / -1; }
+  .mission-tools input { max-width: none; }
   .spawn-panel > summary { min-height: 44px; }
   .spawn-panel > summary::-webkit-details-marker { display: none; }
   .spawn-title { display: none; }

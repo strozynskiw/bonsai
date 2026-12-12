@@ -34,6 +34,47 @@ assert.equal(columns.done[1].brief, 'fix the parser');
 assert.equal(olderDone, 1);
 assert.deepEqual(ids(boardColumns(sessions, queue, {}, { now, showOlder: true }).columns.done), [5, 6, 7]);
 
+// The board filter covers older work and session metadata, independent of
+// the queue and approval inbox, which always consume the complete list.
+{
+  const agents = [
+    s(1, {working:true, pending_interactions:1, title:'Schema update'}),
+    s(2, {title:'Parser', goal_objective:'Fix newlines', model:'acme/Small'}),
+    s(3, {landed:{outcome:'merged'}, title:'Release notes'}),
+    s(4, {updated_at_ms:now - 2*86400000, model:'acme/large'}),
+    s(5, {updated_at_ms:now - 2*86400000, worktree:{state:'ready'}}),
+    s(8),
+  ];
+  const filtered = query => boardColumns(agents, queue, {4:'Deploy preview'}, {now, query});
+  assert.deepEqual(ids(filtered(' SCHEMA ').columns.needs), [1]);
+  assert.deepEqual(ids(filtered('newLines').columns.done), [2]);
+  assert.deepEqual(ids(filtered('small').columns.done), [2]);
+  assert.deepEqual(ids(filtered('release').columns.done), [3]);
+  assert.deepEqual(ids(filtered('deploy').columns.done), [4]);
+  assert.deepEqual(ids(filtered('session 5').columns.done), [5]);
+  assert.deepEqual(ids(filtered('first').columns.running), [8]);
+  assert.deepEqual(ids(filtered('   ').columns.done), [2,5]);
+  assert.equal(filtered('').olderDone, 2);
+  assert.equal(filtered('absent').olderDone, 0);
+  assert.ok(Object.values(filtered('absent').columns).every(cards => !cards.length));
+  assert.equal(agentsBusy(agents), true);
+  assert.equal(agents[0].pending_interactions, 1);
+}
+
+// A denied request has no active goal, but its run is blocked, not done.
+{
+  const statuses = ['blocked', 'budget_exhausted', 'failed', 'interrupted'];
+  const stopped = statuses.map((completion_status, i) => s(20+i, { completion_status }));
+  const old = s(24, { completion_status:'failed', updated_at_ms:now - 2*86400000 });
+  const result = boardColumns([...stopped, old, s(25, {completion_status:'unverified'})], [], {}, {now});
+  const { cardActivity } = await import(`${dir}/mission.js`);
+  assert.deepEqual(result.columns.paused.map(cardActivity), ['Run blocked', 'Budget exhausted', 'Run failed', 'Run interrupted']);
+  assert.deepEqual(ids(result.columns.done), [25]);
+  assert.equal(result.olderDone, 1);
+  assert.deepEqual(ids(boardColumns([old], [], {}, {now, showOlder:true}).columns.paused), [24]);
+  assert.equal(boardColumns([s(26, { completion_status:'blocked', working:true })], [], {}, {now}).columns.running.length, 1);
+}
+
 assert.equal(agentsBusy(sessions), true);
 assert.equal(agentsBusy([s(1, { pending_interactions: 1 })]), true);
 assert.equal(agentsBusy([s(1), s(2)]), false);

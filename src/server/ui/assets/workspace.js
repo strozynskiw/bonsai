@@ -167,7 +167,7 @@ export function createWorkspace({ state, dom, $ }) {
     dom.mission.hidden = !home;
     if (home) {
       mission.setLimit(state.agentLimit);
-      mission.render(state.sessions, state.queue, state.autonomy?.level ?? null);
+      mission.render(state.sessions, state.queue);
       inbox.render(inboxEntries(state.sessions, state.inbox.waiting, state.inbox.seen), state.inbox.status(state.sessions));
       if (state.inboxStep && document.activeElement === inbox.root && inbox.cardNodes.length) {
         const step = state.inboxStep;

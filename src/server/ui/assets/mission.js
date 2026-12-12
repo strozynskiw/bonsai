@@ -24,15 +24,16 @@ const LEVEL_LABELS = {ask:'Ask',conservative:'Conservative',balanced:'Balanced',
 /**
  * Sorts sessions into the board's columns. Pending prompts beat everything
  * (Needs you), then a live run or a queued start (Running), then a stopped
- * goal (Paused · blocked); the rest is Done, newest first. Done cards older
- * than a day, and finished agents whose worktree was landed, fold under
- * "Show older" (BACKLOG #10).
+ * goal or unsuccessful run (Paused · blocked). Finished cards older
+ * than a day fold under "Show older", as do landed worktrees. Keep work
+ * that still needs a landing decision visible. Filtering includes history.
  * @param {any[]} sessions newest first
  * @param {QueuedAgent[]} queue
  * @param {Record<string, string>} briefs first messages by session id
- * @param {{ now?: number, showOlder?: boolean, level?: string|null }} [options]
+ * @param {{ now?: number, showOlder?: boolean, query?: string }} [options]
  */
-export function boardColumns(sessions, queue, briefs, { now = Date.now(), showOlder = false, level = null } = {}) {
+export function boardColumns(sessions, queue, briefs, { now = Date.now(), showOlder = false, query = '' } = {}) {
+  const filter = query.trim().toLowerCase();
   const queued = new Map(queue.map((entry) => [entry.id, entry]));
   /** @type {Record<Card['column'], Card[]>} */
   const columns = { running: [], needs: [], paused: [], done: [] };
@@ -40,16 +41,22 @@ export function boardColumns(sessions, queue, briefs, { now = Date.now(), showOl
   for (const summary of sessions) {
     const entry = queued.get(summary.id);
     const brief = entry?.text ?? summary.goal_objective ?? briefs[summary.id] ?? '';
+    if (filter && ![sessionTitle(summary), brief, summary.model]
+      .some(value => String(value ?? '').toLowerCase().includes(filter))) continue;
     /** @type {Card['column']} */
     let column;
     if (summary.pending_interactions > 0) column = 'needs';
     else if (summary.working || entry) column = 'running';
     else if (PAUSED.has(summary.goal_state) || summary.goal_state === 'active') column = 'paused';
     else column = 'done';
-    if (column === 'done' && !showOlder && (summary.landed || now - (summary.updated_at_ms ?? 0) > DONE_WINDOW_MS)) {
+    if (column === 'done' && !filter && !landable(summary) &&
+        (summary.landed || now - (summary.updated_at_ms ?? 0) > DONE_WINDOW_MS)) {
       olderDone += 1;
-      continue;
+      if (!showOlder) continue;
     }
+    // A failed attempt can stop without a goal. It still ages into history.
+    if (column === 'done' && !summary.landed &&
+        ['failed', 'blocked', 'interrupted', 'budget_exhausted'].includes(summary.completion_status)) column = 'paused';
     const queuedCard = !!entry && !summary.working;
     columns[column].push({ summary, column, queued: queuedCard, held: queuedCard && isHeld(entry), heldLevel: summary.autonomy, reason: entry?.reason, brief });
   }
@@ -153,11 +160,12 @@ export function cardActivity(card) {
     case 'needs':
       // The card header already names the kind and count of requests.
       return '';
-    case 'paused':
-      if (summary.goal_state === 'active') return 'Ready to start';
-      return summary.goal_state === 'paused' ? 'paused by you' : summary.goal_state;
     case 'running':
       return summary.activity?.trim() || '▸ working';
+    case 'paused':
+      if (summary.goal_state === 'active') return 'Ready to start';
+      if (PAUSED.has(summary.goal_state)) return summary.goal_state === 'paused' ? 'paused by you' : summary.goal_state;
+      // Fall through to the run outcome when there is no paused goal.
     default:
       if (summary.completion_status && summary.completion_status !== 'completed') return ({
         failed: 'Run failed', interrupted: 'Run interrupted', blocked: 'Run blocked',
@@ -213,7 +221,6 @@ export class MissionView {
     this.root = root;
     this.hooks = hooks;
     this.showOlder = false;
-    this.busy = false;
     this.limit = 1;
     /** Sessions whose worktree is being landed. @type {Set<number>} */
     this.landing = new Set();
@@ -280,6 +287,11 @@ export class MissionView {
     error.setAttribute('role', 'alert');
     const start = /** @type {HTMLButtonElement} */ (el('button', 'button primary', 'Start'));
     start.type = 'submit';
+    const updateStart = () => {
+      start.disabled = !text.value.trim() || !autonomy.value || !!this.starting;
+    };
+    text.addEventListener('input', updateStart);
+    this.updateStart = updateStart;
     const actions = el('div', 'spawn-actions');
     actions.append(goalLabel, mode, isolation, model, autonomy, note, error, start);
     form.append(heading, text, actions);
@@ -291,14 +303,21 @@ export class MissionView {
       error.textContent = '';
       try {
         const started = await this.hooks.spawn(value, goal.checked, parseChoice(model.value), isolation.value, mode.value, autonomy.value);
-        if (started !== false) { text.value = ''; autonomy.value = 'ask'; this.spawnPanel.open = false; }
+        if (started !== false) {
+          this.filter.value = '';
+          if (text.value.trim() === value) {
+            text.value = '';
+            autonomy.value = 'ask';
+            this.spawnPanel.open = false;
+          }
+        }
       } catch (e) {
         error.textContent = e.code === 'worktree_unavailable'
           ? 'Not started: this workspace cannot make a worktree (it must be a trusted Git repository)'
           : `Not started: ${e.code ?? e.message}`;
       } finally {
         this.starting = false;
-        start.disabled = !autonomy.value;
+        updateStart();
         this.hooks.rerender();
       }
     };
@@ -307,13 +326,33 @@ export class MissionView {
       submit();
     });
     text.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      if (!e.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         submit();
       }
     });
     this.board = el('div', 'board');
-    this.capacity = el('p', 'mission-capacity meta');
+    this.tools = el('div', 'mission-tools');
+    this.capacity = el('span', 'meta');
+    this.filter = /** @type {HTMLInputElement} */ (el('input'));
+    this.filter.type = 'search';
+    this.filter.placeholder = 'Filter agents';
+    this.filter.setAttribute('aria-label', 'Filter agents by name, task or model, including older sessions');
+    const clear = () => {
+      this.filter.value = '';
+      this.filter.focus();
+      this.hooks.rerender();
+    };
+    this.filter.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !e.isComposing && this.filter.value) {
+        e.preventDefault();
+        clear();
+      }
+    });
+    this.filter.addEventListener('input', () => this.hooks.rerender());
+    this.clear = el('button', 'button', 'Clear filter');
+    this.clear.addEventListener('click', clear);
+    this.tools.append(this.filter, this.capacity);
     // Left rail: the approvals inbox (filled by InboxView); right: new agent and the board.
     this.inboxRoot = el('aside', 'inbox');
     this.inboxRoot.setAttribute('aria-label', 'Needs you');
@@ -321,7 +360,7 @@ export class MissionView {
     const panel = /** @type {HTMLDetailsElement} */ (el('details', 'spawn-panel'));
     panel.open = false;
     panel.append(el('summary', '', 'New agent'), form);
-    content.append(panel, this.capacity, this.board);
+    content.append(panel, this.tools, this.board);
     this.root.replaceChildren(this.inboxRoot, content);
     this.text = text;
     this.start = start;
@@ -370,19 +409,18 @@ export class MissionView {
   /**
    * @param {any[]} sessions
    * @param {QueuedAgent[]} queue
-   * @param {string|null} level the server's current autonomy level
    * @param {number} [now]
    */
-  render(sessions, queue, level, now = Date.now()) {
+  render(sessions, queue, now = Date.now()) {
     // A new agent queues while every slot works or others wait ahead of it.
     const busy = agentsBusy(sessions, this.limit);
     const waiting = queue.length > 0;
     const used = sessions.filter(summary => summary.working || summary.pending_interactions > 0).length;
     this.capacity.textContent = `${used} of ${this.limit} agent slots in use${queue.length ? ` · ${queue.length} queued` : ''}`;
-    this.capacity.hidden = !sessions.length && !queue.length;
+    this.tools.hidden = !sessions.length && !queue.length;
     const mod = this.hooks.mac ? '⌘' : 'Ctrl+';
     this.start.textContent = busy || waiting ? 'Queue' : 'Start';
-    this.start.disabled = !this.autonomy.value || this.starting;
+    this.updateStart();
     this.note.textContent = busy
       ? this.limit > 1
         ? `All ${this.limit} agents are working. This one starts when one finishes.`
@@ -392,17 +430,17 @@ export class MissionView {
         : `${mod}↵ to start · opens the agent`;
     if (!this.autonomy.value) this.note.textContent = 'Approval levels are unavailable. Waiting to reconnect.';
     const briefs = loadBriefs();
-    const key = JSON.stringify([sessions, queue, level, briefs, this.showOlder, this.limit, [...this.landing], this.phone.matches, Math.floor(now / 60000)]);
+    const query = this.filter.value.trim();
+    const key = JSON.stringify([sessions, queue, query, briefs, this.showOlder, this.limit, [...this.landing], this.phone.matches, Math.floor(now / 60000)]);
     if (key === this.key) return;
     this.key = key;
     const focused = document.activeElement?.closest?.('[data-session-id]');
     const focusId = focused?.dataset.sessionId;
     const focusAction = document.activeElement?.dataset.cardAction;
-    const { columns, olderDone } = boardColumns(sessions, queue, briefs, { now, showOlder: this.showOlder, level });
-    this.level = level;
-    const empty = !sessions.length && !queue.length;
-    this.board.classList.toggle('is-empty', empty);
-    if (empty) {
+    const { columns, olderDone } = boardColumns(sessions, queue, briefs, { now, showOlder: this.showOlder, query });
+    const noMatches = query && !Object.values(columns).some(cards => cards.length);
+    this.board.classList.toggle('is-empty', this.tools.hidden || !!noMatches);
+    if (this.tools.hidden) {
       const welcome = el('section', 'mission-empty');
       welcome.append(el('h1', '', 'Start your first agent'),
         el('p', '', 'Describe a task, choose a model, and follow its work here. Approvals appear in Needs you.'));
@@ -413,7 +451,15 @@ export class MissionView {
       this.board.replaceChildren(welcome);
       return;
     }
-    const nodes = missionSections(columns, this.phone.matches).map(({ name, title, empty, cards }) => {
+    if (noMatches) {
+      const message = el('p', 'meta', 'No matching agents.');
+      message.setAttribute('role', 'status');
+      this.board.replaceChildren(message, this.clear);
+      return;
+    }
+    const focusedOlder = this.more && document.activeElement === this.more;
+    const sections = missionSections(columns, this.phone.matches);
+    const nodes = sections.filter(section => !query || section.cards.length).map(({ name, title, empty, cards }) => {
       const column = el('section', `column ${name}`);
       column.setAttribute('aria-label', title);
       const heading = el('h2', 'label', title);
@@ -422,17 +468,20 @@ export class MissionView {
       if (!cards.length) column.append(el('p', 'meta column-empty', empty));
       for (const card of cards) column.append(this.#card(card, now));
       if ((name === 'done' || name === 'recent') && olderDone > 0) {
-        const more = el('button', 'show-older', `Show ${olderDone} older`);
+        const more = el('button', 'show-older', this.showOlder ? 'Hide older' : `Show ${olderDone} older`);
+        more.setAttribute('aria-expanded', String(this.showOlder));
         more.type = 'button';
         more.addEventListener('click', () => {
-          this.showOlder = true;
+          this.showOlder = !this.showOlder;
           this.hooks.rerender();
         });
+        this.more = more;
         column.append(more);
       }
       return column;
     });
     this.board.replaceChildren(...nodes);
+    if (focusedOlder) this.more.focus();
     if (focusId && focusAction) {
       const card = [...this.board.querySelectorAll('[data-session-id]')].find(node => node.dataset.sessionId === focusId);
       const action = [...(card?.querySelectorAll('[data-card-action]') ?? [])].find(node => node.dataset.cardAction === focusAction && !node.disabled);

@@ -243,6 +243,14 @@ release packages and platform details.
    For agents in isolated worktrees, choose **Merge**, **Keep branch**, or
    **Discard** when their work is finished.
 
+Use **Filter agents** to find sessions by name, task or model, including
+older sessions. Press **Esc** to clear the filter. The inbox always shows
+requests from every agent and closes when the last request is resolved.
+
+**Paused · blocked** includes failed and interrupted runs. On a phone,
+look under **Recent** for the same status. Finished worktrees stay visible
+until you merge, keep or discard them.
+
 The **Needs you** count includes approvals and questions across the workspace.
 Click it to open the inbox without losing your chat draft. Press `[` or `]`
 outside a text field to move between requests, then Tab to a decision.

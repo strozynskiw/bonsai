@@ -271,7 +271,8 @@ blocking.
 **Layout:**
 - **Top bar:** workspace filter chips (all projects, or one), today's usage
   (runs, tokens, cost), and a "+ New goal" button.
-- **Left column, "Needs you":** the approvals inbox.
+- **Left column, "Needs you":** the approvals inbox. When a successful
+  refresh confirms it is empty, the board uses the full width.
 - **Main area:** a board with four columns: Running, Needs you,
   Paused · blocked, Done.
 
@@ -290,20 +291,27 @@ blocking.
   - question: one button per choice, plus cancel.
 - A footer line states that there is no approve-all and that each answer is
   bound to its run.
-- When confirmed empty: "Nothing needs you." While waiting for prompt bodies,
-  show "Checking for waiting prompts…". Failed reads offer Retry and keep
-  prompts that loaded from other agents. These states stay visible on phones.
+- The unfiltered board shows "Nothing needs you." once the inbox is
+  confirmed empty. While waiting for prompt bodies, show "Checking for
+  waiting prompts…". Failed reads offer Retry and keep prompts that
+  loaded from other agents. Loading and errors stay visible on phones.
 - A prompt card belongs to its session, run and request. Refreshes cannot
   restore an answered prompt or reuse a previous run's decision buttons.
 
 **Board columns:**
 - Cards come from goal state and run lifecycle:
-  - **Running:** goal `active` with an active run.
+  - **Running:** a live run or queued start without a pending interaction.
   - **Needs you:** any pending interaction.
-  - **Paused · blocked:** goal `paused`, `blocked`, `usage-limited` or
-    `budget-limited`.
-  - **Done:** goal `complete` or the last run finished. Done is limited to
-    the last 24 h, with "Show older".
+  - **Paused · blocked:** a stopped goal, a goal ready to start, or a run
+    that failed, was interrupted, was blocked or ran out of budget.
+  - **Done:** the remaining finished sessions.
+- "Show older" includes finished runs from more than 24 hours ago and
+  sessions with merged, kept or discarded worktrees. Paused goals and
+  worktrees awaiting a decision stay visible. "Hide older" restores the
+  recent view.
+- "Filter agents" matches names, task descriptions and models, including
+  older sessions. During a search, hide groups without matches. Escape
+  clears the filter. The inbox and slot count always cover all agents.
 
 **Card content:**
 - title and elapsed goal time;

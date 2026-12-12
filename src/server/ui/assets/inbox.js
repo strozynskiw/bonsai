@@ -175,7 +175,6 @@ export class InboxView {
     head.append(el('span', '', 'Needs you'), this.count);
     this.list = el('div', 'inbox-list');
     this.list.setAttribute('aria-live', 'polite');
-    this.empty = el('p', 'meta inbox-empty', 'Nothing needs you.');
     this.status = el('div', 'inbox-status');
     this.status.setAttribute('role', 'status');
     this.statusText = el('span', 'meta');
@@ -185,7 +184,7 @@ export class InboxView {
     this.retry.addEventListener('click', hooks.retry);
     this.status.append(this.statusText, this.retry);
     const foot = el('p', 'meta inbox-foot', 'No approve-all. Each answer is bound to its run and consumed once.');
-    root.replaceChildren(head, this.status, this.empty, this.list, foot);
+    root.replaceChildren(head, this.status, this.list, foot);
     /** Cards by entry key, kept across renders so focus and state survive. @type {Map<string, {node: HTMLElement, age: HTMLElement, open: HTMLButtonElement}>} */
     this.cards = new Map();
   }
@@ -202,8 +201,9 @@ export class InboxView {
     this.status.hidden = !status.text;
     this.retry.hidden = !status.retry;
     this.retry.disabled = status.busy;
-    this.empty.hidden = entries.length > 0 || !!status.text;
-    this.root.dataset.state = !this.empty.hidden ? 'empty' : 'waiting';
+    // The board already shows the empty state. A failed or pending read
+    // must keep its own visible status, even with no prompt cards.
+    this.root.hidden = !entries.length && !status.text;
     const keep = new Set(entries.map((e) => e.key));
     for (const [key, card] of this.cards) {
       if (!keep.has(key)) {
