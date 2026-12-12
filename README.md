@@ -301,6 +301,11 @@ the top. You can also use **Show earlier messages** or retry a failed page
 there. New replies wait below while you read. Select **Jump to latest** to
 follow the conversation again.
 
+Choose **Copy code** on a code block to copy just the snippet, including
+indentation. If the browser blocks clipboard access, Bonsai selects the
+code so you can press **⌘C** or **Ctrl+C**. On phones, long lines wrap
+without changing the copied text. Swipe across wide tables to see more columns.
+
 Open a summary such as **Read 2 files, searched 2 patterns** to see each
 file and search. Select a row to inspect its output. **Untrusted** marks
 external content, and opening that row shows its source. Failed, skipped

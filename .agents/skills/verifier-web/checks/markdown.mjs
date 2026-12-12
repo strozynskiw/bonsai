@@ -13,6 +13,8 @@ class Node {
     }
   }
   remove() { if (this.parent) this.parent.childNodes.splice(this.parent.childNodes.indexOf(this), 1); this.parent = null; }
+  setAttribute(name, value) { this[name] = value; }
+  addEventListener(name, callback) { this[name] = callback; }
   set textContent(v) { this.childNodes = [new Text(String(v))]; }
   get textContent() { return this.childNodes.map((n) => n.textContent).join(''); }
 }
@@ -24,7 +26,7 @@ const { markdownBlocks, renderMarkdown, patchMarkdown } = await import(`${dir}/m
 const tags = (node) => node.childNodes.map((n) => n.tag);
 
 // Blocks split at blank lines, never inside a fence.
-assert.deepEqual(markdownBlocks('a\nb\n\n- x\n\n```\n1\n\n2\n```\nc'), ['a\nb', '- x', '```\n1\n\n2\n```\nc']);
+assert.deepEqual(markdownBlocks('a\nb\n\n- x\n\n```\n1\n\n2\n```\nc'), ['a\nb', '- x', '```\n1\n\n2\n```', 'c']);
 // An unterminated fence runs to the end (a reply still streaming its code).
 assert.deepEqual(markdownBlocks('p\n\n```rust\nfn a() {}\n\nfn b() {}'), ['p', '```rust\nfn a() {}\n\nfn b() {}']);
 
@@ -62,3 +64,74 @@ assert.deepEqual(tags(body), ['p', 'p', 'ul']);
 assert.equal(body.childNodes[1].textContent, 'Second grows');
 // Matches a one-shot render of the same text.
 assert.deepEqual(tags(body), tags(renderMarkdown('First paragraph.\n\nSecond grows\n\n- item')));
+
+// Tables interrupt paragraphs. Inline formatting, pipes inside code, escaped
+// pipes, untrusted markup and the Plan source map all survive.
+const tableSource = 'Results\n| Check | Result | Count |\n| --- | :---: | ---: |\n' +
+  '| `a|b` | **ok** | 12 |\n| c\\|d | <script> | 0 |\nAfter';
+const cells = [];
+const result = renderMarkdown(tableSource, (node, start) => cells.push([node.textContent, start]));
+assert.deepEqual(tags(result), ['p','div','p']);
+const table = result.childNodes[1].childNodes[0];
+assert.equal(table.tag, 'table');
+assert.deepEqual(tags(table), ['thead','tbody']);
+const header = table.childNodes[0].childNodes[0];
+assert.deepEqual(tags(header), ['th','th','th']);
+assert.ok(header.childNodes.every(th => th.scope === 'col'));
+const [row, second] = table.childNodes[1].childNodes;
+assert.deepEqual(row.childNodes.map(n => n.className), ['', 'center', 'right']);
+assert.deepEqual(row.childNodes.map(n => n.textContent), ['a|b','ok','12']);
+assert.deepEqual(tags(row.childNodes[1]), ['strong']);
+assert.deepEqual(second.childNodes.map(n => n.textContent), ['c|d','<script>','0']);
+assert.deepEqual(tags(second.childNodes[1]), ['#text']);
+for (const [text, start] of cells) assert.equal(tableSource.slice(start, start + text.length), text);
+assert.deepEqual(tags(renderMarkdown('Key | Value\n--- | ---\na | b')), ['div']);
+assert.deepEqual(tags(renderMarkdown('Key | Value\n--- | --- | ---\na | b')), ['p']);
+assert.deepEqual(tags(renderMarkdown('Key | Value\n--- | ---\na | b | extra')), ['div', 'p']);
+assert.deepEqual(tags(renderMarkdown('a|'.repeat(1000) + '\n' + '-|'.repeat(1000))), ['p']);
+assert.deepEqual(tags(renderMarkdown('~~~md\n' + tableSource + '\n~~~')), ['pre']);
+assert.equal(renderMarkdown('one \\| two').textContent, 'one \\| two');
+assert.equal(renderMarkdown('````md\n```\n\n~~~\n````').childNodes[0].textContent, '```\n\n~~~');
+
+// Copy exactly the code. Later streamed prose must keep the same button,
+// horizontal scroll position and live feedback.
+const chat = document.createElement('div');
+const snippet = '```python title=sample.py\n    x = "<img>"\n\n\tprint(x)';
+patchMarkdown(chat, snippet);
+assert.equal(chat.childNodes[0].className, 'snippet incomplete');
+patchMarkdown(chat, snippet + '\n```');
+const box = chat.childNodes[0];
+assert.equal(box.className, 'snippet');
+const [bar, pre] = box.childNodes;
+assert.deepEqual(tags(bar), ['span','span','button']);
+const [lang, status, copy] = bar.childNodes;
+assert.equal(lang.textContent, 'python');
+assert.equal(status.role, 'status');
+assert.equal(copy.textContent, 'Copy code');
+assert.equal(pre.tabIndex, 0);
+assert.deepEqual(tags(pre), ['code']);
+patchMarkdown(chat, snippet + '\n```\nAfter');
+assert.equal(chat.childNodes[0], box);
+const writes = [];
+Object.defineProperty(globalThis, 'navigator', {configurable:true, value:{ clipboard: {
+  writeText: async text => { writes.push(text); },
+}}});
+let selected;
+globalThis.window = { getSelection: () => ({selectAllChildren: node => { selected = node; }}) };
+globalThis.setTimeout = () => 1;
+assert.equal(writes.length, 0);
+await copy.click();
+assert.deepEqual(writes, ['    x = "<img>"\n\n\tprint(x)']);
+assert.equal(status.textContent, 'Copied');
+pre.isConnected = true;
+navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+await copy.click();
+assert.equal(selected, pre);
+assert.match(status.textContent, /system Copy/);
+selected = null;
+pre.isConnected = false;
+delete navigator.clipboard;
+await copy.click();
+assert.equal(selected, null, 'a stale copy cannot change another chat selection');
+patchMarkdown(chat, '~~~<script>\nfoo\n~~~');
+assert.equal(chat.childNodes[0].childNodes[0].childNodes[0].textContent, 'Code');

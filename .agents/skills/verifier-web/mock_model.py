@@ -12,6 +12,7 @@ The last user message picks the behaviour:
   burst              stream 1,500 tiny chunks at once (event-stream load)
   huge               answer with ~24 KB (build long transcripts for paging)
   showcase           reasoning, a Git command and a formatted answer (chat styles)
+  markdown sample    streamed table, code fences and long lines
   activity showcase  background command, delegated agent, context and wait cards
   progress showcase  todo progress, a slow update, then resolved work
   ask checks         ask which verification checks to run (multiple choice)
@@ -102,6 +103,15 @@ def plan(payload):
     """Return (chunks, delay_seconds) for one request."""
     messages = payload.get("messages") or []
     user, acted = current_turn(messages)
+    if user.lower() == "markdown sample":
+        return [{"content": part} for part in [
+            "## Test results\n\nThe focused checks passed on both platforms.\n\n",
+            "| Platform | Check | Result | Tests |\n| --- | --- | :---: | ---: |\n",
+            "| macOS | `calc.py` | **Passed** | 12 |\n| Linux | `calc.py` | **Passed** | 12 |\n\n",
+            "Run the checks locally with this helper.\n\n```python\ndef run_checks():\n",
+            "    return subprocess.run(['python3', '-m', 'unittest', 'discover', '-s', 'tests', '-v'], check=True)\n```\n",
+            "\nTo run just the calculator tests, use this command.\n\n~~~sh\npython3 -m unittest tests.test_calc\n~~~",
+        ]], 0.3
     if user.lower() in ("inspect files", "inspect files slow") and has_tool(payload, "read"):
         start = max(i for i, message in enumerate(messages)
                     if message.get("role") == "user" and text_of(message.get("content")) == user)

@@ -1,15 +1,25 @@
 // Safe markdown subset rendered straight to DOM nodes. Model and tool text is
 // untrusted: nothing here ever assigns innerHTML, so markup in the input stays
 // text. Supported: headings, paragraphs, fenced code, inline code, bold, italic,
-// bullet and numbered lists, and links shown as text plus their domain.
+// lists, pipe tables, and links shown as text plus their domain.
 //
-// Text is cut into blocks at blank lines outside code fences. Appending text
+// Blocks end at blank lines outside code or the end of a fence. Appending text
 // only ever changes the last block, so a streaming reply re-renders its tail
 // and leaves finished blocks alone (SPEC §7.1).
 
 // An info string never holds a backtick, so ```x``` on one line is inline.
-const FENCE_OPEN = /^\s{0,3}`{3,}[^`]*$/;
-const FENCE_CLOSE = /^\s{0,3}`{3,}\s*$/;
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+function opening(line) {
+  const match = FENCE_OPEN.exec(line);
+  if (!match || (match[1][0] === '`' && match[2].includes('`'))) return null;
+  return match[1];
+}
+
+function closes(line, fence) {
+  const marker = /^ {0,3}(`+|~+)[ \t]*$/.exec(line)?.[1];
+  return marker?.[0] === fence[0] && marker.length >= fence.length;
+}
+
 const LIST_ITEM = /^\s*([-*]|\d+\.)\s+/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*)|$)/;
 
@@ -22,11 +32,15 @@ export function markdownBlocks(source) {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   const blocks = [];
   let current = [];
-  let fenced = false;
+  let fence = null;
   for (const line of lines) {
-    if (fenced) {
+    if (fence) {
       current.push(line);
-      if (FENCE_CLOSE.test(line)) fenced = false;
+      if (closes(line, fence)) {
+        blocks.push(current.join('\n'));
+        current = [];
+        fence = null;
+      }
       continue;
     }
     if (line.trim() === '') {
@@ -34,7 +48,7 @@ export function markdownBlocks(source) {
       current = [];
       continue;
     }
-    if (FENCE_OPEN.test(line)) fenced = true;
+    fence = opening(line);
     current.push(line);
   }
   if (current.length) blocks.push(current.join('\n'));
@@ -74,7 +88,7 @@ export function patchMarkdown(container, source) {
   for (const stale of old.slice(same)) for (const node of stale.nodes) node.remove();
   const next = old.slice(0, same);
   for (const src of blocks.slice(same)) {
-    const fragment = renderBlock(src);
+    const fragment = renderBlock(src, 0, null, true);
     const nodes = [...fragment.childNodes];
     container.append(fragment);
     next.push({ src, nodes });
@@ -83,7 +97,7 @@ export function patchMarkdown(container, source) {
 }
 
 /** Renders one block (which may still hold several paragraphs or lists). */
-function renderBlock(source, origin = 0, mapText = null) {
+function renderBlock(source, origin = 0, mapText = null, chat = false) {
   const out = document.createDocumentFragment();
   const lines = source.split('\n');
   const offsets = [];
@@ -92,17 +106,41 @@ function renderBlock(source, origin = 0, mapText = null) {
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
-    if (FENCE_OPEN.test(line)) {
+    const fence = opening(line);
+    if (fence) {
       const code = [];
       i += 1;
       const start = offsets[i] ?? origin + source.length;
-      while (i < lines.length && !FENCE_CLOSE.test(lines[i])) code.push(lines[i++]);
+      while (i < lines.length && !closes(lines[i], fence)) code.push(lines[i++]);
+      const closed = i < lines.length;
       i += 1;
       const pre = document.createElement('pre');
       const el = document.createElement('code');
       el.append(mappedText(code.join('\n'), start, mapText));
       pre.append(el);
-      out.append(pre);
+      // Plan fields can be nested in buttons and use exact text offsets.
+      out.append(chat && el.textContent ? snippet(pre, line.trimStart().slice(fence.length), closed) : pre);
+      continue;
+    }
+    const columns = tableAt(lines, i);
+    if (columns) {
+      const wrap = document.createElement('div');
+      wrap.className = 'md-table';
+      if (chat) wrap.tabIndex = 0;
+      const table = document.createElement('table');
+      const head = document.createElement('thead');
+      const body = document.createElement('tbody');
+      head.append(tableRow(columns.header, offsets[i], columns.align, 'th', mapText));
+      i += 2;
+      while (i < lines.length && !opening(lines[i])) {
+        const cells = tableCells(lines[i]);
+        if (!cells || cells.length > columns.header.length) break;
+        body.append(tableRow(cells, offsets[i], columns.align, 'td', mapText));
+        i += 1;
+      }
+      table.append(head, body);
+      wrap.append(table);
+      out.append(wrap);
       continue;
     }
     const heading = HEADING.exec(line);
@@ -136,7 +174,7 @@ function renderBlock(source, origin = 0, mapText = null) {
     // least its first line, so every pass makes progress.
     const start = offsets[i];
     const para = [lines[i++]];
-    while (i < lines.length && lines[i].trim() !== '' && !FENCE_OPEN.test(lines[i]) && !HEADING.test(lines[i]) && !LIST_ITEM.test(lines[i])) {
+    while (i < lines.length && lines[i].trim() !== '' && !opening(lines[i]) && !HEADING.test(lines[i]) && !LIST_ITEM.test(lines[i]) && !tableAt(lines, i)) {
       para.push(lines[i++]);
     }
     const p = document.createElement('p');
@@ -146,7 +184,89 @@ function renderBlock(source, origin = 0, mapText = null) {
   return out;
 }
 
-const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|(\[[^\]\n]+\]\([^)\s]+\))/;
+// Keep the toolbar outside the scrolling pre and out of the copied text.
+function snippet(pre, info, closed) {
+  const box = document.createElement('div');
+  box.className = closed ? 'snippet' : 'snippet incomplete';
+  const bar = document.createElement('div');
+  bar.className = 'snippet-bar';
+  const language = document.createElement('span');
+  const token = info.trim().split(/\s+/, 1)[0];
+  language.textContent = /^[a-z0-9][a-z0-9+#._-]{0,23}$/i.test(token) ? token : 'Code';
+  const status = document.createElement('span');
+  status.setAttribute('role', 'status');
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'button quiet';
+  copy.textContent = 'Copy code';
+  let reset;
+  copy.addEventListener('click', async () => {
+    clearTimeout(reset);
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      status.textContent = 'Copied';
+    } catch {
+      // Some webviews have no clipboard API. Leave the text ready for
+      // the platform Copy command without changing another chat's selection.
+      if (!pre.isConnected) return;
+      window.getSelection()?.selectAllChildren(pre);
+      status.textContent = 'Use the system Copy command';
+    }
+    reset = setTimeout(() => { status.textContent = ''; }, 3500);
+  });
+  bar.append(language, status, copy);
+  pre.tabIndex = 0;
+  box.append(bar, pre);
+  return box;
+}
+
+// Keep source offsets for selections in Plan. Pipes inside inline code and
+// escaped pipes are content. Limit columns and never expand ragged input
+// into a rectangle of synthetic cells.
+function tableCells(line) {
+  if (!line.includes('|')) return null;
+  const cells = [];
+  let start = 0;
+  function push(end) {
+    const raw = line.slice(start, end);
+    const text = raw.trim();
+    cells.push({ text, offset: start + raw.indexOf(text) });
+  }
+  for (const match of line.matchAll(/\\.|`[^`]*`|\|/g)) {
+    if (match[0] !== '|') continue;
+    if (start || line.slice(0, match.index).trim()) push(match.index);
+    if (cells.length > 32) return null;
+    start = match.index + 1;
+  }
+  if (!start) return null;
+  if (line.slice(start).trim()) push(line.length);
+  return cells.length && cells.length <= 32 ? cells : null;
+}
+
+function tableAt(lines, i) {
+  const rule = lines[i + 1];
+  if (!rule?.includes('|') || !/^[ \t:|-]+$/.test(rule)) return null;
+  const cells = tableCells(rule);
+  if (!cells?.every(cell => /^:?-+:?$/.test(cell.text))) return null;
+  const header = tableCells(lines[i]);
+  if (header?.length !== cells.length) return null;
+  const align = cells.map(({text}) => !text.endsWith(':') ? '' : text.startsWith(':') ? 'center' : 'right');
+  return { header, align };
+}
+
+function tableRow(cells, start, align, tag, mapText) {
+  const row = document.createElement('tr');
+  for (const [index, {text, offset}] of cells.entries()) {
+    const cell = document.createElement(tag);
+    if (tag === 'th') cell.scope = 'col';
+    cell.className = align[index];
+    cell.append(inline(text, start + offset, mapText, true));
+    row.append(cell);
+  }
+  return row;
+}
+
+const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|(\[[^\]\n]+\]\([^)\s]+\))|(\\\|)/;
 
 function mappedText(text, offset, mapText) {
   if (!mapText) return text;
@@ -156,7 +276,7 @@ function mappedText(text, offset, mapText) {
 }
 
 /** @param {string} text */
-function inline(text, origin = 0, mapText = null) {
+function inline(text, origin = 0, mapText = null, inTable = false) {
   const out = document.createDocumentFragment();
   let rest = text;
   for (;;) {
@@ -176,6 +296,9 @@ function inline(text, origin = 0, mapText = null) {
       const em = document.createElement('em');
       em.append(mappedText(token.slice(1, -1), origin + match.index + 1, mapText));
       out.append(em);
+    } else if (match[5]) {
+      const skip = inTable ? 1 : 0;
+      out.append(mappedText(token.slice(skip), origin + match.index + skip, mapText));
     } else {
       out.append(link(token, origin + match.index, mapText));
     }

@@ -44,3 +44,13 @@ const synthetic = leaves.find(n=>n.textContent===' (example.com)');
 assert.equal(selectionFromRange({collapsed:false,startContainer:synthetic,endContainer:synthetic,startOffset:0,endOffset:3},7,root),null);
 const other=renderPlanText(new Node('p'),'Other',{kind:'title'}); root.append(other);
 assert.equal(selectionFromRange({collapsed:false,startContainer:a,endContainer:other.firstChild,startOffset:0,endOffset:2},7,root),null);
+
+// A table selection spans the original separators and Markdown markers,
+// even when the visible cell value appears earlier in the document.
+const tableSource = 'Use calc.py\r\n\r\nFile | Check\r\n--- | ---\r\n`calc.py` | **passed**';
+const table = renderPlanText(new Node('div'), tableSource, target, true);
+root.append(table);
+const [file, check] = texts(table).slice(-2);
+const selected = selectionFromRange({collapsed:false,startContainer:file,endContainer:check,startOffset:0,endOffset:6},7,root);
+assert.equal(selected.quote, 'calc.py` | **passed');
+assert.equal(selected.start, tableSource.replaceAll('\r\n','\n').lastIndexOf('calc.py'));

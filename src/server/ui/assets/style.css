@@ -294,6 +294,28 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .md pre { background: var(--surface); border: 1px solid var(--hairline); border-radius: 6px; padding: 10px 12px; overflow-x: auto; margin: 8px 0; }
 .md code { background: var(--surface); border-radius: 4px; padding: 0 4px; color: var(--text-2); }
 .md pre code { background: none; padding: 0; }
+.snippet, .md-table { margin: 12px 0; background: var(--surface); border: 1px solid var(--border); border-radius: 7px; }
+.md > :last-child { margin-bottom: 0; }
+.snippet-bar { display: flex; gap: 8px; align-items: center; padding: 2px 4px 2px 12px; min-height: 36px; border-bottom: 1px solid var(--hairline); color: var(--meta); font-size: var(--type-small); user-select: none; }
+.snippet-bar > :first-child { margin-right: auto; font: var(--type-code) var(--mono); color: var(--text-2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.snippet-bar [role="status"] { color: var(--accent); font-size: var(--type-meta); line-height: 1.4; }
+.snippet-bar .button { padding-inline: 8px; flex: none; }
+.snippet-bar .button:hover { background: var(--surface-active); }
+.streaming .incomplete .button { visibility: hidden; }
+.snippet pre { margin: 0; border: 0; padding-block: 12px; tab-size: 4; }
+.md-table { overflow-x: auto; }
+.md-table table { width: 100%; border-collapse: collapse; font-size: var(--type-small); color: var(--text-2); }
+.md-table :is(th, td) { text-align: left; vertical-align: top; min-width: 6rem; max-width: min(32rem, 75vw); padding: 7px 12px; overflow-wrap: break-word; }
+.md-table th { font-weight: 600; background: var(--surface-active); color: var(--text); }
+.md-table td { border-top: 1px solid var(--hairline); }
+.md-table .right { text-align: right; font-variant-numeric: tabular-nums; }
+.md-table .center { text-align: center; }
+.md .md-table code { background: var(--bg); }
+@media (max-width: 760px) {
+  .snippet pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .md-table :is(th, td) { min-width: 4rem; padding-inline: 7px; }
+  .md-table .right { min-width: 0; }
+}
 .md ul, .md ol { margin: 0 0 10px; padding-left: 22px; }
 .streaming::after { content: "▍"; color: var(--meta); }
 .reasoning summary, .tool summary { display: flex; align-items: baseline; gap: 8px; cursor: pointer; color: var(--meta); font-size: var(--type-small); list-style: none; min-width: 0; }

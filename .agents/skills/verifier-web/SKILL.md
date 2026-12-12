@@ -85,6 +85,7 @@ The text of the latest user message picks what the model does:
 | `burst` | Streams 1,500 tiny chunks at once | Event-stream load |
 | `huge` | Answers with ~24 KB | Long chats: 60 turns are over the 1 MiB stream snapshot, so "Show earlier messages" appears |
 | `showcase` | Reasoning, `git status --short`, then a formatted answer | Chat hierarchy, command output, code blocks and disclosure states |
+| `markdown sample` | Streams a comparison table and Python and shell snippets | Column alignment, copy buttons, exact indentation and phone wrapping |
 | `inspect files` / `inspect files slow` | Reads two files, then runs grep and glob. The slow variant pauses for 15 seconds between batches | Grouped reads, untrusted search results and keyboard focus as the group grows |
 | `showcase long log` | Same showcase, with a Python command printing 60 lines | Terminal preview, lazy expansion and scroll navigation |
 | `showcase stream log` | Prints 60 lines over nine seconds | Expanded output, keyboard focus and follow mode during live tool updates |
