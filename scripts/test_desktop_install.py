@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -65,6 +66,69 @@ class DesktopInstallTests(unittest.TestCase):
         self.install("install_linux_app", self.image)
         entry = Path(self.env["HOME"]) / ".local/share/applications/dev.bonsai.desktop.desktop"
         self.assertTrue(entry.is_file())
+
+    def linux_preview(self, *, app=True, commit="a" * 40, missing_lib=False):
+        # Exercise the entire download/install path offline on either host.
+        tools = self.root / "tools"
+        tools.mkdir()
+        self.env["PATH"] = str(tools) + os.pathsep + self.env["PATH"]
+        self.env["PREVIEW"] = str(self.root / "bonsai-desktop-preview-x86_64-unknown-linux-gnu.tar.gz")
+        for name, script in {
+            "uname": 'case "$1" in -s) echo Linux;; -m) echo x86_64;; esac',
+            "ldd": "echo 'libwebkit2gtk-4.1.so => not found'" if missing_lib else "exit 0",
+            "gh": """case "$1 $2" in
+                "run list") echo 42;;
+                "api "*) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;;
+                "run download")
+                    test "$3" = 42 || exit 1
+                    while [ "$1" != --dir ]; do shift; done
+                    cp "$PREVIEW" "$2/";;
+                *) exit 1;;
+            esac""",
+        }.items():
+            path = tools / name
+            path.write_text("#!/bin/sh\n" + script + "\n")
+            path.chmod(0o755)
+        stamp = self.root / "COMMIT"
+        stamp.write_text(commit + "\n")
+        cli = self.root / "bonsai"
+        cli.write_text("#!/bin/sh\necho 'bonsai 0.8.0'\n")
+        cli.chmod(0o755)
+        with tarfile.open(self.env["PREVIEW"], "w:gz") as archive:
+            archive.add(stamp, "COMMIT")
+            archive.add(cli, "bonsai")
+            if app:
+                archive.add(self.image, "bonsai-desktop")
+        self.bin.mkdir()
+        (self.bin / "bonsai").write_text("existing cli")
+        (self.bin / "bonsai-desktop").write_text("existing desktop")
+        return subprocess.run(
+            ["bash", str(REPO / "scripts/desktop.sh"), "install", "--from-ci"],
+            env=self.env, capture_output=True, text=True,
+        )
+
+    def test_linux_preview_installs_the_matching_native_pair(self):
+        result = self.linux_preview()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("bonsai 0.8.0", (self.bin / "bonsai").read_text())
+        self.assertEqual((self.bin / "bonsai-desktop").read_bytes(), self.image.read_bytes())
+        self.assertTrue((self.data / "applications/dev.bonsai.desktop.desktop").is_file())
+
+    def assert_rejected_preview(self, message, **options):
+        result = self.linux_preview(**options)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, result.stderr)
+        self.assertEqual((self.bin / "bonsai").read_text(), "existing cli")
+        self.assertEqual((self.bin / "bonsai-desktop").read_text(), "existing desktop")
+
+    def test_missing_app_leaves_the_old_pair_alone(self):
+        self.assert_rejected_preview("missing the executable", app=False)
+
+    def test_wrong_commit_leaves_the_old_pair_alone(self):
+        self.assert_rejected_preview("commit does not match", commit="b" * 40)
+
+    def test_missing_runtime_leaves_the_old_pair_alone(self):
+        self.assert_rejected_preview("missing Linux runtime libraries", missing_lib=True)
 
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("gio"), "needs Linux GIO")
     def test_linux_launcher_preserves_quoted_paths_and_folder_arguments(self):

@@ -82,18 +82,27 @@ jobs:
     - name: Check compiled UI modules
       run: bash .agents/skills/verifier-web/checks/compiled.sh
 
-  # A macOS build of the CLI and the desktop app from master, for trying the
-  # newest UI without a release: scripts/desktop.sh install --from-ci
+  # Matching native app and CLI for scripts/desktop.sh install --from-ci.
   desktop-preview:
-    name: Desktop preview (macOS)
-    if: github.event_name != 'pull_request'
+    name: Desktop preview (${{ matrix.os }})
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     needs: [ci, desktop, web-ui]
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
+      RUSTFLAGS: -Dwarnings
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/rust-stable
+    - name: Install Linux webview prerequisites
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential pkg-config libxdo-dev libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf desktop-file-utils
     - name: Cache the Tauri CLI
       id: tauri-cli
       uses: actions/cache@v6.1.0
@@ -105,19 +114,40 @@ jobs:
       run: cargo install tauri-cli --version "=$(cat desktop/tauri-cli.version)" --locked
     - name: Build the CLI
       run: cargo build --release --locked
-    - name: Build the app
+    - name: Build the macOS app
+      if: runner.os == 'macOS'
       working-directory: desktop
       run: cargo tauri build --ci --bundles app -- --locked
-    - name: Package
+    - name: Build the Linux executable
+      if: runner.os == 'Linux'
+      working-directory: desktop
+      run: cargo tauri build --ci --no-bundle -- --locked
+    - name: Package and test installation in a temporary directory
       run: |
         set -euo pipefail
-        name=bonsai-desktop-preview-aarch64-apple-darwin
+        source scripts/desktop.sh
+        name="bonsai-desktop-preview-$(target_triple)"
         mkdir -p preview
-        ditto desktop/target/release/bundle/macos/Bonsai.app preview/Bonsai.app
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          ditto desktop/target/release/bundle/macos/Bonsai.app preview/Bonsai.app
+        else
+          cp desktop/target/release/bonsai-desktop preview/
+        fi
         cp target/release/bonsai preview/bonsai
         git rev-parse HEAD > preview/COMMIT
         # A tarball inside the artifact keeps the executable bits.
         tar -czf "$name.tar.gz" -C preview .
+        scratch="$(mktemp -d)"
+        INSTALL_DIR="$scratch/bin"
+        export BONSAI_APP_DIR="$scratch/Applications" XDG_DATA_HOME="$scratch/share"
+        install_preview "$name.tar.gz" "$scratch" "$GITHUB_SHA"
+        "$INSTALL_DIR/bonsai" --version
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          test -x "$BONSAI_APP_DIR/Bonsai.app/Contents/MacOS/bonsai-desktop"
+        else
+          test -x "$INSTALL_DIR/bonsai-desktop"
+          desktop-file-validate "$XDG_DATA_HOME/applications/dev.bonsai.desktop.desktop"
+        fi
         echo "NAME=$name" >> "$GITHUB_ENV"
     - name: Upload
       uses: actions/upload-artifact@v7.0.2

@@ -181,30 +181,56 @@ install_from_source() {
   fi
 }
 
+install_preview() {
+  local archive="$1" work="$2" commit="$3" app libs
+  tar -xzf "$archive" -C "$work"
+  [[ -f "$work/COMMIT" && "$(cat "$work/COMMIT")" == "$commit" ]] || die "preview commit does not match the selected build"
+  # Check both halves before touching an existing installation.
+  app="$work/bonsai-desktop"
+  if [[ "$(uname -s)" == Darwin ]]; then
+    app="$work/Bonsai.app/Contents/MacOS/bonsai-desktop"
+  fi
+  [[ -f "$app" && -x "$app" && -f "$work/bonsai" && -x "$work/bonsai" ]] || die "preview is missing the executable app or CLI"
+  if [[ "$(uname -s)" == Linux ]]; then
+    libs="$(LC_ALL=C ldd "$app" 2>&1)" || die "cannot load the Linux preview: $libs"
+    [[ "$libs" != *"not found"* ]] || die "missing Linux runtime libraries; see docs/desktop.md#linux-prerequisites
+$libs"
+  fi
+  "$work/bonsai" --version >/dev/null || die "preview CLI cannot run on this system"
+  install_cli "$work/bonsai"
+  if [[ "$(uname -s)" == Darwin ]]; then
+    install_mac_app "$work/Bonsai.app"
+  else
+    install_linux_app "$app"
+  fi
+}
+
 install_from_ci() {
-  local run="${1:-}" target name work
-  command -v gh >/dev/null || die "the GitHub CLI (gh) is needed"
+  local run="${1:-}" target name work commit
   target="$(target_triple)"
+  case "$target" in
+    aarch64-apple-darwin|x86_64-unknown-linux-gnu) ;;
+    *) die "no preview for $target; run scripts/desktop.sh install to build locally" ;;
+  esac
+  command -v gh >/dev/null || die "the GitHub CLI (gh) is needed"
   name="bonsai-desktop-preview-$target"
   if [[ -z "$run" ]]; then
     run="$(gh run list --repo "$GITHUB_REPO" --workflow rust.yml --branch master \
-      --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+      --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
     [[ -n "$run" ]] || die "no successful CI run on master yet"
   fi
+  [[ "$run" =~ ^[0-9]+$ ]] || die "expected a numeric GitHub Actions run ID"
+  commit="$(gh api "repos/$GITHUB_REPO/actions/runs/$run" --jq \
+    'select(.path == ".github/workflows/rust.yml" and .event == "push" and .head_branch == "master" and .conclusion == "success") | .head_sha')"
+  [[ "$commit" =~ ^[a-f0-9]{40}$ ]] || die "run $run is not a successful Rust workflow push to master"
   work="$(mktemp -d)"
   # Capture the local variable now; it is out of scope when EXIT runs.
   # shellcheck disable=SC2064
   trap "$(printf 'rm -rf %q' "$work")" EXIT
   say "Downloading $name from run $run"
   gh run download "$run" --repo "$GITHUB_REPO" --name "$name" --dir "$work" \
-    || die "run $run has no $name artifact (previews are built for macOS on Apple Silicon, from master)"
-  tar -xzf "$work/$name.tar.gz" -C "$work"
-  install_cli "$work/bonsai"
-  if [[ "$(uname -s)" == Darwin ]]; then
-    install_mac_app "$work/Bonsai.app"
-  else
-    install_linux_app "$work/bonsai-desktop.AppImage"
-  fi
+    || die "cannot download $name from run $run; run scripts/desktop.sh install to build locally"
+  install_preview "$work/$name.tar.gz" "$work" "$commit"
   echo "Installed the master preview from https://github.com/$GITHUB_REPO/actions/runs/$run" >&2
 }
 

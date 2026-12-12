@@ -75,12 +75,18 @@ Bonsai offers a **desktop app** (`bonsai ui`) and a **browser UI**
 provider settings, sessions, and history. The browser UI is included in the
 CLI; the native desktop app is a separate executable.
 
-From a Bonsai checkout with the prerequisites below installed:
+From a Bonsai checkout:
 
 | Goal | Command |
 | --- | --- |
 | Build and launch the optimized GUI | `cargo run --release ui` |
 | Build and install the optimized GUI + agent | `scripts/desktop.sh install` |
+| Install a prebuilt GUI + agent from `master` | `scripts/desktop.sh install --from-ci` |
+
+The [prebuilt preview](docs/desktop.md#install-a-preview-without-compiling)
+requires an authenticated GitHub CLI (`gh`) and supports Apple Silicon macOS
+and x86-64 Linux with Ubuntu 24.04-compatible libraries. It skips compilation.
+For other Macs and Linux systems, build locally using the steps below.
 
 ### Install the optimized desktop app and agent
 

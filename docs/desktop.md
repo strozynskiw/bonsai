@@ -15,7 +15,14 @@ work on the same sessions, settings and history.
 
 ## Install
 
-Install the CLI first ([README](../README.md#install)), then the desktop app.
+To install both products from a checkout, use the [source install](../README.md#install-the-optimized-desktop-app-and-agent)
+or [download a preview](#install-a-preview-without-compiling).
+
+### Tagged desktop releases
+
+The desktop release job needs a signing key. Some versions, including
+v0.8.0, publish only the CLI. Use the following options when the release
+includes desktop bundles. Install the CLI first ([README](../README.md#install)).
 
 **macOS (Homebrew):**
 
@@ -143,7 +150,7 @@ The install commands do the following:
   and keep the old one as `bonsai.previous`.
 - They put the app in `/Applications` if it is already there, else in
   `~/Applications`, quitting a running copy first (override with
-  `BONSAI_APP_DIR`). On Linux source installs put the native executable at
+  `BONSAI_APP_DIR`). On Linux both install commands put the native executable at
   `~/.local/bin/bonsai-desktop` (also follows `BONSAI_INSTALL_DIR`).
   This uses the system WebKitGTK libraries and does not require FUSE.
   A replaced macOS bundle is kept as `Bonsai.previous.app` beside the app.
@@ -152,11 +159,31 @@ The install commands do the following:
   Its version is pinned in `desktop/tauri-cli.version`, shared with CI.
 - Linux installations also add the app and icon to the user's application
   menu under `${XDG_DATA_HOME:-~/.local/share}`.
-- `--from-ci` needs `gh`. It downloads the `bonsai-desktop-preview-*`
-  artifact that the Rust workflow builds on every push to master (macOS on
-  Apple Silicon, kept 14 days).
-- Previews are unsigned, so they never update themselves. Install a newer
-  one the same way.
+
+### Install a preview without compiling
+
+The Rust workflow builds the optimized CLI and desktop app together on
+Apple Silicon macOS and x86-64 Ubuntu 24.04. From the repository root,
+use an authenticated GitHub CLI (`gh`) with access to Actions artifacts.
+
+```sh
+scripts/desktop.sh install --from-ci
+export PATH="$HOME/.local/bin:$PATH"
+bonsai ui
+```
+
+The installer selects the latest successful push to `master`. Append a
+numeric run ID to select an earlier successful push within the 14-day
+retention period. The installer checks the archive's commit against the
+run and checks for both executables before replacing either. Previews lack
+release signatures and automatic desktop updates. Repeat the command to
+update, or use the signed release packages above.
+
+On Ubuntu 24.04, install the runtime libraries first with
+`sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 librsvg2-2`.
+The Linux preview uses system libraries and needs a graphical desktop.
+For incompatible distributions, ARM Linux or Intel Macs, use
+`scripts/desktop.sh install` with the build prerequisites below.
 
 For automated checks against an isolated home and a mock model, see the
 `verifier-web` skill (`.agents/skills/verifier-web/SKILL.md`).
