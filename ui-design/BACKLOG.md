@@ -37,7 +37,7 @@ Build, run and verify with the `verifier-web` skill
 | 16 | [Rewind and fork a session](#16-rewind-and-fork-a-session) | agent, storage, ui | L | P3 |
 | 17 | [Desktop shell: native notifications, tray, hotkey](#17-desktop-shell-native-notifications-tray-hotkey) | desktop | M | P3 |
 | 18 | ~~[Light theme](#18-light-theme)~~ (done) | ui | S | — |
-| 19 | [Split `app.js`](#19-split-appjs) | ui | M | P3 |
+| 19 | ~~[Split `app.js`](#19-split-appjs)~~ (done) | ui | M | — |
 | 20 | ~~[Chat and Mission control polish](#20-chat-and-mission-control-polish)~~ (done) | ui | M | — |
 | 21 | ~~[Present structured tool results distinctly](#21-present-structured-tool-results-distinctly)~~ (done) | server, ui | M | — |
 | 22 | ~~[Mission control progress and verification](#22-mission-control-progress-and-verification)~~ (done) | server, ui | M | — |
@@ -110,7 +110,7 @@ user cannot keep talking to it, even with free agent slots.
 - `src/server/http.rs`: the resume handler. Add an option such as
   `{"isolation": "worktree"}` and document it in `docs/server.md`
   ("Parallel agents").
-- `src/server/ui/assets/app.js`: the read-only message for `slot_busy`.
+- `src/server/ui/assets/console.js`: the read-only message for `slot_busy`.
   Add the action there and in `palette.js`.
 
 **Done when:**
@@ -261,7 +261,7 @@ one.
 **Where:**
 - `src/server/http.rs`: the create and resume handlers.
 - `src/server/pool.rs`: `place`.
-- `src/server/ui/assets/app.js`: `spawn`, the New agent form markup in
+- `src/server/ui/assets/spawn.js`: `spawn`, the New agent form markup in
   `index.html`.
 - SPEC §5.6.
 
@@ -360,8 +360,8 @@ like an error.
 **What:** When the client caused the unload (landing, model switch), close
 the stream on purpose and reattach without the reconnecting state.
 
-**Where:** `src/server/ui/assets/app.js` (`landWorktree`, `select`,
-`state.link`), `sse.js`.
+**Where:** `src/server/ui/assets/landing.js` (`landWorktree`), `console.js`
+(`select`, `detachStream`, `setLink`), `sse.js`.
 
 **Done when:** live, Merge or Discard on an open worktree session shows no
 "Reconnecting…".
@@ -444,7 +444,7 @@ snapshot stays about 3 KiB.
   capability.
 
 **Where:** `src/server/http.rs` (the message handler and its body limit),
-`src/protocol/`, `src/server/ui/assets/app.js` (the composer), `view.js`.
+`src/protocol/`, `src/server/ui/assets/console.js` (the composer), `view.js`.
 
 **Done when:** a server test posts an image message to a mock provider
 that records it, and the UI shows the thumbnail.
@@ -677,24 +677,17 @@ emulation, on Mission control, the console and review.
 
 ## 19. Split `app.js`
 
-**Why:** `app.js` is about 1,100 lines and mixes the session console,
-spawning and queue, landing, autonomy, the palette wiring and the boot
-sequence. That makes tasks 1, 6, 8 and 9 conflict-prone for parallel
-agents.
+**Done** — `app.js` holds boot and state. `workspace.js` coordinates Mission
+control, navigation and rendering. `console.js` owns the selected session,
+stream and composer. `session-views.js` handles review, plans and the library.
+`spawn.js` owns launch retries and the queue. `landing.js` confirms actions
+and restores the stream after worktree operations.
 
-**What:** Move the code into modules along the existing seams, with no
-behaviour change:
-- `console.js` (select, render, composer);
-- `spawn.js` (spawn, queue);
-- `landing.js` (landWorktree, confirmInPage);
-- `app.js` keeps only the boot sequence and the state.
-
-Add each new file to the asset table in `src/server/ui/mod.rs`.
-
-**Where:** `src/server/ui/assets/app.js`, `src/server/ui/mod.rs`.
-
-**Done when:** every check passes, task 4's module-graph test passes, and
-a live smoke through the skill shows no change.
+Cargo discovers the modules in `src/server/ui/assets/` and generates the asset
+registry. `index.html` preloads each module. The web verifier checks launch
+retries, queue controls, cancellation and reattachment in `agent-actions.mjs`.
+A live run with one slot exercised approval, automatic queue advancement,
+review, merge with an unsent draft, and saving a plan to the library.
 
 ## 20. Chat and Mission control polish
 

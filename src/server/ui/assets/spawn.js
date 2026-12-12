@@ -1,0 +1,39 @@
+// Launch and manage queued agents. Retry state belongs to this workspace.
+import { agentsBusy, rememberBrief } from './mission.js';
+
+export function createSpawn({ state, confirmInPage, refreshSessions, select, openPlan, setConn }) {
+  /** Keep a created session across a lost queue response so retry cannot duplicate work. */
+  let pendingSpawn = null;
+  async function spawn(text, goal, selection, isolation = 'auto', mode = 'code', autonomy = 'ask') {
+    if (autonomy === 'yolo' && !(await confirmInPage('Start this agent in yolo?', 'Yolo removes every guardrail for this agent: no prompts, no project confinement, no destructive-command floor.', 'Use yolo'))) return false;
+    const key = JSON.stringify([text, goal, selection, isolation, mode, autonomy]);
+    const waiting = agentsBusy(state.sessions, state.agentLimit) || state.queue.length > 0;
+    if (pendingSpawn?.key !== key) pendingSpawn = {key, id: null};
+    const pending = pendingSpawn;
+    if (!pending.id) pending.id = (await state.api.createSession(selection, autonomy)).session_id;
+    const id = pending.id;
+    await state.api.queueStart(id, {text, goal, mode: mode === 'plan' ? 'planning' : 'coding', isolation, max_autonomy: autonomy});
+    pendingSpawn = null;
+    rememberBrief(id, text);
+    await refreshSessions();
+    if (!waiting) await select(id);
+    if (!waiting && mode === 'plan' && state.session?.id === id) openPlan();
+  }
+
+  async function queueAction(id, release) {
+    const entry = state.queue.find(entry => entry.id === id);
+    if (!entry) return;
+    const level = state.sessions.find(session => session.id === id)?.autonomy;
+    if (release && level === 'yolo' && !(await confirmInPage('Start this agent in yolo?', 'Yolo removes every guardrail for this agent.', 'Use yolo'))) return;
+    try {
+      if (release) await state.api.releaseStart(id, entry.queue_id, level);
+      else await state.api.cancelStart(id, entry.queue_id);
+      await refreshSessions();
+    } catch (e) {
+      setConn(`Could not ${release ? 'start' : 'remove'} queued agent: ${e.code ?? e.message}`);
+      refreshSessions().catch(() => {});
+    }
+  }
+
+  return { spawn, queueAction };
+}

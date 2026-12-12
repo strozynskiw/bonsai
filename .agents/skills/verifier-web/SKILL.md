@@ -170,7 +170,7 @@ web UI. It starts its own `bonsai serve` per window through `BONSAI_BIN`.
   initial modules to `index.html`'s module preloads too. Run `checks/compiled.sh`
   to test the optimized modules, rather than only their readable sources.
 - **Browser dialogs block automation.** `window.confirm` and `alert` hang
-  the pane's tools. Use the in-page dialog (`confirmInPage` in `app.js`).
+  the pane's tools. Use the in-page dialog (`confirmInPage` in `landing.js`).
 - **Keyboard shortcuts** (`j`, `k`, `g m`, `[`, `]`, ⌘K) only fire when focus
   is not in a text field. Press Escape first.
 - **Notifications** are blocked in the pane. Test their logic with

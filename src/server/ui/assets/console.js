@@ -1,0 +1,929 @@
+// Selected session, live events, transcript and composer.
+import { ImageDrafts, attachmentPolicy } from './image-drafts.js';
+import { TranscriptImages, renderImageDrafts } from './attachments.js';
+import { ApiError, requestId } from './api.js';
+import { canRetryRun, canSendMessage, nearConversationEnd, pendingFollowups, resizeMessageInput, RETRY_MESSAGE, retryTarget } from './chat.js';
+import { readEvents } from './sse.js';
+import { holdReason } from './mission.js';
+import { fillModelSelect, parseChoice, sessionSelection } from './models.js';
+import { RewindDialog } from './rewind.js';
+import { applyEvent, applySnapshot, emptySession, isRunning, prependTranscript, recordAnswer } from './store.js';
+import { answeredLine, captureToolDisclosures, el, waitNotice, phoneSummary, renderContext, renderPending, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
+
+export const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
+
+export function createConsole({
+  state, dom, $, schedule, renderWorkspace, setConn, panels, mission, MAC,
+  refreshSessions, confirmInPage, openReview,
+}) {
+  const imageDrafts = new ImageDrafts(schedule);
+  const transcriptImages = new TranscriptImages(() => state.api, dom.conversation);
+
+  const rewind = new RewindDialog($('rewind'), {
+    api: () => state.api,
+    loadSession: async (id) => {
+      if (state.session?.id !== id) throw new ApiError(409, 'checkpoint_changed');
+      if (!(await ensureLive())) throw new ApiError(409, state.waitCode ?? 'resume_required');
+    },
+    changed: schedule,
+    restored: (id, mode, active) => {
+      refreshSessions().catch(() => {});
+      if (state.session?.id !== id) return;
+      state.followTail = true;
+      if (active) focusConsole(() => dom.message.focus({ preventScroll: true }));
+      flashHint(mode === 'conversation' ? 'Rewound conversation' : mode === 'code' ? 'Restored files' : 'Rewound files and conversation');
+      schedule();
+    },
+  });
+
+  function openRewind() {
+    const s = state.session;
+    if (!s) return;
+    panels.close();
+    rewind.open(s.id, sessionTitle(state.sessions.find(row => row.id === s.id) ?? { id: s.id }));
+  }
+
+  function renderConsole(s, summary, queued) {
+    rewind.sync(state.settings || state.library ? null : s?.id);
+    const rewindBlocked = rewind.flow.blocked(s?.id);
+    dom.rewindOpen.hidden = !s;
+    dom.rewindOpen.textContent = rewindBlocked ? 'Check rewind…' : 'Rewind…';
+    showSessionAutonomy();
+    if (state.resetTranscript) {
+      dom.transcript.replaceChildren();
+      state.cache.clear();
+      state.resetTranscript = false;
+    }
+    if (queued && !s.items.length) {
+      const key = JSON.stringify([queued.queue_id, queued.text, queued.goal]);
+      if (key !== state.queuePreviewKey) {
+        state.queuePreviewKey = key;
+        state.cache.clear();
+        const preview = el('section', 'queue-preview');
+        preview.append(el('h2','label',queued.goal ? 'Queued goal' : 'Queued request'), el('p','',queued.text));
+        if (queued.text_truncated) preview.append(el('p','meta','Preview shortened. The server keeps the complete request.'));
+        dom.transcript.replaceChildren(preview);
+      }
+    } else if (s) {
+      state.queuePreviewKey = '';
+      const earlier = s.offset > 0
+        ? [{ key: 'earlier', kind: 'earlier', version: `${s.offset}:${state.loadingEarlier}`, count: s.offset, loading: state.loadingEarlier }]
+        : [];
+      renderTranscript(dom.transcript, earlier.length ? [...earlier, ...s.items] : s.items, state.cache,
+        (id) => state.api.inspection(s.id, id), (node, images) => transcriptImages.mount(node, s.id, images));
+      if (state.toolDisclosures) {
+        const saved = state.toolDisclosures;
+        state.toolDisclosures = null;
+        if (saved.id === s.id && saved.runId === s.runId) restoreToolDisclosures(s.items, state.cache, saved.rows);
+      }
+    } else {
+      state.queuePreviewKey = '';
+      state.cache.clear();
+      dom.transcript.replaceChildren(el('div', 'empty', 'Pick a session or start a new one.'));
+    }
+    const pending = s?.pending ?? [];
+    renderRecovery(s);
+    const unread = state.updates.observe(s?.items ?? [], pending, state.followTail);
+    dom.jumpLatest.hidden = !s || state.followTail;
+    dom.jumpLatest.textContent = unread ? `${unread} new · Jump to latest ↓` : 'Jump to latest ↓';
+    dom.jumpLatest.setAttribute('aria-label', unread
+      ? `Jump to latest, ${unread} new update${unread === 1 ? '' : 's'}` : 'Jump to latest');
+    const pendingKey = pending.map((p) => p.request_id).join(',');
+    if (pendingKey !== state.pendingKey) {
+      state.pendingKey = pendingKey;
+      renderPending(dom.pending, state.readOnly ? [] : pending, answer);
+    }
+    dom.statusLine.textContent = s?.status ?? '';
+    const running = isRunning(s);
+    dom.phoneSummary.textContent = !state.settings && !state.library && s ? phoneSummary(s) : '';
+    dom.message.placeholder = mission.phone.matches
+      ? running ? s?.goal?.state === 'active' ? 'Steer…' : 'Draft…' : 'Message…'
+      : running && s?.goal?.state === 'active' ? 'Steer this run…' : 'Reply to bonsai…';
+    if (!running) state.stopping = false;
+    const offline = state.link === 'reconnecting';
+    dom.linkBar.hidden = state.link === 'live';
+    dom.linkBar.className = `link-bar ${state.link}`;
+    dom.linkBar.textContent = state.link === 'reconnecting' ? 'Reconnecting…' : 'Updated from server';
+    const wait = rewindBlocked ? { text: rewind.flow.notice(s.id), canMove: false }
+      : queued ? {text: `${queued.state === 'held' ? holdReason(queued.reason) : 'Queued on the server. It starts when a slot is free.'} Manage this start from Mission control.`, canMove:false}
+      : s && state.readOnly ? waitNotice(state.waitCode) : null;
+    dom.waitBar.hidden = !wait;
+    dom.rewindCheck.hidden = !rewindBlocked;
+    if (wait) {
+      dom.waitText.textContent = wait.text;
+      dom.continueWorktree.hidden = !wait.canMove;
+      dom.continueWorktree.disabled = state.movingToWorktree;
+      dom.continueWorktree.textContent = state.movingToWorktree ? 'Moving…' : 'Continue in a worktree';
+    }
+    dom.pending.inert = offline;
+    dom.stop.hidden = !running || state.readOnly;
+    dom.stop.disabled = state.stopping || offline;
+    dom.stop.textContent = state.stopping ? 'Stopping…' : 'Stop';
+    transcriptImages.sweep();
+    const images = imageDrafts.list(s?.id);
+    const imagePolicy = attachmentPolicy(images, s?.supportsImages);
+    renderImageDrafts(dom.imageDrafts, images, key => {
+      imageDrafts.remove(s.id, [key]); state.imageErrors.delete(s.id);
+    });
+    const imageNote = state.imageErrors.get(s?.id) || imagePolicy;
+    dom.attachmentNote.hidden = !imageNote;
+    if (dom.attachmentNote.textContent !== imageNote) dom.attachmentNote.textContent = imageNote || '';
+    dom.attach.disabled = !s || state.readOnly;
+    dom.send.disabled = !canSendMessage({ selected: !!s, text: dom.message.value,
+      images: images.length, imagesReady: !imagePolicy,
+      running, goalActive: s?.goal?.state === 'active', readOnly: state.readOnly || rewindBlocked,
+      offline, sending: state.sending.has(s?.id), stopping: state.stopping });
+    dom.send.textContent = state.sending.has(s?.id) ? 'Sending…' : 'Send';
+    dom.message.disabled = !s || state.readOnly;
+    resizeMessageInput(dom.message);
+    if (!state.hintLocked) {
+      dom.hint.textContent = !running || state.stopping
+        ? ''
+        : s.goal && s.goal.state === 'active'
+          ? pendingFollowups(s) ? `Running — ${pendingFollowups(s)} follow-up${pendingFollowups(s) === 1 ? '' : 's'} queued` : 'Running — messages queue for the goal run'
+          : mission.phone.matches ? 'Stop or wait to send a reply' : 'Working — draft a reply, or stop the run to send it';
+    }
+    renderModelPicker(s, summary, running);
+    // Rebuild the side panels only when what they show changed, so streaming
+    // does not churn their DOM (and screen readers) on every frame.
+    const contextKey = s
+      ? JSON.stringify([s.id, s.state, s.goal, s.goalElapsedMs, s.todos, s.usage, [...s.files], !!summary?.worktree])
+      : '';
+    if (contextKey !== state.contextKey) {
+      state.contextKey = contextKey;
+      renderContext(dom, s, { goal: goalAction, editGoal, startWorking, review: openReview }, { worktree: !!summary?.worktree });
+    }
+    syncGoalTimer(s);
+    // Prompt cards and the status line shrink the transcript too: re-pin
+    // after every layout change, not only when items were added.
+    if (s && state.followTail && dom.conversation.clientHeight) {
+      dom.conversation.scrollTop = dom.conversation.scrollHeight;
+    }
+    return rewindBlocked;
+  }
+
+  /** Polls the goal clock while a goal run is live; events only mark state changes. */
+  function syncGoalTimer(s) {
+    const want = !!s && s.goal?.state === 'active' && isRunning(s) && !state.readOnly;
+    if (want && !state.goalTimer) {
+      const id = s.id;
+      state.goalTimer = setInterval(async () => {
+        if (document.hidden || state.session?.id !== id) return;
+        try {
+          const current = await state.api.goalStatus(id);
+          if (state.session?.id === id) {
+            state.session.goalElapsedMs = current.elapsed_ms ?? null;
+            schedule();
+          }
+        } catch {
+          // The next tick retries; the clock is informational.
+        }
+      }, 5000);
+    } else if (!want && state.goalTimer) {
+      clearInterval(state.goalTimer);
+      state.goalTimer = undefined;
+    }
+  }
+
+  function focusConsole(action) {
+    if (!state.session || state.settings || state.library) return;
+    const id = state.session.id;
+    state.reviewing = false;
+    state.planning = false;
+    schedule();
+    requestAnimationFrame(() => {
+      if (state.session?.id === id && !state.settings && !state.library && !state.reviewing && !state.planning) action();
+    });
+  }
+
+  function editGoal() {
+    focusConsole(() => {
+      dom.goalEditor.hidden = false;
+      dom.goalError.textContent = '';
+      dom.goalObjective.value = state.session?.goal?.objective ?? '';
+      panels.open('context');
+      dom.goalObjective.focus();
+    });
+  }
+
+  function finishGoalEditing() {
+    const ownedFocus = dom.goalEditor.contains(document.activeElement);
+    dom.goalEditor.hidden = true;
+    if (!ownedFocus) return;
+    if (panels.isOpen) panels.focus();
+    else dom.goal.querySelector('button')?.focus({ preventScroll: true });
+  }
+
+  async function saveGoal() {
+    const s = state.session;
+    const objective = dom.goalObjective.value.trim();
+    if (!s || !objective) return;
+    dom.goalError.textContent = '';
+    try {
+      if (!(await ensureLive())) return;
+      await state.api.goal(s.id, 'set', objective);
+      if (state.session?.id === s.id) finishGoalEditing();
+    } catch (e) {
+      dom.goalError.textContent = `Goal not set: ${e.code ?? e.message}`;
+    }
+  }
+
+  async function startWorking() {
+    const s = state.session;
+    if (!s?.goal || state.readOnly) return;
+    try {
+      if (!(await ensureLive())) return;
+      await state.api.message(s.id, 'Start working on the current goal.');
+    } catch (e) {
+      flashHint(e.code === 'message_conflict' ? 'Agent is busy — stop it or wait' : `Not started: ${e.code ?? e.message}`);
+    }
+  }
+
+  /**
+   * Opens a session.
+   *
+   * A session the server has loaded (running, waiting on you, or just used)
+   * is resumed and streamed. An idle session that is not loaded opens from its
+   * stored transcript instead, without a runtime: loading one costs a runtime
+   * build and can unload whichever session holds the checkout, which made
+   * browsing sessions slow and knocked other views into reconnecting. It is
+   * loaded the moment it is needed (`ensureLive`): a message, a goal change.
+   *
+   * Every await re-checks that this is still the selection, so clicking
+   * through sessions quickly never leaves a stale stream behind.
+   * @param {number} id
+   * @param {{live?: boolean}} [options] live: load it now (new agents, reattach)
+   */
+  async function select(id, { live = false } = {}) {
+    switchDraft(id);
+    state.settings = false;
+    state.library = false;
+    state.libraryOpenGeneration += 1;
+    const generation = ++state.selectGeneration;
+    state.stream?.abort();
+    state.stream = null;
+    state.session = emptySession(id);
+    state.followTail = true;
+    state.updates.reset();
+    state.resetTranscript = false;
+    state.sessionAutonomy = null;
+    refreshAutonomy();
+    state.readOnly = false;
+    state.waitCode = null;
+    state.dormant = false;
+    state.reviewing = false;
+    state.planning = false;
+    dom.goalEditor.hidden = true;
+    state.pendingKey = null;
+    state.cache.clear();
+    state.queuePreviewKey = '';
+    dom.transcript.replaceChildren();
+    schedule();
+    const summary = state.sessions.find((x) => x.id === id);
+    const queued = state.queue.some(entry => entry.id === id);
+    const needsRuntime = !queued && (live || !summary || summary.loaded || summary.working || summary.pending_interactions > 0);
+    if (!needsRuntime) {
+      const tail = await state.api.sessionTail(id);
+      if (generation !== state.selectGeneration) return;
+      state.session = applySnapshot(state.session, tail);
+      state.dormant = true;
+      if (queued) { state.readOnly = true; state.waitCode = 'start_queued'; }
+      schedule();
+      return;
+    }
+    await attach(id, generation);
+  }
+
+  /** True while `generation` is still the open selection. */
+  function current(generation) {
+    return generation === state.selectGeneration;
+  }
+
+  /** Resumes `id` and streams it; read-only when the server has no room. */
+  async function attach(id, generation) {
+    try {
+      await state.api.resume(id);
+    } catch (e) {
+      if (!current(generation)) return;
+      if (!(e instanceof ApiError) || e.status !== 409) throw e;
+      const tail = await state.api.sessionTail(id);
+      if (!current(generation)) return;
+      state.readOnly = true;
+      state.waitCode = e.code;
+      state.dormant = false;
+      state.session = applySnapshot(state.session ?? emptySession(id), tail);
+      schedule();
+      return;
+    }
+    if (!current(generation)) return;
+    state.readOnly = false;
+    state.waitCode = null;
+    state.dormant = false;
+    stream(id);
+  }
+
+  /**
+   * Moves the open session, which waits for the busy checkout, into its own
+   * worktree: a snapshot of the checkout as it is now. Only on the user's
+   * click; a session is never moved silently (BACKLOG #1).
+   */
+  async function continueInWorktree() {
+    const s = state.session;
+    if (!s || state.waitCode !== 'slot_busy' || state.movingToWorktree) return;
+    const generation = state.selectGeneration;
+    state.movingToWorktree = true;
+    schedule();
+    try {
+      await state.api.resume(s.id, { isolation: 'worktree' });
+      if (!current(generation)) return;
+      state.readOnly = false;
+      state.waitCode = null;
+      state.dormant = false;
+      setConn('');
+      stream(s.id);
+      await refreshSessions();
+      dom.message.focus();
+    } catch (e) {
+      if (!current(generation)) return;
+      const why = {
+        worktree_unavailable: 'this workspace cannot make a worktree (not a trusted Git repository?)',
+        agents_busy: 'every agent slot is working',
+      };
+      setConn(`Not moved — ${why[e.code] ?? e.code ?? e.message}`);
+    } finally {
+      state.movingToWorktree = false;
+      schedule();
+    }
+  }
+
+  /**
+   * Loads the open session if it was opened from storage. Returns false when
+   * it could not be loaded (the server has no room: it is then read-only).
+   */
+  async function ensureLive() {
+    const s = state.session;
+    if (rewind.flow.blocked(s?.id)) return false;
+    if (s && state.queue.some(entry => entry.id === s.id)) return false;
+    if (!s || !state.dormant) return !!s && !state.readOnly;
+    await attach(s.id, state.selectGeneration);
+    return state.session?.id === s.id && !state.dormant && !state.readOnly;
+  }
+
+  /** Pages the next 100 older transcript entries in, keeping the reader's place. */
+  async function loadEarlier() {
+    const s = state.session;
+    if (!s || s.offset <= 0 || state.loadingEarlier) return;
+    state.loadingEarlier = true;
+    schedule();
+    try {
+      const limit = Math.min(100, s.offset);
+      const start = s.offset - limit;
+      const page = await state.api.session(s.id, start, limit);
+      if (state.session !== s) return;
+      const height = dom.conversation.scrollHeight;
+      const top = dom.conversation.scrollTop;
+      state.followTail = false;
+      const known = new Set(s.items.map((item) => item.key));
+      prependTranscript(s, page.transcript ?? [], start);
+      state.updates.remember(s.items.filter((item) => !known.has(item.key)));
+      state.loadingEarlier = false;
+      renderWorkspace();
+      dom.conversation.scrollTop = top + (dom.conversation.scrollHeight - height);
+    } catch (e) {
+      setConn(`Could not load earlier messages: ${e.code ?? e.message}`);
+    } finally {
+      state.loadingEarlier = false;
+      schedule();
+    }
+  }
+
+  async function stream(id) {
+    const controller = new AbortController();
+    state.stream = controller;
+    let lastEventId = null;
+    let delay = 500;
+    let snapshots = 0;
+    while (!controller.signal.aborted) {
+      try {
+        const body = await state.api.events(id, { lastEventId, signal: controller.signal });
+        setConn('');
+        if (state.link === 'reconnecting') setLink('live');
+        delay = 500;
+        for await (const message of readEvents(body)) {
+          if (controller.signal.aborted || state.session?.id !== id) return;
+          if (message.id) lastEventId = message.id;
+          const data = JSON.parse(message.data);
+          if (message.event === 'snapshot') {
+            const scroll = dom.conversation.scrollTop;
+            const previous = state.session;
+            state.toolDisclosures = previous ? {id:previous.id,runId:previous.runId,
+              rows:captureToolDisclosures(previous.items,state.cache)} : null;
+            state.session = applySnapshot(state.session ?? emptySession(id), data);
+            state.updates.reset(state.session.items, state.session.pending);
+            state.resetTranscript = true;
+            state.pendingKey = null;
+            // A second snapshot on one stream is a resync: say so briefly and
+            // keep the reader where they were.
+            if (snapshots++ > 0) {
+              setLink('updated');
+              const snapshot = state.session;
+              requestAnimationFrame(() => {
+                // A deferred resync must not move a different session, or pull
+                // a reader who was following back to the snapshot's old height.
+                if (state.session !== snapshot || !dom.conversation.clientHeight) return;
+                dom.conversation.scrollTop = state.followTail ? dom.conversation.scrollHeight : scroll;
+              });
+            }
+          } else if (message.event === 'event') {
+            applyEvent(state.session, data);
+            if (data.kind === 'lifecycle' || data.kind === 'completion') refreshSessions().catch(() => {});
+          } else if (message.event === 'reset') {
+            // The cursor cannot continue: reconnect without it for a fresh snapshot.
+            lastEventId = null;
+            if (data.resync_required) break;
+          }
+          schedule();
+        }
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+          setConn('Token rejected or expired — reload to reconnect');
+          return;
+        }
+        if (e instanceof ApiError && e.code === 'resume_required') {
+          try {
+            await state.api.resume(id);
+          } catch {
+            // The next attempt reports the failure.
+          }
+        }
+      }
+      if (controller.signal.aborted) return;
+      setLink('reconnecting');
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 5000);
+    }
+  }
+
+  /** @param {'live'|'reconnecting'|'updated'} link */
+  function setLink(link) {
+    clearTimeout(state.linkTimer);
+    state.link = link;
+    if (link === 'updated') {
+      state.linkTimer = setTimeout(() => setLink('live'), 2000);
+    }
+    schedule();
+  }
+
+  async function answer(request, value) {
+    const s = state.session;
+    if (!s?.runId) throw new Error('no_active_run');
+    await state.api.answer(s.id, request.request_id, s.runId, value);
+    if (state.session === s) {
+      recordAnswer(s, request.request_id, answeredLine(request, value));
+      schedule();
+    }
+  }
+
+  async function stop() {
+    const s = state.session;
+    if (!s || !isRunning(s) || state.stopping || state.readOnly) return;
+    state.stopping = true;
+    schedule();
+    try {
+      await state.api.interrupt(s.id);
+    } catch (e) {
+      state.stopping = false;
+      flashHint(`Stop failed: ${e.code ?? e.message}`);
+    }
+  }
+
+  /** Shows a composer message that the render loop leaves alone for a while. */
+  /** A passing confirmation: in the composer when a session is open, else in the top bar. */
+  function notice(text) {
+    if (state.session) {
+      flashHint(text);
+      return;
+    }
+    setConn(text);
+    setTimeout(() => {
+      if (dom.conn.textContent === text) setConn('');
+    }, 6000);
+  }
+  function flashHint(text) {
+    state.hintLocked = true;
+    dom.hint.textContent = text;
+    setTimeout(() => {
+      state.hintLocked = false;
+      schedule();
+    }, 4000);
+  }
+
+  async function goalAction(action) {
+    if (!state.session) return;
+    try {
+      if (!(await ensureLive())) return;
+      await state.api.goal(state.session.id, action);
+    } catch (e) {
+      setConn(`Goal ${action} failed: ${e.code ?? e.message}`);
+    }
+  }
+
+  async function send() {
+    const s = state.session;
+    const draft = dom.message.value;
+    const text = draft.trim();
+    const images = [...imageDrafts.list(s?.id)];
+    if (!canSendMessage({ selected: !!s, text, images: images.length,
+      imagesReady: !attachmentPolicy(images, s?.supportsImages), running: isRunning(s),
+      goalActive: s?.goal?.state === 'active', readOnly: state.readOnly || rewind.flow.blocked(s?.id),
+      offline: state.link === 'reconnecting', sending: state.sending.has(s?.id), stopping: state.stopping })) return;
+    state.drafts.set(s.id, draft);
+    state.sending.add(s.id);
+    dom.send.disabled = true;
+    schedule();
+    try {
+      if (!(await ensureLive())) return;
+      const receipt = await state.api.message(s.id, text, null, images);
+      if (receipt?.state === 'interrupted') {
+        if (state.session?.id === s.id) flashHint('Not delivered — the run ended. Your draft is kept.');
+        return;
+      }
+      imageDrafts.remove(s.id, images.map(image => image.key));
+      state.imageErrors.delete(s.id);
+      if (state.drafts.get(s.id) === draft) state.drafts.delete(s.id);
+      if (state.session?.id === s.id && dom.message.value === draft) {
+        dom.message.value = '';
+        resizeMessageInput(dom.message);
+        state.followTail = true;
+      }
+    } catch (e) {
+      if (state.session?.id === s.id) {
+        flashHint(e.code === 'message_conflict' ? 'Agent is busy — stop it or wait' : `Not sent: ${["invalid_images", "image_model_unsupported", "image_queue_full"].includes(e.code) ? e.detail ?? e.code : e.code ?? e.message}`);
+      } else {
+        setConn(`Message to session ${s.id} not sent: ${e.code ?? e.message}`);
+      }
+    } finally {
+      state.sending.delete(s.id);
+      schedule();
+    }
+  }
+
+  function retryPolicy(s, target) {
+    const attempt = state.retries.get(s?.id);
+    return { target, running: isRunning(s), pending: s?.pending.length ?? 0,
+      readOnly: state.readOnly || rewind.flow.blocked(s?.id), offline: state.link === 'reconnecting',
+      sending: state.sending.has(s?.id), stopping: state.stopping,
+      accepted: attempt?.token === target?.token && attempt.accepted };
+  }
+
+  /** Recovery lives on the latest error; historical errors have no actions. */
+  function renderRecovery(s) {
+    const target = retryTarget(s);
+    const card = target && state.cache.get(target.key)?.node;
+    const button = card?.querySelector('.retry-run');
+    if (state.retryButton && state.retryButton !== button) {
+      state.retryButton.hidden = true;
+      state.retryButton.closest('.run-error')?.querySelector('.retry-note')?.setAttribute('hidden', '');
+    }
+    state.retryButton = button ?? null;
+    if (!button) return;
+    const saved = state.retries.get(s.id);
+    const attempt = saved?.token === target.token ? saved : null;
+    button.hidden = false;
+    button.disabled = !canRetryRun(retryPolicy(s, target));
+    const label = attempt?.accepted ? 'Retry requested' : state.sending.has(s.id) ? 'Retrying…' : 'Retry';
+    if (button.textContent !== label) button.textContent = label;
+    const note = card.querySelector('.retry-note');
+    note.hidden = false;
+    const message = attempt?.message || (state.readOnly ? 'This session is read-only.' : 'Completed work is kept.');
+    if (note.textContent !== message) note.textContent = message;
+  }
+
+  async function retryFailedRun() {
+    const s = state.session;
+    const target = retryTarget(s);
+    if (!canRetryRun(retryPolicy(s, target))) return;
+    const saved = state.retries.get(s.id);
+    const attempt = saved?.token === target.token ? saved : { token: target.token, request: requestId(), accepted: false, message: '' };
+    state.retries.set(s.id, attempt);
+    state.sending.add(s.id);
+    attempt.message = '';
+    schedule();
+    try {
+      if (!(await ensureLive())) return;
+      const current = retryTarget(state.session);
+      if (state.session?.id !== s.id || current?.token !== target.token
+        || !canRetryRun({ ...retryPolicy(state.session, current), sending: false })) {
+        attempt.message = 'The session changed. Check its latest state before retrying.';
+        return;
+      }
+      const receipt = await state.api.retry(s.id, RETRY_MESSAGE, attempt.request, current.runId);
+      attempt.accepted = true;
+      attempt.message = receipt.state === 'interrupted' ? 'The retry was interrupted. Check the latest session state.' : 'Retry requested. Completed work is kept.';
+      if (state.session?.id === s.id) {
+        state.followTail = true;
+        dom.message.focus({ preventScroll: true });
+      }
+    } catch (e) {
+      attempt.message = e.code === 'message_conflict'
+        ? 'The session changed or is busy. Check its latest state before retrying.'
+        : `Retry not confirmed: ${e.code ?? e.message}. Try again to check the same request.`;
+    } finally {
+      state.sending.delete(s.id);
+      schedule();
+    }
+  }
+
+  /** Keep an unsent message attached to the session where it was written. */
+  function switchDraft(id) {
+    if (state.session) state.drafts.set(state.session.id, dom.message.value);
+    dom.message.value = state.drafts.get(id) ?? '';
+    state.hintLocked = false;
+    resizeMessageInput(dom.message);
+  }
+
+  // ------------------------------------------------------------ models
+
+  async function refreshModels() {
+    try {
+      state.models = await state.api.models();
+    } catch {
+      state.models = null;
+    }
+    mission.setModels(state.models);
+    state.modelKey = '';
+    schedule();
+  }
+
+  /** The open session's model; switching needs it idle and owned here. */
+  function renderModelPicker(s, summary, running) {
+    const show = !!s && !!state.models && !!summary?.model;
+    const locked = !show || running || state.readOnly || rewind.flow.blocked(s?.id) || state.stopping || state.switchingModel || state.link !== 'live';
+    const key = JSON.stringify([show, locked, s?.id, summary?.provider_id, summary?.model, summary?.model_choice, !!state.models]);
+    if (key === state.modelKey) return;
+    state.modelKey = key;
+    dom.modelWrap.hidden = !show;
+    if (!show) return;
+    fillModelSelect(dom.model, state.models, sessionSelection(summary));
+    dom.model.disabled = locked;
+    dom.model.title = `${summary.provider_id} · ${summary.model}`;
+    dom.modelWrap.title = state.queue.some(entry => entry.id === s.id)
+      ? 'Remove this start from the queue before changing its model'
+      : state.readOnly
+      ? 'Read-only here: the model is changed where the session runs'
+      : running || state.stopping
+        ? 'Switch after the run finishes'
+        : `${summary.model} · switching reloads the session on the new model`;
+  }
+
+  async function switchModel(providerId, model) {
+    const s = state.session;
+    if (!s || state.readOnly || rewind.flow.blocked(s.id) || isRunning(s) || state.switchingModel) return;
+    state.switchingModel = true;
+    state.modelKey = '';
+    schedule();
+    const detached = detachStream(s.id);
+    try {
+      await state.api.setModel(s.id, providerId, model);
+      await refreshSessions();
+      // The session was reloaded: reattach to its new runtime.
+      if (state.session?.id === s.id) await select(s.id, { live: true });
+      flashHint(`Now on ${model}`);
+    } catch (e) {
+      if (detached && state.session?.id === s.id && !state.stream) stream(s.id);
+      const why = { session_busy: 'Wait for the run to finish', slot_busy: 'Another agent is busy', unknown_model: 'That model is not offered here', model_switch_failed: 'Could not load that model; still on the old one' };
+      flashHint(`Model not changed: ${why[e.code] ?? e.code ?? e.message}`);
+    } finally {
+      state.switchingModel = false;
+      state.modelKey = '';
+      schedule();
+    }
+  }
+
+  /**
+   * Ends the open session's stream on purpose before an action that unloads
+   * it (landing, a model switch), so the server closing it is not mistaken
+   * for a lost connection and "Reconnecting…" never shows (BACKLOG #9).
+   * @returns {boolean} true when it was the open, idle session's stream
+   */
+  function detachStream(id) {
+    if (state.session?.id !== id || !state.stream || isRunning(state.session)) return false;
+    state.stream.abort();
+    state.stream = null;
+    return true;
+  }
+
+  /** Shows the server's approval level; levels above the operator's saved
+   * one are never offered (the server refuses them too). */
+  function renderAutonomy(info) {
+    state.autonomy = info;
+    mission.setAutonomy(info);
+    showSessionAutonomy();
+    schedule();
+  }
+
+  /** The header's knob always belongs to the selected agent. */
+  function showSessionAutonomy() {
+    const info = state.sessionAutonomy;
+    if (!info || state.session?.id !== info.session_id || state.settings || state.library) {
+      dom.modeWrap.hidden = true;
+      return;
+    }
+    const key = JSON.stringify(info);
+    if (dom.modeWrap.dataset.policyKey !== key) {
+      dom.modeWrap.dataset.policyKey = key;
+      const options = info.levels.map((level) => {
+        const option = document.createElement('option');
+        option.value = level.id;
+        option.textContent = MODE_LABELS[level.id] ?? level.id;
+        option.title = level.summary;
+        return option;
+      });
+      dom.mode.replaceChildren(...options);
+      dom.mode.value = info.level;
+      const current = info.levels.find((level) => level.id === info.level);
+      dom.modeWrap.title = info.levels.length < 2
+        ? 'Only Ask is allowed here. Raise the level in bonsai (/mode) to offer more.'
+        : `${current?.summary ?? ''} · this agent only · up to ${MODE_LABELS[info.ceiling] ?? info.ceiling}, the level saved in bonsai`;
+      dom.modeWrap.dataset.level = info.level;
+    }
+    dom.mode.disabled = info.levels.length < 2 || state.readOnly || rewind.flow.blocked(state.session?.id) || state.changingAutonomy;
+    dom.modeWrap.hidden = false;
+  }
+
+  async function refreshAutonomy() {
+    if (!state.api) return;
+    const selected = state.session?.id;
+    const generation = state.selectGeneration;
+    try {
+      renderAutonomy(await state.api.autonomy());
+    } catch {
+      // Unknown level: queued agents hold until it is known again.
+      renderAutonomy(null);
+    }
+    if (selected == null) return;
+    try {
+      const info = await state.api.autonomy(selected);
+      if (state.session?.id !== selected || generation !== state.selectGeneration) return;
+      state.sessionAutonomy = info;
+    } catch {
+      if (state.session?.id !== selected || generation !== state.selectGeneration) return;
+      state.sessionAutonomy = null;
+    }
+    showSessionAutonomy();
+  }
+
+  function changeAutonomy() {
+    return setAutonomyLevel(dom.mode.value);
+  }
+
+  /** @param {string} wanted */
+  async function setAutonomyLevel(wanted) {
+    const selected = state.session?.id;
+    if (!selected || !state.sessionAutonomy) return;
+    const previous = dom.modeWrap.dataset.level ?? 'ask';
+    if (wanted === previous) return;
+    if (wanted === 'yolo' && !(await confirmInPage('Switch to yolo?', 'Yolo removes every guardrail: no prompts, no project confinement, no destructive-command floor.', 'Use yolo'))) {
+      dom.mode.value = previous;
+      return;
+    }
+    if (state.session?.id !== selected) return;
+    state.changingAutonomy = true;
+    showSessionAutonomy();
+    try {
+      if (!(await ensureLive()) || state.session?.id !== selected) return;
+      const info = await state.api.setAutonomy(wanted, selected);
+      if (state.session?.id === selected) state.sessionAutonomy = info;
+      refreshSessions().catch(() => {});
+    } catch (e) {
+      if (state.session?.id === selected) setConn(e.code === 'above_operator_level' ? 'That level is above the one saved in bonsai' : `Mode not changed: ${e.code ?? e.message}`);
+    } finally {
+      state.changingAutonomy = false;
+      if (state.session?.id === selected) dom.mode.value = state.sessionAutonomy?.level ?? previous;
+      showSessionAutonomy();
+    }
+  }
+
+  // Clipboard, file picker and drop share the same bounded, per-session drafts.
+  async function addImages(files) {
+    const session = state.session;
+    if (!session || state.readOnly || !files.length) return;
+    state.imageErrors.delete(session.id);
+    const error = await imageDrafts.add(session.id, files);
+    if (error) state.imageErrors.set(session.id, error);
+    schedule();
+  }
+
+  function wire(exportSession) {
+    dom.message.addEventListener('input', () => {
+      if (state.session) state.drafts.set(state.session.id, dom.message.value);
+      resizeMessageInput(dom.message);
+      schedule();
+    });
+    const trackReadingPosition = () => {
+      if (!dom.conversation.clientHeight) return;
+      const following = nearConversationEnd(dom.conversation);
+      if (following !== state.followTail) {
+        state.followTail = following;
+        schedule();
+      }
+    };
+    dom.conversation.addEventListener('scroll', trackReadingPosition, { passive: true });
+    // Only a reader's activation changes follow mode. Restoring an open card
+    // during streaming is not a reading action. Measure after lazy output loads.
+    dom.transcript.addEventListener('click', (event) => {
+      const summary = event.target instanceof Element ? event.target.closest('summary') : null;
+      const details = summary?.parentElement;
+      if (details instanceof HTMLDetailsElement) {
+        details.addEventListener('toggle', () => queueMicrotask(trackReadingPosition), { once: true });
+      }
+    });
+    dom.jumpLatest.addEventListener('click', () => {
+      state.followTail = true;
+      dom.conversation.focus({ preventScroll: true });
+      schedule();
+    });
+    window.addEventListener('resize', () => {
+      resizeMessageInput(dom.message);
+      schedule();
+    });
+    dom.composer.addEventListener('submit', (e) => {
+      e.preventDefault();
+      send();
+    });
+    dom.message.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) {
+        e.preventDefault();
+        send();
+      }
+    });
+    dom.stop.addEventListener('click', stop);
+    dom.continueWorktree.addEventListener('click', continueInWorktree);
+    dom.rewindOpen.addEventListener('click', openRewind);
+    dom.rewindCheck.addEventListener('click', openRewind);
+    dom.exportRow.addEventListener('click', (e) => {
+      const format = /** @type {HTMLElement} */ (e.target).closest('button')?.dataset.format;
+      if (format === 'markdown' || format === 'json') exportSession(format);
+    });
+    dom.mode.addEventListener('change', changeAutonomy);
+    dom.model.addEventListener('change', () => {
+      const choice = parseChoice(dom.model.value);
+      if (choice) switchModel(choice.provider_id, choice.model);
+    });
+    dom.goalEditor.addEventListener('submit', (e) => {
+      e.preventDefault();
+      saveGoal();
+    });
+    dom.goalCancel.addEventListener('click', finishGoalEditing);
+    dom.goalObjective.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        saveGoal();
+      }
+      if (e.key === 'Escape' && !panels.isOpen) finishGoalEditing();
+    });
+    dom.transcript.addEventListener('click', (e) => {
+      if (/** @type {Element} */ (e.target).closest('.retry-run')) retryFailedRun();
+      const button = /** @type {Element} */ (e.target).closest('.open-review');
+      if (button) openReview(button.dataset.reviewPath ?? null, button);
+      if (/** @type {Element} */ (e.target).closest('.load-earlier')) loadEarlier();
+    });
+    dom.message.title = dom.send.title = MAC ? '⌘ Enter to send' : 'Ctrl+Enter to send';
+
+    dom.attach.addEventListener('click', () => dom.imageFiles.click());
+    dom.imageFiles.addEventListener('change', () => {
+      const files = [...dom.imageFiles.files];
+      dom.imageFiles.value = '';
+      void addImages(files);
+    });
+    dom.message.addEventListener('paste', event => {
+      const files = [...(event.clipboardData?.items ?? [])]
+        .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+        .map(item => item.getAsFile()).filter(Boolean);
+      if (files.length) { event.preventDefault(); void addImages(files); }
+    });
+    dom.composer.addEventListener('dragover', event => {
+      if (event.dataTransfer?.types.includes('Files') && state.session && !state.readOnly) {
+        event.preventDefault(); event.dataTransfer.dropEffect = 'copy';
+        dom.composer.classList.add('image-drop');
+      }
+    });
+    dom.composer.addEventListener('dragleave', event => {
+      if (!dom.composer.contains(event.relatedTarget)) dom.composer.classList.remove('image-drop');
+    });
+    dom.composer.addEventListener('drop', event => {
+      dom.composer.classList.remove('image-drop');
+      if (event.dataTransfer?.files.length) {
+        event.preventDefault(); void addImages([...event.dataTransfer.files]);
+      }
+    });
+  }
+
+  return {
+    render: renderConsole, wire, select, ensureLive, switchDraft, stop, focusConsole,
+    refreshAutonomy, refreshModels, setAutonomyLevel, switchModel, editGoal, goalAction,
+    continueInWorktree, detachStream, stream, notice, flashHint, openRewind,
+    rewindBlocked: (id) => rewind.flow.blocked(id),
+  };
+}

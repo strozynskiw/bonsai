@@ -1,0 +1,643 @@
+// Coordinate Mission control, navigation, notifications and the shared render loop.
+import { ApiError } from './api.js';
+import { MissionView, todayUsage } from './mission.js';
+import { InboxView, inboxEntries, needsInbox, pendingCount } from './inbox.js';
+import { Notifier, listAlerts, sessionAlerts } from './notify.js';
+import { sessionSelection } from './models.js';
+import { Palette, buildCommands } from './palette.js';
+import { ResponsivePanels } from './panels.js';
+import { collectChanges } from './review.js';
+import { planIsEmpty, saveState } from './plan.js';
+import { SettingsView, loadDensity, loadTextSize, saveDensity, saveTextSize } from './settings.js';
+import { ThemeController } from './theme.js';
+import { isPlainKey, parseRoute, routePath, stepPrompt, stepSession } from './route.js';
+import { isRunning } from './store.js';
+import { el, formatCost, waitNotice, formatTokens, sessionMeta, sessionTitle } from './view.js';
+import { createConsole, MODE_LABELS } from './console.js';
+import { createSessionViews } from './session-views.js';
+import { createLanding, createConfirmation } from './landing.js';
+import { createSpawn } from './spawn.js';
+
+export function createWorkspace({ state, dom, $ }) {
+  const theme = new ThemeController(schedule);
+  const panels = new ResponsivePanels({
+    dialog: $('side-drawer'), title: $('drawer-title'), host: $('drawer-body'), close: $('drawer-close'),
+    panels: { sessions: $('session-panel'), context: $('context-panel') },
+    buttons: { sessions: $('sessions-open'), context: $('context-open') }, filter: dom.filter,
+  });
+
+  const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+  const palette = new Palette(
+    /** @type {HTMLDialogElement} */ ($('palette')),
+    /** @type {HTMLInputElement} */ ($('palette-input')),
+    $('palette-list'),
+  );
+
+  const notifier = new Notifier({
+    open: (id) => {
+      if (state.session?.id !== id) {
+        select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`));
+        return;
+      }
+      state.settings = state.library = false;
+      chat.focusConsole(() => {
+        const card = dom.pending.firstElementChild;
+        if (card) focusPrompt(card);
+        else dom.conversation.scrollTop = dom.conversation.scrollHeight;
+      });
+    },
+    title: (id) => sessionTitle(state.sessions.find((x) => x.id === id) ?? { id }),
+  });
+
+  const settingsView = new SettingsView(dom.settings, {
+    home: goHome,
+    refresh: refreshSettings,
+    changed: schedule,
+    toggleNotifications: () => notifier.toggle(),
+    setNotificationKind: (kind, enabled) => notifier.setKind(kind, enabled),
+    setDensity: (value) => { document.documentElement.dataset.density = saveDensity(value); },
+    setTextSize: (value) => { document.documentElement.dataset.textSize = saveTextSize(value); },
+    setTheme: (value) => theme.set(value),
+  });
+
+  // Actions run after construction, once the console and session views are wired.
+  const mission = new MissionView(dom.mission, {
+    spawn: (...args) => spawn(...args),
+    open: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
+    unqueue: (id) => queueAction(id, false),
+    release: (id) => queueAction(id, true),
+    land: (id, action) => landWorktree(id, action),
+    // The worktree's diff and merge status before landing it.
+    review: (id) =>
+      select(id)
+        .then(() => state.session?.id === id && views.openReview(null))
+        .catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
+    rerender: () => schedule(),
+    mac: MAC,
+  });
+
+  const inbox = new InboxView(mission.inboxRoot, {
+    answer: answerFromInbox,
+    open: (id) => select(id, { live: true }).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
+    retry: () => { refreshSessions().catch(() => {}); },
+  });
+
+  const confirmInPage = createConfirmation(dom, $);
+  const chat = createConsole({
+    state, dom, $, schedule, renderWorkspace: render, setConn, panels, mission, MAC,
+    refreshSessions, confirmInPage, openReview: (...args) => views.openReview(...args),
+  });
+  const { select, refreshModels, refreshAutonomy } = chat;
+  const { landWorktree } = createLanding({ state, confirmInPage, refreshSessions, setConn, chat });
+  const { spawn, queueAction } = createSpawn({
+    state, confirmInPage, refreshSessions, select, openPlan: () => views.openPlan(), setConn,
+  });
+  const views = createSessionViews({
+    state, dom, schedule, setConn, refreshSessions, goHome, chat, spawn, landWorktree,
+  });
+
+  // ---------------------------------------------------------------- render loop
+
+  function schedule() {
+    // Hidden tabs get no animation frames: check for alerts here, not in render.
+    checkOpenAlerts();
+    if (document.hidden) updateAttention();
+    if (state.scheduled) return;
+    state.scheduled = true;
+    requestAnimationFrame(() => {
+      state.scheduled = false;
+      render();
+    });
+  }
+
+  function liveSession() {
+    const s = state.session;
+    return state.stream && state.link !== 'reconnecting' && s?.state !== 'unloaded' ? s : null;
+  }
+
+  function updateAttention() {
+    const live = liveSession();
+    const key = `${state.sessionsVersion}:${live?.id}:${live?.pending.length}`;
+    if (key === state.attentionKey) return;
+    state.attentionKey = key;
+    const count = pendingCount(state.sessions, live);
+    document.title = count ? `(${count}) bonsai` : 'bonsai';
+    dom.needsYou.hidden = !count;
+    dom.needsYou.firstElementChild.textContent = String(count);
+  }
+
+  function render() {
+    const s = state.session;
+    renderSessions();
+    const summary = s && state.sessions.find((x) => x.id === s.id);
+    const queued = s && state.queue.find(entry => entry.id === s.id);
+    const home = !s && !!state.api && !state.settings && !state.library;
+    dom.project.textContent = state.about?.workspace?.name || 'This workspace';
+    dom.title.textContent = state.library ? 'Saved plans' : state.settings ? 'Settings'
+      : s ? sessionTitle(summary ?? { id: s.id }) : home ? 'Mission control' : '';
+    const isolation = summary?.worktree ? 'worktree' : '';
+    const phase = queued ? queued.state === 'held' ? 'held' : 'queued' : state.readOnly ? 'read-only' : '';
+    dom.detail.textContent = s && !state.settings && !state.library ? [isolation, phase].filter(Boolean).join(' · ') : '';
+    dom.title.title = [dom.title.textContent, dom.detail.textContent].filter(Boolean).join(' · ');
+    dom.detail.title = isolation ? 'Runs in its own Git worktree. Merge, keep or discard its changes from the command palette or Mission control.' : '';
+    dom.shell.classList.toggle('home', home);
+    dom.shell.classList.toggle('configuring', state.settings);
+    dom.shell.classList.toggle('browsing-plans', state.library);
+    dom.shell.classList.toggle('reviewing', state.reviewing && !!s);
+    dom.shell.classList.toggle('planning', state.planning && !!s);
+    panels.sync({ sessionId: s?.id ?? null,
+      surface: !state.api ? 'connect' : state.library ? 'plans' : state.settings ? 'settings'
+        : home ? 'home' : state.reviewing ? 'review' : state.planning ? 'plan' : 'console' });
+    dom.library.hidden = !state.library;
+    dom.settings.hidden = !state.settings;
+    dom.settingsOpen.hidden = !state.api;
+    if (state.settings) dom.settingsOpen.setAttribute('aria-current', 'page');
+    else dom.settingsOpen.removeAttribute('aria-current');
+    if (state.settings) settingsView.render({ about: state.about, loading: state.aboutLoading, error: state.aboutError,
+      notifications: { supported: notifier.supported, enabled: notifier.enabled, blocked: notifier.blocked, kinds: notifier.kinds }, density: loadDensity(), theme: theme.preference });
+    dom.mission.hidden = !home;
+    if (home) {
+      mission.setLimit(state.agentLimit);
+      mission.render(state.sessions, state.queue, state.autonomy?.level ?? null);
+      inbox.render(inboxEntries(state.sessions, state.inbox.waiting, state.inbox.seen), state.inbox.status(state.sessions));
+      if (state.inboxStep && document.activeElement === inbox.root && inbox.cardNodes.length) {
+        const step = state.inboxStep;
+        state.inboxStep = null;
+        stepPending(step);
+      }
+    }
+    dom.usage.textContent = state.settings || state.library ? '' : s
+      ? `${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tok · ${formatCost(s.usage.cost_micros)}`
+      : home
+        ? todayLine(todayUsage(state.sessions))
+        : '';
+    const rewindBlocked = chat.render(s, summary, queued);
+    updateAttention();
+    renderNotifyToggle();
+    syncUrl();
+    views.render(s, summary, rewindBlocked);
+  }
+
+  /** "today: 3 agents · $1.20" for Mission control's top bar. */
+  function todayLine(today) {
+    if (!today.agents) return '';
+    const cost = today.cost_micros == null ? 'cost unknown' : formatCost(today.cost_micros);
+    const partial = today.cost_micros != null && today.unpriced ? ` + ${today.unpriced} unpriced` : '';
+    return `today: ${today.agents} agent${today.agents === 1 ? '' : 's'} · ${cost}${partial}`;
+  }
+
+  const RECENT_ROWS = 8;
+
+  function renderSessions() {
+    const query = dom.filter.value.trim().toLowerCase();
+    const s = state.session;
+    const now = Date.now();
+    const live = liveSession() ? { pending: s.pending, running: isRunning(s), goal: s.goal?.state ?? null } : null;
+    // Minute resolution is enough for the relative times in the meta column.
+    const key = JSON.stringify([query, state.sessionsVersion, s?.id, live, state.showOlder, Math.floor(now / 60000)]);
+    if (key === state.sessionsKey) return;
+    state.sessionsKey = key;
+    const matching = state.sessions.filter((summary) => !query || sessionTitle(summary).toLowerCase().includes(query));
+    // The current session always stays visible, even when it is older.
+    const visible = state.showOlder || query
+      ? matching
+      : matching.filter((summary, index) => index < RECENT_ROWS || summary.id === s?.id);
+    const rows = visible.map((summary) => {
+      const current = s?.id === summary.id;
+      const meta = sessionMeta(summary, current ? live : null, now);
+      const li = el('li');
+      const button = el('button', 'session');
+      button.type = 'button';
+      button.setAttribute('aria-current', String(current));
+      button.dataset.id = String(summary.id);
+      button.title = `${sessionTitle(summary)} · session ${summary.id}`;
+      button.append(el('span', `dot${meta.dot ? ` ${meta.dot}` : ''}`), el('span', 'title', sessionTitle(summary)));
+      button.append(el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
+      button.addEventListener('click', () => select(summary.id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)));
+      li.append(button);
+      return li;
+    });
+    const hidden = matching.length - visible.length;
+    if (hidden > 0) {
+      const li = el('li');
+      const more = el('button', 'show-older', `Show ${hidden} older`);
+      more.type = 'button';
+      more.addEventListener('click', () => {
+        state.showOlder = true;
+        schedule();
+      });
+      li.append(more);
+      rows.push(li);
+    }
+    if (!rows.length) rows.push(el('li', 'meta empty-list', query ? 'No matching sessions.' : 'No sessions yet.'));
+    dom.sessions.replaceChildren(...rows);
+  }
+
+  // ----------------------------------------------------------------- actions
+
+  async function refreshSessions() {
+    const generation = ++state.sessionsGeneration;
+    const all = [];
+    const queue = [];
+    let after = 0;
+    try {
+      for (;;) {
+        const page = await state.api.listSessions(after);
+        if (page.agents?.limit) state.agentLimit = page.agents.limit;
+        all.push(...page.sessions);
+        queue.push(...(page.queue ?? []));
+        if (!page.next_after || page.sessions.length < 100) break;
+        after = page.next_after;
+      }
+    } catch (error) {
+      if (generation === state.sessionsGeneration) {
+        state.inbox.failList();
+        schedule();
+      }
+      throw error;
+    }
+    if (generation !== state.sessionsGeneration) return;
+    all.sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0) || b.id - a.id);
+    notifier.fire(listAlerts(state.listLoaded ? state.sessions : null, all, liveSession()?.id));
+    state.listLoaded = true;
+    if (JSON.stringify(all) !== JSON.stringify(state.sessions)) {
+      state.sessions = all;
+      state.sessionsVersion += 1;
+    }
+    const wasQueued = state.session && state.queue.some(entry => entry.id === state.session.id);
+    state.queue = queue;
+    if (wasQueued && !queue.some(entry => entry.id === state.session?.id)) {
+      select(state.session.id).catch(e => setConn(`Could not open started agent: ${e.code ?? e.message}`));
+    }
+    const open = state.dormant && state.session && all.find((x) => x.id === state.session?.id);
+    if (!document.hidden && open && (open.working || open.pending_interactions > 0)) {
+      chat.ensureLive().catch(() => {});
+    }
+    schedule();
+    if (!state.session && !document.hidden) {
+      refreshInbox().catch(() => {});
+    }
+  }
+
+  /** Reads the prompts of every session the list says is waiting on you. */
+  async function refreshInbox() {
+    const request = state.inbox.begin(state.sessions);
+    if (!request) return;
+    const { generation, ids } = request;
+    schedule();
+    const results = await Promise.all(
+      ids.map((id) =>
+        state.api
+          .sessionTail(id, 1)
+          .then((snap) => [id, snap])
+          .catch(() => [id, null]),
+      ),
+    );
+    if (!state.inbox.finish(generation, results)) return;
+    schedule();
+  }
+
+  /** Answers a prompt from the inbox, bound to the run that asked. */
+  async function answerFromInbox(entry, value) {
+    if (!entry.runId) throw new Error('no_active_run');
+    try {
+      await state.api.answer(entry.sessionId, entry.request.request_id, entry.runId, value);
+    } catch (error) {
+      refreshSessions().catch(() => {});
+      throw error;
+    }
+    state.inbox.answered(entry);
+    schedule();
+    refreshSessions().catch(() => {});
+  }
+
+  function setConn(text) {
+    dom.conn.textContent = text;
+  }
+
+  function openSettings() {
+    if (!state.api) return;
+    state.settings = true;
+    state.library = false;
+    state.libraryOpenGeneration += 1;
+    dom.goalEditor.hidden = true;
+    schedule();
+    refreshSettings();
+    requestAnimationFrame(() => settingsView.focus());
+  }
+
+  async function refreshSettings() {
+    if (!state.api || state.aboutLoading) return;
+    state.aboutLoading = true;
+    state.aboutError = '';
+    schedule();
+    try { state.about = await state.api.about(); }
+    catch (e) { state.aboutError = e.code ?? 'connection_error'; }
+    finally { state.aboutLoading = false; schedule(); }
+  }
+
+  /** Compares the open session with what was last seen and notifies. */
+  function checkOpenAlerts() {
+    const s = state.session;
+    if (!s || state.readOnly) {
+      state.alertSeen = null;
+      return;
+    }
+    const now = { id: s.id, pending: s.pending, running: isRunning(s), outcome: s.outcome };
+    notifier.fire(sessionAlerts(state.alertSeen, now));
+    state.alertSeen = { id: now.id, pending: now.pending.map((p) => p.request_id), running: now.running };
+  }
+
+  function renderNotifyToggle() {
+    dom.notify.hidden = !notifier.supported || !state.api;
+    const on = notifier.enabled;
+    dom.notify.setAttribute('aria-label', on ? 'Alerts on' : 'Alerts off');
+    dom.notify.setAttribute('aria-pressed', String(on));
+    dom.notify.title = notifier.blocked
+      ? 'Notifications are blocked for this page in the browser settings'
+      : on
+        ? 'Notifying when an agent needs you or finishes while this tab is in the background. Click to turn off.'
+        : 'Notify me when an agent needs approval, asks a question or finishes while this tab is in the background';
+  }
+
+  // ------------------------------------------------------------- routes
+
+  /** Pushes the address of what is on screen; history entries per view. */
+  function syncUrl() {
+    if (!state.routeReady) return;
+    const path = routePath({
+      session: state.session?.id ?? null,
+      review: state.reviewing && !!state.session,
+      plan: state.planning && !!state.session,
+      settings: state.settings,
+      library: state.library,
+      savedPlan: state.library ? views.selectedPlanId : null,
+    });
+    if (path !== window.location.pathname) history.pushState(null, '', path);
+  }
+
+  /** Shows what an address names: on load, and on back/forward. */
+  async function applyRoute(route) {
+    if (route.settings) { openSettings(); return; }
+    if (route.library) { views.openPlans(route.savedPlan); return; }
+    state.settings = false;
+    state.library = false;
+    schedule();
+    if (route.session == null) {
+      goHome();
+      return;
+    }
+    if (state.session?.id !== route.session) {
+      try {
+        await select(route.session);
+      } catch (e) {
+        setConn(e instanceof ApiError && e.status === 404 ? `Session ${route.session} not found` : `Could not open session: ${e.code ?? e.message}`);
+        state.session = null;
+        history.replaceState(null, '', '/');
+        schedule();
+        return;
+      }
+    }
+    if (route.review && !state.reviewing) views.openReview(null);
+    if (!route.review && state.reviewing) {
+      state.reviewing = false;
+      schedule();
+    }
+    if (route.plan && !state.planning) views.openPlan();
+    if (!route.plan && state.planning) {
+      state.planning = false;
+      schedule();
+    }
+  }
+
+  function goHome() {
+    state.inboxStep = null;
+    chat.switchDraft(null);
+    state.settings = false;
+    state.library = false;
+    state.libraryOpenGeneration += 1;
+    state.selectGeneration += 1;
+    state.dormant = false;
+    state.stream?.abort();
+    state.stream = null;
+    state.session = null;
+    state.sessionAutonomy = null;
+    state.readOnly = false;
+    state.reviewing = false;
+    state.planning = false;
+    state.pendingKey = null;
+    dom.goalEditor.hidden = true;
+    state.inbox.checkList();
+    if (state.api) refreshSessions().catch(() => {});
+    schedule();
+  }
+
+  /** j / k: next / previous session in sidebar order. */
+  function stepSidebar(delta) {
+    const ids = [...dom.sessions.querySelectorAll('button.session')].map((b) => Number(/** @type {HTMLElement} */ (b).dataset.id));
+    const id = stepSession(ids, state.session?.id, delta);
+    if (id != null && id !== state.session?.id) select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`));
+  }
+
+  /** Focus the group itself. Enter after navigation must never grant access. */
+  function focusPrompt(card) {
+    card.focus({ preventScroll: true });
+    card.scrollIntoView({ block: 'nearest' });
+  }
+
+  function openInbox(delta) {
+    if (!dom.mission.hidden) {
+      if (inbox.cardNodes.length) focusPrompt(inbox.cardNodes[0]);
+      else focusPrompt(inbox.root);
+      return;
+    }
+    goHome();
+    requestAnimationFrame(() => {
+      if (dom.mission.hidden) return;
+      if (inbox.cardNodes.length) stepPending(delta);
+      else {
+        focusPrompt(inbox.root);
+        state.inboxStep = delta;
+      }
+    });
+  }
+
+  function stepPending(delta) {
+    if (state.session && needsInbox(pendingCount(state.sessions, liveSession()), dom.pending.children.length, state.readOnly)) {
+      openInbox(delta);
+      return;
+    }
+    const cards = state.session ? [...dom.pending.children] : inbox.cardNodes;
+    const current = cards.findIndex((card) => card.contains(document.activeElement));
+    const index = stepPrompt(cards.length, current, delta);
+    if (index < 0) {
+      if (!state.session && state.inbox.status(state.sessions).text) focusPrompt(inbox.root);
+      else chat.notice('Nothing is waiting for you');
+      return;
+    }
+    focusPrompt(cards[index]);
+  }
+
+  /** "+", ⌘K → New agent, and g m: Mission control with the composer ready. */
+  function newAgent() {
+    goHome();
+    requestAnimationFrame(() => mission.focus());
+  }
+
+  async function newSession() {
+    newAgent();
+  }
+
+  function openPalette() {
+    if (!state.api) return;
+    panels.close({ restoreFocus: false });
+    const s = state.settings || state.library ? null : state.session;
+    const commands = buildCommands(
+      {
+        session: s && {
+          id: s.id,
+          running: isRunning(s),
+          readOnly: state.readOnly || chat.rewindBlocked(s.id),
+          stopping: state.stopping,
+          goalState: s.goal?.state ?? null,
+          hasChanges: collectChanges(s.items).size > 0,
+          worktree: !!state.sessions.find((x) => x.id === s.id)?.worktree,
+          canMoveToWorktree: state.readOnly && waitNotice(state.waitCode).canMove,
+          mode: s.mode,
+          hasPlan: !planIsEmpty(s.plan),
+          canSavePlan: saveState({ plan: s.plan, readOnly: state.readOnly }).ok,
+        },
+        sessions: state.sessions.map((summary) => ({
+          id: summary.id,
+          title: sessionTitle(summary),
+          meta: sessionMeta(summary, null).text,
+        })),
+        autonomy: s && !state.readOnly && !chat.rewindBlocked(s.id) && state.sessionAutonomy && {
+          level: state.sessionAutonomy.level,
+          levels: state.sessionAutonomy.levels.map((level) => ({ id: level.id, label: MODE_LABELS[level.id] ?? level.id, summary: level.summary })),
+        },
+        models: state.models && {
+          current: (() => {
+            const summary = s && state.sessions.find((x) => x.id === s.id);
+            return sessionSelection(summary);
+          })(),
+          choices: state.models.groups.flatMap((g) => g.models.map((model) => ({ provider_id: g.provider_id, label: g.label, model }))),
+        },
+        mac: MAC,
+      },
+      {
+        stop: chat.stop,
+        review: () => views.openReview(null),
+        rewind: chat.openRewind,
+        newSession,
+        focusMessage: () => chat.focusConsole(() => dom.message.focus()),
+        editGoal: chat.editGoal,
+        goal: chat.goalAction,
+        autonomy: chat.setAutonomyLevel,
+        select: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
+        home: goHome,
+        settings: openSettings,
+        library: views.openPlans,
+        savePlan: () => {
+          if (!s) return;
+          views.saveCurrentPlan(s.id, s.plan.revision).then((saved) => chat.flashHint(`Saved “${saved.saved_plan.title}”.`))
+            .catch((e) => setConn(e.code === 'plan_changed' ? 'The plan changed. Save its current revision again.' : `Not saved: ${e.code ?? e.message}`));
+        },
+        model: chat.switchModel,
+        land: (action) => state.session && landWorktree(state.session.id, action),
+        continueInWorktree: chat.continueInWorktree,
+        exportSession: views.exportSession,
+        openPlan: views.openPlan,
+        setMode: (mode) => views.setMode(mode).catch((e) => setConn(`Could not switch: ${e.code ?? e.message}`)),
+        startPlan: (phase) => views.startPlan(phase).catch((e) => setConn(`Could not start: ${e.code ?? e.message}`)),
+      },
+    );
+    palette.open(commands);
+  }
+
+  function wire() {
+    chat.wire(views.exportSession);
+    dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';
+    dom.paletteOpen.addEventListener('click', openPalette);
+    dom.needsYou.addEventListener('click', () => openInbox(1));
+    dom.settingsOpen.addEventListener('click', (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+      e.preventDefault();
+      openSettings();
+    });
+    dom.notify.addEventListener('click', async () => {
+      try { await notifier.toggle(); }
+      catch { setConn('Could not save notification preferences in this browser'); }
+      if (notifier.blocked) setConn('Notifications are blocked for this page in the browser settings');
+      schedule();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]:not(#palette):not(#side-drawer)')) return;
+      if (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        if (palette.isOpen) palette.close();
+        else openPalette();
+        return;
+      }
+      if (palette.isOpen || dom.confirm.open || panels.isOpen) return;
+      if (state.api && !state.reviewing && !state.planning && !state.settings && !state.library && isPlainKey(e)) {
+        const step = { j: 1, k: -1 }[e.key];
+        if (step) {
+          e.preventDefault();
+          stepSidebar(step);
+          return;
+        }
+        if (e.key === 'g') {
+          state.leader = Date.now();
+          return;
+        }
+        if (e.key === 'm' && Date.now() - state.leader < 1000) {
+          e.preventDefault();
+          state.leader = 0;
+          goHome();
+          return;
+        }
+        const prompt = { ']': 1, '[': -1 }[e.key];
+        if (prompt) {
+          e.preventDefault();
+          stepPending(prompt);
+          return;
+        }
+      }
+      if (e.key === '.' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        chat.stop();
+      }
+      // Esc leaves the message box and filter, so single-key shortcuts work.
+      if (e.key === 'Escape' && (e.target === dom.message || e.target === dom.filter)) {
+        /** @type {HTMLElement} */ (e.target).blur();
+        return;
+      }
+      if (e.key === 'Escape' && state.reviewing && !(/** @type {Element} */ (e.target).closest('textarea, input'))) {
+        views.closeReview();
+      }
+      if (e.key === 'Escape' && state.planning && !(/** @type {Element} */ (e.target).closest('textarea, input'))) {
+        views.closePlan();
+      }
+    });
+    dom.newSession.addEventListener('click', newSession);
+    window.addEventListener('popstate', () => {
+      if (state.api) applyRoute(parseRoute(window.location.pathname));
+    });
+    window.addEventListener('storage', () => {
+      document.documentElement.dataset.density = loadDensity();
+      document.documentElement.dataset.textSize = loadTextSize();
+      schedule();
+    });
+    for (const link of document.querySelectorAll('.brand, .all-sessions')) link.addEventListener('click', (e) => {
+      // A reload would drop the in-memory token; stay in the page.
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+      e.preventDefault();
+      panels.close({ restoreFocus: false });
+      goHome();
+    });
+    dom.filter.addEventListener('input', schedule);
+  }
+
+  return { wire, schedule, refreshSessions, refreshSettings, refreshAutonomy, refreshModels, applyRoute };
+}

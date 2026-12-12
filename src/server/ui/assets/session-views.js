@@ -1,0 +1,257 @@
+// Review, planning and saved plans share the selected session and its edit guards.
+import { sessionSelection } from './models.js';
+import { ReviewView, composeMessage } from './review.js';
+import { PlanView, planIsEmpty, planToMarkdown } from './plan.js';
+import { PlanLibraryView } from './plans.js';
+import { isRunning } from './store.js';
+import { el, sessionTitle } from './view.js';
+
+export function createSessionViews({ state, dom, schedule, setConn, refreshSessions, goHome, chat, spawn, landWorktree }) {
+  const { rewindBlocked, openRewind, select, ensureLive, flashHint } = chat;
+
+  function render(s, summary, locked) {
+    dom.review.hidden = !(state.reviewing && s && !state.settings && !state.library);
+    dom.plan.hidden = !(state.planning && s && !state.settings && !state.library);
+    renderPlanLink(s);
+    if (state.reviewing && s && !state.settings && !state.library) review.render(s, sessionTitle(summary ?? { id: s.id }), summary, { locked });
+    if (state.planning && s && !state.settings && !state.library) {
+      planView.render(s, sessionTitle(summary ?? { id: s.id }), { mode: s.mode, running: isRunning(s), readOnly: state.readOnly || locked, drafting: s.drafting, savedPlans: state.savedPlans, libraryError: state.savedPlansError });
+    }
+  }
+
+  /** The console's Plan section: shown once the session has a plan or plans. */
+  function renderPlanLink(s) {
+    const show = !!s && (s.mode === 'planning' || !planIsEmpty(s.plan));
+    const key = show ? JSON.stringify([s.id, s.mode, s.plan?.title, s.plan?.revision]) : '';
+    if (key === state.planLinkKey) return;
+    state.planLinkKey = key;
+    dom.planSection.hidden = !show;
+    if (!show) return;
+    const tasks = (s.plan?.phases ?? []).reduce((n, p) => n + p.tasks.length, 0) || (s.plan?.tasks?.length ?? 0);
+    const line = el('div', 'meta', planIsEmpty(s.plan)
+      ? 'The plan agent has not written anything yet.'
+      : `${s.plan.title?.trim() || 'Untitled plan'}${tasks ? ` · ${tasks} task${tasks === 1 ? '' : 's'}` : ''}`);
+    const open = el('button', 'link-button', 'Open plan');
+    open.type = 'button';
+    open.addEventListener('click', openPlan);
+    dom.planSummary.replaceChildren(line, open);
+  }
+
+  const review = new ReviewView(dom.review, {
+    send: async (text) => {
+      const s = state.session;
+      if (!s || state.readOnly || rewindBlocked(s.id)) throw new Error('read_only');
+      await state.api.message(s.id, text);
+    },
+    // A fresh agent on the same model; it starts now or waits its turn on
+    // Mission control like any other new agent.
+    handoff: async (comments) => {
+      const s = state.session;
+      if (!s) return false;
+      const summary = state.sessions.find((x) => x.id === s.id);
+      const title = sessionTitle(summary ?? { id: s.id });
+      const selection = sessionSelection(summary);
+      await spawn(composeMessage(comments, { id: s.id, title }), false, selection);
+      if (state.session?.id === s.id) flashHint('Queued on Mission control');
+      return true;
+    },
+    preview: (id) => state.api.worktree(id),
+    land: (id, action) => landWorktree(id, action),
+    close: () => closeReview(),
+    rewind: openRewind,
+    rerender: () => schedule(),
+  });
+
+  let reviewOrigin = null;
+  function openReview(path, origin = null) {
+    if (!state.session) return;
+    reviewOrigin = { node: origin ?? document.activeElement, sessionId: state.session.id };
+    review.open(state.session.id, path);
+    state.reviewing = true;
+    state.planning = false;
+    schedule();
+  }
+
+  const planView = new PlanView(dom.plan, {
+    comment: async (id, comment) => {
+      if (state.session?.id !== id) throw new Error('selection_changed');
+      if (!(await ensureLive()) || state.session?.id !== id) throw new Error('selection_changed');
+      await state.api.commentPlan(id, comment);
+      if (state.session?.id === id) state.session.mode = 'planning';
+      schedule();
+    },
+    save: saveCurrentPlan,
+    library: openPlans,
+    start: (phase, id) => startPlan(phase, id),
+    send: (text, id) => sendPlanner(text, id),
+    toggle: async (request, id) => {
+      if (state.session?.id !== id) throw new Error('selection_changed');
+      if (!(await ensureLive()) || state.session?.id !== id) throw new Error('selection_changed');
+      const s = state.session;
+      if (s) await state.api.setPlanTask(s.id, request);
+    },
+    close: () => closePlan(),
+    rerender: () => schedule(),
+    exportPlan: () => {
+      const s = state.session;
+      if (!s || planIsEmpty(s.plan)) return;
+      download(new Blob([planToMarkdown(s.plan)], { type: 'text/markdown' }), `bonsai-plan-${s.id}.md`);
+    },
+  });
+
+  function openPlan() {
+    if (!state.session) return;
+    state.planning = true;
+    state.reviewing = false;
+    refreshSavedPlans();
+    schedule();
+  }
+
+  function closePlan() {
+    state.planning = false;
+    schedule();
+    dom.message.focus();
+  }
+
+  /**
+   * Switch the open session between the coding and plan agents.
+   * @param {'coding'|'planning'} mode
+   */
+  async function setMode(mode, id = state.session?.id) {
+    if (state.session?.id !== id) throw new Error('selection_changed');
+    if (!(await ensureLive())) throw new Error('read_only');
+    if (state.session?.id !== id) throw new Error('selection_changed');
+    const s = state.session;
+    if (!s) return;
+    if (s.mode !== mode) {
+      await state.api.setMode(s.id, mode);
+      if (state.session?.id === id) state.session.mode = mode;
+    }
+    schedule();
+  }
+
+  /** The canvas composer talks to the plan agent, switching to it first. */
+  async function sendPlanner(text, id = state.session?.id) {
+    await setMode('planning', id);
+    if (state.session?.id !== id) throw new Error('selection_changed');
+    const s = state.session;
+    if (!s) throw new Error('no_session');
+    await state.api.message(s.id, text);
+  }
+
+  /**
+   * "Start coding →": the server hands the plan to the coding agent and runs
+   * it; the console then shows the run.
+   * @param {number|null} phase
+   */
+  async function startPlan(phase, id = state.session?.id) {
+    if (state.session?.id !== id) throw new Error('selection_changed');
+    if (!(await ensureLive())) throw new Error('read_only');
+    if (state.session?.id !== id) throw new Error('selection_changed');
+    const s = state.session;
+    if (!s) return;
+    const generation = state.selectGeneration;
+    await state.api.startPlan(s.id, phase);
+    if (state.selectGeneration === generation && state.session?.id === id) {
+      state.session.mode = 'coding';
+      closePlan();
+    }
+  }
+
+  /** Save a blob through the browser's download. */
+  function download(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function closeReview() {
+    state.reviewing = false;
+    schedule();
+    const origin = reviewOrigin;
+    reviewOrigin = null;
+    requestAnimationFrame(() => {
+      if (state.reviewing || state.session?.id !== origin?.sessionId) return;
+      (origin.node?.isConnected ? origin.node : dom.message).focus({ preventScroll: true });
+    });
+  }
+
+  const libraryView = new PlanLibraryView(dom.library, {
+    list: (offset) => state.api.savedPlans(offset),
+    read: (id) => state.api.savedPlan(id),
+    open: openSavedPlan,
+    home: goHome,
+    changed: schedule,
+    export: (plan, id) => download(new Blob([planToMarkdown(plan)], { type: 'text/markdown' }), `bonsai-saved-plan-${id}.md`),
+    selected: () => { state.libraryOpenGeneration += 1; schedule(); },
+  });
+
+  function openPlans(id = null) {
+    if (!state.api) return;
+    state.libraryOpenGeneration += 1;
+    state.library = true;
+    state.settings = false;
+    dom.goalEditor.hidden = true;
+    libraryView.open(id);
+    schedule();
+    requestAnimationFrame(() => libraryView.focus());
+  }
+
+  async function refreshSavedPlans() {
+    if (!state.api) return;
+    const generation = ++state.savedPlansGeneration;
+    try {
+      const page = await state.api.savedPlans(0, 5);
+      if (generation !== state.savedPlansGeneration) return;
+      state.savedPlans = page.plans;
+      state.savedPlansError = '';
+    } catch (e) {
+      if (generation !== state.savedPlansGeneration) return;
+      state.savedPlansError = e.code ?? 'connection_error';
+    }
+    schedule();
+  }
+
+  async function saveCurrentPlan(id, revision) {
+    if (state.session?.id !== id || state.readOnly) throw new Error('selection_changed');
+    if (!(await ensureLive()) || state.session?.id !== id) throw new Error('selection_changed');
+    const saved = await state.api.savePlan(id, revision);
+    refreshSavedPlans();
+    return saved;
+  }
+
+  async function openSavedPlan(id) {
+    const generation = ++state.libraryOpenGeneration;
+    const opened = await state.api.openSavedPlan(id);
+    if (generation !== state.libraryOpenGeneration) return;
+    await refreshSessions();
+    if (generation !== state.libraryOpenGeneration) return;
+    await select(opened.session_id);
+    if (state.session?.id === opened.session_id) openPlan();
+  }
+
+  /**
+   * Download the open session's whole transcript.
+   * @param {'markdown'|'json'} format
+   */
+  async function exportSession(format) {
+    const s = state.session;
+    if (!state.api || !s) return;
+    try {
+      const { blob, name } = await state.api.exportSession(s.id, format);
+      download(blob, name);
+    } catch (e) {
+      setConn(`Could not export: ${e.code ?? e.message}`);
+    }
+  }
+
+  return {
+    render, openReview, closeReview, openPlan, closePlan, openPlans, saveCurrentPlan,
+    setMode, startPlan, exportSession, get selectedPlanId() { return libraryView.selectedId; },
+  };
+}

@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
+const { createSpawn } = await import(`${dir}/spawn.js`);
+const { createLanding } = await import(`${dir}/landing.js`);
+
+function fixture() {
+  const calls = [];
+  const record = (name) => (...args) => { calls.push([name, ...args]); };
+  const state = {
+    sessions: [], session: { id: 1 }, queue: [], agentLimit: 1,
+    api: {
+      createSession: async () => ({ session_id: ++lastId }),
+      releaseStart: record('release'), cancelStart: record('cancel'),
+      landWorktree: async () => ({ message: 'Merged' }),
+    },
+  };
+  let lastId = 1;
+  const chat = {
+    select: async (id, opts) => { state.session = { id }; calls.push(['select', id, opts]); },
+    detachStream: (id) => { calls.push(['detach', id]); return true; },
+    stream: record('stream'), notice: record('notice'),
+  };
+  const hooks = {
+    state, chat, confirmInPage: async () => false, setConn: record('status'),
+    refreshSessions: async () => { calls.push(['refresh']); },
+  };
+  return {
+    calls, state,
+    ...createSpawn({ ...hooks, select: chat.select, openPlan: record('plan') }),
+    ...createLanding(hooks),
+  };
+}
+
+// A lost queue reply must reuse the created session on retry.
+{
+  const { calls, state, spawn } = fixture();
+  const starts = [];
+  state.api.queueStart = async (id, options) => {
+    starts.push([id, options]);
+    if (starts.length === 1) throw new Error('offline');
+  };
+  const plan = () => spawn('draft', false, null, 'worktree', 'plan', 'balanced');
+  await assert.rejects(plan(), /offline/);
+  await plan();
+  const request = [2, { text: 'draft', goal: false, mode: 'planning', isolation: 'worktree', max_autonomy: 'balanced' }];
+  assert.deepEqual(starts, [request, request]);
+  assert.deepEqual(calls, [['refresh'], ['select', 2, undefined], ['plan']]);
+
+  // A new agent behind a busy agent must leave the current session alone.
+  state.sessions = [{ id: 2, working: true }];
+  calls.length = 0;
+  await plan();
+  assert.equal(starts.at(-1)[0], 3);
+  assert.deepEqual(calls, [['refresh']]);
+}
+
+// Cancelling confirmation must leave the queue, stream and worktree intact.
+{
+  const { calls, state, spawn, queueAction, landWorktree } = fixture();
+  state.sessions = [{ id: 1, autonomy: 'yolo' }];
+  state.queue = [{ id: 1, queue_id: 14 }];
+  assert.equal(await spawn('draft', false, null, 'auto', 'code', 'yolo'), false);
+  await queueAction(1, true);
+  await landWorktree(1, 'discard');
+  assert.deepEqual(calls, []);
+  state.sessions[0].autonomy = 'ask';
+  await queueAction(1, true);
+  await queueAction(1, false);
+  assert.deepEqual(calls, [['release', 1, 14, 'ask'], ['refresh'], ['cancel', 1, 14], ['refresh']]);
+}
+
+// Successful landing reloads the session. A failed merge resumes the same stream.
+{
+  const { calls, state, landWorktree } = fixture();
+  await landWorktree(1, 'merge');
+  assert.deepEqual(calls, [
+    ['detach', 1], ['status', ''], ['notice', 'Merged'], ['refresh'], ['select', 1, { live: true }],
+  ]);
+  calls.length = 0;
+  state.api.landWorktree = async () => { throw new Error('conflict'); };
+  await landWorktree(1, 'merge');
+  assert.deepEqual(calls.map(([name]) => name), ['detach', 'status', 'refresh', 'stream']);
+  assert.match(calls[1][1], /conflict/);
+}
+
+// Switching sessions while the merge is in flight must win over reattachment.
+{
+  const { calls, state, landWorktree } = fixture();
+  const landing = landWorktree(1, 'merge');
+  state.session = { id: 2 };
+  await landing;
+  assert.deepEqual(calls.map(([name]) => name), ['detach', 'status', 'notice', 'refresh']);
+}
