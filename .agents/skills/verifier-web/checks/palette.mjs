@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 // The assets under test; defaults to this repository's embedded UI.
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { buildCommands, filterCommands, slashCommands, wireCompletions, mentionAt, fileToken } = await import(`${dir}/palette.js`);
+const { Palette, buildCommands, filterCommands, slashCommands, wireCompletions, mentionAt, fileToken } = await import(`${dir}/palette.js`);
 
 const calls = [];
 const act = new Proxy({}, { get: (_, name) => (...args) => calls.push([name, ...args]) });
@@ -32,7 +32,7 @@ for (const focused of [true, false]) {
 
 // Idle session with an active goal and changes.
 const idle = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: 'active', hasChanges: true }), act);
-assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'fork', 'rewind', 'plan-open', 'mode-planning', 'export-markdown', 'export-json', 'new', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1']);
+assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'fork', 'rewind', 'plan-open', 'mode-planning', 'export-markdown', 'export-json', 'new', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1', 'session-2']);
 assert.equal(idle.find((c) => c.id === 'autonomy-balanced').detail, 'current');
 
 // Running: stop is first; paused goal offers resume; no changes, no review.
@@ -43,7 +43,7 @@ assert.equal(running[0].detail, '⌘.');
 // Stopping hides stop; read-only hides every session action; no goal → "Set a goal".
 assert.ok(!ids(buildCommands(ctx({ id: 2, running: true, readOnly: false, stopping: true, goalState: null, hasChanges: false }), act)).includes('stop'));
 const ro = buildCommands(ctx({ id: 2, running: true, readOnly: true, stopping: false, goalState: 'active', hasChanges: true }), act);
-assert.deepEqual(ids(ro), ['rewind', 'plan-open', 'export-markdown', 'export-json', 'new', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1']);
+assert.deepEqual(ids(ro), ['rewind', 'plan-open', 'export-markdown', 'export-json', 'new', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1', 'session-2']);
 const noGoal = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: null, hasChanges: false }), act);
 assert.equal(noGoal.find((c) => c.id === 'goal-edit').label, 'Set a goal');
 
@@ -51,6 +51,7 @@ assert.equal(noGoal.find((c) => c.id === 'goal-edit').label, 'Set a goal');
 const capped = buildCommands(ctx(null, { autonomy: { level: 'ask', levels: levels.slice(0, 1) }, mac: false }), act);
 assert.deepEqual(ids(capped), ['new', 'settings', 'plans', 'session-1', 'session-2']);
 assert.deepEqual(ids(filterCommands(capped, 'density')), ['settings']);
+assert.ok(ids(buildCommands(ctx(null, { canGoHome: true }), act)).includes('home'));
 
 // Runs call through.
 idle.find((c) => c.id === 'goal-pause').run();
@@ -73,6 +74,27 @@ assert.equal(filterCommands(idle, '').length, idle.length);
 assert.deepEqual(ids(filterCommands(running, 'st')).slice(0, 1), ['stop']);
 // Regex metacharacters in the query are literal.
 assert.deepEqual(ids(filterCommands(idle, '(')), []);
+{
+  const sessions = [70, 7].map(id => ({ id, title: 'Same title', meta: '1 question' }));
+  const choices = Array.from({ length: 83 }, (_, n) => ({ model: 'choice-' + n, provider_id: 'p', label: 'Provider' }));
+  const all = buildCommands(ctx({ id: 3 }, { pending: 2, sessions, models: { choices } }), act);
+  assert.equal(filterCommands(all, '').length, all.length);
+  assert.equal(filterCommands(all, 'provider').length, 83);
+  assert.ok(ids(all).indexOf('settings') < ids(all).indexOf('model-p-choice-0'));
+  assert.equal(filterCommands(all, '#7')[0].detail, '#7 · 1 question');
+  assert.deepEqual(ids(filterCommands(all, 'session #7')), ['session-7']);
+  assert.deepEqual(ids(filterCommands(all, '#7')), ['session-7']);
+  assert.deepEqual(filterCommands(all, '#3'), []);
+  const here = filterCommands(idle, '#2')[0];
+  assert.equal(here.detail, '#2 · current');
+  here.run();
+  assert.deepEqual(calls.pop(), ['currentSession']);
+  assert.equal(filterCommands(all, 'session question').length, 2);
+  assert.equal(filterCommands(all, 'needs you')[0].detail, '2 waiting');
+  assert.deepEqual(slashCommands('/inbox', idle), []);
+  slashCommands('/inbox', all)[0].run();
+  assert.deepEqual(calls.pop(), ['inbox']);
+}
 // Waiting for the busy checkout: the move is offered, and only then.
 const waiting = buildCommands(ctx({ id: 2, running: false, readOnly: true, stopping: false, goalState: null, hasChanges: false, canMoveToWorktree: true }), act);
 assert.equal(ids(waiting)[0], 'worktree-continue');
@@ -168,6 +190,7 @@ console.log('palette checks passed');
     querySelectorAll() { return this.children; }
     querySelector() { return this.children[0]; }
     scrollIntoView() {}
+    focus() { document.activeElement = this; }
   }
   globalThis.document = { createElement: () => new Element() };
   const input = new Element();
@@ -193,6 +216,63 @@ console.log('palette checks passed');
     return event.defaultPrevented;
   }
   const active = () => input.getAttribute('aria-activedescendant');
+  {
+    const dialog = new Element();
+    const controls = { '.previous': new Element(), '.next': new Element(), output: new Element() };
+    dialog.querySelector = name => controls[name];
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+    const search = new Element();
+    const results = new Element();
+    results.id = 'results';
+    const palette = new Palette(dialog, search, results);
+    const chosen = [];
+    const many = Array.from({ length: 73 }, (_, i) =>
+      ({ id: 'm' + i, label: 'item ' + i, group: 'Model', run: () => chosen.push(i) }));
+    const key = (key, flags = {}) => search.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key, ...flags }));
+    const selected = () => search.getAttribute('aria-activedescendant');
+    palette.open(many);
+    assert.equal(results.children.length, 12);
+    assert.equal(controls.output.textContent, '1–12 of 73');
+    assert.equal(controls['.previous'].disabled, true);
+    key('ArrowUp');
+    assert.equal(selected(), 'results-72');
+    assert.equal(controls['.next'].disabled, true);
+    assert.equal(results.children[0].getAttribute('aria-posinset'), '73');
+    assert.equal(results.children[0].getAttribute('aria-setsize'), '73');
+    key('ArrowDown');
+    assert.equal(selected(), 'results-0');
+    key('PageDown', { isComposing: true });
+    assert.equal(selected(), 'results-0');
+    key('PageDown');
+    key('ArrowUp');
+    assert.equal(selected(), 'results-11');
+    key('ArrowDown');
+    assert.equal(selected(), 'results-12');
+    key('PageUp');
+    for (let n = 0; n < 6; n++) controls['.next'].dispatchEvent(new Event('click'));
+    assert.equal(controls.output.textContent, '73–73 of 73');
+    assert.equal(document.activeElement, search);
+    key('Enter');
+    assert.deepEqual(chosen, [72]);
+    assert.equal(palette.isOpen, false);
+    palette.open(many, 'Switch model');
+    assert.equal(search.placeholder, 'Switch model');
+    key('PageDown');
+    search.value = 'item 68';
+    search.dispatchEvent(new Event('input'));
+    assert.equal(controls['.next'].hidden, true);
+    assert.equal(controls.output.textContent, '1 result');
+    assert.equal(selected(), 'results-0');
+    assert.equal(results.children[0].children[2].textContent, 'item 68');
+    search.value = 'missing';
+    search.dispatchEvent(new Event('input'));
+    assert.equal(selected(), undefined);
+    assert.equal(controls.output.textContent, '0 results');
+    key('Enter');
+    assert.deepEqual(chosen, [72]);
+    palette.close();
+  }
   type('/p');
   assert.equal(active(), 'slash-list-0');
   assert.equal(press('ArrowUp'), true);

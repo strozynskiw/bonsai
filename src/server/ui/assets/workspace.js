@@ -438,6 +438,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   /** Shows what an address names: on load, and on back/forward. */
   async function applyRoute(route) {
+    if (palette.isOpen) palette.close();
     if (route.settings) { openSettings(); return; }
     if (route.library) { views.openPlans(route.savedPlan); return; }
     state.settings = false;
@@ -584,14 +585,17 @@ export function createWorkspace({ state, dom, $ }) {
           choices: state.models.groups.flatMap((g) => g.models.map((model) => ({ provider_id: g.provider_id, label: g.label, model }))),
         },
         mac: MAC, focused: panels.state.canFocus ? focused : undefined,
+        pending: pendingCount(state.sessions, liveSession()),
+        canGoHome: state.settings || state.library,
       },
       {
-        toggleFocus, stop: () => chat.stop(run),
+        toggleFocus, stop: () => chat.stop(run), inbox: () => openInbox(1),
         review: () => views.openReview(null),
         rewind: chat.openRewind,
         fork: chat.openFork,
         newSession,
         focusMessage: () => chat.focusConsole(() => dom.message.focus()),
+        currentSession: () => chat.focusConsole(() => dom.conversation.focus({ preventScroll: true })),
         editGoal: chat.editGoal,
         goal: chat.goalAction,
         autonomy: chat.setAutonomyLevel,
@@ -623,7 +627,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   function wire() {
     wireCompletions(dom.message, $('slash'), {
-      commands, open: items => palette.open(items),
+      commands, open: (items, scope) => palette.open(items, scope),
       generation: () => state.selectGeneration,
       search: (query, signal) => state.api.mentions(state.session.id, query, signal),
     });

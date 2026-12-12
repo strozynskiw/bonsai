@@ -141,8 +141,17 @@
 </div>
 
 <dialog id="palette" class="palette" aria-label="Command palette">
-  <input id="palette-input" aria-label="Search commands and sessions" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Type a command or session">
+  <div class="palette-search">
+    <span aria-hidden="true">&gt;</span>
+    <input id="palette-input" aria-label="Search commands and sessions" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Search commands, models or #session">
+  </div>
   <ul id="palette-list" role="listbox" aria-label="Commands"></ul>
+  <footer>
+    <output for="palette-input" aria-live="polite"></output>
+    <span class="palette-keys">↑ ↓ Move · Enter Choose · Esc Close</span>
+    <button class="previous" type="button" aria-label="Previous results" title="Previous results (Page Up)" hidden>‹</button>
+    <button class="next" type="button" aria-label="Next results" title="Next results (Page Down)" hidden>›</button>
+  </footer>
 </dialog>
 
 <dialog id="confirm" class="connect confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text">

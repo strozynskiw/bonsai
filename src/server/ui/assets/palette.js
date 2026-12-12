@@ -6,7 +6,7 @@
  * @typedef {{ id: string, group: string, label: string, detail?: string, keywords?: string, run: () => void }} Command
  */
 
-const MAX_ROWS = 60;
+const PAGE_SIZE = 12;
 
 /**
  * Builds the commands that make sense for the current state. Every entry maps
@@ -18,12 +18,12 @@ const MAX_ROWS = 60;
  *   sessions: { id: number, title: string, meta: string }[],
  *   autonomy: null | { level: string, levels: { id: string, label: string, summary: string }[] },
  *   models?: null | { current: { provider_id: string, model: string } | null, choices: { provider_id: string, label: string, model: string }[] },
- *   mac: boolean, focused?: boolean,
+ *   mac: boolean, focused?: boolean, pending?: number, canGoHome?: boolean,
  * }} ctx
  * @param {{
  *   stop: () => void, review: () => void, newSession: () => void, focusMessage: () => void,
  *   editGoal: () => void, goal: (action: 'pause'|'resume'|'clear') => void,
- *   autonomy: (level: string) => void, select: (id: number) => void, home: () => void,
+ *   autonomy: (level: string) => void, select: (id: number) => void, home: () => void, currentSession: () => void,
  *   model?: (providerId: string, model: string) => void,
  *   land?: (action: 'merge'|'keep'|'discard') => void,
  *   continueInWorktree?: () => void,
@@ -32,7 +32,7 @@ const MAX_ROWS = 60;
  *   openPlan?: () => void,
  *   setMode?: (mode: 'coding'|'planning') => void,
  *   startPlan?: (phase: number|null) => void,
- *   settings?: () => void, toggleFocus?: () => void,
+ *   settings?: () => void, toggleFocus?: () => void, inbox?: () => void,
  *   library?: () => void, savePlan?: () => void,
  * }} act
  * @returns {Command[]}
@@ -42,6 +42,10 @@ export function buildCommands(ctx, act) {
   const commands = [];
   const mod = ctx.mac ? '⌘' : 'Ctrl+';
   const s = ctx.session;
+  if (ctx.pending && act.inbox) {
+    commands.push({ id: 'inbox', group: 'Go to', label: 'Open inbox', detail: `${ctx.pending} waiting`,
+      keywords: 'needs you pending requests approvals questions', run: act.inbox });
+  }
   if (s && !s.readOnly) {
     if (s.running && !s.stopping) commands.push({ id: 'stop', group: 'Run', label: 'Stop the run', detail: `${mod}.`, keywords: 'interrupt cancel halt', run: act.stop });
     if (s.hasChanges || s.worktree) commands.push({ id: 'review', group: 'Run', label: 'Open review', detail: 'changed files', keywords: 'diff changes comments', run: act.review });
@@ -70,21 +74,6 @@ export function buildCommands(ctx, act) {
       { id: 'worktree-discard', group: 'Worktree', label: 'Discard worktree', detail: 'delete its changes', keywords: 'land drop delete worktree changes', run: () => act.land('discard') },
     );
   }
-  // Switching reloads the session, so it is offered only while it is idle.
-  if (s && !s.readOnly && !s.running && ctx.models && act.model) {
-    const current = ctx.models.current;
-    for (const choice of ctx.models.choices) {
-      const here = current?.provider_id === choice.provider_id && current?.model === choice.model;
-      commands.push({
-        id: `model-${choice.provider_id}-${choice.model}`,
-        group: 'Model',
-        label: `Model: ${choice.model}`,
-        detail: here ? 'current' : choice.label,
-        keywords: `switch ${choice.provider_id} ${choice.label}`,
-        run: here ? () => {} : () => act.model(choice.provider_id, choice.model),
-      });
-    }
-  }
   // The plan canvas (SPEC §5.4): open it any time; switching agents and
   // starting from the plan only while the session is idle and writable.
   if (s && act.openPlan) {
@@ -111,7 +100,7 @@ export function buildCommands(ctx, act) {
   commands.push({ id: 'new', group: 'Session', label: 'New agent', keywords: 'session create start spawn', run: act.newSession });
   if (act.settings) commands.push({ id: 'settings', group: 'Go to', label: 'Settings', detail: 'workspace and preferences', keywords: 'shortcuts keyboard notifications appearance density trust limits versions', run: act.settings });
   if (act.library) commands.push({ id: 'plans', group: 'Go to', label: 'Saved plans', detail: 'plan library', keywords: 'plans saved load snapshot', run: act.library });
-  if (s) commands.push({ id: 'home', group: 'Go to', label: 'Mission control', detail: 'g m', keywords: 'home board agents', run: act.home });
+  if (s || ctx.canGoHome) commands.push({ id: 'home', group: 'Go to', label: 'Mission control', detail: 'g m', keywords: 'home board agents', run: act.home });
   if (ctx.autonomy && ctx.autonomy.levels.length > 1) {
     for (const level of ctx.autonomy.levels) {
       const current = level.id === ctx.autonomy.level;
@@ -126,8 +115,25 @@ export function buildCommands(ctx, act) {
     }
   }
   for (const other of ctx.sessions) {
-    if (other.id === s?.id) continue;
-    commands.push({ id: `session-${other.id}`, group: 'Go to', label: other.title, detail: other.meta, keywords: `session #${other.id}`, run: () => act.select(other.id) });
+    const here = other.id === s?.id;
+    commands.push({ id: `session-${other.id}`, group: 'Go to', label: other.title,
+      detail: [`#${other.id}`, here ? 'current' : other.meta].filter(Boolean).join(' · '),
+      keywords: `session #${other.id} ${other.meta}`, run: here ? act.currentSession : () => act.select(other.id) });
+  }
+  // Keep the catalog after navigation. Switching reloads an idle session.
+  if (s && !s.readOnly && !s.running && ctx.models && act.model) {
+    const current = ctx.models.current;
+    for (const choice of ctx.models.choices) {
+      const here = current?.provider_id === choice.provider_id && current?.model === choice.model;
+      commands.push({
+        id: `model-${choice.provider_id}-${choice.model}`,
+        group: 'Model',
+        label: choice.model,
+        detail: here ? `current · ${choice.label}` : choice.label,
+        keywords: `switch ${choice.provider_id} ${choice.label}`,
+        run: here ? () => {} : () => act.model(choice.provider_id, choice.model),
+      });
+    }
   }
   return commands;
 }
@@ -141,18 +147,23 @@ export function buildCommands(ctx, act) {
  */
 export function filterCommands(commands, query) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return commands.slice(0, MAX_ROWS);
+  if (!words.length) return commands;
+  // An explicit session number must never fall through to a longer number,
+  // a similarly named chat or a model whose name includes the same digits.
+  const number = words.find(word => /^#\d+$/.test(word));
+  const first = words[0];
+  const startsWord = new RegExp(`(^|[\\s:#/._-])${escape(first)}`);
   const scored = [];
   commands.forEach((command, index) => {
+    if (number && command.id !== 'session-' + number.slice(1)) return;
     const label = command.label.toLowerCase();
     const haystack = `${label} ${command.group.toLowerCase()} ${(command.keywords ?? '').toLowerCase()}`;
     if (!words.every((word) => haystack.includes(word))) return;
-    const first = words[0];
-    const rank = label.startsWith(first) ? 0 : new RegExp(`(^|[\\s:#/._-])${escape(first)}`).test(label) ? 1 : 2;
+    const rank = label.startsWith(first) ? 0 : startsWord.test(label) ? 1 : 2;
     scored.push({ command, rank, index });
   });
   scored.sort((a, b) => a.rank - b.rank || a.index - b.index);
-  return scored.slice(0, MAX_ROWS).map((entry) => entry.command);
+  return scored.map((entry) => entry.command);
 }
 
 function escape(text) {
@@ -172,10 +183,23 @@ export class Palette {
   constructor(dialog, input, list) {
     this.dialog = dialog;
     this.input = input;
+    this.placeholder = input.placeholder;
+    const previous = dialog.querySelector('.previous');
+    const next = dialog.querySelector('.next');
+    const count = dialog.querySelector('output');
     this.choices = new CommandList(input, list, command => {
       this.close();
       command.run();
+    }, (start, end, total) => {
+      count.textContent = total > PAGE_SIZE
+        ? `${start + 1}–${end} of ${total}`
+        : total === 1 ? '1 result' : `${total} results`;
+      previous.hidden = next.hidden = total <= PAGE_SIZE;
+      previous.disabled = !start;
+      next.disabled = end === total;
     });
+    previous.addEventListener('click', () => this.choices.page(-1));
+    next.addEventListener('click', () => this.choices.page(1));
     input.addEventListener('input', () => this.#filter());
     input.addEventListener('keydown', e => this.choices.key(e));
     dialog.addEventListener('close', () => {
@@ -196,14 +220,16 @@ export class Palette {
   }
 
   /** @param {Command[]} commands */
-  open(commands) {
+  open(commands, scope = '') {
     this.#all = commands;
+    this.input.placeholder = scope || this.placeholder;
+    this.input.setAttribute('aria-label', scope || 'Search commands and sessions');
     this.input.value = '';
-    this.#filter();
     if (!this.dialog.open) {
       this.#returnFocus = document.activeElement;
       this.dialog.showModal();
     }
+    this.#filter();
     this.input.focus();
   }
 
@@ -220,11 +246,13 @@ export class Palette {
 class CommandList {
   /** @type {Command[]} */ #shown = [];
   #selected = 0;
+  #start = 0;
 
-  constructor(input, list, choose) {
+  constructor(input, list, choose, onPage = null) {
     this.input = input;
     this.list = list;
     this.choose = choose;
+    this.onPage = onPage;
     list.addEventListener('click', e => {
       const row = e.target.closest('[data-index]');
       if (row) this.#run(Number(row.dataset.index));
@@ -233,11 +261,25 @@ class CommandList {
 
   show(commands, message = 'No matching commands') {
     this.#shown = commands;
-    const rows = this.#shown.map((command, index) => {
+    this.#render(0, message);
+    this.#select(0);
+  }
+
+  // Keep the entire match set navigable, but only mount one page of a
+  // potentially large catalog. Composer suggestions stay in a single list.
+  #render(start, message) {
+    this.#start = start;
+    const total = this.#shown.length;
+    const end = this.onPage ? Math.min(start + PAGE_SIZE, total) : total;
+    const rows = this.#shown.slice(start, end).map((command, offset) => {
+      const index = start + offset;
       const row = document.createElement('li');
       row.id = `${this.list.id}-${index}`;
       row.setAttribute('role', 'option');
+      row.setAttribute('aria-posinset', String(index + 1));
+      row.setAttribute('aria-setsize', String(total));
       row.dataset.index = String(index);
+      row.title = [command.label, command.detail].filter(Boolean).join(' · ');
       const marker = document.createElement('span');
       marker.className = 'marker';
       marker.setAttribute('aria-hidden', 'true');
@@ -260,7 +302,15 @@ class CommandList {
       rows.push(empty);
     }
     this.list.replaceChildren(...rows);
-    this.#select(0);
+    this.list.scrollTop = 0;
+    this.onPage?.(start, end, total);
+  }
+
+  page(delta) {
+    const start = this.#start + delta * PAGE_SIZE;
+    if (start < 0 || start >= this.#shown.length) return;
+    this.input.focus({ preventScroll: true });
+    this.#select(start);
   }
 
   #select(index) {
@@ -269,6 +319,8 @@ class CommandList {
       return;
     }
     this.#selected = (index + this.#shown.length) % this.#shown.length;
+    const start = Math.floor(this.#selected / PAGE_SIZE) * PAGE_SIZE;
+    if (this.onPage && start !== this.#start) this.#render(start);
     for (const row of this.list.querySelectorAll('[data-index]')) {
       const on = Number(row.getAttribute('data-index')) === this.#selected;
       row.setAttribute('aria-selected', String(on));
@@ -287,7 +339,10 @@ class CommandList {
   /** @param {KeyboardEvent} e */
   key(e) {
     if (e.isComposing || e.defaultPrevented) return;
-    if (e.key === 'ArrowDown' || (e.key === 'n' && e.ctrlKey)) {
+    if (this.onPage && (e.key === 'PageDown' || e.key === 'PageUp')) {
+      e.preventDefault();
+      this.page(e.key === 'PageDown' ? 1 : -1);
+    } else if (e.key === 'ArrowDown' || (e.key === 'n' && e.ctrlKey)) {
       e.preventDefault();
       this.#select(this.#selected + 1);
     } else if (e.key === 'ArrowUp' || (e.key === 'p' && e.ctrlKey)) {
@@ -304,6 +359,7 @@ class CommandList {
 // model or permission level still require an explicit palette choice.
 const shortcuts = [
   ['commands', '', 'All commands'],
+  ['inbox', 'inbox'],
   ['model', 'model-', 'Switch model'],
   ['goal', 'goal-', 'Manage goal'],
   ['plan', 'plan-open'],
@@ -332,7 +388,7 @@ export function slashCommands(value, commands, open) {
     if (!items.length) continue;
     const picker = label && !(name === 'goal' && items.length === 1);
     const row = { id: name, group: '', label: '/' + name, detail: picker ? label : items[0].label,
-      run: picker ? () => open(items) : items[0].run };
+      run: picker ? () => open(items, name === 'commands' ? '' : label) : items[0].run };
     // /mode must win over the longer /model prefix.
     if (name === query) matches.unshift(row);
     else matches.push(row);

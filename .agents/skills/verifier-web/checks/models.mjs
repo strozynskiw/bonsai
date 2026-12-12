@@ -38,12 +38,12 @@ const base = { sessions: [], autonomy: null, mac: true, models: { current: { pro
 const idle = buildCommands({ ...base, session: { id: 1, readOnly: false, running: false, goal: null } }, act);
 const entries = idle.filter((c) => c.group === 'Model');
 assert.equal(entries.length, 2);
-assert.equal(entries[0].detail, 'current');
+assert.equal(entries[0].detail, 'current · A');
 entries[1].run();
 assert.deepEqual(calls, [['a', 'm2']]);
 const aliasCommands = buildCommands({...base,session:{id:1,readOnly:false,running:false,goal:null},models:{current:resolved,choices:[{provider_id:'local',label:'Local',model:'local/Friendly'}]}},act);
 const currentAlias = aliasCommands.find(command => command.group === 'Model');
-assert.equal(currentAlias.detail, 'current', 'the palette and picker agree on the catalog-backed choice');
+assert.equal(currentAlias.detail, 'current · Local', 'the palette and picker agree on the catalog-backed choice');
 currentAlias.run();
 assert.deepEqual(calls, [['a', 'm2']], 'choosing the current alias target never reloads the session');
 for (const session of [{ id: 1, readOnly: true, running: false, goal: null }, { id: 1, readOnly: false, running: true, goal: null }, null]) {

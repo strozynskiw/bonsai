@@ -101,11 +101,16 @@ app with test support or a browser that allows notifications.
 | Show the last active Bonsai window from another app | ⌘⌥B | Ctrl+Alt+B |
 | Open a waiting session in the desktop app | ⌘⇧J | Ctrl+Shift+J |
 | Open the command palette in either UI | ⌘K | Ctrl+K |
+| Browse palette results | Page Up / Page Down | Page Up / Page Down |
 | Toggle Focus mode in a wide chat | `⌘\` | `Ctrl+\` |
 | Send a message | ⌘Enter | Ctrl+Enter |
 | Stop the current run (asks before interrupting file changes) | ⌘. | Ctrl+. |
 | Previous or next request outside text fields | `[` or `]` | `[` or `]` |
 | Return to Mission control outside text fields | `g` then `m` | `g` then `m` |
+
+In the palette, type a session number such as `#7` to jump to a session.
+Search for **Open inbox** to see waiting requests in the current workspace.
+You can also type `/inbox` at the start of a message when requests are waiting.
 
 The desktop tray counts sessions with pending requests across open windows.
 **Needs you** counts individual requests in the current workspace.

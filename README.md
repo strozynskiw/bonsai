@@ -293,7 +293,13 @@ example, `/model` opens the model picker and `/plan` opens the plan canvas.
 Use ↑ and ↓ to choose, then Enter to open, or click a row. Esc dismisses
 the list and keeps your text. To send the command as text,
 use **Send**, **⌘Enter** or **Ctrl+Enter**. Open the full command palette from
-anywhere with **⌘K** or **Ctrl+K**.
+anywhere with **⌘K** or **Ctrl+K**. Search by command, provider, model,
+session title or session number (for example, `#7`). Use **Page Up** and
+**Page Down** or the arrows at the bottom to browse long lists.
+
+When an agent needs a decision, search for **Open inbox** or type
+`/inbox` in chat. This focuses the first waiting request in Mission
+control. You can read it before choosing an answer.
 
 Type `@` and part of a filename in chat to search the current session’s
 checkout. Choose a result with ↑ or ↓ and Enter, or click it. For example,
