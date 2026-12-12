@@ -1,22 +1,31 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { renderPending, renderPrompt, renderTranscript } = await import(`${dir}/view.js`);
+const { promptFocus, renderPending, renderPrompt, renderTranscript } = await import(`${dir}/view.js`);
+const { PromptResponses, entryKey } = await import(`${dir}/responses.js`);
+const { InboxView } = await import(`${dir}/inbox.js`);
 
 // Exercise the real renderers, including the decision attached to each button.
 class Element {
   constructor(tag) { this.tag = tag; }
   children = [];
   dataset = {};
-  dataset = {};
-  classList = { toggle() {} };
+  classList = { toggle() {}, add() {} };
   append(...nodes) { this.children.push(...nodes); }
+  prepend(...nodes) { this.children.unshift(...nodes); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  get firstChild() { return this.children[0] ?? null; }
+  contains(child) { return child === this || this.children.some(n => n.contains(child)); }
+  focus() { document.activeElement = this; }
+  scrollIntoView() { this.scrolled = true; }
+  closest(selector) { return selector === '.prompt' && this.className === 'prompt' ? this : null; }
   get childElementCount() { return this.children.length; }
   addEventListener(type, handler) { this[type] = handler; }
   setAttribute(name, value) { this[name] = value; }
   querySelector() { return null; }
   insertBefore(node, next) {
     node.remove?.();
+    node.parentElement = this;
     this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, node);
     node.remove = () => this.children.splice(this.children.indexOf(node), 1);
   }
@@ -24,7 +33,7 @@ class Element {
     return [...(this.tag === tag ? [this] : []), ...this.children.flatMap(n => n.all(tag))];
   }
 }
-globalThis.document = { createElement: tag => new Element(tag) };
+globalThis.document = { createElement: tag => new Element(tag), body: new Element('body') };
 const labels = nodes => nodes.map(n => n.textContent);
 const request = {
   kind: 'permission', command: 'cargo test', request_id: 7,
@@ -70,6 +79,91 @@ const [, emptySubmit, dismiss] = retry.all('button');
 await dismiss.click();
 assert.equal(emptySubmit.disabled, true, 'a failed dismissal cannot enable an empty answer');
 assert.equal(dismiss.disabled, false);
+
+{
+  const list = new Element('div');
+  const fallback = new Element('section');
+  renderPending(list, [question, request], reply, 5, 'first');
+  const [first, next] = list.children;
+  first.all('button').at(-1).focus();
+  await first.all('button').at(-1).click();
+  assert.equal(document.activeElement, first);
+  const restore = promptFocus(list, fallback);
+  renderPending(list, [request], reply, 5, 'first');
+  document.body.focus();
+  restore();
+  assert.equal(document.activeElement, next);
+  assert.ok(next.scrolled);
+  const last = promptFocus(list, fallback);
+  renderPending(list, [], reply, 5, 'first');
+  const elsewhere = new Element('input');
+  elsewhere.focus();
+  last();
+  assert.equal(document.activeElement, elsewhere);
+  document.body.focus();
+  last();
+  assert.equal(document.activeElement, fallback);
+}
+
+// Drafts follow the request across inbox/chat remounts, including a failed
+// submission. Only one response can be in flight, even across surfaces.
+{
+  const responses = new PromptResponses();
+  const ask = { ...question, options: [{ label: 'A' }, { label: 'B' }, { label: 'C' }] };
+  const entry = { sessionId: 5, runId: 'run', key: entryKey(5, ask, 'run'), request: ask, title: 'Checks', seenAt: 0 };
+  const sent = [];
+  let reject;
+  const inbox = new InboxView(new Element('div'), {
+    answer: (target, value) => {
+      sent.push([target.key, value.choices]);
+      return new Promise((_, fail) => { reject = fail; });
+    },
+  }, responses);
+  const show = () => {
+    inbox.render([entry], { text: '' });
+    return inbox.cardNodes[0].all('button').slice(1);
+  };
+  const chat = new Element('div');
+  const open = (id = 5, run = 'run') => {
+    renderPending(chat, [ask], (request, value, session, runId) =>
+      sent.push([entryKey(session, request, runId), value.choices]), id, run, responses);
+    return chat.all('button');
+  };
+  const close = () => renderPending(chat, [], assert.fail, null, null, responses);
+  const values = rows => rows.slice(0, 3).map(row => row['aria-pressed']);
+  show()[2].click();
+  inbox.leave();
+  assert.deepEqual(values(open(6)), ['false', 'false', 'false']);
+  assert.deepEqual(values(open(5, 'another')), ['false', 'false', 'false']);
+  assert.deepEqual(values(open()), ['false', 'false', 'true']);
+  open()[0].click();
+  close();
+  const retain = responses.beforeRefresh();
+  const duringPoll = responses.get(9, ask, 'late');
+  retain([{ id: 5, pending_requests: [{ run_id: 'run', request_id: 8 }] }]);
+  assert.equal(responses.get(9, ask, 'late'), duringPoll);
+  const rows = show();
+  assert.deepEqual(values(rows), ['true', 'false', 'true']);
+  assert.equal(sent.length, 0);
+  const posting = rows[3].click();
+  inbox.leave();
+  const pending = open();
+  assert.ok(pending.every(b => b.disabled));
+  await pending[3].click();
+  assert.deepEqual(sent, [['5:run:8', [0, 2]]]);
+  reject(new Error('offline'));
+  await posting;
+  assert.equal(pending[3].disabled, false);
+  assert.deepEqual(values(pending), ['true', 'false', 'true']);
+  assert.ok(chat.all('div').some(node => node.textContent === 'Not answered: offline'));
+  pending[0].click();
+  await pending[3].click();
+  close();
+  assert.deepEqual(sent[1], ['5:run:8', [2]]);
+  assert.ok(show().every(b => b.disabled), 'a stale snapshot cannot offer another answer');
+  responses.beforeRefresh()([{ id: 5, pending_requests: [] }]);
+  assert.deepEqual(values(open()), ['false', 'false', 'false']);
+}
 
 function render(item) {
   const transcript = new Element('div');

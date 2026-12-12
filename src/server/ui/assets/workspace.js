@@ -12,7 +12,7 @@ import { SettingsView, loadDensity, loadTextSize, saveDensity, saveTextSize } fr
 import { ThemeController } from './theme.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt, stepSession } from './route.js';
 import { isRunning } from './store.js';
-import { el, formatCost, waitNotice, formatTokens, sessionMeta, sessionTitle } from './view.js';
+import { el, formatCost, waitNotice, formatTokens, promptFocus, sessionMeta, sessionTitle } from './view.js';
 import { createConsole, MODE_LABELS } from './console.js';
 import { createSessionViews } from './session-views.js';
 import { createLanding, createConfirmation } from './landing.js';
@@ -98,7 +98,7 @@ export function createWorkspace({ state, dom, $ }) {
     answer: answerFromInbox,
     open: openWaiting,
     retry: () => { refreshSessions().catch(() => {}); },
-  });
+  }, state.responses);
 
   const confirmInPage = createConfirmation(dom, $);
   const chat = createConsole({
@@ -185,6 +185,7 @@ export function createWorkspace({ state, dom, $ }) {
     if (state.settings) settingsView.render({ about: state.about, loading: state.aboutLoading, error: state.aboutError,
       notifications: { busy: notifier.busy, supported: notifier.supported, enabled: notifier.enabled, blocked: notifier.blocked, kinds: notifier.kinds }, density: loadDensity(), theme: theme.preference });
     dom.mission.hidden = !home;
+    const restorePrompt = home ? promptFocus(inbox.list, dom.mission) : promptFocus(dom.pending, dom.conversation);
     if (home) {
       mission.setLimit(state.agentLimit);
       mission.render(state.sessions, state.queue);
@@ -194,13 +195,14 @@ export function createWorkspace({ state, dom, $ }) {
         state.inboxStep = null;
         stepPending(step);
       }
-    }
+    } else inbox.leave();
     dom.usage.textContent = state.settings || state.library ? '' : s
       ? `${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tok · ${formatCost(s.usage.cost_micros)}`
       : home
         ? todayLine(todayUsage(state.sessions))
         : '';
     const rewindBlocked = chat.render(s, summary, queued);
+    restorePrompt?.();
     if (focusWaiting) {
       if (focusWaiting.id !== s?.id || focusWaiting.generation !== state.selectGeneration ||
           state.settings || state.library || state.planning || state.reviewing || state.readOnly || state.dormant) {
@@ -276,6 +278,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   async function refreshSessions() {
     const generation = ++state.sessionsGeneration;
+    const retainResponses = state.responses.beforeRefresh();
     const all = [];
     const queue = [];
     let after = 0;
@@ -296,6 +299,7 @@ export function createWorkspace({ state, dom, $ }) {
       throw error;
     }
     if (generation !== state.sessionsGeneration) return;
+    retainResponses(all);
     all.sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0) || b.id - a.id);
     notifier.fire(listAlerts(state.listLoaded ? state.sessions : null, all, liveSession()?.id), !!state.session || state.settings || state.library);
     state.listLoaded = true;

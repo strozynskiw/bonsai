@@ -14,6 +14,8 @@ The last user message picks the behaviour:
   showcase           reasoning, a Git command and a formatted answer (chat styles)
   activity showcase  background command, delegated agent, context and wait cards
   progress showcase  todo progress, a slow update, then resolved work
+  ask checks         ask which verification checks to run (multiple choice)
+  ask format         ask for a single report format
   split showcase     replace lines in calc.py for side-by-side review
   edit showcase      create two files for review (patch or separate writes)
   failure showcase   finish a write, then fail; Retry continues without replay
@@ -98,6 +100,26 @@ def plan(payload):
     """Return (chunks, delay_seconds) for one request."""
     messages = payload.get("messages") or []
     user, acted = current_turn(messages)
+    if user.lower() in ("ask checks", "ask format"):
+        if acted:
+            return [{"content": "Answer received."}], 0
+        multiple = user.lower() == "ask checks"
+        args = {
+            "header": "Verification" if multiple else "Report format",
+            "question": "Which checks should I run?" if multiple else "How should I present the results?",
+            "multi_select": multiple,
+            "wait_for_answer": True,
+            "options": [
+                {"label": "Unit tests", "description": "Check the changed functions"},
+                {"label": "Integration tests", "description": "Exercise the complete workflow"},
+                {"label": "Formatting", "description": "Check for style changes"},
+            ] if multiple else [{"label": "Short summary"}, {"label": "Detailed report"}],
+        }
+        name = "question" if has_tool(payload, "question") else "discover_tools"
+        if has_tool(payload, name):
+            params = args if name == "question" else {"query": "question"}
+            return [{"tool_calls": [{"index": 0, "id": f"ask-{time.time_ns()}", "type": "function",
+                                     "function": {"name": name, "arguments": json.dumps(params)}}]}], 0
     if user.startswith("Continue my last request after the failed run."):
         if not acted:
             name = "read" if has_tool(payload, "read") else "discover_tools"

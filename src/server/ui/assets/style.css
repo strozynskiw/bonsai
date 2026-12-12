@@ -396,11 +396,12 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .prompt .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .prompt .title { font-weight: 600; overflow-wrap: anywhere; }
 .prompt .detail { color: var(--meta); font-size: var(--type-meta); }
-.prompt .question { color: var(--text-2); }
+.prompt .question { color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .prompt .target { margin: 0; font-family: var(--mono); font-size: var(--type-small); color: var(--text-2); white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow-y: auto; }
 .prompt .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .prompt .error { color: var(--error); font-size: var(--type-meta); }
-.prompt .error:empty { display: none; }
+.prompt .response-status { color: var(--meta); font-size: var(--type-meta); margin-left: auto; }
+.prompt .error:empty, .prompt .response-status:empty { display: none; }
 .permission-options { min-width: 0; }
 .permission-options summary { cursor: pointer; color: var(--meta); font-size: var(--type-small); padding: 6px 0; }
 .permission-options summary:hover { color: var(--text); }
@@ -412,10 +413,13 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .prompt .option { display: flex; align-items: baseline; gap: 10px; width: 100%; height: auto; min-height: 32px; padding: 6px 10px; text-align: left; border-color: var(--hairline); }
 .prompt .option:hover { border-color: var(--border); background: var(--surface-active); }
 .prompt .option .index { font-family: var(--mono); font-size: var(--type-meta); color: var(--meta); width: 1ch; flex: none; }
-.prompt .option .check { width: 10px; height: 10px; border-radius: 3px; border: 1px solid var(--control-border); flex: none; align-self: center; }
+.prompt .option .check { width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--control-border); flex: none; align-self: center; display: grid; place-items: center; }
+.prompt .option[aria-pressed="true"] { border-color: var(--accent); }
 .prompt .option[aria-pressed="true"] .check { background: var(--accent); border-color: var(--accent); }
+.prompt .option[aria-pressed="true"] .check::after { content: ''; width: 4px; height: 8px; border: solid var(--on-accent); border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg); }
 .prompt .option-text { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 14px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .inbox .prompt .option-text { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.inbox .prompt .response-status { margin: 0; }
 .prompt .option-label:only-child { grid-column: 1 / -1; }
 .prompt .option-label { color: var(--text); }
 .prompt .option-desc { color: var(--meta); font-size: var(--type-small); }

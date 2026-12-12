@@ -261,6 +261,12 @@ Settings. Tab to a decision and press Enter to confirm it.
 When **Allow once** is available, look under **More options** for matching,
 session or project rules offered by that request.
 
+For questions marked **Choose one to reply**, selecting an option sends it
+immediately. For multi-select questions, choose one or more options, then
+click **Answer**. You can switch between the inbox and chat without losing
+your selections. Unsent choices stay in that window until you reload it or
+the question closes. **Dismiss** closes the question without an answer.
+
 Turn on **Settings → Notifications → Desktop alerts** to choose which events
 notify you. Use **Send test alert** to check delivery without starting a run.
 If all four events are off, only the test can notify you.

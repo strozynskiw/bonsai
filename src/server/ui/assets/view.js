@@ -1,6 +1,7 @@
 // DOM rendering. Every text from the server goes through textContent or the
 // safe markdown renderer; nothing is assigned as HTML.
 import { patchMarkdown } from './markdown.js';
+import { entryKey } from './responses.js';
 
 const DIFF_PREVIEW_LINES = 8;
 const commandOutputLoaders = new WeakMap();
@@ -644,16 +645,31 @@ export function verificationSummary(evidence) {
 
 /** Preserve keyboard focus, expanded rules and multiple-choice selections
  * when another prompt arrives or closes. Never reuse a card across runs. */
-export function renderPending(container, pending, onAnswer, sessionId, runId) {
-  const keys = pending.map(request => `${sessionId}:${runId}:${request.request_id}`);
+export function renderPending(container, pending, onAnswer, sessionId, runId, responses) {
+  const keys = pending.map(request => entryKey(sessionId, request, runId));
   const cards = new Map([...container.children].map(card => [card.dataset.prompt, card]));
   for (const [key, card] of cards) if (!keys.includes(key)) card.remove();
   pending.forEach((request, i) => {
     const key = keys[i];
-    const card = cards.get(key) ?? renderPrompt(request, (prompt, value) => onAnswer(prompt, value, sessionId, runId));
+    const card = cards.get(key) ?? renderPrompt(request, (prompt, value) => onAnswer(prompt, value, sessionId, runId),
+      responses?.get(sessionId, request, runId));
     card.dataset.prompt = key;
     if (card !== container.children[i]) container.insertBefore(card, container.children[i] ?? null);
   });
+}
+
+// Bookmark the focused request before reconciliation. If it disappears,
+// move to the next group, never to a decision inside it.
+export function promptFocus(list, fallback) {
+  const card = document.activeElement?.closest('.prompt');
+  if (!card || card.parentElement !== list) return;
+  const index = [...list.children].indexOf(card);
+  return () => {
+    if (card.isConnected || document.activeElement !== document.body) return;
+    const next = list.children[index] ?? list.lastElementChild;
+    (next ?? fallback).focus({ preventScroll: true });
+    next?.scrollIntoView({ block: 'nearest' });
+  };
 }
 
 const DECISION_LABELS = {
@@ -693,25 +709,39 @@ function oneLine(text) {
 }
 
 /** One interaction card with only the advertised decisions. */
-export function renderPrompt(request, onAnswer) {
+export function renderPrompt(request, onAnswer, response = {}) {
   const card = el('div', 'prompt');
   card.tabIndex = -1;
   card.setAttribute('role', 'group');
   const error = el('div', 'error');
   error.setAttribute('role', 'alert');
   const actions = el('div', 'actions');
+  const status = el('span', 'response-status');
+  status.setAttribute('role', 'status');
   /** @type {HTMLButtonElement[]} */
   const buttons = [];
-  const answer = async (value) => {
-    const enabled = buttons.filter(b => !b.disabled);
-    for (const b of enabled) b.disabled = true;
-    error.textContent = '';
-    try {
-      await onAnswer(request, value);
-    } catch (e) {
-      error.textContent = `Not answered: ${e.code ?? e.message}`;
-      for (const b of enabled) b.disabled = false;
-    }
+  let submit;
+  const sync = () => {
+    const locked = !!response.sending || response.sent;
+    for (const b of buttons) b.disabled = !!locked || (b === submit && !response.picked.size);
+    error.textContent = response.error ?? '';
+    status.textContent = response.sending ? 'Sending…' : response.sent ? 'Sent'
+      : submit ? `${response.picked.size} selected` : '';
+  };
+  const answer = async value => {
+    if (response.sending || response.sent) return;
+    // Disabling a focused button otherwise moves focus to the document.
+    if (card.contains(document.activeElement)) card.focus({ preventScroll: true });
+    response.error = '';
+    // Both surfaces lock immediately. A remounted card waits on the same
+    // operation and can retry a failed reply with the same choices.
+    response.sending = Promise.resolve().then(() => onAnswer(request, value)).then(
+      () => { response.sent = true; },
+      e => { response.error = `Not answered: ${e.code ?? e.message}`; },
+    ).finally(() => { response.sending = null; });
+    sync();
+    await response.sending;
+    sync();
   };
   const button = (label, style, onClick) => {
     const b = /** @type {HTMLButtonElement} */ (el('button', `button ${style}`.trim(), label));
@@ -734,20 +764,19 @@ export function renderPrompt(request, onAnswer) {
     const options = request.options ?? [];
     const list = el('div', 'options');
     if (request.multiple) {
-      const picked = new Set(options.flatMap((o, i) => (o.preselected ? [i] : [])));
-      const submit = button('Answer', 'primary', () => answer({ kind: 'question', choices: [...picked].sort((a, b) => a - b) }));
+      const picked = response.picked ??= new Set(options.flatMap((o, i) => (o.preselected ? [i] : [])));
+      submit = button('Answer', 'primary', () => answer({ kind: 'question', choices: [...picked].sort((a, b) => a - b) }));
       options.forEach((option, index) => {
         const row = button('', 'option', () => {
           if (picked.has(index)) picked.delete(index);
           else picked.add(index);
           row.setAttribute('aria-pressed', String(picked.has(index)));
-          submit.disabled = picked.size === 0;
+          sync();
         });
         row.setAttribute('aria-pressed', String(picked.has(index)));
         row.append(el('span', 'check'), optionText(option));
         list.append(row);
       });
-      submit.disabled = picked.size === 0;
       card.append(list);
       actions.append(submit);
     } else {
@@ -781,7 +810,10 @@ export function renderPrompt(request, onAnswer) {
       actions.append(extra);
     }
   }
+  actions.append(status);
   card.append(actions, error);
+  sync();
+  response.sending?.then(sync);
   return card;
 }
 
@@ -848,7 +880,7 @@ function promptDetail(request) {
       parts.push(`${request.event} · ${request.action_kind}`);
       break;
     case 'question':
-      if (request.multiple) parts.push('pick any');
+      parts.push(request.multiple ? 'Select one or more, then Answer' : 'Choose one to reply');
       break;
     default: {
       const action = toolAction(request.command);

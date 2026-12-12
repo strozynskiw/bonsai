@@ -4,6 +4,8 @@
 // there is no approve-all.
 
 import { el, renderPrompt, sessionTitle, toolAction } from './view.js';
+import { entryKey } from './responses.js';
+export { entryKey };
 
 /** The live stream replaces, rather than adds to, its last polled count.
  * Until the first snapshot, or while disconnected, keep using the list. */
@@ -24,11 +26,6 @@ export function needsInbox(total, local, readOnly) {
  * @typedef {{ runId: string|null, pending: any[] }} Waiting prompts of one loaded session
  * @typedef {{ key: string, sessionId: number, title: string, runId: string|null, request: any, seenAt: number }} Entry
  */
-
-/** Stable identity of one prompt across refreshes. */
-export function entryKey(sessionId, request, runId = null) {
-  return `${sessionId}:${runId ?? ''}:${request.request_id}`;
-}
 
 /** Prompt fetches and answers can finish in either order. Only the current
  * refresh may publish, and a successful answer invalidates older snapshots. */
@@ -175,8 +172,9 @@ export class InboxView {
    * @param {HTMLElement} root
    * @param {{ answer: (entry: Entry, value: any) => Promise<void>, open: (id: number, target: {run_id: string|null, request_id: number}) => void, retry: () => void }} hooks
    */
-  constructor(root, hooks) {
+  constructor(root, hooks, responses) {
     this.root = root;
+    this.responses = responses;
     root.tabIndex = -1;
     this.hooks = hooks;
     const head = el('h2', 'label');
@@ -201,6 +199,13 @@ export class InboxView {
   /** The cards, in order, for [ and ] focus stepping. */
   get cardNodes() {
     return [...this.list.children];
+  }
+
+  /** Rebuild from the shared answers after reading a request in chat. */
+  leave() {
+    if (!this.cards.size) return;
+    this.cards.clear();
+    this.list.replaceChildren();
   }
 
   /** @param {Entry[]} entries @param {{text: string, retry: boolean, busy: boolean}} status @param {number} [now] */
@@ -238,7 +243,8 @@ export class InboxView {
 
   /** @param {Entry} entry */
   #card(entry) {
-    const node = renderPrompt(entry.request, (_request, value) => this.hooks.answer(entry, value));
+    const response = this.responses.get(entry.sessionId, entry.request, entry.runId);
+    const node = renderPrompt(entry.request, (_request, value) => this.hooks.answer(entry, value), response);
     node.classList.add('inbox-card');
     const source = el('div', 'inbox-source');
     const open = el('button', 'inbox-session', `${entry.title} · ${promptKind(entry.request)}`);

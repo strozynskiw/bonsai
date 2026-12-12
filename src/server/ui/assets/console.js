@@ -109,7 +109,7 @@ export function createConsole({
     const pendingKey = JSON.stringify([s?.id, s?.runId, state.readOnly, pending.map(p => p.request_id)]);
     if (pendingKey !== state.pendingKey) {
       state.pendingKey = pendingKey;
-      renderPending(dom.pending, state.readOnly ? [] : pending, answer, s?.id, s?.runId);
+      renderPending(dom.pending, state.readOnly ? [] : pending, answer, s?.id, s?.runId, state.responses);
     }
     dom.statusLine.textContent = s?.status ?? '';
     const running = isRunning(s);

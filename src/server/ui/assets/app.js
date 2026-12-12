@@ -2,6 +2,7 @@
 import { Api, ApiError } from './api.js';
 import { ConversationUpdates } from './chat.js';
 import { InboxState } from './inbox.js';
+import { PromptResponses } from './responses.js';
 import { loadDensity } from './settings.js';
 import { parseRoute } from './route.js';
 import { emptySession } from './store.js';
@@ -81,6 +82,7 @@ const state = {
   readOnly: false,
   /** Drafts stay with their session and never enter browser storage. */
   drafts: new Map(),
+  responses: new PromptResponses(),
   sending: new Set(),
   imageErrors: new Map(),
   retries: new Map(),
