@@ -2570,6 +2570,7 @@ async fn scoped_listing_filters_before_pagination_and_idle_switch_is_safe() {
     assert_eq!(listed["goal_state"], Value::Null);
     assert_eq!(listed["loaded"], json!(false));
     assert_eq!(listed["pending_interactions"], json!(0));
+    assert_eq!(listed["pending_requests"], json!([]));
     // Unknown pricing is null, never the storage sentinel.
     assert_eq!(listed["cost_micros"], Value::Null);
     // The full list names the slot owner.
@@ -2589,6 +2590,7 @@ async fn scoped_listing_filters_before_pagination_and_idle_switch_is_safe() {
         .unwrap();
     assert_eq!(owner["loaded"], json!(true));
     assert_eq!(owner["pending_interactions"], json!(0));
+    assert_eq!(owner["pending_requests"], json!([]));
     let result = h
         .post(
             &format!("/sessions/{second}/resume"),
@@ -3149,6 +3151,11 @@ async fn http_all_interaction_types_are_correlated_and_single_use() {
             .unwrap();
         assert_eq!(row["pending_interactions"], 1);
         assert_eq!(row["pending_questions"], usize::from(n == 5));
+        let kind = if n == 5 { "question" } else { "approval" };
+        assert_eq!(
+            row["pending_requests"],
+            json!([{"run_id":run, "request_id":id, "kind":kind}])
+        );
         let path = format!("/sessions/{}/interactions/{id}/responses", h.f.id);
         let answer = match n {
             4 => json!({"kind":"sandbox","decision":"deny"}),

@@ -73,12 +73,33 @@ impl Landing {
     }
 }
 
+// The session list needs stable targets for alert navigation, but never
+// prompt text, choices, commands or the ability to answer them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum RequestKind {
+    Approval,
+    Question,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct PendingRequest {
+    run_id: Option<String>,
+    request_id: u64,
+    kind: RequestKind,
+}
+
+impl PendingRequest {
+    pub(super) fn is_question(&self) -> bool {
+        self.kind == RequestKind::Question
+    }
+}
+
 /// A loaded session as the session list reports it.
 #[derive(Debug, Clone)]
 pub(crate) struct LoadedAgent {
     pub(crate) id: SessionId,
-    pub(crate) pending: usize,
-    pub(crate) questions: usize,
+    pub(crate) pending: Vec<PendingRequest>,
     pub(crate) autonomy: crate::tool::ApprovalLevel,
     pub(crate) working: bool,
     pub(crate) todos: Option<crate::storage::server_api::TodoProgress>,
@@ -265,32 +286,32 @@ impl AgentPool {
             .collect();
         let mut agents = Vec::with_capacity(controllers.len());
         for (id, controller) in controllers {
-            let (pending, questions, activity, cost_micros) =
+            let (pending, activity, cost_micros) =
                 controller
                     .snapshot()
                     .await
-                    .map_or((0, 0, None, None), |(control, sink)| {
-                        let questions = control
+                    .map_or((Vec::new(), None, None), |(control, sink)| {
+                        let requests = control
                             .pending
                             .iter()
-                            .filter(|request| {
-                                matches!(
+                            .map(|request| PendingRequest {
+                                run_id: control.run_id.clone(),
+                                request_id: super::controller::request_id(request),
+                                kind: if matches!(
                                     request,
                                     crate::interaction::InteractionRequest::Question { .. }
-                                )
+                                ) {
+                                    RequestKind::Question
+                                } else {
+                                    RequestKind::Approval
+                                },
                             })
-                            .count();
-                        (
-                            control.pending.len(),
-                            questions,
-                            sink.activity(),
-                            sink.usage().2,
-                        )
+                            .collect();
+                        (requests, sink.activity(), sink.usage().2)
                     });
             agents.push(LoadedAgent {
                 id,
                 pending,
-                questions,
                 autonomy: controller.autonomy_level().await.unwrap_or_default(),
                 working: controller.is_busy().await,
                 todos: controller.todo_progress().await,

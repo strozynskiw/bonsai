@@ -86,8 +86,10 @@ Settings shows this server's workspace trust and agent limits read-only.
 Trust remains TUI-only; changing the agent limit requires restarting the server
 with `--agents`. Notification event choices (approval, question, done, failed)
 and comfortable/compact density are saved in browser storage. They do not
-change server policy. Desktop alerts still require an explicit browser opt-in
-and fire only while the tab is hidden. There are no credential fields.
+change server policy. Browser notifications require an explicit opt-in and
+fire only while the tab is hidden. The [desktop app](desktop.md#notifications-and-shortcuts)
+manages native notifications separately for each workspace. There are no
+credential fields.
 
 On Unix, foreground text/image prompts and selected plan comments save the
 same ten retained turn checkpoints as the TUI and headless surfaces. They
@@ -183,7 +185,7 @@ correlated to session/run/prompt and consumed once by the engine.
 | POST | `/sessions/{id}/queue` | session `control`; `{request_id,text,goal?,mode?,isolation?,max_autonomy}` → 202 + the queued entry. Requires a fresh session with no conversation, goal or admitted run. Freezes its model selection, first message, optional goal, `mode` (`coding` default or `planning`), `isolation` (`auto` default, `checkout` or `worktree`) and canonical approval limit; at most 100 pending entries per workspace. 409 `queue_conflict` for an existing start or used session; 429 `queue_full` |
 | DELETE | `/sessions/{id}/queue` | session `control`; `{request_id,queue_id}` removes exactly the displayed pending entry, without starting it or deleting its session. 409 `queue_changed` if it already started or was replaced |
 | POST | `/sessions/{id}/queue/release` | session `control`; `{request_id,queue_id,max_autonomy}` confirms a held start at the approval limit shown by the client and replaces its authorization reference with the current token. 409 `autonomy_changed` if the effective policy is now higher; 409 `queue_changed` for a stale entry |
-| GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros` (null when pricing is unknown), `live`, `working`, `run_started_at_ms`, `goal_state`, `provider_id`, `model`, `loaded` (this server has it loaded), `pending_interactions` (prompts waiting on it; 0 unless loaded), `pending_questions` (the question subset, for per-kind notifications), `completion_status` (latest persisted completion-report status, or `null`), `worktree` (`{id,state}` of its unlanded worktree, or `null`) and `landed` (`{outcome,branch}` of its latest landed worktree, `outcome` being `merged`, `kept` or `discarded` and `branch` the kept branch, while it has no unlanded one; otherwise `null`); the response also carries `agents: {limit, loaded}` |
+| GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros` (null when pricing is unknown), `live`, `working`, `run_started_at_ms`, `goal_state`, `provider_id`, `model`, `loaded` (this server has it loaded), `pending_interactions` (prompts waiting on it; 0 unless loaded), `pending_questions` (the question subset), `pending_requests` (see [Mission control metadata](#mission-control-metadata)), `completion_status` (latest persisted completion-report status, or `null`), `worktree` (`{id,state}` of its unlanded worktree, or `null`) and `landed` (`{outcome,branch}` of its latest landed worktree, `outcome` being `merged`, `kept` or `discarded` and `branch` the kept branch, while it has no unlanded one; otherwise `null`); the response also carries `agents: {limit, loaded}` |
 | GET | `/models` | `{default:{provider_id,model}, groups:[{provider_id,label,models}]}`: every model of every connection authorized when the server started, the same list `bonsai acp` offers |
 | GET | `/autonomy` | workspace-wide `read`; `{level, ceiling, levels}`: the legacy default and selectable levels (ask up to the operator's saved level) |
 | POST | `/autonomy` | `{request_id,level}`; workspace-wide `control` token; 403 `above_operator_level` past the ceiling |
@@ -558,6 +560,13 @@ example is the `tool_result` entry in
 [server-contract.json](server-contract.json).
 
 ### Mission control metadata
+
+Each session list entry includes `pending_requests`, an array of
+`{run_id, request_id, kind}` references. The kind is `question` or
+`approval`. The list omits prompt text and answer choices. Use the
+session, run and request IDs together to match the current snapshot
+before focusing a prompt. Ignore references without an active run.
+Unloaded sessions and sessions without pending prompts return `[]`.
 
 Session-list entries also include `goal_objective` (up to 512 characters, or
 null), `todos: {total, completed, in_progress, cancelled}`, `activity` (up to

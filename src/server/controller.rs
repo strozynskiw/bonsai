@@ -1649,7 +1649,7 @@ async fn deny_pending(loaded: &Loaded) {
     }
 }
 
-fn request_id(request: &InteractionRequest) -> u64 {
+pub(super) fn request_id(request: &InteractionRequest) -> u64 {
     match request {
         InteractionRequest::Permission { request_id, .. }
         | InteractionRequest::SandboxEscalation { request_id, .. }

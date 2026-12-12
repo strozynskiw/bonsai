@@ -1395,8 +1395,14 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
         let (worktrees, landed) = worktrees(api, &listed).await?;
         let items: Vec<_> = listed
             .iter()
-            .map(|session| match summaries.get(session) {
-                Some(s) => json!({
+            .map(|session| {
+                let Some(s) = summaries.get(session) else {
+                    return json!({"id": session});
+                };
+                let pending = loaded.get(session)
+                    .map(|agent| agent.pending.as_slice())
+                    .unwrap_or_default();
+                json!({
                     "id": session,
                     "title": s.title,
                     "forked_from": s.forked_from.filter(|parent| id.token.sessions.is_empty() || id.token.sessions.contains(parent)),
@@ -1416,16 +1422,16 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                     "model": s.model,
                     "model_choice": super::models::selection_model(&api.0.models, &api.0.catalog, &s.provider_id, &s.model),
                     "loaded": loaded.contains_key(session),
-                    "pending_interactions": loaded.get(session).map_or(0, |agent| agent.pending),
-                    "pending_questions": loaded.get(session).map_or(0, |agent| agent.questions),
+                    "pending_interactions": pending.len(),
+                    "pending_questions": pending.iter().filter(|request| request.is_question()).count(),
+                    "pending_requests": pending,
                     "completion_status": s.completion_status,
                     "autonomy": loaded.get(session).map(|agent| agent.autonomy)
                         .or(s.approval_level).unwrap_or(api.0.autonomy.level()).min(ceiling).label(),
                     "worktree": worktrees.get(session),
                     // Its latest landed worktree, while none is unlanded.
                     "landed": if worktrees.contains_key(session) { None } else { landed.get(session) },
-                }),
-                None => json!({"id": session}),
+                })
             })
             .collect();
         let queue: Vec<_> = api
