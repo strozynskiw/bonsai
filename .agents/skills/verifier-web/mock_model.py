@@ -16,6 +16,8 @@ The last user message picks the behaviour:
   progress showcase  todo progress, a slow update, then resolved work
   ask checks         ask which verification checks to run (multiple choice)
   ask format         ask for a single report format
+  inspect files      read two files, then search the scratch project
+  inspect files slow pause between the read and search batches
   split showcase     replace lines in calc.py for side-by-side review
   edit showcase      create two files for review (patch or separate writes)
   failure showcase   finish a write, then fail; Retry continues without replay
@@ -100,6 +102,25 @@ def plan(payload):
     """Return (chunks, delay_seconds) for one request."""
     messages = payload.get("messages") or []
     user, acted = current_turn(messages)
+    if user.lower() in ("inspect files", "inspect files slow") and has_tool(payload, "read"):
+        start = max(i for i, message in enumerate(messages)
+                    if message.get("role") == "user" and text_of(message.get("content")) == user)
+        used = {call["function"]["name"] for message in messages[start:]
+                for call in message.get("tool_calls") or []}
+        if "grep" in used:
+            return [{"content": "Finished inspecting the scratch project."}], 0
+        if "read" in used:
+            if user.lower().endswith(" slow"):
+                time.sleep(15)
+            calls = [("grep", {"pattern": "def ", "path": "calc.py", "mode": "content"}),
+                     ("glob", {"pattern": "*.py", "path": "."})]
+        else:
+            calls = [("read", {"path": "calc.py"}), ("read", {"path": "README.md"})]
+        return [{"tool_calls": [
+            {"index": i, "id": f"inspect-{time.time_ns()}-{i}", "type": "function",
+             "function": {"name": name, "arguments": json.dumps(args)}}
+            for i, (name, args) in enumerate(calls)
+        ]}], 0
     if user.lower() in ("ask checks", "ask format"):
         if acted:
             return [{"content": "Answer received."}], 0

@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
+const { captureToolDisclosures, renderTranscript, restoreToolDisclosures } = await import(`${dir}/view.js`);
+
+// Model focus loss when a disclosure is moved or replaced in the DOM.
+class Element {
+  constructor(tag) { this.tag = tag; }
+  children = [];
+  dataset = {};
+  classList = { toggle() {} };
+  get firstChild() { return this.children[0] ?? null; }
+  get nextSibling() {
+    const siblings = this.parentElement.children;
+    return siblings[siblings.indexOf(this) + 1] ?? null;
+  }
+  get isConnected() { return document.body.contains(this); }
+  contains(node) { return this === node || this.children.some(child => child.contains(node)); }
+  focus() { if (this.isConnected) document.activeElement = this; }
+  remove() {
+    if (!this.parentElement) return;
+    if (this.contains(document.activeElement)) document.body.focus();
+    const siblings = this.parentElement.children;
+    siblings.splice(siblings.indexOf(this), 1);
+    this.parentElement = null;
+  }
+  insertBefore(child, next) {
+    child.remove();
+    child.parentElement = this;
+    this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, child);
+  }
+  append(...nodes) { for (const node of nodes) this.insertBefore(node, null); }
+  replaceWith(node) { this.parentElement.insertBefore(node, this); this.remove(); }
+  replaceChildren(...nodes) { for (const child of [...this.children]) child.remove(); this.append(...nodes); }
+  querySelector(selector) {
+    return this.children.find(n => selector === '.' + n.className || selector === ':scope > ' + n.tag) ?? null;
+  }
+  querySelectorAll() { return []; }
+}
+globalThis.HTMLDetailsElement = class extends Element { open = false; };
+globalThis.document = {
+  createElement: tag => tag === 'details' ? new HTMLDetailsElement(tag) : new Element(tag),
+  body: new Element('body'),
+};
+const cache = new Map(), transcript = document.body;
+const render = items => renderTranscript(transcript, items, cache);
+const read = key => ({key, id:key, kind:'tool', name:'read', args:JSON.stringify({path:key}),
+  status:'succeeded', version:1, timing:{started_at_ms:42}, output:'<script>inert</script>'});
+const first = read('a'), second = read('b');
+const grep = {...read('c'), name:'grep', args:'{"pattern":"def ","path":"calc.py"}',
+  content:{type:'context', provenance:{type:'untrusted',source:'source label'},content:'<script>inert</script>'}};
+const glob = {...read('d'), name:'glob', args:'{"pattern":"*.py","path":"."}'};
+render([first]);
+const original = transcript.firstChild;
+original.open = true;
+original.firstChild.focus();
+render([first, {...second, status:'running'}]);
+const group = transcript.firstChild;
+assert.ok(group.open && original.open);
+assert.equal(document.activeElement, original.firstChild);
+assert.equal(group.firstChild.firstChild.textContent, 'Reading 2 files…');
+const items = [first, {...second, version:2}, grep, glob];
+render(items);
+assert.equal(transcript.firstChild, group);
+assert.equal(document.activeElement, original.firstChild);
+assert.deepEqual(group.firstChild.children.map(n => n.textContent), ['Read 2 files, searched 2 patterns', 'Untrusted']);
+const search = cache.get('c').node;
+assert.equal(search.dataset.trust, 'untrusted');
+assert.equal(search.firstChild.children[1].textContent, '"def " in calc.py');
+assert.equal(search.children[1].textContent, 'source label');
+assert.equal(search.children.at(-1).textContent, '<script>inert</script>');
+assert.equal(cache.get('d').node.firstChild.children[1].textContent, '"*.py"');
+search.open = true;
+search.firstChild.focus();
+render([read('older'), ...items]);
+assert.equal(document.activeElement, search.firstChild);
+assert.ok(transcript.firstChild.open && search.open);
+for (const status of ['interrupted','skipped','failed']) {
+  render([first, {...second, status, version:status}, grep, glob]);
+  assert.equal(transcript.children.length, 3);
+  assert.equal(transcript.children[1].firstChild.children.at(-1).textContent.toLowerCase(), status);
+  assert.equal(document.activeElement, search.firstChild);
+  assert.ok(transcript.children[2].open && search.open);
+}
+render(items);
+const snapshot = items.map(t => ({...t,key:'new-' + t.key}));
+function reconnect(before, after) {
+  const saved = captureToolDisclosures(before, cache);
+  transcript.replaceChildren();
+  cache.clear();
+  render(after);
+  restoreToolDisclosures(after, cache, saved);
+}
+reconnect(items, snapshot);
+assert.ok(transcript.firstChild.open && cache.get('new-c').node.open);
+assert.equal(document.activeElement, cache.get('new-c').node.firstChild);
+transcript.firstChild.open = false;
+transcript.firstChild.firstChild.focus();
+reconnect(snapshot, items);
+assert.equal(document.activeElement, transcript.firstChild.firstChild);
+assert.ok(!transcript.firstChild.open && cache.get('c').node.open);
+render([...items, read('another')]);
+assert.equal(transcript.firstChild.open, false, 'a new result cannot reopen a collapsed group');
+transcript.firstChild.open = true;
+cache.get('c').node.firstChild.focus();
+const revised = {...grep, version:2};
+render([first, second, revised, glob]);
+assert.equal(document.activeElement, cache.get('c').node.firstChild);
+assert.ok(cache.get('c').node.open);
+const interrupted = {...revised, version:3, status:'interrupted'};
+render([first, second, interrupted, glob]);
+assert.equal(transcript.children.length, 3);
+assert.equal(document.activeElement, cache.get('c').node.firstChild);
+assert.equal(document.activeElement.children.at(-1).textContent, 'Interrupted · Untrusted');

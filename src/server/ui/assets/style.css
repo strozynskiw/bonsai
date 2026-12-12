@@ -273,9 +273,9 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .transcript > .item.latest-turn { content-visibility: visible; }
 .item .who { font-size: var(--type-meta); font-weight: 500; color: var(--meta); margin-bottom: 4px; }
 .item.user:not(:first-child) { border-top: 1px solid var(--hairline); padding-top: 24px; margin-top: 12px; }
-.transcript .item:is(.reasoning, .tool, .reads, .answered) + .item:not(.user),
-.transcript .item + .item:is(.reasoning, .tool, .reads, .answered) { margin-top: -12px; }
-:root[data-density="compact"] .transcript .item:not(.user) { margin-top: 0; }
+.transcript > .item:is(.reasoning, .tool, .answered) + .item:not(.user),
+.transcript > .item + .item:is(.reasoning, .tool, .answered) { margin-top: -12px; }
+:root[data-density="compact"] .transcript > .item:not(.user) { margin-top: 0; }
 .item.user .body { font-size: var(--type-body); white-space: pre-wrap; font-weight: 500; color: var(--text); line-height: 1.65; }
 .item.assistant .body { color: var(--text); font-size: var(--type-body); line-height: 1.65; }
 .item { min-width: 0; }
@@ -332,7 +332,7 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .activity-intro { display: flex; gap: 12px; align-items: baseline; margin: 8px 0; color: var(--muted); font-size: var(--type-small); }
 .activity-intro p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .task-id { flex: none; color: var(--meta); }
-.activity-note { color: var(--meta); font-size: var(--type-meta); margin: 8px 0; }
+.activity-note { color: var(--meta); font-size: var(--type-meta); margin: 8px 0; overflow-wrap: anywhere; }
 .activity-card pre { max-height: none; overflow-y: visible; border: 0; border-radius: 0; background: transparent; padding: 4px 0; overflow-wrap: anywhere; }
 .activity-card .context-content { color: var(--muted); }
 .inspection-controls { display: flex; gap: 12px; align-items: center; justify-content: space-between; border-top: 1px solid var(--hairline); padding-top: 8px; }
@@ -343,8 +343,8 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .activity-wait > :last-child { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .activity-label { flex: none; font-size: var(--type-meta); }
 @media (max-width: 640px) {
-  .activity-card > summary { min-height: 44px; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
-  .activity-card > summary .subject { flex-basis: calc(100% - 24px); order: 1; padding-left: 16px; }
+  .transcript > .activity-card > summary { min-height: 44px; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+  .transcript > .activity-card > summary .subject { flex-basis: calc(100% - 24px); order: 1; padding-left: 16px; }
   .activity-intro { display: block; }
   .activity-intro p { margin-top: 6px; }
   .inspection-controls { align-items: flex-start; }
@@ -424,8 +424,16 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .prompt .option-label { color: var(--text); }
 .prompt .option-desc { color: var(--meta); font-size: var(--type-small); }
 .answered { color: var(--meta); font-size: var(--type-meta); }
-.reads > summary { font-size: var(--type-small); }
-.reads-list { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 0 14px; }
+.reads summary { min-height: 32px; align-items: center; }
+.reads > summary .tool-state { color: var(--attention); }
+.reads-list { margin: 4px 0 0 4px; padding-left: 12px; border-left: 1px solid var(--hairline); }
+.reads-list .activity-card { border: 0; padding: 0; }
+.reads-list summary .name { min-width: 5ch; font-family: var(--mono); }
+.reads-list .tool[open] { padding-bottom: 8px; }
+.tool[open]:not(.command) > summary .subject { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
+@media (max-width: 760px) {
+  .reads summary { min-height: 44px; }
+}
 .link-bar { padding: 3px var(--inset); font-size: var(--type-meta); color: var(--attention); background: var(--surface); border-bottom: 1px solid var(--hairline); }
 .link-bar.reconnecting::before { content: ''; display: inline-block; vertical-align: middle; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 8px; }
 .link-bar.updated { background: var(--surface-active); color: var(--muted); }

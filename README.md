@@ -289,6 +289,11 @@ the top. You can also use **Show earlier messages** or retry a failed page
 there. New replies wait below while you read. Select **Jump to latest** to
 follow the conversation again.
 
+Open a summary such as **Read 2 files, searched 2 patterns** to see each
+file and search. Select a row to inspect its output. **Untrusted** marks
+external content, and opening that row shows its source. Failed, skipped
+and interrupted calls appear separately.
+
 To stop a run, select **Stop**, press **⌘.** on macOS or **Ctrl+.** on
 Linux, or choose **Stop the run** in the command palette. If a file change
 is in progress, choose **Stop run** to confirm or press **Esc** to keep

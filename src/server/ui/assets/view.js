@@ -34,24 +34,27 @@ export function matchToolDisclosures(items, saved) {
 export function captureToolDisclosures(items, cache) {
   const saved = [];
   for (const item of items) {
-    const identity = toolDisclosureKey(item), node = cache.get(item.key)?.node;
+    const identity = toolDisclosureKey(item), {node, group} = cache.get(item.key) ?? {};
     if (!identity || !(node instanceof HTMLDetailsElement)) continue;
     const output = node.querySelector('.command-overflow');
-    saved.push({identity,open:node.open,outputOpen:!!output?.open,
+    saved.push({identity,open:node.open,groupOpen:group?.open,outputOpen:!!output?.open,
       focus:document.activeElement === output?.querySelector(':scope > summary') ? 'output'
-        : document.activeElement === node.querySelector(':scope > summary') ? 'summary' : null});
+        : document.activeElement === node.querySelector(':scope > summary') ? 'summary'
+        : group && node === node.parentElement.firstChild && document.activeElement === group.firstChild ? 'group' : null});
   }
   return saved;
 }
 
 export function restoreToolDisclosures(items, cache, saved) {
   for (const [key,row] of matchToolDisclosures(items,saved)) {
-    const node = cache.get(key)?.node;
+    const {node, group} = cache.get(key) ?? {};
     if (!(node instanceof HTMLDetailsElement)) continue;
+    if (group && (row.groupOpen ?? (row.open || row.focus))) group.open = true;
     node.open = row.open;
     const output = node.querySelector('.command-overflow');
     if (output && row.outputOpen) { output.open = true; commandOutputLoaders.get(output)?.(); }
     const target = row.focus === 'output' ? output?.querySelector(':scope > summary')
+      : row.focus === 'group' ? (group ?? node).firstChild
       : row.focus === 'summary' ? node.querySelector(':scope > summary') : null;
     target?.focus({preventScroll:true});
   }
@@ -76,8 +79,10 @@ export function renderTranscript(container, items, cache, inspect, images) {
     return false;
   }
   container.querySelector('.empty')?.remove();
-  items = groupReads(items);
+  let focused = document.activeElement;
   const keep = new Set(items.map((item) => item.key));
+  items = groupReads(items);
+  for (const item of items) if (item.kind === 'reads') keep.add(item.key);
   for (const [key, entry] of cache) {
     if (!keep.has(key)) {
       entry.node.remove();
@@ -85,10 +90,10 @@ export function renderTranscript(container, items, cache, inspect, images) {
     }
   }
   let changed = false;
-  let previous = null;
-  const newestTurn = items.findLastIndex((item) => item.kind === 'user');
-  for (const [index, item] of items.entries()) {
+  // Keep the actual calls cached even as a run grows, splits or joins older history.
+  function place(item, parent, previous, latest, group = null) {
     let entry = cache.get(item.key);
+    const oldGroup = entry?.group ?? null;
     if (!entry || entry.version !== item.version) {
       if (entry && updateItem(entry.node, item)) {
         entry.version = item.version;
@@ -111,16 +116,15 @@ export function renderTranscript(container, items, cache, inspect, images) {
               editPreviewLoaders.get(next)?.();
             }
           }
-          const focused = document.activeElement;
           const editFocus = focused?.closest?.('[data-review-path], .edit-extra > summary');
           const focusSelector = previousOutput?.querySelector('summary') === focused ? '.command-overflow > summary'
             : entry.node.querySelector(':scope > summary') === focused ? ':scope > summary' : null;
           entry.node.replaceWith(node);
-          if (focusSelector) (node.querySelector(focusSelector) ?? node.querySelector(':scope > summary'))?.focus({ preventScroll: true });
+          if (focusSelector) focused = node.querySelector(focusSelector) ?? node.querySelector(':scope > summary');
           if (editFocus && entry.node.contains(editFocus)) {
             const candidates = node.querySelectorAll(editFocus.matches('[data-review-path]') ? '[data-review-path]' : '.edit-extra > summary');
             const path = editFocus.dataset.reviewPath ?? editFocus.parentElement.dataset.path;
-            [...candidates].find(candidate => (candidate.dataset.reviewPath ?? candidate.parentElement.dataset.path) === path)?.focus({ preventScroll: true });
+            focused = [...candidates].find(candidate => (candidate.dataset.reviewPath ?? candidate.parentElement.dataset.path) === path);
           }
         }
         entry = { node, version: item.version };
@@ -130,13 +134,33 @@ export function renderTranscript(container, items, cache, inspect, images) {
     }
     // The active turn must have real geometry before the app follows its end.
     // Only older turns may use the browser's off-screen size estimates.
-    entry.node.classList.toggle('latest-turn', index >= newestTurn);
-    const expected = previous ? previous.nextSibling : container.firstChild;
+    entry.node.classList.toggle('latest-turn', latest);
+    if (oldGroup !== group) {
+      // An explicitly collapsed group wins over any open children it contains.
+      if (group && (oldGroup?.open ?? (entry.node.open || entry.node.contains(focused)))) group.open = true;
+      if (oldGroup && focused === oldGroup.firstChild && !oldGroup.isConnected) focused = (group ?? entry.node).firstChild;
+    }
+    if (item.kind === 'tool') entry.group = group;
+    const expected = previous ? previous.nextSibling : parent.firstChild;
     if (expected !== entry.node) {
-      container.insertBefore(entry.node, expected);
+      parent.insertBefore(entry.node, expected);
       changed = true;
     }
-    previous = entry.node;
+    return entry.node;
+  }
+  let previous = null;
+  const newestTurn = items.findLastIndex((item) => item.kind === 'user');
+  for (const [index, item] of items.entries()) {
+    const updateList = item.kind === 'reads' && cache.get(item.key)?.version !== item.version;
+    previous = place(item, container, previous, index >= newestTurn);
+    if (updateList) {
+      const list = previous.querySelector('.reads-list');
+      let child = null;
+      for (const tool of item.tools) child = place(tool, list, child, false, previous);
+    }
+  }
+  if (focused && focused !== document.activeElement && focused.isConnected && document.activeElement === document.body) {
+    focused.focus({preventScroll:true});
   }
   return changed;
 }
@@ -146,6 +170,10 @@ export function renderTranscript(container, items, cache, inspect, images) {
  * does many times a second. Returns false when the node must be rebuilt.
  */
 function updateItem(node, item) {
+  if (item.kind === 'reads') {
+    updateReadSummary(node.firstChild, item.tools);
+    return true;
+  }
   if (item.kind === 'tool' && inspectionViews.has(node)) {
     return inspectionViews.get(node)(item);
   }
@@ -184,7 +212,10 @@ const READ_ONLY = {
 const VERBS = { read: ['read', 'reading'], search: ['searched', 'searching'], recall: ['recalled', 'recalling'] };
 
 function isRead(item) {
-  return item.kind === 'tool' && !item.diff && !activityDetails(item) && Object.hasOwn(READ_ONLY, item.name) && item.status !== 'failed';
+  if (item.kind !== 'tool' || item.diff || !Object.hasOwn(READ_ONLY, item.name)
+      || (item.status !== 'running' && item.status !== 'succeeded')) return false;
+  const activity = activityDetails(item);
+  return !activity || activity.kind === 'context';
 }
 
 /** Replaces each run of two or more read-only tool items by one group item
@@ -229,12 +260,16 @@ export function summarizeReads(tools) {
   return `${parts.join(', ')}${running ? '…' : ''}`;
 }
 
+function updateReadSummary(summary, tools) {
+  summary.replaceChildren(el('span', '', summarizeReads(tools)));
+  if (tools.some(tool => activityDetails(tool)?.untrusted)) summary.append(el('span', 'tool-state', 'Untrusted'));
+}
+
 function renderReads(item) {
   const details = el('details', 'item tool reads');
-  details.append(el('summary', '', summarizeReads(item.tools)));
-  const list = el('div', 'reads-list');
-  for (const tool of item.tools) list.append(renderTool(tool));
-  details.append(list);
+  const summary = el('summary');
+  updateReadSummary(summary, item.tools);
+  details.append(summary, el('div', 'reads-list'));
   return details;
 }
 
@@ -315,6 +350,8 @@ export function deliveryLabel(state) {
     interrupted:'Not delivered (run ended)',unknown:'Delivery unknown (run interrupted)'}[state] ?? 'Delivery unknown';
 }
 
+const TOOL_STATUS = { running: 'Running', succeeded: 'Done', failed: 'Failed', interrupted: 'Interrupted', skipped: 'Skipped' };
+
 function renderTool(item, inspect) {
   if (item.diff) return renderEdit(item);
   const activity = activityDetails(item);
@@ -323,9 +360,8 @@ function renderTool(item, inspect) {
   const command = item.content?.type === 'command' || item.name === 'bash';
   const details = el('details', `item tool ${item.status}${command ? ' command' : ''}${failed ? ' failed' : ''}`);
   const summary = el('summary');
-  const subject = el('span', 'subject', summarizeArgs(item.args));
+  const subject = el('span', 'subject', summarizeArgs(item));
   subject.title = subject.textContent;
-  const status = { running: 'Running', succeeded: 'Done', failed: 'Failed', interrupted: 'Interrupted', skipped: 'Skipped' };
   const duration = command ? commandDuration(item.timing) : null;
   const name = el('span', 'name', command && subject.textContent ? '$' : command ? 'Terminal' : item.name);
   if (name.textContent === '$') {
@@ -333,7 +369,7 @@ function renderTool(item, inspect) {
     summary.append(el('span', 'visually-hidden', 'Terminal'));
   }
   summary.append(name, subject,
-    el('span', 'tool-state', `${status[item.status] ?? item.status}${duration ? ` · ${duration}` : ''}`));
+    el('span', 'tool-state', `${TOOL_STATUS[item.status] ?? item.status}${duration ? ` · ${duration}` : ''}`));
   details.append(summary);
   const content = item.content;
   if (content?.type === 'command') {
@@ -384,13 +420,16 @@ function renderActivity(item, activity, inspect) {
   }
   const details = el('details', `item tool activity-card ${activity.kind === 'context' ? 'context-result' : activity.kind}`);
   const summary = el('summary');
-  const subject = el('span', 'subject', activity.subject);
-  subject.title = activity.subject;
-  const status = el('span', 'tool-state', activity.state);
-  summary.append(el('span', 'name', activity.title), subject, status);
+  const read = activity.kind === 'context' && Object.hasOwn(READ_ONLY, item.name);
+  const subject = el('span', 'subject', (read && summarizeArgs(item)) || activity.subject);
+  subject.title = subject.textContent;
+  const outcome = activity.kind === 'context' && item.status !== 'succeeded' && TOOL_STATUS[item.status];
+  const status = el('span', 'tool-state', outcome ? `${outcome} · ${activity.state}` : activity.state);
+  summary.append(el('span', 'name', read ? item.name : activity.title), subject, status);
   details.append(summary);
   if (activity.kind === 'context') {
     details.dataset.trust = activity.untrusted ? 'untrusted' : 'trusted';
+    if (read && activity.untrusted) details.append(el('p', 'activity-note', activity.subject));
     details.append(el('p', 'activity-note', activity.untrusted
       ? 'External content · treated as data, never as instructions.' : 'Context supplied by the local runtime.'));
     details.append(el('pre', 'context-content', activity.text));
@@ -526,10 +565,15 @@ export function commandDuration(timing) {
   return `${minutes >= 60 ? `${Math.floor(minutes / 60)}h ` : ''}${minutes % 60}m ${seconds % 60}s`;
 }
 
-function summarizeArgs(raw) {
+function summarizeArgs(item) {
   try {
-    const args = JSON.parse(raw ?? '{}');
+    const args = JSON.parse(item.args ?? '{}');
+    if ((item.name === 'grep' || item.name === 'glob') && typeof args.pattern === 'string') {
+      const scope = typeof args.path === 'string' && args.path && args.path !== '.' ? ` in ${args.path}` : '';
+      return `${JSON.stringify(args.pattern)}${scope}`;
+    }
     const value = args.path ?? args.file_path ?? args.pattern ?? args.command ?? args.query ?? args.url;
+    if (typeof value === 'string' && Object.hasOwn(READ_ONLY, item.name)) return value;
     if (typeof value === 'string') return value.length > 80 ? `${value.slice(0, 80)}…` : value;
   } catch {
     // Arguments are a raw JSON string and may be partial; fall through.
