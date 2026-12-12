@@ -13,7 +13,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     dom.review.hidden = !(state.reviewing && s && !state.settings && !state.library);
     dom.plan.hidden = !(state.planning && s && !state.settings && !state.library);
     renderPlanLink(s);
-    if (state.reviewing && s && !state.settings && !state.library) review.render(s, sessionTitle(summary ?? { id: s.id }), summary, { locked });
+    if (state.reviewing && s && !state.settings && !state.library) review.render(s, sessionTitle(summary ?? { id: s.id }), summary, { locked: locked || state.readOnly });
     if (state.planning && s && !state.settings && !state.library) {
       planView.render(s, sessionTitle(summary ?? { id: s.id }), { mode: s.mode, running: isRunning(s), readOnly: state.readOnly || locked, drafting: s.drafting, savedPlans: state.savedPlans, libraryError: state.savedPlansError });
     }
@@ -38,16 +38,17 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
   }
 
   const review = new ReviewView(dom.review, {
-    send: async (text) => {
-      const s = state.session;
-      if (!s || state.readOnly || rewindBlocked(s.id)) throw new Error('read_only');
-      await state.api.message(s.id, text);
+    send: async (text, id) => {
+      if (state.session?.id !== id) throw new Error('Session changed');
+      if (!(await ensureLive())) throw new Error('Open the session in chat to resume it');
+      if (state.session?.id !== id || rewindBlocked(id)) throw new Error('Session changed');
+      await state.api.message(id, text);
     },
     // A fresh agent on the same model; it starts now or waits its turn on
     // Mission control like any other new agent.
-    handoff: async (comments) => {
+    handoff: async (comments, id) => {
       const s = state.session;
-      if (!s) return false;
+      if (!s || s.id !== id || state.readOnly || rewindBlocked(s.id)) return false;
       const summary = state.sessions.find((x) => x.id === s.id);
       const title = sessionTitle(summary ?? { id: s.id });
       const selection = sessionSelection(summary);

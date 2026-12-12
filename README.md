@@ -281,6 +281,27 @@ static images, 5 MiB each and 10 MiB per message. Click a sent thumbnail to
 open the original. Unsent attachments stay with their chat while you switch
 sessions; closing or reloading the page clears unsent drafts.
 
+### Reviewing changes
+
+Open **Review changes** in a completed run or **Open diff** on an edit.
+On a narrow screen, switch between **Files**, **Diff** and **Comments**
+in the Review header. The Comments panel also contains the completion
+report and, for an isolated worktree, the merge controls.
+
+Select a line in the diff and choose **Ask** for a question, **Fix** to
+request a change, or **Note** for a private reminder. **⌘Enter** on macOS
+or **Ctrl+Enter** on Linux saves the comment locally. **Esc** in the
+editor cancels the edit. Switch files or sessions freely and use
+**Continue editing** in Comments to return to unfinished text. Save it
+before reloading or closing the window.
+
+Use **Send now** for one question or fix, **Send … open comments** for
+a single follow-up, or **New agent** to hand the review to another agent.
+Notes and unfinished edits stay local. You can edit or delete a saved
+comment until you send it.
+
+### Forking and rewinding sessions
+
 To explore another approach, choose **Fork…** in the chat context or
 **Review**, or search for **Fork session** in the command palette. Pick a
 message and click **Create fork**. The new chat keeps everything before that
