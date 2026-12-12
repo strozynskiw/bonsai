@@ -32,6 +32,16 @@ alive() { [[ -f "$1" ]] && kill -0 "$(cat "$1")" 2>/dev/null; }
 stop_pid() {
   local file="$1"
   if alive "$file"; then
+    # The desktop app owns a child server. A signal to the GUI alone can
+    # leave that server holding the workspace lock during the next launch.
+    if [[ "$file" == */desktop.pid ]]; then
+      local child
+      child="$(pgrep -P "$(cat "$file")" -x bonsai 2>/dev/null | head -1 || true)"
+      if [[ -n "$child" ]]; then
+        printf '%s\n' "$child" > "${file%/*}/sidecar.pid"
+        stop_pid "${file%/*}/sidecar.pid"
+      fi
+    fi
     kill -INT "$(cat "$file")" 2>/dev/null || true
     for _ in $(seq 1 50); do alive "$file" || break; sleep 0.1; done
     alive "$file" && kill -9 "$(cat "$file")" 2>/dev/null || true
@@ -145,7 +155,7 @@ cmd_start() {
     esac
     shift
   done
-  if [[ -d "$CURRENT" ]] && alive "$(run_dir)/web.pid"; then
+  if [[ -d "$CURRENT" ]] && { alive "$(run_dir)/web.pid" || alive "$(run_dir)/desktop.pid"; }; then
     die "a run is active; web.sh stop first"
   fi
   if (( build )); then
@@ -202,6 +212,7 @@ TOML
 
 cmd_restart() {
   local root; root="$(run_dir)"
+  stop_pid "$root/desktop.pid"
   stop_pid "$root/web.pid"
   alive "$root/mock.pid" || start_mock "$root"
   launch_server "$root"
@@ -219,6 +230,7 @@ cmd_stop() {
 cmd_status() {
   local root; root="$(run_dir)"
   echo "run:   $root"
+  echo "app:   $(alive "$root/desktop.pid" && echo running || echo stopped)"
   echo "web:   $(alive "$root/web.pid" && echo running || echo stopped)"
   echo "mock:  $(alive "$root/mock.pid" && echo running || echo stopped)"
   git -C "$root/project" status --short | sed 's/^/       /'
@@ -228,7 +240,9 @@ cmd_api() {
   local root method path body base token_file header
   root="$(run_dir)"
   method="${1:?METHOD}"; path="${2:?PATH}"; body="${3:-}"
-  local line; line="$(grep -m1 'Experimental server' "$root/web.log")" || die "server not ready"
+  local line log="$root/web.log"
+  if alive "$root/desktop.pid"; then log="$root/desktop.log"; fi
+  line="$(grep -m1 'Experimental server' "$log")" || die "server not ready"
   base="$(sed -E 's/.*(http:[^;]*);.*/\1/' <<< "$line")/api/experimental/v0"
   token_file="$(sed -E 's/.* in (.*)$/\1/' <<< "$line")"
   header="$(mktemp "$root/tmp/auth.XXXXXX")"
@@ -251,13 +265,28 @@ cmd_desktop() {
   fi
   local app="$REPO/desktop/target/debug/bonsai-desktop"
   [[ -x "$app" ]] || die "missing $app"
+  # Only one server may own the scratch checkout. Hand it off before
+  # launching the app and read the new server's credentials in cmd_api.
   stop_pid "$root/desktop.pid"
+  stop_pid "$root/web.pid"
+  : > "$root/desktop.log"
   env_args "$root"
+  # Preserve only the Linux desktop sockets required by GTK and D-Bus.
+  if [[ "$(uname -s)" == Linux ]]; then
+    local name
+    for name in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XAUTHORITY DBUS_SESSION_BUS_ADDRESS; do
+      if [[ -n "${!name:-}" ]]; then ENV_ARGS+=("$name=${!name}"); fi
+    done
+  fi
   (cd "$root/project" && exec env -i "${ENV_ARGS[@]}" BONSAI_BIN="$(cat "$root/binary")" \
      "$app" "$root/project" >> "$root/desktop.log" 2>&1 < /dev/null) &
   echo $! > "$root/desktop.pid"
-  sleep 2
-  alive "$root/desktop.pid" || { tail -20 "$root/desktop.log" >&2; die "desktop app exited"; }
+  for _ in $(seq 1 300); do
+    grep -q 'Experimental server' "$root/desktop.log" && break
+    alive "$root/desktop.pid" || die "desktop app exited; see $root/desktop.log"
+    sleep 0.1
+  done
+  grep -q 'Experimental server' "$root/desktop.log" || die "desktop server not ready; see $root/desktop.log"
   echo "desktop app running (log: $root/desktop.log); drive it with computer use"
 }
 

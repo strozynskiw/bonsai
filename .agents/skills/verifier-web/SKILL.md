@@ -153,6 +153,9 @@ web UI. It starts its own `bonsai serve` per window through `BONSAI_BIN`.
 - UI logic is the same as in the browser, so verify most things in the
   browser pane and keep the desktop pass for native behaviour: windows, the
   folder dialog, notifications, the updater prompt.
+- Only one server can own the scratch checkout. `web.sh desktop` stops the
+  browser server and connects `web.sh api` to the app's server. Use
+  `web.sh restart` to return to the browser. Switching stops active runs.
 - The app's log is `desktop.log` in the run. `web.sh stop` closes the app.
 - Outside the skill, `scripts/desktop.sh dev` (= `cargo run -- ui`) is the
   developer loop, and `scripts/desktop.sh install [--from-ci]` installs the
