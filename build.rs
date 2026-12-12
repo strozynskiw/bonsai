@@ -61,12 +61,13 @@ fn main() -> Result<()> {
         } else {
             (original, BTreeSet::new())
         };
-        // One Zopfli pass keeps the embedded bundle small without slowing
-        // down repeated UI builds with the default fifteen passes.
+        // Three passes keep the UI within the embedded size budget while
+        // avoiding the cost of the default fifteen on every UI rebuild.
         let mut compressed = Vec::new();
         zopfli::compress(
             zopfli::Options {
-                iteration_count: NonZeroU64::MIN,
+                iteration_count: NonZeroU64::new(3)
+                    .context("Zopfli needs a positive pass count")?,
                 ..Default::default()
             },
             zopfli::Format::Gzip,
