@@ -23,7 +23,9 @@ expect "mock model is filtered" "OpenAI Compatible · mock-model"
 tui_keys Enter
 expect_meta "isolated model selected" "Coding · mock-model"
 tui_keys "Seed delivery history" Enter
-expect "seed turn completes" "deterministic request-1 complete"
+expect "seed reply appears" "deterministic request-1 complete"
+# The reply can render before the turn settles. A busy /quit opens a prompt.
+expect_meta "seed turn returns to idle" "● Coding · mock-model"
 tui_quit || e2e_done
 
 target_id="$(python3 - "$E2E_BONSAI_HOME/bonsai.db" <<'PY'
@@ -50,7 +52,8 @@ expect "received follow-up keeps its label" "you · Delivered"
 expect "unsent follow-up stays visible" "Not delivered (run ended)"
 expect "uncertain receipt stays explicit" "Delivery unknown (run interrupted)"
 tui_keys "Continue the saved conversation" Enter
-expect "new explicit input completes" "deterministic request-2 complete"
+expect "new explicit reply appears" "deterministic request-2 complete"
+expect_meta "resumed turn returns to idle" "● Coding · mock-model"
 tui_quit || e2e_done
 if python3 - "$provider_requests" <<'PY'
 import json
