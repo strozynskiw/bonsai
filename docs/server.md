@@ -173,6 +173,7 @@ correlated to session/run/prompt and consumed once by the engine.
 | Method | Relative path | Body / behavior |
 | --- | --- | --- |
 | GET | `/sessions/{id}/checkpoints` | Unix; session `read`; up to ten newest `{id,prompt,transcript_position,code_state}` summaries plus `{session_id,revision,ready,reason}`. Never loads an agent or decodes context/file payloads. An unloaded session has `revision:null`, `ready:false`, `reason:"resume_required"`; a running foreground/child process, active goal lease or pending interaction gives `session_busy`; failed persistence gives `recovery_required`. `code_state` is `resume_required`, `pending_journal`, `different_worktree` or `check_on_restore`. The last is provisional: actual file postimages, saved trust and journal coverage are checked on restore |
+| POST | `/sessions/{id}/fork` | Unix, workspace `control`. Send `{request_id,checkpoint_id,revision}` to create an isolated session before the selected message. Returns `{state:"forked",session_id,parent_id,checkpoint_id}`. |
 | POST | `/sessions/{id}/rewind` | Unix; session `control`; `{request_id,checkpoint_id,revision,mode:"code"\|"conversation"\|"both"}` → `{session_id,checkpoint_id,mode,state:"rewound"}`. Requires an idle loaded owner and the exact opaque revision from the listing. Refuses queued starts, active work/children/prompts, stale selections, missing checkpoints, and overlapping edits. Code restoration requires the operator's currently saved workspace trust. Successful duplicates return the original receipt even after unload; they never execute another restore |
 | GET | `/about` | workspace-wide `read` only; `{version, api_version, workspace:{name,path,trust,session_count,last_activity_ms}, limits:{agents,loaded,daily_cost_micros,idle_policy}}`. Trust is `trusted` or `restricted`, read from the persisted workspace-trust namespace. `daily_cost_micros: null` means no global daily cap; `idle_policy: "on_demand"` means idle agents make room when a slot is needed. This is read-only and never loads an agent; it reports only the canonical workspace, not other projects in the database. Session-scoped tokens cannot read it |
 | GET | `/plans?offset=0&limit=50` | workspace-wide `read`; canonical-workspace saved plan summaries, newest first; limit 1–100; `{plans:[{id,title,branch,source_session_id,status,execution_session_id,saved_at_ms,updated_at_ms,section_count,task_count}],next_offset}`. `status` is `draft` or `started`; `next_offset` is `null` at the end |
@@ -318,6 +319,21 @@ to replayed conversation history. Retrying an uncertain HTTP response uses its
 original request ID; a newly acknowledged Send uses a new one.
 
 ### Recovery
+
+A conversation fork requires an idle loaded parent and the current checkpoint
+revision. It copies the earlier transcript, its image references and bytes,
+and the saved model context with stable message IDs. It shares the provider
+cache-routing key. Providers decide whether a prefix is a cache hit.
+The child starts unloaded in coding mode with Ask approval, fresh usage and
+no inherited goals, read evidence or pending actions. No prompt runs.
+Session listings include `forked_from` when the parent is visible to the caller.
+
+The child has its own managed Git worktree based on the current checkout.
+The checkpoint selects history only. Unmerged changes in other worktrees
+stay separate. Saved workspace trust is required and `worktree_unavailable`
+refuses the fork if isolation fails. The child, worktree link and receipt
+commit together. Retry a lost response with the identical request ID and
+body, including after unloading the parent.
 
 Checkpoint rewind is an explicit idle operation. `conversation` drops the
 selected prompt and later conversation while preserving files; `code` restores

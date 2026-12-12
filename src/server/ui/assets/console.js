@@ -26,7 +26,15 @@ export function createConsole({
       if (!(await ensureLive())) throw new ApiError(409, state.waitCode ?? 'resume_required');
     },
     changed: schedule,
-    restored: (id, mode, active) => {
+    restored: async (id, mode, active, child) => {
+      if (mode === 'fork') {
+        const generation = state.selectGeneration;
+        await refreshSessions().catch(() => {});
+        if (active && state.session?.id === id && generation === state.selectGeneration && !state.settings && !state.library) {
+          select(child).catch(() => setConn(`Fork created. Open session ${child} from All sessions.`));
+        }
+        return;
+      }
       refreshSessions().catch(() => {});
       if (state.session?.id !== id) return;
       state.followTail = true;
@@ -36,18 +44,28 @@ export function createConsole({
     },
   });
 
-  function openRewind() {
+  function openCheckpoint(mode) {
     const s = state.session;
     if (!s) return;
     panels.close();
-    rewind.open(s.id, sessionTitle(state.sessions.find(row => row.id === s.id) ?? { id: s.id }));
+    rewind.open(s.id, sessionTitle(state.sessions.find(row => row.id === s.id) ?? { id: s.id }), mode);
   }
+
+  const openRewind = () => openCheckpoint('conversation');
+  const openFork = () => openCheckpoint('fork');
 
   function renderConsole(s, summary, queued) {
     rewind.sync(state.settings || state.library ? null : s?.id);
     const rewindBlocked = rewind.flow.blocked(s?.id);
-    dom.rewindOpen.hidden = !s;
+    const checkingFork = rewindBlocked && rewind.flow.state(s.id).mode === 'fork';
+    dom.forkOpen.hidden = !s || (rewindBlocked && !checkingFork);
+    dom.forkOpen.textContent = checkingFork ? 'Check fork…' : 'Fork…';
+    dom.rewindOpen.hidden = !s || checkingFork;
     dom.rewindOpen.textContent = rewindBlocked ? 'Check rewind…' : 'Rewind…';
+    dom.rewindCheck.textContent = checkingFork ? 'Check fork' : 'Check rewind';
+    const parent = summary?.forked_from;
+    dom.forkParent.hidden = !parent;
+    if (parent) dom.forkParent.textContent = `Open parent · ${parent}`;
     showSessionAutonomy();
     if (state.resetTranscript) {
       dom.transcript.replaceChildren();
@@ -860,6 +878,11 @@ export function createConsole({
     });
     dom.stop.addEventListener('click', stop);
     dom.continueWorktree.addEventListener('click', continueInWorktree);
+    dom.forkOpen.addEventListener('click', openFork);
+    dom.forkParent.addEventListener('click', () => {
+      const parent = state.sessions.find(row => row.id === state.session?.id)?.forked_from;
+      if (parent) select(parent).catch(() => setConn('Could not open the parent session.'));
+    });
     dom.rewindOpen.addEventListener('click', openRewind);
     dom.rewindCheck.addEventListener('click', openRewind);
     dom.exportRow.addEventListener('click', (e) => {
@@ -923,7 +946,7 @@ export function createConsole({
   return {
     render: renderConsole, wire, select, ensureLive, switchDraft, stop, focusConsole,
     refreshAutonomy, refreshModels, setAutonomyLevel, switchModel, editGoal, goalAction,
-    continueInWorktree, detachStream, stream, notice, flashHint, openRewind,
+    continueInWorktree, detachStream, stream, notice, flashHint, openRewind, openFork,
     rewindBlocked: (id) => rewind.flow.blocked(id),
   };
 }

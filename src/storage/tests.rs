@@ -3019,7 +3019,16 @@ async fn fresh_database_uses_one_current_schema_baseline() {
     // 0001 is the frozen 1.0 baseline (sqlx checksums applied migrations —
     // editing it bricks existing databases); every schema change after it is
     // an additive migration. Bump alongside each new migrations/*.sql file.
-    assert_eq!(migration_count, 27);
+    assert_eq!(migration_count, 28);
+    let fork_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('session_forks') ORDER BY cid")
+            .fetch_all(&fixture.storage.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        fork_columns,
+        ["session_id", "parent_id", "checkpoint_id", "cache_key"]
+    );
     let image_receipt_column: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM pragma_table_info('server_commands') WHERE name = 'images_json' AND dflt_value = '''[]'''",
     ).fetch_one(&fixture.storage.pool).await.unwrap();

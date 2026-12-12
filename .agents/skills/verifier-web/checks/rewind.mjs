@@ -144,6 +144,29 @@ assert.equal(g.flow.state(4).listing.revision, 'newer', 'a delayed listing canno
 g.api.checkpoints = async () => listing(99); await g.flow.load(4);
 assert.equal(g.flow.state(4).phase, 'load_error', 'a foreign listing cannot be selected');
 
+// Forking needs a conversation checkpoint, even if its file journal is unavailable.
+{
+  const f = fixture();
+  f.api.checkpoints = async id => listing(id, { checkpoints: [{ id: 8, code_state: 'different_worktree' }] });
+  await f.flow.load(4);
+  f.flow.choose(4, 8, 'fork');
+  assert.equal(canRewind(f.flow.state(4)), true);
+  const calls = [];
+  f.api.fork = async (id, request) => {
+    calls.push(request);
+    if (calls.length === 1) throw new Error('lost reply');
+    return { state: 'forked', session_id: 7, parent_id: calls.length === 2 ? 99 : id, checkpoint_id: 8 };
+  };
+  await f.flow.submit(4);
+  assert.equal(f.flow.state(4).phase, 'uncertain');
+  await f.flow.submit(4);
+  assert.equal(f.flow.state(4).phase, 'uncertain', 'a foreign receipt cannot open another session');
+  await f.flow.submit(4);
+  assert.equal(calls[0], calls[2]);
+  assert.deepEqual(f.restored, [[4, 'fork', 7]]);
+  assert.equal(f.writes.length, 0, 'fork never calls rewind');
+}
+
 const fetchBefore = globalThis.fetch;
 try {
   const calls = [];
@@ -160,5 +183,8 @@ try {
   assert.equal(calls[1].options.body, calls[2].options.body);
   assert.equal(calls[1].url, '/api/experimental/v0/sessions/4/rewind');
   assert.ok(calls[1].options.signal instanceof AbortSignal, 'a lost response has a bounded wait, without cancelling the server mutation');
+  await api.fork(4, { ...request, mode: 'fork' });
+  assert.equal(calls[3].url, '/api/experimental/v0/sessions/4/fork');
+  assert.deepEqual(JSON.parse(calls[3].options.body), { request_id: request.request_id, checkpoint_id: 8, revision: request.revision });
 } finally { globalThis.fetch = fetchBefore; }
 console.log('checkpoint selection, guarded modes, navigation, refusals and uncertain receipt recovery passed');

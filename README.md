@@ -193,6 +193,16 @@ session or project rules offered by that request.
 Use **Settings → Notifications** for optional background alerts. Browsers
 can delay them when a tab is asleep.
 
+To explore another approach, choose **Fork…** in the chat context or
+**Review**, or search for **Fork session** in the command palette. Pick a
+message and click **Create fork**. The new chat keeps everything before that
+message and opens in **Ask** mode. **Open parent** takes you back.
+
+Forks require an idle session in a trusted Git project on macOS or Linux.
+The new worktree copies the **current project checkout**, including local
+changes. It excludes unmerged changes in other worktrees. Choosing an older
+message changes how much conversation you copy, without rolling back files.
+
 To undo a turn, open **Rewind…** in **Review**, the chat's run context, or
 the command palette. Choose a saved message to return to the point just
 before it, then choose **Conversation**, **Files**, or **Files and conversation**.

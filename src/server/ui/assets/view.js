@@ -967,6 +967,7 @@ export function phoneSummary(session) {
 /** A session's sidebar title: its `set_session_title` text, else its number. */
 export function sessionTitle(summary) {
   const title = summary?.title?.trim();
+  if (!title && summary?.forked_from) return `Fork ${summary.id} · from ${summary.forked_from}`;
   return title || `Session ${summary?.id ?? ''}`.trim();
 }
 

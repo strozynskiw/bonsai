@@ -18,6 +18,8 @@ const dom = {
   waitBar: $('wait-bar'),
   waitText: $('wait-text'),
   continueWorktree: $('continue-worktree'),
+  forkOpen: $('fork-open'),
+  forkParent: $('fork-parent'),
   rewindOpen: $('rewind-open'),
   rewindCheck: $('rewind-check'),
   usage: $('usage'),

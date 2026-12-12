@@ -11,6 +11,15 @@ pub(crate) struct RewindRequest {
     pub(crate) mode: RewindMode,
 }
 
+/// Branch the conversation without changing the source session or its files.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ForkRequest {
+    pub(crate) request_id: String,
+    pub(crate) checkpoint_id: i64,
+    pub(crate) revision: String,
+}
+
 /// Code eligibility is provisional until the exact postimages are checked.
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -100,6 +109,8 @@ pub(crate) enum RewindError {
     RecoveryRequired,
     #[error("Code rewind requires saved workspace trust")]
     TrustRequired,
+    #[error("Cannot create the fork worktree")]
+    WorktreeUnavailable,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -138,17 +149,20 @@ impl Controller {
         Ok(list)
     }
 
-    /// Restore one checkpoint under the same command fence as a new run.
-    ///
-    /// # Errors
-    /// Refuses stale selections, busy children, missing checkpoints and code
-    /// conflicts. A failed file/state commit poisons execution until recovery.
-    pub(crate) async fn rewind(
+    async fn checkpoint_owner<'a>(
         &self,
+        state: &'a State,
         id: SessionId,
-        input: &RewindRequest,
-    ) -> std::result::Result<(), RewindError> {
-        let state = self.state.lock().await;
+        revision: &str,
+        checkpoint_id: i64,
+    ) -> std::result::Result<
+        (
+            &'a Loaded,
+            tokio::sync::MutexGuard<'a, RuntimeCore>,
+            crate::workspace_trust::WorkspaceTrust,
+        ),
+        RewindError,
+    > {
         let loaded = state
             .loaded
             .as_ref()
@@ -167,11 +181,11 @@ impl Controller {
         {
             return Err(RewindError::Busy);
         }
-        let mut core = loaded.core.try_lock().map_err(|_| RewindError::Busy)?;
+        let core = loaded.core.try_lock().map_err(|_| RewindError::Busy)?;
         if !core.agent.rewind_is_idle().await {
             return Err(RewindError::Busy);
         }
-        if loaded.sink.checkpoint_revision() != input.revision {
+        if loaded.sink.checkpoint_revision() != revision {
             return Err(RewindError::Changed);
         }
         if !self
@@ -179,7 +193,7 @@ impl Controller {
             .list_turn_checkpoints(id)
             .await?
             .iter()
-            .any(|(checkpoint, _)| *checkpoint == input.checkpoint_id)
+            .any(|(checkpoint, _)| *checkpoint == checkpoint_id)
         {
             return Err(RewindError::NotFound);
         }
@@ -187,6 +201,72 @@ impl Controller {
         let trust = crate::workspace_trust::WorkspaceTrustGate::load(self.storage.clone(), project)
             .await?
             .state();
+        Ok((loaded, core, trust))
+    }
+
+    /// Create an unloaded branch in an independent snapshot of the checkout.
+    ///
+    /// # Errors
+    /// Requires a trusted Git project and a stable, idle checkpoint owner.
+    pub(crate) async fn fork(
+        &self,
+        id: SessionId,
+        input: &ForkRequest,
+        workspace: &str,
+    ) -> std::result::Result<serde_json::Value, RewindError> {
+        use crate::recovery::{RecoveryMode, RecoveryWorkspace};
+        let state = self.state.lock().await;
+        let (loaded, _core, trust) = self
+            .checkpoint_owner(&state, id, &input.revision, input.checkpoint_id)
+            .await?;
+        if trust != crate::workspace_trust::WorkspaceTrust::Trusted {
+            return Err(RewindError::TrustRequired);
+        }
+        let mut tree = RecoveryWorkspace::prepare(
+            self.storage.clone(),
+            &self.root,
+            RecoveryMode::Worktree,
+            crate::tool::ApprovalLevel::Ask,
+        )
+        .await
+        .map_err(|_| RewindError::WorktreeUnavailable)?
+        .ok_or(RewindError::WorktreeUnavailable)?;
+        let result = async {
+            tree.finalize().await?;
+            self.storage
+                .fork_checkpoint(
+                    id,
+                    input.checkpoint_id,
+                    &loaded.sink.transcript(),
+                    tree.id(),
+                    workspace,
+                    &input.request_id,
+                )
+                .await
+        }
+        .await;
+        if result.is_err()
+            && let Err(error) = crate::recovery::discard(&self.storage, tree.id()).await
+        {
+            tracing::warn!(%error, "Failed to clean up unpublished fork worktree");
+        }
+        Ok(result?)
+    }
+
+    /// Restore one checkpoint under the same command fence as a new run.
+    ///
+    /// # Errors
+    /// Refuses stale selections, busy children, missing checkpoints and code
+    /// conflicts. A failed file/state commit poisons execution until recovery.
+    pub(crate) async fn rewind(
+        &self,
+        id: SessionId,
+        input: &RewindRequest,
+    ) -> std::result::Result<(), RewindError> {
+        let state = self.state.lock().await;
+        let (loaded, mut core, trust) = self
+            .checkpoint_owner(&state, id, &input.revision, input.checkpoint_id)
+            .await?;
         if input.mode != RewindMode::Conversation
             && trust != crate::workspace_trust::WorkspaceTrust::Trusted
         {

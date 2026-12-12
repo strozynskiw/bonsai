@@ -154,11 +154,14 @@ impl Storage {
 
     /// Load the opaque provider cache-routing identity for a persisted session.
     pub(crate) async fn conversation_cache_key(&self, session_id: SessionId) -> Result<String> {
-        sqlx::query_scalar("SELECT conversation_cache_key FROM sessions WHERE id = ?")
-            .bind(session_id.as_i64())
-            .fetch_one(&self.pool)
-            .await
-            .with_context(|| format!("Failed to load cache key for session {session_id}"))
+        sqlx::query_scalar(
+            "SELECT COALESCE(f.cache_key, s.conversation_cache_key) FROM sessions s
+             LEFT JOIN session_forks f ON f.session_id = s.id WHERE s.id = ?",
+        )
+        .bind(session_id.as_i64())
+        .fetch_one(&self.pool)
+        .await
+        .with_context(|| format!("Failed to load cache key for session {session_id}"))
     }
 
     /// Record a liveness heartbeat for `session_id`, carrying whether the

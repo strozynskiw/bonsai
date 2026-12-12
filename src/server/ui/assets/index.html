@@ -143,7 +143,11 @@
         <button type="button" data-format="markdown">Markdown</button>
         <button type="button" data-format="json">JSON</button>
       </div>
-      <button class="link-button rewind-open" id="rewind-open" type="button" aria-haspopup="dialog">Rewind…</button>
+      <div class="checkpoint-actions">
+        <button class="link-button" id="fork-open" type="button" aria-haspopup="dialog">Fork…</button>
+        <button class="link-button" id="rewind-open" type="button" aria-haspopup="dialog">Rewind…</button>
+        <button class="link-button" id="fork-parent" type="button" hidden></button>
+      </div>
     </section>
     <section>
       <h2 class="label">Changed files</h2>

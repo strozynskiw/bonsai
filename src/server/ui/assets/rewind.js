@@ -11,12 +11,14 @@ export const REWIND_MODES = [
 export function rewindReason(code) {
   return {
     resume_required: 'Load this session before choosing a checkpoint. No message will be sent.',
-    session_busy: 'Stop the run and its background work before rewinding, then refresh checkpoints.',
-    start_queued: 'Remove this start from the queue before rewinding.',
+    session_busy: 'Stop the run and its background work, then refresh checkpoints.',
+    worktree_unavailable: 'Could not create an isolated worktree. Check Git and resolve any index conflicts.',
+    start_queued: 'Remove this start from the queue before using checkpoints.',
+    fork_unconfirmed: 'The fork could not be confirmed. Check All sessions before trying again.',
     checkpoint_changed: 'The session changed. Refresh checkpoints and review your selection.',
     checkpoint_not_found: 'This checkpoint is no longer available. Refresh checkpoints and choose another.',
     rewind_conflict: 'Files changed since this checkpoint, or its file history is unavailable. Reconcile the files locally, or refresh and choose conversation only.',
-    workspace_untrusted: 'File restoration requires workspace trust saved in bonsai. You can refresh and choose conversation only.',
+    workspace_untrusted: 'Creating a worktree or restoring files requires workspace trust saved in bonsai.',
     recovery_required: 'Stop the server and reconcile files and saved state through local recovery before resuming. Restarting alone does not reconcile the failed rewind.',
     interrupted_acceptance: 'The server cannot confirm this rewind. Stop the server and inspect the files and saved state through local recovery before resuming.',
     request_conflict: 'This rewind request could not be reconciled. Check the session and local recovery before resuming.',
@@ -24,7 +26,7 @@ export function rewindReason(code) {
     agents_busy: 'Every agent slot is busy. Wait for one to finish, then load this session.',
     scope_denied: 'This connection does not have permission. Reconnect with a token that can control this session.',
     unauthorized: 'The connection expired. Reconnect before trying again.',
-    not_found: 'Checkpoint rewind is not available on this server.',
+    not_found: 'This checkpoint action is unavailable on this server.',
   }[code] ?? 'Could not load checkpoints. Check the connection and try again.';
 }
 
@@ -39,8 +41,8 @@ export function fileRewindReason(checkpoint) {
 export function canRewind(row) {
   const checkpoint = row.listing?.checkpoints.find(point => point.id === row.checkpoint);
   return row.phase === 'ready' && row.listing?.ready === true && !!row.listing.revision
-    && !!checkpoint && REWIND_MODES.some(mode => mode.id === row.mode)
-    && (row.mode === 'conversation' || !fileRewindReason(checkpoint));
+    && !!checkpoint && (row.mode === 'fork' || (REWIND_MODES.some(mode => mode.id === row.mode)
+      && (row.mode === 'conversation' || !fileRewindReason(checkpoint))));
 }
 
 /** Async state is per session, so navigation cannot retarget an old restore. */
@@ -59,6 +61,7 @@ export class CheckpointRecovery {
   blocked(id) { return id != null && !!this.#rows.get(id)?.request; }
   notice(id) {
     const row = this.#rows.get(id);
+    if (row?.mode === 'fork') return row.phase === 'working' ? 'Creating isolated fork…' : 'Check the fork result before trying again.';
     return row?.phase === 'recovery' ? rewindReason(row.error)
       : row?.phase === 'working' ? 'Rewind is in progress. Your draft is kept.'
       : 'Confirm the rewind result before continuing. Your draft is kept.';
@@ -98,12 +101,20 @@ export class CheckpointRecovery {
     } else if (row.phase !== 'uncertain') return;
     const request = row.request;
     row.phase = 'working'; row.error = ''; this.changed();
+    let child;
+    const fork = request.mode === 'fork';
     try {
-      const result = await this.api().rewind(id, request);
-      if (result?.state !== 'rewound' || result.session_id !== id
+      const result = fork ? await this.api().fork(id, request) : await this.api().rewind(id, request);
+      if (fork) {
+        if (result?.state !== 'forked' || result.parent_id !== id || result.checkpoint_id !== request.checkpoint_id
+          || !Number.isSafeInteger(result.session_id) || result.session_id <= 0 || result.session_id === id) throw new Error('invalid_result');
+        child = result.session_id;
+      } else if (result?.state !== 'rewound' || result.session_id !== id
         || result.checkpoint_id !== request.checkpoint_id || result.mode !== request.mode) throw new Error('invalid_result');
     } catch (error) {
-      if (['recovery_required', 'interrupted_acceptance', 'request_conflict'].includes(error.code)) {
+      if (fork && ['interrupted_acceptance', 'request_conflict'].includes(error.code)) {
+        row.phase = 'refused'; row.error = 'fork_unconfirmed'; row.request = null;
+      } else if (['recovery_required', 'interrupted_acceptance', 'request_conflict'].includes(error.code)) {
         row.phase = 'recovery'; row.error = error.code;
       } else if (!checking && error.status >= 400 && error.status < 500 && error.code !== 'api_version_mismatch') {
         // A known refusal needs a fresh listing and a reviewed, new request.
@@ -111,7 +122,8 @@ export class CheckpointRecovery {
       } else {
         row.phase = 'uncertain';
         // Refusing a receipt check says nothing about the original attempt.
-        row.error = checking && [401, 403].includes(error.status)
+        row.error = fork ? 'Could not confirm the fork. Check the same request to avoid creating a duplicate.'
+          : checking && [401, 403].includes(error.status)
           ? 'This connection cannot confirm the original rewind. Restore access and check the same request, or reconcile it through local recovery.'
           : 'Could not confirm whether rewind finished. Check the result using the same request.';
       }
@@ -120,7 +132,8 @@ export class CheckpointRecovery {
     }
     row.request = null; row.phase = 'done'; row.listing = null;
     this.changed();
-    this.restored(id, request.mode);
+    if (fork) this.restored(id, request.mode, child);
+    else this.restored(id, request.mode);
   }
 }
 
@@ -135,10 +148,10 @@ export class RewindDialog {
   constructor(dialog, actions) {
     this.dialog = dialog; this.id = null; this.listing = null;
     this.flow = new CheckpointRecovery({ ...actions, changed: () => { this.render(); actions.changed(); },
-      restored: (id, mode) => {
+      restored: (id, mode, child) => {
         const active = this.id === id && dialog.open;
         if (active) dialog.close();
-        actions.restored(id, mode, active);
+        actions.restored(id, mode, active, child);
       },
     });
     const head = node('header', 'rewind-head');
@@ -164,8 +177,11 @@ export class RewindDialog {
       return input;
     });
     this.fileNote = node('p', 'meta');
-    body.append(this.target, this.status, this.error, label, this.points, modes, this.fileNote,
-      node('p', 'rewind-footnote', 'Usage, goals, plans and todos stay unchanged. File restoration checks for conflicts and keeps unrelated edits. External effects cannot be undone.'));
+    this.modeGroup = modes;
+    this.forkNote = node('p', 'fork-note', 'Copy the conversation before the selected message. The original session stays unchanged.');
+    this.rewindNote = node('p', 'rewind-footnote', 'Usage, goals, plans and todos stay unchanged. File restoration checks for conflicts and keeps unrelated edits. External effects cannot be undone.');
+    this.treeNote = node('p', 'rewind-footnote', 'The new worktree starts from the current project checkout, including local changes. Other worktrees stay separate. The fork starts in Ask mode.');
+    body.append(this.target, this.forkNote, this.status, this.error, label, this.points, modes, this.fileNote, this.rewindNote, this.treeNote);
     const foot = node('footer', 'rewind-actions');
     this.refresh = node('button', 'button', 'Refresh checkpoints'); this.refresh.type = 'button';
     this.refresh.addEventListener('click', () => this.flow.load(this.id));
@@ -188,24 +204,30 @@ export class RewindDialog {
       }
     });
   }
-  open(id, title) {
+  open(id, title, mode = 'conversation') {
+    const row = this.flow.state(id);
+    if (!row.request) row.mode = mode;
     this.id = id; this.target.textContent = title;
     this.render();
     if (!this.dialog.open) this.dialog.showModal();
     this.heading.focus();
-    const row = this.flow.state(id);
     if (!row.request) void this.flow.load(id);
   }
   sync(id) { if (this.dialog.open && id !== this.id) this.dialog.close(); }
   render() {
     if (this.id == null) return;
     const row = this.flow.state(this.id);
+    const fork = row.mode === 'fork';
+    this.heading.textContent = fork ? 'Fork session' : 'Rewind';
+    this.modeGroup.hidden = this.rewindNote.hidden = fork;
+    this.forkNote.hidden = this.treeNote.hidden = !fork;
+    this.submit.className = fork ? 'button primary' : 'button danger';
     const phaseChanged = this.phase !== row.phase;
     this.phase = row.phase;
     const loading = row.phase === 'initial' || row.phase === 'loading';
     this.dialog.setAttribute('aria-busy', String(loading || row.phase === 'working'));
     this.status.textContent = loading ? 'Loading checkpoints…'
-      : row.phase === 'working' ? 'Rewinding…'
+      : row.phase === 'working' ? (fork ? 'Creating fork…' : 'Rewinding…')
       : row.listing && !row.listing.ready ? rewindReason(row.listing.reason)
       : row.listing && !row.listing.checkpoints.length ? 'No checkpoints yet. They are saved before messages sent in this session.' : '';
     this.status.hidden = !this.status.textContent;
@@ -222,7 +244,7 @@ export class RewindDialog {
     this.points.value = row.checkpoint == null ? '' : String(row.checkpoint);
     this.points.disabled = row.phase !== 'ready' || !row.listing?.checkpoints.length;
     const checkpoint = row.listing?.checkpoints.find(point => point.id === row.checkpoint);
-    const fileNote = checkpoint ? fileRewindReason(checkpoint) : '';
+    const fileNote = !fork && checkpoint ? fileRewindReason(checkpoint) : '';
     this.fileNote.textContent = fileNote; this.fileNote.hidden = !fileNote;
     for (const input of this.modes) {
       input.checked = input.value === row.mode;
@@ -231,7 +253,9 @@ export class RewindDialog {
     this.refresh.hidden = !!row.request;
     this.refresh.disabled = loading;
     this.resume.hidden = !!row.request || row.listing?.reason !== 'resume_required';
-    this.submit.textContent = row.phase === 'uncertain' ? 'Check rewind result'
+    this.submit.textContent = fork
+      ? row.phase === 'uncertain' ? 'Check fork result' : row.phase === 'working' ? 'Creating fork…' : 'Create fork'
+      : row.phase === 'uncertain' ? 'Check rewind result'
       : row.phase === 'working' ? 'Rewinding…' : REWIND_MODES.find(mode => mode.id === row.mode)?.action;
     this.submit.disabled = row.phase !== 'uncertain' && !canRewind(row);
     // Disabling an in-flight button can leave focus on the document. Return

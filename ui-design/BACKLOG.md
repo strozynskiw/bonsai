@@ -34,7 +34,7 @@ Build, run and verify with the `verifier-web` skill
 | 13 | ~~[Phone layout](#13-phone-layout)~~ (done) | ui | M | — |
 | 14 | ~~[Settings page](#14-settings-page)~~ (done) | server, ui | M | — |
 | 15 | ~~[Plan canvas](#15-plan-canvas)~~ (done) | agent, server, ui | L | — |
-| 16 | [Rewind and fork a session](#16-rewind-and-fork-a-session) | agent, storage, ui | L | P3 |
+| 16 | ~~[Rewind and fork a session](#16-rewind-and-fork-a-session)~~ (done) | agent, storage, ui | L | — |
 | 17 | [Desktop shell: native notifications, tray, hotkey](#17-desktop-shell-native-notifications-tray-hotkey) | desktop | M | P3 |
 | 18 | ~~[Light theme](#18-light-theme)~~ (done) | ui | S | — |
 | 19 | ~~[Split `app.js`](#19-split-appjs)~~ (done) | ui | M | — |
@@ -573,7 +573,7 @@ plan.
 
 ## 16. Rewind and fork a session
 
-**In progress:** Unix server runtimes now record the same retained turn
+**Done** — Unix server runtimes now record the same retained turn
 checkpoints as the TUI and headless surfaces, before text/image prompts and
 plan comments. Each checkpoint keeps the prior model context, absolute
 transcript position and observed file journal in the agent's execution root.
@@ -585,7 +585,19 @@ commit blocks execution and automatic unloading until local recovery; a
 server restart alone does not reconcile it. The browser now offers a
 conversation/files/both picker from Review, run context and the command
 palette, with explicit archive loading, stale/conflict recovery and retained
-receipts for uncertain results. Remaining work includes isolated forks.
+receipts for uncertain results.
+
+**Fork** copies the transcript and model context before a retained message
+into an independent session. The branch shares the cache-routing key, keeps
+earlier attachments and starts in Ask mode in its own worktree. Files follow
+the current project checkout. The parent stays available through Open parent.
+The session, worktree link and receipt are saved together.
+
+A live browser check forked a two-turn chat before its second message,
+approved a write inside the fork, reviewed the diff and returned to the
+original draft. The new file existed only in the fork. API tests compare
+stable IDs, model input, routing keys and image access across the boundary.
+Actual cache hits depend on the provider.
 
 **Verified so far:** a real optimized browser session creates a file through an
 advertised Allow once decision. After stopping that isolated server, the

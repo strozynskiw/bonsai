@@ -16,7 +16,7 @@ use crate::storage::{SessionId, SessionRunSelection, Storage};
 #[cfg(unix)]
 mod rewind;
 #[cfg(unix)]
-pub(crate) use rewind::{CheckpointList, RewindError, RewindRequest};
+pub(crate) use rewind::{CheckpointList, ForkRequest, RewindError, RewindRequest};
 
 /// Operator-owned construction. Requests cannot change workspace or authority.
 #[async_trait]

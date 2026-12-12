@@ -1,7 +1,7 @@
 use super::*;
 use base64::Engine as _;
 
-fn image() -> Value {
+pub(super) fn image() -> Value {
     let bytes = crate::image_input::png_bytes(32, 16, &[130; 32 * 16 * 4]).unwrap();
     json!({"name":"screen <script>.png","mime_type":"image/png",
         "data_base64":base64::engine::general_purpose::STANDARD.encode(bytes)})

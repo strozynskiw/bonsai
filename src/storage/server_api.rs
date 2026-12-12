@@ -14,6 +14,7 @@ pub(crate) struct ApiToken {
 pub(crate) struct ApiSessionSummary {
     /// `set_session_title` text, empty when never set.
     pub title: String,
+    pub forked_from: Option<i64>,
     pub updated_at_ms: i64,
     pub cost_micros: i64,
     /// Some process heartbeats the session (this server or a peer such as the TUI).
@@ -302,7 +303,7 @@ impl Storage {
                        SUM(status = 'cancelled') AS cancelled
                 FROM todos WHERE session_id IN (SELECT id FROM requested) GROUP BY session_id
              )
-             SELECT sessions.id, sessions.summary, sessions.updated_at_ms, sessions.cost_micros,
+             SELECT sessions.id, sessions.summary, forks.parent_id AS forked_from, sessions.updated_at_ms, sessions.cost_micros,
                     sessions.provider_id, sessions.model, sessions.server_approval_level,
                     sessions.status = ? AND COALESCE(sessions.last_heartbeat_ms, 0) >= ? AS live,
                     sessions.busy, sessions.active_run_started_at_ms,
@@ -319,6 +320,7 @@ impl Storage {
                     (SELECT COUNT(*) FROM json_each(CASE WHEN json_valid(report.metadata_json) THEN report.metadata_json ELSE '{}' END, '$.verification.checks')
                      WHERE CASE WHEN json_valid(value) THEN json_extract(value, '$.status') END = 'passed') AS verification_passed
              FROM sessions
+             LEFT JOIN session_forks forks ON forks.session_id = sessions.id
              LEFT JOIN session_goals goal ON goal.session_id = sessions.id AND goal.is_current = 1
              LEFT JOIN todo_counts ON todo_counts.session_id = sessions.id
              LEFT JOIN transcript_blocks report ON report.session_id = sessions.id AND report.seq = (
@@ -336,6 +338,7 @@ impl Storage {
                 let live: bool = row.try_get("live")?;
                 let summary = ApiSessionSummary {
                     title: row.try_get("summary")?,
+                    forked_from: row.try_get("forked_from")?,
                     updated_at_ms: row.try_get("updated_at_ms")?,
                     cost_micros: row.try_get("cost_micros")?,
                     live,

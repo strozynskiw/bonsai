@@ -302,6 +302,13 @@ export class ReviewView {
     heading.dataset.reviewFocus = 'heading';
     back.dataset.reviewFocus = 'back';
     head.append(back, heading, el('span', 'meta', summary.join(' · ')), el('span', 'spacer'));
+    if (this.actions.fork) {
+      const fork = el('button', 'button', 'Fork…');
+      fork.type = 'button'; fork.setAttribute('aria-haspopup', 'dialog');
+      fork.dataset.reviewFocus = 'fork';
+      fork.addEventListener('click', this.actions.fork);
+      head.append(fork);
+    }
     if (this.actions.rewind) {
       const rewind = el('button', 'button', 'Rewind…');
       rewind.type = 'button'; rewind.setAttribute('aria-haspopup', 'dialog');

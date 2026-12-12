@@ -312,19 +312,24 @@ impl RecoveryWorkspace {
         session_id: crate::storage::SessionId,
     ) -> Result<Option<RecoveryPoint>> {
         let project_path = canonical_path(project_path)?;
-        let points = storage.list_recovery_points(500).await?;
-        Ok(points.into_iter().find(|point| {
-            point.session_id == Some(session_id)
-                && point.project_path == project_path
+        let points = storage
+            .session_recovery_points(&[session_id.as_i64()])
+            .await?;
+        let point = points.into_iter().find(|point| {
+            point.project_path == project_path
                 && matches!(
                     point.state,
                     RecoveryState::Active | RecoveryState::Ready | RecoveryState::Failed
                 )
-                && point
-                    .worktree_path
-                    .as_deref()
-                    .is_some_and(std::path::Path::is_dir)
-        }))
+        });
+        // An unavailable worktree must never silently redirect edits to the checkout.
+        if let Some(point) = &point {
+            anyhow::ensure!(
+                point.worktree_path.as_deref().is_some_and(Path::is_dir),
+                "Session {session_id} has a missing recovery worktree"
+            );
+        }
+        Ok(point)
     }
 
     /// Marks `point` active again and opens it for the run that continues it.

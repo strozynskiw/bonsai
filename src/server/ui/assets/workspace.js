@@ -529,6 +529,7 @@ export function createWorkspace({ state, dom, $ }) {
         stop: chat.stop,
         review: () => views.openReview(null),
         rewind: chat.openRewind,
+        fork: chat.openFork,
         newSession,
         focusMessage: () => chat.focusConsole(() => dom.message.focus()),
         editGoal: chat.editGoal,

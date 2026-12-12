@@ -535,7 +535,9 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .button.danger:hover { background: color-mix(in srgb, var(--error) 12%, transparent); }
 
 /* Recovery keeps the selected message, effects and final action together. */
-.rewind-open { align-self: flex-start; margin-top: 12px; min-height: 32px; }
+.checkpoint-actions { display: flex; flex-wrap: wrap; gap: 0 16px; margin-top: 12px; }
+.checkpoint-actions button { min-height: 32px; }
+.fork-note { margin: 0 0 18px; font-size: var(--type-body); line-height: 1.5; }
 .rewind-dialog { width: min(620px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 32px); padding: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); overflow: hidden; }
 .rewind-dialog[open] { display: flex; flex-direction: column; }
 .rewind-dialog::backdrop { background: var(--connect-backdrop); }

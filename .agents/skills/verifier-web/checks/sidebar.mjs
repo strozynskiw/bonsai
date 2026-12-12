@@ -10,6 +10,8 @@ assert.equal(sessionMeta({ ...waiting, pending_questions: 2 }, null, now).text, 
 assert.equal(sessionMeta({ ...waiting, pending_questions: 1 }, null, now).text, '2 requests');
 assert.equal(sessionMeta(waiting, { pending: [], running: true }, now).dot, 'running');
 assert.equal(sessionTitle({ id: 7, title: '' }), 'Session 7');
+assert.equal(sessionTitle({ id: 8, forked_from: 7, title: '' }), 'Fork 8 · from 7');
+assert.equal(sessionTitle({ id: 8, forked_from: 7, title: 'Alternative' }), 'Alternative');
 assert.equal(sessionTitle({ id: 7, title: ' fix-auth ' }), 'fix-auth');
 assert.deepEqual(sessionMeta({ id: 1 }, { pending: [{ kind: 'permission' }], running: true, goal: null }, now), { dot: 'attention', tone: 'attention', text: '1 approval' });
 assert.equal(sessionMeta({ id: 1 }, { pending: [{ kind: 'question' }], running: true }, now).text, 'question');

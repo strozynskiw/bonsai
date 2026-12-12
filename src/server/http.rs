@@ -1398,6 +1398,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                 Some(s) => json!({
                     "id": session,
                     "title": s.title,
+                    "forked_from": s.forked_from.filter(|parent| id.token.sessions.is_empty() || id.token.sessions.contains(parent)),
                     "updated_at_ms": s.updated_at_ms,
                     // Unknown pricing is stored as a negative sentinel; the API says null.
                     "cost_micros": loaded.get(session).map(|agent| agent.cost_micros)
@@ -1708,7 +1709,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
     }
     let _lock = api.0.mutations.lock().await;
     authorize(api, id, scope, Some(session)).await?;
-    if parts.get(2) != Some(&"rewind") {
+    if !matches!(parts.get(2), Some(&"rewind" | &"fork")) {
         reject_queued(api, sid).await?;
     }
     // Admission observes the latest ceiling; Stop and prompt answers remain
@@ -1717,6 +1718,29 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
         refresh_policy(api).await?;
     }
     match parts.as_slice() {
+        #[cfg(unix)]
+        [_, _, "fork"] => {
+            // A session-only grant must never mint a second session.
+            authorize(api, id, "control", None).await?;
+            let input: super::controller::ForkRequest = body(req).await?;
+            request_id(&input.request_id)?;
+            if input.checkpoint_id <= 0 || input.revision.is_empty() || input.revision.len() > 128 {
+                return Err(Failure(StatusCode::BAD_REQUEST, "invalid_checkpoint"));
+            }
+            let content = serde_json::to_string(&(input.checkpoint_id, &input.revision))
+                .map_err(|_| Failure::internal())?;
+            if let Some(result) = prior(api, "fork", session, &input.request_id, &content).await? {
+                return Ok(response(result));
+            }
+            reject_queued(api, sid).await?;
+            admit(api, id, "fork", session, &input.request_id, &content).await?;
+            authorize(api, id, "control", None).await?;
+            let result = loaded(api, sid)?
+                .fork(sid, &input, &api.0.root)
+                .await
+                .map_err(checkpoint_failure)?;
+            Ok(response(result))
+        }
         #[cfg(unix)]
         [_, _, "rewind"] => {
             let input: super::controller::RewindRequest = body(req).await?;
@@ -1737,27 +1761,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             loaded(api, sid)?
                 .rewind(sid, &input)
                 .await
-                .map_err(|error| {
-                    use super::controller::RewindError;
-                    match error {
-                        RewindError::ResumeRequired => {
-                            Failure(StatusCode::CONFLICT, "resume_required")
-                        }
-                        RewindError::Busy => Failure(StatusCode::CONFLICT, "session_busy"),
-                        RewindError::Changed => Failure(StatusCode::CONFLICT, "checkpoint_changed"),
-                        RewindError::NotFound => {
-                            Failure(StatusCode::NOT_FOUND, "checkpoint_not_found")
-                        }
-                        RewindError::Conflict => Failure(StatusCode::CONFLICT, "rewind_conflict"),
-                        RewindError::RecoveryRequired => {
-                            Failure(StatusCode::CONFLICT, "recovery_required")
-                        }
-                        RewindError::TrustRequired => {
-                            Failure(StatusCode::FORBIDDEN, "workspace_untrusted")
-                        }
-                        RewindError::Internal(_) => Failure::internal(),
-                    }
-                })?;
+                .map_err(checkpoint_failure)?;
             let result = json!({"session_id": session, "checkpoint_id": input.checkpoint_id, "mode": input.mode, "state":"rewound"});
             finish(api, "rewind", session, &input.request_id, &result).await?;
             Ok(response(result))
@@ -2098,6 +2102,22 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
 }
 
 /// The controller of a loaded session, or `409 resume_required`.
+#[cfg(unix)]
+fn checkpoint_failure(error: super::controller::RewindError) -> Failure {
+    use super::controller::RewindError;
+    match error {
+        RewindError::ResumeRequired => Failure(StatusCode::CONFLICT, "resume_required"),
+        RewindError::Busy => Failure(StatusCode::CONFLICT, "session_busy"),
+        RewindError::Changed => Failure(StatusCode::CONFLICT, "checkpoint_changed"),
+        RewindError::NotFound => Failure(StatusCode::NOT_FOUND, "checkpoint_not_found"),
+        RewindError::Conflict => Failure(StatusCode::CONFLICT, "rewind_conflict"),
+        RewindError::RecoveryRequired => Failure(StatusCode::CONFLICT, "recovery_required"),
+        RewindError::TrustRequired => Failure(StatusCode::FORBIDDEN, "workspace_untrusted"),
+        RewindError::WorktreeUnavailable => Failure(StatusCode::CONFLICT, "worktree_unavailable"),
+        RewindError::Internal(_) => Failure::internal(),
+    }
+}
+
 fn loaded(api: &Api, sid: SessionId) -> Result<Arc<Controller>> {
     api.0
         .pool
@@ -2209,7 +2229,7 @@ async fn worktrees(api: &Api, sessions: &[i64]) -> Result<(WorktreeMap, Worktree
     let points = api
         .0
         .storage
-        .list_recovery_points(500)
+        .session_recovery_points(sessions)
         .await
         .map_err(|_| Failure::internal())?;
     let mut found = std::collections::HashMap::new();
@@ -2219,7 +2239,7 @@ async fn worktrees(api: &Api, sessions: &[i64]) -> Result<(WorktreeMap, Worktree
         let Some(session) = point.session_id.map(|s| s.as_i64()) else {
             continue;
         };
-        if !sessions.contains(&session) || point.project_path.to_string_lossy() != api.0.root {
+        if point.project_path.to_string_lossy() != api.0.root {
             continue;
         }
         match point.state {
@@ -2567,6 +2587,9 @@ mod contract_tests {
             serde_json::from_value(fixture["requests"]["plan_comment"].clone()).unwrap();
         #[cfg(unix)]
         {
+            let fork: super::super::controller::ForkRequest =
+                serde_json::from_value(fixture["requests"]["fork"].clone()).unwrap();
+            assert_eq!(fork.checkpoint_id, fixture["fork"]["checkpoint_id"]);
             let rewind: super::super::controller::RewindRequest =
                 serde_json::from_value(fixture["requests"]["rewind"].clone()).unwrap();
             assert_eq!(rewind.checkpoint_id, 1);

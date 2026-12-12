@@ -268,6 +268,27 @@ impl Storage {
         recovery_point_from_row(&row)
     }
 
+    /// Look up the actual owners, independent of any recent-recovery list limit.
+    ///
+    /// # Errors
+    /// Fails if a recovery record cannot be read or decoded.
+    pub(crate) async fn session_recovery_points(
+        &self,
+        sessions: &[i64],
+    ) -> Result<Vec<RecoveryPoint>> {
+        let rows = sqlx::query(
+            "SELECT id, session_id, project_path, repository_path, worktree_path,
+                    baseline_ref, result_ref, source_index_tree, state, branch_name,
+                    error, updated_at_ms
+             FROM recovery_points WHERE session_id IN (SELECT value FROM json_each(?))
+             ORDER BY created_at_ms DESC",
+        )
+        .bind(serde_json::to_string(sessions)?)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(recovery_point_from_row).collect()
+    }
+
     pub(crate) async fn list_recovery_points(&self, limit: usize) -> Result<Vec<RecoveryPoint>> {
         let limit = i64::try_from(limit).context("Recovery list limit is out of range")?;
         let rows = sqlx::query(

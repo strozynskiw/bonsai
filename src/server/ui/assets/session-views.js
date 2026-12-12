@@ -59,6 +59,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     land: (id, action) => landWorktree(id, action),
     close: () => closeReview(),
     rewind: openRewind,
+    fork: chat.openFork,
     rerender: () => schedule(),
   });
 

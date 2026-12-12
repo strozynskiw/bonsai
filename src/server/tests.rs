@@ -212,7 +212,13 @@ impl Fixture {
     }
 
     async fn with_budget(budget: crate::run_budget::RunBudget) -> Self {
-        let db = crate::storage::test_utils::TestStorage::new().await;
+        Self::with_storage(crate::storage::test_utils::TestStorage::new().await, budget).await
+    }
+
+    async fn with_storage(
+        db: crate::storage::test_utils::TestStorage,
+        budget: crate::run_budget::RunBudget,
+    ) -> Self {
         let mock = Arc::new(Mock::default());
         let catalog = Arc::new(crate::model_catalog::ModelCatalog::load_builtin().unwrap());
         let registry = Arc::new(crate::provider::ProviderRegistry::new(vec![Arc::new(

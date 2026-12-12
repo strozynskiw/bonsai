@@ -9,6 +9,7 @@
     "limits": {"agents": 3, "loaded": 0, "daily_cost_micros": null, "idle_policy": "on_demand"}
   },
   "requests": {
+    "fork": {"request_id":"fork-1","checkpoint_id":1,"revision":"runtime-1:42"},
     "rewind": {"request_id":"restore-1","checkpoint_id":1,"revision":"runtime-1:42","mode":"both"},
     "mutation": {"request_id": "request-1"},
     "message": {"request_id": "request-2", "text": "Hello"},
@@ -24,6 +25,7 @@
     "plan_comment": {"request_id":"request-5","comment":{"intent":"revise","text":"Explain the input validation","selection":{"revision":1,"target":{"kind":"title"},"start":0,"end":10,"quote":"Parser fix"}}}
   },
   "checkpoints": {"session_id":7,"revision":"runtime-1:42","ready":true,"reason":null,"checkpoints":[{"id":1,"prompt":"Fix the parser","transcript_position":0,"code_state":"check_on_restore"}]},
+  "fork": {"session_id":8,"parent_id":7,"checkpoint_id":1,"state":"forked"},
   "rewind": {"session_id":7,"checkpoint_id":1,"mode":"both","state":"rewound"},
   "saved_plan": {
     "summary": {"id": 1, "title": "Parser fix", "branch": null, "source_session_id": 7, "status": "draft", "execution_session_id": null, "saved_at_ms": 1, "updated_at_ms": 1, "section_count": 0, "task_count": 1},

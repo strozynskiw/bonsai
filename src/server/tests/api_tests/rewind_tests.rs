@@ -28,7 +28,7 @@ async fn ready(h: &HttpFixture) -> Value {
     settled_listing(h).await
 }
 
-async fn settled_listing(h: &HttpFixture) -> Value {
+pub(super) async fn settled_listing(h: &HttpFixture) -> Value {
     tokio::time::timeout(STATE_WAIT, async {
         loop {
             let list = listing(h).await;

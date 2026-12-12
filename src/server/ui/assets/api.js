@@ -109,11 +109,16 @@ export class Api {
 
   checkpoints(id) { return this.#call('GET', `/sessions/${id}/checkpoints`); }
 
+  rewind(id, request) { return this.#checkpointAction(id, 'rewind', request); }
+  fork(id, { request_id, checkpoint_id, revision }) {
+    return this.#checkpointAction(id, 'fork', { request_id, checkpoint_id, revision });
+  }
+
   /** The caller keeps this exact request until its result is known. */
-  async rewind(id, request) {
+  async #checkpointAction(id, action, request) {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 30000);
-    try { return await this.#call('POST', `/sessions/${id}/rewind`, request, abort.signal); }
+    try { return await this.#call('POST', `/sessions/${id}/${action}`, request, abort.signal); }
     finally { clearTimeout(timer); }
   }
 
