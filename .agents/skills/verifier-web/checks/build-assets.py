@@ -52,6 +52,17 @@ first = build(base)
 assert first == build(base), "Identical inputs must produce identical assets, gzip and validators"
 assert b'./peer.js' in first[0]['app.js']
 assert b'./missing.js' in first[0]['app.js'], "Strings that resemble imports must stay strings"
+# A discarded value can still invoke a getter. Keep WebView and browser
+# global reads observable through the compression pass.
+probe = build({**base, "app.js": """
+Object.defineProperty(globalThis, "probe", {
+  get() { calls.push("global"); return { get value() { calls.push("property"); } }; }
+});
+const calls = [];
+probe.value;
+if (calls.join() !== "global,property") throw Error("getter side effects lost");
+"""})
+subprocess.run(["node", "--input-type=module"], input=probe[0]["app.js"], check=True, timeout=10)
 build({**base, "app.js": "import './missing.js';"}, "imports missing JavaScript asset")
 build({**base, "app.js": "import '../outside.js';"}, "outside the UI")
 build({**base, "app.js": "export const broken = ;"}, "JavaScript parse errors")

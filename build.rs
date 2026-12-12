@@ -12,7 +12,7 @@ use oxc::ast::ast::{
 };
 use oxc::ast_visit::Visit;
 use oxc::codegen::{Codegen, CodegenOptions, CommentOptions};
-use oxc::minifier::{Minifier, MinifierOptions};
+use oxc::minifier::{CompressOptions, Minifier, MinifierOptions};
 use oxc::parser::Source;
 use oxc::span::SourceType;
 
@@ -136,10 +136,11 @@ fn minify(text: &str) -> Result<(String, BTreeSet<String>)> {
     let mut imports = Imports::default();
     imports.visit_program(&program);
     ensure!(!imports.computed, "UI imports must name a literal module");
-    // Rename local bindings and remove formatting; retain public properties and
-    // skip compression passes that assume anything about browser globals.
+    // Keep names and unused declarations during compression. The conservative
+    // preset treats global and property reads as observable (browser getters).
+    // Only local bindings are mangled, never public properties.
     let result = Minifier::new(MinifierOptions {
-        compress: None,
+        compress: Some(CompressOptions::safest()),
         mangle: Some(Default::default()),
         mangle_properties: None,
     })
