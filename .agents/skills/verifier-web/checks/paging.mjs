@@ -45,7 +45,7 @@ let top = 36;
 const anchor = { isConnected: true, getBoundingClientRect: () => ({ top }) };
 const dom = { conversation, transcript: { children: [{}, {}, anchor] } };
 let renders = 0;
-const { trackReadingPosition, loadEarlier } = conversationHistory(state, dom, () => {}, () => {
+const { trackReadingPosition, loadEarlier, reflow } = conversationHistory(state, dom, () => {}, () => {
   renders++;
   top += 4500;
   conversation.scrollHeight += 4800; // 300px from a simultaneous live reply
@@ -145,4 +145,20 @@ conversation.scrollHeight += 100;
 resized();
 assert.equal(conversation.scrollTop, 900);
 
+// A layout toggle changes the width of all previous replies. Keep the
+// first visible row steady through both the render and deferred wrapping.
+conversation.getBoundingClientRect = () => ({ top: 50 });
+top = 12;
+dom.transcript.children = [
+  { getBoundingClientRect: () => ({ bottom: 40 }) },
+  { isConnected: true, getBoundingClientRect: () => ({ top, bottom: top + 90 }) },
+];
+reflow();
+assert.equal(conversation.scrollTop, 5400);
+top = 32;
+resized();
+assert.equal(conversation.scrollTop, 5420);
+scroll(700);
+resized();
+assert.equal(conversation.scrollTop, 700);
 console.log('paging checks passed');

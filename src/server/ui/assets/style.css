@@ -71,7 +71,7 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .meta { color: var(--meta); font-size: var(--type-meta); }
 .label { margin: 0 0 8px; font-size: var(--type-meta); font-weight: 400; color: var(--meta); display: flex; justify-content: space-between; }
 .spacer { flex: 1; }
-.phone-summary { display: none; }
+.run-summary { display: none; color: var(--meta); font: var(--type-meta)/1.5 var(--mono); }
 .glyph { width: 18px; height: 18px; display: block; flex: none; }
 .settings-open { color: var(--meta); text-decoration: none; font-size: var(--type-meta); padding: 4px 8px; border: 1px solid transparent; border-radius: 6px; }
 .settings-open:hover, .settings-open[aria-current="page"] { color: var(--text); border-color: var(--border); }
@@ -244,6 +244,20 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .dot.attention { background: var(--attention); }
 
 .main { --inset: max(28px, calc((100% - 656px) / 2)); grid-column: 2; grid-row: 2; display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
+/* Focus mode (SPEC §5.2) leaves the live panels within reach as drawers. */
+.shell.focused { grid-template-columns: minmax(0, 1fr); }
+.focused > :is(.sidebar, .context), .focused #usage { display: none; }
+.focused .main { grid-column: 1; --inset: max(28px, calc((100% - 772px) / 2)); }
+.focused .run-summary { display: flex; min-width: 0; align-items: center; gap: 10px; white-space: nowrap; margin-left: 4px; }
+.focused #run-state { padding: 1px 9px; border: 1px solid var(--border); border-radius: 12px; }
+.focused #run-state:is([data-state="active"], [data-state="running"]) { color: var(--accent); background: var(--surface-active); }
+.focused #run-state:is([data-state="paused"], [data-state="blocked"]) { color: var(--attention); }
+.focused #run-progress { overflow: hidden; text-overflow: ellipsis; }
+.focused #focus-mode { color: var(--accent); background: var(--surface-active); }
+.focused #focus-mode path { d: path('M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5'); }
+@media (max-width: 1100px) {
+  .focused .model-pick { display: none; }
+}
 .conversation-wrap { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .conversation { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior-y: contain; scroll-padding-block: 20px; }
 .conversation:focus-visible { outline-offset: -2px; }
@@ -946,7 +960,8 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
   #needs-you { order: 4; margin-left: auto; }
   .palette-open { font-size: 0; border: 0; padding: 0; }
   .palette-open::after { content: '⋯'; font: 1.25rem var(--sans); }
-  .shell:not(.reviewing) .phone-summary:not(:empty) { display: block; order: 3; flex: 1 1 50%; padding-left: 8px; color: var(--meta); font: var(--type-meta)/1.5 var(--mono); overflow-wrap: anywhere; }
+  .shell:not(.reviewing) .run-summary { display: block; order: 3; flex: 1 1 50%; padding-left: 8px; overflow-wrap: anywhere; }
+  #run-state::after { content: ' · '; }
   .shell.home #needs-you { display: none; }
   .main, .mission, .review, .plan, .settings, .plan-library { grid-column: 1; grid-row: 2; min-width: 0; }
   .plan-library { grid-template-columns: minmax(0, 1fr); }

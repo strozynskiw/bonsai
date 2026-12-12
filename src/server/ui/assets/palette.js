@@ -18,7 +18,7 @@ const MAX_ROWS = 60;
  *   sessions: { id: number, title: string, meta: string }[],
  *   autonomy: null | { level: string, levels: { id: string, label: string, summary: string }[] },
  *   models?: null | { current: { provider_id: string, model: string } | null, choices: { provider_id: string, label: string, model: string }[] },
- *   mac: boolean,
+ *   mac: boolean, focused?: boolean,
  * }} ctx
  * @param {{
  *   stop: () => void, review: () => void, newSession: () => void, focusMessage: () => void,
@@ -32,7 +32,7 @@ const MAX_ROWS = 60;
  *   openPlan?: () => void,
  *   setMode?: (mode: 'coding'|'planning') => void,
  *   startPlan?: (phase: number|null) => void,
- *   settings?: () => void,
+ *   settings?: () => void, toggleFocus?: () => void,
  *   library?: () => void, savePlan?: () => void,
  * }} act
  * @returns {Command[]}
@@ -51,6 +51,10 @@ export function buildCommands(ctx, act) {
     if (goal === 'active') commands.push({ id: 'goal-pause', group: 'Goal', label: 'Pause goal', run: () => act.goal('pause') });
     if (goal === 'paused') commands.push({ id: 'goal-resume', group: 'Goal', label: 'Resume goal', run: () => act.goal('resume') });
     if (goal) commands.push({ id: 'goal-clear', group: 'Goal', label: 'Clear goal', keywords: 'remove delete', run: () => act.goal('clear') });
+  }
+  if (s && ctx.focused != null && act.toggleFocus) {
+    commands.push({ id: 'focus-mode', group: 'View', label: ctx.focused ? 'Exit focus mode' : 'Enter focus mode',
+      detail: mod + '\\', keywords: 'layout sidebar panels', run: act.toggleFocus });
   }
   // Waiting for the busy checkout: move to a worktree, on the user's word only.
   if (s?.readOnly && s.canMoveToWorktree && act.continueInWorktree) {

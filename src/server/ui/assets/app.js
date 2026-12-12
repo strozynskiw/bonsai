@@ -23,7 +23,7 @@ const dom = {
   rewindOpen: $('rewind-open'),
   rewindCheck: $('rewind-check'),
   usage: $('usage'),
-  phoneSummary: $('phone-summary'),
+  runSummary: $('run-summary'), runState: $('run-state'), runProgress: $('run-progress'),
   paletteOpen: $('palette-open'),
   settingsOpen: $('settings-open'),
   settings: $('settings'),

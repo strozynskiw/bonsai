@@ -101,6 +101,7 @@ app with test support or a browser that allows notifications.
 | Show the last active Bonsai window from another app | ⌘⌥B | Ctrl+Alt+B |
 | Open a waiting session in the desktop app | ⌘⇧J | Ctrl+Shift+J |
 | Open the command palette in either UI | ⌘K | Ctrl+K |
+| Toggle Focus mode in a wide chat | `⌘\` | `Ctrl+\` |
 | Send a message | ⌘Enter | Ctrl+Enter |
 | Stop the current run (asks before interrupting file changes) | ⌘. | Ctrl+. |
 | Previous or next request outside text fields | `[` or `]` | `[` or `]` |

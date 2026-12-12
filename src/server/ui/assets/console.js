@@ -8,7 +8,7 @@ import { holdReason } from './mission.js';
 import { fillModelSelect, parseChoice, sessionSelection } from './models.js';
 import { RewindDialog } from './rewind.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, prependTranscript, recordAnswer } from './store.js';
-import { FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, phoneSummary, renderContext, renderPending, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
+import { FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderPending, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
 
 export const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
 
@@ -113,7 +113,14 @@ export function createConsole({
     }
     dom.statusLine.textContent = s?.status ?? '';
     const running = isRunning(s);
-    dom.phoneSummary.textContent = !state.settings && !state.library && s ? phoneSummary(s) : '';
+    dom.runSummary.hidden = !s || state.settings || state.library;
+    if (!dom.runSummary.hidden) {
+      const { status, detail } = runSummary(s);
+      dom.runState.textContent = status;
+      dom.runState.dataset.state = s.goal?.state ?? s.state;
+      dom.runProgress.textContent = detail;
+      dom.runSummary.title = status + ' · ' + detail;
+    }
     dom.message.placeholder = mission.phone.matches
       ? running ? s?.goal?.state === 'active' ? 'Steer…' : 'Draft…' : 'Message…'
       : running && s?.goal?.state === 'active' ? 'Steer this run…' : 'Reply, @ file or / command…';
@@ -796,13 +803,14 @@ export function createConsole({
     schedule();
   }
 
+  const { trackReadingPosition, loadEarlier, reflow } = conversationHistory(state, dom, schedule, renderWorkspace);
+
   function wire(exportSession) {
     dom.message.addEventListener('input', () => {
       if (state.session) state.drafts.set(state.session.id, dom.message.value);
       resizeMessageInput(dom.message);
       schedule();
     });
-    const { trackReadingPosition, loadEarlier } = conversationHistory(state, dom, schedule, renderWorkspace);
     dom.conversation.addEventListener('scroll', trackReadingPosition, { passive: true });
     // Only a reader's activation changes follow mode. Restoring an open card
     // during streaming is not a reading action. Measure after lazy output loads.
@@ -903,7 +911,7 @@ export function createConsole({
   }
 
   return {
-    render: renderConsole, wire, select, ensureLive, switchDraft, stop, focusConsole,
+    render: renderConsole, wire, reflow, select, ensureLive, switchDraft, stop, focusConsole,
     refreshAutonomy, refreshModels, setAutonomyLevel, switchModel, editGoal, goalAction,
     continueInWorktree, detachStream, stream, notice, flashHint, openRewind, openFork,
     rewindBlocked: (id) => rewind.flow.blocked(id),
@@ -966,15 +974,25 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
     // Measuring a retained row excludes simultaneous growth at the live end.
     const rows = dom.transcript.children;
     const anchor = rows[2] ?? rows[1];
-    const y = anchor?.getBoundingClientRect().top;
-    const height = box.scrollHeight;
     state.updates.remember(prependTranscript(s, page.transcript, start));
-    renderWorkspace();
-    box.scrollTop += anchor?.isConnected ? anchor.getBoundingClientRect().top - y : box.scrollHeight - height;
-    pinned = anchor?.isConnected ? { session: s, top: box.scrollTop, anchor, y } : null;
+    reflow(anchor);
   }
 
-  return { trackReadingPosition, loadEarlier };
+  // Keep the first visible turn in place as focus mode changes line wrapping.
+  function reflow(anchor) {
+    if (!anchor && !state.followTail && box.clientHeight) {
+      const edge = box.getBoundingClientRect().top;
+      anchor = Array.from(dom.transcript.children).find(row => row.getBoundingClientRect().bottom > edge);
+    }
+    const y = anchor?.getBoundingClientRect().top;
+    const height = box.scrollHeight;
+    renderWorkspace();
+    if (state.followTail || !box.clientHeight) return;
+    box.scrollTop += anchor?.isConnected ? anchor.getBoundingClientRect().top - y : box.scrollHeight - height;
+    pinned = anchor?.isConnected ? { session: state.session, top: box.scrollTop, anchor, y } : null;
+  }
+
+  return { trackReadingPosition, loadEarlier, reflow };
 }
 
 /** The palette can stay open across run changes. Recheck after confirmation,

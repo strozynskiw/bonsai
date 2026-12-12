@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
 const { boardColumns, missionSections, cardActivity } = await import(`${dir}/mission.js`);
-const { phoneSummary } = await import(`${dir}/view.js`);
+const { runSummary } = await import(`${dir}/view.js`);
 
 const now = Date.now();
 const session = (id, extra = {}) => ({ id, updated_at_ms: now - id * 1000, ...extra });
@@ -34,9 +34,12 @@ assert.deepEqual(columns.paused.map((c) => c.summary.id), [3, 5]);
 assert.equal(new Set(phone.flatMap((s) => s.cards.map((c) => c.summary.id))).size, 6);
 assert.ok(missionSections({ needs: [], running: [], paused: [], done: [] }, true).every((s) => s.empty));
 
-assert.equal(phoneSummary({ state: 'running', goal: { state: 'active' }, goalElapsedMs: 842000,
+assert.deepEqual(runSummary({ state: 'running', goal: { state: 'active' }, goalElapsedMs: 842000,
   todos: [{ status: 'completed' }, { status: 'in_progress' }], usage: { cost_micros: 410000 } }),
-  'active 14:02 · todos 1/2 · $0.41');
-assert.equal(phoneSummary({ state: 'idle', usage: { cost_micros: null } }), 'idle · cost unknown');
-assert.equal(phoneSummary({ state: 'idle', goal: { state: 'blocked' }, usage: { cost_micros: -1 } }), 'blocked · cost unknown');
+  { status: 'goal active 14:02', detail: 'todos 1/2 · $0.41' });
+assert.deepEqual(runSummary({ state: 'idle', usage: { cost_micros: null } }), { status: 'idle', detail: 'cost unknown' });
+assert.deepEqual(runSummary({ state: 'idle', goal: { state: 'blocked' }, usage: { cost_micros: -1 } }), { status: 'goal blocked', detail: 'cost unknown' });
+
+assert.deepEqual(runSummary({ state: 'idle', todos: [{ status: 'completed' }, { status: 'cancelled' }], usage: { cost_micros: 0 } }),
+  { status: 'idle', detail: 'todos 1/2 · 1 cancelled · $0.00' });
 console.log('phone checks passed');

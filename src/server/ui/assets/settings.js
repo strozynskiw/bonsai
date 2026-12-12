@@ -132,7 +132,7 @@ export class SettingsView {
     const mod = mac ? '⌘' : 'Ctrl+';
     const keys = [
       ['Command palette', mod + 'K'], ['Chat commands', '/ at message start'], ['Mention a file', '@ then filename'], ['Send message', mod + 'Enter'],
-      ['Stop run', mod + '.'], ['Mission control', 'G then M'],
+      ['Stop run', mod + '.'], ['Focus mode in chat', mod + '\\'], ['Mission control', 'G then M'],
       ['Previous / next session', 'K / J'], ['Previous / next request', '[ / ]'],
     ];
     if (desktop) {

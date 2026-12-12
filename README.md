@@ -271,6 +271,13 @@ Keyboard shortcuts** or the [notifications and shortcuts guide](docs/desktop.md#
 
 ### Working in chat
 
+For a wider conversation, select **Focus mode** in the top bar or search
+for it in the command palette. Press `⌘\` on macOS or `Ctrl+\` on Linux to
+toggle it without leaving a draft. The header shows progress and cost.
+Open **Show sessions** or **Show run context** for a side panel, then
+press **Esc** to close it. Focus mode stays on when you switch chats in
+that window. Small screens already use this single-column layout.
+
 Scroll up to read earlier messages. Bonsai loads older pages as you approach
 the top. You can also use **Show earlier messages** or retry a failed page
 there. New replies wait below while you read. Select **Jump to latest** to

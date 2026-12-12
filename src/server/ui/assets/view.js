@@ -965,14 +965,16 @@ function formatDuration(ms) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-/** Compact run context for the phone header (SPEC §5.5). */
-export function phoneSummary(session) {
-  const state = session.goal?.state ?? session.state;
+/** Shared progress line for focus mode and the phone header (SPEC §5.2, §5.5). */
+export function runSummary(session) {
+  const state = session.goal ? 'goal ' + session.goal.state : session.state;
   const elapsed = session.goalElapsedMs != null ? ` ${formatDuration(session.goalElapsedMs)}` : '';
   const todos = session.todos ?? [];
   const done = todos.filter((todo) => todo.status === 'completed').length;
-  const progress = todos.length ? ` · todos ${done}/${todos.length}` : '';
-  return `${state}${elapsed}${progress} · ${formatCost(session.usage.cost_micros)}`;
+  const cancelled = todos.filter(todo => todo.status === 'cancelled').length;
+  const progress = todos.length ? `todos ${done}/${todos.length} · ` : '';
+  const skipped = cancelled ? `${cancelled} cancelled · ` : '';
+  return { status: state + elapsed, detail: progress + skipped + formatCost(session.usage.cost_micros) };
 }
 
 /** A session's sidebar title: its `set_session_title` text, else its number. */

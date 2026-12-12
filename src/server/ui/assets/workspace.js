@@ -20,7 +20,9 @@ import { createSpawn } from './spawn.js';
 
 export function createWorkspace({ state, dom, $ }) {
   const theme = new ThemeController(schedule);
+  let focused = false;
   const panels = new ResponsivePanels({
+    shell: dom.shell, layout: $('focus-mode'),
     dialog: $('side-drawer'), title: $('drawer-title'), host: $('drawer-body'), close: $('drawer-close'),
     panels: { sessions: $('session-panel'), context: $('context-panel') },
     buttons: { sessions: $('sessions-open'), context: $('context-open') }, filter: dom.filter,
@@ -143,6 +145,16 @@ export function createWorkspace({ state, dom, $ }) {
     dom.needsYou.firstElementChild.textContent = String(count);
   }
 
+  function toggleFocus() {
+    if (!panels.state.canFocus || panels.isOpen) return;
+    const active = document.activeElement;
+    const lost = Object.values(panels.panels).some(panel => panel.contains(active)) ||
+      Object.values(panels.buttons).includes(active);
+    focused = !focused;
+    chat.reflow();
+    if (lost) panels.layout.focus({ preventScroll: true });
+  }
+
   function render() {
     const s = state.session;
     renderSessions();
@@ -162,7 +174,7 @@ export function createWorkspace({ state, dom, $ }) {
     dom.shell.classList.toggle('browsing-plans', state.library);
     dom.shell.classList.toggle('reviewing', state.reviewing && !!s);
     dom.shell.classList.toggle('planning', state.planning && !!s);
-    panels.sync({ sessionId: s?.id ?? null,
+    panels.sync({ focused, sessionId: s?.id ?? null,
       surface: !state.api ? 'connect' : state.library ? 'plans' : state.settings ? 'settings'
         : home ? 'home' : state.reviewing ? 'review' : state.planning ? 'plan' : 'console' });
     dom.library.hidden = !state.library;
@@ -571,10 +583,10 @@ export function createWorkspace({ state, dom, $ }) {
           })(),
           choices: state.models.groups.flatMap((g) => g.models.map((model) => ({ provider_id: g.provider_id, label: g.label, model }))),
         },
-        mac: MAC,
+        mac: MAC, focused: panels.state.canFocus ? focused : undefined,
       },
       {
-        stop: () => chat.stop(run),
+        toggleFocus, stop: () => chat.stop(run),
         review: () => views.openReview(null),
         rewind: chat.openRewind,
         fork: chat.openFork,
@@ -619,6 +631,8 @@ export function createWorkspace({ state, dom, $ }) {
     window.addEventListener('focus', schedule);
     notifier.ready?.then(schedule, () => setConn('Desktop alerts are unavailable. Reopen this workspace to retry.'));
     dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';
+    panels.layout.setAttribute('aria-keyshortcuts', MAC ? 'Meta+\\' : 'Control+\\');
+    panels.layout.addEventListener('click', toggleFocus);
     dom.paletteOpen.addEventListener('click', openPalette);
     dom.needsYou.addEventListener('click', () => openInbox(1));
     dom.settingsOpen.addEventListener('click', (e) => {
@@ -641,6 +655,11 @@ export function createWorkspace({ state, dom, $ }) {
         return;
       }
       if (palette.isOpen || dom.confirm.open || panels.isOpen) return;
+      if (panels.state.canFocus && e.key === '\\' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        if (!e.repeat) toggleFocus();
+        return;
+      }
       if (state.api && isPlainKey(e)) {
         const otherView = state.reviewing || state.planning || state.settings || state.library;
         const prompt = { ']': 1, '[': -1 }[e.key];

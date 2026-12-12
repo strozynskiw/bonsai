@@ -4,16 +4,19 @@
 /** A drawer cannot outlive its session/view or replace an inline panel. */
 export function panelState(previous, view, narrow) {
   const key = `${view.surface}:${view.sessionId ?? ''}`;
-  const sessions = narrow.sessions && !['connect', 'home'].includes(view.surface);
-  const context = narrow.context && view.surface === 'console' && view.sessionId != null;
+  const chat = view.surface === 'console' && view.sessionId != null;
+  const canFocus = chat && !narrow.sessions;
+  const focused = canFocus && !!view.focused;
+  const sessions = focused || (narrow.sessions && !['connect', 'home'].includes(view.surface));
+  const context = chat && (focused || narrow.context);
   const available = { sessions, context };
-  return { key, ...available,
+  return { key, canFocus, focused, ...available,
     active: previous?.key === key && available[previous.active] === true ? previous.active : null };
 }
 
 export class ResponsivePanels {
-  constructor({ dialog, title, host, close, panels, buttons, filter }) {
-    Object.assign(this, { dialog, title, host, panels, buttons, filter });
+  constructor({ dialog, title, host, close, panels, buttons, filter, shell, layout }) {
+    Object.assign(this, { dialog, title, host, panels, buttons, filter, shell, layout });
     this.media = {
       sessions: window.matchMedia('(max-width: 760px)'),
       context: window.matchMedia('(max-width: 1100px)'),
@@ -42,6 +45,10 @@ export class ResponsivePanels {
     const next = panelState(this.state, view, {
       sessions: this.media.sessions.matches, context: this.media.context.matches,
     });
+    this.shell.classList.toggle('focused', next.focused);
+    this.layout.hidden = !next.canFocus;
+    this.layout.setAttribute('aria-pressed', String(next.focused));
+    this.layout.title = next.focused ? 'Exit focus mode' : 'Enter focus mode';
     for (const name of Object.keys(this.buttons)) this.buttons[name].hidden = !next[name];
     if (this.active && next.active !== this.active.name) {
       this.close({ restoreFocus: this.state.key === next.key });

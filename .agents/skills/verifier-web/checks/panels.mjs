@@ -31,4 +31,22 @@ assert.equal(tablet.active, 'context');
 assert.equal(panelState(initial, { surface: 'console', sessionId: null }, phone).context, false);
 assert.equal(panelState({ ...initial, active: 'invalid' }, consoleView, phone).active, null);
 assert.equal(panelState({ ...initial, active: 'constructor' }, consoleView, phone).active, null);
+// Focus is a window preference. Only a chat with space for an inline
+// sidebar applies it. Drawers still follow session and surface changes.
+const focusView = { ...consoleView, focused: true };
+const focus = panelState(null, focusView, desktop);
+assert.deepEqual([focus.canFocus, focus.focused, focus.sessions, focus.context], [true, true, true, true]);
+const inDrawer = { ...focus, active: 'context' };
+assert.equal(panelState(inDrawer, focusView, desktop).active, 'context');
+assert.equal(panelState(inDrawer, consoleView, desktop).active, null);
+assert.equal(panelState(inDrawer, { ...focusView, sessionId: 8 }, desktop).active, null);
+const tiny = panelState(inDrawer, focusView, phone);
+assert.deepEqual([tiny.canFocus, tiny.focused, tiny.sessions, tiny.context], [false, false, true, true]);
+assert.equal(tiny.active, 'context');
+assert.equal(panelState(tiny, focusView, desktop).focused, true);
+for (const surface of ['home', 'connect', 'settings', 'plans', 'review', 'plan']) {
+  const hidden = panelState(inDrawer, { ...focusView, surface }, desktop);
+  assert.deepEqual([hidden.canFocus, hidden.focused, hidden.sessions, hidden.context, hidden.active],
+    [false, false, false, false, null]);
+}
 console.log('responsive panel checks passed');

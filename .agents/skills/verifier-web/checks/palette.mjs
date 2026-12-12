@@ -17,6 +17,19 @@ const ctx = (session, extra = {}) => ({
 });
 const ids = (commands) => commands.map((c) => c.id);
 
+// Layout is local, so a read-only chat can toggle it too. Phone and
+// non-chat surfaces omit it instead of displaying an unavailable action.
+for (const focused of [true, false]) {
+  const options = { mac: focused, focused };
+  const chat = buildCommands(ctx({ id: 2, readOnly: true }, options), act);
+  const [toggle] = filterCommands(chat, 'focus mode');
+  assert.equal(toggle.label, focused ? 'Exit focus mode' : 'Enter focus mode');
+  assert.equal(toggle.detail, focused ? '⌘\\' : 'Ctrl+\\');
+  toggle.run();
+  assert.deepEqual(calls.pop(), ['toggleFocus']);
+  assert.ok(!ids(buildCommands(ctx(null, options), act)).includes('focus-mode'));
+}
+
 // Idle session with an active goal and changes.
 const idle = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: 'active', hasChanges: true }), act);
 assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'fork', 'rewind', 'plan-open', 'mode-planning', 'export-markdown', 'export-json', 'new', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1']);
