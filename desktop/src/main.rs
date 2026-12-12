@@ -110,6 +110,7 @@ fn initialization_script(origin: &str, token: &str, shortcut: bool) -> Result<St
             window.__BONSAI_SHELL_TOKEN__ = {token};
             window.__BONSAI_DESKTOP__ = {{
                 shortcut: {shortcut},
+                promptTargets: true,
                 send: event => window.__TAURI_INTERNALS__.invoke('attention', {{event}})
             }};
         }}"

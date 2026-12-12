@@ -105,7 +105,7 @@ fn activate(app: &AppHandle, waiting: bool) {
             .map(|(label, w)| (label.clone(), if waiting { w.waiting.1 } else { None }))
     });
     if let Some((label, id)) = target {
-        focus(app, &label, id);
+        focus(app, &label, id, None);
     }
 }
 

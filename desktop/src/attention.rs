@@ -1,6 +1,6 @@
 //! Desktop attention is scoped to the window and origin of one running server.
-//! Only a session number and event kind leave the webview. A click navigates
-//! back to that window and never answers an interaction.
+//! Only the session number and event kind appear in a notification. Optional
+//! prompt identifiers travel back to the same webview on click, never to the OS.
 
 use std::{
     collections::BTreeMap,
@@ -76,13 +76,29 @@ fn save(dir: &Path, path: &Path, prefs: &Preferences) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PromptTarget {
+    run_id: String,
+    request_id: u64,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum Event {
     Load,
-    Waiting { count: u32, first: Option<u64> },
-    Configure { prefs: Preferences },
-    Alert { id: u64, kind: Kind },
+    Waiting {
+        count: u32,
+        first: Option<u64>,
+    },
+    Configure {
+        prefs: Preferences,
+    },
+    Alert {
+        id: u64,
+        kind: Kind,
+        target: Option<PromptTarget>,
+    },
 }
 
 #[tauri::command]
@@ -131,7 +147,7 @@ pub(crate) async fn attention(
             save(&dir, &workspace.path, &prefs).map_err(|_| SAVE_ERROR)?;
             workspace.alerts = prefs;
         }
-        Event::Alert { id, kind } => {
+        Event::Alert { id, kind, target } => {
             if id == 0
                 || !shell
                     .open
@@ -148,7 +164,7 @@ pub(crate) async fn attention(
             let label = label.to_owned();
             tauri::async_runtime::spawn(async move {
                 match clicked(id, kind).await {
-                    Ok(true) => focus(&app, &label, Some(id)),
+                    Ok(true) => focus(&app, &label, Some(id), target.as_ref()),
                     Ok(false) => {}
                     Err(error) => eprintln!("bonsai-desktop: notification unavailable: {error}"),
                 }
@@ -158,7 +174,12 @@ pub(crate) async fn attention(
     Ok(None)
 }
 
-pub(super) fn focus(app: &AppHandle, label: &str, session: Option<u64>) {
+pub(super) fn focus(
+    app: &AppHandle,
+    label: &str,
+    session: Option<u64>,
+    target: Option<&PromptTarget>,
+) {
     let Some(window) = app.get_webview_window(label) else {
         return;
     };
@@ -168,7 +189,7 @@ pub(super) fn focus(app: &AppHandle, label: &str, session: Option<u64>) {
     let _ = window.unminimize();
     let _ = window.set_focus();
     if let Some(id) = session {
-        // Only a number is interpolated, and the callback is installed on
+        // Serialize the entire target as data. The callback is installed on
         // the server origin by the same script as the one-use token.
         let origin = app.state::<Shell>().open.lock().ok().and_then(|open| {
             open.get(label)?
@@ -178,9 +199,10 @@ pub(super) fn focus(app: &AppHandle, label: &str, session: Option<u64>) {
         });
         if let Some(origin) = origin
             && let Ok(origin) = serde_json::to_string(&origin)
+            && let Ok(target) = serde_json::to_string(&target)
         {
             let _ = window.eval(format!(
-                "if (location.origin === {origin}) window.__BONSAI_DESKTOP__?.open?.({id})"
+                "if (location.origin === {origin}) window.__BONSAI_DESKTOP__?.open?.({id}, {target})"
             ));
         }
     }
@@ -254,10 +276,18 @@ mod tests {
             alert,
             Event::Alert {
                 id: 9,
-                kind: Kind::Approval
+                kind: Kind::Approval,
+                target: None
             }
         ));
+        let targeted: Event = serde_json::from_str(
+            r#"{"type":"alert","id":9,"kind":"question","target":{"run_id":"run-2","request_id":7}}"#,
+        ).unwrap();
+        assert!(
+            matches!(targeted, Event::Alert { target: Some(PromptTarget { request_id:7, run_id }), .. } if run_id == "run-2")
+        );
         for invalid in [
+            r#"{"type":"alert","id":9,"kind":"question","target":{"run_id":"run-2","request_id":7,"body":"private"}}"#,
             r#"{"type":"approve","id":9}"#,
             r#"{"type":"alert","id":9,"kind":"permission"}"#,
             r#"{"type":"alert","id":9,"kind":"approval","body":"private"}"#,
