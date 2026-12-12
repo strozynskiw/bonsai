@@ -14,9 +14,11 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod attention;
 mod engine;
 mod recent;
 mod server;
+mod tray;
 mod update;
 
 use std::collections::HashMap;
@@ -51,6 +53,9 @@ struct Shell {
 struct Workspace {
     path: PathBuf,
     server: Option<Server>,
+    focused: u64,
+    waiting: (u32, Option<u64>),
+    alerts: attention::Preferences,
 }
 
 impl Shell {
@@ -97,11 +102,17 @@ fn workspace_arg(args: &[String], cwd: &Path) -> Option<PathBuf> {
 }
 
 /// A script that hands the token to the page only on the server's origin.
-fn initialization_script(origin: &str, token: &str) -> Result<String> {
+fn initialization_script(origin: &str, token: &str, shortcut: bool) -> Result<String> {
     let origin = serde_json::to_string(origin)?;
     let token = serde_json::to_string(token)?;
     Ok(format!(
-        "if (window.location.origin === {origin}) {{ window.__BONSAI_SHELL_TOKEN__ = {token}; }}"
+        "if (window.location.origin === {origin}) {{
+            window.__BONSAI_SHELL_TOKEN__ = {token};
+            window.__BONSAI_DESKTOP__ = {{
+                shortcut: {shortcut},
+                send: event => window.__TAURI_INTERNALS__.invoke('attention', {{event}})
+            }};
+        }}"
     ))
 }
 
@@ -132,12 +143,21 @@ fn open_workspace(app: &AppHandle, path: &Path) {
     let n = shell.next.fetch_add(1, Ordering::Relaxed);
     let label = format!("{WORKSPACE_PREFIX}{n}");
     let loading = format!("loading-{n}");
+    let alerts = app
+        .path()
+        .app_config_dir()
+        .ok()
+        .map(|dir| attention::load(&dir, &path))
+        .unwrap_or_default();
     if let Ok(mut open) = shell.open.lock() {
         open.insert(
             label.clone(),
             Workspace {
                 path: path.clone(),
                 server: None,
+                focused: n,
+                waiting: (0, None),
+                alerts,
             },
         );
     }
@@ -221,6 +241,15 @@ fn chrome<'a, M: Manager<Wry>>(
 }
 
 fn build_window(app: &AppHandle, label: &str, path: &Path, server: &Server) -> Result<()> {
+    // No wildcard loopback permissions: each server has its own ephemeral
+    // port, unique window label and a single app command.
+    app.add_capability(
+        tauri::ipc::CapabilityBuilder::new(format!("attention-{label}"))
+            .local(false)
+            .window(label)
+            .remote(format!("{}/*", server.origin))
+            .permission("allow-attention"),
+    )?;
     let url = format!("{}/", server.origin).parse()?;
     chrome(WebviewWindowBuilder::new(
         app,
@@ -230,7 +259,11 @@ fn build_window(app: &AppHandle, label: &str, path: &Path, server: &Server) -> R
     .title(format!("bonsai — {}", folder_name(path)))
     .inner_size(1360.0, 860.0)
     .min_inner_size(720.0, 480.0)
-    .initialization_script(initialization_script(&server.origin, &server.token)?)
+    .initialization_script(initialization_script(
+        &server.origin,
+        &server.token,
+        app.try_state::<tray::ShortcutRegistered>().is_some(),
+    )?)
     .build()
     .context("could not open the window")?;
     Ok(())
@@ -275,7 +308,8 @@ fn pick_folder(app: &AppHandle) {
 fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let open = MenuItem::with_id(app, OPEN_FOLDER, "Open Folder…", true, Some("CmdOrCtrl+O"))?;
-    let file = Submenu::with_items(app, "Folder", true, &[&open])?;
+    let waiting = tray::folder_item(app)?;
+    let file = Submenu::with_items(app, "Folder", true, &[&open, &waiting])?;
     let position = if cfg!(target_os = "macos") { 1 } else { 0 };
     menu.insert(&file, position)?;
     Ok(menu)
@@ -303,22 +337,36 @@ fn main() -> Result<()> {
 
     let app = builder
         .manage(Shell::default())
+        .invoke_handler(tauri::generate_handler![attention::attention])
         .menu(menu)
         .on_menu_event(|app, event| {
             if event.id() == OPEN_FOLDER {
                 pick_folder(app);
+            } else {
+                tray::menu_event(app, &event);
             }
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::Destroyed = event
-                && window.label().starts_with(WORKSPACE_PREFIX)
-                && let Some(server) = window.state::<Shell>().take_server(window.label())
+            if !window.label().starts_with(WORKSPACE_PREFIX) {
+                return;
+            }
+            let shell = window.state::<Shell>();
+            if let WindowEvent::Focused(true) = event
+                && let Ok(mut open) = shell.open.lock()
+                && let Some(workspace) = open.get_mut(window.label())
             {
-                std::thread::spawn(move || server.stop());
+                workspace.focused = shell.next.fetch_add(1, Ordering::Relaxed);
+            }
+            if let WindowEvent::Destroyed = event {
+                if let Some(server) = shell.take_server(window.label()) {
+                    std::thread::spawn(move || server.stop());
+                }
+                tray::refresh(window.app_handle());
             }
         })
         .setup(|app| {
             let handle = app.handle().clone();
+            tray::setup(&handle);
             let args: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().unwrap_or_default();
             let last = handle
@@ -373,7 +421,7 @@ mod tests {
 
     #[test]
     fn initialization_script_is_origin_bound_and_escaped() {
-        let script = initialization_script("http://127.0.0.1:1", "a\"b</script>").unwrap();
+        let script = initialization_script("http://127.0.0.1:1", "a\"b</script>", true).unwrap();
         assert!(script.starts_with("if (window.location.origin === \"http://127.0.0.1:1\")"));
         assert!(script.contains(r#""a\"b</script>""#));
     }

@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-attention"
+description = "Report waiting sessions and manage this workspace's native alerts."
+commands.allow = ["attention"]

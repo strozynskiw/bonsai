@@ -88,3 +88,68 @@ try {
   }
 }
 console.log('notification preferences passed');
+
+// Native windows remain distinct from browser opt-ins, even if a webview
+// exposes a broken Notification API or denies localStorage access.
+const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+const page = { hidden: false, hasFocus: () => true };
+const sent = [];
+const opened = [];
+const native = { prefs: { enabled: false, kinds: {} }, async send(event) { if (event.type === 'load') return this.prefs; sent.push(event); } };
+try {
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: page });
+  const shell = new Notifier({ title: () => assert.fail('native alerts must not contain titles'), open: id => opened.push(id) }, native);
+  await shell.ready;
+  assert.equal(shell.supported, true);
+  assert.equal(shell.blocked, false);
+  const event = { id: 7, kind: 'approval', key: 'secret-request' };
+  shell.fire([event], true);
+  assert.equal(sent.length, 0);
+  assert.equal(await shell.toggle(), true);
+  assert.equal(sent.pop().type, 'configure');
+  await shell.setKind('question', false);
+  assert.equal(sent.pop().prefs.kinds.question, false);
+  shell.fire([event]);
+  assert.equal(sent.length, 0, 'a visible open chat is quiet');
+  shell.fire([event, { ...event, key: 'q', kind: 'question' }], true);
+  shell.fire([event], true);
+  assert.deepEqual(sent.splice(0), [{ type: 'alert', id: 7, kind: 'approval' }]);
+  native.open(7);
+  assert.deepEqual(opened, [7]);
+  page.hasFocus = () => false;
+  shell.fire([{ ...event, key: 'b', kind: 'failed' }]);
+  assert.deepEqual(sent.pop(), { type: 'alert', id: 7, kind: 'failed' });
+  assert.equal(await shell.toggle(), false);
+  sent.length = 0;
+  const waiting = [s(7, { pending_interactions: 3 }), s(9, { pending_interactions: 2 })];
+  shell.waiting(waiting, null);
+  shell.waiting(waiting, null);
+  shell.waiting(waiting, { id: 7, pending: [] });
+  shell.waiting([], { id: 9, pending: [] });
+  assert.deepEqual(sent.splice(0), [
+    { type: 'waiting', count: 2, first: 7 },
+    { type: 'waiting', count: 1, first: 9 },
+    { type: 'waiting', count: 0, first: null },
+  ]);
+  native.send = async () => { throw new Error('denied'); };
+  await assert.rejects(shell.toggle(), /denied/);
+  assert.equal(shell.enabled, false);
+  assert.equal(shell.busy, false, 'a permission failure must allow retry');
+
+  // A retry and two quick edits must preserve both edits and the previous
+  // choice, without dispatching a second permission request.
+  native.send = async event => { sent.push(event); };
+  const retry = shell.toggle();
+  assert.equal(shell.busy, true);
+  await shell.toggle();
+  await retry;
+  assert.equal(sent.length, 1);
+  await Promise.all([shell.setKind('done', false), shell.setKind('failed', false)]);
+  assert.deepEqual(sent.at(-1).prefs, {
+    enabled: true, kinds: { approval: true, question: false, done: false, failed: false },
+  });
+} finally {
+  if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+  else delete globalThis.document;
+}
+console.log('native notification checks passed');

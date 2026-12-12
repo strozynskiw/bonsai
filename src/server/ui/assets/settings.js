@@ -1,7 +1,7 @@
 // Workspace settings (SPEC §5.7). Server policy is read-only; notification
 // choices and density are local to this browser and never grant authority.
 import { el, formatCost } from './view.js';
-import { NOTIFICATION_KINDS } from './notify.js';
+import { NOTIFICATION_KINDS, desktop } from './notify.js';
 import { THEMES } from './theme.js';
 
 const DENSITY_KEY = 'bonsai.density';
@@ -126,32 +126,48 @@ export class SettingsView {
     this.error.setAttribute('role', 'alert');
     const workspace = section('Workspace', 'Connected project and trust');
     const limits = section('Limits', 'Set by the server operator');
-    const notifications = section('Notifications', 'Only while this tab is in the background');
+    const notifications = section('Notifications', desktop ? 'Background sessions in this workspace' : 'Only while this tab is in the background');
+    const shortcuts = section('Keyboard shortcuts', 'Single keys work outside text fields');
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+    const mod = mac ? '⌘' : 'Ctrl+';
+    const keys = [
+      ['Command palette', mod + 'K'], ['Send message', mod + 'Enter'],
+      ['Stop run', mod + '.'], ['Mission control', 'G then M'],
+      ['Previous / next session', 'K / J'], ['Previous / next request', '[ / ]'],
+    ];
+    if (desktop) {
+      keys.unshift(['Show Bonsai from any app', desktop.shortcut ? (mac ? '⌥⌘B' : 'Ctrl+Alt+B') : 'Unavailable']);
+      keys.push(['Open waiting session', mod + (mac ? '⇧J' : 'Shift+J')], ['Open folder', mod + 'O']);
+    }
+    shortcuts.body.append(rows(keys));
     const appearance = section('Appearance', 'Saved in this browser');
     const about = section('About', 'Connected Bonsai server');
     this.workspace = workspace.body;
     this.limits = limits.body;
     this.about = about.body;
-    const master = checkbox('Desktop alerts', 'Allow this browser to notify you');
+    const master = checkbox('Desktop alerts', desktop ? 'Open the session by clicking its alert' : 'Allow this browser to notify you');
     this.master = master.input;
     this.notice = el('p', 'meta');
+    this.notice.setAttribute('role', 'status');
     const kinds = el('fieldset', 'settings-kinds');
     kinds.append(el('legend', 'visually-hidden', 'Notification events'));
     this.kindInputs = new Map();
     for (const [id, label, detail] of NOTIFICATION_KINDS) {
       const choice = checkbox(label, detail);
-      choice.input.addEventListener('change', () => this.#change(() => hooks.setNotificationKind(id, choice.input.checked)));
+      choice.input.addEventListener('change', () => this.#change(() => hooks.setNotificationKind(id, choice.input.checked), this.alertError));
       this.kindInputs.set(id, choice.input);
       kinds.append(choice.row);
     }
     this.master.addEventListener('change', async () => {
       this.toggling = true;
       this.master.disabled = true;
-      await this.#change(() => hooks.toggleNotifications());
+      await this.#change(() => hooks.toggleNotifications(), this.alertError);
       this.toggling = false;
       hooks.changed();
     });
-    notifications.body.append(master.row, this.notice, kinds);
+    this.alertError = el('p', 'error');
+    this.alertError.setAttribute('role', 'alert');
+    notifications.body.append(master.row, this.notice, this.alertError, kinds);
     const theme = preferenceSelect('Theme', THEMES, value => this.#change(() => hooks.setTheme(value)));
     const size = preferenceSelect('Text size', TEXT_SIZES, value => this.#change(() => hooks.setTextSize(value)));
     this.size = size.input;
@@ -162,17 +178,17 @@ export class SettingsView {
     this.preferenceError = el('p', 'error');
     this.preferenceError.setAttribute('role', 'alert');
     const inner = el('div', 'settings-inner');
-    inner.append(back, head, this.status, this.error, workspace.node, limits.node, notifications.node, appearance.node, about.node, this.preferenceError);
+    inner.append(back, head, this.status, this.error, workspace.node, limits.node, notifications.node, appearance.node, shortcuts.node, about.node, this.preferenceError);
     root.replaceChildren(inner);
     this.title = title;
   }
 
   focus() { this.title.focus(); }
 
-  async #change(action) {
-    this.preferenceError.textContent = '';
+  async #change(action, message = this.preferenceError) {
+    message.textContent = '';
     try { await action(); }
-    catch { this.preferenceError.textContent = 'Could not save this preference. Check browser storage and try again.'; }
+    catch (error) { message.textContent = typeof error === 'string' ? error : 'Could not save this preference. Check browser storage and try again.'; }
     this.hooks.changed();
   }
 
@@ -198,11 +214,12 @@ export class SettingsView {
       }
     }
     this.master.checked = notifications.enabled;
-    this.master.disabled = !notifications.supported || notifications.blocked || this.toggling;
-    this.notice.textContent = !notifications.supported ? 'Desktop notifications are unavailable in this browser. You can still choose event preferences below.'
+    this.master.disabled = !notifications.supported || notifications.blocked || notifications.busy || this.toggling;
+    this.notice.textContent = notifications.busy ? 'Waiting for notification permission. Check your system prompt.'
+      : !notifications.supported ? 'Desktop notifications are unavailable in this browser. You can still choose event preferences below.'
       : notifications.blocked ? 'Notifications are blocked. Allow them for this site in your browser settings to enable alerts.'
         : notifications.enabled ? 'Alerts are on. Choose which events can notify you.' : 'Alerts are off. Event choices are kept for when you enable them.';
-    for (const [id, input] of this.kindInputs) input.checked = notifications.kinds[id];
+    for (const [id, input] of this.kindInputs) { input.disabled = !!notifications.busy; input.checked = notifications.kinds[id]; }
     this.density.value = density;
     this.size.value = loadTextSize();
     this.theme.value = theme;

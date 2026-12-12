@@ -248,8 +248,11 @@ Click it to open the inbox without losing your chat draft. Press `[` or `]`
 outside a text field to move between requests, then Tab to a decision.
 When **Allow once** is available, look under **More options** for matching,
 session or project rules offered by that request.
-Use **Settings → Notifications** for optional background alerts. Browsers
-can delay them when a tab is asleep.
+
+Turn on **Settings → Notifications → Desktop alerts** to choose which events
+notify you. In the desktop app, press **⌘⇧J** on macOS or **Ctrl+Shift+J** on
+Linux to open a waiting session, even with alerts off. See **Settings →
+Keyboard shortcuts** or the [notifications and shortcuts guide](docs/desktop.md#notifications-and-shortcuts).
 
 To explore another approach, choose **Fork…** in the chat context or
 **Review**, or search for **Fork session** in the command palette. Pick a

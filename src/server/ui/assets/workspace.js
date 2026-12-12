@@ -33,10 +33,18 @@ export function createWorkspace({ state, dom, $ }) {
     $('palette-list'),
   );
 
+  let focusWaiting = null;
   const notifier = new Notifier({
-    open: (id) => {
+    open: async (id) => {
+      if (!state.api || (state.session?.id !== id && !state.sessions.some(s => s.id === id))) return;
+      if (palette.isOpen) palette.close();
+      panels.close({ restoreFocus: false });
       if (state.session?.id !== id) {
-        select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`));
+        // The stream's first snapshot can arrive after select() resolves.
+        // Consume this focus request once, and only on that selection.
+        focusWaiting = { id, generation: state.selectGeneration + 1 };
+        try { await select(id); }
+        catch (e) { setConn(`Could not open session: ${e.code ?? e.message}`); return; }
         return;
       }
       state.settings = state.library = false;
@@ -53,7 +61,7 @@ export function createWorkspace({ state, dom, $ }) {
     home: goHome,
     refresh: refreshSettings,
     changed: schedule,
-    toggleNotifications: () => notifier.toggle(),
+    toggleNotifications,
     setNotificationKind: (kind, enabled) => notifier.setKind(kind, enabled),
     setDensity: (value) => { document.documentElement.dataset.density = saveDensity(value); },
     setTextSize: (value) => { document.documentElement.dataset.textSize = saveTextSize(value); },
@@ -120,6 +128,7 @@ export function createWorkspace({ state, dom, $ }) {
     const key = `${state.sessionsVersion}:${live?.id}:${live?.pending.length}`;
     if (key === state.attentionKey) return;
     state.attentionKey = key;
+    notifier.waiting(state.sessions, live);
     const count = pendingCount(state.sessions, live);
     document.title = count ? `(${count}) bonsai` : 'bonsai';
     dom.needsYou.hidden = !count;
@@ -154,7 +163,7 @@ export function createWorkspace({ state, dom, $ }) {
     if (state.settings) dom.settingsOpen.setAttribute('aria-current', 'page');
     else dom.settingsOpen.removeAttribute('aria-current');
     if (state.settings) settingsView.render({ about: state.about, loading: state.aboutLoading, error: state.aboutError,
-      notifications: { supported: notifier.supported, enabled: notifier.enabled, blocked: notifier.blocked, kinds: notifier.kinds }, density: loadDensity(), theme: theme.preference });
+      notifications: { busy: notifier.busy, supported: notifier.supported, enabled: notifier.enabled, blocked: notifier.blocked, kinds: notifier.kinds }, density: loadDensity(), theme: theme.preference });
     dom.mission.hidden = !home;
     if (home) {
       mission.setLimit(state.agentLimit);
@@ -172,6 +181,15 @@ export function createWorkspace({ state, dom, $ }) {
         ? todayLine(todayUsage(state.sessions))
         : '';
     const rewindBlocked = chat.render(s, summary, queued);
+    if (focusWaiting) {
+      if (focusWaiting.id !== s?.id || focusWaiting.generation !== state.selectGeneration ||
+          state.settings || state.library || state.planning || state.reviewing || state.readOnly || state.dormant) {
+        focusWaiting = null;
+      } else if (dom.pending.firstElementChild || s.state !== 'unloaded') {
+        focusWaiting = null;
+        if (dom.pending.firstElementChild) focusPrompt(dom.pending.firstElementChild);
+      }
+    }
     updateAttention();
     renderNotifyToggle();
     syncUrl();
@@ -258,7 +276,7 @@ export function createWorkspace({ state, dom, $ }) {
     }
     if (generation !== state.sessionsGeneration) return;
     all.sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0) || b.id - a.id);
-    notifier.fire(listAlerts(state.listLoaded ? state.sessions : null, all, liveSession()?.id));
+    notifier.fire(listAlerts(state.listLoaded ? state.sessions : null, all, liveSession()?.id), !!state.session || state.settings || state.library);
     state.listLoaded = true;
     if (JSON.stringify(all) !== JSON.stringify(state.sessions)) {
       state.sessions = all;
@@ -348,11 +366,22 @@ export function createWorkspace({ state, dom, $ }) {
     state.alertSeen = { id: now.id, pending: now.pending.map((p) => p.request_id), running: now.running };
   }
 
+  function toggleNotifications() {
+    const result = notifier.toggle();
+    schedule();
+    return result;
+  }
+
   function renderNotifyToggle() {
     dom.notify.hidden = !notifier.supported || !state.api;
+    dom.notify.disabled = !!notifier.busy;
     const on = notifier.enabled;
     dom.notify.setAttribute('aria-label', on ? 'Alerts on' : 'Alerts off');
     dom.notify.setAttribute('aria-pressed', String(on));
+    if (notifier.native) {
+      dom.notify.title = on ? 'Turn off background alerts for this workspace' : 'Get native alerts for background sessions in this workspace';
+      return;
+    }
     dom.notify.title = notifier.blocked
       ? 'Notifications are blocked for this page in the browser settings'
       : on
@@ -558,6 +587,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   function wire() {
     chat.wire(views.exportSession);
+    notifier.ready?.then(schedule, () => setConn('Desktop alerts are unavailable. Reopen this workspace to retry.'));
     dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';
     dom.paletteOpen.addEventListener('click', openPalette);
     dom.needsYou.addEventListener('click', () => openInbox(1));
@@ -567,8 +597,8 @@ export function createWorkspace({ state, dom, $ }) {
       openSettings();
     });
     dom.notify.addEventListener('click', async () => {
-      try { await notifier.toggle(); }
-      catch { setConn('Could not save notification preferences in this browser'); }
+      try { await toggleNotifications(); }
+      catch (error) { setConn(typeof error === 'string' ? error : 'Could not save notification preferences'); }
       if (notifier.blocked) setConn('Notifications are blocked for this page in the browser settings');
       schedule();
     });

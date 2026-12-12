@@ -640,21 +640,14 @@ its own worktree, and the parent is unchanged.
 
 ## 17. Desktop shell: native notifications, tray, hotkey
 
-**Why:** SPEC phase 8. The desktop app wraps the web UI, but notifications
-go through the browser `Notification` API and need a permission the webview
-may not grant. There is no tray and no global hotkey.
+**Implemented** (SPEC §4.4 and phase 8). Desktop alerts are opt-in per
+workspace. The tray counts waiting sessions. The global shortcut restores
+Bonsai, and **Folder → Open Waiting Session** focuses a pending request.
+See [notifications and shortcuts](../docs/desktop.md#notifications-and-shortcuts).
 
-**What:**
-- Route `notify.js` alerts to a Tauri command when it runs inside the app.
-- Add a tray icon with the count of sessions waiting on you.
-- Add a global hotkey that focuses the app.
-
-**Where:** `desktop/src/main.rs`, `desktop/tauri.conf.json`,
-`src/server/ui/assets/notify.js`. Build and run with `cargo run -- ui` (see
-the skill).
-
-**Done when:** on macOS, an approval in a background session raises a
-native notification that opens the session.
+**Remaining check** — Allow notifications for the installed macOS app.
+Trigger an approval in a background session, click its native banner and
+verify the correct window opens with the request focused and unanswered.
 
 ## 18. Light theme
 

@@ -69,6 +69,38 @@ bonsai           # terminal UI, as always
   hosts and origins). `bonsai ui` takes none: the app starts its own loopback
   server per window.
 
+### Notifications and shortcuts
+
+Open **Settings → Notifications**, turn on **Desktop alerts**, and choose
+approvals, questions, finished runs or stopped runs. Keep the workspace
+open. Clicking an alert opens the session. You still decide how to answer
+each request in Bonsai.
+
+The desktop app remembers your choices per folder. Native alerts show only
+the session number and event, so commands, questions and project names stay
+off the lock screen. In the browser, alerts appear only when the tab is
+hidden. Sleeping tabs can delay delivery.
+
+| Action | macOS | Linux |
+| --- | --- | --- |
+| Show the last active Bonsai window from another app | ⌘⌥B | Ctrl+Alt+B |
+| Open a waiting session in the desktop app | ⌘⇧J | Ctrl+Shift+J |
+| Open the command palette in either UI | ⌘K | Ctrl+K |
+| Send a message | ⌘Enter | Ctrl+Enter |
+
+The desktop tray counts sessions with pending requests across open windows.
+**Needs you** counts individual requests in the current workspace.
+**Folder → Open Waiting Session** works even with alerts off or the tray
+hidden. Find more keys in **Settings → Keyboard shortcuts**.
+
+- **macOS** — Launch the installed `Bonsai.app` for native alerts. An
+  unbundled development binary cannot request permission. If alerts are
+  blocked, check **System Settings → Notifications → Bonsai**.
+- **Linux** — Alerts need a desktop notification service on D-Bus. Clicking
+  an alert requires notification actions, and the tray needs an indicator
+  host. The global shortcut may be unavailable on Wayland or if another app
+  has claimed it. The in-app shortcut still works.
+
 ### How `bonsai ui` finds the app
 
 In order: `BONSAI_DESKTOP` (path to the app's executable), `bonsai-desktop`

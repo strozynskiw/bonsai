@@ -1,6 +1,6 @@
-// Opt-in Web Notifications (SPEC §4.4).
+// Opt-in browser and native desktop alerts (SPEC §4.4).
 //
-// - Fire only while this tab is hidden: a visible page already shows it.
+// - Browsers notify while hidden. Desktop also covers background sessions.
 // - The text names the session, never the command or question: it may show
 //   on a lock screen.
 // - A click focuses the page and opens the agent; nothing is answered from a
@@ -106,34 +106,83 @@ export function alertText(alert, title) {
   return `${title} ${TEXT[alert.kind]}`;
 }
 
+// Only the desktop shell injects this bridge, scoped to its own server origin.
+export const desktop = /** @type {any} */ (globalThis).__BONSAI_DESKTOP__;
+
 export class Notifier {
   /** @type {Set<string>} */ #sent = new Set();
 
   /** @param {{ open: (id: number) => void, title: (id: number) => string }} hooks */
-  constructor(hooks) {
+  constructor(hooks, native = desktop) {
     this.hooks = hooks;
+    this.native = native;
+    if (native) {
+      native.open = hooks.open;
+      // Read on every navigation: the window may have been reloaded since
+      // the previous preference change.
+      this.ready = native.send({ type: 'load' }).then(prefs => { native.prefs = prefs; });
+      this.ready.catch(() => {});
+    }
+  }
+
+  // The tray counts sessions, while the in-app inbox counts prompts.
+  // Live stream state wins over the last poll, including a cleared prompt.
+  waiting(sessions, live) {
+    if (!this.native) return;
+    const ids = new Set();
+    if (live?.pending.length) ids.add(live.id);
+    for (const s of sessions) {
+      if (s.id !== live?.id && s.pending_interactions > 0) ids.add(s.id);
+    }
+    const first = ids.values().next().value ?? null;
+    const key = ids.size + ':' + first;
+    if (key === this.lastWaiting) return;
+    this.lastWaiting = key;
+    this.native.send({ type: 'waiting', count: ids.size, first }).catch(() => { this.lastWaiting = ''; });
+  }
+
+  configure(update) {
+    const save = this.ready.then(async () => {
+      const prefs = { enabled: this.enabled, kinds: this.kinds };
+      update(prefs);
+      await this.native.send({ type: 'configure', prefs });
+      this.native.prefs = prefs;
+      return prefs.enabled;
+    });
+    this.ready = save.catch(() => {});
+    return save;
   }
 
   get supported() {
-    return typeof Notification !== 'undefined';
+    return !!this.native || typeof Notification !== 'undefined';
   }
 
   /** On only when the user opted in here and the browser allows it. */
   get enabled() {
+    if (this.native) return !!this.native.prefs?.enabled;
     try { return this.supported && Notification.permission === 'granted' && localStorage.getItem(PREF_KEY) === 'on'; }
     catch { return false; }
   }
 
   get blocked() {
-    return this.supported && Notification.permission === 'denied';
+    return !this.native && this.supported && Notification.permission === 'denied';
   }
 
-  get kinds() { return readNotificationKinds(); }
+  get kinds() { return this.native ? notificationKinds(this.native.prefs?.kinds) : readNotificationKinds(); }
 
-  setKind(kind, enabled) { return saveNotificationKind(kind, enabled); }
+  setKind(kind, enabled) {
+    if (this.native) return this.configure(prefs => { prefs.kinds[kind] = enabled; });
+    return saveNotificationKind(kind, enabled);
+  }
 
   /** Must run from a click: browsers only ask in response to a gesture. */
   async toggle() {
+    if (this.native) {
+      if (this.busy) return this.enabled;
+      this.busy = true;
+      try { return await this.configure(prefs => { prefs.enabled = !prefs.enabled; }); }
+      finally { this.busy = false; }
+    }
     if (!this.supported) return false;
     if (this.enabled) {
       localStorage.removeItem(PREF_KEY);
@@ -146,12 +195,18 @@ export class Notifier {
   }
 
   /** @param {Alert[]} alerts */
-  fire(alerts) {
-    if (!alerts.length || !this.enabled || !document.hidden) return;
+  fire(alerts, backgroundSession = false) {
+    if (!alerts.length || !this.enabled) return;
+    if (!document.hidden && !(this.native && (backgroundSession || !document.hasFocus()))) return;
     const kinds = this.kinds;
     for (const alert of alerts) {
       if (!kinds[alert.kind]) continue;
       if (this.#sent.has(alert.key)) continue;
+      if (this.native) {
+        this.#sent.add(alert.key);
+        this.native.send({ type: 'alert', id: alert.id, kind: alert.kind }).catch(() => this.#sent.delete(alert.key));
+        continue;
+      }
       // Some webviews expose Notification but reject its constructor.
       // A platform alert must never prevent session updates reaching chat.
       let notification;
