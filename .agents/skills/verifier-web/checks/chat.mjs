@@ -16,6 +16,15 @@ try {
   input.scrollHeight = 91;
   resizeMessageInput(input);
   assert.equal(input.style.height, '91px');
+  input.value = '';
+  input.placeholder = 'Reply to bonsai…';
+  input.scrollHeight = 84;
+  resizeMessageInput(input);
+  assert.equal(input.style.height, '84px');
+  input.placeholder = 'Draft…';
+  input.scrollHeight = 52;
+  resizeMessageInput(input);
+  assert.equal(input.style.height, '52px', 'the shorter phone hint releases the extra line');
 } finally {
   if (original) Object.defineProperty(globalThis, 'getComputedStyle', original);
   else delete globalThis.getComputedStyle;

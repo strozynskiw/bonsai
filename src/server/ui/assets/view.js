@@ -325,7 +325,12 @@ function renderTool(item, inspect) {
   subject.title = subject.textContent;
   const status = { running: 'Running', succeeded: 'Done', failed: 'Failed', interrupted: 'Interrupted', skipped: 'Skipped' };
   const duration = command ? commandDuration(item.timing) : null;
-  summary.append(el('span', 'name', command ? 'Terminal' : item.name), subject,
+  const name = el('span', 'name', command && subject.textContent ? '$' : command ? 'Terminal' : item.name);
+  if (name.textContent === '$') {
+    name.setAttribute('aria-hidden', 'true');
+    summary.append(el('span', 'visually-hidden', 'Terminal'));
+  }
+  summary.append(name, subject,
     el('span', 'tool-state', `${status[item.status] ?? item.status}${duration ? ` · ${duration}` : ''}`));
   details.append(summary);
   const content = item.content;
@@ -602,18 +607,20 @@ function renderCompletion(report) {
   const status = report?.status ?? 'unknown';
   node.dataset.status = status;
   node.append(el('h3', '', status === 'completed' ? 'Run complete' : `Run ${status}`));
-  const list = el('ul');
   const files = report?.changed_files?.length ?? 0;
-  list.append(el('li', '', `${files} changed file${files === 1 ? '' : 's'}`));
+  node.append(el('span', 'file-count', files ? `${files} file${files === 1 ? '' : 's'} changed` : 'No files changed'));
   const checks = report?.verification?.checks ?? [];
   const verification = verificationSummary({ status: report?.verification?.status,
     freshness: report?.verification_evidence?.freshness,
     passed: checks.filter(check => check.status === 'passed').length, total: checks.length });
-  const evidence = el('li', `verification ${verification.tone}`, verification.label);
+  const evidence = el('span', `verification ${verification.tone}`, verification.label);
   evidence.title = verification.detail;
-  list.append(evidence);
-  for (const caveat of report?.caveats ?? []) list.append(el('li', '', caveat));
-  node.append(list);
+  node.append(evidence);
+  if (report?.caveats?.length) {
+    const list = el('ul');
+    for (const caveat of report.caveats) list.append(el('li', '', caveat));
+    node.append(list);
+  }
   if (files) {
     const review = el('button', 'link-button open-review', 'Review changes');
     review.type = 'button';
@@ -746,13 +753,21 @@ export function renderPrompt(request, onAnswer) {
     if (target) card.append(el('pre', 'target', target));
     const kind = request.kind === 'sandbox' ? 'sandbox' : 'permission';
     const decisions = request.decisions ?? [];
-    decisions
-      .filter((d) => !d.startsWith('deny'))
-      .forEach((decision, index) =>
-        actions.append(button(DECISION_LABELS[decision] ?? decision, index === 0 ? 'primary' : '', () => answer({ kind, decision }))),
-      );
-    for (const decision of decisions.filter((d) => d.startsWith('deny'))) {
-      actions.append(button(DECISION_LABELS[decision] ?? decision, 'quiet', () => answer({ kind, decision })));
+    // Keep lasting permissions separate from a one-off answer. Without
+    // Allow once, show the full advertised set and don't promote a rule.
+    const extra = el('details', 'permission-options');
+    const choices = el('div', 'permission-choices');
+    const hasOnce = decisions.includes('allow_once');
+    for (const decision of decisions) {
+      const once = decision === 'allow_once';
+      const style = once ? 'primary' : decision.startsWith('deny') ? 'quiet' : '';
+      const choice = button(DECISION_LABELS[decision] ?? decision, style, () => answer({ kind, decision }));
+      if (hasOnce && !once && decision !== 'deny') choices.append(choice);
+      else actions.append(choice);
+    }
+    if (choices.childElementCount) {
+      extra.append(el('summary', '', 'More options'), choices);
+      actions.append(extra);
     }
   }
   card.append(actions, error);
@@ -945,7 +960,8 @@ export function phoneSummary(session) {
   const elapsed = session.goalElapsedMs != null ? ` ${formatDuration(session.goalElapsedMs)}` : '';
   const todos = session.todos ?? [];
   const done = todos.filter((todo) => todo.status === 'completed').length;
-  return `${state}${elapsed} · todos ${done}/${todos.length} · ${formatCost(session.usage.cost_micros)}`;
+  const progress = todos.length ? ` · todos ${done}/${todos.length}` : '';
+  return `${state}${elapsed}${progress} · ${formatCost(session.usage.cost_micros)}`;
 }
 
 /** A session's sidebar title: its `set_session_title` text, else its number. */

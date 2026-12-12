@@ -44,6 +44,15 @@ export function providerLabel(models, providerId) {
   return models?.groups.find((g) => g.provider_id === providerId)?.label ?? providerId;
 }
 
+/** The connection already appears in the option group. Only drop its
+ * exact prefix when doing so still gives the user a unique choice. */
+export function pickerLabel(provider, model, offered) {
+  const prefix = provider + '/';
+  if (!model.startsWith(prefix)) return model;
+  const short = model.slice(prefix.length);
+  return short && !offered.has(short) ? short : model;
+}
+
 /**
  * Fills a <select> with one <optgroup> per connection. `current` that is no
  * longer offered stays visible, disabled, so the picker never lies about
@@ -72,10 +81,12 @@ export function fillModelSelect(select, models, current, defaultLabel) {
   for (const group of models.groups) {
     const optgroup = document.createElement('optgroup');
     optgroup.label = group.label;
+    const offered = new Set(group.models);
     for (const model of group.models) {
       const option = document.createElement('option');
       option.value = choiceValue(group.provider_id, model);
-      option.textContent = model;
+      option.textContent = pickerLabel(group.provider_id, model, offered);
+      option.title = model;
       optgroup.append(option);
     }
     nodes.push(optgroup);

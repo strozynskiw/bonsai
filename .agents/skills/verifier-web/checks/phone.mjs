@@ -37,6 +37,6 @@ assert.ok(missionSections({ needs: [], running: [], paused: [], done: [] }, true
 assert.equal(phoneSummary({ state: 'running', goal: { state: 'active' }, goalElapsedMs: 842000,
   todos: [{ status: 'completed' }, { status: 'in_progress' }], usage: { cost_micros: 410000 } }),
   'active 14:02 · todos 1/2 · $0.41');
-assert.equal(phoneSummary({ state: 'idle', usage: { cost_micros: null } }), 'idle · todos 0/0 · cost unknown');
-assert.equal(phoneSummary({ state: 'idle', goal: { state: 'blocked' }, usage: { cost_micros: -1 } }), 'blocked · todos 0/0 · cost unknown');
+assert.equal(phoneSummary({ state: 'idle', usage: { cost_micros: null } }), 'idle · cost unknown');
+assert.equal(phoneSummary({ state: 'idle', goal: { state: 'blocked' }, usage: { cost_micros: -1 } }), 'blocked · cost unknown');
 console.log('phone checks passed');

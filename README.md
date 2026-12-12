@@ -188,6 +188,8 @@ In either UI:
 The **Needs you** count includes approvals and questions across the workspace.
 Click it to open the inbox without losing your chat draft. Press `[` or `]`
 outside a text field to move between requests, then Tab to a decision.
+When **Allow once** is available, look under **More options** for matching,
+session or project rules offered by that request.
 Use **Settings → Notifications** for optional background alerts. Browsers
 can delay them when a tab is asleep.
 

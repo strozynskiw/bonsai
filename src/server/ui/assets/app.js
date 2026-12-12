@@ -23,6 +23,8 @@ import { answeredLine, captureToolDisclosures, el, formatCost, waitNotice, forma
 const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
 const dom = {
   title: $('session-title'),
+  detail: $('session-detail'),
+  project: $('project-name'),
   needsYou: $('needs-you'),
   conn: $('conn'),
   linkBar: $('link-bar'),
@@ -229,8 +231,14 @@ function render() {
   const summary = s && state.sessions.find((x) => x.id === s.id);
   const queued = s && state.queue.find(entry => entry.id === s.id);
   const home = !s && !!state.api && !state.settings && !state.library;
-  dom.title.textContent = state.library ? 'Saved plans' : state.settings ? 'Settings' : s ? `${sessionTitle(summary ?? { id: s.id })}${summary?.worktree ? ' · worktree' : ''}${queued ? queued.state === 'held' ? ' · held' : ' · queued' : state.readOnly ? ' · read-only' : ''}` : home ? 'Mission control' : '';
-  dom.title.title = summary?.worktree ? 'Runs in its own Git worktree. Merge, keep or discard its changes from the command palette or Mission control.' : '';
+  dom.project.textContent = state.about?.workspace?.name || 'This workspace';
+  dom.title.textContent = state.library ? 'Saved plans' : state.settings ? 'Settings'
+    : s ? sessionTitle(summary ?? { id: s.id }) : home ? 'Mission control' : '';
+  const isolation = summary?.worktree ? 'worktree' : '';
+  const phase = queued ? queued.state === 'held' ? 'held' : 'queued' : state.readOnly ? 'read-only' : '';
+  dom.detail.textContent = s && !state.settings && !state.library ? [isolation, phase].filter(Boolean).join(' · ') : '';
+  dom.title.title = [dom.title.textContent, dom.detail.textContent].filter(Boolean).join(' · ');
+  dom.detail.title = isolation ? 'Runs in its own Git worktree. Merge, keep or discard its changes from the command palette or Mission control.' : '';
   dom.shell.classList.toggle('home', home);
   dom.shell.classList.toggle('configuring', state.settings);
   dom.shell.classList.toggle('browsing-plans', state.library);
@@ -312,7 +320,7 @@ function render() {
   dom.phoneSummary.textContent = !state.settings && !state.library && s ? phoneSummary(s) : '';
   dom.message.placeholder = mission.phone.matches
     ? running ? s?.goal?.state === 'active' ? 'Steer…' : 'Draft…' : 'Message…'
-    : `Message bonsai — ${MAC ? '⌘' : 'Ctrl+'}Enter to send`;
+    : running && s?.goal?.state === 'active' ? 'Steer this run…' : 'Reply to bonsai…';
   if (!running) state.stopping = false;
   const offline = state.link === 'reconnecting';
   dom.linkBar.hidden = state.link === 'live';
@@ -355,7 +363,7 @@ function render() {
       ? ''
       : s.goal && s.goal.state === 'active'
         ? pendingFollowups(s) ? `Running — ${pendingFollowups(s)} follow-up${pendingFollowups(s) === 1 ? '' : 's'} queued` : 'Running — messages queue for the goal run'
-        : 'Working — draft a reply, or stop the run to send it';
+        : mission.phone.matches ? 'Stop or wait to send a reply' : 'Working — draft a reply, or stop the run to send it';
   }
   updateAttention();
   renderNotifyToggle();
@@ -1189,6 +1197,7 @@ function renderModelPicker(s, summary, running) {
   if (!show) return;
   fillModelSelect(dom.model, state.models, sessionSelection(summary));
   dom.model.disabled = locked;
+  dom.model.title = `${summary.provider_id} · ${summary.model}`;
   dom.modelWrap.title = state.queue.some(entry => entry.id === s.id)
     ? 'Remove this start from the queue before changing its model'
     : state.readOnly
@@ -1341,7 +1350,7 @@ function checkOpenAlerts() {
 function renderNotifyToggle() {
   dom.notify.hidden = !notifier.supported || !state.api;
   const on = notifier.enabled;
-  dom.notify.textContent = on ? 'Alerts on' : 'Alerts off';
+  dom.notify.setAttribute('aria-label', on ? 'Alerts on' : 'Alerts off');
   dom.notify.setAttribute('aria-pressed', String(on));
   dom.notify.title = notifier.blocked
     ? 'Notifications are blocked for this page in the browser settings'
@@ -1793,6 +1802,7 @@ async function connect(token) {
   const api = new Api(token);
   await api.listSessions();
   state.api = api;
+  refreshSettings(); // Read the workspace name without delaying the first session.
   await Promise.all([refreshSessions(), refreshAutonomy(), refreshModels()]);
   state.routeReady = true;
   await applyRoute(parseRoute(window.location.pathname));
@@ -1888,6 +1898,7 @@ function wire() {
     if (button) openReview(button.dataset.reviewPath ?? null, button);
     if (/** @type {Element} */ (e.target).closest('.load-earlier')) loadEarlier();
   });
+  dom.message.title = dom.send.title = MAC ? '⌘ Enter to send' : 'Ctrl+Enter to send';
   dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';
   dom.paletteOpen.addEventListener('click', openPalette);
   dom.needsYou.addEventListener('click', () => openInbox(1));
@@ -1960,10 +1971,11 @@ function wire() {
     document.documentElement.dataset.textSize = loadTextSize();
     schedule();
   });
-  /** @type {HTMLElement} */ (document.querySelector('.brand')).addEventListener('click', (e) => {
+  for (const link of document.querySelectorAll('.brand, .all-sessions')) link.addEventListener('click', (e) => {
     // A reload would drop the in-memory token; stay in the page.
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
     e.preventDefault();
+    panels.close({ restoreFocus: false });
     goHome();
   });
   dom.filter.addEventListener('input', schedule);
