@@ -8,7 +8,8 @@
 # 500K window spans both OpenAI price tiers, so bundle the long-context rates
 # for offline estimates too.
 #
-# Codex 0.166.0 exposes GPT-6.2 Sol and Astra with efforts from low to ultra.
+# Codex 0.166.0 exposes GPT-6.2 Sol and Astra with efforts from low to ultra;
+# GPT-6.3 Astra keeps the same effort set and 272K working window.
 
 [[targets]]
 connection = "codex"
@@ -32,6 +33,22 @@ values = ["low", "medium", "high", "xhigh", "max", "ultra"]
 connection = "codex"
 model = "openai/gpt-6.2-astra"
 remote_model = "gpt-6.2-astra"
+recommended_effort = "medium"
+endpoint_path = "responses"
+token_counter = "tiktoken"
+pinned_fields = ["context-window"]
+context_window = 272000
+output_limit = 128000
+pricing = { input_micros_per_million = 8000000, output_micros_per_million = 40000000, cache_read_micros_per_million = 400000, cache_write_micros_per_million = 10000000 }
+
+[[targets.reasoning_options]]
+type = "effort"
+values = ["low", "medium", "high", "xhigh", "max", "ultra"]
+
+[[targets]]
+connection = "codex"
+model = "openai/gpt-6.3-astra"
+remote_model = "gpt-6.3-astra"
 recommended_effort = "medium"
 endpoint_path = "responses"
 token_counter = "tiktoken"
