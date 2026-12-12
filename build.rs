@@ -56,6 +56,8 @@ fn main() -> Result<()> {
             fs::read_to_string(&path).with_context(|| format!("Read {}", path.display()))?;
         let (body, modules) = if path.extension().is_some_and(|extension| extension == "js") {
             minify(&original).with_context(|| format!("Optimize {name}"))?
+        } else if path.extension().is_some_and(|extension| extension == "css") {
+            (compact_stylesheet(&original), BTreeSet::new())
         } else {
             (original, BTreeSet::new())
         };
@@ -114,6 +116,40 @@ fn main() -> Result<()> {
     assets.push_str(&graph);
     write_changed(&output.join("ui-assets.rs"), assets.as_bytes())?;
     Ok(())
+}
+
+// Only drop standalone stylesheet comments. Let the CSS tokenizer skip
+// nested blocks, quoted strings, escaped identifiers and URL contents. Leave
+// token separators, license comments and custom property values untouched.
+fn compact_stylesheet(source: &str) -> String {
+    use cssparser::{Parser, Token};
+    let mut parser = Parser::new(source);
+    let mut output = String::with_capacity(source.len());
+    let mut kept = 0;
+    while let Ok(token) = parser.next_including_whitespace_and_comments() {
+        let Token::Comment(comment) = token else {
+            continue;
+        };
+        if comment.starts_with(['!', '#', '@']) {
+            continue;
+        }
+        let length = comment.len() + 4;
+        let end = parser.position().byte_index();
+        let Some(start) = end.checked_sub(length) else {
+            continue;
+        };
+        if (start == 0 || source.as_bytes()[start - 1] == b'\n')
+            && (end == source.len() || matches!(source.as_bytes()[end], b'\n' | b'\r'))
+            && source
+                .get(start..end)
+                .is_some_and(|s| s.starts_with("/*") && s.ends_with("*/"))
+        {
+            output.push_str(&source[kept..start]);
+            kept = end;
+        }
+    }
+    output.push_str(&source[kept..]);
+    output
 }
 
 fn write_changed(path: &Path, bytes: &[u8]) -> Result<()> {

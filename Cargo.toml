@@ -164,6 +164,7 @@ temp-env = { version = "0.3.6", features = ["async_closure"] }
 opt-level = 2
 
 [build-dependencies]
+cssparser = { version = "0.38", default-features = false }
 # Rust-only embedded UI optimization; Oxc requires Rust 1.98 or newer.
 anyhow = "1"
 zopfli = { version = "0.8.4", default-features = false, features = ["gzip", "std"] }

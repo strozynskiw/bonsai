@@ -52,6 +52,15 @@ first = build(base)
 assert first == build(base), "Identical inputs must produce identical assets, gzip and validators"
 assert b'./peer.js' in first[0]['app.js']
 assert b'./missing.js' in first[0]['app.js'], "Strings that resemble imports must stay strings"
+# Preserve CSS token boundaries, licenses, and text inside rule bodies.
+css = """/*! license */
+/* top level
+   explanation */
+.a/**/.b { content: "/* literal */"; --theme: /**/ green; }
+@media screen { .c { color: red } }
+""".replace("\n", "\r\n")
+compiled = build({**base, "style.css": css})[0]["style.css"].decode()
+assert compiled == css.replace("/* top level\r\n   explanation */", "")
 # A discarded value can still invoke a getter. Keep WebView and browser
 # global reads observable through the compression pass.
 probe = build({**base, "app.js": """
