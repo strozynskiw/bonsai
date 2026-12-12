@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 // The assets under test; defaults to this repository's embedded UI.
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { buildCommands, filterCommands, slashCommands, wireSlash } = await import(`${dir}/palette.js`);
+const { buildCommands, filterCommands, slashCommands, wireCompletions, mentionAt, fileToken } = await import(`${dir}/palette.js`);
 
 const calls = [];
 const act = new Proxy({}, { get: (_, name) => (...args) => calls.push([name, ...args]) });
@@ -140,6 +140,12 @@ console.log('palette checks passed');
   class Element extends EventTarget {
     dataset = {};
     attrs = new Map();
+    classList = { toggle() {} };
+    hasAttribute(name) { return this.attrs.has(name); }
+    setRangeText(value, start, end) {
+      this.value = this.value.slice(0, start) + value + this.value.slice(end);
+      this.selectionStart = this.selectionEnd = start + value.length;
+    }
     children = [];
     setAttribute(name, value) { this.attrs.set(name, value); }
     getAttribute(name) { return name === 'data-index' ? this.dataset.index : this.attrs.get(name); }
@@ -158,10 +164,14 @@ console.log('palette checks passed');
   popup.append(list);
   let generation = 1;
   let actions = idle;
-  wireSlash(input, popup, () => actions, assert.fail, () => generation);
-  function type(value, inputType = 'insertText') {
+  const searches = [];
+  wireCompletions(input, popup, {
+    commands: () => actions, open: assert.fail, generation: () => generation,
+    search: (query, signal) => new Promise(resolve => searches.push({ query, signal, resolve })),
+  });
+  function type(value, inputType = 'insertText', caret = value.length) {
     input.value = value;
-    input.selectionStart = value.length;
+    input.selectionStart = input.selectionEnd = caret;
     input.dispatchEvent(Object.assign(new Event('input'), { inputType }));
   }
   function press(key, flags = {}) {
@@ -205,4 +215,77 @@ console.log('palette checks passed');
   assert.ok(popup.hidden);
   assert.deepEqual(calls.slice(before), [['openPlan']]);
   console.log('composer command keyboard handling passed');
+
+  for (const text of ['user@mail', 'mail@', '@../file', '@/tmp', '@~', '@server:uri', '@x ', '@{a}', '@' + 'x'.repeat(257)]) {
+    assert.equal(mentionAt(text, text.length), null, text);
+  }
+  assert.equal(mentionAt('read @main', 7), null);
+  assert.deepEqual(mentionAt('read (@main)', 11), { start: 6, query: 'main' });
+  assert.equal(fileToken('src/main.rs'), '@src/main.rs');
+  assert.equal(fileToken('src/文档.md'), '@src/文档.md');
+  assert.equal(fileToken('a}b\\c'), '@{a\\}b\\\\c}');
+  assert.equal(fileToken('a,b'), '@{a,b}');
+
+  // Run the delayed callbacks explicitly so there is no timing dependency.
+  const realTimer = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  let next;
+  globalThis.setTimeout = cb => (next = cb);
+  globalThis.clearTimeout = () => { next = null; };
+  try {
+    type('read @');
+    type('read @foo');
+    next();
+    const [first] = searches;
+    assert.equal(first.query, 'foo');
+    type('read @file please', 'insertText', 10);
+    assert.ok(first.signal.aborted);
+    const pending = next();
+    const last = searches.at(-1);
+    last.resolve({ files: ['src/Main file.rs', 'src/util.rs'] });
+    await pending;
+    assert.equal(active(), 'slash-list-0');
+    first.resolve({ files: ['stale.txt'] });
+    await Promise.resolve();
+    assert.equal(press('Enter'), true);
+    assert.equal(input.value, 'read @{src/Main file.rs} please');
+    assert.equal(input.selectionEnd, 'read @{src/Main file.rs}'.length);
+    assert.equal(next, null);
+    type('see (@src)', 'insertText', 9);
+    const inline = next();
+    searches.at(-1).resolve({ files: ['src/main.rs'] });
+    await inline;
+    press('Enter');
+    assert.equal(input.value, 'see (@src/main.rs)');
+    assert.equal(next, null, 'selection before punctuation must not reopen the menu');
+    type('inspect @{a b}', 'insertText', 13);
+    const complete = next();
+    searches.at(-1).resolve({ files: ['a b.txt'] });
+    await complete;
+    press('Enter');
+    assert.equal(input.value, 'inspect @{a b.txt} ');
+    type('inspect @src');
+    const changed = next();
+    generation++;
+    searches.at(-1).resolve({ files: ['src/main.rs'] });
+    await changed;
+    assert.ok(popup.hidden);
+    type('read @');
+    const cancelled = next();
+    press('Escape');
+    searches.at(-1).resolve({ files: ['other.txt'] });
+    await cancelled;
+    assert.ok(popup.hidden);
+    assert.equal(input.value, 'read @');
+    type('read @missing');
+    const empty = next();
+    searches.at(-1).resolve({ files: [] });
+    await empty;
+    assert.equal(active(), undefined);
+    assert.equal(press('Enter'), false);
+  } finally {
+    globalThis.setTimeout = realTimer;
+    globalThis.clearTimeout = realClear;
+  }
+  console.log('file mention selection and cancellation passed');
 }

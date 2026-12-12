@@ -671,7 +671,8 @@ fn collect_directory_listing_inner(
     Ok(false)
 }
 
-fn is_image_path(path: &Path) -> bool {
+/// Whether the text mention expander skips this image type.
+pub(crate) fn is_image_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .map(|extension| {

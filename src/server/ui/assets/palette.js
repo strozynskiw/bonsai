@@ -227,7 +227,7 @@ class CommandList {
     });
   }
 
-  show(commands) {
+  show(commands, message = 'No matching commands') {
     this.#shown = commands;
     const rows = this.#shown.map((command, index) => {
       const row = document.createElement('li');
@@ -252,7 +252,7 @@ class CommandList {
     if (!rows.length) {
       const empty = document.createElement('li');
       empty.className = 'empty';
-      empty.textContent = 'No matching commands';
+      empty.textContent = message;
       rows.push(empty);
     }
     this.list.replaceChildren(...rows);
@@ -336,16 +336,47 @@ export function slashCommands(value, commands, open) {
   return matches;
 }
 
-export function wireSlash(input, popup, commands, open, generation) {
+// Match the agent's word boundaries. Never search an email address, MCP
+// reference or a partial selection in the middle of a path.
+export function mentionAt(text, caret) {
+  if (caret < text.length && !/[\s,;:!?)\]}>"'\x60]/.test(text[caret])) return null;
+  const before = text.slice(Math.max(0, caret - 260), caret);
+  const match = /(?:^|[\s([{<"'\x60])(@(?:\{([^}\n:]*)|([^\s,;:!?)\]}>"'\x60{]*)))$/.exec(before);
+  if (!match) return null;
+  const query = match[2] ?? match[3];
+  if (query.length > 256 || query.startsWith('/') || query.startsWith('~') || query.split('/').includes('..')) return null;
+  return { start: caret - match[1].length, query };
+}
+
+export function fileToken(path) {
+  return /^[\p{L}\p{N}_./-]+$/u.test(path) ? '@' + path : '@{' + path.replace(/[\\}]/g, '\\$&') + '}';
+}
+
+export function wireCompletions(input, popup, { commands, open, generation, search }) {
   const list = popup.querySelector('ul');
-  let session, draft;
+  let session, draft, caret, timer, request;
+  const current = () => session === generation() && input.value === draft &&
+    input.selectionStart === caret && input.selectionEnd === caret;
   const close = () => {
+    clearTimeout(timer);
+    request?.abort();
     popup.hidden = true;
     input.removeAttribute('aria-activedescendant');
   };
   const choices = new CommandList(input, list, selected => {
     close();
-    if (session !== generation() || input.value !== draft) return;
+    if (!current()) return;
+    if (selected.path) {
+      const token = mentionAt(draft, caret);
+      if (!token) return;
+      const end = caret + Number(draft.startsWith('@{', token.start) && draft[caret] === '}');
+      const gap = end === draft.length ? ' ' : '';
+      input.setRangeText(fileToken(selected.path) + gap, token.start, end, 'end');
+      input.dispatchEvent(new Event('input'));
+      // Mid-sentence insertion can itself look like an unfinished mention.
+      clearTimeout(timer);
+      return;
+    }
     // The run may have changed since the user opened the list.
     const action = slashCommands(draft, commands(), open).find(c => c.id === selected.id);
     if (!action) return;
@@ -353,31 +384,54 @@ export function wireSlash(input, popup, commands, open, generation) {
     input.dispatchEvent(new Event('input'));
     action.run();
   });
-  const update = () => {
-    draft = input.value;
-    session = generation();
-    if (!slashToken.test(draft) || input.selectionStart !== draft.length) return close();
-    const rows = slashCommands(draft, commands(), open);
-    if (!rows.length) return close();
+  const show = (rows, message) => {
     popup.hidden = false;
-    choices.show(rows);
+    choices.show(rows, message);
+  };
+  const lookup = async query => {
+    if (!current()) return;
+    request = new AbortController();
+    const { signal } = request;
+    try {
+      const { files, partial } = await search(query, signal);
+      if (signal.aborted || !current()) return;
+      const rows = files.map(path => {
+        const split = path.lastIndexOf('/') + 1;
+        return { path, label: path.slice(split), detail: path.slice(0, split), group: '' };
+      });
+      show(rows, partial ? 'No match in indexed files' : 'No matching files');
+    } catch (error) {
+      if (!signal.aborted && current()) show([], error.code === 'workspace_untrusted'
+        ? 'File suggestions need a trusted workspace' : 'File suggestions unavailable');
+    }
   };
   input.addEventListener('input', e => {
-    if (e.isComposing || e.inputType === 'insertFromPaste') close();
-    else update();
+    close();
+    if (e.isComposing || e.inputType === 'insertFromPaste') return;
+    draft = input.value;
+    session = generation();
+    caret = input.selectionStart;
+    if (!current()) return;
+    const token = mentionAt(draft, caret);
+    popup.classList.toggle('files', !!token);
+    if (token) timer = setTimeout(() => lookup(token.query), 120);
+    else if (slashToken.test(draft) && caret === draft.length) {
+      const rows = slashCommands(draft, commands(), open);
+      if (rows.length) show(rows);
+    }
   });
   input.addEventListener('blur', close);
+  input.addEventListener('pointerdown', close);
   list.addEventListener('mousedown', e => e.preventDefault());
   input.addEventListener('keydown', e => {
-    if (popup.hidden || e.isComposing || e.defaultPrevented) return;
-    if (session !== generation() || input.value !== draft) return close();
+    if (e.isComposing || e.defaultPrevented) return;
     if (e.key === 'Escape') {
-      e.preventDefault();
+      if (!popup.hidden) e.preventDefault();
       close();
-    } else if (['Control', 'Meta', 'Shift', 'Alt'].includes(e.key)) {
+    } else if (popup.hidden || ['Control', 'Meta', 'Shift', 'Alt'].includes(e.key)) {
       return;
-    } else if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+    } else if (!current() || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
       close();
-    } else choices.key(e);
+    } else if (input.hasAttribute('aria-activedescendant')) choices.key(e);
   });
 }

@@ -4,7 +4,7 @@ import { MissionView, todayUsage } from './mission.js';
 import { InboxView, inboxEntries, needsInbox, pendingCount } from './inbox.js';
 import { Notifier, listAlerts, sessionAlerts } from './notify.js';
 import { sessionSelection } from './models.js';
-import { Palette, buildCommands, wireSlash } from './palette.js';
+import { Palette, buildCommands, wireCompletions } from './palette.js';
 import { ResponsivePanels } from './panels.js';
 import { collectChanges } from './review.js';
 import { planIsEmpty, saveState } from './plan.js';
@@ -590,7 +590,11 @@ export function createWorkspace({ state, dom, $ }) {
   }
 
   function wire() {
-    wireSlash(dom.message, $('slash'), commands, items => palette.open(items), () => state.selectGeneration);
+    wireCompletions(dom.message, $('slash'), {
+      commands, open: items => palette.open(items),
+      generation: () => state.selectGeneration,
+      search: (query, signal) => state.api.mentions(state.session.id, query, signal),
+    });
     chat.wire(views.exportSession);
     notifier.ready?.then(schedule, () => setConn('Desktop alerts are unavailable. Reopen this workspace to retry.'));
     dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';

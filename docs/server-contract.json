@@ -8,6 +8,7 @@
     "workspace": {"name": "project", "path": "/workspace/project", "trust": "restricted", "session_count": 1, "last_activity_ms": 1},
     "limits": {"agents": 3, "loaded": 0, "daily_cost_micros": null, "idle_policy": "on_demand"}
   },
+  "mentions": {"files":["src/Main file.rs"],"partial":false},
   "requests": {
     "fork": {"request_id":"fork-1","checkpoint_id":1,"revision":"runtime-1:42"},
     "rewind": {"request_id":"restore-1","checkpoint_id":1,"revision":"runtime-1:42","mode":"both"},

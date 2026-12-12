@@ -131,7 +131,7 @@ export class SettingsView {
     const mac = /Mac|iPhone|iPad/.test(navigator.platform);
     const mod = mac ? '⌘' : 'Ctrl+';
     const keys = [
-      ['Command palette', mod + 'K'], ['Chat commands', '/ at message start'], ['Send message', mod + 'Enter'],
+      ['Command palette', mod + 'K'], ['Chat commands', '/ at message start'], ['Mention a file', '@ then filename'], ['Send message', mod + 'Enter'],
       ['Stop run', mod + '.'], ['Mission control', 'G then M'],
       ['Previous / next session', 'K / J'], ['Previous / next request', '[ / ]'],
     ];

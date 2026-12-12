@@ -107,6 +107,10 @@ export class Api {
     return this.#call('GET', `/sessions/${session}/inspections/${encodeURIComponent(id)}`);
   }
 
+  mentions(id, query, signal) {
+    return this.#call('GET', '/sessions/' + id + '/mentions?q=' + encodeURIComponent(query), null, signal);
+  }
+
   checkpoints(id) { return this.#call('GET', `/sessions/${id}/checkpoints`); }
 
   rewind(id, request) { return this.#checkpointAction(id, 'rewind', request); }

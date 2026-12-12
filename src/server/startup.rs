@@ -111,6 +111,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
         }
     }
     let api = Api::new(ApiState {
+        mentions: Default::default(),
         pool: pool.clone(),
         storage: storage.clone(),
         root: root.to_string_lossy().into_owned(),

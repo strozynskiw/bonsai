@@ -1,6 +1,6 @@
 use super::*;
 
-async fn fork_fixture(home: &std::path::Path) -> HttpFixture {
+pub(super) async fn fork_fixture(home: &std::path::Path) -> HttpFixture {
     let db = crate::storage::test_utils::TestStorage {
         temp_dir: tempfile::TempDir::new().unwrap(),
         storage: crate::storage::Storage::open_at(home.join("bonsai.db"))

@@ -261,6 +261,18 @@ the list and keeps your text. To send the command as text,
 use **Send**, **⌘Enter** or **Ctrl+Enter**. Open the full command palette from
 anywhere with **⌘K** or **Ctrl+K**.
 
+Type `@` and part of a filename in chat to search the current session’s
+checkout. Choose a result with ↑ or ↓ and Enter, or click it. For example,
+`@{docs/Task notes.md}` points to a file with spaces in its name.
+**Send** shares the referenced text with the model. Suggestions require
+a trusted workspace and skip hidden files, ignored files and symlinks.
+
+In a chat, use **Attach**, paste a screenshot, or drop images onto the
+composer. PNG, JPEG and WebP are supported with a vision model: up to four
+static images, 5 MiB each and 10 MiB per message. Click a sent thumbnail to
+open the original. Unsent attachments stay with their chat while you switch
+sessions; closing or reloading the page clears unsent drafts.
+
 To explore another approach, choose **Fork…** in the chat context or
 **Review**, or search for **Fork session** in the command palette. Pick a
 message and click **Create fork**. The new chat keeps everything before that
@@ -279,12 +291,6 @@ and keeps unrelated edits; usage, goals, plans and todos stay unchanged. If
 the result cannot be confirmed, use **Check rewind result** to check the
 same request before continuing. Checkpoint rewind is available on macOS and
 Linux.
-
-In a chat, use **Attach**, paste a screenshot, or drop images onto the
-composer. PNG, JPEG and WebP are supported with a vision model: up to four
-static images, 5 MiB each and 10 MiB per message. Click a sent thumbnail to
-open the original. Unsent attachments stay with their chat while you switch
-sessions; closing or reloading the page clears unsent drafts.
 
 In **Settings → Appearance**, choose **System**, **Light**, or **Dark**.
 Use **Text size** to enlarge messages, code and controls together. **Density**

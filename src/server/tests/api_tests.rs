@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 #[cfg(unix)]
 mod fork_tests;
 mod image_tests;
+mod mention_tests;
 mod model_alias_tests;
 mod queue_tests;
 #[cfg(unix)]
@@ -2792,6 +2793,7 @@ impl HttpFixture {
             .await
             .unwrap();
         let api = Api::new(ApiState {
+            mentions: Default::default(),
             mutations: pool.commands.clone(),
             pool,
             storage: f.db.storage.clone(),

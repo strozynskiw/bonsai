@@ -1028,5 +1028,9 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .slash .group { display: none; }
 .slash .label { font: var(--type-small)/1.6 var(--mono); }
 .slash .detail { grid-column: 3; text-align: right; max-width: none; color: var(--text-2); }
+.slash.files li { grid-template-columns: 14px minmax(0, 1fr) minmax(0, auto); }
+.slash.files .detail { max-width: min(14em, 32vw); white-space: normal; overflow-wrap: anywhere; }
+.slash.files .label { overflow-wrap: anywhere; white-space: normal; }
+.slash:has(.empty) .meta { display: none; }
 .slash .meta { border-top: 1px solid var(--hairline); padding: 8px 14px; }
 @media (pointer: coarse) { .slash .meta { display: none; } }

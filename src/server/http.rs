@@ -26,6 +26,7 @@ pub(crate) const BODY_LIMIT: usize = 1024 * 1024;
 #[derive(Clone)]
 pub(crate) struct Api(pub(super) Arc<ApiState>);
 pub(crate) struct ApiState {
+    pub(super) mentions: super::mentions::FileIndex,
     /// Loaded sessions, one controller each (parallel agents).
     pub pool: Arc<AgentPool>,
     pub storage: Storage,
@@ -1615,6 +1616,51 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
         return Ok(response(
             json!({"session_id":session,"state":"unloaded","mode":mode,"pending":[],"transcript":saved.transcript.iter().skip(start).take(limit).map(contract::transcript_item).collect::<Vec<_>>(),"total":saved.transcript.len(),"offset":start,"plan":saved.plan,"todos":saved.todos,"goal":goal,"goal_elapsed_ms":goal_elapsed_ms,"usage":{"prompt_tokens":saved.summary.prompt_token_count,"completion_tokens":saved.summary.completion_token_count,"cost_micros":crate::storage::decode_cost_micros(saved.summary.cost_micros)}}),
         ));
+    }
+    if parts.len() == 3 && parts[2] == "mentions" && method == Method::GET {
+        // File names extend beyond the session transcript.
+        authorize(api, id, "read", None).await?;
+        authorize(api, id, "control", None).await?;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Search {
+            q: String,
+        }
+        let axum::extract::Query(Search { q }) = axum::extract::Query::try_from_uri(req.uri())
+            .map_err(|_| Failure(StatusCode::BAD_REQUEST, "invalid_search"))?;
+        if q.len() > 256 || q.contains(char::is_control) {
+            return Err(Failure(StatusCode::BAD_REQUEST, "invalid_search"));
+        }
+        let project = api
+            .0
+            .storage
+            .api_workspace_summary(&api.0.root)
+            .await
+            .map_err(|_| Failure::internal())?
+            .ok_or_else(Failure::internal)?;
+        let trust = crate::workspace_trust::WorkspaceTrustGate::load(
+            api.0.storage.clone(),
+            project.project_id,
+        )
+        .await
+        .map_err(|_| Failure::internal())?;
+        if trust.state() != crate::workspace_trust::WorkspaceTrust::Trusted {
+            return Err(Failure(StatusCode::FORBIDDEN, "workspace_untrusted"));
+        }
+        let root = crate::recovery::RecoveryWorkspace::session_execution_root(
+            &api.0.storage,
+            &api.0.pool.root,
+            sid,
+        )
+        .await
+        .map_err(|_| Failure(StatusCode::CONFLICT, "checkout_unavailable"))?;
+        let result = api
+            .0
+            .mentions
+            .search(root, q)
+            .await
+            .map_err(|_| Failure(StatusCode::CONFLICT, "checkout_unavailable"))?;
+        return Ok(response(json!(result)));
     }
     if parts.len() == 3 && parts[2] == "worktree" && method == Method::GET {
         return worktree_preview(api, sid).await;

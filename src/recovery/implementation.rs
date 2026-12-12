@@ -332,6 +332,35 @@ impl RecoveryWorkspace {
         Ok(point)
     }
 
+    /// Resolve a session's checkout without claiming it or activating a worktree.
+    ///
+    /// # Errors
+    ///
+    /// Fails for missing or redirected checkouts and invalid recovery records.
+    pub(crate) async fn session_execution_root(
+        storage: &Storage,
+        project: &Path,
+        session: crate::storage::SessionId,
+    ) -> Result<PathBuf> {
+        anyhow::ensure!(project.canonicalize()? == project, "Project was redirected");
+        let Some(point) = Self::session_point(storage, project, session).await? else {
+            return Ok(project.to_owned());
+        };
+        let expected = managed_worktree_path(storage.home_dir(), &point.repository_path, &point.id);
+        anyhow::ensure!(
+            point.worktree_path.as_ref() == Some(&expected),
+            "Unexpected worktree location"
+        );
+        let home = storage.home_dir().canonicalize()?;
+        let root = managed_worktree_path(&home, &point.repository_path, &point.id)
+            .join(project.strip_prefix(&point.repository_path)?);
+        anyhow::ensure!(
+            root.canonicalize()? == root && root.is_dir(),
+            "Worktree was redirected"
+        );
+        Ok(root)
+    }
+
     /// Marks `point` active again and opens it for the run that continues it.
     ///
     /// # Errors
