@@ -152,7 +152,8 @@ export function reviewExchanges(items, requests) {
     } else if (turn && item.kind === 'tool') {
       turn.reply = null;
       if (item.diff) editFiles(item.diff).forEach((file, i) => {
-        turn.edits.set(file.path, { file, key: item.key + ':' + i });
+        if (!turn.edits.has(file.path)) turn.edits.set(file.path, []);
+        turn.edits.get(file.path).push({ file, key: item.key + ':' + i });
       });
     } else if (turn && item.kind === 'assistant') {
       turn.reply = item.streaming ? null : item.text?.length > 1200 ? item.text.slice(0, 1200) + '…' : item.text;
@@ -169,7 +170,7 @@ export function reviewExchanges(items, requests) {
         for (const c of turn.batch) {
           Object.assign(exchanges.get(c.id), {
             shared: turn.batch.length > 1, reply: turn.reply, verification,
-            edit: c.intent === 'Fix' ? turn.edits.get(c.path) : undefined,
+            edits: c.intent === 'Fix' ? turn.edits.get(c.path) : undefined,
           });
         }
       }
@@ -315,6 +316,8 @@ export class ReviewView {
     this.path = path;
     this.explicitPath = !!path;
     this.focusTarget = target ?? 'heading';
+    this.selectedId = null;
+    this.lastRequest = null;
     this.pane = 'diff';
     this.lastPath = null;
     this.key = '';
@@ -344,7 +347,7 @@ export class ReviewView {
       [...files.values()].map((f) => [f.path, f.edits.map((e) => e.key), f.added, f.removed]),
       report,
       this.current.comments,
-      [...this.exchanges].map(([id, e]) => [id, e.key, e.reply, e.edit?.key, e.verification]),
+      [...this.exchanges].map(([id, e]) => [id, e.key, e.reply, e.edits?.map(edit => edit.key), e.verification]),
       this.path,
       this.current.error,
       this.current.busy,
@@ -355,6 +358,10 @@ export class ReviewView {
     this.key = key;
     const active = this.root.contains(document.activeElement) ? document.activeElement : null;
     const reveal = this.focusTarget;
+    if (reveal) {
+      this.selectedId = reveal.startsWith('comment:') ? reveal.slice('comment:'.length) : null;
+      if (this.current.comments.some(c => c.id === this.selectedId && c.state === 'sent')) this.lastRequest = this.selectedId;
+    }
     const focusKey = reveal ?? active?.dataset.reviewFocus;
     const scroll = [...this.root.children].map(node => node.scrollTop);
     const sameFile = this.lastPath === this.path;
@@ -377,9 +384,10 @@ export class ReviewView {
       ?? (reveal ? targets.find(node => node.dataset.reviewFocus === 'heading') : null);
     target?.focus({ preventScroll: true });
     if (!reveal && selection && target instanceof HTMLTextAreaElement) target.setSelectionRange(...selection);
-    if (reveal && target) target.scrollIntoView({ block: reveal.startsWith('edit:') ? 'start'
+    if (reveal && target) target.scrollIntoView({ block: /^(edit|comment):/.test(reveal) ? 'start'
       : reveal.startsWith('composer:') ? 'center' : 'nearest' });
     else if (selection && target instanceof HTMLTextAreaElement) target.scrollIntoView({ block: 'nearest' });
+    if (reveal && this.selectedId) this.root.querySelector?.('.comment-row[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
   }
 
   /**
@@ -464,7 +472,52 @@ export class ReviewView {
     if (comment.state !== 'sent') return comment.state;
     if (comment.resolved) return 'resolved';
     const exchange = this.exchanges.get(comment.id);
-    return exchange?.reply || exchange?.edit ? 'replied' : 'sent';
+    return exchange?.reply || exchange?.edits ? 'replied' : 'sent';
+  }
+
+  showComment(comment) {
+    this.path = comment.path;
+    this.explicitPath = true;
+    this.pane = 'diff';
+    this.focusTarget = this.current.drafts.get(comment.anchor) === comment
+      ? 'composer:' + comment.anchor : 'comment:' + comment.id;
+    this.invalidate();
+    this.actions.rerender();
+  }
+
+  stepRequest(direction) {
+    // Keep the cursor in creation order even if the last request was just
+    // resolved. Private notes and unsent drafts are separate work.
+    const all = this.current.comments;
+    const start = all.findIndex(c => c.id === this.lastRequest);
+    let i = start < 0 && direction < 0 ? 0 : start;
+    for (let n = 0; n < all.length; n++) {
+      i = (i + direction + all.length) % all.length;
+      if (all[i].state === 'sent' && !all[i].resolved) {
+        this.showComment(all[i]);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  requestNav(requests) {
+    const nav = el('nav', 'request-nav');
+    nav.setAttribute('aria-label', 'Unresolved review requests');
+    const index = requests.findIndex(c => c.id === this.selectedId);
+    const button = (text, label, key, step) => {
+      const b = this.textButton(text, () => this.stepRequest(step));
+      b.title = label + ' (' + key.toUpperCase() + ')';
+      b.setAttribute('aria-label', label);
+      b.setAttribute('aria-keyshortcuts', key);
+      return b;
+    };
+    const count = requests.length + ' unresolved';
+    if (requests.length === 1) nav.append(button(count, 'Go to unresolved request', 'n', 1));
+    else nav.append(button('‹', 'Previous unresolved request', 'p', -1),
+      el('span', '', index < 0 ? count : `${index + 1} of ${count}`),
+      button('›', 'Next unresolved request', 'n', 1));
+    return nav;
   }
 
   header(title, inWorktree) {
@@ -487,6 +540,8 @@ export class ReviewView {
     heading.dataset.reviewFocus = 'heading';
     back.dataset.reviewFocus = 'back';
     head.append(back, heading, el('span', 'meta', summary.join(' · ')), el('span', 'spacer'));
+    const requests = this.current.comments.filter(c => c.state === 'sent' && !c.resolved);
+    if (requests.length) head.append(this.requestNav(requests));
     head.append(this.historyButtons());
     if (this.current.error) {
       const error = el('span', 'review-error', this.current.error);
@@ -674,7 +729,7 @@ export class ReviewView {
     return row;
   }
 
-  exchangePanel(exchange) {
+  exchangePanel(exchange, comment) {
     const panel = el('div', 'thread-reply');
     panel.append(el('div', 'meta', exchange.shared ? 'bonsai · shared reply' : 'bonsai'));
     if (exchange.reply) {
@@ -683,13 +738,13 @@ export class ReviewView {
       body.append(renderMarkdown(exchange.reply));
       panel.append(body);
     }
-    if (exchange.edit) {
-      const diff = renderEditPreview(exchange.edit.file);
+    if (exchange.edits) {
+      const diff = renderEditPreview(exchange.edits.at(-1).file);
       diff.tabIndex = 0;
       diff.setAttribute('aria-label', 'Last edit to this file in the reply');
       const check = exchange.verification;
       const label = `Run · ${check.label} · ${check.detail}`;
-      panel.append(diff);
+      panel.append(this.compareEdits(comment, exchange.edits), diff);
       if (check.checks.length) {
         const details = el('details', 'reply-checks');
         const list = el('ul', 'report-list');
@@ -707,11 +762,43 @@ export class ReviewView {
     return panel;
   }
 
+  compareEdits(comment, edits) {
+    const details = el('details', 'compare-edits');
+    details.append(el('summary', '', `Compare ${edits.length === 1 ? 'edit' : edits.length + ' edits'} with original lines`));
+    // Render potentially long diffs only on demand. A run can touch other
+    // parts of this file, so don't imply that a specific line was fixed.
+    details.addEventListener('toggle', () => {
+      if (!details.open || details.childElementCount > 1) return;
+      const body = el('div', 'diff');
+      body.tabIndex = 0;
+      body.setAttribute('aria-label', 'Original selection and recorded edits to ' + comment.path);
+      body.append(el('div', 'more', 'Original selection' + (comment.line ? ' · ' + locationOf(comment) : '')),
+        el('div', 'original', comment.code));
+      edits.forEach(({ file }, i) => {
+        body.append(el('div', 'more', `Edit ${i + 1} of ${edits.length} · ${file.path}`));
+        if (!file.hunks?.length) body.append(el('div', 'more', file.status === 'deleted' ? 'File deleted' : 'No line changes'));
+        for (const hunk of file.hunks ?? []) {
+          const first = hunk.lines?.[0];
+          if (first) body.append(el('div', 'more', 'Line ' + (first.new_line ?? first.old_line)));
+          for (const line of hunk.lines ?? []) {
+            const kind = line.kind === 'added' ? 'added' : line.kind === 'removed' ? 'removed' : 'unchanged';
+            const prefix = kind === 'added' ? '+ ' : kind === 'removed' ? '− ' : '  ';
+            body.append(el('div', kind, prefix + line.content));
+          }
+        }
+        if (file.truncated) body.append(el('div', 'more', 'Diff truncated by the server'));
+      });
+      details.append(body);
+    });
+    return details;
+  }
+
   thread(comment) {
     const state = this.commentState(comment);
     const box = el('div', `thread ${state}`);
     box.tabIndex = -1;
     box.dataset.reviewFocus = `comment:${comment.id}`;
+    if (this.selectedId === comment.id) box.dataset.selected = 'true';
     const head = el('div', 'thread-head');
     head.append(el('span', '', comment.replyTo ? 'You · Reply' : 'You'), el('span', 'chip', INTENT_LABEL[comment.intent].toLowerCase()), el('span', 'spacer'), el('span', `state ${state}`, STATE_LABEL[state]));
     if (comment.end || comment.removed) head.append(el('span', '', locationOf(comment)));
@@ -719,7 +806,7 @@ export class ReviewView {
     const actions = el('div', 'thread-actions');
     if (comment.state === 'sent') {
       const exchange = this.exchanges.get(comment.id);
-      if (state === 'replied') box.append(this.exchangePanel(exchange));
+      if (state === 'replied') box.append(this.exchangePanel(exchange, comment));
       if (exchange && this.actions.chat) {
         actions.append(this.textButton('View in chat', () => this.actions.chat(exchange.key, comment.id)));
       }
@@ -947,15 +1034,8 @@ export class ReviewView {
       text.append(el('span', '', editing ? 'Continue editing' : comment.text.split('\n')[0]), el('span', 'where', where));
       const state = this.commentState(comment);
       button.append(el('span', `dot ${state}`), text, el('span', 'state', editing ? 'unsaved' : STATE_LABEL[state]));
-      button.addEventListener('click', () => {
-        this.path = comment.path;
-        this.explicitPath = true;
-        this.pane = 'diff';
-        this.focusTarget = editing
-          ? `composer:${comment.anchor}` : `comment:${comment.id}`;
-        this.invalidate();
-        this.actions.rerender();
-      });
+      if (this.selectedId === comment.id) button.setAttribute('aria-current', 'true');
+      button.addEventListener('click', () => this.showComment(comment));
       li.append(button);
       list.append(li);
     }

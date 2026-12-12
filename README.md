@@ -387,8 +387,16 @@ shows the exact text sent. If the agent edits the same file again, use
 **Open diff** on the new edit to jump to that revision. Isolated worktrees
 show the combined changes against their starting point.
 
-In Review, a completed request can show the agent’s reply and a preview
-of its last edit to that file. When checks are recorded, expand the
+In Review, press **N** for the next unresolved request or **P** for the
+previous one, or use the arrows beside **unresolved**. Navigation wraps
+across files in comment order, skipping drafts, notes and resolved requests.
+With one request left, choose **1 unresolved** to jump to it.
+
+A completed request can show the agent’s reply and a preview of its
+last edit to that file. Expand **Compare** under a Fix to see the original
+lines and all recorded edits to the file during that reply, in order.
+The agent may also have changed other lines in the same file.
+When checks are recorded, expand the
 verification summary under the fix to see each check and its result
 from that run. Comments sent together share one reply. Use **View in chat**
 to see the full exchange. These links rely on a unique request in the

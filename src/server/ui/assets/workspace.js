@@ -634,6 +634,10 @@ export function createWorkspace({ state, dom, $ }) {
       }
       if (state.api && isPlainKey(e)) {
         const otherView = state.reviewing || state.planning || state.settings || state.library;
+        if (state.reviewing && !state.settings && !state.library && (e.key === 'n' || e.key === 'p')) {
+          if (views.stepRequest(e.key === 'n' ? 1 : -1)) e.preventDefault();
+          return;
+        }
         const prompt = { ']': 1, '[': -1 }[e.key];
         if (prompt) {
           e.preventDefault();

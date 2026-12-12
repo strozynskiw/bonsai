@@ -279,6 +279,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
 
   return {
     reviewRequests: id => review.requests(id),
+    stepRequest: direction => review.stepRequest(direction),
     render, openReview, closeReview, openPlan, closePlan, openPlans, saveCurrentPlan,
     setMode, startPlan, exportSession, get selectedPlanId() { return libraryView.selectedId; },
   };

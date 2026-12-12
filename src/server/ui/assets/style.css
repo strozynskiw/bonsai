@@ -957,6 +957,11 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .review-head .meta { overflow-wrap: anywhere; }
 .review-head h1 { margin: 0; font-size: var(--type-body); font-weight: 600; }
 .review-head .link-button { color: var(--muted); font-size: var(--type-small); }
+.request-nav { display: flex; align-items: center; border-radius: 6px; background: var(--surface-active); font-size: var(--type-small); white-space: nowrap; }
+.request-nav .link-button { min-width: 34px; min-height: 32px; border-radius: 6px; color: var(--link); }
+.request-nav button:only-child { padding-inline: 10px; }
+.request-nav button:not(:only-child) { font-size: 1.35rem; line-height: 1; }
+.request-nav button:hover { background: var(--surface); }
 .review-error { color: var(--error); font-size: var(--type-meta); }
 .review-files { min-width: 0; border-right: 1px solid var(--hairline); padding: 18px 10px; overflow-y: auto; }
 .review-files .label { padding: 0 10px; }
@@ -989,6 +994,8 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .review-hunks .more { color: var(--meta); font-size: var(--type-meta); padding: 6px 12px; }
 .thread, .composer-box { margin: 8px 12px 10px 40px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); padding: 10px 14px; font-family: var(--sans); }
 .thread.note { border-style: dashed; }
+.thread[data-selected] { border-color: var(--accent); scroll-margin-top: 3.5rem; }
+.comment-row[aria-current="true"] .comment-text > span:first-child { color: var(--link); font-weight: 600; }
 .thread.resolved { background: var(--bg); color: var(--muted); }
 .thread.resolved .thread-body { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .thread-reply { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; margin: 12px 0 4px; padding-left: 12px; border-left: 2px solid var(--control-border); color: var(--text-2); font-size: var(--type-small); }
@@ -996,12 +1003,19 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .thread-reply .diff { border: 0; padding: 0; }
 .thread-reply .diff div { padding-inline: 8px; }
 .thread-reply .diff .more { white-space: normal; }
+.compare-edits summary { color: var(--link); cursor: pointer; overflow-wrap: anywhere; }
+.compare-edits[open] + .edit-preview { display: none; }
+.compare-edits .diff { max-height: 45dvh; margin-top: 6px; }
+.compare-edits .diff .more { overflow-wrap: anywhere; padding-block: 4px; background: var(--bg); }
+.compare-edits .diff .original { color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .reply-checks summary { cursor: pointer; }
 .reply-checks .report-list { padding-top: 6px; overflow-wrap: anywhere; }
 .reply-checks .v { flex-shrink: 0; max-width: 45%; }
 .thread-actions .link-button { min-height: 30px; }
 @media (max-width: 760px) {
   .thread-actions .link-button { min-height: 44px; }
+  .request-nav .link-button { min-height: 44px; min-width: 44px; }
+  .compare-edits summary { padding-block: 10px; }
 }
 .thread-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: var(--type-meta); color: var(--meta); }
 .chip { border: 1px solid var(--border); border-radius: 9px; padding: 0 7px; font-size: var(--type-meta); }

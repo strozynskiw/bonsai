@@ -193,6 +193,7 @@ assert.equal(document.activeElement.dataset.reviewFocus, 'comment:' + sentCommen
 assert.ok(find('1 comment · 1 sent'));
 session.items = [...items,
   {kind:'user', key:'request', text:composeMessage([sentComment])},
+  {kind:'tool', key:'initial', diff:{...file('a', 'first pass'), truncated:true}},
   {kind:'tool', key:'fix', diff:file('a','simpler')},
   {kind:'assistant', key:'answer', text:'This is the reply.'},
   {kind:'completion', key:'done', report:{status:'completed', verification:{
@@ -206,11 +207,25 @@ assert.ok(find('1 comment · 1 with a reply'));
 assert.ok(find('This is the reply.'));
 assert.ok(find('cargo test'));
 assert.ok(find('failed · exit 101'));
+const compare = root.all().find(n => n.className === 'compare-edits');
+assert.equal(compare.children.length, 1, 'long comparisons are built on demand');
+assert.ok(find('Compare 2 edits with original lines'));
+compare.open = true;
+compare.dispatchEvent(new Event('toggle'));
+compare.dispatchEvent(new Event('toggle'));
+assert.equal(compare.children.length, 2);
+const compared = compare.all().map(n => n.textContent).filter(Boolean);
+assert.ok(compared.includes(sentComment.code));
+assert.ok(compared.includes('Diff truncated by the server'));
+assert.deepEqual(compared.filter(t => t.startsWith('+ ')), ['+ first pass', '+ simpler']);
+assert.ok(find('1 unresolved'));
 assert.equal(root.all().filter(node => node.textContent === 'replied').length, 2);
 click('Resolve');
 assert.equal(loadComments(8)[0].resolved, true);
 assert.equal(loadComments(8)[0].state, 'sent', 'review status is separate from delivery');
 assert.ok(find('1 comment · 1 resolved'));
+assert.ok(!find('1 unresolved'));
+assert.equal(views.stepRequest(1), false);
 assert.ok(!find('Reply'));
 click('Reopen');
 assert.equal(loadComments(8)[0].resolved, false);
@@ -337,3 +352,43 @@ assert.equal(reply.code, 'after\nextra');
 assert.match(composeMessage([reply]), /Follow-up on the earlier review/);
 assert.doesNotMatch(composeMessage([reply]), /Local only|different/);
 assert.equal(loadComments(11)[0].state, 'sent');
+
+// Keep navigation anchored in the original queue, including after resolving
+// the current request or moving to a file with no remaining preview.
+const sentRequest = { ...saved[0], state: 'sent' };
+const requests = [
+  { ...sentRequest, id:'a' }, { ...saved[1], id:'private' }, { ...reply, id:'unsent' },
+  { ...sentRequest, id:'b', path:'b', anchor:'t:1:0:0', line:1, end:1, code:'two' },
+  { ...sentRequest, id:'old', resolved:true },
+  { ...sentRequest, id:'c', path:'missing.py' },
+];
+storage.set('bonsai.review.12', JSON.stringify(requests));
+open(12);
+assert.ok(find('3 unresolved'));
+line('different').input('Keep this draft');
+const step = (direction, expected) => {
+  assert.ok(view.stepRequest(direction));
+  assert.equal(document.activeElement.dataset.reviewFocus, 'comment:' + expected);
+  assert.equal(document.activeElement.dataset.selected, 'true');
+  assert.equal(root.all().filter(n => n.className === 'comment-row' && n['aria-current'] === 'true').length, 1);
+  assert.equal(root.dataset.pane, 'diff');
+};
+step(-1, 'c');
+assert.ok(find('3 of 3 unresolved'));
+assert.ok(find('missing.py'));
+step(1, 'a');
+assert.equal(line('different').value, 'Keep this draft');
+click('Comments & report');
+root.all().find(n => n['aria-label'] === 'Next unresolved request').click();
+assert.equal(view.path, 'b');
+assert.equal(root.dataset.pane, 'diff');
+assert.ok(find('2 of 3 unresolved'));
+click('Resolve');
+step(1, 'c');
+step(-1, 'a');
+step(1, 'c');
+assert.equal(view.current.drafts.size, 1);
+open(13);
+assert.equal(view.stepRequest(-1), false);
+assert.equal(view.selectedId, null);
+console.log('Unresolved requests, cross-file navigation and edit comparisons passed');

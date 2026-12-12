@@ -39,12 +39,13 @@ console.log('review checks passed');
   const end = {kind:'completion', report};
   const exchange = (...items) => reviewExchanges(items, index);
   const full = exchange(start, ...items, answer, end, {kind:'user',text:'next'}, {kind:'assistant', text:'later'}, end);
-  assert.equal(full.get('fix').edit.key, 't-3:0');
+  assert.deepEqual(full.get('fix').edits.map(e => e.key), ['t-1:0', 't-3:0']);
   assert.equal(full.get('fix').verification.label, 'Verified');
   assert.equal(full.get('ask').shared, true);
   assert.equal(full.get('ask').reply, answer.text);
-  assert.equal(full.get('ask').edit, undefined, 'Ask never claims an edit in a shared response');
-  assert.equal(exchange(start, items[0], end).get('fix').edit.file.path, 'a.py');
+  assert.equal(full.get('ask').edits, undefined, 'Ask never claims an edit in a shared response');
+  assert.equal(exchange(start, items[0], end).get('fix').edits[0].file.path, 'a.py');
+  assert.equal(exchange(start, {kind:'tool', diff:diff('other.py', 1)}, end, ...items).get('fix').edits, undefined);
   assert.equal(exchange(start, answer, items[0], end).get('fix').reply, null, 'progress before a tool is not a final reply');
   for (const boundary of [{kind:'user',text:'next'}, {kind:'error'}, {kind:'retried'}]) {
     assert.deepEqual(exchange(start, boundary, answer, end).get('fix'), { key:'u' });
@@ -54,7 +55,7 @@ console.log('review checks passed');
   assert.deepEqual(exchange({...start, queued:'delivered'}, answer, end).get('fix'), {key:'u'});
   assert.equal(exchange(start, answer, end, start, answer, end).size, 0, 'ambiguous requests have no links');
   assert.equal(exchange({...start,images:['image']}, answer, end).size, 0);
-  assert.equal(exchange(start, answer, end).get('fix').edit, undefined);
+  assert.equal(exchange(start, answer, end).get('fix').edits, undefined);
   assert.equal(exchange(start, {kind:'assistant',text:'a'.repeat(10000)}, end).get('fix').reply.length, 1201);
 }
 {
