@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 // The assets under test; defaults to this repository's embedded UI.
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { InboxState, inboxEntries, promptKind, ageLabel, entryKey } = await import(`${dir}/inbox.js`);
+const { InboxState, inboxEntries, promptKind, ageLabel, entryKey, pendingCount, needsInbox } = await import(`${dir}/inbox.js`);
 
 const sessions = [{ id: 1, title: 'fix-auth' }, { id: 2, title: '' }];
 const bash = { kind: 'permission', request_id: 4, command: 'cargo test -p auth', decisions: ['allow_once', 'deny'] };
@@ -41,6 +41,14 @@ assert.equal(ages.size, 0, 'confirmed closure prunes retained ages');
 
 const cache = new InboxState();
 const needs = [{ id: 1, pending_interactions: 1 }, { id: 2, pending_interactions: 1 }];
+assert.equal(pendingCount(needs), 2);
+assert.equal(pendingCount(needs, { id: 1, pending: [] }), 1, 'a live answer supersedes stale list metadata');
+assert.equal(pendingCount(needs, { id: 1, pending: [bash, question] }), 3, 'no double counting');
+assert.equal(pendingCount(needs, { id: 3, pending: [write] }), 3, 'new session before first poll');
+assert.equal(needsInbox(2, 1, false), true, 'reach prompts outside this chat');
+assert.equal(needsInbox(2, 2, false), false, 'stay in chat if all prompts are here');
+assert.equal(needsInbox(1, 0, true), true);
+assert.equal(needsInbox(0, 0, false), false);
 const snapshot = { run_id: 'r1', pending: [bash] };
 assert.match(cache.status([]).text, /Checking/);
 const first = cache.begin(needs);
@@ -54,6 +62,7 @@ assert.equal(cache.status(needs).retry, true);
 const older = cache.begin(needs);
 assert.equal(cache.begin([...needs].reverse()), null, 'polling does not starve a slow fetch of the same prompts');
 cache.checkList();
+assert.equal(cache.waiting.size, 0, 'returning to the board hides stale decision cards');
 const newer = cache.begin(needs);
 assert.equal(cache.finish(older.generation, [[2, snapshot]]), false, 'late refreshes cannot replace newer ones');
 cache.finish(newer.generation, [[1, snapshot], [2, { run_id: 'r2', pending: [question] }]]);

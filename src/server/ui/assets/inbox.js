@@ -5,6 +5,21 @@
 
 import { el, renderPrompt, sessionTitle, toolAction } from './view.js';
 
+/** The live stream replaces, rather than adds to, its last polled count.
+ * Until the first snapshot, or while disconnected, keep using the list. */
+export function pendingCount(sessions, live = null) {
+  let total = live?.pending.length ?? 0;
+  for (const row of sessions) {
+    if (row.id !== live?.id) total += row.pending_interactions ?? 0;
+  }
+  return total;
+}
+
+/** In chat, step into the shared inbox when another agent needs attention. */
+export function needsInbox(total, local, readOnly) {
+  return total > 0 && (readOnly || total > local);
+}
+
 /**
  * @typedef {{ runId: string|null, pending: any[] }} Waiting prompts of one loaded session
  * @typedef {{ key: string, sessionId: number, title: string, runId: string|null, request: any, seenAt: number }} Entry
@@ -30,6 +45,8 @@ export class InboxState {
 
   checkList() {
     this.generation += 1;
+    // Cards from before leaving the board may already have been answered.
+    this.waiting.clear();
     this.initialized = false;
     this.loading = false;
   }
@@ -81,7 +98,7 @@ export class InboxState {
   status(sessions) {
     if (this.listFailed) return { text: 'Could not check agents for waiting prompts.', retry: true, busy: this.loading };
     if (this.failed) return { text: `Could not load prompts from ${this.failed} agent${this.failed === 1 ? '' : 's'}.`, retry: true, busy: this.loading };
-    const expected = sessions.reduce((count, session) => count + (session.pending_interactions ?? 0), 0);
+    const expected = pendingCount(sessions);
     const loaded = [...this.waiting.values()].reduce((count, session) => count + session.pending.length, 0);
     return { text: !this.initialized || expected > loaded ? 'Checking for waiting prompts…' : '', retry: false, busy: this.loading };
   }
@@ -151,6 +168,7 @@ export class InboxView {
    */
   constructor(root, hooks) {
     this.root = root;
+    root.tabIndex = -1;
     this.hooks = hooks;
     const head = el('h2', 'label');
     this.count = el('span', 'inbox-count');

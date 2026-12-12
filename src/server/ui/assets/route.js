@@ -62,7 +62,7 @@ export function stepPrompt(count, current, delta) {
  * @param {KeyboardEvent} e
  */
 export function isPlainKey(e) {
-  if (e.metaKey || e.ctrlKey || e.altKey) return false;
+  if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing || e.defaultPrevented) return false;
   const target = /** @type {Element|null} */ (e.target);
   if (target?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"], dialog[open]')) return false;
   return true;

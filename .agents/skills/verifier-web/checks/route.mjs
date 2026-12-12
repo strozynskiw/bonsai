@@ -41,4 +41,6 @@ assert.equal(isPlainKey({ key: 'j', metaKey: true, target: target(null) }), fals
 assert.equal(isPlainKey({ key: 'j', target: target('textarea') }), false);
 assert.equal(isPlainKey({ key: 'j', target: target('dialog[open]') }), false);
 assert.equal(isPlainKey({ key: 'j', target: null }), true);
+assert.equal(isPlainKey({ key: ']', isComposing: true }), false);
+assert.equal(isPlainKey({ key: '[', defaultPrevented: true }), false);
 console.log('route checks passed');

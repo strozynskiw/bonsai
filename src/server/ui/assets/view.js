@@ -678,6 +678,7 @@ function oneLine(text) {
 /** One interaction card with only the advertised decisions. */
 export function renderPrompt(request, onAnswer) {
   const card = el('div', 'prompt');
+  card.tabIndex = -1;
   card.setAttribute('role', 'group');
   const error = el('div', 'error');
   error.setAttribute('role', 'alert');

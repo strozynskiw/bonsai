@@ -179,6 +179,12 @@ In either UI:
    For agents in isolated worktrees, choose **Merge**, **Keep branch**, or
    **Discard** when their work is finished.
 
+The **Needs you** count includes approvals and questions across the workspace.
+Click it to open the inbox without losing your chat draft. Press `[` or `]`
+outside a text field to move between requests, then Tab to a decision.
+Use **Settings → Notifications** for optional background alerts. Browsers
+can delay them when a tab is asleep.
+
 To undo a turn, open **Rewind…** in **Review**, the chat's run context, or
 the command palette. Choose a saved message to return to the point just
 before it, then choose **Conversation**, **Files**, or **Files and conversation**.

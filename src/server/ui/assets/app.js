@@ -5,7 +5,7 @@ import { Api, ApiError, requestId } from './api.js';
 import { canRetryRun, canSendMessage, ConversationUpdates, nearConversationEnd, pendingFollowups, resizeMessageInput, RETRY_MESSAGE, retryTarget } from './chat.js';
 import { readEvents } from './sse.js';
 import { MissionView, agentsBusy, holdReason, rememberBrief, todayUsage } from './mission.js';
-import { InboxState, InboxView, inboxEntries } from './inbox.js';
+import { InboxState, InboxView, inboxEntries, needsInbox, pendingCount } from './inbox.js';
 import { Notifier, listAlerts, sessionAlerts } from './notify.js';
 import { fillModelSelect, parseChoice, sessionSelection } from './models.js';
 import { Palette, buildCommands } from './palette.js';
@@ -23,6 +23,7 @@ import { answeredLine, captureToolDisclosures, el, formatCost, waitNotice, forma
 const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
 const dom = {
   title: $('session-title'),
+  needsYou: $('needs-you'),
   conn: $('conn'),
   linkBar: $('link-bar'),
   waitBar: $('wait-bar'),
@@ -150,6 +151,8 @@ const state = {
   /** Agents waiting for the execution slot, oldest first. */
   queue: [],
   inbox: new InboxState(),
+  inboxStep: null,
+  attentionKey: '',
   sessionsGeneration: 0,
 };
 
@@ -191,12 +194,29 @@ function openRewind() {
 function schedule() {
   // Hidden tabs get no animation frames: check for alerts here, not in render.
   checkOpenAlerts();
+  if (document.hidden) updateAttention();
   if (state.scheduled) return;
   state.scheduled = true;
   requestAnimationFrame(() => {
     state.scheduled = false;
     render();
   });
+}
+
+function liveSession() {
+  const s = state.session;
+  return state.stream && state.link !== 'reconnecting' && s?.state !== 'unloaded' ? s : null;
+}
+
+function updateAttention() {
+  const live = liveSession();
+  const key = `${state.sessionsVersion}:${live?.id}:${live?.pending.length}`;
+  if (key === state.attentionKey) return;
+  state.attentionKey = key;
+  const count = pendingCount(state.sessions, live);
+  document.title = count ? `(${count}) bonsai` : 'bonsai';
+  dom.needsYou.hidden = !count;
+  dom.needsYou.firstElementChild.textContent = String(count);
 }
 
 function render() {
@@ -232,6 +252,11 @@ function render() {
     mission.setLimit(state.agentLimit);
     mission.render(state.sessions, state.queue, state.autonomy?.level ?? null);
     inbox.render(inboxEntries(state.sessions, state.inbox.waiting, state.inbox.seen), state.inbox.status(state.sessions));
+    if (state.inboxStep && document.activeElement === inbox.root && inbox.cardNodes.length) {
+      const step = state.inboxStep;
+      state.inboxStep = null;
+      stepPending(step);
+    }
   }
   dom.usage.textContent = state.settings || state.library ? '' : s
     ? `${formatTokens(s.usage.prompt_tokens + s.usage.completion_tokens)} tok · ${formatCost(s.usage.cost_micros)}`
@@ -332,9 +357,7 @@ function render() {
         ? pendingFollowups(s) ? `Running — ${pendingFollowups(s)} follow-up${pendingFollowups(s) === 1 ? '' : 's'} queued` : 'Running — messages queue for the goal run'
         : 'Working — draft a reply, or stop the run to send it';
   }
-  // On Mission control the list knows the loaded session's prompts.
-  const waiting = s ? pending.length : state.sessions.reduce((n, x) => n + (x.pending_interactions ?? 0), 0);
-  document.title = waiting ? `(${waiting}) bonsai` : 'bonsai';
+  updateAttention();
   renderNotifyToggle();
   renderModelPicker(s, summary, running);
   // Rebuild the side panels only when what they show changed, so streaming
@@ -681,7 +704,7 @@ async function refreshSessions() {
   }
   if (generation !== state.sessionsGeneration) return;
   all.sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0) || b.id - a.id);
-  notifier.fire(listAlerts(state.listLoaded ? state.sessions : null, all, state.session?.id));
+  notifier.fire(listAlerts(state.listLoaded ? state.sessions : null, all, liveSession()?.id));
   state.listLoaded = true;
   if (JSON.stringify(all) !== JSON.stringify(state.sessions)) {
     state.sessions = all;
@@ -693,11 +716,11 @@ async function refreshSessions() {
     select(state.session.id).catch(e => setConn(`Could not open started agent: ${e.code ?? e.message}`));
   }
   const open = state.dormant && state.session && all.find((x) => x.id === state.session?.id);
-  if (open && (open.working || open.pending_interactions > 0)) {
+  if (!document.hidden && open && (open.working || open.pending_interactions > 0)) {
     ensureLive().catch(() => {});
   }
   schedule();
-  if (!state.session) {
+  if (!state.session && !document.hidden) {
     refreshInbox().catch(() => {});
   }
 }
@@ -1203,7 +1226,16 @@ async function switchModel(providerId, model) {
 
 const notifier = new Notifier({
   open: (id) => {
-    if (state.session?.id !== id) select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`));
+    if (state.session?.id !== id) {
+      select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`));
+      return;
+    }
+    state.settings = state.library = false;
+    focusConsole(() => {
+      const card = dom.pending.firstElementChild;
+      if (card) focusPrompt(card);
+      else dom.conversation.scrollTop = dom.conversation.scrollHeight;
+    });
   },
   title: (id) => sessionTitle(state.sessions.find((x) => x.id === id) ?? { id }),
 });
@@ -1368,6 +1400,7 @@ async function applyRoute(route) {
 }
 
 function goHome() {
+  state.inboxStep = null;
   switchDraft(null);
   state.settings = false;
   state.library = false;
@@ -1395,19 +1428,43 @@ function stepSidebar(delta) {
   if (id != null && id !== state.session?.id) select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`));
 }
 
-/** [ / ]: move focus between pending cards. Focus only: answering still
- * takes an explicit press on a decision button. */
+/** Focus the group itself. Enter after navigation must never grant access. */
+function focusPrompt(card) {
+  card.focus({ preventScroll: true });
+  card.scrollIntoView({ block: 'nearest' });
+}
+
+function openInbox(delta) {
+  if (!dom.mission.hidden) {
+    if (inbox.cardNodes.length) focusPrompt(inbox.cardNodes[0]);
+    else focusPrompt(inbox.root);
+    return;
+  }
+  goHome();
+  requestAnimationFrame(() => {
+    if (dom.mission.hidden) return;
+    if (inbox.cardNodes.length) stepPending(delta);
+    else {
+      focusPrompt(inbox.root);
+      state.inboxStep = delta;
+    }
+  });
+}
+
 function stepPending(delta) {
+  if (state.session && needsInbox(pendingCount(state.sessions, liveSession()), dom.pending.children.length, state.readOnly)) {
+    openInbox(delta);
+    return;
+  }
   const cards = state.session ? [...dom.pending.children] : inbox.cardNodes;
   const current = cards.findIndex((card) => card.contains(document.activeElement));
   const index = stepPrompt(cards.length, current, delta);
   if (index < 0) {
-    flashHint('Nothing is waiting for you');
+    if (!state.session && state.inbox.status(state.sessions).text) focusPrompt(inbox.root);
+    else notice('Nothing is waiting for you');
     return;
   }
-  const target = /** @type {HTMLElement|null} */ (cards[index].querySelector('button:not(:disabled), input:not(:disabled)'));
-  target?.focus();
-  cards[index].scrollIntoView({ block: 'nearest' });
+  focusPrompt(cards[index]);
 }
 
 // ------------------------------------------------------------ palette
@@ -1738,15 +1795,22 @@ async function connect(token) {
   await Promise.all([refreshSessions(), refreshAutonomy(), refreshModels()]);
   state.routeReady = true;
   await applyRoute(parseRoute(window.location.pathname));
+  // Keep the tab count and opt-in alerts current for other agents too.
+  // Only list metadata in the background. Never starve a slow list read.
+  let polling = false;
+  async function poll() {
+    if (polling) return;
+    polling = true;
+    try { await refreshSessions(); }
+    catch { /* The inbox shows read failures and offers Retry. */ }
+    finally { polling = false; }
+  }
+  setInterval(() => { if (!document.hidden) poll(); }, HOME_POLL_MS);
   setInterval(() => {
-    if (document.hidden) return;
-    refreshSessions().catch(() => {});
-    refreshAutonomy();
+    if (document.hidden) poll();
+    else refreshAutonomy();
   }, SESSIONS_POLL_MS);
-  // The board and the queue need fresher state than the sidebar.
-  setInterval(() => {
-    if (!document.hidden) refreshSessions().catch(() => {});
-  }, HOME_POLL_MS);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 }
 
 function wire() {
@@ -1825,6 +1889,7 @@ function wire() {
   });
   dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';
   dom.paletteOpen.addEventListener('click', openPalette);
+  dom.needsYou.addEventListener('click', () => openInbox(1));
   dom.settingsOpen.addEventListener('click', (e) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
     e.preventDefault();
@@ -1837,6 +1902,7 @@ function wire() {
     schedule();
   });
   document.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]:not(#palette):not(#side-drawer)')) return;
     if (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
       e.preventDefault();
       if (palette.isOpen) palette.close();

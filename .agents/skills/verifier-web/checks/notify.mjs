@@ -70,9 +70,17 @@ try {
   assert.deepEqual(delivered.map((n) => n.body), ['fix auth has a question for you', 'fix auth finished']);
   notifier.fire([{ id: 1, kind: 'question', key: 'question' }]);
   assert.equal(delivered.length, 2, 'still deduplicates enabled events');
+  Object.defineProperty(globalThis, 'Notification', { configurable: true, value: class {
+    static permission = 'granted';
+    constructor() { throw new TypeError('webview does not support construction'); }
+  } });
+  assert.doesNotThrow(() => notifier.fire([{ id: 9, kind: 'done', key: 'unsupported' }]));
   await notifier.toggle();
   notifier.fire([{ id: 9, kind: 'done', key: 'off' }]);
   assert.equal(delivered.length, 2, 'master off still prevents every event');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('storage blocked'); } });
+  assert.equal(notifier.enabled, false);
+  assert.deepEqual(notifier.kinds, notificationKinds(null));
 } finally {
   for (const [key, descriptor] of Object.entries(saved)) {
     if (descriptor) Object.defineProperty(globalThis, key, descriptor);

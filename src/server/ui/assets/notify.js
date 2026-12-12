@@ -20,8 +20,8 @@ export function notificationKinds(value) {
   return Object.fromEntries(NOTIFICATION_KINDS.map(([kind]) => [kind, value?.[kind] !== false]));
 }
 
-export function readNotificationKinds(storage = localStorage) {
-  try { return notificationKinds(JSON.parse(storage.getItem(KINDS_KEY) ?? 'null')); }
+export function readNotificationKinds(storage) {
+  try { return notificationKinds(JSON.parse((storage ?? localStorage).getItem(KINDS_KEY) ?? 'null')); }
   catch { return notificationKinds(null); }
 }
 
@@ -120,7 +120,8 @@ export class Notifier {
 
   /** On only when the user opted in here and the browser allows it. */
   get enabled() {
-    return this.supported && Notification.permission === 'granted' && localStorage.getItem(PREF_KEY) === 'on';
+    try { return this.supported && Notification.permission === 'granted' && localStorage.getItem(PREF_KEY) === 'on'; }
+    catch { return false; }
   }
 
   get blocked() {
@@ -151,12 +152,17 @@ export class Notifier {
     for (const alert of alerts) {
       if (!kinds[alert.kind]) continue;
       if (this.#sent.has(alert.key)) continue;
+      // Some webviews expose Notification but reject its constructor.
+      // A platform alert must never prevent session updates reaching chat.
+      let notification;
+      try {
+        notification = new Notification('bonsai', {
+          body: alertText(alert, this.hooks.title(alert.id)),
+          tag: `bonsai-${alert.id}`,
+          silent: alert.kind === 'done',
+        });
+      } catch { continue; }
       this.#sent.add(alert.key);
-      const notification = new Notification('bonsai', {
-        body: alertText(alert, this.hooks.title(alert.id)),
-        tag: `bonsai-${alert.id}`,
-        silent: alert.kind === 'done',
-      });
       notification.onclick = () => {
         window.focus();
         notification.close();
