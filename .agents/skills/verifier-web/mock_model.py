@@ -14,7 +14,7 @@ The last user message picks the behaviour:
   showcase           reasoning, a Git command and a formatted answer (chat styles)
   activity showcase  background command, delegated agent, context and wait cards
   progress showcase  todo progress, a slow update, then resolved work
-  edit showcase      create two files in one patch (multi-file edit cards)
+  edit showcase      create two files for review (patch or separate writes)
   failure showcase   finish a write, then fail; Retry continues without replay
   retry showcase     stream partial output, drop the connection, then recover
   anything else      answer at once with "Mock reply: <first words>"
@@ -112,14 +112,28 @@ def plan(payload):
             path = "archive-recovery-proof.txt" if "archive" in user.lower() else "recovery-proof.txt"
             args = {"path": path, "content": "Completed before the provider failed.\n"} if name == "write" else {"query": "write"}
             return [{"tool_calls": [{"index": 0, "id": f"failure-write-{time.time_ns()}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}], 0
-    if "edit showcase" in user.lower() and (has_tool(payload, "apply_patch") or has_tool(payload, "discover_tools")):
+    if "edit showcase" in user.lower() and (has_tool(payload, "apply_patch") or has_tool(payload, "write")):
         if acted:
-            return [{"content": "## Changes ready\n\nCreated two files in one patch. Open either diff to review the recorded changes."}], 0
-        if not has_tool(payload, "apply_patch"):
-            return [{"tool_calls": [{"index": 0, "id": f"discover-edits-{time.time_ns()}", "type": "function", "function": {"name": "discover_tools", "arguments": json.dumps({"query": "apply_patch"})}}]}], 0
+            return [{"content": "## Review changes\n\nOpen a file diff to review the recorded changes."}], 0
         prefix = "worktree-" if "worktree" in user.lower() else ""
-        patch = f"*** Begin Patch\n*** Add File: {prefix}review-example.py\n" + "\n".join(f"+print('review line {n}: <script>inert</script>')" for n in range(1, 21)) + f"\n*** Add File: {prefix}review-notes.md\n+# Review notes\n+\n+Second file from the same patch.\n+<button>Plain text, never an action</button>\n*** End Patch"
-        return [{"tool_calls": [{"index": 0, "id": f"edit-showcase-{time.time_ns()}", "type": "function", "function": {"name": "apply_patch", "arguments": json.dumps({"input": patch})}}]}], 0
+        files = {
+            prefix + "review-example.py": "".join(f"print('review line {n}: <script>inert</script>')\n" for n in range(1, 21)),
+            prefix + "review-notes.md": "# Review notes\n\nSecond file for review.\n<button>Plain text, never an action</button>\n",
+        }
+        # The default coding profile offers write but excludes apply_patch
+        # even from discovery. Exercise both files without a discovery loop.
+        if has_tool(payload, "apply_patch"):
+            patch = "*** Begin Patch\n"
+            for path, content in files.items():
+                patch += f"*** Add File: {path}\n" + "".join("+" + line for line in content.splitlines(True))
+            calls = [("apply_patch", {"input": patch + "*** End Patch"})]
+        else:
+            calls = [("write", {"path": path, "content": content}) for path, content in files.items()]
+        return [{"tool_calls": [
+            {"index": i, "id": f"edit-showcase-{time.time_ns()}-{i}", "type": "function",
+             "function": {"name": name, "arguments": json.dumps(args)}}
+            for i, (name, args) in enumerate(calls)
+        ]}], 0
     if "progress showcase" in user.lower() and (has_tool(payload, "todowrite") or has_tool(payload, "discover_tools")):
         start = max((i for i, message in enumerate(messages) if message.get("role") == "user" and not is_harness_note(text_of(message.get("content")))), default=0)
         calls = [call for message in messages[start:] for call in message.get("tool_calls") or []]
