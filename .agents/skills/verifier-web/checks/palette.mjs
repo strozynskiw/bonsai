@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 // The assets under test; defaults to this repository's embedded UI.
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { buildCommands, filterCommands } = await import(`${dir}/palette.js`);
+const { buildCommands, filterCommands, slashCommands, wireSlash } = await import(`${dir}/palette.js`);
 
 const calls = [];
 const act = new Proxy({}, { get: (_, name) => (...args) => calls.push([name, ...args]) });
@@ -102,4 +102,107 @@ console.log('palette checks passed');
   assert.deepEqual(ids(empty).filter((id) => /^(plan|mode)-/.test(id)), ['plan-open', 'mode-planning']);
   assert.equal(empty.find((c) => c.id === 'plan-open').detail, 'no plan yet');
   console.log('plan palette ok');
+}
+
+// The chat picker reuses the active session's actions. It must not turn a
+// path, a pasted script, or an arbitrary model or session name into an action.
+{
+  const choices = [];
+  const all = [...idle, { id: 'model-1', label: '/stop', run: assert.fail }];
+  const slash = (value, commands = all) => slashCommands(value, commands, items => choices.push(ids(items)));
+  for (const value of ['hello /plan', '/tmp/app', '//', ' /goal', '/goal\n', '/goal pause', '/stop', '/clear', '/yolo', 'foo', '']) {
+    assert.deepEqual(slash(value), [], value);
+  }
+  assert.deepEqual(ids(slash('/MoDe')), ['mode', 'model']);
+  assert.deepEqual(ids(slash('/plan')), ['plan', 'plans']);
+  assert.deepEqual(ids(slash('/model', running)), []);
+  assert.deepEqual(ids(slash('/mode', running)), []);
+  assert.deepEqual(ids(slash('/review', running)), []);
+  assert.deepEqual(ids(slash('/', [])), []);
+  slash('/mode')[0].run();
+  slash('/model')[0].run();
+  slash('/goal')[0].run();
+  slash('/autonomy')[0].run();
+  assert.deepEqual(choices, [['mode-planning'], ['model-1'], ['goal-edit', 'goal-pause', 'goal-clear'],
+    ['autonomy-ask', 'autonomy-balanced', 'autonomy-yolo']]);
+  slash('/goal', noGoal)[0].run();
+  assert.deepEqual(calls.at(-1), ['editGoal']);
+  slash('/plan')[0].run();
+  assert.deepEqual(calls.at(-1), ['openPlan']);
+  slash('/commands')[0].run();
+  assert.deepEqual(choices.at(-1), ids(all));
+  console.log('composer command filtering passed');
+}
+
+// Drive the real keyboard handlers. A changing session or disappearing
+// command cannot consume a draft or trigger an action from an old list.
+{
+  class Element extends EventTarget {
+    dataset = {};
+    attrs = new Map();
+    children = [];
+    setAttribute(name, value) { this.attrs.set(name, value); }
+    getAttribute(name) { return name === 'data-index' ? this.dataset.index : this.attrs.get(name); }
+    removeAttribute(name) { this.attrs.delete(name); }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    querySelectorAll() { return this.children; }
+    querySelector() { return this.children[0]; }
+    scrollIntoView() {}
+  }
+  globalThis.document = { createElement: () => new Element() };
+  const input = new Element();
+  const popup = new Element();
+  const list = new Element();
+  list.id = 'slash-list';
+  popup.append(list);
+  let generation = 1;
+  let actions = idle;
+  wireSlash(input, popup, () => actions, assert.fail, () => generation);
+  function type(value, inputType = 'insertText') {
+    input.value = value;
+    input.selectionStart = value.length;
+    input.dispatchEvent(Object.assign(new Event('input'), { inputType }));
+  }
+  function press(key, flags = {}) {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), { key, ...flags });
+    input.dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+  const active = () => input.getAttribute('aria-activedescendant');
+  type('/p');
+  assert.equal(active(), 'slash-list-0');
+  assert.equal(press('ArrowUp'), true);
+  assert.equal(active(), 'slash-list-1');
+  assert.equal(press('ArrowDown'), true);
+  assert.equal(active(), 'slash-list-0');
+  assert.equal(press('Escape'), true);
+  assert.ok(popup.hidden);
+  assert.equal(active(), undefined);
+  assert.equal(input.value, '/p');
+  assert.equal(press('Escape'), false, 'a second Escape reaches the composer');
+  const before = calls.length;
+  type('/plan', 'insertFromPaste');
+  assert.ok(popup.hidden);
+  for (const flags of [{ isComposing: true }, { metaKey: true }, { ctrlKey: true }, { shiftKey: true }]) {
+    type('/plan');
+    assert.equal(press('Enter', flags), false);
+    assert.equal(input.value, '/plan');
+  }
+  type('/plan');
+  generation++;
+  press('Enter');
+  assert.ok(popup.hidden);
+  assert.equal(input.value, '/plan');
+  type('/review');
+  actions = running;
+  press('Enter');
+  assert.equal(input.value, '/review');
+  assert.equal(calls.length, before);
+  type('/plan');
+  assert.equal(press('Enter'), true);
+  assert.equal(input.value, '');
+  assert.ok(popup.hidden);
+  assert.deepEqual(calls.slice(before), [['openPlan']]);
+  console.log('composer command keyboard handling passed');
 }

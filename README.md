@@ -254,6 +254,13 @@ notify you. In the desktop app, press **⌘⇧J** on macOS or **Ctrl+Shift+J** o
 Linux to open a waiting session, even with alerts off. See **Settings →
 Keyboard shortcuts** or the [notifications and shortcuts guide](docs/desktop.md#notifications-and-shortcuts).
 
+Type `/` at the start of a chat message to see available commands. For
+example, `/model` opens the model picker and `/plan` opens the plan canvas.
+Use ↑ and ↓ to choose, then Enter to open, or click a row. Esc dismisses
+the list and keeps your text. To send the command as text,
+use **Send**, **⌘Enter** or **Ctrl+Enter**. Open the full command palette from
+anywhere with **⌘K** or **Ctrl+K**.
+
 To explore another approach, choose **Fork…** in the chat context or
 **Review**, or search for **Fork session** in the command palette. Pick a
 message and click **Create fork**. The new chat keeps everything before that

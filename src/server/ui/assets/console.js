@@ -116,7 +116,7 @@ export function createConsole({
     dom.phoneSummary.textContent = !state.settings && !state.library && s ? phoneSummary(s) : '';
     dom.message.placeholder = mission.phone.matches
       ? running ? s?.goal?.state === 'active' ? 'Steer…' : 'Draft…' : 'Message…'
-      : running && s?.goal?.state === 'active' ? 'Steer this run…' : 'Reply to bonsai…';
+      : running && s?.goal?.state === 'active' ? 'Steer this run…' : 'Reply or type / for commands…';
     if (!running) state.stopping = false;
     const offline = state.link === 'reconnecting';
     dom.linkBar.hidden = state.link === 'live';

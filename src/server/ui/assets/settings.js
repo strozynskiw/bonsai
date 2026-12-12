@@ -127,11 +127,11 @@ export class SettingsView {
     const workspace = section('Workspace', 'Connected project and trust');
     const limits = section('Limits', 'Set by the server operator');
     const notifications = section('Notifications', desktop ? 'Background sessions in this workspace' : 'Only while this tab is in the background');
-    const shortcuts = section('Keyboard shortcuts', 'Single keys work outside text fields');
+    const shortcuts = section('Keyboard shortcuts', 'Navigation keys work outside text fields');
     const mac = /Mac|iPhone|iPad/.test(navigator.platform);
     const mod = mac ? '⌘' : 'Ctrl+';
     const keys = [
-      ['Command palette', mod + 'K'], ['Send message', mod + 'Enter'],
+      ['Command palette', mod + 'K'], ['Chat commands', '/ at message start'], ['Send message', mod + 'Enter'],
       ['Stop run', mod + '.'], ['Mission control', 'G then M'],
       ['Previous / next session', 'K / J'], ['Previous / next request', '[ / ]'],
     ];

@@ -105,7 +105,7 @@ export function buildCommands(ctx, act) {
     );
   }
   commands.push({ id: 'new', group: 'Session', label: 'New agent', keywords: 'session create start spawn', run: act.newSession });
-  if (act.settings) commands.push({ id: 'settings', group: 'Go to', label: 'Settings', detail: 'workspace and preferences', keywords: 'notifications appearance density trust limits versions', run: act.settings });
+  if (act.settings) commands.push({ id: 'settings', group: 'Go to', label: 'Settings', detail: 'workspace and preferences', keywords: 'shortcuts keyboard notifications appearance density trust limits versions', run: act.settings });
   if (act.library) commands.push({ id: 'plans', group: 'Go to', label: 'Saved plans', detail: 'plan library', keywords: 'plans saved load snapshot', run: act.library });
   if (s) commands.push({ id: 'home', group: 'Go to', label: 'Mission control', detail: 'g m', keywords: 'home board agents', run: act.home });
   if (ctx.autonomy && ctx.autonomy.levels.length > 1) {
@@ -158,8 +158,6 @@ function escape(text) {
 /** The palette dialog: arrows move, Enter runs, Esc closes. */
 export class Palette {
   /** @type {Command[]} */ #all = [];
-  /** @type {Command[]} */ #shown = [];
-  #selected = 0;
   /** @type {Element|null} */ #returnFocus = null;
 
   /**
@@ -170,16 +168,12 @@ export class Palette {
   constructor(dialog, input, list) {
     this.dialog = dialog;
     this.input = input;
-    this.list = list;
-    input.addEventListener('input', () => {
-      this.#selected = 0;
-      this.#filter();
+    this.choices = new CommandList(input, list, command => {
+      this.close();
+      command.run();
     });
-    input.addEventListener('keydown', (e) => this.#key(e));
-    list.addEventListener('click', (e) => {
-      const row = /** @type {Element} */ (e.target).closest('[data-index]');
-      if (row) this.#run(Number(row.getAttribute('data-index')));
-    });
+    input.addEventListener('input', () => this.#filter());
+    input.addEventListener('keydown', e => this.choices.key(e));
     dialog.addEventListener('close', () => {
       const target = this.#returnFocus;
       this.#returnFocus = null;
@@ -200,7 +194,6 @@ export class Palette {
   /** @param {Command[]} commands */
   open(commands) {
     this.#all = commands;
-    this.#selected = 0;
     this.input.value = '';
     this.#filter();
     if (!this.dialog.open) {
@@ -215,10 +208,30 @@ export class Palette {
   }
 
   #filter() {
-    this.#shown = filterCommands(this.#all, this.input.value);
+    this.choices.show(filterCommands(this.#all, this.input.value));
+  }
+}
+
+/** Shared keyboard, touch and screen-reader selection for both pickers. */
+class CommandList {
+  /** @type {Command[]} */ #shown = [];
+  #selected = 0;
+
+  constructor(input, list, choose) {
+    this.input = input;
+    this.list = list;
+    this.choose = choose;
+    list.addEventListener('click', e => {
+      const row = e.target.closest('[data-index]');
+      if (row) this.#run(Number(row.dataset.index));
+    });
+  }
+
+  show(commands) {
+    this.#shown = commands;
     const rows = this.#shown.map((command, index) => {
       const row = document.createElement('li');
-      row.id = `palette-row-${index}`;
+      row.id = `${this.list.id}-${index}`;
       row.setAttribute('role', 'option');
       row.dataset.index = String(index);
       const marker = document.createElement('span');
@@ -243,7 +256,7 @@ export class Palette {
       rows.push(empty);
     }
     this.list.replaceChildren(...rows);
-    this.#select(this.#selected);
+    this.#select(0);
   }
 
   #select(index) {
@@ -258,27 +271,113 @@ export class Palette {
       /** @type {HTMLElement} */ (row.querySelector('.marker')).textContent = on ? '>' : '';
       if (on) row.scrollIntoView({ block: 'nearest' });
     }
-    this.input.setAttribute('aria-activedescendant', `palette-row-${this.#selected}`);
+    this.input.setAttribute('aria-activedescendant', `${this.list.id}-${this.#selected}`);
   }
 
   #run(index) {
     const command = this.#shown[index];
     if (!command) return;
-    this.close();
-    command.run();
+    this.choose(command);
   }
 
   /** @param {KeyboardEvent} e */
-  #key(e) {
+  key(e) {
+    if (e.isComposing || e.defaultPrevented) return;
     if (e.key === 'ArrowDown' || (e.key === 'n' && e.ctrlKey)) {
       e.preventDefault();
       this.#select(this.#selected + 1);
     } else if (e.key === 'ArrowUp' || (e.key === 'p' && e.ctrlKey)) {
       e.preventDefault();
       this.#select(this.#selected - 1);
-    } else if (e.key === 'Enter' && !e.isComposing) {
+    } else if (e.key === 'Enter') {
       e.preventDefault();
       this.#run(this.#selected);
     }
   }
+}
+
+// Only navigation and editors are available directly. Changes to a run,
+// model or permission level still require an explicit palette choice.
+const shortcuts = [
+  ['commands', '', 'All commands'],
+  ['model', 'model-', 'Switch model'],
+  ['goal', 'goal-', 'Manage goal'],
+  ['plan', 'plan-open'],
+  ['review', 'review'],
+  ['mode', 'mode-', 'Choose agent mode'],
+  ['autonomy', 'autonomy-', 'Change approval level'],
+  ['fork', 'fork'],
+  ['rewind', 'rewind'],
+  ['export', 'export-', 'Export transcript'],
+  ['session', 'session-', 'Switch session'],
+  ['new', 'new'],
+  ['plans', 'plans'],
+  ['home', 'home'],
+  ['settings', 'settings'],
+];
+
+const slashToken = /^\/[a-z]*$/i;
+
+export function slashCommands(value, commands, open) {
+  if (!slashToken.test(value)) return [];
+  const query = value.slice(1).toLowerCase();
+  const matches = [];
+  for (const [name, id, label] of shortcuts) {
+    if (!name.startsWith(query)) continue;
+    const items = label ? commands.filter(c => c.id.startsWith(id)) : commands.filter(c => c.id === id);
+    if (!items.length) continue;
+    const picker = label && !(name === 'goal' && items.length === 1);
+    const row = { id: name, group: '', label: '/' + name, detail: picker ? label : items[0].label,
+      run: picker ? () => open(items) : items[0].run };
+    // /mode must win over the longer /model prefix.
+    if (name === query) matches.unshift(row);
+    else matches.push(row);
+  }
+  return matches;
+}
+
+export function wireSlash(input, popup, commands, open, generation) {
+  const list = popup.querySelector('ul');
+  let session, draft;
+  const close = () => {
+    popup.hidden = true;
+    input.removeAttribute('aria-activedescendant');
+  };
+  const choices = new CommandList(input, list, selected => {
+    close();
+    if (session !== generation() || input.value !== draft) return;
+    // The run may have changed since the user opened the list.
+    const action = slashCommands(draft, commands(), open).find(c => c.id === selected.id);
+    if (!action) return;
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+    action.run();
+  });
+  const update = () => {
+    draft = input.value;
+    session = generation();
+    if (!slashToken.test(draft) || input.selectionStart !== draft.length) return close();
+    const rows = slashCommands(draft, commands(), open);
+    if (!rows.length) return close();
+    popup.hidden = false;
+    choices.show(rows);
+  };
+  input.addEventListener('input', e => {
+    if (e.isComposing || e.inputType === 'insertFromPaste') close();
+    else update();
+  });
+  input.addEventListener('blur', close);
+  list.addEventListener('mousedown', e => e.preventDefault());
+  input.addEventListener('keydown', e => {
+    if (popup.hidden || e.isComposing || e.defaultPrevented) return;
+    if (session !== generation() || input.value !== draft) return close();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    } else if (['Control', 'Meta', 'Shift', 'Alt'].includes(e.key)) {
+      return;
+    } else if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+      close();
+    } else choices.key(e);
+  });
 }

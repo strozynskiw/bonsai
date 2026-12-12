@@ -95,7 +95,11 @@
       <div id="image-drafts" class="image-drafts" aria-label="Image attachments" hidden></div>
       <input id="image-files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
       <label class="visually-hidden" for="message">Message</label>
-      <textarea id="message" rows="1" placeholder="Reply to bonsai…"></textarea>
+      <div class="palette slash" id="slash" hidden>
+        <ul id="slash-list" role="listbox" aria-label="Chat commands"></ul>
+        <div class="meta">↑ ↓ Choose · Enter Open · Esc Dismiss</div>
+      </div>
+      <textarea id="message" aria-controls="slash-list" aria-autocomplete="list" rows="1" placeholder="Reply to bonsai…"></textarea>
       <p class="attachment-note" id="attachment-note" role="status" hidden></p>
       <div class="composer-actions">
         <button type="button" class="button quiet attach-image" id="attach-image" aria-label="Attach images" title="Attach images (PNG, JPEG or WebP)"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m20 11-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9.1-9.1a3.8 3.8 0 0 1 5.4 5.4l-9 9a2 2 0 0 1-2.8-2.8L15 5.6"/></svg></button>
@@ -165,7 +169,7 @@
 </div>
 
 <dialog id="palette" class="palette" aria-label="Command palette">
-  <input id="palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Type a command or session">
+  <input id="palette-input" aria-label="Search commands and sessions" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Type a command or session">
   <ul id="palette-list" role="listbox" aria-label="Commands"></ul>
 </dialog>
 

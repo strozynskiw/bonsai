@@ -4,7 +4,7 @@ import { MissionView, todayUsage } from './mission.js';
 import { InboxView, inboxEntries, needsInbox, pendingCount } from './inbox.js';
 import { Notifier, listAlerts, sessionAlerts } from './notify.js';
 import { sessionSelection } from './models.js';
-import { Palette, buildCommands } from './palette.js';
+import { Palette, buildCommands, wireSlash } from './palette.js';
 import { ResponsivePanels } from './panels.js';
 import { collectChanges } from './review.js';
 import { planIsEmpty, saveState } from './plan.js';
@@ -517,11 +517,10 @@ export function createWorkspace({ state, dom, $ }) {
     newAgent();
   }
 
-  function openPalette() {
-    if (!state.api) return;
-    panels.close({ restoreFocus: false });
+  function commands() {
+    if (!state.api) return [];
     const s = state.settings || state.library ? null : state.session;
-    const commands = buildCommands(
+    return buildCommands(
       {
         session: s && {
           id: s.id,
@@ -582,10 +581,16 @@ export function createWorkspace({ state, dom, $ }) {
         startPlan: (phase) => views.startPlan(phase).catch((e) => setConn(`Could not start: ${e.code ?? e.message}`)),
       },
     );
-    palette.open(commands);
+  }
+
+  function openPalette() {
+    if (!state.api) return;
+    panels.close({ restoreFocus: false });
+    palette.open(commands());
   }
 
   function wire() {
+    wireSlash(dom.message, $('slash'), commands, items => palette.open(items), () => state.selectGeneration);
     chat.wire(views.exportSession);
     notifier.ready?.then(schedule, () => setConn('Desktop alerts are unavailable. Reopen this workspace to retry.'));
     dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';
