@@ -30,7 +30,7 @@ class Element {
     node.remove = () => this.children.splice(this.children.indexOf(node), 1);
   }
   all(tag) {
-    return [...(this.tag === tag ? [this] : []), ...this.children.flatMap(n => n.all(tag))];
+    return [...(this.tag === tag ? [this] : []), ...this.children.flatMap(n => n instanceof Element ? n.all(tag) : [])];
   }
 }
 globalThis.document = { createElement: tag => new Element(tag), body: new Element('body') };
@@ -186,3 +186,31 @@ assert.deepEqual(labels(changed.all('li')), ['Check manually']);
 assert.deepEqual(labels(changed.all('button')), ['Review changes']);
 const command = render({ kind: 'tool', name: 'bash', args: '{"command":"cargo test"}', status: 'succeeded' });
 assert.deepEqual(labels(command.all('span')), ['Terminal', '$', 'cargo test', 'Done']);
+
+// A local batch decorates only the exact, unambiguous user message. The full
+// prompt remains available. A private note can never turn into a chat link.
+const { reviewRequests, composeMessage } = await import(`${dir}/review.js`);
+const sentFix = {id:'f', batch:'f', state:'sent', path:'calc.py', line:2, end:3,
+  code:'  result = a + b\n  return result', intent:'fix', text:'simplify return'};
+const sentAsk = { ...sentFix, id:'a', intent:'ask', text:'Why?' };
+const batch = [sentFix, sentAsk, {...sentFix, intent:'note', text:'private'}];
+const requests = reviewRequests(batch);
+const original = composeMessage(batch);
+const requestItem = { kind:'user', text: original, key:'request', version:0 };
+function reviewChat(items) {
+  const transcript = new Element('div');
+  renderTranscript(transcript, items, new Map(), null, null, requests);
+  return transcript;
+}
+const requestChat = reviewChat([requestItem]);
+assert.deepEqual(labels(requestChat.all('button')), ['calc.py:2-3','calc.py:2-3']);
+assert.deepEqual(requestChat.all('button').map(b => b.dataset.reviewTarget), ['comment:f','comment:a']);
+assert.ok(labels(requestChat.all('div')).includes(original));
+assert.ok(!labels(requestChat.all('div')).includes('private'));
+assert.equal(reviewChat([{...requestItem, text: original + '!'}]).all('button').length, 0);
+assert.equal(reviewChat([requestItem,{...requestItem,key:'second'}]).all('button').length, 0);
+assert.equal(reviewChat([{...requestItem,images:['image']}]).all('button').length, 0);
+assert.equal(reviewRequests([{...sentFix,state:'draft'}]).size, 0);
+assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMessage([sentFix])), null);
+const edit = render({kind:'tool', name:'write', status:'succeeded', diff:{path:'calc.py',hunks:[],additional_files:[{path:'other',hunks:[]}]}});
+assert.deepEqual(edit.all('button').map(b => b.dataset.reviewTarget), ['edit:one:0','edit:one:1']);

@@ -54,7 +54,7 @@ export function createConsole({
   const openRewind = () => openCheckpoint('conversation');
   const openFork = () => openCheckpoint('fork');
 
-  function renderConsole(s, summary, queued) {
+  function renderConsole(s, summary, queued, requests) {
     rewind.sync(state.settings || state.library ? null : s?.id);
     const rewindBlocked = rewind.flow.blocked(s?.id);
     const checkingFork = rewindBlocked && rewind.flow.state(s.id).mode === 'fork';
@@ -88,7 +88,7 @@ export function createConsole({
         ? [{ key: 'earlier', kind: 'earlier', version: `${s.offset}:${s.paging}`, count: s.offset, paging: s.paging }]
         : [];
       renderTranscript(dom.transcript, earlier.length ? [...earlier, ...s.items] : s.items, state.cache,
-        (id) => state.api.inspection(s.id, id), (node, images) => transcriptImages.mount(node, s.id, images));
+        (id) => state.api.inspection(s.id, id), (node, images) => transcriptImages.mount(node, s.id, images), requests);
       if (state.toolDisclosures) {
         const saved = state.toolDisclosures;
         state.toolDisclosures = null;

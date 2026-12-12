@@ -1,7 +1,7 @@
 // Review (ui-design/SPEC.md §5.3): the session's change set, inline comments
 // with an intent, and the completion report. Comments are drafts in this
 // browser until sent; sending turns them into one follow-up message.
-import { el } from './view.js';
+import { editFiles, el } from './view.js';
 
 /** @typedef {'ask'|'fix'|'note'} Intent */
 /** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number}} Comment */
@@ -68,8 +68,7 @@ export function collectChanges(items) {
   const files = new Map();
   for (const item of items) {
     if (item.kind !== 'tool' || !item.diff) continue;
-    [item.diff, ...(item.diff.additional_files ?? [])].forEach((diff, index) => {
-      if (!diff?.path) return;
+    editFiles(item.diff).forEach((diff, index) => {
       const file = files.get(diff.path) ?? { path: diff.path, added: 0, removed: 0, edits: [] };
       file.added += diff.added_lines ?? 0;
       file.removed += diff.removed_lines ?? 0;
@@ -109,6 +108,27 @@ export function composeMessage(comments, from = null) {
     }
   });
   return lines.join('\n');
+}
+
+// A presentation index only. Never infer delivery, authorship or run status
+// from transcript text. Require a complete locally sent batch, retain the
+// original message, and fall back to plain text for ambiguous matches.
+export function reviewRequests(comments) {
+  const batches = new Map(), requests = new Map();
+  for (const c of comments) {
+    if (!c?.batch || c.state !== 'sent' || !['ask','fix'].includes(c.intent) ||
+        ![c.id, c.path, c.code, c.text].every(v => typeof v === 'string')) continue;
+    if (!batches.has(c.batch)) batches.set(c.batch, []);
+    batches.get(c.batch).push(c);
+  }
+  for (const batch of batches.values()) {
+    const text = composeMessage(batch);
+    requests.set(text, requests.has(text) ? null : batch.map(c => ({
+      id: c.id, path: c.path, text: c.text, intent: INTENT_LABEL[c.intent],
+      location: c.line ? c.path + ':' + locationOf(c) : c.path,
+    })));
+  }
+  return requests;
 }
 
 /**
@@ -224,18 +244,29 @@ export class ReviewView {
     this.landing = false;
   }
 
-  open(sessionId, path = null) {
+  requests(sessionId) {
+    if (sessionId == null) return;
+    const comments = this.reviews.get(sessionId)?.comments;
+    if (this.index?.sessionId !== sessionId || (comments && this.index.comments !== comments)) {
+      const source = comments ?? loadComments(sessionId);
+      this.index = { sessionId, comments: source, requests: reviewRequests(source) };
+    }
+    return this.index.requests;
+  }
+
+  open(sessionId, path = null, target = null) {
     if (this.sessionId !== sessionId) {
       this.sessionId = sessionId;
       if (!this.reviews.has(sessionId)) this.reviews.set(sessionId, {
-        comments: loadComments(sessionId), drafts: new Map(), busy: false, error: '',
+        comments: this.index?.sessionId === sessionId ? this.index.comments : loadComments(sessionId),
+        drafts: new Map(), busy: false, error: '',
       });
       this.current = this.reviews.get(sessionId);
       this.worktree = null;
     }
     this.path = path;
     this.explicitPath = !!path;
-    this.focusTarget = 'heading';
+    this.focusTarget = target ?? 'heading';
     this.pane = 'diff';
     this.lastPath = null;
     this.key = '';
@@ -291,10 +322,12 @@ export class ReviewView {
     [...this.root.children].forEach((node, i) => {
       if (sameFile || !node.classList.contains('review-diff')) node.scrollTop = scroll[i] ?? 0;
     });
-    const target = [...this.root.querySelectorAll('[data-review-focus]')].find(node => node.dataset.reviewFocus === focusKey && node.getClientRects().length);
+    const targets = [...this.root.querySelectorAll('[data-review-focus]')];
+    const target = targets.find(node => node.dataset.reviewFocus === focusKey && node.getClientRects().length)
+      ?? (reveal ? targets.find(node => node.dataset.reviewFocus === 'heading') : null);
     target?.focus({ preventScroll: true });
     if (!reveal && selection && target instanceof HTMLTextAreaElement) target.setSelectionRange(...selection);
-    if (reveal && target) target.scrollIntoView({ block: 'nearest' });
+    if (reveal && target) target.scrollIntoView({ block: reveal.startsWith('edit:') ? 'start' : 'nearest' });
   }
 
   /**
@@ -512,7 +545,12 @@ export class ReviewView {
     }
     pane.append(head);
     file.edits.forEach((edit, editIndex) => {
-      if (file.edits.length > 1) pane.append(el('div', 'edit-label', `Edit ${editIndex + 1} of ${file.edits.length}`));
+      if (file.edits.length > 1) {
+        const label = el('div', 'edit-label', `Edit ${editIndex + 1} of ${file.edits.length}`);
+        label.tabIndex = -1;
+        label.dataset.reviewFocus = 'edit:' + edit.key;
+        pane.append(label);
+      }
       const block = el('div', 'review-hunks');
       if (!edit.diff.hunks?.length) block.append(el('div', 'more', edit.diff.status === 'deleted' ? 'File deleted' : 'No line changes'));
       (edit.diff.hunks ?? []).forEach((hunk, hunkIndex) => {
@@ -717,7 +755,8 @@ export class ReviewView {
     const sessionId = this.sessionId;
     const ids = new Set(comments.map((c) => c.id));
     const sent = () => {
-      review.comments = review.comments.map(c => ids.has(c.id) ? { ...c, state: 'sent' } : c);
+      review.comments = review.comments.map(c => ids.has(c.id)
+        ? { ...c, state: 'sent', batch: handoff ? undefined : comments[0].id } : c);
       saveComments(sessionId, review.comments);
     };
     try {

@@ -40,9 +40,17 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
   const review = new ReviewView(dom.review, {
     send: async (text, id) => {
       if (state.session?.id !== id) throw new Error('Session changed');
+      const origin = reviewOrigin;
+      const path = review.path;
       if (!(await ensureLive())) throw new Error('Open the session in chat to resume it');
       if (state.session?.id !== id || rewindBlocked(id)) throw new Error('Session changed');
       await state.api.message(id, text);
+      // The response can arrive after the reviewer has switched away,
+      // reopened Review or started writing another comment.
+      if (state.session?.id !== id || !state.reviewing || state.settings || state.library ||
+          reviewOrigin !== origin || review.path !== path || document.activeElement instanceof HTMLTextAreaElement) return;
+      state.followTail = true;
+      chat.focusConsole(() => dom.message.focus({ preventScroll: true }));
     },
     // A fresh agent on the same model; it starts now or waits its turn on
     // Mission control like any other new agent.
@@ -68,7 +76,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
   function openReview(path, origin = null) {
     if (!state.session) return;
     reviewOrigin = { node: origin ?? document.activeElement, sessionId: state.session.id };
-    review.open(state.session.id, path);
+    review.open(state.session.id, path, origin?.dataset?.reviewTarget);
     state.reviewing = true;
     state.planning = false;
     schedule();
@@ -253,6 +261,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
   }
 
   return {
+    reviewRequests: id => review.requests(id),
     render, openReview, closeReview, openPlan, closePlan, openPlans, saveCurrentPlan,
     setMode, startPlan, exportSession, get selectedPlanId() { return libraryView.selectedId; },
   };

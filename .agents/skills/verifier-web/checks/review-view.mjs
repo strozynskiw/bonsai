@@ -153,7 +153,8 @@ globalThis.matchMedia = () => new EventTarget();
 const views = createSessionViews({
   state, dom, goHome() {},
   schedule: () => views.render(state.session, null, false),
-  chat: { rewindBlocked: () => false, ensureLive: () => new Promise(resolve => { resume = resolve; }) },
+  chat: { rewindBlocked: () => false, ensureLive: () => new Promise(resolve => { resume = resolve; }),
+    focusConsole: () => { state.reviewing = false; } },
 });
 views.openReview('a');
 line('one').input('Follow up');
@@ -172,6 +173,49 @@ resume(true);
 await new Promise(resolve => setImmediate(resolve));
 assert.deepEqual(sent, [8]);
 assert.equal(loadComments(8)[0].state, 'sent');
+assert.equal(state.reviewing, false);
+assert.equal(state.followTail, true);
+const sentComment = loadComments(8)[0];
+const request = views.reviewRequests(8).get(composeMessage([sentComment]));
+assert.equal(request[0].location, 'a:1');
+assert.equal(request[0].id, sentComment.id);
+assert.equal(views.reviewRequests(9).size, 0);
+views.openReview('a', {dataset:{reviewTarget:'comment:' + sentComment.id}});
+assert.equal(document.activeElement.dataset.reviewFocus, 'comment:' + sentComment.id);
+items.push({kind:'tool', key:'revision', diff:file('a','new')});
+views.openReview('a', {dataset:{reviewTarget:'edit:revision:0'}});
+assert.equal(document.activeElement.textContent, 'Edit 2 of 2');
+views.openReview('a', {dataset:{reviewTarget:'edit:missing:0'}});
+assert.equal(document.activeElement.textContent, 'Review');
+items.pop();
+const reopened = new ReviewView(new Element(), {});
+assert.deepEqual(reopened.requests(8).get(composeMessage([sentComment])), request);
+
+// An acknowledged send must not steal focus from a different review that
+// opened in the meantime, even when it happens to be the very same file.
+let acknowledge;
+state.api.message = () => new Promise(resolve => { acknowledge = resolve; });
+state.followTail = false;
+line('one').input('Another fix');
+click('Send now');
+resume(true);
+await new Promise(resolve => setImmediate(resolve));
+views.openReview('a');
+acknowledge();
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(state.reviewing, true);
+assert.equal(state.followTail, false);
+assert.equal(loadComments(8).at(-1).state, 'sent');
+
+// Failed sends leave a retryable draft in Review.
+state.api.message = async () => { throw { code: 'message_conflict' }; };
+line('one').input('Retry this one');
+click('Send now');
+resume(true);
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(state.reviewing, true);
+assert.equal(loadComments(8).at(-1).state, 'draft');
+assert.ok(find('Send now'));
 console.log('Review navigation, editing, privacy, resume and async isolation passed');
 
 // Context stays visible while the shell hides its separate Context panel.

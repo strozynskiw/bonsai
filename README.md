@@ -366,6 +366,14 @@ Notes and unfinished edits stay local. Saved comments are tied to the
 current site, including its port. A server on a different port won’t
 show them. You can edit or delete a saved comment until you send it.
 
+After you send a request to the current agent, chat opens at the latest
+message and keeps your unsent chat draft. Follow the reply there and
+answer any permission prompts. In that browser, select the file and line
+beside **Ask** or **Fix** to revisit the comment. **Full message to agent**
+shows the exact text sent. If the agent edits the same file again, use
+**Open diff** on the new edit to jump to that revision. Isolated worktrees
+show the combined changes against their starting point.
+
 ### Forking and rewinding sessions
 
 To explore another approach, choose **Fork…** in the chat context or

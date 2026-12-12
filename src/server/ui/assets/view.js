@@ -70,7 +70,7 @@ export function el(tag, className, text) {
 
 /** Keeps the transcript container in sync with `items`, rebuilding only
  * items whose version changed. Returns true when it appended or replaced. */
-export function renderTranscript(container, items, cache, inspect, images) {
+export function renderTranscript(container, items, cache, inspect, images, requests) {
   if (!items.length) {
     if (!container.querySelector('.empty')) {
       container.replaceChildren(el('div', 'empty', 'No messages yet. Send one to start the run.'));
@@ -80,6 +80,14 @@ export function renderTranscript(container, items, cache, inspect, images) {
   }
   container.querySelector('.empty')?.remove();
   let focused = document.activeElement;
+  const unique = new Map();
+  if (requests?.size) {
+    for (const item of items) {
+      if (item.kind === 'user' && !item.images?.length && requests.has(item.text)) {
+        unique.set(item.text, unique.has(item.text) ? null : requests.get(item.text));
+      }
+    }
+  }
   const keep = new Set(items.map((item) => item.key));
   items = groupReads(items);
   for (const item of items) if (item.kind === 'reads') keep.add(item.key);
@@ -94,11 +102,12 @@ export function renderTranscript(container, items, cache, inspect, images) {
   function place(item, parent, previous, latest, group = null) {
     let entry = cache.get(item.key);
     const oldGroup = entry?.group ?? null;
-    if (!entry || entry.version !== item.version) {
+    const request = item.kind === 'user' && !item.images?.length ? unique.get(item.text) : undefined;
+    if (!entry || entry.version !== item.version || entry.request !== request) {
       if (entry && updateItem(entry.node, item)) {
         entry.version = item.version;
       } else {
-        const node = renderItem(item, inspect, images);
+        const node = renderItem(item, inspect, images, request);
         if (entry) {
           // A rebuilt card stays open if the reader had opened it.
           if (entry.node instanceof HTMLDetailsElement && node instanceof HTMLDetailsElement) node.open = entry.node.open;
@@ -127,7 +136,7 @@ export function renderTranscript(container, items, cache, inspect, images) {
             focused = [...candidates].find(candidate => (candidate.dataset.reviewPath ?? candidate.parentElement.dataset.path) === path);
           }
         }
-        entry = { node, version: item.version };
+        entry = { node, version: item.version, request };
         cache.set(item.key, entry);
       }
       changed = true;
@@ -273,7 +282,7 @@ function renderReads(item) {
   return details;
 }
 
-function renderItem(item, inspect, images) {
+function renderItem(item, inspect, images, request) {
   switch (item.kind) {
     case 'earlier': {
       const button = el('button', 'load-earlier', item.paging === 'loading' ? 'Loading…'
@@ -287,7 +296,8 @@ function renderItem(item, inspect, images) {
     case 'answered':
       return el('div', 'item answered', item.text);
     case 'user': {
-      const node = speaker('user', 'You', el('div', 'body', item.text));
+      const body = request ? reviewMessage(request, item.text) : el('div', 'body', item.text);
+      const node = speaker('user', request ? 'You · Review' : 'You', body);
       images?.(node, item.images);
       if (item.queued) {
         const label = el('span', 'message-delivery', deliveryLabel(item.queued));
@@ -336,6 +346,24 @@ function renderError(item) {
   note.hidden = true;
   node.append(head, el('p', 'run-error-message', item.text), note);
   return node;
+}
+
+function reviewMessage(comments, text) {
+  const body = el('div', 'review-message');
+  for (const comment of comments) {
+    const row = el('div', 'review-request');
+    const link = el('button', 'link-button open-review', comment.location);
+    link.type = 'button';
+    link.dataset.reviewPath = comment.path;
+    link.dataset.reviewTarget = 'comment:' + comment.id;
+    link.setAttribute('aria-label', 'Open review comment on ' + comment.location);
+    row.append(el('span', 'chip', comment.intent), link, el('div', 'body', comment.text));
+    body.append(row);
+  }
+  const original = el('details', 'request-source');
+  original.append(el('summary', '', 'Full message to agent'), el('div', '', text));
+  body.append(original);
+  return body;
 }
 
 function speaker(kind, who, body) {
@@ -607,7 +635,7 @@ function renderEditPreview(file) {
   return preview;
 }
 
-function editHead(file) {
+function editHead(file, key) {
   const head = el('div', 'edit-head');
   const path = el('span', 'path', file.path);
   path.title = file.path;
@@ -615,6 +643,7 @@ function editHead(file) {
   const review = el('button', 'link-button open-review', 'Open diff');
   review.type = 'button';
   review.dataset.reviewPath = file.path;
+  review.dataset.reviewTarget = 'edit:' + key;
   review.setAttribute('aria-label', `Open diff for ${file.path}`);
   head.append(path, el('span', 'edit-status', status), counts(file.added_lines, file.removed_lines), review);
   return head;
@@ -624,7 +653,7 @@ function renderEdit(item) {
   const card = el('div', 'item edit-card');
   for (const [index, file] of editFiles(item.diff).entries()) {
     if (!index) {
-      card.append(editHead(file), renderEditPreview(file));
+      card.append(editHead(file, item.key + ':' + index), renderEditPreview(file));
       continue;
     }
     const section = el('div', 'edit-file');
@@ -636,7 +665,7 @@ function renderEdit(item) {
     };
     editPreviewLoaders.set(details, load);
     details.addEventListener('toggle', () => { if (details.open) load(); });
-    section.append(editHead(file), details);
+    section.append(editHead(file, item.key + ':' + index), details);
     card.append(section);
   }
   return card;

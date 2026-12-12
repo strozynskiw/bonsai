@@ -283,6 +283,19 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .transcript > .item + .item:is(.reasoning, .tool, .answered) { margin-top: -12px; }
 :root[data-density="compact"] .transcript > .item:not(.user) { margin-top: 0; }
 .item.user .body { font-size: var(--type-body); white-space: pre-wrap; font-weight: 500; color: var(--text); line-height: 1.65; }
+.review-message { display: grid; gap: 12px; }
+.review-request { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 2px 10px; }
+.review-request .chip { font-weight: 500; color: var(--text-2); }
+.review-request .open-review { justify-self: start; max-width: 100%; min-height: 30px; text-align: left; font-family: var(--mono); overflow-wrap: anywhere; }
+.review-request .body { grid-column: 1 / -1; }
+.request-source { color: var(--meta); font-size: var(--type-small); }
+.request-source summary { cursor: pointer; }
+.request-source summary:hover { color: var(--text); }
+.request-source > div { margin-top: 6px; color: var(--text-2); white-space: pre-wrap; }
+@media (max-width: 760px) {
+  .review-request .open-review { min-height: 44px; }
+  .request-source summary { padding-block: 12px; }
+}
 .item.assistant .body { color: var(--text); font-size: var(--type-body); line-height: 1.65; }
 .item { min-width: 0; }
 .md { overflow-wrap: anywhere; }
@@ -923,6 +936,7 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .review-file-head .segmented { flex: none; }
 .review-file-head .path { overflow-wrap: anywhere; font-family: var(--mono); font-size: var(--type-small); color: var(--text); }
 .edit-label { color: var(--meta); font-size: var(--type-meta); margin: 16px 0 6px; }
+.edit-label:focus, .review-diff .thread:focus { scroll-margin-block: 16px; }
 .review-hunks { border: 1px solid var(--hairline); border-radius: 8px; overflow: hidden; margin-bottom: 14px; }
 .diff-row { display: grid; align-content: center; grid-template-columns: 44px 44px minmax(0, 1fr); width: 100%; border: 0; background: none; padding: 0; text-align: left; font: var(--type-meta)/1.75 var(--mono); color: var(--meta); cursor: pointer; }
 .diff-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); background: var(--surface); }
