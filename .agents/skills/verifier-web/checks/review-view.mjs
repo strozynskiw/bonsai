@@ -9,7 +9,12 @@ class Element extends EventTarget {
   dataset = {};
   classList = { contains: name => this.className?.split(' ').includes(name) };
   setAttribute(name, value) { this[name] = value; }
-  append(...nodes) { this.children.push(...nodes.filter(node => node instanceof Element)); }
+  append(...nodes) {
+    for (const node of nodes) {
+      if (node instanceof Element) this.children.push(node);
+      else if (typeof node === 'string') this.children.push(document.createTextNode(node));
+    }
+  }
   replaceChildren(...nodes) { this.children = nodes; }
   all() { return [this, ...this.children.flatMap(child => child.all())]; }
   contains(node) { return this.all().includes(node); }
@@ -31,6 +36,8 @@ globalThis.HTMLTextAreaElement = class extends Element {
 };
 globalThis.document = {
   activeElement: null, addEventListener() {},
+  createDocumentFragment: () => new Element(),
+  createTextNode: text => Object.assign(new Element(), { textContent: text }),
   createElement: tag => tag === 'textarea' ? new HTMLTextAreaElement() : new Element(),
 };
 const storage = new Map();
@@ -182,6 +189,33 @@ assert.equal(request[0].id, sentComment.id);
 assert.equal(views.reviewRequests(9).size, 0);
 views.openReview('a', {dataset:{reviewTarget:'comment:' + sentComment.id}});
 assert.equal(document.activeElement.dataset.reviewFocus, 'comment:' + sentComment.id);
+assert.ok(find('1 comment · 1 sent'));
+session.items = [...items,
+  {kind:'user', key:'request', text:composeMessage([sentComment])},
+  {kind:'tool', key:'fix', diff:file('a','simpler')},
+  {kind:'assistant', key:'answer', text:'This is the reply.'},
+  {kind:'completion', key:'done', report:{status:'completed', verification:{
+    status:'failed', checks:[{command:'cargo test', status:'failed', exit_code:101}],
+  }}},
+  {kind:'user', key:'other', text:'Next task'},
+  {kind:'completion', key:'later', report:{status:'completed'}},
+];
+views.render(session, null, false);
+assert.ok(find('1 comment · 1 with a reply'));
+assert.ok(find('This is the reply.'));
+assert.ok(find('cargo test'));
+assert.ok(find('failed · exit 101'));
+assert.equal(root.all().filter(node => node.textContent === 'replied').length, 2);
+click('Resolve');
+assert.equal(loadComments(8)[0].resolved, true);
+assert.equal(loadComments(8)[0].state, 'sent', 'review status is separate from delivery');
+assert.ok(find('1 comment · 1 resolved'));
+assert.ok(!find('Reply'));
+click('Reopen');
+assert.equal(loadComments(8)[0].resolved, false);
+assert.ok(find('1 comment · 1 with a reply'));
+session.items = items;
+assert.deepEqual(sent, [8], 'opening and resolving never send a request');
 items.push({kind:'tool', key:'revision', diff:file('a','new')});
 views.openReview('a', {dataset:{reviewTarget:'edit:revision:0'}});
 assert.equal(document.activeElement.textContent, 'Edit 2 of 2');
@@ -277,3 +311,19 @@ open(11);
 assert.ok(find('Earlier diff · line 3-4'));
 assert.ok(find('after\nextra'));
 console.log('Split layout, stable anchors and line ranges passed');
+
+// Reply stays on the historical excerpt even if the worktree now differs.
+const original = view.send(view.openComments());
+finish();
+await original;
+click('Reply');
+assert.ok(find('Reply · line 3-4'));
+assert.equal(find('Ask')['aria-checked'], 'true');
+document.activeElement.input('Does it still work?');
+click('Add to review');
+const [reply] = view.openComments();
+assert.equal(reply.replyTo, saved[0].id);
+assert.equal(reply.code, 'after\nextra');
+assert.match(composeMessage([reply]), /Follow-up on the earlier review/);
+assert.doesNotMatch(composeMessage([reply]), /Local only|different/);
+assert.equal(loadComments(11)[0].state, 'sent');

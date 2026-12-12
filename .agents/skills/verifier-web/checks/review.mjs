@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 // The assets under test; defaults to this repository's embedded UI.
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { collectChanges, composeMessage, selectReviewPath } = await import(`${dir}/review.js`);
+const { collectChanges, composeMessage, selectReviewPath, reviewExchanges, reviewRequests } = await import(`${dir}/review.js`);
 
 const diff = (path, added) => ({ path, added_lines: added, removed_lines: 1, hunks: [] });
 const items = [
@@ -28,6 +28,35 @@ const text = composeMessage([
 assert.match(text, /1\. Ask — calc\.py:2\n {3}Line: `return a \+ b`\n {3}Comment: Why not sum\(\)\?/);
 assert.match(text, /2\. Fix — calc\.py\n {3}Comment: Add a docstring\n {3}with an example/);
 console.log('review checks passed');
+{
+  const fix = { id:'fix', state:'sent', batch:'both', path:'a.py', intent:'fix', line:1, code:'a', text:'Simplify' };
+  const ask = { ...fix, id:'ask', intent:'ask', text:'Why?' };
+  const batch = [fix, ask];
+  const index = reviewRequests(batch);
+  const start = { key:'u', kind:'user', text:composeMessage(batch) };
+  const answer = { kind:'assistant', text:'Done with **both**.' };
+  const report = { status:'completed', verification:{status:'passed', checks:[{status:'passed'}]}, verification_evidence:{freshness:'fresh'} };
+  const end = {kind:'completion', report};
+  const exchange = (...items) => reviewExchanges(items, index);
+  const full = exchange(start, ...items, answer, end, {kind:'user',text:'next'}, {kind:'assistant', text:'later'}, end);
+  assert.equal(full.get('fix').edit.key, 't-3:0');
+  assert.equal(full.get('fix').verification.label, 'Verified');
+  assert.equal(full.get('ask').shared, true);
+  assert.equal(full.get('ask').reply, answer.text);
+  assert.equal(full.get('ask').edit, undefined, 'Ask never claims an edit in a shared response');
+  assert.equal(exchange(start, items[0], end).get('fix').edit.file.path, 'a.py');
+  assert.equal(exchange(start, answer, items[0], end).get('fix').reply, null, 'progress before a tool is not a final reply');
+  for (const boundary of [{kind:'user',text:'next'}, {kind:'error'}, {kind:'retried'}]) {
+    assert.deepEqual(exchange(start, boundary, answer, end).get('fix'), { key:'u' });
+  }
+  assert.deepEqual(exchange(start, answer).get('fix'), {key:'u'}, 'no partial reply');
+  assert.deepEqual(exchange(start, answer, {kind:'completion',report:{status:'interrupted'}}).get('fix'), {key:'u'});
+  assert.deepEqual(exchange({...start, queued:'delivered'}, answer, end).get('fix'), {key:'u'});
+  assert.equal(exchange(start, answer, end, start, answer, end).size, 0, 'ambiguous requests have no links');
+  assert.equal(exchange({...start,images:['image']}, answer, end).size, 0);
+  assert.equal(exchange(start, answer, end).get('fix').edit, undefined);
+  assert.equal(exchange(start, {kind:'assistant',text:'a'.repeat(10000)}, end).get('fix').reply.length, 1201);
+}
 {
   const one = [{ id: 'x', path: 'src/a.rs', line: 3, code: 'let a = 1;', text: 'rename', intent: 'fix', state: 'draft' }];
   const own = composeMessage(one);

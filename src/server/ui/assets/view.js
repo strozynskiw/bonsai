@@ -68,6 +68,19 @@ export function el(tag, className, text) {
   return node;
 }
 
+/** Chat and Review must agree on which requests have an unambiguous link. */
+export function uniqueReviewRequests(items, requests) {
+  const unique = new Map();
+  if (requests?.size) {
+    for (const item of items) {
+      if (item.kind === 'user' && !item.images?.length && requests.has(item.text)) {
+        unique.set(item.text, unique.has(item.text) ? null : requests.get(item.text));
+      }
+    }
+  }
+  return unique;
+}
+
 /** Keeps the transcript container in sync with `items`, rebuilding only
  * items whose version changed. Returns true when it appended or replaced. */
 export function renderTranscript(container, items, cache, inspect, images, requests) {
@@ -80,14 +93,7 @@ export function renderTranscript(container, items, cache, inspect, images, reque
   }
   container.querySelector('.empty')?.remove();
   let focused = document.activeElement;
-  const unique = new Map();
-  if (requests?.size) {
-    for (const item of items) {
-      if (item.kind === 'user' && !item.images?.length && requests.has(item.text)) {
-        unique.set(item.text, unique.has(item.text) ? null : requests.get(item.text));
-      }
-    }
-  }
+  const unique = uniqueReviewRequests(items, requests);
   const keep = new Set(items.map((item) => item.key));
   items = groupReads(items);
   for (const item of items) if (item.kind === 'reads') keep.add(item.key);
@@ -621,7 +627,7 @@ export function editPreview(diff) {
   return { lines, hidden: hunks.reduce((total, hunk) => total + (hunk.lines?.length ?? 0), 0) - lines.length };
 }
 
-function renderEditPreview(file) {
+export function renderEditPreview(file) {
   const preview = el('div', 'diff edit-preview');
   const { lines, hidden } = editPreview(file);
   for (const line of lines) {
@@ -684,10 +690,7 @@ function renderCompletion(report) {
   node.append(el('h3', '', status === 'completed' ? 'Run complete' : `Run ${status}`));
   const files = report?.changed_files?.length ?? 0;
   node.append(el('span', 'file-count', files ? `${files} file${files === 1 ? '' : 's'} changed` : 'No files changed'));
-  const checks = report?.verification?.checks ?? [];
-  const verification = verificationSummary({ status: report?.verification?.status,
-    freshness: report?.verification_evidence?.freshness,
-    passed: checks.filter(check => check.status === 'passed').length, total: checks.length });
+  const verification = reportVerification(report);
   const evidence = el('span', `verification ${verification.tone}`, verification.label);
   evidence.title = verification.detail;
   node.append(evidence);
@@ -702,6 +705,13 @@ function renderCompletion(report) {
     node.append(review);
   }
   return node;
+}
+
+export function reportVerification(report) {
+  const checks = report?.verification?.checks ?? [];
+  return verificationSummary({ status: report?.verification?.status,
+    freshness: report?.verification_evidence?.freshness,
+    passed: checks.filter(check => check.status === 'passed').length, total: checks.length });
 }
 
 /** A completed run alone never proves that its delivered work was verified. */

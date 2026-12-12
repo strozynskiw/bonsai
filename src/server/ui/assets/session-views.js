@@ -38,6 +38,21 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
   }
 
   const review = new ReviewView(dom.review, {
+    chat: (key, commentId) => {
+      state.followTail = false;
+      chat.focusConsole(() => {
+        const node = state.cache.get(key)?.node;
+        const link = [...(node?.querySelectorAll('[data-review-target]') ?? [])]
+          .find(button => button.dataset.reviewTarget === 'comment:' + commentId);
+        if (!link) {
+          dom.conversation.focus({ preventScroll: true });
+          flashHint('Review request is outside the loaded chat.');
+          return;
+        }
+        link.focus({ preventScroll: true });
+        link.scrollIntoView({ block: 'center' });
+      });
+    },
     send: async (text, id) => {
       if (state.session?.id !== id) throw new Error('Session changed');
       const origin = reviewOrigin;

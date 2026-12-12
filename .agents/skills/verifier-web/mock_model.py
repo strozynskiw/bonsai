@@ -167,6 +167,10 @@ def plan(payload):
             path = "archive-recovery-proof.txt" if "archive" in user.lower() else "recovery-proof.txt"
             args = {"path": path, "content": "Completed before the provider failed.\n"} if name == "write" else {"query": "write"}
             return [{"tool_calls": [{"index": 0, "id": f"failure-write-{time.time_ns()}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}], 0
+    if (user.startswith("Review comments on the changes in this session.") and
+            "Ask — calc.py:" in user and "comment: why does this work?" in user.lower()):
+        return [{"content": "Returning `a + b` directly produces the same value "},
+                {"content": "without the intermediate `result` variable."}], 0.3
     revision = (user.startswith("Review comments on the changes in this session.") and
                 "Fix — calc.py:" in user and "comment: simplify return" in user.lower())
     if user.lower() == "split showcase" or revision:

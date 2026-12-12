@@ -374,6 +374,18 @@ shows the exact text sent. If the agent edits the same file again, use
 **Open diff** on the new edit to jump to that revision. Isolated worktrees
 show the combined changes against their starting point.
 
+In Review, a completed request can show the agent’s reply and a preview
+of its last edit to that file. When checks are recorded, expand the
+verification summary under the fix to see each check and its result
+from that run. Comments sent together share one reply. Use **View in chat**
+to see the full exchange. These links rely on a unique request in the
+loaded chat. Older messages may need to load first.
+
+Choose **Reply** to follow up on the same lines. It starts as **Ask**.
+Choose **Fix** to request another change. **Resolve** moves a sent
+comment to the end of the list and **Reopen** brings it back. Both only
+update your local review status and leave the files unchanged.
+
 ### Forking and rewinding sessions
 
 To explore another approach, choose **Fork…** in the chat context or

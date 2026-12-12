@@ -1,10 +1,11 @@
 // Review (ui-design/SPEC.md §5.3): the session's change set, inline comments
 // with an intent, and the completion report. Comments are drafts in this
 // browser until sent; sending turns them into one follow-up message.
-import { editFiles, el } from './view.js';
+import { editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests } from './view.js';
+import { renderMarkdown } from './markdown.js';
 
 /** @typedef {'ask'|'fix'|'note'} Intent */
-/** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number}} Comment */
+/** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number, batch?: string, resolved?: boolean, replyTo?: string}} Comment */
 
 const LAYOUT = 'bonsai.review.layout';
 
@@ -57,7 +58,7 @@ function locationOf(comment) {
 
 const INTENTS = /** @type {const} */ (['ask', 'fix', 'note']);
 const INTENT_LABEL = { ask: 'Ask', fix: 'Fix', note: 'Note' };
-const STATE_LABEL = { draft: 'draft', sent: 'sent', note: 'note to self' };
+const STATE_LABEL = { draft: 'draft', sent: 'sent', replied: 'replied', note: 'note to self', resolved: 'resolved' };
 
 /**
  * Files this session changed, in first-touched order, with every edit's
@@ -101,6 +102,7 @@ export function composeMessage(comments, from = null) {
   comments.forEach((comment, index) => {
     const where = comment.line ? comment.path + ':' + locationOf(comment) : comment.path;
     lines.push(`${index + 1}. ${INTENT_LABEL[comment.intent]} — ${where}`);
+    if (comment.replyTo) lines.push('   Follow-up on the earlier review of this excerpt. Check the current file before relying on these lines.');
     if (comment.end) lines.push('   Lines:', ...comment.code.split('\n').map(line => '    ' + line));
     else if (comment.code.trim()) lines.push(`   Line: \`${comment.code.trim()}\``);
     for (const [i, text] of comment.text.trim().split('\n').entries()) {
@@ -129,6 +131,52 @@ export function reviewRequests(comments) {
     })));
   }
   return requests;
+}
+
+// Show transcript evidence, never an inferred "fixed" or "accepted" status.
+// Only an uninterrupted, completed exchange can supply an inline reply.
+// Queued steering messages may appear in a different turn from their answer.
+export function reviewExchanges(items, requests) {
+  const unique = uniqueReviewRequests(items, requests);
+  const exchanges = new Map();
+  if (!unique.size) return exchanges;
+  let turn = null;
+  for (const item of items) {
+    if (item.kind === 'user') {
+      const batch = !item.images?.length && unique.get(item.text);
+      if (batch) {
+        for (const c of batch) exchanges.set(c.id, { key: item.key });
+      }
+      turn = batch && !item.queued && !item.requestId
+        ? { batch, edits: new Map(), reply: null } : null;
+    } else if (turn && item.kind === 'tool') {
+      turn.reply = null;
+      if (item.diff) editFiles(item.diff).forEach((file, i) => {
+        turn.edits.set(file.path, { file, key: item.key + ':' + i });
+      });
+    } else if (turn && item.kind === 'assistant') {
+      turn.reply = item.streaming ? null : item.text?.length > 1200 ? item.text.slice(0, 1200) + '…' : item.text;
+    } else if (item.kind === 'error' || item.kind === 'retried') {
+      turn = null;
+    } else if (turn && item.kind === 'completion') {
+      if (item.report?.status === 'completed') {
+        const verification = {
+          ...reportVerification(item.report),
+          checks: (item.report.verification?.checks ?? []).map(({ name, command, status, exit_code }) => ({
+            command: command || name, result: exit_code == null ? status : `${status} · exit ${exit_code}`,
+          })),
+        };
+        for (const c of turn.batch) {
+          Object.assign(exchanges.get(c.id), {
+            shared: turn.batch.length > 1, reply: turn.reply, verification,
+            edit: c.intent === 'Fix' ? turn.edits.get(c.path) : undefined,
+          });
+        }
+      }
+      turn = null;
+    }
+  }
+  return exchanges;
 }
 
 /**
@@ -287,6 +335,7 @@ export class ReviewView {
     const inWorktree = !!summary?.worktree;
     if (inWorktree) this.syncWorktree(summary, edits);
     const files = inWorktree ? previewChanges(this.worktree?.preview) : edits;
+    this.exchanges = reviewExchanges(session.items, this.requests(session.id));
     this.path = selectReviewPath(files, this.path, this.explicitPath);
     const report = [...session.items].reverse().find((item) => item.kind === 'completion')?.report ?? null;
     const idle = !!summary && !summary.working && !(summary.pending_interactions > 0);
@@ -295,6 +344,7 @@ export class ReviewView {
       [...files.values()].map((f) => [f.path, f.edits.map((e) => e.key), f.added, f.removed]),
       report,
       this.current.comments,
+      [...this.exchanges].map(([id, e]) => [id, e.key, e.reply, e.edit?.key, e.verification]),
       this.path,
       this.current.error,
       this.current.busy,
@@ -408,18 +458,27 @@ export class ReviewView {
     return group;
   }
 
+  commentState(comment) {
+    if (comment.state !== 'sent') return comment.state;
+    if (comment.resolved) return 'resolved';
+    const exchange = this.exchanges.get(comment.id);
+    return exchange?.reply || exchange?.edit ? 'replied' : 'sent';
+  }
+
   header(title, inWorktree) {
     const head = el('header', 'review-head');
     const back = el('button', 'link-button', `← ${title}`);
     back.type = 'button';
     back.addEventListener('click', () => this.actions.close());
-    const counts = { draft: 0, sent: 0, note: 0 };
-    for (const c of this.current.comments) counts[c.state] += 1;
+    const counts = { draft: 0, sent: 0, replied: 0, note: 0, resolved: 0 };
+    for (const c of this.current.comments) counts[this.commentState(c)] += 1;
     const summary = [
       `${this.current.comments.length} comment${this.current.comments.length === 1 ? '' : 's'}`,
       counts.sent && `${counts.sent} sent`,
+      counts.replied && `${counts.replied} with ${counts.replied === 1 ? 'a reply' : 'replies'}`,
       counts.draft && `${counts.draft} draft${counts.draft === 1 ? '' : 's'}`,
       counts.note && `${counts.note} note${counts.note === 1 ? '' : 's'}`,
+      counts.resolved && `${counts.resolved} resolved`,
     ].filter(Boolean);
     const heading = el('h1', '', 'Review');
     heading.tabIndex = -1;
@@ -471,7 +530,7 @@ export class ReviewView {
       button.type = 'button';
       button.dataset.reviewFocus = `file:${file.path}`;
       button.setAttribute('aria-current', String(file.path === this.path));
-      const open = this.current.comments.filter((c) => c.path === file.path && c.state !== 'sent').length;
+      const open = this.current.comments.filter((c) => c.path === file.path && !c.resolved).length;
       button.append(el('span', 'path', file.path), el('span', 'count', open ? String(open) : ''));
       button.title = `${file.path} · +${file.added} −${file.removed}`;
       button.addEventListener('click', () => {
@@ -609,15 +668,74 @@ export class ReviewView {
     return row;
   }
 
+  exchangePanel(exchange) {
+    const panel = el('div', 'thread-reply');
+    panel.append(el('div', 'meta', exchange.shared ? 'bonsai · shared reply' : 'bonsai'));
+    if (exchange.reply) {
+      const body = el('div', 'md');
+      body.tabIndex = 0;
+      body.append(renderMarkdown(exchange.reply));
+      panel.append(body);
+    }
+    if (exchange.edit) {
+      const diff = renderEditPreview(exchange.edit.file);
+      diff.tabIndex = 0;
+      diff.setAttribute('aria-label', 'Last edit to this file in the reply');
+      const check = exchange.verification;
+      const label = `Run · ${check.label} · ${check.detail}`;
+      panel.append(diff);
+      if (check.checks.length) {
+        const details = el('details', 'reply-checks');
+        const list = el('ul', 'report-list');
+        for (const { command, result } of check.checks) {
+          const row = el('li');
+          row.append(el('code', 'k', command), el('span', 'v', result));
+          list.append(row);
+        }
+        details.append(el('summary', 'meta', label), list);
+        panel.append(details);
+      } else {
+        panel.append(el('div', 'meta', label));
+      }
+    }
+    return panel;
+  }
+
   thread(comment) {
-    const box = el('div', `thread ${comment.state}`);
+    const state = this.commentState(comment);
+    const box = el('div', `thread ${state}`);
     box.tabIndex = -1;
     box.dataset.reviewFocus = `comment:${comment.id}`;
     const head = el('div', 'thread-head');
-    head.append(el('span', '', 'You'), el('span', 'chip', INTENT_LABEL[comment.intent].toLowerCase()), el('span', 'spacer'), el('span', `state ${comment.state}`, STATE_LABEL[comment.state]));
+    head.append(el('span', '', comment.replyTo ? 'You · Reply' : 'You'), el('span', 'chip', INTENT_LABEL[comment.intent].toLowerCase()), el('span', 'spacer'), el('span', `state ${state}`, STATE_LABEL[state]));
     if (comment.end || comment.removed) head.append(el('span', '', locationOf(comment)));
     box.append(head, el('div', 'thread-body', comment.text));
     const actions = el('div', 'thread-actions');
+    if (comment.state === 'sent') {
+      const exchange = this.exchanges.get(comment.id);
+      if (state === 'replied') box.append(this.exchangePanel(exchange));
+      if (exchange && this.actions.chat) {
+        actions.append(this.textButton('View in chat', () => this.actions.chat(exchange.key, comment.id)));
+      }
+      if (!comment.resolved && !this.current.drafts.has(comment.anchor)) {
+        actions.append(this.textButton('Reply', () => {
+          const { path, anchor, line, end, removed, code } = comment;
+          this.current.drafts.set(anchor, { path, anchor, line, end, removed, code,
+            replyTo: comment.id, text: '', intent: 'ask' });
+          this.focusTarget = 'composer:' + anchor;
+          this.invalidate();
+          this.actions.rerender();
+        }));
+      }
+      const toggle = this.textButton(comment.resolved ? 'Reopen' : 'Resolve', () => {
+        comment.resolved = !comment.resolved;
+        this.focusTarget = 'comment:' + comment.id;
+        this.persist();
+        this.actions.rerender();
+      });
+      toggle.title = 'Only changes the review status in this browser';
+      actions.append(toggle);
+    }
     if (comment.state === 'draft' && comment.intent !== 'note') {
       const send = this.textButton('Send now', () => this.send([comment]));
       send.disabled = this.current.busy || this.locked;
@@ -647,7 +765,9 @@ export class ReviewView {
   composer(draft, lines) {
     const box = el('div', 'composer-box');
     const label = el('div', 'meta', (draft.id ? 'Edit' : 'New') + (draft.removed ? ' comment · old line ' : ' comment · line ') + (draft.line ?? '—'));
-    if (lines.length > 1) {
+    if (draft.replyTo) {
+      label.textContent = 'Reply · line ' + locationOf(draft);
+    } else if (lines.length > 1) {
       const end = el('select');
       end.setAttribute('aria-label', 'Last line');
       end.dataset.reviewFocus = 'end:' + draft.anchor;
@@ -694,7 +814,7 @@ export class ReviewView {
     }
     const cancel = this.textButton('Cancel', () => {
       this.current.drafts.delete(draft.anchor);
-      this.focusTarget = `line:${draft.anchor}`;
+      this.focusTarget = draft.replyTo ? 'comment:' + draft.replyTo : `line:${draft.anchor}`;
       this.invalidate();
       this.actions.rerender();
     });
@@ -726,6 +846,7 @@ export class ReviewView {
       path: draft.path,
       anchor: draft.anchor,
       line: draft.line, end: draft.end, removed: draft.removed,
+      replyTo: draft.replyTo,
       code: draft.code,
       text: draft.text.trim(),
       intent: draft.intent,
@@ -809,7 +930,8 @@ export class ReviewView {
     const entries = this.entries();
     if (!entries.length) comments.append(el('p', 'meta', 'Click a line in the diff to comment on it.'));
     const list = el('ul', 'comment-list');
-    for (const comment of entries) {
+    // Keep active work first. Resolved requests remain reachable for reopening.
+    for (const comment of entries.sort((a, b) => Number(!!a.resolved) - Number(!!b.resolved))) {
       const editing = this.current.drafts.get(comment.anchor) === comment;
       const li = el('li');
       const button = el('button', 'comment-row');
@@ -817,7 +939,8 @@ export class ReviewView {
       const where = `${comment.path.split('/').pop()}${comment.line ? ':' + locationOf(comment) : ''} · ${comment.intent}`;
       const text = el('span', 'comment-text');
       text.append(el('span', '', editing ? 'Continue editing' : comment.text.split('\n')[0]), el('span', 'where', where));
-      button.append(el('span', `dot ${comment.state}`), text, el('span', 'state', editing ? 'unsaved' : STATE_LABEL[comment.state]));
+      const state = this.commentState(comment);
+      button.append(el('span', `dot ${state}`), text, el('span', 'state', editing ? 'unsaved' : STATE_LABEL[state]));
       button.addEventListener('click', () => {
         this.path = comment.path;
         this.explicitPath = true;
