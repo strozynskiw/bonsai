@@ -62,10 +62,7 @@ export function createWorkspace({ state, dom, $ }) {
     chat.focusConsole(() => focusRequest(state.session, target));
   }
 
-  const notifier = new Notifier({
-    open: openWaiting,
-    title: (id) => sessionTitle(state.sessions.find((x) => x.id === id) ?? { id }),
-  });
+  const notifier = new Notifier({ open: openWaiting });
 
   const settingsView = new SettingsView(dom.settings, {
     home: goHome,
@@ -242,6 +239,7 @@ export function createWorkspace({ state, dom, $ }) {
   async function refreshSessions() {
     const generation = ++state.sessionsGeneration;
     const retainResponses = state.responses.beforeRefresh();
+    const retainAlerts = notifier.beforeRefresh();
     const all = [];
     const queue = [];
     let after = 0;
@@ -264,6 +262,7 @@ export function createWorkspace({ state, dom, $ }) {
     if (generation !== state.sessionsGeneration) return;
     retainResponses(all);
     all.sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0) || b.id - a.id);
+    retainAlerts(all, liveSession());
     notifier.fire(listAlerts(state.listLoaded ? state.sessions : null, all, liveSession()?.id), !!state.session || state.settings || state.library);
     state.listLoaded = true;
     if (JSON.stringify(all) !== JSON.stringify(state.sessions)) {
@@ -345,10 +344,11 @@ export function createWorkspace({ state, dom, $ }) {
   /** Compares the open session with what was last seen and notifies. */
   function checkOpenAlerts() {
     const s = state.session;
-    if (!s || state.readOnly) {
+    if (!s || state.readOnly || s.state === 'unloaded') {
       state.alertSeen = null;
       return;
     }
+    if (liveSession()) notifier.reconcileLive(s);
     const now = { id: s.id, runId: s.runId, pending: s.pending, running: isRunning(s), outcome: s.state === 'failed' ? 'failed' : s.outcome };
     notifier.fire(sessionAlerts(state.alertSeen, now), state.settings || state.library || state.reviewing || state.planning);
     state.alertSeen = { id: now.id, runId: now.runId, pending: now.pending.map((p) => p.request_id), running: now.running };
@@ -681,6 +681,7 @@ export function createWorkspace({ state, dom, $ }) {
       if (state.api) applyRoute(parseRoute(window.location.pathname));
     });
     window.addEventListener('storage', () => {
+      notifier.reconcilePreferences();
       document.documentElement.dataset.density = loadDensity();
       document.documentElement.dataset.textSize = loadTextSize();
       schedule();

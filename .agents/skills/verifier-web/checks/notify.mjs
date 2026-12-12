@@ -84,9 +84,9 @@ assert.equal(promptIndex(snapshot, null), 0);
 assert.equal(promptIndex(snapshot, ref(2)), -1, 'resolved request');
 assert.equal(promptIndex(snapshot, ref(3, 'r0')), -1, 'different run');
 
-// Text names the session and the situation, never the command.
-assert.equal(alertText({ id: 1, kind: 'approval' }, 'fix auth'), 'fix auth needs your approval');
-assert.equal(alertText({ id: 1, kind: 'failed' }, 'Session 1'), 'Session 1 stopped without finishing');
+// Titles and task details stay off the lock screen.
+assert.equal(alertText({ id: 1, kind: 'approval' }), 'Session 1 needs your approval');
+assert.equal(alertText({ id: 1, kind: 'failed' }), 'Session 1 stopped without finishing');
 console.log('notify checks passed');
 
 // Background agents distinguish questions, approvals and failed completions.
@@ -115,9 +115,9 @@ try {
     static permission = 'granted';
     constructor(title, options) { delivered.push({ title, ...options }); }
   } });
-  const notifier = new Notifier({ title: () => 'fix auth', open() {} });
+  const notifier = new Notifier({ title: () => assert.fail('browser alerts must not read titles'), open() {} });
   notifier.fire(['approval', 'question', 'done', 'failed'].map((kind, id) => ({ id, kind, key: kind })));
-  assert.deepEqual(delivered.map((n) => n.body), ['fix auth has a question for you', 'fix auth finished']);
+  assert.deepEqual(delivered.map((n) => n.body), ['Session 1 has a question for you', 'Session 2 finished']);
   notifier.fire([{ id: 1, kind: 'question', key: 'question' }]);
   assert.equal(delivered.length, 2, 'still deduplicates enabled events');
   const clicks = [];
@@ -126,10 +126,11 @@ try {
   Object.defineProperty(globalThis, 'Notification', { configurable: true, value: class {
     static permission = 'granted';
     constructor(title, options) { this.tag = options.tag; banners.push(this); }
-    close() {}
+    close() { this.closed = true; }
   } });
   saveNotificationKind('approval', true, storage);
-  const links = new Notifier({ title: () => 'Session 5', open: (...args) => clicks.push(args) });
+  const links = new Notifier({ open: (...args) => clicks.push(args) });
+  const delayed = links.beforeRefresh();
   links.fire(listAlerts([], listed(ref(1), ref(3)), null));
   links.fire(live);
   assert.equal(banners.length, 2);
@@ -144,6 +145,41 @@ try {
   assert.deepEqual(clicks.pop(), [5, undefined], 'completion opens chat without a prompt');
   links.fire(stopped);
   assert.equal(banners.length, 3, 'failed alerts are disabled');
+
+  delayed([], null);
+  assert.ok(!banners[0].closed, 'a stale list cannot close a newer alert');
+  links.beforeRefresh()([], snapshot);
+  assert.ok(!banners[0].closed, 'the live prompt wins over an older poll');
+  links.reconcileLive({ ...snapshot, id: 8, pending: [] });
+  assert.ok(!banners[0].closed, 'switching sessions cannot withdraw a request');
+  links.reconcileLive({ ...snapshot, pending: [ref(3)] });
+  assert.ok(banners[0].closed, 'the stream resolved this request');
+  links.fire(listAlerts([], listed(ref(1, 'r2'), ref(2, 'r2')), null));
+  links.beforeRefresh()(listed(ref(1, 'r3'), ref(2, 'r2')), null);
+  assert.ok(banners[3].closed, 'a reused number in a new run is a different request');
+  assert.ok(!banners[4].closed, 'the other request still needs an answer');
+  links.setKind('approval', false);
+  assert.ok(banners[4].closed);
+  links.setKind('approval', true);
+  links.fire(listAlerts([], listed(ref(1, 'r4'), ref(2, 'r4')), null));
+  banners[5].onclose();
+  await links.toggle();
+  assert.ok(!banners[5].closed && banners[6].closed, 'dismiss only outstanding browser prompts');
+  await links.toggle();
+  assert.deepEqual(clicks, [[5, target]], 'withdrawal never opens a chat');
+
+  document.hidden = false;
+  const foreground = listAlerts([], listed(ref(5, 'foreground')), null);
+  links.fire(foreground);
+  document.hidden = true;
+  links.fire(foreground);
+  assert.equal(banners.length, 7, 'a delayed poll cannot replay an already visible prompt');
+  links.fire(listAlerts([], listed(ref(5, 'background')), null));
+  const last = banners.at(-1);
+  links.beforeRefresh()([s(5, {pending_interactions:1})], null);
+  assert.ok(!last.closed, 'a legacy server cannot identify the pending request by count');
+  last.close = () => { throw new Error('unsupported'); };
+  assert.doesNotThrow(() => links.beforeRefresh()([], null));
 
   // The explicit test works in a foreground tab and cannot answer a prompt.
   document.hidden = false;

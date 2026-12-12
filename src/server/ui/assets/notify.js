@@ -1,8 +1,8 @@
 // Opt-in browser and native desktop alerts (SPEC §4.4).
 //
 // - Browsers notify while hidden. Desktop also covers background sessions.
-// - The text names the session, never the command or question: it may show
-//   on a lock screen.
+// - Use only the session number on the lock screen. Titles can include
+//   workspace paths or text from a task.
 // - A click focuses the page and opens the agent; nothing is answered from a
 //   notification.
 
@@ -58,6 +58,17 @@ export function promptIndex(session, target) {
   if (!target) return 0;
   if (target.run_id !== session.runId) return -1;
   return session.pending.findIndex(p => p.request_id === target.request_id);
+}
+
+/** Only the live session or a complete poll can confirm a request closed.
+ * A legacy count alone cannot identify a particular pending request. */
+function stillWaiting({id, target}, listed, live) {
+  if (!target) return null;
+  if (live?.id === id) return promptIndex(live, target) >= 0;
+  if (!listed) return null;
+  const row = listed.get(id);
+  if (!row || row.pending_interactions === 0) return false;
+  return row.pending_requests?.some(p => p.run_id === target.run_id && p.request_id === target.request_id) ?? null;
 }
 
 /**
@@ -138,9 +149,9 @@ const TEXT = {
   failed: 'stopped without finishing',
 };
 
-/** @param {Alert} alert @param {string} title */
-export function alertText(alert, title) {
-  return `${title} ${TEXT[alert.kind]}`;
+/** @param {Alert} alert */
+export function alertText(alert) {
+  return `Session ${alert.id} ${TEXT[alert.kind]}`;
 }
 
 // Only the desktop shell injects this bridge, scoped to its own server origin.
@@ -148,8 +159,9 @@ export const desktop = /** @type {any} */ (globalThis).__BONSAI_DESKTOP__;
 
 export class Notifier {
   /** @type {Set<string>} */ #sent = new Set();
+  /** @type {Map<Notification, Alert>} */ #prompts = new Map();
 
-  /** @param {{ open: (id: number, target?: PromptTarget) => void, title: (id: number) => string }} hooks */
+  /** @param {{ open: (id: number, target?: PromptTarget) => void }} hooks */
   constructor(hooks, native = desktop) {
     this.hooks = hooks;
     this.native = native;
@@ -160,6 +172,38 @@ export class Notifier {
       this.ready = native.send({ type: 'load' }).then(prefs => { native.prefs = prefs; });
       this.ready.catch(() => {});
     }
+  }
+
+  // A poll cannot withdraw a banner created while that poll was in flight.
+  beforeRefresh() {
+    const previous = [...this.#prompts.keys()];
+    return (sessions, live) => {
+      if (!previous.length) return;
+      const listed = new Map(sessions.map(s => [s.id, s]));
+      for (const banner of previous) {
+        const alert = this.#prompts.get(banner);
+        if (alert && stillWaiting(alert, listed, live) === false) this.#dismiss(banner);
+      }
+    };
+  }
+
+  reconcileLive(live) {
+    for (const [banner, alert] of this.#prompts) {
+      if (stillWaiting(alert, null, live) === false) this.#dismiss(banner);
+    }
+  }
+
+  reconcilePreferences() {
+    if (!this.#prompts.size) return;
+    const enabled = this.enabled, kinds = this.kinds;
+    for (const [banner, alert] of this.#prompts) {
+      if (!enabled || !kinds[alert.kind]) this.#dismiss(banner);
+    }
+  }
+
+  #dismiss(banner) {
+    this.#prompts.delete(banner);
+    try { banner.close(); } catch { /* Some webviews only support showing alerts. */ }
   }
 
   // The tray counts sessions, while the in-app inbox counts prompts.
@@ -209,7 +253,9 @@ export class Notifier {
 
   setKind(kind, enabled) {
     if (this.native) return this.configure(prefs => { prefs.kinds[kind] = enabled; });
-    return saveNotificationKind(kind, enabled);
+    const saved = saveNotificationKind(kind, enabled);
+    this.reconcilePreferences();
+    return saved;
   }
 
   /** A test needs an existing opt-in. It never navigates or asks for permission. */
@@ -239,6 +285,7 @@ export class Notifier {
       if (!this.supported) return false;
       if (this.enabled) {
         localStorage.removeItem(PREF_KEY);
+        this.reconcilePreferences();
         return false;
       }
       const permission = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
@@ -258,8 +305,9 @@ export class Notifier {
       if (this.#sent.has(alert.key)) continue;
       if (this.#sent.size >= 512) this.#sent.delete(this.#sent.values().next().value);
       if (quiet) {
-        // A visible finish must not reappear after switching to another chat.
-        if (alert.kind === 'done' || alert.kind === 'failed') this.#sent.add(alert.key);
+        // A delayed poll must not replay an event seen in the foreground.
+        // Legacy aggregate counts lack a stable request identity.
+        if (alert.target || alert.kind === 'done' || alert.kind === 'failed') this.#sent.add(alert.key);
         continue;
       }
       if (this.native) {
@@ -274,15 +322,19 @@ export class Notifier {
       let notification;
       try {
         notification = new Notification('bonsai', {
-          body: alertText(alert, this.hooks.title(alert.id)),
+          body: alertText(alert),
           tag: `bonsai-${alert.target ? alert.key : alert.id}`,
           silent: alert.kind === 'done',
         });
       } catch { continue; }
       this.#sent.add(alert.key);
+      if (alert.target) {
+        this.#prompts.set(notification, alert);
+        notification.onclose = notification.onerror = () => this.#prompts.delete(notification);
+      }
       notification.onclick = () => {
         window.focus();
-        notification.close();
+        this.#dismiss(notification);
         this.hooks.open(alert.id, alert.target);
       };
     }

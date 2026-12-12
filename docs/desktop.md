@@ -78,10 +78,11 @@ chat. If the request has already closed, Bonsai tells you. Selecting
 the session name on an inbox card takes you to the same place. Opening
 a request leaves it unanswered.
 
-The desktop app remembers your choices per folder. Native alerts show only
-the session number and event, so commands, questions and project names stay
-off the lock screen. In the browser, alerts appear only when the tab is
-hidden. Sleeping tabs can delay delivery.
+The desktop app remembers your choices per folder. Both desktop and browser
+banners show only the session number and event. Session titles, commands,
+questions and project names stay off the lock screen. Browser alerts appear
+only when the tab is hidden. Bonsai dismisses pending browser alerts when
+it learns that someone answered the request. Sleeping tabs can delay updates.
 
 Bonsai checks background sessions for the latest finished run, including
 short runs that start and finish between checks. If several runs finish
@@ -106,6 +107,8 @@ app with test support or a browser that allows notifications.
 | Send a message | ⌘Enter | Ctrl+Enter |
 | Stop the current run (asks before interrupting file changes) | ⌘. | Ctrl+. |
 | Previous or next request outside text fields | `[` or `]` | `[` or `]` |
+| Find sessions or agents outside text fields | `g` then `s` | `g` then `s` |
+| Previous or next chat outside text fields | `k` or `j` | `k` or `j` |
 | Return to Mission control outside text fields | `g` then `m` | `g` then `m` |
 
 In the palette, type a session number such as `#7` to jump to a session.
