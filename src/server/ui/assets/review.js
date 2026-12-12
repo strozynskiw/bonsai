@@ -4,7 +4,56 @@
 import { el } from './view.js';
 
 /** @typedef {'ask'|'fix'|'note'} Intent */
-/** @typedef {{id: string, path: string, anchor: string, line: number|null, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number}} Comment */
+/** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number}} Comment */
+
+const LAYOUT = 'bonsai.review.layout';
+
+// Pair changes only within one uninterrupted run. Keep source indices for
+// anchors so changing layouts never moves a draft onto the opposite line.
+export function diffRows(lines, split) {
+  const rows = [];
+  let left = 0, right = 0;
+  lines.forEach((line, index) => {
+    if (!split || line.kind === 'context') {
+      rows.push([index]);
+      left = right = rows.length;
+    } else {
+      const row = line.kind === 'removed' ? left++ : right++;
+      (rows[row] ??= []).push(index);
+    }
+  });
+  return rows;
+}
+
+// Keep the anchor at the start and place the editor below the last line.
+// An updated preview must still match the whole excerpt on the same side.
+function anchorComments(lines, prefix, pending, drafts) {
+  const selected = new Set();
+  const after = new Map();
+  for (const entry of pending) {
+    if (!entry.anchor?.startsWith(prefix)) continue;
+    const index = Number(entry.anchor.slice(prefix.length));
+    const line = lines[index];
+    if (!line || entry.line !== (line.new_line ?? line.old_line ?? null)) continue;
+    const side = line.new_line == null ? 'old_line' : 'new_line';
+    if (entry.removed != null && entry.removed !== (side === 'old_line')) continue;
+    const range = lines.slice(index).filter(l => l[side] != null);
+    const length = (entry.end ?? entry.line) - entry.line + 1;
+    const excerpt = range.slice(0, length);
+    if (!excerpt.length || excerpt.length !== length || entry.code !== excerpt.map(l => l.content).join('\n')) continue;
+    if (drafts.get(entry.anchor) === entry) {
+      for (const l of excerpt) selected.add(l);
+    }
+    const last = excerpt.at(-1);
+    if (!after.has(last)) after.set(last, []);
+    after.get(last).push({ entry, range });
+  }
+  return { selected, after };
+}
+
+function locationOf(comment) {
+  return comment.line + (comment.end > comment.line ? '-' + comment.end : '') + (comment.removed ? ' (old)' : '');
+}
 
 const INTENTS = /** @type {const} */ (['ask', 'fix', 'note']);
 const INTENT_LABEL = { ask: 'Ask', fix: 'Fix', note: 'Note' };
@@ -51,9 +100,10 @@ export function composeMessage(comments, from = null) {
     '',
   ];
   comments.forEach((comment, index) => {
-    const where = comment.line ? `${comment.path}:${comment.line}` : comment.path;
+    const where = comment.line ? comment.path + ':' + locationOf(comment) : comment.path;
     lines.push(`${index + 1}. ${INTENT_LABEL[comment.intent]} — ${where}`);
-    if (comment.code.trim()) lines.push(`   Line: \`${comment.code.trim()}\``);
+    if (comment.end) lines.push('   Lines:', ...comment.code.split('\n').map(line => '    ' + line));
+    else if (comment.code.trim()) lines.push(`   Line: \`${comment.code.trim()}\``);
     for (const [i, text] of comment.text.trim().split('\n').entries()) {
       lines.push(`${i === 0 ? '   Comment: ' : '   '}${text}`);
     }
@@ -160,6 +210,10 @@ export class ReviewView {
     // Pending sends and unsaved editors belong to the session that opened
     // them, even if the user switches sessions before a response arrives.
     this.reviews = new Map();
+    this.wide = globalThis.matchMedia?.('(min-width: 1140px), (min-width: 700px) and (max-width: 960px)');
+    this.wide?.addEventListener('change', () => this.actions.rerender());
+    this.split = false;
+    try { this.split = localStorage.getItem(LAYOUT) === 'split'; } catch { /* use unified */ }
     this.path = null;
     this.explicitPath = false;
     this.focusTarget = null;
@@ -206,7 +260,7 @@ export class ReviewView {
     const report = [...session.items].reverse().find((item) => item.kind === 'completion')?.report ?? null;
     const idle = !!summary && !summary.working && !(summary.pending_interactions > 0);
     const key = JSON.stringify([
-      title,
+      title, this.split, this.wide?.matches,
       [...files.values()].map((f) => [f.path, f.edits.map((e) => e.key), f.added, f.removed]),
       report,
       this.current.comments,
@@ -417,13 +471,13 @@ export class ReviewView {
     // A worktree preview can move beneath an open editor. Keep the original
     // snippet visible instead of attributing the comment to an unrelated line.
     const pending = new Set(this.entries().filter(entry => entry.path === this.path));
-    const appendEntry = (node, entry) => {
-      node.append(this.current.drafts.get(entry.anchor) === entry ? this.composer(entry) : this.thread(entry));
+    const appendEntry = (node, entry, lines = []) => {
+      node.append(this.current.drafts.get(entry.anchor) === entry ? this.composer(entry, lines) : this.thread(entry));
       pending.delete(entry);
     };
     const finish = () => {
       for (const entry of pending) {
-        pane.append(el('div', 'edit-label', 'Earlier diff · line ' + (entry.line ?? '—')), el('code', 'thread-body', entry.code));
+        pane.append(el('div', 'edit-label', 'Earlier diff · line ' + (entry.line ? locationOf(entry) : '—')), el('code', 'thread-body', entry.code));
         appendEntry(pane, entry);
       }
       return pane;
@@ -441,6 +495,21 @@ export class ReviewView {
     const counts = el('span', 'mono');
     counts.append(el('span', 'plus', `+${file.added}`), ' ', el('span', 'minus', `−${file.removed}`));
     head.append(el('span', 'path', file.path), counts);
+    const split = this.wide?.matches && this.split;
+    if (this.wide?.matches) {
+      const layout = el('div', 'segmented');
+      for (const name of ['Unified', 'Split']) {
+        const button = this.textButton(name, () => {
+          this.split = name === 'Split';
+          try { localStorage.setItem(LAYOUT, name.toLowerCase()); } catch { /* page only */ }
+          this.actions.rerender();
+        });
+        button.dataset.reviewFocus = name;
+        button.setAttribute('aria-pressed', String(split === (name === 'Split')));
+        layout.append(button);
+      }
+      head.append(el('span', 'spacer'), layout);
+    }
     pane.append(head);
     file.edits.forEach((edit, editIndex) => {
       if (file.edits.length > 1) pane.append(el('div', 'edit-label', `Edit ${editIndex + 1} of ${file.edits.length}`));
@@ -448,15 +517,20 @@ export class ReviewView {
       if (!edit.diff.hunks?.length) block.append(el('div', 'more', edit.diff.status === 'deleted' ? 'File deleted' : 'No line changes'));
       (edit.diff.hunks ?? []).forEach((hunk, hunkIndex) => {
         if (hunkIndex > 0) block.append(el('div', 'hunk-gap', '⋯'));
-        (hunk.lines ?? []).forEach((line, lineIndex) => {
-          const anchor = `${edit.key}:${hunkIndex}:${lineIndex}`;
-          block.append(this.lineRow(file.path, anchor, line));
-          for (const entry of pending) {
-            if (entry.anchor === anchor && entry.code === line.content && entry.line === (line.new_line ?? line.old_line ?? null)) {
-              appendEntry(block, entry);
-            }
+        const lines = hunk.lines ?? [];
+        const prefix = edit.key + ':' + hunkIndex + ':';
+        const { selected, after } = anchorComments(lines, prefix, pending, this.current.drafts);
+        for (const indices of diffRows(lines, split)) {
+          const pair = split ? el('div', 'diff-pair') : block;
+          if (split) block.append(pair);
+          for (const index of indices) {
+            const line = lines[index];
+            const row = this.lineRow(file.path, prefix + index, line, split);
+            pair.append(row);
+            if (selected.has(line)) row.dataset.marked = 'true';
+            for (const { entry, range } of after.get(line) ?? []) appendEntry(block, entry, range);
           }
-        });
+        }
       });
       if (edit.diff.truncated) block.append(el('div', 'more', 'Diff truncated by the server'));
       pane.append(block);
@@ -469,21 +543,26 @@ export class ReviewView {
     return [...comments.filter(c => drafts.get(c.anchor)?.id !== c.id), ...drafts.values()];
   }
 
-  lineRow(path, anchor, line) {
-    const row = el('button', `diff-row ${line.kind}`);
+  lineRow(path, anchor, line, split) {
+    const row = el('button', `diff-row ${line.kind === 'context' ? 'unchanged' : line.kind}`);
     row.type = 'button';
     row.dataset.reviewFocus = `line:${anchor}`;
     const number = line.new_line ?? line.old_line ?? null;
     row.title = 'Comment on this line';
     const sign = line.kind === 'added' ? '+' : line.kind === 'removed' ? '−' : ' ';
-    row.append(
-      el('span', 'ln', line.old_line == null ? '' : String(line.old_line)),
-      el('span', 'ln', line.new_line == null ? '' : String(line.new_line)),
-      el('span', 'code', `${sign} ${line.content}`),
-    );
+    for (const n of [line.old_line, line.new_line]) {
+      if (split && n == null) continue;
+      row.append(el('span', 'ln', n == null ? '' : String(n)));
+      if (split) {
+        const code = el('span', 'code', sign + ' ' + line.content);
+        if (row.childElementCount > 1) code.setAttribute('aria-hidden', 'true');
+        row.append(code);
+      }
+    }
+    if (!split) row.append(el('span', 'code', sign + ' ' + line.content));
     row.addEventListener('click', () => {
       if (!this.current.drafts.has(anchor)) {
-        this.current.drafts.set(anchor, { anchor, path, line: number, code: line.content, text: '', intent: 'fix' });
+        this.current.drafts.set(anchor, { anchor, path, line: number, removed: line.kind === 'removed', code: line.content, text: '', intent: 'fix' });
       }
       this.focusTarget = `composer:${anchor}`;
       this.invalidate();
@@ -498,6 +577,7 @@ export class ReviewView {
     box.dataset.reviewFocus = `comment:${comment.id}`;
     const head = el('div', 'thread-head');
     head.append(el('span', '', 'You'), el('span', 'chip', INTENT_LABEL[comment.intent].toLowerCase()), el('span', 'spacer'), el('span', `state ${comment.state}`, STATE_LABEL[comment.state]));
+    if (comment.end || comment.removed) head.append(el('span', '', locationOf(comment)));
     box.append(head, el('div', 'thread-body', comment.text));
     const actions = el('div', 'thread-actions');
     if (comment.state === 'draft' && comment.intent !== 'note') {
@@ -526,9 +606,25 @@ export class ReviewView {
     return box;
   }
 
-  composer(draft) {
+  composer(draft, lines) {
     const box = el('div', 'composer-box');
-    box.append(el('div', 'meta', `${draft.id ? 'Edit' : 'New'} comment${draft.line ? ` · line ${draft.line}` : ''}`));
+    const label = el('div', 'meta', (draft.id ? 'Edit' : 'New') + (draft.removed ? ' comment · old line ' : ' comment · line ') + (draft.line ?? '—'));
+    if (lines.length > 1) {
+      const end = el('select');
+      end.setAttribute('aria-label', 'Last line');
+      end.dataset.reviewFocus = 'end:' + draft.anchor;
+      lines.forEach((_, i) => end.append(el('option', '', String(draft.line + i))));
+      end.value = String(draft.end ?? draft.line);
+      end.addEventListener('change', () => {
+        this.focusTarget = end.dataset.reviewFocus;
+        draft.end = end.selectedIndex ? Number(end.value) : undefined;
+        draft.code = lines.slice(0, end.selectedIndex + 1).map(l => l.content).join('\n');
+        this.invalidate();
+        this.actions.rerender();
+      });
+      label.append(' through ', end);
+    }
+    box.append(label);
     const text = /** @type {HTMLTextAreaElement} */ (el('textarea'));
     text.rows = 3;
     text.placeholder = 'What should change, or what do you want to know?';
@@ -591,7 +687,7 @@ export class ReviewView {
       id: draft.id ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
       path: draft.path,
       anchor: draft.anchor,
-      line: draft.line,
+      line: draft.line, end: draft.end, removed: draft.removed,
       code: draft.code,
       text: draft.text.trim(),
       intent: draft.intent,
@@ -679,7 +775,7 @@ export class ReviewView {
       const li = el('li');
       const button = el('button', 'comment-row');
       button.type = 'button';
-      const where = `${comment.path.split('/').pop()}${comment.line ? `:${comment.line}` : ''} · ${comment.intent}`;
+      const where = `${comment.path.split('/').pop()}${comment.line ? ':' + locationOf(comment) : ''} · ${comment.intent}`;
       const text = el('span', 'comment-text');
       text.append(el('span', '', editing ? 'Continue editing' : comment.text.split('\n')[0]), el('span', 'where', where));
       button.append(el('span', `dot ${comment.state}`), text, el('span', 'state', editing ? 'unsaved' : STATE_LABEL[comment.state]));

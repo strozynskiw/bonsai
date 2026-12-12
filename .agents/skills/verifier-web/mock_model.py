@@ -14,6 +14,7 @@ The last user message picks the behaviour:
   showcase           reasoning, a Git command and a formatted answer (chat styles)
   activity showcase  background command, delegated agent, context and wait cards
   progress showcase  todo progress, a slow update, then resolved work
+  split showcase     replace lines in calc.py for side-by-side review
   edit showcase      create two files for review (patch or separate writes)
   failure showcase   finish a write, then fail; Retry continues without replay
   retry showcase     stream partial output, drop the connection, then recover
@@ -112,6 +113,24 @@ def plan(payload):
             path = "archive-recovery-proof.txt" if "archive" in user.lower() else "recovery-proof.txt"
             args = {"path": path, "content": "Completed before the provider failed.\n"} if name == "write" else {"query": "write"}
             return [{"tool_calls": [{"index": 0, "id": f"failure-write-{time.time_ns()}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}], 0
+    if user.lower() == "split showcase":
+        start = max(i for i, message in enumerate(messages)
+                    if message.get("role") == "user" and text_of(message.get("content")) == user)
+        calls = {call.get("function", {}).get("name") for message in messages[start:]
+                 for call in message.get("tool_calls") or []
+                 if call.get("id", "").startswith("split-showcase-")}
+        if "write" in calls:
+            return [{"content": "Open the calc.py diff to compare the changes."}], 0
+        name = "write" if "read" in calls else "read"
+        args = {"path": "calc.py"}
+        if name == "write":
+            args["content"] = "def add(a, b):\n    result = a + b\n    return result\n\ndef sub(a, b):\n    return a - b\n"
+        if not has_tool(payload, name):
+            if "discover_tools" in calls or not has_tool(payload, "discover_tools"):
+                return [{"content": f"Unavailable tool: {name}."}], 0
+            name, args = "discover_tools", {"query": name}
+        return [{"tool_calls": [{"index": 0, "id": f"split-showcase-{time.time_ns()}", "type": "function",
+                                 "function": {"name": name, "arguments": json.dumps(args)}}]}], 0
     if "edit showcase" in user.lower() and (has_tool(payload, "apply_patch") or has_tool(payload, "write")):
         if acted:
             return [{"content": "## Review changes\n\nOpen a file diff to review the recorded changes."}], 0

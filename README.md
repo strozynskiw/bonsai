@@ -98,7 +98,9 @@ bonsai web
 Bonsai opens your browser with a one-time sign-in link. Keep the terminal
 open and press `Ctrl+C` to stop the server. If the browser doesn't open
 or you used `bonsai web --no-open`, open the printed **Browser UI** address
-and paste the token from the file named in the terminal.
+and paste the token from the file named in the terminal. Reloading the
+page also opens **Connect to bonsai**. Use the same running server’s
+token file to reconnect. The browser keeps the token in memory only.
 [Start your first agent in Mission control](#using-mission-control).
 
 ### Install the desktop preview without compiling
@@ -286,11 +288,16 @@ sessions; closing or reloading the page clears unsent drafts.
 ### Reviewing changes
 
 Open **Review changes** in a completed run or **Open diff** on an edit.
-On a narrow screen, switch between **Files**, **Diff** and **Comments**
-in the Review header. The Comments panel also contains the completion
-report and, for an isolated worktree, the merge controls.
+Choose **Split** to compare old and new lines side by side or **Unified**
+to see them together. Bonsai remembers your choice for this site when
+local storage is available. Narrow screens use a single column. Switch
+between **Files**, **Diff** and **Comments & report** in the Review header.
+The Comments panel also contains the completion report and, for an
+isolated worktree, the merge controls.
 
-Select a line in the diff and choose **Ask** for a question, **Fix** to
+Select the first line to comment. To include more lines, change the last
+line in the **through** menu. The range stays on the same side of the diff
+and within the current block. Choose **Ask** for a question, **Fix** to
 request a change, or **Note** for a private reminder. **⌘Enter** on macOS
 or **Ctrl+Enter** on Linux saves the comment locally. **Esc** in the
 editor cancels the edit. Switch files or sessions freely and use
@@ -299,8 +306,9 @@ before reloading or closing the window.
 
 Use **Send now** for one question or fix, **Send … open comments** for
 a single follow-up, or **New agent** to hand the review to another agent.
-Notes and unfinished edits stay local. You can edit or delete a saved
-comment until you send it.
+Notes and unfinished edits stay local. Saved comments are tied to the
+current site, including its port. A server on a different port won’t
+show them. You can edit or delete a saved comment until you send it.
 
 ### Forking and rewinding sessions
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { ReviewView, composeMessage, loadComments } = await import(`${dir}/review.js`);
+const { ReviewView, composeMessage, diffRows, loadComments } = await import(`${dir}/review.js`);
 
 class Element extends EventTarget {
   children = [];
@@ -49,6 +49,9 @@ const messages = [];
 const previews = [];
 let id, locked = false, finish;
 const render = () => view.render({ id, items }, 'Review session', id === 3 ? { id, worktree: { id: 'w' } } : null, { locked });
+const wide = new EventTarget();
+wide.matches = true;
+globalThis.matchMedia = () => wide;
 const view = new ReviewView(root, {
   rerender: render,
   send: text => new Promise(resolve => { messages.push(text); finish = resolve; }),
@@ -146,6 +149,7 @@ const sent = [];
 const state = { session, sessions: [], api: { message: async id => { sent.push(id); } } };
 const dom = { review: root, plan: new Element(), library: new Element(), planSection: new Element() };
 let resume;
+globalThis.matchMedia = () => new EventTarget();
 const views = createSessionViews({
   state, dom, goHome() {},
   schedule: () => views.render(state.session, null, false),
@@ -169,3 +173,63 @@ await new Promise(resolve => setImmediate(resolve));
 assert.deepEqual(sent, [8]);
 assert.equal(loadComments(8)[0].state, 'sent');
 console.log('Review navigation, editing, privacy, resume and async isolation passed');
+
+// Context stays visible while the shell hides its separate Context panel.
+const lines = [
+  { kind: 'context', old_line: 2, new_line: 2, content: 'first' },
+  { kind: 'removed', old_line: 3, content: 'before' },
+  { kind: 'added', new_line: 3, content: 'after' },
+  { kind: 'added', new_line: 4, content: 'extra' },
+  { kind: 'context', old_line: 4, new_line: 5, content: 'last' },
+  { kind: 'removed', old_line: 5, content: 'deleted' },
+];
+assert.deepEqual(diffRows(lines, true), [[0], [1, 2], [3], [4], [5]]);
+assert.deepEqual(diffRows(lines, false), lines.map((_, i) => [i]));
+items[0].diff.hunks = [{ lines }, { lines: [{ kind: 'added', new_line: 28, content: 'next' }] }];
+open(11);
+assert.equal(find('Unified')['aria-pressed'], 'true');
+click('Split');
+assert.ok(new ReviewView(new Element(), { rerender() {} }).split);
+const rows = () => root.all().filter(n => n.classList.contains('diff-row'));
+assert.equal(rows().length, 7);
+assert.equal(rows()[0].classList.contains('context'), false);
+assert.equal(rows()[0].children.length, 4);
+assert.equal(rows()[0].children[3]['aria-hidden'], 'true');
+function through(last, options) {
+  const end = root.all().find(n => n['aria-label'] === 'Last line');
+  assert.deepEqual(end.children.map(o => Number(o.textContent)), options);
+  end.value = String(last);
+  end.selectedIndex = options.indexOf(last);
+  end.dispatchEvent(new Event('change'));
+}
+line('after').input('Review both');
+through(4, [3, 4, 5]);
+assert.deepEqual(rows().map((n, i) => n.dataset.marked ? i : -1).filter(i => i >= 0), [2, 3]);
+const editor = root.all().find(n => n instanceof HTMLTextAreaElement);
+assert.ok(root.all().indexOf(editor) > root.all().indexOf(rows()[3]), 'keep the whole range above its editor');
+assert.ok(root.all().indexOf(editor) < root.all().indexOf(rows()[4]));
+wide.matches = false;
+wide.dispatchEvent(new Event('change'));
+assert.ok(!find('Split'));
+assert.equal(rows()[0].children.length, 3);
+assert.equal(line('after').value, 'Review both');
+click('Ask');
+click('Add to review');
+wide.matches = true;
+wide.dispatchEvent(new Event('change'));
+assert.equal(find('Split')['aria-pressed'], 'true');
+rows()[1].click();
+document.activeElement.input('Local only');
+through(4, [3, 4, 5]);
+click('Note');
+click('Save note');
+const saved = loadComments(11);
+assert.equal(saved[1].code, 'before\nlast');
+assert.match(composeMessage(saved), /a:3-4\n +Lines:\n    after\n    extra/);
+assert.doesNotMatch(composeMessage(saved), /Local only|before/);
+assert.match(composeMessage([{ ...saved[1], intent: 'ask' }]), /a:3-4 \(old\)/);
+lines[3].content = 'different';
+open(11);
+assert.ok(find('Earlier diff · line 3-4'));
+assert.ok(find('after\nextra'));
+console.log('Split layout, stable anchors and line ranges passed');

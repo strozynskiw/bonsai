@@ -150,7 +150,7 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .settings-choice:has(input:disabled) { cursor: default; }
 .settings-kinds { border: 0; margin: 12px 0 0; padding: 8px 0 0; border-top: 1px solid var(--hairline); }
 .settings-select { display: flex; justify-content: space-between; align-items: center; gap: 20px; min-height: 44px; }
-.settings-select select { min-height: 36px; border: 1px solid var(--control-border); border-radius: 6px; background: var(--surface); color: var(--text-2); padding: 4px 10px; }
+.composer-box select, .settings-select select { min-height: 36px; border: 1px solid var(--control-border); border-radius: 6px; background: var(--surface); color: var(--text-2); padding: 4px 10px; }
 :root[data-density="compact"] .transcript { padding-top: 20px; gap: 14px; font-size: var(--type-small); }
 :root[data-density="compact"] .session { min-height: 24px; }
 :root[data-density="compact"] .settings-section { padding-top: 18px; padding-bottom: 18px; }
@@ -854,10 +854,18 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .review-file[aria-current="true"] { background: var(--surface-active); color: var(--text); }
 .review-diff { min-width: 0; overflow-y: auto; padding: 22px 28px 60px; }
 .review-file-head { display: flex; gap: 10px; align-items: baseline; margin-bottom: 10px; }
+.review-file-head .segmented { flex: none; }
 .review-file-head .path { overflow-wrap: anywhere; font-family: var(--mono); font-size: var(--type-small); color: var(--text); }
 .edit-label { color: var(--meta); font-size: var(--type-meta); margin: 16px 0 6px; }
 .review-hunks { border: 1px solid var(--hairline); border-radius: 8px; overflow: hidden; margin-bottom: 14px; }
-.diff-row { display: grid; grid-template-columns: 44px 44px minmax(0, 1fr); width: 100%; border: 0; background: none; padding: 0; text-align: left; font: var(--type-meta)/1.75 var(--mono); color: var(--meta); cursor: pointer; }
+.diff-row { display: grid; align-content: center; grid-template-columns: 44px 44px minmax(0, 1fr); width: 100%; border: 0; background: none; padding: 0; text-align: left; font: var(--type-meta)/1.75 var(--mono); color: var(--meta); cursor: pointer; }
+.diff-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); background: var(--surface); }
+.diff-pair .diff-row { grid-template-columns: 44px minmax(0, 1fr); align-content: start; }
+.diff-pair .added { grid-column: 2; }
+.diff-pair .unchanged { grid-column: 1 / -1; grid-template-columns: repeat(2, 44px minmax(0, 1fr)); background: var(--bg); }
+.diff-pair .unchanged .ln:nth-child(3), .diff-pair .added { border-left: 1px solid var(--hairline); }
+.diff-row[data-marked] { box-shadow: inset 3px 0 var(--link); }
+.diff-row:focus-visible { outline-offset: -2px; }
 .diff-row:hover { background: var(--surface-active); }
 .diff-row .ln { text-align: right; padding-right: 10px; color: var(--meta); user-select: none; }
 .diff-row .code { white-space: pre-wrap; word-break: break-word; padding-right: 12px; }
@@ -880,7 +888,7 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .segmented { display: flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
 .segmented button { border: 0; background: none; padding: 5px 12px; color: var(--muted); cursor: pointer; font-size: var(--type-small); }
 .segmented button + button { border-left: 1px solid var(--border); }
-.segmented button[aria-checked="true"] { background: var(--surface-active); color: var(--text); font-weight: 600; }
+.segmented button[aria-pressed="true"], .segmented button[aria-checked="true"] { background: var(--surface-active); color: var(--text); font-weight: 600; }
 .review-side { min-width: 0; border-left: 1px solid var(--hairline); padding: 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
 .comment-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .comment-row { display: flex; gap: 10px; align-items: baseline; width: 100%; border: 0; background: none; padding: 4px 0; text-align: left; cursor: pointer; color: var(--text); font-size: var(--type-small); }
