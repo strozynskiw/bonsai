@@ -453,15 +453,27 @@ fn page(query: Option<&str>) -> Result<Page> {
 struct Mutation {
     request_id: String,
 }
-/// `POST /sessions/{id}/resume`. `isolation: "worktree"` moves a session
-/// that waits for the busy checkout into its own worktree.
+/// Only resume accepts isolation. Only interrupt accepts a run identity.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Resume {
+struct ResumeOrInterrupt {
     request_id: String,
     #[serde(default)]
     isolation: Option<ResumeIsolation>,
+    #[serde(default, deserialize_with = "interrupt_target")]
+    run_id: Option<String>,
 }
+
+// Omission preserves legacy session-wide interrupt. Never turn an explicit
+// null or empty target into permission to stop whichever run is current.
+fn interrupt_target<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    let run = String::deserialize(deserializer)?;
+    request_id(&run).map_err(|_| serde::de::Error::custom("invalid run_id"))?;
+    Ok(Some(run))
+}
+
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 enum ResumeIsolation {
@@ -2028,15 +2040,20 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                 .into_response())
         }
         [_, _, op @ ("resume" | "interrupt")] => {
-            let input: Resume = body(req).await?;
+            let input: ResumeOrInterrupt = body(req).await?;
             request_id(&input.request_id)?;
-            if *op == "interrupt" && input.isolation.is_some() {
+            if (*op == "interrupt" && input.isolation.is_some())
+                || (*op == "resume" && input.run_id.is_some())
+            {
                 return Err(Failure(StatusCode::BAD_REQUEST, "invalid_json"));
             }
             let (isolation, content) = match input.isolation {
                 Some(ResumeIsolation::Worktree) => (super::pool::Isolation::Worktree, "worktree"),
                 Some(ResumeIsolation::Checkout) => (super::pool::Isolation::Checkout, "checkout"),
-                None => (super::pool::Isolation::Auto, ""),
+                None => (
+                    super::pool::Isolation::Auto,
+                    input.run_id.as_deref().unwrap_or_default(),
+                ),
             };
             authorize(api, id, "control", Some(session)).await?;
             if let Some(r) = prior(api, op, session, &input.request_id, content).await? {
@@ -2060,7 +2077,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             } else {
                 loaded(api, sid)
                     .map_err(|_| Failure(StatusCode::CONFLICT, "interrupt_conflict"))?
-                    .interrupt(sid)
+                    .interrupt_run(sid, input.run_id.as_deref())
                     .await
                     .map_err(|_| Failure(StatusCode::CONFLICT, "interrupt_conflict"))?;
             }

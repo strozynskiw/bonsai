@@ -1408,9 +1408,26 @@ impl Controller {
     }
 
     pub(crate) async fn interrupt(&self, id: SessionId) -> Result<()> {
+        self.interrupt_run(id, None).await
+    }
+
+    /// Cancel only the displayed run when the caller identifies it. Keep the
+    /// admission lock from the identity check through cancellation so a new
+    /// turn cannot replace the token while a delayed Stop is being handled.
+    ///
+    /// # Errors
+    /// Fails if the session is not loaded or the requested run is no longer active.
+    pub(crate) async fn interrupt_run(&self, id: SessionId, run: Option<&str>) -> Result<()> {
         let state = self.state.lock().await;
         let loaded = state.loaded.as_ref().context("No loaded session")?;
         anyhow::ensure!(loaded.id == id, "Wrong session");
+        if let Some(run) = run {
+            let control = loaded.control.lock().await;
+            anyhow::ensure!(
+                control.state == "running" && control.run_id.as_deref() == Some(run),
+                "Run is no longer active"
+            );
+        }
         loaded.cancellation.cancel();
         deny_pending(loaded).await;
         Ok(())

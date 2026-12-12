@@ -211,7 +211,7 @@ correlated to session/run/prompt and consumed once by the engine.
 | POST | `/sessions/{id}/plan/comments` | session `control`; `{request_id,comment:{intent,text,selection:{revision,target,start,end,quote}}}` → 202 `{run_id,state,mode:"planning"}`. `intent` is `revise` or `finding`. Validates the exact current range, switches the idle session to the read-only planner, and sends the author's instruction with the selected context in an untrusted frame. `finding` asks the planner to record a finding through its existing tools. Retries reuse the same run even after the plan changes. 409 `resume_required`, `session_busy`, `plan_changed`, `comment_conflict`; 400 `invalid_plan_comment` or `invalid_plan_selection` |
 | POST | `/sessions/{id}/plan/save` | workspace-wide `control`; `{request_id,revision}` freezes exactly the displayed revision → `{saved_plan:summary,revision}`. Re-saving a linked session updates the same library entry; later canvas edits do not change the snapshot. 409 `resume_required`, `plan_changed`; 400 `empty_plan` when the title or content is empty. Saving never starts execution; explicit `/start` marks the linked library entry `started` |
 | POST | `/sessions/{id}/start` | `{request_id,phase?}`: the TUI's `/start` — hands the session's plan (or the zero-based `phase` of a phased plan) to the coding agent in a fresh context seeded with the plan and its todos, and runs it under the operator's run budget → 202 `{run_id,state,mode:"coding"}`; the run's user message is "Implement plan: {title}"; retries with the same `request_id` return the same run; 409 `resume_required`, `session_busy`, `no_plan`; 400 `invalid_phase` |
-| POST | `/sessions/{id}/interrupt` | `{request_id}`; cancellation requested, not yet stopped |
+| POST | `/sessions/{id}/interrupt` | `{request_id,run_id?}` returns `cancellation_requested` |
 | GET | `/sessions/{id}/events` | SSE; requires loaded session |
 | POST | `/sessions/{id}/interactions/{prompt_id}/responses` | `{request_id,run_id,answer}` |
 | GET | `/sessions/{id}/artifacts` | explicitly registered artifacts |
@@ -309,6 +309,15 @@ ends first. Retrying the same request ID returns its recorded state; after a
 crash, unresolved accepted requests are marked interrupted on resume. Switching
 sessions may release an idle runtime, never silently cancel an active runtime.
 Status, interrupt and interaction responses remain responsive during execution.
+
+Send the displayed `run_id` with an interrupt to avoid stopping a later run.
+An idle session or a different active run returns 409 `interrupt_conflict`.
+An explicit null, empty or malformed target returns 400. Omitting `run_id`
+keeps the legacy behavior of interrupting the loaded session. Replaying a
+successful request returns its receipt even after the run ends. Reusing the
+request ID with a different target returns 409 `request_conflict`.
+The UI shows **Stopping…** until a lifecycle event or snapshot confirms
+the run has ended. The resume endpoint does not accept `run_id`.
 
 New follow-ups emit `followup_message` as soon as admission is recorded. Their
 durable transcript entries use `type: followup_message` with the same run and

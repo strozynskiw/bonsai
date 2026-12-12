@@ -236,9 +236,10 @@ export class Api {
     return { blob: await response.blob(), name };
   }
 
-  /** @param {number} id */
-  interrupt(id) {
-    return this.#call('POST', `/sessions/${id}/interrupt`, { request_id: requestId() });
+  /** @param {number} id @param {string} run_id */
+  interrupt(id, run_id) {
+    if (!run_id) throw new TypeError('Missing run ID');
+    return this.#call('POST', `/sessions/${id}/interrupt`, { request_id: requestId(), run_id });
   }
 
   /** @param {number} id @param {string} text */

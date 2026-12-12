@@ -119,8 +119,8 @@ const state = {
   aboutLoading: false,
   aboutError: '',
   /** @type {ReturnType<typeof setInterval>|undefined} */ goalTimer: undefined,
-  /** Set once the interrupt is accepted, cleared when the run ends. */
-  stopping: false,
+  /** Run awaiting a file-change Stop confirmation. @type {string|null} */
+  confirmStop: null,
   /** 'live' | 'reconnecting' | 'updated' (SPEC §4.6). */
   link: 'live',
   /** @type {ReturnType<typeof setTimeout>|undefined} */ linkTimer: undefined,

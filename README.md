@@ -276,6 +276,11 @@ the top. You can also use **Show earlier messages** or retry a failed page
 there. New replies wait below while you read. Select **Jump to latest** to
 follow the conversation again.
 
+To stop a run, select **Stop**, press **⌘.** on macOS or **Ctrl+.** on
+Linux, or choose **Stop the run** in the command palette. If a file change
+is in progress, choose **Stop run** to confirm or press **Esc** to keep
+the agent running. Stopping leaves any changes already made in place.
+
 Type `/` at the start of a chat message to see available commands. For
 example, `/model` opens the model picker and `/plan` opens the plan canvas.
 Use ↑ and ↓ to choose, then Enter to open, or click a row. Esc dismisses

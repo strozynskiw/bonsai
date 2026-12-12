@@ -8,7 +8,7 @@ import { holdReason } from './mission.js';
 import { fillModelSelect, parseChoice, sessionSelection } from './models.js';
 import { RewindDialog } from './rewind.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, prependTranscript, recordAnswer } from './store.js';
-import { answeredLine, captureToolDisclosures, el, waitNotice, phoneSummary, renderContext, renderPending, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
+import { FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, phoneSummary, renderContext, renderPending, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
 
 export const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
 
@@ -117,7 +117,8 @@ export function createConsole({
     dom.message.placeholder = mission.phone.matches
       ? running ? s?.goal?.state === 'active' ? 'Steer…' : 'Draft…' : 'Message…'
       : running && s?.goal?.state === 'active' ? 'Steer this run…' : 'Reply, @ file or / command…';
-    if (!running) state.stopping = false;
+    if (state.confirmStop && (state.confirmStop !== s?.runId || !running || state.settings ||
+        state.library || state.link === 'reconnecting')) dom.confirm.close();
     const offline = state.link === 'reconnecting';
     dom.linkBar.hidden = state.link === 'live';
     dom.linkBar.className = `link-bar ${state.link}`;
@@ -135,8 +136,8 @@ export function createConsole({
     }
     dom.pending.inert = offline;
     dom.stop.hidden = !running || state.readOnly;
-    dom.stop.disabled = state.stopping || offline;
-    dom.stop.textContent = state.stopping ? 'Stopping…' : 'Stop';
+    dom.stop.disabled = s?.stopping || offline;
+    dom.stop.textContent = s?.stopping ? 'Stopping…' : 'Stop';
     transcriptImages.sweep();
     const images = imageDrafts.list(s?.id);
     const imagePolicy = attachmentPolicy(images, s?.supportsImages);
@@ -150,12 +151,12 @@ export function createConsole({
     dom.send.disabled = !canSendMessage({ selected: !!s, text: dom.message.value,
       images: images.length, imagesReady: !imagePolicy,
       running, goalActive: s?.goal?.state === 'active', readOnly: state.readOnly || rewindBlocked,
-      offline, sending: state.sending.has(s?.id), stopping: state.stopping });
+      offline, sending: state.sending.has(s?.id), stopping: s?.stopping });
     dom.send.textContent = state.sending.has(s?.id) ? 'Sending…' : 'Send';
     dom.message.disabled = !s || state.readOnly;
     resizeMessageInput(dom.message);
     if (!state.hintLocked) {
-      dom.hint.textContent = !running || state.stopping
+      dom.hint.textContent = !running || s?.stopping
         ? ''
         : s.goal && s.goal.state === 'active'
           ? pendingFollowups(s) ? `Running — ${pendingFollowups(s)} follow-up${pendingFollowups(s) === 1 ? '' : 's'} queued` : 'Running — messages queue for the goal run'
@@ -476,18 +477,7 @@ export function createConsole({
     }
   }
 
-  async function stop() {
-    const s = state.session;
-    if (!s || !isRunning(s) || state.stopping || state.readOnly) return;
-    state.stopping = true;
-    schedule();
-    try {
-      await state.api.interrupt(s.id);
-    } catch (e) {
-      state.stopping = false;
-      flashHint(`Stop failed: ${e.code ?? e.message}`);
-    }
-  }
+  const stop = (run) => stopRun(state, confirmInPage, schedule, flashHint, run);
 
   /** Shows a composer message that the render loop leaves alone for a while. */
   /** A passing confirmation: in the composer when a session is open, else in the top bar. */
@@ -528,7 +518,7 @@ export function createConsole({
     if (!canSendMessage({ selected: !!s, text, images: images.length,
       imagesReady: !attachmentPolicy(images, s?.supportsImages), running: isRunning(s),
       goalActive: s?.goal?.state === 'active', readOnly: state.readOnly || rewind.flow.blocked(s?.id),
-      offline: state.link === 'reconnecting', sending: state.sending.has(s?.id), stopping: state.stopping })) return;
+      offline: state.link === 'reconnecting', sending: state.sending.has(s?.id), stopping: s?.stopping })) return;
     state.drafts.set(s.id, draft);
     state.sending.add(s.id);
     dom.send.disabled = true;
@@ -564,7 +554,7 @@ export function createConsole({
     const attempt = state.retries.get(s?.id);
     return { target, running: isRunning(s), pending: s?.pending.length ?? 0,
       readOnly: state.readOnly || rewind.flow.blocked(s?.id), offline: state.link === 'reconnecting',
-      sending: state.sending.has(s?.id), stopping: state.stopping,
+      sending: state.sending.has(s?.id), stopping: s?.stopping,
       accepted: attempt?.token === target?.token && attempt.accepted };
   }
 
@@ -650,7 +640,7 @@ export function createConsole({
   /** The open session's model; switching needs it idle and owned here. */
   function renderModelPicker(s, summary, running) {
     const show = !!s && !!state.models && !!summary?.model;
-    const locked = !show || running || state.readOnly || rewind.flow.blocked(s?.id) || state.stopping || state.switchingModel || state.link !== 'live';
+    const locked = !show || running || state.readOnly || rewind.flow.blocked(s?.id) || s?.stopping || state.switchingModel || state.link !== 'live';
     const key = JSON.stringify([show, locked, s?.id, summary?.provider_id, summary?.model, summary?.model_choice, !!state.models]);
     if (key === state.modelKey) return;
     state.modelKey = key;
@@ -663,7 +653,7 @@ export function createConsole({
       ? 'Remove this start from the queue before changing its model'
       : state.readOnly
       ? 'Read-only here: the model is changed where the session runs'
-      : running || state.stopping
+      : running || s?.stopping
         ? 'Switch after the run finishes'
         : `${summary.model} · switching reloads the session on the new model`;
   }
@@ -842,7 +832,7 @@ export function createConsole({
         send();
       }
     });
-    dom.stop.addEventListener('click', stop);
+    dom.stop.addEventListener('click', () => stop());
     dom.continueWorktree.addEventListener('click', continueInWorktree);
     dom.forkOpen.addEventListener('click', openFork);
     dom.forkParent.addEventListener('click', () => {
@@ -985,4 +975,34 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
   }
 
   return { trackReadingPosition, loadEarlier };
+}
+
+/** The palette can stay open across run changes. Recheck after confirmation,
+ * then let the server compare the same run ID under its admission lock. */
+export async function stopRun(state, confirm, schedule, hint, run = state.session?.runId) {
+  const id = state.session?.id;
+  // A resync may replace the session object while the dialog is open.
+  const current = () => run && state.session?.id === id && state.session?.runId === run && isRunning(state.session);
+  const active = () => current() && !state.session.stopping && !state.readOnly
+    && !state.settings && !state.library && state.link !== 'reconnecting';
+  if (!active() || state.confirmStop) return;
+  if ([...state.session.running].some(tool => FILE_TOOLS.has(tool.name))) {
+    state.confirmStop = run;
+    try {
+      if (!await confirm('Stop this run?', 'A file change is in progress. Stopping won’t undo changes already made.', 'Stop run')) return;
+    } finally {
+      state.confirmStop = null;
+    }
+    if (!active()) return;
+  }
+  state.session.stopping = true;
+  schedule();
+  try {
+    await state.api.interrupt(id, run);
+  } catch (e) {
+    if (!current()) return;
+    state.session.stopping = false;
+    hint(e.code === 'interrupt_conflict' ? 'This run has ended.' : `Stop failed: ${e.code ?? e.message}`);
+    schedule();
+  }
 }

@@ -3328,6 +3328,81 @@ async fn http_auth_matrix_host_origin_version_and_limits() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+#[tokio::test]
+async fn http_interrupt_is_bound_to_the_displayed_run_and_its_receipt() {
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    let controller = h.ctl();
+    let path = format!("/sessions/{}/interrupt", h.f.id);
+    let first = controller.message(h.f.id, "first", "Hello").await.unwrap();
+    let stop = json!({"request_id":"stop-first","run_id":first.run_id});
+    let receipt = h.post(&path, stop.clone()).send().await.unwrap();
+    assert_eq!(receipt.status(), StatusCode::OK);
+    wait_http_idle(&h).await;
+    let late = json!({"request_id":"late-stop","run_id":first.run_id});
+    assert_eq!(
+        h.post(&path, late).send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+
+    let next = controller
+        .message(h.f.id, "second", "Hello again")
+        .await
+        .unwrap();
+    let replay = h.post(&path, stop).send().await.unwrap();
+    assert_eq!(replay.status(), StatusCode::OK);
+    for (request, run, code) in [
+        ("stop-first", &next.run_id, "request_conflict"),
+        ("stale", &first.run_id, "interrupt_conflict"),
+    ] {
+        let response = h
+            .post(&path, json!({"request_id":request,"run_id":run}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"]["code"],
+            code
+        );
+    }
+    for target in [Value::Null, json!(""), json!(1)] {
+        let invalid = h
+            .post(&path, json!({"request_id":"invalid","run_id":target}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    }
+    let invalid = h
+        .post(
+            &format!("/sessions/{}/resume", h.f.id),
+            json!({"request_id":"wrong-op","run_id":next.run_id}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let current = controller.snapshot().await.unwrap().0;
+    assert_eq!(current.run_id.as_ref(), Some(&next.run_id));
+    assert_eq!(current.state, "running");
+    h.f.mock.release.notify_one();
+    wait_http_idle(&h).await;
+    let finished = controller
+        .snapshot()
+        .await
+        .unwrap()
+        .0
+        .last_finished
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(finished).unwrap()["status"],
+        "completed"
+    );
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
 #[tokio::test]
 async fn http_goal_followup_reports_interruption_on_retry() {
     let h = HttpFixture::new().await;

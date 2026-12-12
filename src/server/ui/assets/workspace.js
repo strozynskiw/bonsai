@@ -539,13 +539,14 @@ export function createWorkspace({ state, dom, $ }) {
   function commands() {
     if (!state.api) return [];
     const s = state.settings || state.library ? null : state.session;
+    const run = s?.runId;
     return buildCommands(
       {
         session: s && {
           id: s.id,
           running: isRunning(s),
           readOnly: state.readOnly || chat.rewindBlocked(s.id),
-          stopping: state.stopping,
+          stopping: s.stopping || state.link === 'reconnecting',
           goalState: s.goal?.state ?? null,
           hasChanges: collectChanges(s.items).size > 0,
           worktree: !!state.sessions.find((x) => x.id === s.id)?.worktree,
@@ -573,7 +574,7 @@ export function createWorkspace({ state, dom, $ }) {
         mac: MAC,
       },
       {
-        stop: chat.stop,
+        stop: () => chat.stop(run),
         review: () => views.openReview(null),
         rewind: chat.openRewind,
         fork: chat.openFork,

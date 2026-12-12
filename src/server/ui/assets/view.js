@@ -799,7 +799,7 @@ const TEST_COMMAND = /(^|[\s;&|(])(cargo (nextest run|test)|pytest|python3? -m (
  * [workspace-write]`); shell commands come through verbatim.
  */
 const TOOL_ACTION = /^([a-z][a-z_]*): (.+?)(?: \[([a-z][a-z-]*)\])?$/s;
-const FILE_TOOLS = new Set(['write', 'edit', 'apply_patch', 'delete', 'move']);
+export const FILE_TOOLS = new Set(['write', 'edit', 'apply_patch', 'delete', 'move']);
 
 export function toolAction(command) {
   const match = TOOL_ACTION.exec(command ?? '');

@@ -13,6 +13,7 @@ export function emptySession(id) {
     id,
     runId: /** @type {string|null} */ (null),
     state: 'unloaded',
+    stopping: false,
     supportsImages: null,
     /** @type {Item[]} */ items: [],
     /** @type {any[]} */ pending: [],
@@ -48,6 +49,7 @@ export function applySnapshot(session, snap) {
   const next = emptySession(session.id);
   next.runId = snap.run_id ?? null;
   next.state = snap.state ?? 'unloaded';
+  next.stopping = session.stopping && isRunning(next) && next.runId === session.runId;
   next.pending = snap.pending ?? [];
   next.todos = snap.todos ?? [];
   next.goal = snap.goal ?? null;
@@ -395,6 +397,7 @@ export function applyEvent(session, ev) {
       session.pending = session.pending.filter((p) => p.request_id !== ev.request_id);
       break;
     case 'lifecycle':
+      if (ev.state !== 'running' || (ev.run_id && ev.run_id !== session.runId)) session.stopping = false;
       if (ev.run_id) session.runId = ev.run_id;
       // A new run drafts afresh: an earlier change (a task toggle, the last
       // run's edits) is not what the agent is writing now.
