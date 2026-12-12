@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// Assembles `RuntimeActionDeps` from the loop's handles. A macro rather than a
+/// `&self` method: the dispatch sites also hold `&mut self.app`, and a method
+/// would borrow the whole loop; the expansion borrows only the named fields.
 macro_rules! runtime_action_deps {
     ($s:ident) => {
         RuntimeActionDeps {

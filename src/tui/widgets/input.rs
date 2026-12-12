@@ -359,8 +359,10 @@ fn build_composer_line_spans(
 
     for (i, ch) in chunk.iter().enumerate() {
         let style = style_at(i);
-        if current.is_some_and(|c| c != style) && !buffer.is_empty() {
-            spans.push(Span::styled(std::mem::take(&mut buffer), current.unwrap()));
+        if let Some(previous) = current.filter(|c| *c != style)
+            && !buffer.is_empty()
+        {
+            spans.push(Span::styled(std::mem::take(&mut buffer), previous));
         }
         current = Some(style);
         buffer.push_str(ch);

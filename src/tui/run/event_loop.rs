@@ -3058,12 +3058,6 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         sender: ui_sender.clone(),
         completion_evidence: crate::completion_report::CompletionEvidenceCollector::default(),
     });
-    // `RuntimeActionDeps` is assembled identically at every dispatch site from
-    // the same loop-scope handles. A macro (not a closure) keeps the borrows
-    // inline: `mut` handles like `agent`/`registry`/`model_catalog` are mutated
-    // within the loop, so a closure holding shared borrows would not compile.
-    // Defined here — after every referenced handle is bound — so macro hygiene
-    // resolves each identifier to the loop-scope binding at expansion time.
     let mut tasks = TaskController::new(runtime_sender.clone());
     tasks.set_max_run_duration(run_budget.max_run_duration());
     tasks.configure_session_runtime_budget(

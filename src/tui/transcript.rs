@@ -625,18 +625,15 @@ impl TranscriptModel {
     where
         F: FnMut(&TranscriptItem) -> bool,
     {
-        // `Vec::retain` visits every element in order exactly once, so the
-        // verdicts recorded while filtering `items` are the mask that filters
-        // `meta` in lockstep.
-        let mut kept = Vec::with_capacity(self.items.len());
-        self.items.retain(|item| {
-            let keep = f(item);
-            kept.push(keep);
-            keep
-        });
-        let mut verdicts = kept.into_iter();
-        self.meta
-            .retain(|_| verdicts.next().expect("verdict mask covers meta"));
+        // Filter the pairs together so `meta` stays index-parallel by
+        // construction.
+        let items = std::mem::take(&mut self.items);
+        let meta = std::mem::take(&mut self.meta);
+        (self.items, self.meta) = items
+            .into_iter()
+            .zip(meta)
+            .filter(|(item, _)| f(item))
+            .unzip();
         self.assistant_messages = Self::count_assistant_messages(&self.items);
         self.touch();
     }
