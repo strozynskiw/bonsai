@@ -4,6 +4,8 @@ A fast, extensible terminal coding agent built in Rust. Bonsai can inspect,
 edit, run, debug, verify, and review software from an interactive TUI, browser,
 desktop app, or headless command.
 
+[Install the CLI](#install) · [Install or run the UI](#ui) · [Develop from source](#development)
+
 ![bonsai diagnosing a failing test, editing the code, and re-running the tests](.github/assets/task-flow.gif)
 
 > [!WARNING]
@@ -42,8 +44,8 @@ desktop app, or headless command.
 
 ## Install
 
-These methods install the agent CLI, including the browser UI. For the native
-desktop app and its matching CLI, follow the [UI instructions](#ui) below.
+**Want the desktop app?** Skip to [UI](#ui). Both desktop installers include
+the agent CLI. The methods below install the CLI with the built-in browser UI.
 
 ### Homebrew
 
@@ -70,40 +72,79 @@ x86-64, and Linux arm64 where applicable.
 
 ## UI
 
-Bonsai offers a **desktop app** (`bonsai ui`) and a **browser UI**
-(`bonsai web`). Both run the agent locally and share the terminal UI's
-provider settings, sessions, and history. The browser UI is included in the
-CLI; the native desktop app is a separate executable.
+The **browser UI** comes with the Bonsai CLI. The **desktop app** adds a
+native window around that UI. Each desktop installer includes the CLI.
+Both interfaces use your local provider settings, sessions and history.
 
-From a Bonsai checkout:
+| Task | Command | Run from |
+| --- | --- | --- |
+| [Use the browser UI](#run-the-browser-ui) | `bonsai web` | Your project, with the [CLI](#install) installed |
+| [Install the prebuilt desktop app and CLI](#install-the-desktop-preview-without-compiling) | `scripts/desktop.sh install --from-ci` | Bonsai checkout, Apple Silicon Mac or compatible x86-64 Linux |
+| [Build and install both locally](#install-the-optimized-desktop-app-and-agent) | `scripts/desktop.sh install` | Bonsai checkout, macOS or Linux |
+| [Open the installed desktop app](#open-a-project-and-work-in-the-ui) | `bonsai ui` | Your project |
+| [Try the optimized desktop app without installing](#build-and-run-the-optimized-gui-without-installing) | `cargo run --release ui` | Bonsai checkout |
+| [Develop the UI](#development) | `cargo run --locked -- ui` or `cargo run --locked -- web` | Bonsai checkout |
 
-| Goal | Command |
-| --- | --- |
-| Build and launch the optimized GUI | `cargo run --release ui` |
-| Build and install the optimized GUI + agent | `scripts/desktop.sh install` |
-| Install a prebuilt GUI + agent from `master` | `scripts/desktop.sh install --from-ci` |
+### Run the browser UI
 
-The [prebuilt preview](docs/desktop.md#install-a-preview-without-compiling)
-requires an authenticated GitHub CLI (`gh`) and supports Apple Silicon macOS
-and x86-64 Linux with Ubuntu 24.04-compatible libraries. It skips compilation.
-For other Macs and Linux systems, build locally using the steps below.
+[Install the CLI](#install) once. Open a terminal in your project. On first
+use, run `bonsai` to set up a provider and model, then enter `/quit`.
+Run the following command whenever you want to open the browser UI.
+
+```sh
+bonsai web
+```
+
+Bonsai opens your browser with a one-time sign-in link. Keep the terminal
+open and press `Ctrl+C` to stop the server. If the browser doesn't open
+or you used `bonsai web --no-open`, open the printed **Browser UI** address
+and paste the token from the file named in the terminal.
+[Start your first agent in Mission control](#using-mission-control).
+
+### Install the desktop preview without compiling
+
+Choose this option for **Apple Silicon Macs** or **x86-64 Linux with Ubuntu
+24.04-compatible libraries**. You need Git and the [GitHub CLI](https://cli.github.com/)
+with access to GitHub Actions downloads. Run `gh auth login` if you haven't
+signed in. For Intel Macs, Linux ARM64, or a build with your local changes,
+[build from source](#install-the-optimized-desktop-app-and-agent).
+
+On Ubuntu 24.04, install the runtime libraries first. The desktop app needs
+a graphical session.
+
+```sh
+sudo apt update
+sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 librsvg2-2
+```
+
+If you already have a Bonsai checkout, run just the last command from its root.
+
+```sh
+git clone https://github.com/strozynskiw/bonsai.git
+cd bonsai
+scripts/desktop.sh install --from-ci
+```
+
+This installs the optimized desktop app and matching CLI from the latest
+successful `master` build. [Previews](docs/desktop.md#install-a-preview-without-compiling)
+lack release signatures and automatic desktop updates.
+[Set up your PATH and open a project](#open-a-project-and-work-in-the-ui).
 
 ### Install the optimized desktop app and agent
 
-This is the source-install workflow for macOS and Linux. It builds and
-installs **both products in release mode**, ready to use from any project.
+Use this option to build **both** the CLI and desktop app from the source
+on your machine. Install Git, [stable Rust and Cargo](https://rustup.rs/)
+(Rust 1.98+), and the platform tools below. No Node.js or npm step is needed.
 
-**1. Install build prerequisites.** You need current stable Rust/Cargo (Rust 1.98+),
-Git, and a C compiler/linker. There is no separate Node.js or npm build step.
-Install Rust with [rustup](https://rustup.rs/) if Cargo is not available yet.
-
-On **macOS**, install the Xcode Command Line Tools if needed:
+On **macOS**, install the Xcode Command Line Tools if needed.
 
 ```sh
 xcode-select --install
 ```
 
-On **Debian/Ubuntu Linux**, install the native GUI libraries and build tools:
+On **Debian or Ubuntu Linux**, install the build tools and GUI libraries.
+Run the desktop app in an X11 or Wayland session. See the
+[Linux guide](docs/desktop.md#linux-prerequisites) for distribution details.
 
 ```sh
 sudo apt update
@@ -112,11 +153,7 @@ sudo apt install build-essential git pkg-config curl wget file libxdo-dev \
   librsvg2-dev patchelf
 ```
 
-The Linux desktop app needs a graphical X11 or Wayland session. See the
-[Linux guide](docs/desktop.md#linux-prerequisites) for distribution details.
-
-**2. Clone the repository and install both products.** If you already have
-the checkout, skip the first two commands and run the installer from its root:
+If you already have a Bonsai checkout, run just the last command from its root.
 
 ```sh
 git clone https://github.com/strozynskiw/bonsai.git
@@ -124,57 +161,78 @@ cd bonsai
 scripts/desktop.sh install
 ```
 
-The installer builds the optimized agent and GUI with locked dependencies,
-and installs the pinned Tauri build tool automatically when needed. The first
-release build can take several minutes; later builds reuse compiled dependencies.
-
-| Installed component | Location |
-| --- | --- |
-| Agent CLI, including browser UI | `~/.local/bin/bonsai` |
-| macOS desktop app | `~/Applications/Bonsai.app`, or `/Applications/Bonsai.app` when replacing an existing copy there |
-| Linux desktop app | `~/.local/bin/bonsai-desktop`, with an application menu entry |
-
-Linux source installs use the system WebKitGTK libraries and do not need
-FUSE. Installed copies run without Rust or the source checkout.
-
-**3. Put the installed CLI on your PATH.** Run this in the current terminal,
-and add the same line to your shell startup file (`~/.zshrc` or `~/.bashrc`)
-so it also applies to new terminals:
-
-```sh
-export PATH="$HOME/.local/bin:$PATH"
-command -v bonsai
-bonsai --version
-```
-
-`command -v bonsai` should show the copy in your home directory's
-`.local/bin`. Installation paths can be overridden with `BONSAI_INSTALL_DIR`
-and, on macOS, `BONSAI_APP_DIR`; see the [desktop guide](docs/desktop.md).
+The installer builds both executables in release mode with locked dependencies
+and installs the pinned Tauri build tool if needed. The first build can take
+several minutes. You can run the installed app without Rust or the checkout.
 
 ### Open a project and work in the UI
 
-Start in the project you want the agent to work on. Run the terminal UI once
-to complete provider/model authorization, exit it, then open the desktop app:
+Both desktop installers put the CLI in `~/.local/bin`. Add this line to
+`~/.zshrc` or `~/.bashrc` and run it now in your terminal.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Check that `command -v bonsai` points to `~/.local/bin/bonsai`. From your
+project folder, run `bonsai` once to set up a provider and model, then
+enter `/quit`. If you've already done that, go straight to `bonsai ui`.
 
 ```sh
 cd /path/to/your-project
-bonsai       # first run: complete provider setup, then exit
-bonsai ui    # open this project in the desktop app
+bonsai ui
 ```
 
-To use the browser UI in that project instead:
+`bonsai ui` opens the current folder and returns control to the terminal.
+Closing a workspace window stops its server. You can also launch
+**Bonsai** from Applications on macOS or the application menu on Linux.
+Use **Folder → Open Folder…** to open another project.
+
+| Desktop app | Default location |
+| --- | --- |
+| macOS | `~/Applications/Bonsai.app`, or `/Applications/Bonsai.app` when replacing an existing copy there |
+| Linux | `~/.local/bin/bonsai-desktop` (uses system WebKitGTK, no FUSE required) |
+
+See the [desktop guide](docs/desktop.md#develop) to override installation paths
+with `BONSAI_INSTALL_DIR` or `BONSAI_APP_DIR`.
+
+#### Troubleshooting
+
+- **Wrong version or missing command?** Check `command -v bonsai` and
+  `bonsai --version`. Put `~/.local/bin` before any Homebrew or Cargo copy.
+- **Desktop app missing?** The [CLI installer](#install) alone includes
+  `bonsai web`. Choose either desktop installer above to enable `bonsai ui`.
+
+### Build and run the optimized GUI without installing
+
+Install the [build prerequisites](#install-the-optimized-desktop-app-and-agent).
+From the Bonsai checkout, run `cargo run --release` once for provider setup
+if needed, then enter `/quit`. Build and launch both executables in one step.
 
 ```sh
-bonsai web
+cargo run --release ui
 ```
 
-The browser opens through a one-time sign-in link. Keep that terminal running;
-press `Ctrl+C` to stop the browser UI's server. The installed desktop app runs
-independently of the terminal; closing a workspace window stops its server.
-You can also open the desktop app from the macOS Applications folder or the
-Linux application menu and choose a project folder.
+This opens the checkout itself in the desktop app. It runs until you quit
+or press `Ctrl+C`. Use `cargo run --release web` for the browser. To work
+in another folder during development, use
+`scripts/desktop.sh dev --fast /path/to/your-project` or
+`scripts/desktop.sh web --fast /path/to/your-project`.
+See [Development](#development) for debug builds and checks.
 
-In either UI:
+### Update the desktop app and CLI
+
+Quit the app, then run `git pull --ff-only` in your Bonsai checkout.
+Repeat the installer you used and reopen the project with `bonsai ui`.
+
+- **Prebuilt preview** — `scripts/desktop.sh install --from-ci`
+- **Local source build** — `scripts/desktop.sh install`
+
+The CLI embeds the UI assets. After editing them locally, rebuild from
+source to see your changes. See the [desktop guide](docs/desktop.md) for
+release packages and platform details.
+
+### Using Mission control
 
 1. In **Mission control**, describe a task under **New agent**.
 2. Choose **Code** to make changes or **Plan** to draft a plan, select the
@@ -221,37 +279,6 @@ sessions; closing or reloading the page clears unsent drafts.
 In **Settings → Appearance**, choose **System**, **Light**, or **Dark**.
 Use **Text size** to enlarge messages, code and controls together. **Density**
 adjusts spacing separately. These choices are saved locally for this UI address.
-
-### Build and run the optimized GUI without installing
-
-After installing the prerequisites above, work from the Bonsai checkout.
-For first-time provider setup, run `cargo run --release` once and exit the
-terminal UI. Then build and launch the GUI:
-
-```sh
-cargo run --release ui
-```
-
-This builds the optimized CLI **and** desktop app, then opens the checkout
-folder in that GUI. It runs in the foreground; `Ctrl+C` stops it. To use the
-optimized browser UI from the checkout, run `cargo run --release web`.
-
-For faster optimized rebuilds while developing on another project, use
-`scripts/desktop.sh dev --fast /path/to/your-project`. See
-[Development](#development) for debug builds and checks.
-
-### Update a source installation
-
-From your Bonsai checkout:
-
-```sh
-git pull --ff-only
-scripts/desktop.sh install
-```
-
-Re-run the installer after your own Rust or UI changes too: the UI assets
-are compiled into the CLI. For prebuilt downloads, Homebrew desktop installs,
-native bundles, and platform notes, see [docs/desktop.md](docs/desktop.md).
 
 ## Get started
 
@@ -362,8 +389,8 @@ Requires current stable Rust/Cargo, Git, and a C compiler/linker (on macOS,
 install the Xcode Command Line Tools with `xcode-select --install`). The web
 UI is embedded in the Rust binary; it needs no Node.js or frontend build step.
 Cargo automatically minifies the JavaScript and embeds precompressed assets in
-every profile. Source modules stay readable in `src/server/ui/assets/`. Use
-current stable Rust (the asset compiler requires Rust 1.98 or newer).
+every profile. Source modules stay readable in `src/server/ui/assets/`. The
+asset compiler requires Rust 1.98 or newer.
 
 ```sh
 git clone https://github.com/strozynskiw/bonsai.git
@@ -371,19 +398,17 @@ cd bonsai
 cargo build --locked
 ```
 
-Run the checkout without installing it:
+Run the checkout without installing it. Complete provider authorization in
+the terminal UI first, then enter `/quit` and choose a launch command.
 
-```sh
-cargo run --locked            # terminal UI
-cargo run --locked -- web     # browser UI
-cargo run --locked -- ui      # debug CLI + GUI for faster recompilation
-```
+| Debug build | Command |
+| --- | --- |
+| Terminal UI | `cargo run --locked` |
+| Browser UI | `cargo run --locked -- web` |
+| Desktop app and CLI | `cargo run --locked -- ui` |
 
-Complete provider authorization in the terminal UI first; the browser and
-desktop app use the same provider settings.
-
-These commands open the current directory. To work on another project, use
-the helpers from this checkout:
+These commands open the current directory. To work on another project,
+choose one of these helpers from the Bonsai checkout.
 
 ```sh
 scripts/desktop.sh web /path/to/your-project
@@ -392,7 +417,7 @@ scripts/desktop.sh dev /path/to/your-project
 
 Add `--fast` before the project path for an optimized, incremental development
 build. Re-run after changing Rust or the embedded UI assets; there is no hot
-reload. Desktop builds also need the [native prerequisites](docs/desktop.md#build-from-source).
+reload. Desktop builds also need the [native prerequisites](#install-the-optimized-desktop-app-and-agent).
 
 ### Install the development CLI only
 
