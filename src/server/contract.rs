@@ -264,7 +264,7 @@ fn tool_result(result: &crate::protocol::ToolResult) -> Value {
 }
 
 /// Newest transcript entries a stream snapshot carries.
-pub(crate) const SNAPSHOT_ENTRIES: usize = 200;
+pub(crate) const SNAPSHOT_ENTRIES: usize = 100;
 /// Serialized bytes of transcript a stream snapshot carries: well under the
 /// 8 MiB SSE payload bound, and quick to build even in a debug server.
 pub(crate) const SNAPSHOT_BYTES: usize = 1024 * 1024;
@@ -391,7 +391,7 @@ pub(crate) mod tests {
     #[test]
     fn stream_snapshots_carry_only_the_newest_entries_that_fit() {
         let small: Vec<String> = (0..500).map(|i| format!("entry {i}")).collect();
-        assert_eq!(tail_offset(&small, SNAPSHOT_ENTRIES, SNAPSHOT_BYTES), 300);
+        assert_eq!(tail_offset(&small, SNAPSHOT_ENTRIES, SNAPSHOT_BYTES), 400);
         assert_eq!(
             tail_offset(&small[..10], SNAPSHOT_ENTRIES, SNAPSHOT_BYTES),
             0

@@ -85,7 +85,7 @@ export function createConsole({
     } else if (s) {
       state.queuePreviewKey = '';
       const earlier = s.offset > 0
-        ? [{ key: 'earlier', kind: 'earlier', version: `${s.offset}:${state.loadingEarlier}`, count: s.offset, loading: state.loadingEarlier }]
+        ? [{ key: 'earlier', kind: 'earlier', version: `${s.offset}:${s.paging}`, count: s.offset, paging: s.paging }]
         : [];
       renderTranscript(dom.transcript, earlier.length ? [...earlier, ...s.items] : s.items, state.cache,
         (id) => state.api.inspection(s.id, id), (node, images) => transcriptImages.mount(node, s.id, images));
@@ -385,34 +385,6 @@ export function createConsole({
     if (!s || !state.dormant) return !!s && !state.readOnly;
     await attach(s.id, state.selectGeneration);
     return state.session?.id === s.id && !state.dormant && !state.readOnly;
-  }
-
-  /** Pages the next 100 older transcript entries in, keeping the reader's place. */
-  async function loadEarlier() {
-    const s = state.session;
-    if (!s || s.offset <= 0 || state.loadingEarlier) return;
-    state.loadingEarlier = true;
-    schedule();
-    try {
-      const limit = Math.min(100, s.offset);
-      const start = s.offset - limit;
-      const page = await state.api.session(s.id, start, limit);
-      if (state.session !== s) return;
-      const height = dom.conversation.scrollHeight;
-      const top = dom.conversation.scrollTop;
-      state.followTail = false;
-      const known = new Set(s.items.map((item) => item.key));
-      prependTranscript(s, page.transcript ?? [], start);
-      state.updates.remember(s.items.filter((item) => !known.has(item.key)));
-      state.loadingEarlier = false;
-      renderWorkspace();
-      dom.conversation.scrollTop = top + (dom.conversation.scrollHeight - height);
-    } catch (e) {
-      setConn(`Could not load earlier messages: ${e.code ?? e.message}`);
-    } finally {
-      state.loadingEarlier = false;
-      schedule();
-    }
   }
 
   async function stream(id) {
@@ -840,14 +812,7 @@ export function createConsole({
       resizeMessageInput(dom.message);
       schedule();
     });
-    const trackReadingPosition = () => {
-      if (!dom.conversation.clientHeight) return;
-      const following = nearConversationEnd(dom.conversation);
-      if (following !== state.followTail) {
-        state.followTail = following;
-        schedule();
-      }
-    };
+    const { trackReadingPosition, loadEarlier } = conversationHistory(state, dom, schedule, renderWorkspace);
     dom.conversation.addEventListener('scroll', trackReadingPosition, { passive: true });
     // Only a reader's activation changes follow mode. Restoring an open card
     // during streaming is not a reading action. Measure after lazy output loads.
@@ -911,7 +876,10 @@ export function createConsole({
       if (/** @type {Element} */ (e.target).closest('.retry-run')) retryFailedRun();
       const button = /** @type {Element} */ (e.target).closest('.open-review');
       if (button) openReview(button.dataset.reviewPath ?? null, button);
-      if (/** @type {Element} */ (e.target).closest('.load-earlier')) loadEarlier();
+      if (/** @type {Element} */ (e.target).closest('.load-earlier')) {
+        dom.conversation.focus({ preventScroll: true });
+        loadEarlier();
+      }
     });
     dom.message.title = dom.send.title = MAC ? '⌘ Enter to send' : 'Ctrl+Enter to send';
 
@@ -950,4 +918,71 @@ export function createConsole({
     continueInWorktree, detachStream, stream, notice, flashHint, openRewind, openFork,
     rewindBlocked: (id) => rewind.flow.blocked(id),
   };
+}
+
+/** Own pending requests on each snapshot so switching chats never blocks history. */
+export function conversationHistory(state, dom, schedule, renderWorkspace) {
+  const box = dom.conversation;
+  let previousTop = Infinity;
+  let pinned = null;
+
+  // Browsers replace estimated row heights as off-screen messages come into
+  // view. Follow those changes only until the reader scrolls elsewhere.
+  new ResizeObserver(() => {
+    if (pinned && (state.session !== pinned.session || state.followTail || !box.clientHeight ||
+        !pinned.anchor.isConnected || box.scrollTop !== pinned.top)) pinned = null;
+    if (state.followTail && box.clientHeight) box.scrollTop = box.scrollHeight;
+    else if (pinned) {
+      box.scrollTop += pinned.anchor.getBoundingClientRect().top - pinned.y;
+      pinned.top = box.scrollTop;
+    }
+  }).observe(dom.transcript);
+
+  function trackReadingPosition(event) {
+    if (!box.clientHeight) return;
+    if (pinned && box.scrollTop !== pinned.top) pinned = null;
+    const following = nearConversationEnd(box);
+    if (following !== state.followTail) {
+      state.followTail = following;
+      schedule();
+    }
+    const top = box.scrollTop;
+    if (event && !following && top < previousTop && top < 160 && !state.session?.paging) loadEarlier();
+    previousTop = top;
+  }
+
+  async function loadEarlier() {
+    const s = state.session;
+    if (!s?.offset || s.paging === 'loading') return;
+    state.followTail = false;
+    s.paging = 'loading';
+    schedule();
+    const limit = Math.min(100, s.offset);
+    const start = s.offset - limit;
+    let page;
+    try {
+      page = await state.api.session(s.id, start, limit);
+    } catch {
+      // The inline retry control handles both failed and incomplete pages.
+    }
+    s.paging = '';
+    if (state.session !== s) return;
+    if (state.followTail || !box.clientHeight) return schedule();
+    if (page?.session_id !== s.id || page.offset !== start || page.transcript?.length !== limit) {
+      s.paging = 'failed';
+      return schedule();
+    }
+    // The first row can merge with older tool reads. Prefer its next sibling.
+    // Measuring a retained row excludes simultaneous growth at the live end.
+    const rows = dom.transcript.children;
+    const anchor = rows[2] ?? rows[1];
+    const y = anchor?.getBoundingClientRect().top;
+    const height = box.scrollHeight;
+    state.updates.remember(prependTranscript(s, page.transcript, start));
+    renderWorkspace();
+    box.scrollTop += anchor?.isConnected ? anchor.getBoundingClientRect().top - y : box.scrollHeight - height;
+    pinned = anchor?.isConnected ? { session: s, top: box.scrollTop, anchor, y } : null;
+  }
+
+  return { trackReadingPosition, loadEarlier };
 }

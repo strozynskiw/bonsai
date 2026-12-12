@@ -591,7 +591,7 @@ read authorization or workspace.
 ## SSE, persistence and bounds
 
 First connection sends a consistent snapshot with watermark, then ordered newer
-events. The snapshot's `transcript` is the newest entries that fit 1 MiB and 200
+events. The snapshot's `transcript` is the newest entries that fit 1 MiB and 100
 entries; `offset` is where they start in the full transcript (`total` entries).
 Loaded snapshots also carry `attempt_start`: the absolute transcript entry where
 the current provider attempt began, or null outside an attempt. Capture it with

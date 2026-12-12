@@ -76,6 +76,11 @@ function render(item) {
   renderTranscript(transcript, [{ ...item, key: 'one', version: 1 }], new Map());
   return transcript.children[0];
 }
+const earlier = paging => render({ kind: 'earlier', paging, count: 15 });
+assert.equal(earlier('').textContent, 'Show earlier messages (15 more)');
+assert.equal(earlier('loading').disabled, true);
+assert.equal(earlier('failed').disabled, false);
+assert.match(earlier('failed').textContent, /Retry loading earlier/);
 const result = render({ kind: 'completion', report: { status: 'completed', changed_files: [] } });
 assert.deepEqual(labels(result.all('span')), ['No files changed', 'Not verified']);
 assert.equal(result.all('button').length, 0);

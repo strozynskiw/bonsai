@@ -240,9 +240,10 @@ function renderReads(item) {
 function renderItem(item, inspect, images) {
   switch (item.kind) {
     case 'earlier': {
-      const button = el('button', 'load-earlier', item.loading ? 'Loading…' : `Show earlier messages (${item.count} more)`);
+      const button = el('button', 'load-earlier', item.paging === 'loading' ? 'Loading…'
+        : item.paging === 'failed' ? 'Retry loading earlier messages' : `Show earlier messages (${item.count} more)`);
       button.type = 'button';
-      button.disabled = item.loading;
+      button.disabled = item.paging === 'loading';
       return button;
     }
     case 'reads':

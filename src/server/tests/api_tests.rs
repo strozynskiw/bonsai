@@ -3451,6 +3451,45 @@ async fn http_sse_snapshot_replay_reset_and_disconnect_does_not_interrupt() {
 }
 
 #[tokio::test]
+async fn http_stream_tail_joins_the_previous_transcript_page() {
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    let (_, sink) = h.ctl().snapshot().await.unwrap();
+    for index in 0..235 {
+        sink.user_message(&format!("message {index}"));
+    }
+    let path = format!("/sessions/{}", h.f.id);
+    let mut stream = h.get(&format!("{path}/events")).send().await.unwrap();
+    let chunk = String::from_utf8(stream.chunk().await.unwrap().unwrap().to_vec()).unwrap();
+    let tail: Value = serde_json::from_str(
+        chunk
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(tail["total"], 235);
+    assert_eq!(tail["offset"], 135);
+    assert_eq!(tail["transcript"].as_array().unwrap().len(), 100);
+    assert_eq!(tail["transcript"][0]["data"]["text"], "message 135");
+    drop(stream);
+    let previous: Value = h
+        .get(&format!("{path}?offset=35&limit=100"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(previous["session_id"], tail["session_id"]);
+    assert_eq!(previous["offset"], 35);
+    assert_eq!(previous["transcript"][99]["data"]["text"], "message 134");
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn http_snapshots_keep_retry_boundaries_absolute_when_history_is_paged() {
     use crate::output::OutputSink;
     let h = HttpFixture::new().await;

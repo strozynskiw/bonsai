@@ -25,4 +25,124 @@ assert.equal(new Set(tail.items.map((i) => i.key)).size, 5);
 // A short session starts at the beginning: nothing earlier to show.
 assert.equal(applySnapshot(emptySession(8), { transcript: [user('only')] }).offset, 0);
 
+const { conversationHistory } = await import(`${dir}/console.js`);
+const { ConversationUpdates } = await import(`${dir}/chat.js`);
+let resized;
+globalThis.ResizeObserver = class {
+  constructor(callback) { resized = callback; }
+  observe(element) { assert.equal(element, dom.transcript); }
+};
+const requests = [];
+const state = {
+  session: tail, followTail: true, updates: new ConversationUpdates(),
+  api: { session: (id, offset, limit) => new Promise((resolve, reject) => {
+    requests.push({ id, offset, limit, resolve, reject });
+  }) },
+};
+state.updates.reset(tail.items);
+const conversation = { scrollTop: 1400, scrollHeight: 2000, clientHeight: 600 };
+let top = 36;
+const anchor = { isConnected: true, getBoundingClientRect: () => ({ top }) };
+const dom = { conversation, transcript: { children: [{}, {}, anchor] } };
+let renders = 0;
+const { trackReadingPosition, loadEarlier } = conversationHistory(state, dom, () => {}, () => {
+  renders++;
+  top += 4500;
+  conversation.scrollHeight += 4800; // 300px from a simultaneous live reply
+});
+const scroll = y => { conversation.scrollTop = y; trackReadingPosition({ type: 'scroll' }); };
+const page = (offset, length = 100) => ({
+  session_id: 7, offset, transcript: Array.from({ length }, (_, i) => user(String(i + offset))),
+});
+
+// Only scrolling up near the top starts a request. Double clicks and
+// additional scroll events during a request must not duplicate it.
+scroll(1400);
+scroll(200);
+conversation.scrollTop = 90;
+trackReadingPosition(); // disclosure toggle
+scroll(120);
+assert.equal(requests.length, 0);
+scroll(80);
+scroll(30);
+await loadEarlier();
+assert.equal(requests.length, 1);
+assert.deepEqual([requests[0].id, requests[0].offset, requests[0].limit], [7, 148, 100]);
+applyEvent(tail, { kind: 'user_message', text: 'while reading' });
+requests[0].resolve(page(148));
+await Promise.resolve();
+assert.equal(renders, 1);
+assert.equal(conversation.scrollTop, 4530);
+top = 36 - 54; // newly visible rows turned out shorter than the estimates
+resized();
+assert.equal(conversation.scrollTop, 4476);
+top = 36 + 21;
+resized();
+assert.equal(conversation.scrollTop, 4497);
+assert.equal(tail.offset, 148);
+assert.equal(tail.items.at(-1).text, 'while reading');
+assert.equal(state.updates.observe(tail.items, [], state.followTail), 1);
+
+// Jumping to the end or hiding the chat while a request is pending wins.
+for (const hidden of [false, true]) {
+  const request = loadEarlier();
+  if (hidden) conversation.clientHeight = 0;
+  else state.followTail = true;
+  requests.at(-1).resolve(page(48));
+  await request;
+  assert.equal(renders, 1);
+  assert.equal(tail.paging, '');
+  assert.equal(tail.offset, 148);
+  conversation.clientHeight = 600;
+}
+
+// A failed or truncated page keeps the cursor. Only manual retry proceeds.
+const failed = loadEarlier();
+requests.at(-1).reject(new Error('offline'));
+await failed;
+assert.equal(tail.paging, 'failed');
+scroll(10);
+assert.equal(requests.length, 4);
+for (const bad of [page(48, 99), page(49), { ...page(48), session_id: 8 }]) {
+  const retry = loadEarlier();
+  requests.at(-1).resolve(bad);
+  await retry;
+  assert.equal(tail.paging, 'failed');
+  assert.equal(tail.offset, 148);
+}
+const retry = loadEarlier();
+requests.at(-1).resolve(page(48));
+await retry;
+assert.equal(tail.offset, 48);
+scroll(950);
+resized();
+assert.equal(conversation.scrollTop, 950);
+
+// A new snapshot, even for the same session, owns a separate request.
+const stale = loadEarlier();
+const oldRequest = requests.at(-1);
+state.session = applySnapshot(emptySession(7), { offset: 48, transcript: [user('fresh')] });
+const current = loadEarlier();
+oldRequest.reject(new Error('old network failure'));
+await stale;
+assert.equal(state.session.paging, 'loading');
+assert.equal(requests.at(-1).limit, 48);
+requests.at(-1).resolve(page(0, 48));
+await current;
+assert.equal(state.session.items[48].text, 'fresh');
+assert.equal(state.session.offset, 0);
+const count = requests.length;
+await loadEarlier();
+assert.equal(requests.length, count);
+
+// Wrapping and changes to off-screen estimates should keep a new chat at the end.
+state.followTail = true;
+conversation.scrollHeight += 237;
+resized();
+assert.equal(conversation.scrollTop, conversation.scrollHeight);
+scroll(900);
+conversation.scrollHeight += 100;
+resized();
+assert.equal(conversation.scrollTop, 900);
+
 console.log('paging checks passed');

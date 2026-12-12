@@ -269,6 +269,13 @@ In the desktop app, press **⌘⇧J** on macOS or **Ctrl+Shift+J** on
 Linux to open a waiting session, even with alerts off. See **Settings →
 Keyboard shortcuts** or the [notifications and shortcuts guide](docs/desktop.md#notifications-and-shortcuts).
 
+### Working in chat
+
+Scroll up to read earlier messages. Bonsai loads older pages as you approach
+the top. You can also use **Show earlier messages** or retry a failed page
+there. New replies wait below while you read. Select **Jump to latest** to
+follow the conversation again.
+
 Type `/` at the start of a chat message to see available commands. For
 example, `/model` opens the model picker and `/plan` opens the plan canvas.
 Use ↑ and ↓ to choose, then Enter to open, or click a row. Esc dismisses

@@ -123,7 +123,6 @@ const state = {
   stopping: false,
   /** 'live' | 'reconnecting' | 'updated' (SPEC §4.6). */
   link: 'live',
-  loadingEarlier: false,
   /** @type {ReturnType<typeof setTimeout>|undefined} */ linkTimer: undefined,
   /** Last `GET /autonomy` answer. @type {any} */ autonomy: null,
   /** The selected session's independent approval policy. @type {any} */ sessionAutonomy: null,

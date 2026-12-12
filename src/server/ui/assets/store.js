@@ -31,6 +31,7 @@ export function emptySession(id) {
     // Index of the first durable transcript entry shown. Long sessions
     // arrive as their newest entries; older ones are paged in on request.
     offset: 0,
+    paging: '',
     // Indexes that keep per-event work independent of transcript length.
     /** Tool items by call id. @type {Map<string, Item>} */ tools: new Map(),
     /** Invocation-owned evidence; provider call ids can be reused. */ inspections: new Map(),
@@ -84,7 +85,8 @@ export function prependTranscript(session, entries, offset) {
   const older = emptySession(session.id);
   older.seq = session.seq;
   for (const entry of entries) fromTranscript(older, entry);
-  session.items = older.items.filter(item => !item.requestId || !session.followups.has(followupKey(item.runId, item.requestId))).concat(session.items);
+  const added = older.items.filter(item => !item.requestId || !session.followups.has(followupKey(item.runId, item.requestId)));
+  session.items = added.concat(session.items);
   session.seq = older.seq;
   for (const [id, tool] of older.tools) if (!session.tools.has(id)) session.tools.set(id, tool);
   for (const [id, tool] of older.inspections) if (!session.inspections.has(id)) session.inspections.set(id, tool);
@@ -95,6 +97,7 @@ export function prependTranscript(session, entries, offset) {
     session.files.set(path, known ? { added: known.added + count.added, removed: known.removed + count.removed } : count);
   }
   session.offset = offset;
+  return added;
 }
 
 function push(session, kind, data) {
