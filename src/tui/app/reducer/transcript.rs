@@ -277,13 +277,6 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 }
             }
         }
-        AppAction::ClearTranscriptFocus => {
-            if matches!(app.focus, Focus::Transcript) {
-                app.active_group_tool_selection = None;
-                app.transcript_focus = None;
-                app.scroll.scroll_transcript_focus_into_view = false;
-            }
-        }
         AppAction::OpenPlanFindings => {
             if !app.plan.findings.is_empty() {
                 app.modal_ui.modal_scroll = 0;

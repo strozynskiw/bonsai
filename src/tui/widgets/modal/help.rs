@@ -188,7 +188,6 @@ const KEY_GROUPS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Enter", "send; queue while a run is active"),
             ("Esc", "steer the queued message"),
-            ("Ctrl+C", "cancel run; again to exit"),
             ("Shift+Tab", "switch agent"),
             ("Tab", "complete / cycle focus"),
         ],
@@ -212,10 +211,6 @@ const KEY_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("PgUp / PgDn", "page detailed views"),
             ("Click outside", "dismiss with that modal's Esc action"),
             ("Click / Drag", "select; double-click copies a word"),
-            (
-                "Ctrl+G",
-                "copy mode: native terminal selection (or /select)",
-            ),
         ],
     ),
     (
@@ -232,8 +227,24 @@ const KEY_GROUPS: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
+/// `KEY_GROUPS` with a "Global" group read straight from the keymap's chord
+/// table, so every global shortcut `/keys` lists is one the keymap binds.
+fn key_groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
+    let mut groups: Vec<_> = KEY_GROUPS
+        .iter()
+        .map(|(group, rows)| (*group, rows.to_vec()))
+        .collect();
+    let global = crate::tui::keymap::GLOBAL_CHORDS
+        .iter()
+        .map(|chord| (chord.label, chord.help))
+        .collect();
+    groups.push(("Global", global));
+    groups
+}
+
 pub(super) fn render_help(f: &mut Frame, area: Rect, app: &AppState) {
-    let key_width = KEY_GROUPS
+    let groups = key_groups();
+    let key_width = groups
         .iter()
         .flat_map(|(_, rows)| rows.iter())
         .map(|(key, _)| key.chars().count())
@@ -241,7 +252,7 @@ pub(super) fn render_help(f: &mut Frame, area: Rect, app: &AppState) {
         .unwrap_or(10)
         + 2;
     let mut lines: Vec<Line<'static>> = Vec::new();
-    for (index, (group, rows)) in KEY_GROUPS.iter().enumerate() {
+    for (index, (group, rows)) in groups.iter().enumerate() {
         if index > 0 {
             lines.push(Line::from(""));
         }
@@ -249,7 +260,7 @@ pub(super) fn render_help(f: &mut Frame, area: Rect, app: &AppState) {
             (*group).to_string(),
             theme::label(theme::palette().tool),
         )));
-        for (key, action) in *rows {
+        for (key, action) in rows {
             lines.push(Line::from(vec![
                 Span::styled(
                     format!("  {}", pad_ascii(key, key_width)),

@@ -4320,15 +4320,12 @@ mod tests {
         let selection = app.transcript_selection;
 
         app.reduce(AppAction::MoveTranscriptFocus(1));
-        app.reduce(AppAction::ClearTranscriptFocus);
-
         assert_eq!(app.transcript_selection, selection);
         assert_eq!(app.transcript_focus, None);
 
         app.reduce(AppAction::MoveTranscriptFocus(1));
         app.reduce(AppAction::ClearSelection);
         assert_eq!(app.transcript_selection, None);
-        assert_eq!(app.transcript_focus, None);
     }
 
     #[test]

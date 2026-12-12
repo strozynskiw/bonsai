@@ -1,7 +1,10 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::tui::app::AppState;
-use crate::tui::event::{AppAction, Focus, ModalKind, View};
+use crate::tui::event::{
+    AppAction, ConfirmModal, DetailModal, Focus, ManagerModal, ModalKind, PickerModal, TaskState,
+    View, WizardModal,
+};
 
 /// Modal/picker key mappers, routed to by `map_key`. Glob-re-exported so the
 /// dispatcher and tests call them by bare name exactly as before the split.
@@ -47,9 +50,7 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         return KeyIntent::Noop;
     }
 
-    if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::Onboarding { step, .. })) =
-        &app.modal
-    {
+    if let Some(ModalKind::Wizard(WizardModal::Onboarding { step, .. })) = &app.modal {
         return map_onboarding_key(key, *step);
     }
 
@@ -59,1071 +60,258 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         return map_prompt_decision_key(family, key);
     }
 
-    if matches!(
-        app.modal,
-        Some(ModalKind::Detail(
-            crate::tui::event::DetailModal::QuestionPrompt { .. }
-        ))
-    ) {
-        return map_question_prompt_key(key);
+    match app.modal.as_ref() {
+        Some(modal) => map_modal_key(modal, key, app),
+        None => map_primary_key(key, app),
     }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Detail(
-            crate::tui::event::DetailModal::ApiKeyPrompt { .. }
-        ))
-    ) {
-        return map_api_key_prompt_key(key, app);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::UnauthorizeProviderPicker { .. }
-        ))
-    ) {
-        return map_unauthorize_provider_picker_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Confirm(
-            crate::tui::event::ConfirmModal::Unauthorize { .. }
-        ))
-    ) {
-        return map_unauthorize_confirm_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::AuthorizeProviderPicker { .. }
-        ))
-    ) {
-        return map_authorize_provider_picker_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::BudgetWarning { .. }
-        ))
-    ) {
-        return map_budget_warning_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::ReviewScopePicker { .. }
-        ))
-    ) {
-        return map_review_scope_picker_key(key);
-    }
-
-    #[cfg(unix)]
-    if matches!(
-        app.modal,
-        Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::RewindPicker { .. }
-        ))
-    ) {
-        return map_rewind_picker_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Wizard(
-            crate::tui::event::WizardModal::LocalModelWizard { .. }
-        ))
-    ) {
-        return map_local_model_wizard_key(key, app);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Manager(
-            crate::tui::event::ManagerModal::AgentBrowser { .. }
-        ))
-    ) {
-        return map_agent_browser_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Manager(
-            crate::tui::event::ManagerModal::ProviderManager { .. }
-        ))
-    ) {
-        return map_provider_manager_key(key, app);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Manager(
-            crate::tui::event::ManagerModal::ProviderDetail { .. }
-        ))
-    ) {
-        return map_provider_detail_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Confirm(
-            crate::tui::event::ConfirmModal::ProviderRemove { .. }
-        ))
-    ) {
-        return map_provider_remove_confirm_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Manager(
-            crate::tui::event::ManagerModal::SkillManager { .. }
-        ))
-    ) {
-        return map_skill_manager_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Manager(
-            crate::tui::event::ManagerModal::MemoryManager { .. }
-        ))
-    ) {
-        return map_memory_manager_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Manager(
-            crate::tui::event::ManagerModal::PermissionsManager { .. }
-        ))
-    ) {
-        return map_permissions_manager_key(key, app);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Wizard(
-            crate::tui::event::WizardModal::MemoryAddWizard { .. }
-        ))
-    ) {
-        return map_memory_add_wizard_key(key, app);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Wizard(
-            crate::tui::event::WizardModal::AgentComposer { .. }
-        ))
-    ) {
-        return map_agent_composer_key(key, app);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Confirm(
-            crate::tui::event::ConfirmModal::AgentDelete { .. }
-        ))
-    ) {
-        return map_agent_delete_confirm_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::ModelPicker { .. }
-        ))
-    ) {
-        return map_model_picker_key(key, app);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::SessionPicker { .. }
-        ))
-    ) {
-        return map_session_picker_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::PlanPicker { .. }
-        ))
-    ) {
-        return map_plan_picker_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::PlanOpenChoice { .. }
-        ))
-    ) {
-        return map_plan_open_choice_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::StartPlanChoice { .. }
-        ))
-    ) {
-        return map_start_plan_choice_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Confirm(
-            crate::tui::event::ConfirmModal::PlanDelete { .. }
-        ))
-    ) {
-        return map_plan_delete_confirm_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Confirm(
-            crate::tui::event::ConfirmModal::SessionDelete { .. }
-        ))
-    ) {
-        return map_session_delete_confirm_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Confirm(
-            crate::tui::event::ConfirmModal::PlanDiscard { .. }
-        ))
-    ) {
-        return map_plan_discard_confirm_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Manager(
-            crate::tui::event::ManagerModal::TaskList { .. }
-        ))
-    ) {
-        return map_task_list_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Manager(
-            crate::tui::event::ManagerModal::PeerList { .. }
-        ))
-    ) {
-        return map_peer_list_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Manager(
-            crate::tui::event::ManagerModal::Doctor { .. }
-        ))
-    ) {
-        return map_doctor_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Detail(
-            crate::tui::event::DetailModal::Refresh { .. }
-        ))
-    ) {
-        return map_refresh_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Detail(
-            crate::tui::event::DetailModal::UsageDashboard { .. }
-        ))
-    ) {
-        return map_usage_dashboard_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Manager(
-            crate::tui::event::ManagerModal::SubtaskList { .. }
-        ))
-    ) {
-        return map_subtask_list_key(key, app);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-            _
-        )))
-    ) {
-        return map_context_modal_key(key, app);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Detail(
-            crate::tui::event::DetailModal::Episodes { .. }
-        ))
-    ) {
-        return map_episodes_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Manager(
-            crate::tui::event::ManagerModal::McpServers { .. }
-        ))
-    ) {
-        return map_mcp_servers_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Manager(
-            crate::tui::event::ManagerModal::SandboxStatus { .. }
-        ))
-    ) {
-        return map_sandbox_modal_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::ThemePicker { .. }
-        ))
-    ) {
-        return map_theme_picker_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::ModePicker { .. }
-        ))
-    ) {
-        return map_mode_picker_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Manager(
-            crate::tui::event::ManagerModal::Settings { .. }
-        ))
-    ) {
-        return map_settings_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Detail(
-            crate::tui::event::DetailModal::BusyCommand { .. }
-        ))
-    ) {
-        return map_busy_command_key(key);
-    }
-
-    if matches!(
-        app.modal,
-        Some(ModalKind::Detail(
-            crate::tui::event::DetailModal::PlanFindingDetail { .. }
-        ))
-    ) {
-        return map_plan_finding_detail_key(key, app);
-    }
-
-    if app.modal.is_some() {
-        return map_generic_modal_key(key, app);
-    }
-
-    map_primary_key(key, app)
 }
 
-/// Primary (non-modal) keymap: global chords, then focus-specific bindings in
-/// priority order. Reached only when no modal is open.
+/// Routes a key to the open modal's mapper. Pickers, confirms and managers are
+/// matched exhaustively so a new variant must choose its bindings; detail and
+/// wizard modals without dedicated keys use [`map_generic_modal_key`].
+fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent {
+    match modal {
+        ModalKind::Detail(detail) => match detail {
+            DetailModal::QuestionPrompt { .. } => map_question_prompt_key(key),
+            DetailModal::ApiKeyPrompt { .. } => map_api_key_prompt_key(key, app),
+            DetailModal::Refresh { .. } => map_refresh_key(key),
+            DetailModal::UsageDashboard { .. } => map_usage_dashboard_key(key),
+            DetailModal::Context(_) => map_context_modal_key(key, app),
+            DetailModal::Episodes { .. } => map_episodes_key(key),
+            DetailModal::BusyCommand { .. } => map_busy_command_key(key),
+            DetailModal::PlanFindingDetail { .. } => map_plan_finding_detail_key(key, app),
+            _ => map_generic_modal_key(key, app),
+        },
+        ModalKind::Picker(picker) => match picker {
+            PickerModal::UnauthorizeProviderPicker { .. } => {
+                map_unauthorize_provider_picker_key(key)
+            }
+            PickerModal::AuthorizeProviderPicker { .. } => map_authorize_provider_picker_key(key),
+            PickerModal::BudgetWarning { .. } => map_budget_warning_key(key),
+            PickerModal::ReviewScopePicker { .. } => map_review_scope_picker_key(key),
+            #[cfg(unix)]
+            PickerModal::RewindPicker { .. } => map_rewind_picker_key(key),
+            PickerModal::ModelPicker { .. } => map_model_picker_key(key, app),
+            PickerModal::SessionPicker { .. } => map_session_picker_key(key),
+            PickerModal::PlanPicker { .. } => map_plan_picker_key(key),
+            PickerModal::PlanOpenChoice { .. } => map_plan_open_choice_key(key),
+            PickerModal::StartPlanChoice { .. } => map_start_plan_choice_key(key),
+            PickerModal::ThemePicker { .. } => map_theme_picker_key(key),
+            PickerModal::ModePicker { .. } => map_mode_picker_key(key),
+        },
+        ModalKind::Confirm(confirm) => match confirm {
+            ConfirmModal::Unauthorize { .. } => map_unauthorize_confirm_key(key),
+            ConfirmModal::ProviderRemove { .. } => map_provider_remove_confirm_key(key),
+            ConfirmModal::AgentDelete { .. } => map_agent_delete_confirm_key(key),
+            ConfirmModal::PlanDelete { .. } => map_plan_delete_confirm_key(key),
+            ConfirmModal::SessionDelete { .. } => map_session_delete_confirm_key(key),
+            ConfirmModal::PlanDiscard { .. } => map_plan_discard_confirm_key(key),
+        },
+        ModalKind::Wizard(wizard) => match wizard {
+            WizardModal::LocalModelWizard { .. } => map_local_model_wizard_key(key, app),
+            WizardModal::MemoryAddWizard { .. } => map_memory_add_wizard_key(key, app),
+            WizardModal::AgentComposer { .. } => map_agent_composer_key(key, app),
+            _ => map_generic_modal_key(key, app),
+        },
+        ModalKind::Manager(manager) => match manager {
+            ManagerModal::AgentBrowser { .. } => map_agent_browser_key(key),
+            ManagerModal::ProviderManager { .. } => map_provider_manager_key(key, app),
+            ManagerModal::ProviderDetail { .. } => map_provider_detail_key(key),
+            ManagerModal::SkillManager { .. } => map_skill_manager_key(key),
+            ManagerModal::MemoryManager { .. } => map_memory_manager_key(key),
+            ManagerModal::PermissionsManager { .. } => map_permissions_manager_key(key, app),
+            ManagerModal::TaskList { .. } => map_task_list_key(key),
+            ManagerModal::PeerList { .. } => map_peer_list_key(key),
+            ManagerModal::Doctor { .. } => map_doctor_key(key),
+            ManagerModal::SubtaskList { .. } => map_subtask_list_key(key, app),
+            ManagerModal::McpServers { .. } => map_mcp_servers_key(key),
+            ManagerModal::SandboxStatus { .. } => map_sandbox_modal_key(key),
+            ManagerModal::Settings { .. } => map_settings_key(key),
+        },
+    }
+}
+
+/// A focus-independent chord, matched before any focus or completion binding.
+/// The same table renders the `/keys` reference, so the two cannot drift.
+#[derive(Debug)]
+pub(crate) struct GlobalChord {
+    codes: &'static [KeyCode],
+    modifiers: KeyModifiers,
+    /// Key label shown in `/keys`.
+    pub(crate) label: &'static str,
+    /// Action description shown in `/keys`.
+    pub(crate) help: &'static str,
+    intent: fn(&AppState) -> KeyIntent,
+}
+
+impl GlobalChord {
+    fn matches(&self, key: &KeyEvent) -> bool {
+        key.modifiers == self.modifiers && self.codes.contains(&key.code)
+    }
+}
+
+/// IDE-safe bindings come first: F1/Ctrl+Shift+P/Alt+Tab are captured by VS
+/// Code, JetBrains, or the OS, so every chord has a plain-terminal alternative
+/// that embedded terminals pass through. Commands live in the `/` composer
+/// popover; `/keys` shows shortcuts.
+pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
+    GlobalChord {
+        codes: &[KeyCode::Char('c'), KeyCode::Char('C')],
+        modifiers: KeyModifiers::CONTROL,
+        label: "Ctrl+C",
+        help: "cancel run; again to exit",
+        intent: |_| KeyIntent::CancelOrQuit,
+    },
+    GlobalChord {
+        codes: &[KeyCode::Char('q')],
+        modifiers: KeyModifiers::CONTROL,
+        label: "Ctrl+Q",
+        help: "quit",
+        intent: |_| KeyIntent::Quit,
+    },
+    GlobalChord {
+        codes: &[KeyCode::Char('i')],
+        modifiers: KeyModifiers::ALT,
+        label: "Alt+I",
+        help: "implement the plan",
+        intent: |_| KeyIntent::Action(AppAction::ImplementPlan),
+    },
+    GlobalChord {
+        codes: &[KeyCode::Char('t'), KeyCode::Char('T')],
+        modifiers: KeyModifiers::ALT,
+        label: "Alt+T",
+        help: "background tasks",
+        intent: |_| KeyIntent::Action(AppAction::OpenTaskList),
+    },
+    GlobalChord {
+        codes: &[KeyCode::Char('s'), KeyCode::Char('S')],
+        modifiers: KeyModifiers::ALT,
+        label: "Alt+S",
+        help: "subagent tasks",
+        intent: |_| KeyIntent::Action(AppAction::OpenSubtaskList),
+    },
+    GlobalChord {
+        codes: &[KeyCode::Char('m'), KeyCode::Char('M')],
+        modifiers: KeyModifiers::ALT,
+        label: "Alt+M",
+        help: "cycle approval level",
+        intent: |_| KeyIntent::Action(AppAction::CycleApprovalLevel),
+    },
+    // Copy mode: release mouse capture so the terminal does native text
+    // selection (and re-enable it). Ctrl (not Alt) so it sends a clean control
+    // byte on every terminal — Alt+letter inserts a diacritic on macOS when
+    // Option isn't Meta. VS Code's Ctrl+G (go-to-line) is editor-scoped, so it
+    // reaches the terminal here. Also on `/select`.
+    GlobalChord {
+        codes: &[KeyCode::Char('g'), KeyCode::Char('G')],
+        modifiers: KeyModifiers::CONTROL,
+        label: "Ctrl+G",
+        help: "copy mode: native terminal selection (or /select)",
+        intent: |_| KeyIntent::Action(AppAction::ToggleMouseCapture),
+    },
+    GlobalChord {
+        codes: &[KeyCode::Char('t')],
+        modifiers: KeyModifiers::CONTROL,
+        label: "Ctrl+T",
+        help: "cycle focus",
+        intent: |app| KeyIntent::Action(AppAction::SetFocus(next_focus(app))),
+    },
+    // Jump the transcript back to the latest message from anywhere — most
+    // importantly while typing in the composer, where plain End/G edit the
+    // draft instead. Pairs with the floating jump-to-latest pill.
+    GlobalChord {
+        codes: &[KeyCode::End],
+        modifiers: KeyModifiers::CONTROL,
+        label: "Ctrl+End",
+        help: "jump to the latest message",
+        intent: |_| KeyIntent::Action(AppAction::ScrollBottom),
+    },
+];
+
+/// Primary (non-modal) keymap. Reached only when no modal is open. Layers are
+/// tried in priority order: global chords, the open completion popover, Esc
+/// steering a queued message, the focused pane, then pane-agnostic scrolling.
 fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
-    match key {
-        KeyEvent {
-            code: KeyCode::Char('c') | KeyCode::Char('C'),
-            modifiers,
-            ..
-        } if modifiers == KeyModifiers::CONTROL => KeyIntent::CancelOrQuit,
-        KeyEvent {
-            code: KeyCode::Char('q'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } => KeyIntent::Quit,
-        // IDE-safe bindings come first: F1/Ctrl+Shift+P/Alt+Tab are
-        // captured by VS Code, JetBrains, or the OS, so every chord has a
-        // plain-terminal alternative that embedded terminals pass through.
-        // Commands live in the `/` composer popover; `/keys` shows shortcuts.
-        KeyEvent {
-            code: KeyCode::Char('i'),
-            modifiers: KeyModifiers::ALT,
-            ..
-        } => KeyIntent::Action(AppAction::ImplementPlan),
-        KeyEvent {
-            code: KeyCode::Char('t') | KeyCode::Char('T'),
-            modifiers: KeyModifiers::ALT,
-            ..
-        } => KeyIntent::Action(AppAction::OpenTaskList),
-        KeyEvent {
-            code: KeyCode::Char('s') | KeyCode::Char('S'),
-            modifiers: KeyModifiers::ALT,
-            ..
-        } => KeyIntent::Action(AppAction::OpenSubtaskList),
-        KeyEvent {
-            code: KeyCode::Char('m') | KeyCode::Char('M'),
-            modifiers: KeyModifiers::ALT,
-            ..
-        } => KeyIntent::Action(AppAction::CycleApprovalLevel),
-        // Copy mode: release mouse capture so the terminal does native text
-        // selection (and re-enable it). Ctrl (not Alt) so it sends a clean
-        // control byte on every terminal — Alt+letter inserts a diacritic on
-        // macOS when Option isn't Meta. VS Code's Ctrl+G (go-to-line) is
-        // editor-scoped, so it reaches the terminal here. Also on `/select`.
-        KeyEvent {
-            code: KeyCode::Char('g') | KeyCode::Char('G'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } => KeyIntent::Action(AppAction::ToggleMouseCapture),
-        KeyEvent {
-            code: KeyCode::Char('t'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } => KeyIntent::Action(AppAction::SetFocus(next_focus(app))),
-        // Jump the transcript back to the latest message from anywhere — most
-        // importantly while typing in the composer, where plain End/G edit the
-        // draft instead. Pairs with the floating jump-to-latest pill.
-        KeyEvent {
-            code: KeyCode::End,
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } => KeyIntent::Action(AppAction::ScrollBottom),
-        // Completion popover navigation while it is open.
+    if let Some(chord) = GLOBAL_CHORDS.iter().find(|chord| chord.matches(&key)) {
+        return (chord.intent)(app);
+    }
+    if matches!(app.focus, Focus::Input)
+        && completion_open(app)
+        && let Some(intent) = map_completion_popover_key(key, app)
+    {
+        return intent;
+    }
+    if key.code == KeyCode::Esc
+        && matches!(app.task_state, TaskState::Running)
+        && app.last_queued_input().is_some()
+    {
+        return KeyIntent::Steer;
+    }
+    let focused = match app.focus {
+        Focus::Input => map_input_key(key, app),
+        Focus::Transcript => map_transcript_key(key, app),
+        Focus::Todo => map_todo_key(key, app),
+        Focus::Plan => map_plan_key(key, app),
+        Focus::Modal => None,
+    };
+    focused.unwrap_or_else(|| map_unfocused_key(key, app))
+}
+
+/// Navigation and acceptance while the composer's completion popover is open.
+fn map_completion_popover_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
+    let intent = match key {
         KeyEvent {
             code: KeyCode::Up,
             modifiers: KeyModifiers::NONE,
             ..
-        } if matches!(app.focus, Focus::Input) && completion_open(app) => {
-            KeyIntent::Action(AppAction::CompletionMove(-1))
-        }
+        } => KeyIntent::Action(AppAction::CompletionMove(-1)),
         KeyEvent {
             code: KeyCode::Down,
             modifiers: KeyModifiers::NONE,
             ..
-        } if matches!(app.focus, Focus::Input) && completion_open(app) => {
-            KeyIntent::Action(AppAction::CompletionMove(1))
-        }
+        } => KeyIntent::Action(AppAction::CompletionMove(1)),
         KeyEvent {
             code: KeyCode::PageUp,
             modifiers: KeyModifiers::NONE,
             ..
-        } if matches!(app.focus, Focus::Input) && completion_open(app) => {
-            KeyIntent::Action(AppAction::CompletionMove(-COMPLETION_PAGE_SIZE))
-        }
+        } => KeyIntent::Action(AppAction::CompletionMove(-COMPLETION_PAGE_SIZE)),
         KeyEvent {
             code: KeyCode::PageDown,
             modifiers: KeyModifiers::NONE,
             ..
-        } if matches!(app.focus, Focus::Input) && completion_open(app) => {
-            KeyIntent::Action(AppAction::CompletionMove(COMPLETION_PAGE_SIZE))
-        }
+        } => KeyIntent::Action(AppAction::CompletionMove(COMPLETION_PAGE_SIZE)),
         KeyEvent {
             code: KeyCode::Esc, ..
-        } if matches!(app.focus, Focus::Input) && completion_open(app) => {
-            KeyIntent::Action(AppAction::CompletionDismiss)
-        }
-        KeyEvent {
-            code: KeyCode::Esc, ..
-        } if matches!(app.task_state, crate::tui::event::TaskState::Running)
-            && app.last_queued_input().is_some() =>
-        {
-            KeyIntent::Steer
-        }
-        // Esc progressively clears: selection first, then the draft.
-        KeyEvent {
-            code: KeyCode::Esc, ..
-        } if matches!(app.focus, Focus::Input) => {
-            if app.composer.has_selection() {
-                KeyIntent::Action(AppAction::ClearSelection)
-            } else if !app.input().is_empty() {
-                KeyIntent::Action(AppAction::ClearInput)
-            } else {
-                KeyIntent::Noop
-            }
-        }
-        KeyEvent {
-            code: KeyCode::Esc, ..
-        } if matches!(app.focus, Focus::Transcript)
-            && matches!(app.view, View::Agent)
-            && app.active_group_tool_selection.is_some() =>
-        {
-            KeyIntent::Action(AppAction::ClearExecutionGroupSelection)
-        }
-        KeyEvent {
-            code: KeyCode::Char('d') | KeyCode::Char('D'),
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Transcript)
-            && matches!(app.view, View::Agent)
-            && app
-                .selected_execution_group_tool()
-                .and_then(|activity| activity.diff.as_ref())
-                .is_some() =>
-        {
-            KeyIntent::Action(AppAction::OpenSelectedExecutionGroupDiff)
-        }
-        KeyEvent {
-            code: KeyCode::Enter,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Transcript)
-            && matches!(app.view, View::Agent)
-            && app.active_group_tool_selection.is_some() =>
-        {
-            KeyIntent::Action(AppAction::OpenSelectedExecutionGroupTool)
-        }
-        KeyEvent {
-            code: KeyCode::Up,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Transcript)
-            && matches!(app.view, View::Agent)
-            && app.active_group_tool_selection.is_some() =>
-        {
-            KeyIntent::Action(AppAction::ExecutionGroupMoveSelection { delta: -1 })
-        }
-        KeyEvent {
-            code: KeyCode::Down,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Transcript)
-            && matches!(app.view, View::Agent)
-            && app.active_group_tool_selection.is_some() =>
-        {
-            KeyIntent::Action(AppAction::ExecutionGroupMoveSelection { delta: 1 })
-        }
-        KeyEvent {
-            code: KeyCode::Esc, ..
-        } if matches!(app.focus, Focus::Transcript) && app.transcript_selection.is_some() => {
-            KeyIntent::Action(AppAction::ClearSelection)
-        }
-        KeyEvent {
-            code: KeyCode::Esc, ..
-        } if matches!(app.focus, Focus::Transcript | Focus::Todo | Focus::Plan) => {
-            KeyIntent::Action(AppAction::SetFocus(Focus::Input))
-        }
-        KeyEvent {
-            code: KeyCode::Esc, ..
-        } if matches!(app.focus, Focus::Transcript) && app.transcript_focus.is_some() => {
-            KeyIntent::Action(AppAction::ClearTranscriptFocus)
-        }
+        } => KeyIntent::Action(AppAction::CompletionDismiss),
         KeyEvent {
             code: KeyCode::Tab, ..
-        } if matches!(app.focus, Focus::Input) && completion_open(app) => {
+        } => {
             if app.completion.active
                 && let Some(action) = current_completion_action(app.input(), app)
             {
                 if current_completion_is_command(app)
                     && let AppAction::CompleteInputTo(replacement) = action
                 {
-                    return KeyIntent::Action(AppAction::CompleteInputTo(command_tab_replacement(
-                        &replacement,
+                    return Some(KeyIntent::Action(AppAction::CompleteInputTo(
+                        command_tab_replacement(&replacement),
                     )));
                 }
-                return KeyIntent::Action(action);
+                return Some(KeyIntent::Action(action));
             }
             if app.input().starts_with('/') {
-                if let Some(replacement) = complete_command_arg_from_state(app.input(), app) {
-                    return KeyIntent::Action(AppAction::CompleteInputTo(replacement));
-                }
-                if let Some(replacement) = crate::commands::complete_command(app.input())
-                    && replacement != app.input()
-                {
-                    return KeyIntent::Action(AppAction::CompleteInputTo(replacement));
-                }
+                return Some(complete_slash_command(app));
             }
             KeyIntent::Noop
         }
-        KeyEvent {
-            code: KeyCode::Tab, ..
-        } if matches!(app.focus, Focus::Input) && app.input().starts_with('/') => {
-            if let Some(replacement) = complete_command_arg_from_state(app.input(), app) {
-                return KeyIntent::Action(AppAction::CompleteInputTo(replacement));
-            }
-            if let Some(replacement) = crate::commands::complete_command(app.input())
-                && replacement != app.input()
-            {
-                return KeyIntent::Action(AppAction::CompleteInputTo(replacement));
-            }
-            KeyIntent::Noop
-        }
-        KeyEvent {
-            code: KeyCode::Tab, ..
-        } => KeyIntent::Action(AppAction::SetFocus(next_focus(app))),
-        KeyEvent {
-            code: KeyCode::BackTab,
-            ..
-        } => KeyIntent::Action(AppAction::ToggleView),
-        // Word-wise editing. These must precede the plain movement arms,
-        // which match any modifier combination.
-        KeyEvent {
-            code: KeyCode::Char('w'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::DeleteWordBack),
-        KeyEvent {
-            code: KeyCode::Char('u'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::DeleteToLineStart),
-        KeyEvent {
-            code: KeyCode::Char('k'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::DeleteToLineEnd),
-        // Ctrl+V pastes an image from the clipboard (falling back to text) —
-        // bracketed paste only carries text, so image paste needs an explicit
-        // key. Terminals that swallow Ctrl+V into a bracketed paste still reach
-        // the text path via Event::Paste.
-        KeyEvent {
-            code: KeyCode::Char('v'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::PasteFromClipboard),
-        KeyEvent {
-            code: KeyCode::Backspace,
-            modifiers,
-            ..
-        } if matches!(app.focus, Focus::Input)
-            && (modifiers.contains(KeyModifiers::CONTROL)
-                || modifiers.contains(KeyModifiers::ALT)) =>
-        {
-            KeyIntent::Action(AppAction::DeleteWordBack)
-        }
-        KeyEvent {
-            code: KeyCode::Left,
-            modifiers,
-            ..
-        } if matches!(app.focus, Focus::Input)
-            && (modifiers.contains(KeyModifiers::CONTROL)
-                || modifiers.contains(KeyModifiers::ALT)) =>
-        {
-            KeyIntent::Action(AppAction::CursorWordLeft)
-        }
-        KeyEvent {
-            code: KeyCode::Right,
-            modifiers,
-            ..
-        } if matches!(app.focus, Focus::Input)
-            && (modifiers.contains(KeyModifiers::CONTROL)
-                || modifiers.contains(KeyModifiers::ALT)) =>
-        {
-            KeyIntent::Action(AppAction::CursorWordRight)
-        }
-        // History navigation. Alt+Up/Down are the IDE-safe primary (VS Code
-        // captures Ctrl+P for quick-open); Ctrl+P/N remain below for plain
-        // terminals. Must precede the plain Up/Down arms.
-        KeyEvent {
-            code: KeyCode::Up,
-            modifiers: KeyModifiers::ALT,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::HistoryPrev),
-        KeyEvent {
-            code: KeyCode::Down,
-            modifiers: KeyModifiers::ALT,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::HistoryNext),
-        // Shift-extended selection. These must also precede the plain
-        // movement arms or they are unreachable.
-        KeyEvent {
-            code: KeyCode::Left,
-            modifiers: KeyModifiers::SHIFT,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::ExtendCursorLeft),
-        KeyEvent {
-            code: KeyCode::Right,
-            modifiers: KeyModifiers::SHIFT,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::ExtendCursorRight),
-        KeyEvent {
-            code: KeyCode::Up,
-            modifiers: KeyModifiers::SHIFT,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::ExtendCursorUp),
-        KeyEvent {
-            code: KeyCode::Down,
-            modifiers: KeyModifiers::SHIFT,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::ExtendCursorDown),
-        KeyEvent {
-            code: KeyCode::Home,
-            modifiers: KeyModifiers::SHIFT,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::ExtendCursorStart),
-        KeyEvent {
-            code: KeyCode::End,
-            modifiers: KeyModifiers::SHIFT,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::ExtendCursorEnd),
-        KeyEvent {
-            code: KeyCode::Backspace,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::Backspace),
-        KeyEvent {
-            code: KeyCode::Delete,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::DeleteForward),
-        KeyEvent {
-            code: KeyCode::Delete,
-            ..
-        } if matches!(app.focus, Focus::Transcript) => {
-            KeyIntent::Action(AppAction::CancelFocusedQueuedInput)
-        }
-        KeyEvent {
-            code: KeyCode::Left,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::CursorLeft),
-        KeyEvent {
-            code: KeyCode::Right,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::CursorRight),
-        KeyEvent {
-            code: KeyCode::Up, ..
-        } if matches!(app.focus, Focus::Input)
-            && app.input().is_empty()
-            && app.first_queued_input().is_some() =>
-        {
-            KeyIntent::Action(AppAction::WithdrawQueuedInput)
-        }
-        KeyEvent {
-            code: KeyCode::Up, ..
-        } if matches!(app.focus, Focus::Input) && app.composer.history_cursor.is_some() => {
-            KeyIntent::Action(AppAction::HistoryPrev)
-        }
-        KeyEvent {
-            code: KeyCode::Up, ..
-        } if matches!(app.focus, Focus::Input) && app.input().is_empty() => {
-            KeyIntent::Action(AppAction::HistoryPrev)
-        }
-        KeyEvent {
-            code: KeyCode::Up, ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::CursorUp),
-        KeyEvent {
-            code: KeyCode::Down,
-            ..
-        } if matches!(app.focus, Focus::Input) && app.composer.history_cursor.is_some() => {
-            KeyIntent::Action(AppAction::HistoryNext)
-        }
-        KeyEvent {
-            code: KeyCode::Down,
-            ..
-        } if matches!(app.focus, Focus::Input) && app.input().is_empty() => {
-            KeyIntent::Action(AppAction::HistoryNext)
-        }
-        KeyEvent {
-            code: KeyCode::Down,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::CursorDown),
-        KeyEvent {
-            code: KeyCode::Home,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::CursorStart),
-        KeyEvent {
-            code: KeyCode::End,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::CursorEnd),
-        // PageUp/PageDown in the composer scroll the body when it overflows.
-        // The run loop's clamp path resolves the page delta using the live
-        // body height, so the keymap can stay layout-agnostic.
-        KeyEvent {
-            code: KeyCode::PageUp,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::ComposerPage(-1)),
-        KeyEvent {
-            code: KeyCode::PageDown,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::ComposerPage(1)),
-        // Shift+PageUp/PageDown: scroll AND extend the text selection by one
-        // page worth of chars (VS Code/JetBrains convention).
-        KeyEvent {
-            code: KeyCode::PageUp,
-            modifiers: KeyModifiers::SHIFT,
-            ..
-        } if matches!(app.focus, Focus::Input) => {
-            KeyIntent::Action(AppAction::ExtendComposerByPage(-1))
-        }
-        KeyEvent {
-            code: KeyCode::PageDown,
-            modifiers: KeyModifiers::SHIFT,
-            ..
-        } if matches!(app.focus, Focus::Input) => {
-            KeyIntent::Action(AppAction::ExtendComposerByPage(1))
-        }
-        // Ctrl+Home: explicit scroll-to-top of the composer overflow. Plain
-        // Home/End keep moving the caret. The clamp path pins
-        // the offset to the valid range. (Ctrl+End is a global jump-to-latest
-        // for the transcript — handled above — so the composer no longer
-        // claims it.)
-        KeyEvent {
-            code: KeyCode::Home,
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } if matches!(app.focus, Focus::Input) => {
-            KeyIntent::Action(AppAction::SetComposerScroll(0))
-        }
-        KeyEvent {
-            code: KeyCode::Char('p'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::HistoryPrev),
-        KeyEvent {
-            code: KeyCode::Char('n'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::HistoryNext),
-        KeyEvent {
-            code: KeyCode::Char('b'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::CursorLeft),
-        KeyEvent {
-            code: KeyCode::Char('f'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::CursorRight),
-        KeyEvent {
-            code: KeyCode::Char('e'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::CursorEnd),
-        KeyEvent {
-            code: KeyCode::Char('d'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::DeleteForward),
-        KeyEvent {
-            code: KeyCode::Char('a'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::ComposerSelectAll),
-        KeyEvent {
-            code: KeyCode::Char('z' | 'Z'),
-            modifiers,
-            ..
-        } if matches!(app.focus, Focus::Input)
-            && modifiers.contains(KeyModifiers::CONTROL)
-            && modifiers.contains(KeyModifiers::SHIFT) =>
-        {
-            KeyIntent::Action(AppAction::ComposerRedo)
-        }
-        KeyEvent {
-            code: KeyCode::Char('z'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::ComposerUndo),
-        KeyEvent {
-            code: KeyCode::Char('y'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::ComposerRedo),
-        // Transcript selection extension (must precede plain scroll arms).
-        KeyEvent {
-            code: KeyCode::Up,
-            modifiers: KeyModifiers::SHIFT,
-            ..
-        } if matches!(app.focus, Focus::Transcript) => {
-            KeyIntent::Action(AppAction::ExtendTranscriptCursor(-1))
-        }
-        KeyEvent {
-            code: KeyCode::Down,
-            modifiers: KeyModifiers::SHIFT,
-            ..
-        } if matches!(app.focus, Focus::Transcript) => {
-            KeyIntent::Action(AppAction::ExtendTranscriptCursor(1))
-        }
-        KeyEvent {
-            code: KeyCode::Home,
-            modifiers: KeyModifiers::SHIFT,
-            ..
-        } if matches!(app.focus, Focus::Transcript) => {
-            KeyIntent::Action(AppAction::ExtendTranscriptCursor(i16::MIN))
-        }
-        KeyEvent {
-            code: KeyCode::End,
-            modifiers: KeyModifiers::SHIFT,
-            ..
-        } if matches!(app.focus, Focus::Transcript) => {
-            KeyIntent::Action(AppAction::ExtendTranscriptCursor(i16::MAX))
-        }
-        KeyEvent {
-            code: KeyCode::Char('a'),
-            modifiers: KeyModifiers::CONTROL,
-            ..
-        } if matches!(app.focus, Focus::Transcript) => {
-            KeyIntent::Action(AppAction::TranscriptSelectAll)
-        }
-        KeyEvent {
-            code: KeyCode::Up,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Todo) => KeyIntent::Action(AppAction::ScrollSidebar(-1)),
-        KeyEvent {
-            code: KeyCode::Down,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Todo) => KeyIntent::Action(AppAction::ScrollSidebar(1)),
-        KeyEvent {
-            code: KeyCode::PageUp,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Todo) => KeyIntent::Action(AppAction::ScrollSidebar(-8)),
-        KeyEvent {
-            code: KeyCode::PageDown,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Todo) => KeyIntent::Action(AppAction::ScrollSidebar(8)),
-        KeyEvent {
-            code: KeyCode::Home,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Todo) => KeyIntent::Action(AppAction::SetSidebarScroll(0)),
-        KeyEvent {
-            code: KeyCode::End,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Todo) => {
-            KeyIntent::Action(AppAction::SetSidebarScroll(u16::MAX))
-        }
-        // Left/Right browse plan phases in the todo card. Only bound for a
-        // multi-phase plan, so flat/single-phase/no-plan cases fall through.
-        KeyEvent {
-            code: KeyCode::Left,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Todo) && app.plan.phases.len() >= 2 => {
-            KeyIntent::Action(AppAction::MoveTodoPhase(-1))
-        }
-        KeyEvent {
-            code: KeyCode::Right,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Todo) && app.plan.phases.len() >= 2 => {
-            KeyIntent::Action(AppAction::MoveTodoPhase(1))
-        }
-        // Agent transcript block navigation. In Plan view, transcript focus is
-        // plain chat scrolling; block navigation stays in the full Agent view.
-        KeyEvent {
-            code: KeyCode::Up,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Transcript) && matches!(app.view, View::Agent) => {
-            KeyIntent::Action(AppAction::MoveTranscriptFocus(-1))
-        }
-        KeyEvent {
-            code: KeyCode::Down,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Transcript) && matches!(app.view, View::Agent) => {
-            KeyIntent::Action(AppAction::MoveTranscriptFocus(1))
-        }
-        KeyEvent {
-            code: KeyCode::Home,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Transcript) && matches!(app.view, View::Agent) => {
-            KeyIntent::Action(AppAction::FocusTranscriptFirst)
-        }
-        KeyEvent {
-            code: KeyCode::End,
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if matches!(app.focus, Focus::Transcript) && matches!(app.view, View::Agent) => {
-            KeyIntent::Action(AppAction::FocusTranscriptLast)
-        }
-        // Outside the input, scrolling drives the plan canvas in the plan
-        // view (the main reading surface there) and the transcript otherwise.
-        KeyEvent {
-            code: KeyCode::Up, ..
-        } => KeyIntent::Action(scroll_action(app, -1)),
-        KeyEvent {
-            code: KeyCode::Down,
-            ..
-        } => KeyIntent::Action(scroll_action(app, 1)),
-        KeyEvent {
-            code: KeyCode::PageUp,
-            ..
-        } => KeyIntent::Action(scroll_action(app, -8)),
-        KeyEvent {
-            code: KeyCode::PageDown,
-            ..
-        } => KeyIntent::Action(scroll_action(app, 8)),
-        KeyEvent {
-            code: KeyCode::Home,
-            ..
-        }
-        | KeyEvent {
-            code: KeyCode::Char('g'),
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if !matches!(app.focus, Focus::Input) => {
-            if matches!(app.view, View::Plan) && matches!(app.focus, Focus::Plan) {
-                KeyIntent::Action(AppAction::SetPlanScroll(0))
-            } else {
-                KeyIntent::Action(AppAction::ScrollTop)
-            }
-        }
-        KeyEvent {
-            code: KeyCode::End, ..
-        }
-        | KeyEvent {
-            code: KeyCode::Char('G'),
-            ..
-        } if !matches!(app.focus, Focus::Input) => {
-            if matches!(app.view, View::Plan) && matches!(app.focus, Focus::Plan) {
-                // Clamped against the canvas height at draw time.
-                KeyIntent::Action(AppAction::SetPlanScroll(u16::MAX))
-            } else {
-                KeyIntent::Action(AppAction::ScrollBottom)
-            }
-        }
-        KeyEvent {
-            code: KeyCode::Char(ch @ '1'..='2'),
-            modifiers: KeyModifiers::NONE,
-            ..
-        } if !matches!(app.focus, Focus::Input) => {
-            KeyIntent::Action(AppAction::SetView(view_for_digit(ch)))
-        }
-        KeyEvent {
-            code: KeyCode::Enter,
-            modifiers: KeyModifiers::ALT,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::InsertNewline),
-        KeyEvent {
-            code: KeyCode::Enter,
-            modifiers: KeyModifiers::SHIFT,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Action(AppAction::InsertNewline),
         // Enter accepts the highlighted completion when it would change the
         // input (IDE-style picking); once the input matches, Enter submits.
         KeyEvent {
             code: KeyCode::Enter,
             modifiers: KeyModifiers::NONE,
             ..
-        } if matches!(app.focus, Focus::Input) && completion_open(app) => {
+        } => {
             if input_is_model_shortcut_command(app.input()) {
-                return KeyIntent::Submit;
+                return Some(KeyIntent::Submit);
             }
             // A fully-typed command name submits as typed, even when the
             // completion highlight drifted onto a description match while
@@ -1131,7 +319,7 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
             // many command descriptions). Same "once the input matches,
             // Enter submits" rule the arms below apply.
             if crate::commands::command_description(app.input().trim()).is_some() {
-                return KeyIntent::Submit;
+                return Some(KeyIntent::Submit);
             }
             match current_completion_action(app.input(), app) {
                 Some(replacement) if current_completion_is_command(app) => {
@@ -1162,60 +350,513 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
                 _ => KeyIntent::Submit,
             }
         }
+        _ => return None,
+    };
+    Some(intent)
+}
+
+/// Tab on a `/…` draft: complete the argument, else the command name.
+fn complete_slash_command(app: &AppState) -> KeyIntent {
+    if let Some(replacement) = complete_command_arg_from_state(app.input(), app) {
+        return KeyIntent::Action(AppAction::CompleteInputTo(replacement));
+    }
+    if let Some(replacement) = crate::commands::complete_command(app.input())
+        && replacement != app.input()
+    {
+        return KeyIntent::Action(AppAction::CompleteInputTo(replacement));
+    }
+    KeyIntent::Noop
+}
+
+/// Composer editing. Arm order matters: modified arrows and word-wise edits
+/// precede the plain movement arms, which match any modifier combination.
+fn map_input_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
+    let action = match key {
+        // Esc progressively clears: selection first, then the draft.
         KeyEvent {
-            code: KeyCode::Enter,
-            ..
-        } if matches!(app.focus, Focus::Input) => KeyIntent::Submit,
-        KeyEvent {
-            code: KeyCode::Enter,
-            ..
-        } if matches!(app.focus, Focus::Todo) => KeyIntent::Noop,
-        // In the plan pane, Enter opens the findings detail modal (which then
-        // navigates findings and jumps to evidence in-modal). No-op with none.
-        KeyEvent {
-            code: KeyCode::Enter,
-            ..
-        } if matches!(app.focus, Focus::Plan) => {
-            if app.plan.findings.is_empty() {
-                KeyIntent::Noop
+            code: KeyCode::Esc, ..
+        } => {
+            return Some(if app.composer.has_selection() {
+                KeyIntent::Action(AppAction::ClearSelection)
+            } else if !app.input().is_empty() {
+                KeyIntent::Action(AppAction::ClearInput)
             } else {
-                KeyIntent::Action(AppAction::OpenPlanFindings)
+                KeyIntent::Noop
+            });
+        }
+        KeyEvent {
+            code: KeyCode::Tab, ..
+        } if app.input().starts_with('/') => return Some(complete_slash_command(app)),
+        // Word-wise editing.
+        KeyEvent {
+            code: KeyCode::Char('w'),
+            modifiers: KeyModifiers::CONTROL,
+            ..
+        } => AppAction::DeleteWordBack,
+        KeyEvent {
+            code: KeyCode::Char('u'),
+            modifiers: KeyModifiers::CONTROL,
+            ..
+        } => AppAction::DeleteToLineStart,
+        KeyEvent {
+            code: KeyCode::Char('k'),
+            modifiers: KeyModifiers::CONTROL,
+            ..
+        } => AppAction::DeleteToLineEnd,
+        // Ctrl+V pastes an image from the clipboard (falling back to text) —
+        // bracketed paste only carries text, so image paste needs an explicit
+        // key. Terminals that swallow Ctrl+V into a bracketed paste still reach
+        // the text path via Event::Paste.
+        KeyEvent {
+            code: KeyCode::Char('v'),
+            modifiers: KeyModifiers::CONTROL,
+            ..
+        } => AppAction::PasteFromClipboard,
+        KeyEvent {
+            code: KeyCode::Backspace,
+            modifiers,
+            ..
+        } if word_modifier(modifiers) => AppAction::DeleteWordBack,
+        KeyEvent {
+            code: KeyCode::Left,
+            modifiers,
+            ..
+        } if word_modifier(modifiers) => AppAction::CursorWordLeft,
+        KeyEvent {
+            code: KeyCode::Right,
+            modifiers,
+            ..
+        } if word_modifier(modifiers) => AppAction::CursorWordRight,
+        // History navigation. Alt+Up/Down are the IDE-safe primary (VS Code
+        // captures Ctrl+P for quick-open); Ctrl+P/N remain below for plain
+        // terminals.
+        KeyEvent {
+            code: KeyCode::Up,
+            modifiers: KeyModifiers::ALT,
+            ..
+        } => AppAction::HistoryPrev,
+        KeyEvent {
+            code: KeyCode::Down,
+            modifiers: KeyModifiers::ALT,
+            ..
+        } => AppAction::HistoryNext,
+        // Shift-extended selection.
+        KeyEvent {
+            code,
+            modifiers: KeyModifiers::SHIFT,
+            ..
+        } if matches!(
+            code,
+            KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Home
+                | KeyCode::End
+        ) =>
+        {
+            match code {
+                KeyCode::Left => AppAction::ExtendCursorLeft,
+                KeyCode::Right => AppAction::ExtendCursorRight,
+                KeyCode::Up => AppAction::ExtendCursorUp,
+                KeyCode::Down => AppAction::ExtendCursorDown,
+                KeyCode::Home => AppAction::ExtendCursorStart,
+                _ => AppAction::ExtendCursorEnd,
             }
         }
         KeyEvent {
-            code: KeyCode::Enter,
+            code: KeyCode::Backspace,
             ..
-        } if matches!(app.focus, Focus::Transcript) && matches!(app.view, View::Agent) => {
-            if app.transcript_focus.is_some() {
-                KeyIntent::Action(AppAction::OpenFocusedDetail)
+        } => AppAction::Backspace,
+        KeyEvent {
+            code: KeyCode::Delete,
+            ..
+        } => AppAction::DeleteForward,
+        KeyEvent {
+            code: KeyCode::Left,
+            ..
+        } => AppAction::CursorLeft,
+        KeyEvent {
+            code: KeyCode::Right,
+            ..
+        } => AppAction::CursorRight,
+        KeyEvent {
+            code: KeyCode::Up, ..
+        } => {
+            if app.input().is_empty() && app.first_queued_input().is_some() {
+                AppAction::WithdrawQueuedInput
+            } else if app.composer.history_cursor.is_some() || app.input().is_empty() {
+                AppAction::HistoryPrev
             } else {
-                KeyIntent::Noop
+                AppAction::CursorUp
             }
         }
         KeyEvent {
+            code: KeyCode::Down,
+            ..
+        } => {
+            if app.composer.history_cursor.is_some() || app.input().is_empty() {
+                AppAction::HistoryNext
+            } else {
+                AppAction::CursorDown
+            }
+        }
+        KeyEvent {
+            code: KeyCode::Home,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } => AppAction::CursorStart,
+        KeyEvent {
+            code: KeyCode::End,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } => AppAction::CursorEnd,
+        // PageUp/PageDown in the composer scroll the body when it overflows.
+        // The run loop's clamp path resolves the page delta using the live
+        // body height, so the keymap can stay layout-agnostic.
+        KeyEvent {
+            code: KeyCode::PageUp,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } => AppAction::ComposerPage(-1),
+        KeyEvent {
+            code: KeyCode::PageDown,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } => AppAction::ComposerPage(1),
+        // Shift+PageUp/PageDown: scroll AND extend the text selection by one
+        // page worth of chars (VS Code/JetBrains convention).
+        KeyEvent {
+            code: KeyCode::PageUp,
+            modifiers: KeyModifiers::SHIFT,
+            ..
+        } => AppAction::ExtendComposerByPage(-1),
+        KeyEvent {
+            code: KeyCode::PageDown,
+            modifiers: KeyModifiers::SHIFT,
+            ..
+        } => AppAction::ExtendComposerByPage(1),
+        // Ctrl+Home: explicit scroll-to-top of the composer overflow. Plain
+        // Home/End keep moving the caret. The clamp path pins the offset to
+        // the valid range. (Ctrl+End is the global jump-to-latest.)
+        KeyEvent {
+            code: KeyCode::Home,
+            modifiers: KeyModifiers::CONTROL,
+            ..
+        } => AppAction::SetComposerScroll(0),
+        KeyEvent {
+            code: KeyCode::Char(ch),
+            modifiers: KeyModifiers::CONTROL,
+            ..
+        } if matches!(ch, 'p' | 'n' | 'b' | 'f' | 'e' | 'd' | 'a') => match ch {
+            'p' => AppAction::HistoryPrev,
+            'n' => AppAction::HistoryNext,
+            'b' => AppAction::CursorLeft,
+            'f' => AppAction::CursorRight,
+            'e' => AppAction::CursorEnd,
+            'd' => AppAction::DeleteForward,
+            _ => AppAction::ComposerSelectAll,
+        },
+        KeyEvent {
+            code: KeyCode::Char('z' | 'Z'),
+            modifiers,
+            ..
+        } if modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT) => {
+            AppAction::ComposerRedo
+        }
+        KeyEvent {
+            code: KeyCode::Char('z'),
+            modifiers: KeyModifiers::CONTROL,
+            ..
+        } => AppAction::ComposerUndo,
+        KeyEvent {
+            code: KeyCode::Char('y'),
+            modifiers: KeyModifiers::CONTROL,
+            ..
+        } => AppAction::ComposerRedo,
+        KeyEvent {
+            code: KeyCode::Enter,
+            modifiers: KeyModifiers::ALT | KeyModifiers::SHIFT,
+            ..
+        } => AppAction::InsertNewline,
+        KeyEvent {
             code: KeyCode::Enter,
             ..
-        } if matches!(app.focus, Focus::Transcript) => app
-            .latest_tool_id()
-            .map(AppAction::OpenToolDetail)
-            .map(KeyIntent::Action)
-            .unwrap_or(KeyIntent::Noop),
+        } => return Some(KeyIntent::Submit),
         KeyEvent {
             code: KeyCode::Char(ch),
             modifiers,
             ..
-        } if matches!(app.focus, Focus::Input)
-            && !ch.is_control()
+        } if !ch.is_control()
             && !modifiers.contains(KeyModifiers::SUPER)
             // Ctrl+Alt is how crossterm reports AltGr on some layouts, so it
             // must remain text input. Ctrl-only combinations are shortcuts.
             && (modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
                 == modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::ALT)) =>
         {
-            KeyIntent::Insert(ch)
+            return Some(KeyIntent::Insert(ch));
         }
-        _ => KeyIntent::Noop,
+        _ => return None,
+    };
+    Some(KeyIntent::Action(action))
+}
+
+/// Ctrl or Alt held: the word-wise variant of an edit or movement key.
+fn word_modifier(modifiers: KeyModifiers) -> bool {
+    modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
+/// Transcript pane. In the Agent view the arrows move a block focus (or the
+/// selection inside an expanded execution group); in the Plan view the
+/// transcript is plain chat scrolling, left to [`map_unfocused_key`].
+fn map_transcript_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
+    let agent_view = matches!(app.view, View::Agent);
+    let group_selection = agent_view && app.active_group_tool_selection.is_some();
+    let action = match key {
+        KeyEvent {
+            code: KeyCode::Esc, ..
+        } if group_selection => AppAction::ClearExecutionGroupSelection,
+        KeyEvent {
+            code: KeyCode::Char('d') | KeyCode::Char('D'),
+            modifiers: KeyModifiers::NONE,
+            ..
+        } if agent_view
+            && app
+                .selected_execution_group_tool()
+                .and_then(|activity| activity.diff.as_ref())
+                .is_some() =>
+        {
+            AppAction::OpenSelectedExecutionGroupDiff
+        }
+        KeyEvent {
+            code: KeyCode::Enter,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } if group_selection => AppAction::OpenSelectedExecutionGroupTool,
+        KeyEvent {
+            code: KeyCode::Up,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } if group_selection => AppAction::ExecutionGroupMoveSelection { delta: -1 },
+        KeyEvent {
+            code: KeyCode::Down,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } if group_selection => AppAction::ExecutionGroupMoveSelection { delta: 1 },
+        KeyEvent {
+            code: KeyCode::Esc, ..
+        } if app.transcript_selection.is_some() => AppAction::ClearSelection,
+        KeyEvent {
+            code: KeyCode::Esc, ..
+        } => AppAction::SetFocus(Focus::Input),
+        KeyEvent {
+            code: KeyCode::Delete,
+            ..
+        } => AppAction::CancelFocusedQueuedInput,
+        // Selection extension (must precede the plain scroll arms).
+        KeyEvent {
+            code: KeyCode::Up,
+            modifiers: KeyModifiers::SHIFT,
+            ..
+        } => AppAction::ExtendTranscriptCursor(-1),
+        KeyEvent {
+            code: KeyCode::Down,
+            modifiers: KeyModifiers::SHIFT,
+            ..
+        } => AppAction::ExtendTranscriptCursor(1),
+        KeyEvent {
+            code: KeyCode::Home,
+            modifiers: KeyModifiers::SHIFT,
+            ..
+        } => AppAction::ExtendTranscriptCursor(i16::MIN),
+        KeyEvent {
+            code: KeyCode::End,
+            modifiers: KeyModifiers::SHIFT,
+            ..
+        } => AppAction::ExtendTranscriptCursor(i16::MAX),
+        KeyEvent {
+            code: KeyCode::Char('a'),
+            modifiers: KeyModifiers::CONTROL,
+            ..
+        } => AppAction::TranscriptSelectAll,
+        KeyEvent {
+            code: KeyCode::Up,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } if agent_view => AppAction::MoveTranscriptFocus(-1),
+        KeyEvent {
+            code: KeyCode::Down,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } if agent_view => AppAction::MoveTranscriptFocus(1),
+        KeyEvent {
+            code: KeyCode::Home,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } if agent_view => AppAction::FocusTranscriptFirst,
+        KeyEvent {
+            code: KeyCode::End,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } if agent_view => AppAction::FocusTranscriptLast,
+        KeyEvent {
+            code: KeyCode::Enter,
+            ..
+        } if agent_view => {
+            return Some(if app.transcript_focus.is_some() {
+                KeyIntent::Action(AppAction::OpenFocusedDetail)
+            } else {
+                KeyIntent::Noop
+            });
+        }
+        KeyEvent {
+            code: KeyCode::Enter,
+            ..
+        } => {
+            return Some(
+                app.latest_tool_id()
+                    .map(AppAction::OpenToolDetail)
+                    .map(KeyIntent::Action)
+                    .unwrap_or(KeyIntent::Noop),
+            );
+        }
+        _ => return None,
+    };
+    Some(KeyIntent::Action(action))
+}
+
+/// The todo card in the agent-view sidebar.
+fn map_todo_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
+    let action = match key {
+        KeyEvent {
+            code: KeyCode::Esc, ..
+        } => AppAction::SetFocus(Focus::Input),
+        KeyEvent {
+            code,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } if matches!(
+            code,
+            KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+        ) =>
+        {
+            AppAction::ScrollSidebar(match code {
+                KeyCode::Up => -1,
+                KeyCode::Down => 1,
+                KeyCode::PageUp => -8,
+                _ => 8,
+            })
+        }
+        KeyEvent {
+            code: KeyCode::Home,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } => AppAction::SetSidebarScroll(0),
+        KeyEvent {
+            code: KeyCode::End,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } => AppAction::SetSidebarScroll(u16::MAX),
+        // Left/Right browse plan phases in the todo card. Only bound for a
+        // multi-phase plan, so flat/single-phase/no-plan cases fall through.
+        KeyEvent {
+            code: KeyCode::Left,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } if app.plan.phases.len() >= 2 => AppAction::MoveTodoPhase(-1),
+        KeyEvent {
+            code: KeyCode::Right,
+            modifiers: KeyModifiers::NONE,
+            ..
+        } if app.plan.phases.len() >= 2 => AppAction::MoveTodoPhase(1),
+        KeyEvent {
+            code: KeyCode::Enter,
+            ..
+        } => return Some(KeyIntent::Noop),
+        _ => return None,
+    };
+    Some(KeyIntent::Action(action))
+}
+
+/// The plan canvas.
+fn map_plan_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
+    match key.code {
+        KeyCode::Esc => Some(KeyIntent::Action(AppAction::SetFocus(Focus::Input))),
+        // Enter opens the findings detail modal (which then navigates findings
+        // and jumps to evidence in-modal). No-op with none.
+        KeyCode::Enter if app.plan.findings.is_empty() => Some(KeyIntent::Noop),
+        KeyCode::Enter => Some(KeyIntent::Action(AppAction::OpenPlanFindings)),
+        _ => None,
     }
+}
+
+/// Bindings shared by every pane, reached when the focused pane did not claim
+/// the key: focus/persona cycling, scrolling and view switching.
+fn map_unfocused_key(key: KeyEvent, app: &AppState) -> KeyIntent {
+    let outside_input = !matches!(app.focus, Focus::Input);
+    let plan_canvas = matches!(app.view, View::Plan) && matches!(app.focus, Focus::Plan);
+    let action = match key {
+        KeyEvent {
+            code: KeyCode::Tab, ..
+        } => AppAction::SetFocus(next_focus(app)),
+        KeyEvent {
+            code: KeyCode::BackTab,
+            ..
+        } => AppAction::ToggleView,
+        // Outside the input, scrolling drives the plan canvas in the plan
+        // view (the main reading surface there) and the transcript otherwise.
+        KeyEvent {
+            code: KeyCode::Up, ..
+        } => scroll_action(app, -1),
+        KeyEvent {
+            code: KeyCode::Down,
+            ..
+        } => scroll_action(app, 1),
+        KeyEvent {
+            code: KeyCode::PageUp,
+            ..
+        } => scroll_action(app, -8),
+        KeyEvent {
+            code: KeyCode::PageDown,
+            ..
+        } => scroll_action(app, 8),
+        KeyEvent {
+            code: KeyCode::Home,
+            ..
+        }
+        | KeyEvent {
+            code: KeyCode::Char('g'),
+            modifiers: KeyModifiers::NONE,
+            ..
+        } if outside_input => {
+            if plan_canvas {
+                AppAction::SetPlanScroll(0)
+            } else {
+                AppAction::ScrollTop
+            }
+        }
+        KeyEvent {
+            code: KeyCode::End, ..
+        }
+        | KeyEvent {
+            code: KeyCode::Char('G'),
+            ..
+        } if outside_input => {
+            if plan_canvas {
+                // Clamped against the canvas height at draw time.
+                AppAction::SetPlanScroll(u16::MAX)
+            } else {
+                AppAction::ScrollBottom
+            }
+        }
+        KeyEvent {
+            code: KeyCode::Char(ch @ '1'..='2'),
+            modifiers: KeyModifiers::NONE,
+            ..
+        } if outside_input => AppAction::SetView(view_for_digit(ch)),
+        _ => return KeyIntent::Noop,
+    };
+    KeyIntent::Action(action)
 }
 
 fn input_is_model_shortcut_command(input: &str) -> bool {
@@ -3308,6 +2949,32 @@ mod tests {
             intent,
             KeyIntent::Action(AppAction::SetFocus(Focus::Transcript))
         ));
+    }
+
+    #[test]
+    fn every_global_chord_is_bound_in_every_pane() {
+        for focus in [Focus::Input, Focus::Transcript, Focus::Todo, Focus::Plan] {
+            let mut app = app();
+            app.focus = focus;
+            for chord in GLOBAL_CHORDS {
+                for code in chord.codes {
+                    let intent = map_key(KeyEvent::new(*code, chord.modifiers), &app);
+                    assert!(
+                        !matches!(intent, KeyIntent::Noop | KeyIntent::Insert(_)),
+                        "{} unbound with {focus:?} focus",
+                        chord.label
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn global_chord_labels_are_unique() {
+        let mut labels: Vec<_> = GLOBAL_CHORDS.iter().map(|chord| chord.label).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), GLOBAL_CHORDS.len());
     }
 
     #[test]

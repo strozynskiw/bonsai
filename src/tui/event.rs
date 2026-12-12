@@ -1253,7 +1253,6 @@ pub enum AppAction {
     FocusTranscriptFirst,
     FocusTranscriptLast,
     OpenFocusedDetail,
-    ClearTranscriptFocus,
     OpenToolDetail(String),
     /// Open the findings detail modal at the most-severe finding.
     OpenPlanFindings,
