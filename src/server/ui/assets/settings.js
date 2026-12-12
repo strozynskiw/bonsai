@@ -134,6 +134,7 @@ export class SettingsView {
       ['Command palette', mod + 'K'], ['Browse palette results', 'Page Up / Page Down'],
       ['Chat commands', '/ at message start'], ['Mention a file', '@ then filename'], ['Send message', mod + 'Enter'],
       ['Stop run', mod + '.'], ['Focus mode in chat', mod + '\\'], ['Mission control', 'G then M'],
+      ['Find sessions or agents', 'G then S'], ['Browse session results', '↑ / ↓ then Enter'],
       ['Previous / next session', 'K / J'], ['Previous / next request', '[ / ]'],
     ];
     if (desktop) {

@@ -277,6 +277,18 @@ Keyboard shortcuts** or the [notifications and shortcuts guide](docs/desktop.md#
 
 ### Working in chat
 
+Outside a text field, press **G then S** to focus **Filter sessions** in
+chat or **Filter agents** in Mission control. Search by title, task, model
+or session number (for example, `#7`). Use ↑ and ↓ to browse
+matches, Enter to open one, or Esc to clear the filter. Press **J** or
+**K** outside text fields to switch to the next or previous matching chat,
+including older sessions. **G then M** returns to Mission control.
+
+The sidebar keeps the three most recent chats and any open, running,
+queued or waiting sessions in view. Select **Show older** to see the rest.
+Click the workspace name to collapse the list. Searching reveals matching
+sessions even when the workspace is collapsed.
+
 For a wider conversation, select **Focus mode** in the top bar or search
 for it in the command palette. Press `⌘\` on macOS or `Ctrl+\` on Linux to
 toggle it without leaving a draft. The header shows progress and cost.

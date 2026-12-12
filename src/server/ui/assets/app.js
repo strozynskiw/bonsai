@@ -77,7 +77,6 @@ const dom = {
 const state = {
   /** @type {Api|null} */ api: null,
   /** Newest first: `GET /sessions` entries. @type {any[]} */ sessions: [],
-  showOlder: false,
   /** @type {ReturnType<typeof emptySession>|null} */ session: null,
   readOnly: false,
   /** Drafts stay with their session and never enter browser storage. */
@@ -101,7 +100,6 @@ const state = {
   /** @type {AbortController|null} */ stream: null,
   /** @type {Map<string, {node: Element, version: number}>} */ cache: new Map(),
   /** Prompt ids drawn last; null forces a redraw. @type {string|null} */ pendingKey: null,
-  sessionsKey: '',
   /** Bumped whenever `sessions` is replaced, so renders can key on it. */
   sessionsVersion: 0,
   contextKey: '',
@@ -138,7 +136,7 @@ const state = {
   /** The open session as last checked for alerts. @type {any} */ alertSeen: null,
   /** Whether the session list has loaded once (the first load alerts nothing). */
   listLoaded: false,
-  /** When `g` was pressed, for the `g m` chord. */
+  /** When the navigation chord began. */
   leader: 0,
   /** Agents waiting for the execution slot, oldest first. */
   queue: [],

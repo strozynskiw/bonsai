@@ -13,6 +13,8 @@ class Element extends EventTarget {
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this.children = nodes; }
   focus() { document.activeElement = this; }
+  click() { this.dispatchEvent(new Event('click')); }
+  blur() { document.activeElement = null; }
   typeValue(value) {
     this.value = value;
     this.dispatchEvent(new Event('input'));
@@ -32,9 +34,11 @@ const sessions = [
   { id: 3, title: 'Archive', updated_at_ms: 0 },
 ];
 const launches = [];
+const opened = [];
 let finish;
 const view = new MissionView(new Element(), {
   rerender: () => view.render(sessions, [], now),
+  open: id => opened.push(id),
   spawn: text => new Promise(resolve => { launches.push(text); finish = resolve; }),
 });
 view.setLimit(3);
@@ -64,6 +68,23 @@ view.filter.typeValue('tests');
 assert.deepEqual(sections(), ['Needs you']);
 view.filter.press('Escape');
 assert.equal(view.filter.value, '');
+view.filter.press('ArrowDown');
+assert.equal(document.activeElement, view.cards[0]);
+document.activeElement.press('ArrowDown');
+assert.equal(document.activeElement, view.cards[1]);
+document.activeElement.press('Escape');
+assert.equal(document.activeElement, view.filter);
+view.filter.typeValue('#3');
+view.filter.press('Enter', {isComposing:true});
+view.filter.press('Enter', {repeat:true});
+view.filter.press('Enter');
+assert.deepEqual(opened, [3]);
+view.filter.typeValue('nothing matches');
+view.filter.press('Enter');
+assert.deepEqual(opened, [3]);
+view.filter.press('Escape');
+view.filter.press('Escape');
+assert.equal(document.activeElement, null);
 
 // Never collapse the rail while a fetch is incomplete or failed.
 const inbox = new InboxView(view.inboxRoot, { retry: () => {} });

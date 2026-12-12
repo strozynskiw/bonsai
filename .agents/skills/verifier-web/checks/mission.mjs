@@ -47,6 +47,8 @@ assert.deepEqual(ids(boardColumns(sessions, queue, {}, { now, showOlder: true })
   ];
   const filtered = query => boardColumns(agents, queue, {4:'Deploy preview'}, {now, query});
   assert.deepEqual(ids(filtered(' SCHEMA ').columns.needs), [1]);
+  assert.deepEqual(ids(filtered(' #1 ').columns.needs), [1]);
+  assert.deepEqual(ids(filtered('#4').columns.done), [4]);
   assert.deepEqual(ids(filtered('newLines').columns.done), [2]);
   assert.deepEqual(ids(filtered('small').columns.done), [2]);
   assert.deepEqual(ids(filtered('release').columns.done), [3]);

@@ -39,11 +39,13 @@
     <a class="all-sessions" href="/"><span aria-hidden="true">←</span> All sessions</a>
     <div class="sidebar-head">
       <label class="visually-hidden" for="filter">Filter sessions</label>
-      <input id="filter" type="search" placeholder="Filter sessions" autocomplete="off">
+      <input id="filter" type="search" placeholder="Filter sessions" autocomplete="off" aria-controls="sessions"
+        title="Search by name, workspace, task, model or #number" aria-describedby="filter-help">
+      <span class="visually-hidden" id="filter-help">Search by name, workspace, task, model or #number. Use the arrow keys to browse results and Enter to open.</span>
       <button id="new-session" class="icon-button" type="button" aria-label="New agent" title="New agent">+</button>
     </div>
     <div class="project">
-      <div class="project-name" id="project-name">This workspace</div>
+      <button class="project-name" id="project-name" type="button" aria-expanded="true" aria-controls="sessions">This workspace</button>
       <ul class="session-list" id="sessions"></ul>
     </div>
   </nav>

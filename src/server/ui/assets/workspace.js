@@ -10,7 +10,8 @@ import { collectChanges } from './review.js';
 import { planIsEmpty, saveState } from './plan.js';
 import { SettingsView, loadDensity, loadTextSize, saveDensity, saveTextSize } from './settings.js';
 import { ThemeController } from './theme.js';
-import { isPlainKey, parseRoute, routePath, stepPrompt, stepSession } from './route.js';
+import { SessionSidebar } from './sidebar.js';
+import { isPlainKey, parseRoute, routePath, stepPrompt } from './route.js';
 import { isRunning } from './store.js';
 import { el, formatCost, waitNotice, formatTokens, promptFocus, sessionMeta, sessionTitle } from './view.js';
 import { createConsole, MODE_LABELS } from './console.js';
@@ -157,11 +158,12 @@ export function createWorkspace({ state, dom, $ }) {
 
   function render() {
     const s = state.session;
-    renderSessions();
+    const live = liveSession();
+    sidebar.render(state.sessions, state.queue, state.about?.workspace, s?.id,
+      live && { pending: live.pending, running: isRunning(live), goal: live.goal?.state });
     const summary = s && state.sessions.find((x) => x.id === s.id);
     const queued = s && state.queue.find(entry => entry.id === s.id);
     const home = !s && !!state.api && !state.settings && !state.library;
-    dom.project.textContent = state.about?.workspace?.name || 'This workspace';
     dom.title.textContent = state.library ? 'Saved plans' : state.settings ? 'Settings'
       : s ? sessionTitle(summary ?? { id: s.id }) : home ? 'Mission control' : '';
     const isolation = summary?.worktree ? 'worktree' : '';
@@ -227,52 +229,13 @@ export function createWorkspace({ state, dom, $ }) {
     return `today: ${today.agents} agent${today.agents === 1 ? '' : 's'} · ${cost}${partial}`;
   }
 
-  const RECENT_ROWS = 8;
-
-  function renderSessions() {
-    const query = dom.filter.value.trim().toLowerCase();
-    const s = state.session;
-    const now = Date.now();
-    const live = liveSession() ? { pending: s.pending, running: isRunning(s), goal: s.goal?.state ?? null } : null;
-    // Minute resolution is enough for the relative times in the meta column.
-    const key = JSON.stringify([query, state.sessionsVersion, s?.id, live, state.showOlder, Math.floor(now / 60000)]);
-    if (key === state.sessionsKey) return;
-    state.sessionsKey = key;
-    const matching = state.sessions.filter((summary) => !query || sessionTitle(summary).toLowerCase().includes(query));
-    // The current session always stays visible, even when it is older.
-    const visible = state.showOlder || query
-      ? matching
-      : matching.filter((summary, index) => index < RECENT_ROWS || summary.id === s?.id);
-    const rows = visible.map((summary) => {
-      const current = s?.id === summary.id;
-      const meta = sessionMeta(summary, current ? live : null, now);
-      const li = el('li');
-      const button = el('button', 'session');
-      button.type = 'button';
-      button.setAttribute('aria-current', String(current));
-      button.dataset.id = String(summary.id);
-      button.title = `${sessionTitle(summary)} · session ${summary.id}`;
-      button.append(el('span', `dot${meta.dot ? ` ${meta.dot}` : ''}`), el('span', 'title', sessionTitle(summary)));
-      button.append(el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
-      button.addEventListener('click', () => select(summary.id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)));
-      li.append(button);
-      return li;
-    });
-    const hidden = matching.length - visible.length;
-    if (hidden > 0) {
-      const li = el('li');
-      const more = el('button', 'show-older', `Show ${hidden} older`);
-      more.type = 'button';
-      more.addEventListener('click', () => {
-        state.showOlder = true;
-        schedule();
-      });
-      li.append(more);
-      rows.push(li);
+  const sidebar = new SessionSidebar(dom, id => {
+    panels.close({ restoreFocus: false });
+    if (state.session?.id !== id || state.settings || state.library) {
+      select(id).catch(e => setConn(`Could not open session: ${e.code ?? e.message}`));
     }
-    if (!rows.length) rows.push(el('li', 'meta empty-list', query ? 'No matching sessions.' : 'No sessions yet.'));
-    dom.sessions.replaceChildren(...rows);
-  }
+    chat.focusConsole(() => dom.conversation.focus({ preventScroll: true }));
+  });
 
   // ----------------------------------------------------------------- actions
 
@@ -308,7 +271,7 @@ export function createWorkspace({ state, dom, $ }) {
       state.sessionsVersion += 1;
     }
     const wasQueued = state.session && state.queue.some(entry => entry.id === state.session.id);
-    state.queue = queue;
+    if (JSON.stringify(queue) !== JSON.stringify(state.queue)) state.queue = queue;
     if (wasQueued && !queue.some(entry => entry.id === state.session?.id)) {
       select(state.session.id).catch(e => setConn(`Could not open started agent: ${e.code ?? e.message}`));
     }
@@ -497,13 +460,6 @@ export function createWorkspace({ state, dom, $ }) {
     schedule();
   }
 
-  /** j / k: next / previous session in sidebar order. */
-  function stepSidebar(delta) {
-    const ids = [...dom.sessions.querySelectorAll('button.session')].map((b) => Number(/** @type {HTMLElement} */ (b).dataset.id));
-    const id = stepSession(ids, state.session?.id, delta);
-    if (id != null && id !== state.session?.id) select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`));
-  }
-
   /** Focus the group itself. Enter after navigation must never grant access. */
   function focusPrompt(card) {
     card.focus({ preventScroll: true });
@@ -655,6 +611,8 @@ export function createWorkspace({ state, dom, $ }) {
       schedule();
     });
     document.addEventListener('keydown', (e) => {
+      const leader = Date.now() - state.leader < 1000;
+      state.leader = 0;
       if (e.isComposing || e.defaultPrevented || document.querySelector('dialog[open]:not(#palette):not(#side-drawer)')) return;
       if (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
         e.preventDefault();
@@ -680,16 +638,24 @@ export function createWorkspace({ state, dom, $ }) {
         const step = !otherView && { j: 1, k: -1 }[e.key];
         if (step) {
           e.preventDefault();
-          stepSidebar(step);
+          if (state.session) sidebar.step(state.session.id, step);
+          else mission.cards.at(step > 0 ? 0 : -1)?.click();
           return;
         }
         if (e.key === 'g') {
           state.leader = Date.now();
           return;
         }
-        if (e.key === 'm' && Date.now() - state.leader < 1000) {
+        if (leader && e.key === 's' && !otherView) {
           e.preventDefault();
-          state.leader = 0;
+          if (!state.session) {
+            if (!mission.tools.hidden) mission.filter.focus();
+          } else if (panels.state.sessions) panels.open('sessions');
+          else dom.filter.focus();
+          return;
+        }
+        if (leader && e.key === 'm') {
+          e.preventDefault();
           goHome();
           return;
         }
@@ -726,7 +692,6 @@ export function createWorkspace({ state, dom, $ }) {
       panels.close({ restoreFocus: false });
       goHome();
     });
-    dom.filter.addEventListener('input', schedule);
   }
 
   return { wire, schedule, refreshSessions, refreshSettings, refreshAutonomy, refreshModels, applyRoute };

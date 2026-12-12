@@ -16,6 +16,14 @@ const BRIEFS_KEPT = 100;
 const LEVELS = ['ask', 'conservative', 'balanced', 'auto-accept', 'yolo'];
 const LEVEL_LABELS = {ask:'Ask',conservative:'Conservative',balanced:'Balanced','auto-accept':'Auto-accept',yolo:'Yolo'};
 
+/** Match the same session details on the board and in the console sidebar. */
+export function matchesSession(summary, brief, filter) {
+  if (!filter) return true;
+  if (/^#\d+$/.test(filter)) return filter === `#${summary.id}`;
+  return [sessionTitle(summary), brief, summary.model]
+    .some(value => String(value ?? '').toLowerCase().includes(filter));
+}
+
 /**
  * @typedef {{ id: number, queue_id: string, text: string, goal: boolean, queued_at_ms: number, state: 'queued'|'starting'|'held', reason: string|null, autonomy: string }} QueuedAgent
  * @typedef {{ summary: any, column: 'running'|'needs'|'paused'|'done', queued: boolean, held: boolean, heldLevel?: string|null, reason?: string|null, brief: string }} Card
@@ -41,8 +49,7 @@ export function boardColumns(sessions, queue, briefs, { now = Date.now(), showOl
   for (const summary of sessions) {
     const entry = queued.get(summary.id);
     const brief = entry?.text ?? summary.goal_objective ?? briefs[summary.id] ?? '';
-    if (filter && ![sessionTitle(summary), brief, summary.model]
-      .some(value => String(value ?? '').toLowerCase().includes(filter))) continue;
+    if (!matchesSession(summary, brief, filter)) continue;
     /** @type {Card['column']} */
     let column;
     if (summary.pending_interactions > 0) column = 'needs';
@@ -332,26 +339,22 @@ export class MissionView {
       }
     });
     this.board = el('div', 'board');
+    this.cards = [];
     this.tools = el('div', 'mission-tools');
     this.capacity = el('span', 'meta');
     this.filter = /** @type {HTMLInputElement} */ (el('input'));
     this.filter.type = 'search';
     this.filter.placeholder = 'Filter agents';
-    this.filter.setAttribute('aria-label', 'Filter agents by name, task or model, including older sessions');
-    const clear = () => {
+    this.filter.setAttribute('aria-label', 'Filter agents by name, task, model or #number, including older sessions');
+    this.clearFilter = () => {
       this.filter.value = '';
       this.filter.focus();
-      this.hooks.rerender();
+      this.refilter();
     };
-    this.filter.addEventListener('keydown', e => {
-      if (e.key === 'Escape' && !e.isComposing && this.filter.value) {
-        e.preventDefault();
-        clear();
-      }
-    });
-    this.filter.addEventListener('input', () => this.hooks.rerender());
+    this.filter.addEventListener('keydown', e => this.navigate(e));
+    this.filter.addEventListener('input', () => this.refilter());
     this.clear = el('button', 'button', 'Clear filter');
-    this.clear.addEventListener('click', clear);
+    this.clear.addEventListener('click', this.clearFilter);
     this.tools.append(this.filter, this.capacity);
     // Left rail: the approvals inbox (filled by InboxView); right: new agent and the board.
     this.inboxRoot = el('aside', 'inbox');
@@ -368,6 +371,27 @@ export class MissionView {
     this.autonomy = autonomy;
     this.note = note;
     this.spawnPanel = panel;
+  }
+
+  /** Only the card openers participate, never a queue or landing action. */
+  navigate(e) {
+    if (e.isComposing || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    const input = e.target === this.filter;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (!input) this.filter.focus();
+      else if (this.filter.value) this.clearFilter();
+      else this.filter.blur();
+    } else if (input && e.key === 'Enter' && this.filter.value.trim()) {
+      e.preventDefault();
+      if (!e.repeat) this.cards[0]?.click();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const down = e.key === 'ArrowDown';
+      const index = input ? (down ? 0 : this.cards.length - 1) : this.cards.indexOf(e.target) + (down ? 1 : -1);
+      if (index < 0) this.filter.focus();
+      else this.cards[index]?.focus();
+    }
   }
 
   /** Refresh the allowed levels without resetting a deliberate selection. */
@@ -434,6 +458,10 @@ export class MissionView {
     const key = JSON.stringify([sessions, queue, query, briefs, this.showOlder, this.limit, [...this.landing], this.phone.matches, Math.floor(now / 60000)]);
     if (key === this.key) return;
     this.key = key;
+    // Keep result activation in sync even when typing and pressing Enter
+    // within the same animation frame.
+    this.refilter = () => this.render(sessions, queue);
+    this.cards = [];
     const focused = document.activeElement?.closest?.('[data-session-id]');
     const focusId = focused?.dataset.sessionId;
     const focusAction = document.activeElement?.dataset.cardAction;
@@ -532,6 +560,8 @@ export class MissionView {
     const node = el('article', `card${card.column === 'needs' ? ' attention' : ''}`);
     node.dataset.sessionId = String(summary.id);
     const open = el('button', 'card-open');
+    this.cards.push(open);
+    open.addEventListener('keydown', e => this.navigate(e));
     open.type = 'button';
     open.dataset.cardAction = 'open';
     const meta = card.held ? { dot: '', tone: 'attention', text: 'Held' } : card.queued ? { dot: '', tone: '', text: 'Queued' } : sessionMeta(summary, null, now);
