@@ -169,9 +169,10 @@ web UI. It starts its own `bonsai serve` per window through `BONSAI_BIN`.
   `web.sh restart` does not, so run `cargo build` first.
 - **New asset file?** Cargo discovers JavaScript, CSS, HTML and SVG files in
   the assets directory. Imports must name literal `./*.js` modules; the build
-  rejects missing imports and a gzip total of 100,000 bytes or more. Add new
-  initial modules to `index.html`'s module preloads too. Run `checks/compiled.sh`
-  to test the optimized modules, rather than only their readable sources.
+  rejects missing or unreachable modules and a gzip total of 100,000 bytes
+  or more. Import new modules from the `app.js` graph. Cargo bundles them into
+  that entry and keeps the theme bootstrap separate. Run `checks/compiled.sh`
+  to test the optimized modules and the bundler.
 - **Browser dialogs block automation.** `window.confirm` and `alert` hang
   the pane's tools. Use the in-page dialog (`confirmInPage` in `landing.js`).
 - **Keyboard shortcuts** (`j`, `k`, `g m`, `[`, `]`, ⌘K) only fire when focus

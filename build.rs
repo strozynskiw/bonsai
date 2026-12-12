@@ -30,11 +30,8 @@ fn main() -> Result<()> {
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<std::io::Result<Vec<_>>>()?;
     files.sort();
-    let mut assets = String::from("pub(crate) const ASSETS: &[Asset] = &[\n");
-    let mut graph = String::from("#[cfg(test)] const MODULE_IMPORTS: &[(&str, &[&str])] = &[\n");
-    let mut names = BTreeSet::new();
-    let mut imports = Vec::new();
-    let mut gzip_bytes = 0;
+    let mut sources = Vec::new();
+    let mut modules = std::collections::BTreeMap::new();
     for path in files {
         let content_type = match path.extension().and_then(|extension| extension.to_str()) {
             Some("js") => "text/javascript; charset=utf-8",
@@ -54,13 +51,70 @@ fn main() -> Result<()> {
         );
         let original =
             fs::read_to_string(&path).with_context(|| format!("Read {}", path.display()))?;
-        let (body, modules) = if path.extension().is_some_and(|extension| extension == "js") {
-            minify(&original).with_context(|| format!("Optimize {name}"))?
-        } else if path.extension().is_some_and(|extension| extension == "css") {
-            (compact_stylesheet(&original), BTreeSet::new())
-        } else {
-            (original, BTreeSet::new())
+        let body = match content_type {
+            "text/javascript; charset=utf-8" => {
+                let (code, imports) =
+                    minify(&original).with_context(|| format!("Optimize {name}"))?;
+                modules.insert(name.to_owned(), imports);
+                code
+            }
+            "text/css; charset=utf-8" => compact_stylesheet(&original),
+            _ => original,
         };
+        sources.push((name.to_owned(), content_type, body));
+    }
+    for required in ["index.html", "style.css", "app.js"] {
+        ensure!(
+            sources.iter().any(|(name, _, _)| name == required),
+            "Missing required UI asset {required}"
+        );
+    }
+
+    // Validate every edge before letting the bundler resolve anything. The
+    // theme bootstrap is a separate, synchronous, import-free classic script.
+    let mut reachable = BTreeSet::new();
+    let mut pending = vec!["app.js"];
+    while let Some(from) = pending.pop() {
+        if !reachable.insert(from) {
+            continue;
+        }
+        for specifier in &modules[from] {
+            let name = specifier
+                .strip_prefix("./")
+                .with_context(|| format!("{from} imports {specifier} outside the UI"))?;
+            ensure!(
+                modules.contains_key(name),
+                "{from} imports missing JavaScript asset {specifier}"
+            );
+            ensure!(
+                name != "theme-init.js",
+                "Theme bootstrap cannot be imported"
+            );
+            pending.push(name);
+        }
+    }
+    for (name, imports) in &modules {
+        if name == "theme-init.js" {
+            ensure!(imports.is_empty(), "Theme bootstrap cannot import modules");
+        } else {
+            ensure!(
+                reachable.contains(name.as_str()),
+                "Unreachable UI module {name}"
+            );
+        }
+    }
+
+    let mut assets = String::from("pub(crate) const ASSETS: &[Asset] = &[\n");
+    let mut gzip_bytes = 0;
+    for (name, content_type, mut body) in sources {
+        if name == "app.js" {
+            body = bundle(&source_dir)?;
+        } else if reachable.contains(name.as_str()) {
+            // Keep individual optimized modules for the Node checks. Only the
+            // linked entry ships, so the browser cannot mix module versions.
+            write_changed(&target.join(name), body.as_bytes())?;
+            continue;
+        }
         // Three passes keep the UI within the embedded size budget while
         // avoiding the cost of the default fifteen on every UI rebuild.
         let mut compressed = Vec::new();
@@ -76,7 +130,7 @@ fn main() -> Result<()> {
         )
         .with_context(|| format!("Compress {name}"))?;
         gzip_bytes += compressed.len();
-        write_changed(&target.join(name), body.as_bytes())?;
+        write_changed(&target.join(&name), body.as_bytes())?;
         write_changed(&target.join(format!("{name}.gz")), &compressed)?;
         let route = if name == "index.html" {
             "/".to_owned()
@@ -84,39 +138,50 @@ fn main() -> Result<()> {
             format!("/ui/{name}")
         };
         assets.push_str(&format!("Asset {{ path: {route:?}, content_type: {content_type:?}, body: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/ui/{name}\")), gzip: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/ui/{name}.gz\")), etag: {:?}, gzip_etag: {:?} }},\n", etag(body.as_bytes()), etag(&compressed)));
-        if content_type.starts_with("text/javascript") {
-            graph.push_str(&format!(
-                "({route:?}, &{:?}),\n",
-                modules.iter().collect::<Vec<_>>()
-            ));
-            imports.extend(modules.into_iter().map(|module| (name.to_owned(), module)));
-        }
-        names.insert(name.to_owned());
-    }
-    for required in ["index.html", "style.css", "app.js"] {
-        ensure!(
-            names.contains(required),
-            "Missing required UI asset {required}"
-        );
-    }
-    for (from, module) in imports {
-        let target = module
-            .strip_prefix("./")
-            .with_context(|| format!("{from} imports {module} outside the UI"))?;
-        ensure!(
-            target.ends_with(".js") && names.contains(target),
-            "{from} imports missing JavaScript asset {module}"
-        );
     }
     ensure!(
         gzip_bytes < MAX_GZIP_BYTES,
         "Embedded UI is {gzip_bytes} gzip bytes; budget is below {MAX_GZIP_BYTES}. Optimize the assets before shipping."
     );
     assets.push_str("];\n");
-    graph.push_str("];\n");
-    assets.push_str(&graph);
     write_changed(&output.join("ui-assets.rs"), assets.as_bytes())?;
     Ok(())
+}
+
+// Link the checked ESM graph, then use the same conservative optimizer as
+// the standalone module checks. No external runtime or generated source tree.
+fn bundle(source: &Path) -> Result<String> {
+    use rolldown::{Bundler, BundlerOptions, CodeSplittingMode, TreeshakeOptions};
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let output = runtime.block_on(async {
+        let mut bundler = Bundler::new(BundlerOptions {
+            input: Some(vec!["./app.js".to_owned().into()]),
+            cwd: Some(source.to_owned()),
+            code_splitting: Some(CodeSplittingMode::Bool(false)),
+            treeshake: TreeshakeOptions::Boolean(false),
+            ..Default::default()
+        })
+        .map_err(|error| anyhow::anyhow!("Configure UI bundle: {error:?}"))?;
+        bundler
+            .generate()
+            .await
+            .map_err(|error| anyhow::anyhow!("Link UI modules: {error:?}"))
+    })?;
+    ensure!(
+        output.warnings.is_empty(),
+        "UI bundle warnings: {:?}",
+        output.warnings
+    );
+    let [entry] = output.assets.as_slice() else {
+        anyhow::bail!("Expected a single UI bundle");
+    };
+    let (body, imports) = minify(std::str::from_utf8(entry.content_as_bytes())?)?;
+    ensure!(imports.is_empty(), "Unresolved UI imports: {imports:?}");
+    Ok(body)
 }
 
 // Only skip whitespace between complete rules or declarations. In particular,

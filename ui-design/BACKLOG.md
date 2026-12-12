@@ -175,23 +175,11 @@ in `mission.js` or `palette.js` passes `cargo test`.
 
 ## 4. Check the embedded module graph in a test
 
-**Done:** `module_imports_resolve_to_embedded_assets` follows static,
-multi-line, side-effect and dynamic imports plus the modules `index.html`
-names, and checks each is served as JavaScript;
-`every_module_on_disk_is_embedded` catches a file nobody listed.
-
-**Why:** Assets are listed by hand in `src/server/ui/mod.rs`
-(`include_bytes!`). Without an entry for a new `import './x.js'`, the page
-loads blank in release, and nothing fails before a manual run.
-
-**What:** Add a unit test that parses every `import … from './…'` in the
-embedded JS and asserts that each target is served, with a JavaScript MIME
-type, under the CSP.
-
-**Where:** `src/server/ui/mod.rs` (the asset table) and its tests.
-
-**Done when:** removing an asset entry makes the test fail with the missing
-module's name.
+**Done.** `build.rs` follows imports from `app.js` and fails the build if
+a module is missing or unreachable. The web verifier's `build-assets.py`
+checks those errors and runs a linked script with static and dynamic
+imports. In `src/server/ui/mod.rs`, the page test checks that the server
+delivers both scripts named in the HTML with the JavaScript MIME type.
 
 ## 5. Investigate "Completion report · failed" on read-only answers
 
@@ -689,8 +677,9 @@ stream and composer. `session-views.js` handles review, plans and the library.
 and restores the stream after worktree operations.
 
 Cargo discovers the modules in `src/server/ui/assets/` and generates the asset
-registry. `index.html` preloads each module. The web verifier checks launch
-retries, queue controls, cancellation and reattachment in `agent-actions.mjs`.
+registry. Cargo links the application into one script and keeps the theme
+bootstrap separate. The web verifier checks launch retries, queue controls,
+cancellation and reattachment in `agent-actions.mjs`.
 A live run with one slot exercised approval, automatic queue advancement,
 review, merge with an unsent draft, and saving a plan to the library.
 
@@ -851,13 +840,12 @@ check groups pass, with formatting and strict Clippy clean.
 
 ## 25. Restore the embedded asset budget
 
-**Done:** Cargo compiles the 22 embedded assets to 74,922 gzip bytes (243,458
-bytes uncompressed), below SPEC and issue #237's 100 KB budget. The Rust asset
-compiler removes JavaScript formatting and renames local bindings while
-preserving public properties, readable source and the module graph. Every
-profile embeds deterministic gzip copies without a separate frontend build.
-Missing or computed imports, malformed JavaScript and a gzip total of 100,000
-bytes or more fail the build.
+**Done.** Cargo checks the module graph and links the application with
+Rolldown. Oxc minifies the linked script and the standalone modules used
+in tests. Only the application, theme bootstrap, HTML, CSS and favicon ship.
+Every profile embeds deterministic gzip copies without a separate frontend
+build. Missing, unreachable or computed imports, malformed JavaScript and a
+gzip total of 100,000 bytes or more fail the build.
 
 Static responses negotiate gzip or identity with quality values, representation
 ETags, `Vary: Accept-Encoding`, HEAD and conditional requests. API responses and

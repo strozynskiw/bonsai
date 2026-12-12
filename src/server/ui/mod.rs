@@ -491,7 +491,7 @@ mod tests {
         );
         // Each file has its own validator.
         assert_ne!(
-            serve(&Method::GET, "/ui/view.js").headers()[header::ETAG],
+            serve(&Method::GET, "/ui/theme-init.js").headers()[header::ETAG],
             tag
         );
     }
@@ -529,88 +529,32 @@ mod tests {
     }
 
     #[test]
-    fn index_preloads_every_module() {
+    fn page_loads_only_the_theme_bootstrap_and_linked_application() {
         let index = std::str::from_utf8(find("/").unwrap().body).unwrap();
-        for asset in ASSETS
-            .iter()
-            // The parser loads this classic script before the stylesheet;
-            // modulepreload would fetch it again with a different script type.
-            .filter(|a| {
-                a.content_type == JS && a.path != "/ui/app.js" && a.path != "/ui/theme-init.js"
-            })
-        {
-            let link = format!("<link rel=\"modulepreload\" href=\"{}\">", asset.path);
-            assert!(
-                index.contains(&link),
-                "index.html does not preload {}",
-                asset.path
-            );
-        }
-    }
-
-    #[test]
-    fn generated_graph_covers_every_embedded_module() {
-        assert_eq!(
-            MODULE_IMPORTS.len(),
-            ASSETS
-                .iter()
-                .filter(|asset| asset.content_type == JS)
-                .count()
-        );
-        for (path, _) in MODULE_IMPORTS {
-            assert_eq!(find(path).unwrap().content_type, JS);
-        }
-    }
-
-    /// The module graph the page loads: every import of every embedded
-    /// module, and every module `index.html` names, is served as
-    /// JavaScript. A missing `ASSETS` entry loads a blank page in release.
-    #[test]
-    fn module_imports_resolve_to_embedded_assets() {
-        let index = std::str::from_utf8(find("/").unwrap().body).unwrap();
-        let mut entries: Vec<String> = index
+        assert!(!index.contains("modulepreload"));
+        let scripts: Vec<_> = index
             .split("src=\"")
-            .chain(index.split("modulepreload\" href=\""))
             .skip(1)
             .filter_map(|chunk| chunk.split('"').next())
             .filter(|path| path.ends_with(".js"))
-            .map(str::to_owned)
             .collect();
-        for (from, imports) in MODULE_IMPORTS {
-            for specifier in *imports {
-                assert!(
-                    specifier.starts_with("./"),
-                    "{from} imports {specifier} outside the UI"
-                );
-                entries.push(format!("/ui/{}", &specifier[2..]));
-            }
+        assert_eq!(scripts, ["/ui/theme-init.js", "/ui/app.js"]);
+        assert_eq!(
+            ASSETS
+                .iter()
+                .filter(|asset| asset.content_type == JS)
+                .count(),
+            scripts.len()
+        );
+        for path in scripts {
+            let response = serve(&Method::GET, path);
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], JS);
         }
-        for path in entries {
-            let response = serve(&Method::GET, &path);
-            assert_eq!(
-                response.status(),
-                StatusCode::OK,
-                "module {path} is imported but not embedded in ASSETS"
-            );
-            assert_eq!(
-                response.headers()[header::CONTENT_TYPE],
-                JS,
-                "module {path} is not served as JavaScript"
-            );
-        }
-    }
-
-    /// A module on disk that no list mentions is a module someone forgot to
-    /// embed.
-    #[test]
-    fn every_module_on_disk_is_embedded() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/server/ui/assets");
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let name = entry.unwrap().file_name().into_string().unwrap();
-            if name.ends_with(".js") {
-                let path = format!("/ui/{name}");
-                assert!(find(&path).is_some(), "{name} is not embedded in ASSETS");
-            }
-        }
+        // Linked sources are private to the build, never separate downloads.
+        assert_eq!(
+            serve(&Method::GET, "/ui/view.js").status(),
+            StatusCode::NOT_FOUND
+        );
     }
 }

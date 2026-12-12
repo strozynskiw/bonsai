@@ -458,8 +458,9 @@ For an optimized desktop app and agent installation, use the [UI guide](#ui).
 Requires current stable Rust/Cargo, Git, and a C compiler/linker (on macOS,
 install the Xcode Command Line Tools with `xcode-select --install`). The web
 UI is embedded in the Rust binary; it needs no Node.js or frontend build step.
-Cargo automatically minifies the JavaScript and embeds precompressed assets in
-every profile. Source modules stay readable in `src/server/ui/assets/`. The
+Cargo bundles and minifies the application JavaScript, then embeds the
+precompressed assets in every profile. The theme script loads separately
+before the stylesheet. Source modules stay in `src/server/ui/assets/`. The
 asset compiler requires Rust 1.98 or newer.
 
 ```sh

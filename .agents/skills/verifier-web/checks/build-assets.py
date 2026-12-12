@@ -50,7 +50,15 @@ export class Probe { #value = sample; read() { return this.#value; } }
 }
 first = build(base)
 assert first == build(base), "Identical inputs must produce identical assets, gzip and validators"
-assert b'./peer.js' in first[0]['app.js']
+assert b'./peer.js' not in first[0]['app.js']
+assert 'peer.js.gz' not in first[0] and b'/ui/peer.js' not in first[1]
+# Exercise the actual linked module without a filesystem to resolve imports.
+subprocess.run(["node", "--input-type=module", "-e", """
+import { readFileSync } from 'node:fs';
+const { inspect, Probe, inspectTemplate } = await import('data:text/javascript;base64,' + readFileSync(0).toString('base64'));
+if ((await inspect()).sample !== new Probe().read() ||
+    (await inspectTemplate()).sample !== "<script>inert</script>") throw Error("unlinked import");
+"""], input=first[0]["app.js"], check=True, timeout=10)
 assert b'./missing.js' in first[0]['app.js'], "Strings that resemble imports must stay strings"
 # Trim between rules and declarations without changing selectors or values.
 css = """/*! license */
@@ -77,7 +85,7 @@ assert build({**base, "style.css": nested})[0]["style.css"].decode() == (
 )
 # A discarded value can still invoke a getter. Keep WebView and browser
 # global reads observable through the compression pass.
-probe = build({**base, "app.js": """
+probe = build({"index.html": base["index.html"], "style.css": base["style.css"], "app.js": """
 Object.defineProperty(globalThis, "probe", {
   get() { calls.push("global"); return { get value() { calls.push("property"); } }; }
 });
@@ -91,8 +99,11 @@ build({**base, "app.js": "import '../outside.js';"}, "outside the UI")
 build({**base, "app.js": "export const broken = ;"}, "JavaScript parse errors")
 build({**base, "app.js": "export function load(name) { return import(name); }"}, "must name a literal module")
 build({**base, "app.js": "export function load(name) { return import(`./${name}.js`); }"}, "must name a literal module")
+build({**base, "forgotten.js": "export const missing = true"}, "Unreachable UI module")
+build({**base, "theme-init.js": "import './peer.js'"}, "Theme bootstrap cannot import")
+build({**base, "peer.js": "export const other = 1"}, "Link UI modules")
 build({name: content for name, content in base.items() if name != "index.html"}, "Missing required UI asset index.html")
 rng = random.Random(0)
 payload = ''.join(rng.choices(string.ascii_letters + string.digits, k=200_000))
-build({**base, "app.js": f'export const payload = "{payload}";'}, "budget is below 100000")
+build({"index.html": base["index.html"], "style.css": base["style.css"], "app.js": f'export const payload = "{payload}";'}, "budget is below 100000")
 print('ok   build-assets (determinism, import shapes, invalid input and size limit)')

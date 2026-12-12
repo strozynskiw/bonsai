@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the modules Cargo embeds, without guessing Cargo's hashed output paths.
+# Check the linked entry and optimized modules, without guessing Cargo's hashed output paths.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
