@@ -214,6 +214,25 @@ export function selectReviewPath(files, path, explicit) {
   return files.keys().next().value ?? null;
 }
 
+// Only the hunks displayed for this path count. The first file of a
+// multi-file tool result also carries the other files in additional_files.
+function sameRevision(previous, file) {
+  return previous?.length === file.edits.length && previous.every(({ key, diff }, i) => {
+    const edit = file.edits[i];
+    return key === edit.key && (diff === edit.diff ||
+      (diff.added_lines === edit.diff.added_lines && diff.removed_lines === edit.diff.removed_lines &&
+       JSON.stringify(diff.hunks) === JSON.stringify(edit.diff.hunks)));
+  });
+}
+
+function fileName(path) {
+  const name = el('span', 'path');
+  const start = path.lastIndexOf('/') + 1;
+  name.append(el('span', '', path.slice(start)));
+  if (start) name.append(el('span', 'meta', path.slice(0, start)));
+  return name;
+}
+
 const MERGE_STATUS = {
   clean: ['Merges cleanly into the checkout', 'ok'],
   three_way: ['The checkout moved on; merges three-way without conflicts', 'ok'],
@@ -322,12 +341,15 @@ export class ReviewView {
       this.sessionId = sessionId;
       if (!this.reviews.has(sessionId)) this.reviews.set(sessionId, {
         comments: this.index?.sessionId === sessionId ? this.index.comments : loadComments(sessionId),
-        drafts: new Map(), busy: false, error: '',
+        drafts: new Map(), viewed: new Map(), busy: false, error: '',
       });
       this.current = this.reviews.get(sessionId);
       this.worktree = null;
     }
     this.path = path;
+    this.filter = '';
+    this.paths = [];
+    this.positions = new Map();
     this.explicitPath = !!path;
     this.focusTarget = target ?? 'heading';
     this.selectedId = null;
@@ -352,6 +374,15 @@ export class ReviewView {
     const inWorktree = !!summary?.worktree;
     if (inWorktree) this.syncWorktree(summary, edits);
     const files = inWorktree ? previewChanges(this.worktree?.preview) : edits;
+    this.paths = [...files.keys()];
+    const viewed = this.current.viewed;
+    if (!inWorktree || this.worktree?.preview) {
+      for (const [path, previous] of viewed) {
+        const file = files.get(path);
+        if (!file || !sameRevision(previous, file)) viewed.delete(path);
+        else viewed.set(path, file.edits);
+      }
+    }
     this.exchanges = reviewExchanges(session.items, this.requests(session.id));
     this.path = selectReviewPath(files, this.path, this.explicitPath);
     const report = [...session.items].reverse().find((item) => item.kind === 'completion')?.report ?? null;
@@ -363,6 +394,7 @@ export class ReviewView {
       this.current.comments,
       [...this.exchanges].map(([id, e]) => [id, e.key, e.reply, e.edits?.map(edit => edit.key), e.verification]),
       this.path,
+      [...viewed.keys()],
       this.current.error,
       this.current.busy,
       this.locked,
@@ -378,9 +410,10 @@ export class ReviewView {
     }
     const focusKey = reveal ?? active?.dataset.reviewFocus;
     const scroll = [...this.root.children].map(node => node.scrollTop);
-    const sameFile = this.lastPath === this.path;
+    this.rememberPosition();
     this.lastPath = this.path;
-    const selection = active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : null;
+    const selection = active instanceof HTMLTextAreaElement || active?.dataset.reviewFocus === 'filter'
+      ? [active.selectionStart, active.selectionEnd] : null;
     this.focusTarget = null;
     const omitted = inWorktree ? (this.worktree?.preview?.omitted ?? []) : [];
     this.root.replaceChildren(
@@ -391,13 +424,16 @@ export class ReviewView {
     );
     this.showPane(this.pane);
     [...this.root.children].forEach((node, i) => {
-      if (sameFile || !node.classList.contains('review-diff')) node.scrollTop = scroll[i] ?? 0;
+      node.scrollTop = scroll[i] ?? 0;
     });
+    this.diffBody.scrollTop = this.positions.get(this.path) ?? 0;
     const targets = [...this.root.querySelectorAll('[data-review-focus]')];
     const target = targets.find(node => node.dataset.reviewFocus === focusKey && node.getClientRects().length)
       ?? (reveal ? targets.find(node => node.dataset.reviewFocus === 'heading') : null);
     target?.focus({ preventScroll: true });
-    if (!reveal && selection && target instanceof HTMLTextAreaElement) target.setSelectionRange(...selection);
+    if (!reveal && selection) target?.setSelectionRange?.(...selection);
+    if (reveal && this.path) targets.find(node => node.dataset.reviewFocus === 'file:' + this.path)
+      ?.scrollIntoView({ block: 'nearest' });
     if (reveal && target) target.scrollIntoView({ block: /^(edit|comment):/.test(reveal) ? 'start'
       : reveal.startsWith('composer:') ? 'center' : 'nearest' });
     else if (selection && target instanceof HTMLTextAreaElement) target.scrollIntoView({ block: 'nearest' });
@@ -460,9 +496,16 @@ export class ReviewView {
       this.current.drafts.get(c.anchor)?.id !== c.id);
   }
 
+  rememberPosition() {
+    if (this.lastPath && this.diffBody?.clientHeight) this.positions.set(this.lastPath, this.diffBody.scrollTop);
+  }
+
   showPane(name) {
+    const switching = this.pane !== name;
+    if (switching && this.pane === 'diff') this.rememberPosition();
     this.pane = name;
     this.root.dataset.pane = name;
+    if (switching && name === 'diff') this.diffBody.scrollTop = this.positions.get(this.path) ?? 0;
     for (const button of this.root.querySelectorAll('[data-pane-name]')) {
       button.setAttribute('aria-pressed', String(button.dataset.paneName === name));
     }
@@ -490,6 +533,7 @@ export class ReviewView {
   }
 
   showComment(comment) {
+    this.filter = '';
     this.path = comment.path;
     this.explicitPath = true;
     this.pane = 'diff';
@@ -497,6 +541,25 @@ export class ReviewView {
       ? 'composer:' + comment.anchor : 'comment:' + comment.id;
     this.invalidate();
     this.actions.rerender();
+  }
+
+  selectFile(path) {
+    this.path = path;
+    this.explicitPath = true;
+    this.filter = '';
+    this.pane = 'diff';
+    this.focusTarget = 'diff-body';
+    this.invalidate();
+    this.actions.rerender();
+  }
+
+  stepFile(direction) {
+    const count = this.paths.length;
+    const index = this.paths.indexOf(this.path);
+    if (!count || (count === 1 && index === 0)) return false;
+    const start = index < 0 && direction < 0 ? 0 : index;
+    this.selectFile(this.paths[(start + direction + count) % count]);
+    return true;
   }
 
   stepRequest(direction) {
@@ -606,7 +669,10 @@ export class ReviewView {
     nav.append(el('h2', 'label', inWorktree ? 'Changed in its worktree' : 'Changed files'));
     if (inWorktree && !this.worktree?.preview && !this.worktree?.error) nav.append(el('p', 'meta', 'Loading the worktree’s changes…'));
     else if (!files.size && !omitted.length) nav.append(el('p', 'meta', inWorktree ? 'Its worktree has no changes.' : 'This session has not changed any files yet.'));
+    const viewed = this.current.viewed;
+    if (files.size) nav.append(el('div', 'meta review-progress', `${viewed.size} of ${files.size} viewed`));
     const list = el('ul');
+    const rows = [];
     for (const file of files.values()) {
       const li = el('li');
       const button = el('button', 'review-file');
@@ -614,16 +680,15 @@ export class ReviewView {
       button.dataset.reviewFocus = `file:${file.path}`;
       button.setAttribute('aria-current', String(file.path === this.path));
       const open = this.current.comments.filter((c) => c.path === file.path && !c.resolved).length;
-      button.append(el('span', 'path', file.path), el('span', 'count', open ? String(open) : ''));
+      button.append(fileName(file.path));
+      if (open) button.append(el('span', 'count', String(open)));
+      const seen = viewed.has(file.path);
+      if (seen) button.append(el('span', 'plus', '✓'));
+      button.setAttribute('aria-label', [file.path, open && `${open} open comment${open === 1 ? '' : 's'}`,
+        seen && 'viewed'].filter(Boolean).join(', '));
       button.title = `${file.path} · +${file.added} −${file.removed}`;
-      button.addEventListener('click', () => {
-        this.path = file.path;
-        this.explicitPath = true;
-        this.pane = 'diff';
-        this.focusTarget = 'file-heading';
-        this.invalidate();
-        this.actions.rerender();
-      });
+      button.addEventListener('click', () => this.selectFile(file.path));
+      rows.push({ li, path: file.path, button });
       li.append(button);
       list.append(li);
     }
@@ -631,17 +696,53 @@ export class ReviewView {
     for (const file of omitted) {
       const li = el('li');
       const row = el('div', 'review-file omitted');
-      row.append(el('span', 'path', file.path), el('span', 'count', file.kind === 'deleted' ? 'deleted' : 'no preview'));
+      row.append(fileName(file.path), el('span', 'count', file.kind === 'deleted' ? 'deleted' : 'no preview'));
       row.title = `${file.path} · +${file.added} −${file.removed} · binary or too large to show`;
       li.append(row);
+      rows.push({ li, path: file.path });
       list.append(li);
+    }
+    if (rows.length > 1) {
+      const search = el('input', 'review-filter');
+      search.type = 'search';
+      search.placeholder = 'Filter files';
+      search.setAttribute('aria-label', 'Filter changed files by path');
+      search.dataset.reviewFocus = 'filter';
+      search.value = this.filter;
+      const empty = el('p', 'meta', 'No matching files.');
+      empty.setAttribute('role', 'status');
+      const filter = () => {
+        this.filter = search.value;
+        const query = this.filter.trim().toLowerCase();
+        for (const { li, path } of rows) li.hidden = !path.toLowerCase().includes(query);
+        empty.hidden = rows.some(row => !row.li.hidden);
+      };
+      search.addEventListener('input', filter);
+      search.addEventListener('keydown', e => {
+        if (e.isComposing) return;
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          rows.find(row => !row.li.hidden && row.button)?.button.click();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          search.value = '';
+          filter();
+        }
+      });
+      filter();
+      nav.append(search, empty);
     }
     nav.append(list);
     return nav;
   }
 
   diffPane(files, inWorktree = false) {
-    const pane = el('section', 'review-diff');
+    const column = el('div', 'review-diff');
+    const pane = el('section', 'review-body');
+    this.diffBody = pane;
+    pane.dataset.reviewFocus = 'diff-body';
+    pane.tabIndex = 0;
+    pane.setAttribute('aria-label', this.path ?? 'Diff');
     const file = this.path ? files.get(this.path) : null;
     // A worktree preview can move beneath an open editor. Keep the original
     // snippet visible instead of attributing the comment to an unrelated line.
@@ -655,7 +756,8 @@ export class ReviewView {
         pane.append(el('div', 'edit-label', 'Earlier diff · line ' + (entry.line ? locationOf(entry) : '—')), el('code', 'thread-body', entry.code));
         appendEntry(pane, entry);
       }
-      return pane;
+      column.append(pane);
+      return column;
     };
     if (!file) {
       if (this.path) pane.append(el('div', 'review-file-head path', this.path));
@@ -669,7 +771,36 @@ export class ReviewView {
     head.dataset.reviewFocus = 'file-heading';
     const counts = el('span', 'mono');
     counts.append(el('span', 'plus', `+${file.added}`), ' ', el('span', 'minus', `−${file.removed}`));
-    head.append(el('span', 'path', file.path), counts);
+    const title = el('div', 'review-file-title');
+    title.append(el('span', 'path', file.path), counts);
+    head.append(title);
+    const controls = el('div', 'review-file-controls');
+    const viewed = this.current.viewed;
+    const mark = this.textButton('Viewed', () => {
+      if (viewed.has(file.path)) viewed.delete(file.path);
+      else viewed.set(file.path, file.edits);
+      this.actions.rerender();
+    });
+    mark.dataset.reviewFocus = 'viewed';
+    mark.setAttribute('aria-label', 'Viewed');
+    mark.setAttribute('aria-pressed', String(viewed.has(file.path)));
+    mark.title = 'Track this diff in this window. New edits clear the mark.';
+    controls.append(mark);
+    if (this.paths.length > 1) {
+      const nav = el('nav', 'request-nav');
+      nav.setAttribute('aria-label', 'Changed files with previews');
+      for (const direction of [-1, 1]) {
+        const key = direction > 0 ? 'J' : 'K';
+        const label = direction > 0 ? 'Next file' : 'Previous file';
+        const button = this.textButton(direction > 0 ? '›' : '‹', () => this.stepFile(direction));
+        button.title = label + ' (' + key + ')';
+        button.setAttribute('aria-label', label);
+        button.setAttribute('aria-keyshortcuts', key);
+        if (direction > 0) nav.append(el('span', '', `${this.paths.indexOf(file.path) + 1} / ${this.paths.length}`));
+        nav.append(button);
+      }
+      controls.append(nav);
+    }
     const split = this.wide?.matches && this.split;
     if (this.wide?.matches) {
       const layout = el('div', 'segmented');
@@ -683,9 +814,10 @@ export class ReviewView {
         button.setAttribute('aria-pressed', String(split === (name === 'Split')));
         layout.append(button);
       }
-      head.append(el('span', 'spacer'), layout);
+      controls.append(layout);
     }
-    pane.append(head);
+    head.append(controls);
+    column.append(head);
     file.edits.forEach((edit, editIndex) => {
       if (file.edits.length > 1) {
         const label = el('div', 'edit-label', `Edit ${editIndex + 1} of ${file.edits.length}`);

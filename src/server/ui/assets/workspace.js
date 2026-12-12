@@ -645,8 +645,12 @@ export function createWorkspace({ state, dom, $ }) {
           else if (pendingCount(state.sessions, liveSession())) openInbox(prompt);
           return;
         }
-        const step = !otherView && { j: 1, k: -1 }[e.key];
-        if (step) {
+        const step = { j: 1, k: -1 }[e.key];
+        if (step && state.reviewing && !state.settings && !state.library) {
+          if (views.stepFile(step)) e.preventDefault();
+          return;
+        }
+        if (step && !otherView) {
           e.preventDefault();
           if (state.session) sidebar.step(state.session.id, step);
           else mission.cards.at(step > 0 ? 0 : -1)?.click();

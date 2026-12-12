@@ -364,6 +364,17 @@ between **Files**, **Diff** and **Comments & report** in the Review header.
 The Comments panel also contains the completion report and, for an
 isolated worktree, the merge controls.
 
+Use **Filter files** to search the full path. **Enter** opens the first
+matching text diff and **Esc** clears the filter. Move between file previews
+with **J** (next), **K** (previous) or the arrows beside the file number.
+Review remembers your scroll position when you switch files.
+
+Toggle **Viewed** to track your progress in this window. A check beside
+the filename means you marked that diff as viewed. A new edit to the file
+clears the mark. Files without a preview stay out of the count. Viewing a
+diff leaves comments, permissions and files unchanged. Reloading resets
+the marks.
+
 Select the first line to comment. To include more lines, change the last
 line in the **through** menu. The range stays on the same side of the diff
 and within the current block. Choose **Ask** for a question, **Fix** to
