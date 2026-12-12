@@ -344,6 +344,12 @@ sessions; closing or reloading the page clears unsent drafts.
 ### Reviewing changes
 
 Open **Review changes** in a completed run or **Open diff** on an edit.
+To comment directly from chat, select a line number in the edit preview.
+You can also Tab from **Open diff** to the line numbers, move with ↑ or ↓
+and press Enter. Review opens the editor on that line and restores any
+unfinished comment. If the combined worktree diff differs from the edit,
+the original excerpt appears under **Earlier diff**.
+
 Choose **Split** to compare old and new lines side by side or **Unified**
 to see them together. Bonsai remembers your choice for this site when
 local storage is available. Narrow screens use a single column. Switch

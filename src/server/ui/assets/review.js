@@ -377,7 +377,9 @@ export class ReviewView {
       ?? (reveal ? targets.find(node => node.dataset.reviewFocus === 'heading') : null);
     target?.focus({ preventScroll: true });
     if (!reveal && selection && target instanceof HTMLTextAreaElement) target.setSelectionRange(...selection);
-    if (reveal && target) target.scrollIntoView({ block: reveal.startsWith('edit:') ? 'start' : 'nearest' });
+    if (reveal && target) target.scrollIntoView({ block: reveal.startsWith('edit:') ? 'start'
+      : reveal.startsWith('composer:') ? 'center' : 'nearest' });
+    else if (selection && target instanceof HTMLTextAreaElement) target.scrollIntoView({ block: 'nearest' });
   }
 
   /**
@@ -640,11 +642,19 @@ export class ReviewView {
     return [...comments.filter(c => drafts.get(c.anchor)?.id !== c.id), ...drafts.values()];
   }
 
+  startComment(path, anchor, line) {
+    if (!this.current.drafts.has(anchor)) {
+      this.current.drafts.set(anchor, { anchor, path, line: line.new_line ?? line.old_line ?? null,
+        removed: line.kind === 'removed', code: line.content, text: '', intent: 'fix' });
+    }
+    this.focusTarget = `composer:${anchor}`;
+    this.invalidate();
+  }
+
   lineRow(path, anchor, line, split) {
     const row = el('button', `diff-row ${line.kind === 'context' ? 'unchanged' : line.kind}`);
     row.type = 'button';
     row.dataset.reviewFocus = `line:${anchor}`;
-    const number = line.new_line ?? line.old_line ?? null;
     row.title = 'Comment on this line';
     const sign = line.kind === 'added' ? '+' : line.kind === 'removed' ? '−' : ' ';
     for (const n of [line.old_line, line.new_line]) {
@@ -658,11 +668,7 @@ export class ReviewView {
     }
     if (!split) row.append(el('span', 'code', sign + ' ' + line.content));
     row.addEventListener('click', () => {
-      if (!this.current.drafts.has(anchor)) {
-        this.current.drafts.set(anchor, { anchor, path, line: number, removed: line.kind === 'removed', code: line.content, text: '', intent: 'fix' });
-      }
-      this.focusTarget = `composer:${anchor}`;
-      this.invalidate();
+      this.startComment(path, anchor, line);
       this.actions.rerender();
     });
     return row;

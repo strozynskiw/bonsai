@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { promptFocus, renderPending, renderPrompt, renderTranscript } = await import(`${dir}/view.js`);
+const { previewComment, promptFocus, renderEditPreview, renderPending, renderPrompt, renderTranscript } = await import(`${dir}/view.js`);
 const { PromptResponses, entryKey } = await import(`${dir}/responses.js`);
 const { InboxView } = await import(`${dir}/inbox.js`);
 
@@ -16,11 +16,11 @@ class Element {
   replaceChildren(...nodes) { this.children = nodes; }
   get firstChild() { return this.children[0] ?? null; }
   contains(child) { return child === this || this.children.some(n => n.contains(child)); }
-  focus() { document.activeElement = this; }
+  focus() { document.activeElement = this; this.onFocus?.(); }
   scrollIntoView() { this.scrolled = true; }
   closest(selector) { return selector === '.prompt' && this.className === 'prompt' ? this : null; }
   get childElementCount() { return this.children.length; }
-  addEventListener(type, handler) { this[type] = handler; }
+  addEventListener(type, handler) { this[type === 'focus' ? 'onFocus' : type] = handler; }
   setAttribute(name, value) { this[name] = value; }
   querySelector() { return null; }
   insertBefore(node, next) {
@@ -214,3 +214,25 @@ assert.equal(reviewRequests([{...sentFix,state:'draft'}]).size, 0);
 assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMessage([sentFix])), null);
 const edit = render({kind:'tool', name:'write', status:'succeeded', diff:{path:'calc.py',hunks:[],additional_files:[{path:'other',hunks:[]}]}});
 assert.deepEqual(edit.all('button').map(b => b.dataset.reviewTarget), ['edit:one:0','edit:one:1']);
+
+const removed = {kind:'removed', old_line:8, content:'before'};
+const added = {kind:'added', new_line:8, content:'after'};
+const source = {path:'a.py', hunks:[{lines:[removed, added]}]};
+const item = {key:'one',kind:'tool',name:'edit',status:'succeeded',diff:source};
+const [, oldLine, newLine] = render(item).all('button');
+assert.equal(oldLine['aria-label'], 'Comment on a.py, old line 8');
+assert.equal(newLine['aria-label'], 'Comment on a.py, line 8');
+assert.deepEqual([oldLine.tabIndex, newLine.tabIndex], [0, -1]);
+oldLine.keydown({key:'ArrowDown', preventDefault() {}});
+assert.equal(document.activeElement, newLine);
+assert.deepEqual([oldLine.tabIndex, newLine.tabIndex], [-1, 0]);
+assert.deepEqual(previewComment(oldLine, [item]), {path:'a.py', anchor:'one:0:0:0', line:removed});
+assert.deepEqual(previewComment(newLine, [item]), {path:'a.py', anchor:'one:0:0:1', line:added});
+assert.equal(previewComment(newLine, [structuredClone(item)]), null, 'snapshot keys alone cannot select code');
+assert.equal(renderEditPreview(source).all('button').length, 0, 'reply excerpts are read-only');
+const unchanged = {kind:'context', old_line:9, new_line:9, content:'same'};
+const contextRow = renderEditPreview({hunks:[{lines:[unchanged]}]}, 'one', 0).children[0];
+assert.equal(contextRow.className, 'edit-preview-row unchanged', 'never inherit the context panel layout or mobile hiding');
+assert.equal(contextRow.all('button')[0].dataset.number, '9');
+const other = renderEditPreview(source, 'two', 1).all('button')[0];
+assert.equal(previewComment(other, [{key:'two',diff:{path:'b.py',additional_files:[source]}}]).anchor, 'two:1:0:0');

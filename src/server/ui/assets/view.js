@@ -6,6 +6,7 @@ import { entryKey } from './responses.js';
 const DIFF_PREVIEW_LINES = 8;
 const commandOutputLoaders = new WeakMap();
 const editPreviewLoaders = new WeakMap();
+const previewLines = new WeakMap();
 const inspectionViews = new WeakMap();
 
 /** A recorded start distinguishes calls whose provider id was reused. */
@@ -139,7 +140,8 @@ export function renderTranscript(container, items, cache, inspect, images, reque
           if (editFocus && entry.node.contains(editFocus)) {
             const candidates = node.querySelectorAll(editFocus.matches('[data-review-path]') ? '[data-review-path]' : '.edit-extra > summary');
             const path = editFocus.dataset.reviewPath ?? editFocus.parentElement.dataset.path;
-            focused = [...candidates].find(candidate => (candidate.dataset.reviewPath ?? candidate.parentElement.dataset.path) === path);
+            const sameFile = [...candidates].filter(candidate => (candidate.dataset.reviewPath ?? candidate.parentElement.dataset.path) === path);
+            focused = sameFile.find(button => button.dataset.reviewTarget === editFocus.dataset.reviewTarget) ?? sameFile[0];
           }
         }
         entry = { node, version: item.version, request };
@@ -627,13 +629,51 @@ export function editPreview(diff) {
   return { lines, hidden: hunks.reduce((total, hunk) => total + (hunk.lines?.length ?? 0), 0) - lines.length };
 }
 
-export function renderEditPreview(file) {
+// A transcript key may be reused after a snapshot reset. Require the exact
+// line object in the current session before starting a draft from a preview.
+export function previewComment(button, items) {
+  const source = previewLines.get(button);
+  if (!source) return null;
+  const { itemKey, fileIndex, index, line } = source;
+  const item = items.find(row => row.key === itemKey);
+  const file = editFiles(item?.diff)[fileIndex];
+  if (file?.hunks?.[0]?.lines?.[index] !== line) return null;
+  return { path: file.path, anchor: `${itemKey}:${fileIndex}:0:${index}`, line };
+}
+
+export function renderEditPreview(file, itemKey, fileIndex) {
   const preview = el('div', 'diff edit-preview');
   const { lines, hidden } = editPreview(file);
-  for (const line of lines) {
-    const kind = ['added', 'removed', 'context'].includes(line.kind) ? line.kind : 'context';
+  const buttons = [];
+  for (const [index, line] of lines.entries()) {
+    const kind = ['added', 'removed'].includes(line.kind) ? line.kind : 'unchanged';
     const sign = kind === 'added' ? '+' : kind === 'removed' ? '−' : ' ';
-    preview.append(el('div', `edit-preview-row ${kind}`, `${sign} ${line.content}`));
+    const row = el('div', `edit-preview-row ${kind}`, `${sign} ${line.content}`);
+    const number = line.new_line ?? line.old_line;
+    if (itemKey != null && number != null) {
+      const button = el('button', 'open-review comment-line');
+      button.type = 'button';
+      button.dataset.reviewPath = file.path;
+      button.dataset.reviewTarget = `line:${itemKey}:${fileIndex}:0:${index}`;
+      button.dataset.number = String(number);
+      const label = `Comment on ${file.path}, ${kind === 'removed' ? 'old ' : ''}line ${number}`;
+      button.setAttribute('aria-label', label);
+      button.title = label + ' · ↑ ↓ to move';
+      previewLines.set(button, { itemKey, fileIndex, index, line });
+      button.tabIndex = buttons.length ? -1 : 0;
+      button.addEventListener('keydown', event => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+        event.preventDefault();
+        buttons[buttons.indexOf(button) + (event.key === 'ArrowUp' ? -1 : 1)]?.focus();
+      });
+      button.addEventListener('focus', () => {
+        for (const other of buttons) other.tabIndex = other === button ? 0 : -1;
+      });
+      buttons.push(button);
+      row.prepend(button);
+    }
+    preview.append(row);
   }
   if (!lines.length) preview.append(el('div', 'more', file.status === 'deleted' ? 'File deleted' : 'No line changes'));
   if (hidden) preview.append(el('div', 'more', `${hidden} more lines in Review`));
@@ -659,7 +699,7 @@ function renderEdit(item) {
   const card = el('div', 'item edit-card');
   for (const [index, file] of editFiles(item.diff).entries()) {
     if (!index) {
-      card.append(editHead(file, item.key + ':' + index), renderEditPreview(file));
+      card.append(editHead(file, item.key + ':' + index), renderEditPreview(file, item.key, index));
       continue;
     }
     const section = el('div', 'edit-file');
@@ -667,7 +707,7 @@ function renderEdit(item) {
     details.dataset.path = file.path;
     details.append(el('summary', '', `Preview ${file.path}`));
     const load = () => {
-      if (!details.querySelector('.edit-preview')) details.append(renderEditPreview(file));
+      if (!details.querySelector('.edit-preview')) details.append(renderEditPreview(file, item.key, index));
     };
     editPreviewLoaders.set(details, load);
     details.addEventListener('toggle', () => { if (details.open) load(); });

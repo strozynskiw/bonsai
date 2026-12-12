@@ -16,6 +16,7 @@ class Element extends EventTarget {
     }
   }
   replaceChildren(...nodes) { this.children = nodes; }
+  prepend(node) { this.children.unshift(node); }
   all() { return [this, ...this.children.flatMap(child => child.all())]; }
   contains(node) { return this.all().includes(node); }
   querySelectorAll(selector) {
@@ -217,6 +218,15 @@ assert.ok(find('1 comment · 1 with a reply'));
 session.items = items;
 assert.deepEqual(sent, [8], 'opening and resolving never send a request');
 items.push({kind:'tool', key:'revision', diff:file('a','new')});
+const { renderEditPreview } = await import(`${dir}/view.js`);
+const shortcut = renderEditPreview(items.at(-1).diff, 'revision', 0).all().find(n => n.dataset.reviewPath);
+views.openReview('a', shortcut);
+assert.equal(document.activeElement.dataset.reviewFocus, 'composer:revision:0:0:0');
+document.activeElement.input('Keep this draft');
+views.openReview('a', shortcut);
+assert.equal(document.activeElement.value, 'Keep this draft');
+click('Cancel');
+assert.equal(document.activeElement.dataset.reviewFocus, 'line:revision:0:0:0');
 views.openReview('a', {dataset:{reviewTarget:'edit:revision:0'}});
 assert.equal(document.activeElement.textContent, 'Edit 2 of 2');
 views.openReview('a', {dataset:{reviewTarget:'edit:missing:0'}});
