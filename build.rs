@@ -1,11 +1,10 @@
 //! Compile the browser assets without a separate frontend toolchain.
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
+use std::num::NonZeroU64;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use flate2::{Compression, GzBuilder};
 use oxc::allocator::Allocator;
 use oxc::ast::ast::{
     ExportAllDeclaration, ExportFromDeclaration, Expression, ImportDeclaration, ImportExpression,
@@ -60,12 +59,19 @@ fn main() -> Result<()> {
         } else {
             (original, BTreeSet::new())
         };
-        let mut encoder = GzBuilder::new()
-            .mtime(0)
-            .operating_system(255)
-            .write(Vec::new(), Compression::best());
-        encoder.write_all(body.as_bytes())?;
-        let compressed = encoder.finish()?;
+        // One Zopfli pass keeps the embedded bundle small without slowing
+        // down repeated UI builds with the default fifteen passes.
+        let mut compressed = Vec::new();
+        zopfli::compress(
+            zopfli::Options {
+                iteration_count: NonZeroU64::MIN,
+                ..Default::default()
+            },
+            zopfli::Format::Gzip,
+            body.as_bytes(),
+            &mut compressed,
+        )
+        .with_context(|| format!("Compress {name}"))?;
         gzip_bytes += compressed.len();
         write_changed(&target.join(name), body.as_bytes())?;
         write_changed(&target.join(format!("{name}.gz")), &compressed)?;
