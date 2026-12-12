@@ -370,7 +370,7 @@ export function createWorkspace({ state, dom, $ }) {
       state.alertSeen = null;
       return;
     }
-    const now = { id: s.id, runId: s.runId, pending: s.pending, running: isRunning(s), outcome: s.outcome };
+    const now = { id: s.id, runId: s.runId, pending: s.pending, running: isRunning(s), outcome: s.state === 'failed' ? 'failed' : s.outcome };
     notifier.fire(sessionAlerts(state.alertSeen, now), state.settings || state.library || state.reviewing || state.planning);
     state.alertSeen = { id: now.id, runId: now.runId, pending: now.pending.map((p) => p.request_id), running: now.running };
   }

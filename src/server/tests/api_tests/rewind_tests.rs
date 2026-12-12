@@ -90,6 +90,7 @@ async fn rewind_api_restores_all_modes_and_invalidates_old_event_replay() {
     for mode in ["code", "conversation", "both"] {
         let h = HttpFixture::new().await;
         let list = ready(&h).await;
+        assert!(h.ctl().snapshot().await.unwrap().0.last_finished.is_some());
         let checkpoint = list["checkpoints"][0]["id"].as_i64().unwrap();
         file_journal(&h, checkpoint).await;
         let before: Value = h
@@ -110,6 +111,7 @@ async fn rewind_api_restores_all_modes_and_invalidates_old_event_replay() {
             "{mode}: {}",
             response.text().await.unwrap_or_default()
         );
+        assert!(h.ctl().snapshot().await.unwrap().0.last_finished.is_none());
         let restored: Value = h
             .get(&format!("/sessions/{}", h.f.id))
             .send()

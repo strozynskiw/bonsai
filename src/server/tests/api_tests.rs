@@ -1453,6 +1453,56 @@ async fn about_requires_workspace_read_authority() {
 }
 
 #[tokio::test]
+async fn session_list_identifies_short_finished_runs_without_replaying_saved_history() {
+    async fn last_finished(h: &HttpFixture) -> Value {
+        let list: Value = h
+            .get("/sessions")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        list["sessions"][0].get("last_finished").unwrap().clone()
+    }
+
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    h.f.mock.immediate.store(true, Ordering::SeqCst);
+    assert_eq!(last_finished(&h).await, Value::Null);
+    for (request, status) in [
+        ("one", "completed"),
+        ("two", "completed"),
+        ("three", "failed"),
+    ] {
+        h.f.mock
+            .fail_next
+            .store(status == "failed", Ordering::SeqCst);
+        let receipt = h.ctl().message(h.f.id, request, "Hello").await.unwrap();
+        wait_http_idle(&h).await;
+        let expected = json!({"run_id": receipt.run_id, "status": status});
+        assert_eq!(last_finished(&h).await, expected);
+        assert_eq!(last_finished(&h).await, expected);
+    }
+    h.api.0.pool.release_idle(h.f.id).await.unwrap();
+    assert_eq!(last_finished(&h).await, Value::Null);
+    h.post(
+        &format!("/sessions/{}/resume", h.f.id),
+        json!({"request_id":"resume-again"}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    assert!(h.ctl().snapshot().await.unwrap().0.run_id.is_none());
+    assert_eq!(last_finished(&h).await, Value::Null);
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn listing_projects_the_latest_completion_status_for_background_alerts() {
     use crate::completion_report::{
         CompletionEvidenceSnapshot, CompletionReport, CompletionSessionEvidence, CompletionStatus,

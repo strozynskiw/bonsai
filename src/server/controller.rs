@@ -8,6 +8,7 @@ use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use super::sink::{SessionEvent, SessionSink};
+use crate::completion_report::CompletionStatus;
 use crate::interaction::{InteractionOutcome, InteractionRequest, InteractionService};
 use crate::output::{OutputSink, SharedSink};
 use crate::runtime::{RuntimeBuildRequest, RuntimeBuilder, RuntimeCore, SurfaceKind};
@@ -124,10 +125,19 @@ pub(crate) enum ClaimError {
     DifferentProject,
 }
 
+/// Latest turn to reach a terminal state in this loaded session. A client
+/// can miss the entire running interval between two session-list polls.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct FinishedRun {
+    run_id: String,
+    status: CompletionStatus,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ControlSnapshot {
     pub(crate) session_id: SessionId,
     pub(crate) run_id: Option<String>,
+    pub(crate) last_finished: Option<FinishedRun>,
     pub(crate) state: String,
     pub(crate) pending: Vec<InteractionRequest>,
     pub(crate) failure: Option<String>,
@@ -499,6 +509,7 @@ impl Controller {
         let control = Arc::new(Mutex::new(ControlSnapshot {
             session_id: id,
             run_id: None,
+            last_finished: None,
             state: "idle".into(),
             pending: Vec::new(),
             failure: None,
@@ -1828,18 +1839,23 @@ async fn execute(job: TurnJob) {
     busy.store(false, std::sync::atomic::Ordering::Release);
     let mut state = control.lock().await;
     state.pending.clear();
-    match result {
-        Ok(()) if state.failure.is_none() => {
+    let status = match result {
+        Ok(status) if state.failure.is_none() => {
             state.state = "idle".into();
+            status
         }
-        Ok(()) => {
+        result => {
             state.state = "failed".into();
+            if let Err(error) = result {
+                state.failure = Some(crate::redact::redact(&format!("{error:#}")).into_owned());
+            }
+            CompletionStatus::Failed
         }
-        Err(error) => {
-            state.state = "failed".into();
-            state.failure = Some(crate::redact::redact(&format!("{error:#}")).into_owned());
-        }
-    }
+    };
+    state.last_finished = Some(FinishedRun {
+        run_id: run.clone(),
+        status,
+    });
     sink.publish(SessionEvent::Lifecycle {
         run_id: Some(run),
         state: state.state.clone(),
@@ -1866,7 +1882,7 @@ async fn execute_turn(
     turn: ServerTurn<'_>,
     goal_clock: &SharedGoalClock,
     cancel: CancellationToken,
-) -> Result<()> {
+) -> Result<CompletionStatus> {
     use crate::agent::{AgentRunResult, WaitReason};
     use crate::output::OutputSink;
     use crate::storage::{TaskOutcome, TaskTerminalReason, TaskTerminalReasonCode};
@@ -2277,5 +2293,5 @@ async fn execute_turn(
             .await?;
     }
     sink.completion(&report);
-    Ok(())
+    Ok(report.status)
 }

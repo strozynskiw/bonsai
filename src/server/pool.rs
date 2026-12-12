@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 
-use super::controller::{Controller, SessionFactory};
+use super::controller::{Controller, FinishedRun, SessionFactory};
 use crate::recovery::{RecoveryMode, RecoveryWorkspace};
 use crate::storage::{RecoveryPoint, SessionId, SessionRunSelection, Storage};
 
@@ -102,6 +102,7 @@ pub(crate) struct LoadedAgent {
     pub(crate) pending: Vec<PendingRequest>,
     pub(crate) autonomy: crate::tool::ApprovalLevel,
     pub(crate) working: bool,
+    pub(crate) last_finished: Option<FinishedRun>,
     pub(crate) todos: Option<crate::storage::server_api::TodoProgress>,
     pub(crate) activity: Option<String>,
     pub(crate) cost_micros: Option<u64>,
@@ -286,34 +287,39 @@ impl AgentPool {
             .collect();
         let mut agents = Vec::with_capacity(controllers.len());
         for (id, controller) in controllers {
-            let (pending, activity, cost_micros) =
-                controller
-                    .snapshot()
-                    .await
-                    .map_or((Vec::new(), None, None), |(control, sink)| {
-                        let requests = control
-                            .pending
-                            .iter()
-                            .map(|request| PendingRequest {
-                                run_id: control.run_id.clone(),
-                                request_id: super::controller::request_id(request),
-                                kind: if matches!(
-                                    request,
-                                    crate::interaction::InteractionRequest::Question { .. }
-                                ) {
-                                    RequestKind::Question
-                                } else {
-                                    RequestKind::Approval
-                                },
-                            })
-                            .collect();
-                        (requests, sink.activity(), sink.usage().2)
-                    });
+            let (pending, activity, cost_micros, last_finished) = controller
+                .snapshot()
+                .await
+                .map_or((Vec::new(), None, None, None), |(control, sink)| {
+                    let requests = control
+                        .pending
+                        .iter()
+                        .map(|request| PendingRequest {
+                            run_id: control.run_id.clone(),
+                            request_id: super::controller::request_id(request),
+                            kind: if matches!(
+                                request,
+                                crate::interaction::InteractionRequest::Question { .. }
+                            ) {
+                                RequestKind::Question
+                            } else {
+                                RequestKind::Approval
+                            },
+                        })
+                        .collect();
+                    (
+                        requests,
+                        sink.activity(),
+                        sink.usage().2,
+                        control.last_finished,
+                    )
+                });
             agents.push(LoadedAgent {
                 id,
                 pending,
                 autonomy: controller.autonomy_level().await.unwrap_or_default(),
                 working: controller.is_busy().await,
+                last_finished,
                 todos: controller.todo_progress().await,
                 activity,
                 cost_micros,

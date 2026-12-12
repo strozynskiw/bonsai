@@ -1426,6 +1426,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                     "pending_questions": pending.iter().filter(|request| request.is_question()).count(),
                     "pending_requests": pending,
                     "completion_status": s.completion_status,
+                    "last_finished": loaded.get(session).and_then(|agent| agent.last_finished.as_ref()),
                     "autonomy": loaded.get(session).map(|agent| agent.autonomy)
                         .or(s.approval_level).unwrap_or(api.0.autonomy.level()).min(ceiling).label(),
                     "worktree": worktrees.get(session),

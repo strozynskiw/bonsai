@@ -310,6 +310,7 @@ impl Controller {
         {
             let mut control = loaded.control.lock().await;
             control.run_id = None;
+            control.last_finished = None;
             control.state = "idle".into();
             control.pending.clear();
         }

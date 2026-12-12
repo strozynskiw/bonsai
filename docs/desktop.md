@@ -83,6 +83,11 @@ the session number and event, so commands, questions and project names stay
 off the lock screen. In the browser, alerts appear only when the tab is
 hidden. Sleeping tabs can delay delivery.
 
+Bonsai checks background sessions for the latest finished run, including
+short runs that start and finish between checks. If several runs finish
+in the same session between checks, only the latest can trigger an alert.
+Opening saved chats leaves past results silent.
+
 To check delivery, choose **Send test alert** under **Settings →
 Notifications**. The test works in the foreground with desktop alerts
 enabled. It uses a fixed message and leaves your event choices alone.

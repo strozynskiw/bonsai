@@ -189,7 +189,7 @@ correlated to session/run/prompt and consumed once by the engine.
 | POST | `/sessions/{id}/queue` | session `control`; `{request_id,text,goal?,mode?,isolation?,max_autonomy}` → 202 + the queued entry. Requires a fresh session with no conversation, goal or admitted run. Freezes its model selection, first message, optional goal, `mode` (`coding` default or `planning`), `isolation` (`auto` default, `checkout` or `worktree`) and canonical approval limit; at most 100 pending entries per workspace. 409 `queue_conflict` for an existing start or used session; 429 `queue_full` |
 | DELETE | `/sessions/{id}/queue` | session `control`; `{request_id,queue_id}` removes exactly the displayed pending entry, without starting it or deleting its session. 409 `queue_changed` if it already started or was replaced |
 | POST | `/sessions/{id}/queue/release` | session `control`; `{request_id,queue_id,max_autonomy}` confirms a held start at the approval limit shown by the client and replaces its authorization reference with the current token. 409 `autonomy_changed` if the effective policy is now higher; 409 `queue_changed` for a stale entry |
-| GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros` (null when pricing is unknown), `live`, `working`, `run_started_at_ms`, `goal_state`, `provider_id`, `model`, `loaded` (this server has it loaded), `pending_interactions` (prompts waiting on it; 0 unless loaded), `pending_questions` (the question subset), `pending_requests` (see [Mission control metadata](#mission-control-metadata)), `completion_status` (latest persisted completion-report status, or `null`), `worktree` (`{id,state}` of its unlanded worktree, or `null`) and `landed` (`{outcome,branch}` of its latest landed worktree, `outcome` being `merged`, `kept` or `discarded` and `branch` the kept branch, while it has no unlanded one; otherwise `null`); the response also carries `agents: {limit, loaded}` |
+| GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros` (null when pricing is unknown), `live`, `working`, `run_started_at_ms`, `goal_state`, `provider_id`, `model`, `loaded` (this server has it loaded), `pending_interactions` (prompts waiting on it; 0 unless loaded), `pending_questions` (the question subset), `pending_requests` (see [Mission control metadata](#mission-control-metadata)), `completion_status` (latest persisted completion-report status, or `null`), `last_finished` (latest run to finish while loaded), `worktree` (`{id,state}` of its unlanded worktree, or `null`) and `landed` (`{outcome,branch}` of its latest landed worktree, `outcome` being `merged`, `kept` or `discarded` and `branch` the kept branch, while it has no unlanded one; otherwise `null`); the response also carries `agents: {limit, loaded}` |
 | GET | `/models` | `{default:{provider_id,model}, groups:[{provider_id,label,models}]}`: every model of every connection authorized when the server started, the same list `bonsai acp` offers |
 | GET | `/autonomy` | workspace-wide `read`; `{level, ceiling, levels}`: the legacy default and selectable levels (ask up to the operator's saved level) |
 | POST | `/autonomy` | `{request_id,level}`; workspace-wide `control` token; 403 `above_operator_level` past the ceiling |
@@ -571,6 +571,19 @@ Each session list entry includes `pending_requests`, an array of
 session, run and request IDs together to match the current snapshot
 before focusing a prompt. Ignore references without an active run.
 Unloaded sessions and sessions without pending prompts return `[]`.
+
+The `last_finished` field is either `null` or `{run_id, status}`. It identifies
+the latest turn that ended in the loaded controller, even if a newer turn
+has started. The status comes from the completion report, or is `failed`
+if execution or persistence failed before the controller could finish
+normally. Rewind and unload clear this field. Loading a saved transcript
+does not recreate it.
+
+For alerts, take the first list as a baseline. Compare the session and run
+IDs on later reads, using the same IDs to deduplicate live events. Only the
+latest finish per session is available between polls. Older servers may
+omit the field. The independent `completion_status` field still describes
+the latest saved report and can outlive the controller.
 
 Session-list entries also include `goal_objective` (up to 512 characters, or
 null), `todos: {total, completed, in_progress, cancelled}`, `activity` (up to

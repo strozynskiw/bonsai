@@ -34,6 +34,36 @@ assert.deepEqual(kinds(sessionAlerts(before, { id: 5, pending: [], running: fals
 // Keys are unique per prompt so the notifier never repeats one.
 assert.notEqual(listAlerts(prev, next, null)[0].key, listAlerts(next, [s(1, { working: true, pending_interactions: 2 })], null)[0].key);
 
+// A quick background turn can begin and end between two idle list reads.
+// Match the actual terminal report, even when persisted status lags behind.
+const finished = (run_id, status = 'completed', extra = {}) => s(5, {
+  loaded: true, last_finished: { run_id, status }, ...extra,
+});
+const firstRun = finished('first');
+const secondRun = finished('second', 'completed', { completion_status: 'failed' });
+const stoppedRun = finished('third', 'failed', { completion_status: 'completed' });
+const fast = listAlerts([firstRun], [secondRun], null);
+const stopped = listAlerts([secondRun], [stoppedRun], null);
+assert.deepEqual(kinds(fast), [[5, 'done']]);
+assert.deepEqual(kinds(stopped), [[5, 'failed']]);
+assert.deepEqual(listAlerts(null, [firstRun], null), [], 'opening the page is quiet');
+assert.deepEqual(kinds(listAlerts([], [firstRun], null)), [[5, 'done']], 'new background session');
+assert.deepEqual(listAlerts([firstRun], [secondRun], 5), [], 'stream owns open session');
+assert.deepEqual(listAlerts([firstRun], [{ ...firstRun, updated_at_ms: 99 }], null), []);
+assert.deepEqual(listAlerts([{ ...firstRun, working: true }], [firstRun], null), [], 'same finish after child work');
+assert.deepEqual(listAlerts([firstRun], [s(5, { loaded: false, last_finished: null })], null), []);
+assert.deepEqual(listAlerts([firstRun], [finished('second', 'completed', {
+  pending_interactions: 1, pending_requests: [],
+})], null), [], 'do not announce completion over a waiting prompt');
+assert.deepEqual(kinds(listAlerts([s(5, { working: true, loaded: false })], [
+  s(5, { loaded: false, last_finished: null, completion_status: 'failed' }),
+], null)), [[5, 'failed']], 'external session owners retain aggregate fallback');
+const ended = (runId, outcome) => sessionAlerts({ ...before, runId },
+  { id: 5, runId, running: false, pending: [], outcome });
+assert.deepEqual(ended('second', 'completed'), fast, 'one key across stream and polling');
+assert.deepEqual(ended('third', 'failed'), stopped);
+assert.notEqual(ended('first', 'completed')[0].key, fast[0].key);
+
 // The count can stay the same while one request replaces another.
 const ref = (id, run = 'r1') => ({ run_id: run, request_id: id, kind: 'approval' });
 const listed = (...refs) => [s(5, { pending_interactions: refs.length, pending_requests: refs })];
@@ -106,6 +136,14 @@ try {
   assert.notEqual(banners[0].tag, banners[1].tag);
   banners[1].onclick();
   assert.deepEqual(clicks, [[5, target]]);
+
+  links.fire(fast);
+  links.fire(ended('second', 'completed'));
+  assert.equal(banners.length, 3, 'one browser banner for one run');
+  banners.at(-1).onclick();
+  assert.deepEqual(clicks.pop(), [5, undefined], 'completion opens chat without a prompt');
+  links.fire(stopped);
+  assert.equal(banners.length, 3, 'failed alerts are disabled');
 
   // The explicit test works in a foreground tab and cannot answer a prompt.
   document.hidden = false;
@@ -201,6 +239,17 @@ try {
   shell.fire([event, { ...event, key: 'q', kind: 'question' }], true);
   shell.fire([event], true);
   assert.deepEqual(sent.splice(0), [{ type: 'alert', id: 7, kind: 'approval' }]);
+  shell.fire(ended('first', 'completed'));
+  shell.fire(listAlerts([], [firstRun], null), true);
+  assert.equal(sent.length, 0, 'a visible finish stays quiet after changing chats');
+  shell.fire(ended('second', 'completed'), true);
+  shell.fire(fast, true);
+  shell.fire(stopped, true);
+  shell.fire(ended('third', 'failed'), true);
+  assert.deepEqual(sent.splice(0), [
+    { type: 'alert', id: 5, kind: 'done' },
+    { type: 'alert', id: 5, kind: 'failed' },
+  ], 'deduplicate native delivery in either order and omit run metadata');
   native.open(7);
   assert.deepEqual(opened, [[7]]);
   shell.fire(live, true);

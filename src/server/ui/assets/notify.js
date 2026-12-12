@@ -46,6 +46,13 @@ function promptAlert(id, run, request) {
     target: run ? { run_id: run, request_id: request.request_id } : undefined };
 }
 
+/** Use the same key for the stream and session list, even after switching chats.
+ * @returns {Alert}
+ */
+function endAlert(id, run, status) {
+  return { id, kind: status && status !== 'completed' ? 'failed' : 'done', key: `${id}:end:${run}` };
+}
+
 /** A stale alert must never select a different waiting request. */
 export function promptIndex(session, target) {
   if (!target) return 0;
@@ -78,6 +85,12 @@ export function listAlerts(prev, next, skip) {
         alerts.push(promptAlert(s.id, request.run_id, request));
       }
     }
+    // A turn may have started and finished between polls. The saved
+    // completion status alone can also belong to a previous run.
+    const end = s.last_finished;
+    if (end && !pending && end.run_id !== old?.last_finished?.run_id) {
+      alerts.push(endAlert(s.id, end.run_id, end.status));
+    }
     if (!old) continue;
     // Older servers only publish aggregate prompt counts.
     const questions = Math.min(pending, s.pending_questions ?? 0);
@@ -88,9 +101,9 @@ export function listAlerts(prev, next, skip) {
     if (!s.pending_requests && pending - questions > (old.pending_interactions ?? 0) - oldQuestions) {
       alerts.push({ id: s.id, kind: 'approval', key: `${s.id}:approval:${pending - questions}:${s.updated_at_ms}` });
     }
-    if (old.working && !s.working && !pending) {
-      const failed = (s.completion_status != null && s.completion_status !== 'completed') || ['blocked', 'budget-limited', 'usage-limited'].includes(s.goal_state);
-      alerts.push({ id: s.id, kind: failed ? 'failed' : 'done', key: `${s.id}:end:${s.updated_at_ms}` });
+    if ((!('last_finished' in s) || (!old.loaded && !s.loaded)) && old.working && !s.working && !pending) {
+      const blocked = ['blocked', 'budget-limited', 'usage-limited'].includes(s.goal_state);
+      alerts.push(endAlert(s.id, s.updated_at_ms, blocked ? 'blocked' : s.completion_status));
     }
   }
   return alerts;
@@ -113,8 +126,7 @@ export function sessionAlerts(prev, next) {
     alerts.push(promptAlert(next.id, next.runId, request));
   }
   if (prev.running && !next.running && !next.pending.length) {
-    const failed = !!next.outcome && next.outcome !== 'completed';
-    alerts.push({ id: next.id, kind: failed ? 'failed' : 'done', key: `${next.id}:end:${Date.now()}` });
+    alerts.push(endAlert(next.id, next.runId ?? Date.now(), next.outcome));
   }
   return alerts;
 }
@@ -239,12 +251,17 @@ export class Notifier {
   /** @param {Alert[]} alerts */
   fire(alerts, backgroundSession = false) {
     if (!alerts.length || !this.enabled) return;
-    if (!document.hidden && !(this.native && (backgroundSession || !document.hasFocus()))) return;
+    const quiet = !document.hidden && !(this.native && (backgroundSession || !document.hasFocus()));
     const kinds = this.kinds;
     for (const alert of alerts) {
       if (!kinds[alert.kind]) continue;
       if (this.#sent.has(alert.key)) continue;
       if (this.#sent.size >= 512) this.#sent.delete(this.#sent.values().next().value);
+      if (quiet) {
+        // A visible finish must not reappear after switching to another chat.
+        if (alert.kind === 'done' || alert.kind === 'failed') this.#sent.add(alert.key);
+        continue;
+      }
       if (this.native) {
         this.#sent.add(alert.key);
         const event = { type: 'alert', id: alert.id, kind: alert.kind };
