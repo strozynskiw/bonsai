@@ -92,20 +92,85 @@ impl Agent {
         result: ToolOutput,
         status: crate::output::ToolExecutionStatus,
         sink: &SharedSink,
-        batch: ToolResultBatchContext<'_, '_>,
+        mut batch: ToolResultBatchContext<'_, '_>,
     ) -> Result<()> {
+        let success = status.is_success();
+        self.record_tool_result_effects(&tool_call, &result, status, &mut batch)
+            .await;
+        let rendered_summary = result.rendered_summary().to_string();
+        let model_content =
+            self.admit_tool_result_content(&tool_call, &result, success, rendered_summary, sink);
+        let model_content =
+            self.compact_repeated_tool_content(&tool_call, &result, success, model_content);
+        let tool_message = ChatCompletionRequestMessage::Tool(
+            ChatCompletionRequestToolMessageArgs::default()
+                .content(model_content.as_str())
+                .tool_call_id(&tool_call.id)
+                .build()?,
+        );
+        if self
+            .tool_context_details
+            .get(&tool_call.id)
+            .is_some_and(|detail| detail.reuse_target_call_id.is_some())
+        {
+            self.tool_call_identities
+                .set_reuse_sources(&tool_call.id, self.reuse_source_call_ids(&tool_message));
+        }
+        self.push_message(tool_message);
+
+        if let ToolOutput::Image {
+            mime_type,
+            base64_data,
+            description,
+        } = result
+        {
+            // Hold the attachment back until the turn's last tool message has
+            // been pushed, instead of attaching it to this result directly.
+            // Providers require an assistant message's `tool_calls` to be
+            // answered by *consecutive* tool messages, so a body of
+            // `tool, user(image), tool` is rejected with "An assistant message
+            // with 'tool_calls' must be followed by tool messages responding
+            // to each 'tool_call_id'". History is
+            // replayed on every later request, one such turn 400s the whole
+            // session permanently: reading two images in one batch used to
+            // wedge a session for good. The flush happens once, after the
+            // batch, in `Agent::execute_tool_calls`.
+            //
+            // The attachment carries the result's own description, because the
+            // flush puts it after every tool result of the turn: without it two
+            // images read in one batch are indistinguishable.
+            batch
+                .deferred
+                .images
+                .push(image_user_message(&mime_type, &base64_data, &description));
+        }
+        Ok(())
+    }
+
+    /// Everything a completed call changes besides the conversation: episode,
+    /// todo and verification observers, usage absorption, delegated read
+    /// evidence, the stored context detail, trusted context and skill loads,
+    /// background-task attachment, read rebaselining after mutations, and the
+    /// typed workspace effect fed into verification and review.
+    async fn record_tool_result_effects(
+        &mut self,
+        tool_call: &ToolCall,
+        result: &ToolOutput,
+        status: crate::output::ToolExecutionStatus,
+        batch: &mut ToolResultBatchContext<'_, '_>,
+    ) {
         let success = status.is_success();
         // Episode title signal: successful title-bearing tools are observed
         // here, before their result message is appended; resolution waits for
         // the next preflight, when the complete group exists. The observer
         // ignores every unrelated tool.
         if success {
-            self.observe_episode_title_result(&tool_call);
+            self.observe_episode_title_result(tool_call);
         }
         if success && tool_call.name == "todowrite" {
             self.observe_todowrite_result().await;
         }
-        self.record_verification_tool_result(&tool_call, &result, status)
+        self.record_verification_tool_result(tool_call, result, status)
             .await;
         if let Some(usage_totals) = result.usage_totals() {
             self.absorb_usage_totals(usage_totals);
@@ -121,7 +186,7 @@ impl Agent {
             self.import_delegated_read_evidence(evidence);
             self.refresh_stale_read_advisory();
         }
-        let detail = tool_context_detail(&tool_call, &result);
+        let detail = tool_context_detail(tool_call, result);
         self.tool_context_details
             .insert(tool_call.id.clone(), detail);
         // Only *trusted* context is promoted into a system message. Untrusted
@@ -144,7 +209,6 @@ impl Agent {
                 self.mark_skill_loaded(name);
             }
         }
-        let rendered_summary = result.rendered_summary().to_string();
         if let ToolOutput::BackgroundTaskStarted { task_id, .. } = &result {
             let _ = self
                 .background_tasks
@@ -154,8 +218,8 @@ impl Agent {
         if success && is_mutation_tool(&tool_call.name) {
             batch
                 .successful_rust_edits
-                .extend(self.resolve_rust_mutation_paths(&tool_call).await);
-            self.rebaseline_read_evidence_for_mutation(&tool_call).await;
+                .extend(self.resolve_rust_mutation_paths(tool_call).await);
+            self.rebaseline_read_evidence_for_mutation(tool_call).await;
         }
         // Feed one typed post-execution effect into verification and review.
         // A resolved read-only delegation and a write-capable delegation with
@@ -169,11 +233,11 @@ impl Agent {
         // review diff to the agent's own work.
         if success || result.workspace_effect().is_some() {
             let typed_paths = if is_mutation_tool(&tool_call.name) {
-                self.project_relative_mutation_paths(&tool_call)
+                self.project_relative_mutation_paths(tool_call)
             } else {
                 Vec::new()
             };
-            match completed_tool_workspace_effect(&tool_call, &result, typed_paths) {
+            match completed_tool_workspace_effect(tool_call, result, typed_paths) {
                 crate::tool::ToolWorkspaceEffect::NoMutation => {}
                 crate::tool::ToolWorkspaceEffect::ScopedMutation(paths) => {
                     self.note_typed_verification_worthy_mutation(paths);
@@ -186,18 +250,26 @@ impl Agent {
                 }
             }
         }
+    }
+
+    /// The model-visible content for a completed call after per-call
+    /// inspection admission, with the admission recorded for usage and reuse.
+    fn admit_tool_result_content(
+        &mut self,
+        tool_call: &ToolCall,
+        result: &ToolOutput,
+        success: bool,
+        rendered_summary: String,
+        sink: &SharedSink,
+    ) -> String {
         // Inspection admission is per completed call. Fresh visible file
         // coverage and byte-identical git diff/show output can become compact
         // pointers; stale, changed, missing, or stubbed cases keep real output.
         // Tools still execute first, so write safety and repository freshness
         // never rely on an unvalidated cache guess.
-        let model_rendered_summary = compact_successful_command_model_content(
-            &tool_call,
-            &result,
-            &rendered_summary,
-            success,
-        )
-        .unwrap_or_else(|| rendered_summary.clone());
+        let model_rendered_summary =
+            compact_successful_command_model_content(tool_call, result, &rendered_summary, success)
+                .unwrap_or_else(|| rendered_summary.clone());
         let typed_read = matches!(
             &result,
             ToolOutput::Read { .. } | ToolOutput::ReadDelta { .. }
@@ -226,7 +298,7 @@ impl Agent {
         let structured_read_name = structured_file_read_tool(&tool_call.name);
         let repeated_fresh_reuse = success
             && (structured_read_name || tool_call.name == "bash")
-            && self.read_follows_compact_reuse(&tool_call);
+            && self.read_follows_compact_reuse(tool_call);
         let git_inspection = tool_call.name == "git"
             && serde_json::from_str::<serde_json::Value>(&tool_call.arguments)
                 .ok()
@@ -272,7 +344,7 @@ impl Agent {
             );
         let (model_content, mut admission_metadata) = self.apply_read_admission(
             admission,
-            &tool_call,
+            tool_call,
             model_rendered_summary,
             requested_chars,
             record_admission,
@@ -305,11 +377,24 @@ impl Agent {
                 .insert(tool_call.id.clone(), metadata);
         }
 
+        model_content
+    }
+
+    /// Collapse content the model already has live in context: an identical
+    /// recall page becomes a pointer, and a repeated untrusted-data frame
+    /// drops its repeated preamble.
+    fn compact_repeated_tool_content(
+        &mut self,
+        tool_call: &ToolCall,
+        result: &ToolOutput,
+        success: bool,
+        model_content: String,
+    ) -> String {
         // Repeat-recall dedup (anti-cascade): an identical recall page whose
         // prior copy is still live collapses to a pointer instead of doubling
         // the archived bytes in context. A first recall is never blocked.
         let model_content = if success && tool_call.name == "recall" {
-            match self.recall_reuse_pointer(&tool_call, &model_content) {
+            match self.recall_reuse_pointer(tool_call, &model_content) {
                 Some(reuse) => {
                     if let Some(detail) = self.tool_context_details.get_mut(&tool_call.id) {
                         detail.result = ToolContextResult::Text {
@@ -324,58 +409,16 @@ impl Agent {
         } else {
             model_content
         };
-        let model_content = if matches!(&result, ToolOutput::UntrustedContext { .. })
+        if matches!(result, ToolOutput::UntrustedContext { .. })
             && self.messages.iter().any(|message| {
                 matches!(message, ChatCompletionRequestMessage::Tool(_))
                     && try_message_content_string(message)
                         .is_some_and(|text| crate::tool::is_untrusted_frame(&text))
-            }) {
+            })
+        {
             crate::tool::compact_untrusted_frame(&model_content).unwrap_or(model_content)
         } else {
             model_content
-        };
-        let tool_message = ChatCompletionRequestMessage::Tool(
-            ChatCompletionRequestToolMessageArgs::default()
-                .content(model_content.as_str())
-                .tool_call_id(&tool_call.id)
-                .build()?,
-        );
-        if self
-            .tool_context_details
-            .get(&tool_call.id)
-            .is_some_and(|detail| detail.reuse_target_call_id.is_some())
-        {
-            self.tool_call_identities
-                .set_reuse_sources(&tool_call.id, self.reuse_source_call_ids(&tool_message));
         }
-        self.push_message(tool_message);
-
-        if let ToolOutput::Image {
-            mime_type,
-            base64_data,
-            description,
-        } = result
-        {
-            // Hold the attachment back until the turn's last tool message has
-            // been pushed, instead of attaching it to this result directly.
-            // Providers require an assistant message's `tool_calls` to be
-            // answered by *consecutive* tool messages, so a body of
-            // `tool, user(image), tool` is rejected with "An assistant message
-            // with 'tool_calls' must be followed by tool messages responding
-            // to each 'tool_call_id'". History is
-            // replayed on every later request, one such turn 400s the whole
-            // session permanently: reading two images in one batch used to
-            // wedge a session for good. The flush happens once, after the
-            // batch, in `Agent::execute_tool_calls`.
-            //
-            // The attachment carries the result's own description, because the
-            // flush puts it after every tool result of the turn: without it two
-            // images read in one batch are indistinguishable.
-            batch
-                .deferred
-                .images
-                .push(image_user_message(&mime_type, &base64_data, &description));
-        }
-        Ok(())
     }
 }
