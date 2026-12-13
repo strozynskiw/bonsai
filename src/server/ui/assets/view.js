@@ -158,7 +158,7 @@ export function renderTranscript(container, session, cache, inspect, images, req
   const turns = completedReviewTurns(items, unique);
   const keep = new Set(items.map((item) => item.key));
   const rows = groupReads(items);
-  if (offset > 0) rows.unshift({ key: 'earlier', kind: 'earlier', version: `${offset}:${paging}`, count: offset, paging });
+  if (offset > 0) rows.unshift({ key: 'earlier', kind: 'earlier', version: `${offset}:${paging}`, offset, paging });
   for (const row of rows) if (row.kind === 'reads' || row.kind === 'earlier') keep.add(row.key);
   for (const [key, entry] of cache) {
     if (!keep.has(key)) {
@@ -352,14 +352,17 @@ function renderReads(item) {
   return details;
 }
 
+export function earlierButton({ offset, paging }) {
+  const button = el('button', 'load-earlier', paging === 'loading' ? 'Loading…'
+    : paging === 'failed' ? 'Retry loading earlier messages' : `Show earlier messages (${offset} more)`);
+  button.disabled = paging === 'loading';
+  return button;
+}
+
 function renderItem(item, inspect, images, request, items) {
   switch (item.kind) {
-    case 'earlier': {
-      const button = el('button', 'load-earlier', item.paging === 'loading' ? 'Loading…'
-        : item.paging === 'failed' ? 'Retry loading earlier messages' : `Show earlier messages (${item.count} more)`);
-      button.disabled = item.paging === 'loading';
-      return button;
-    }
+    case 'earlier':
+      return earlierButton(item);
     case 'reads':
       return renderReads(item);
     case 'answered':
@@ -407,7 +410,7 @@ function renderError(item) {
   const head = el('div', 'run-error-head');
   const retry = el('button', 'link-button retry-run', 'Retry');
   retry.hidden = true;
-  retry.title = 'Continue the failed request with the existing conversation and completed work';
+  retry.title = 'Retry in this chat and keep completed work';
   head.append(el('strong', '', 'Run failed'), el('span', 'run-error-code', item.code ?? 'execution_failed'), retry);
   const note = el('p', 'retry-note');
   note.setAttribute('role', 'status');
@@ -1310,9 +1313,9 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
           li.append(open);
           return li;
         })
-      : [el('li', 'meta', worktree ? 'Changes wait in its worktree.' : 'No changes yet.')]),
+      : [el('li', 'meta', worktree ? 'See worktree changes.' : session?.offset ? 'No changes in loaded messages.' : 'No changes yet.')]),
   );
-  if (files.length || worktree) {
+  if (files.length || worktree || session?.offset) {
     const li = el('li', 'review-link');
     li.append(link(worktree ? 'Review worktree' : 'Review changes', () => actions.review(null)));
     dom.files.append(li);
@@ -1329,12 +1332,12 @@ export function waitNotice(code) {
   if (code === 'start_queued') return {text: 'Queued on the server. It starts when a slot is free. Manage this start from Mission control.', canMove: false};
   if (code === 'slot_busy') {
     return {
-      text: 'Another agent is working in this checkout, where this session ran. Read-only until it is idle — or continue in a worktree made from the checkout as it is now.',
+      text: 'Read-only while another agent uses this checkout. Wait or continue in a worktree from its current state.',
       canMove: true,
     };
   }
-  if (code === 'agents_busy') return { text: 'Every agent slot is working. Read-only until one is free.', canMove: false };
-  return { text: 'Read-only: this session cannot be loaded right now.', canMove: false };
+  if (code === 'agents_busy') return { text: 'All agents busy. Read-only until one is free.', canMove: false };
+  return { text: 'Read-only. Session unavailable.', canMove: false };
 }
 
 export function formatCost(micros) {

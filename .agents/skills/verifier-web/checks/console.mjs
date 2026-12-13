@@ -170,11 +170,29 @@ function render(item) {
   renderTranscript(transcript, { items: [{ ...item, key: 'one', version: 1 }] }, new Map());
   return transcript.children[0];
 }
-const earlier = paging => render({ kind: 'earlier', paging, count: 15 });
+const earlier = paging => {
+  const transcript = new Element('div');
+  renderTranscript(transcript, { items: [], offset: 15, paging }, new Map());
+  return transcript.children[0];
+};
 assert.equal(earlier('').textContent, 'Show earlier messages (15 more)');
 assert.equal(earlier('loading').disabled, true);
 assert.equal(earlier('failed').disabled, false);
 assert.match(earlier('failed').textContent, /Retry loading earlier/);
+{
+  const { renderContext } = await import(`${dir}/view.js`);
+  const context = { goal: new Element(), todoCount: {}, todos: new Element(), usageDetail: {}, files: new Element() };
+  let opened;
+  const actions = { review: path => { opened = path; } };
+  renderContext(context, { offset: 15 }, actions);
+  assert.equal(context.files.firstChild.textContent, 'No changes in loaded messages.');
+  const [open] = context.files.all('button');
+  assert.equal(open.textContent, 'Review changes');
+  open.click();
+  assert.equal(opened, null);
+  renderContext(context, { offset: 0 }, actions);
+  assert.equal(context.files.all('button').length, 0);
+}
 const result = render({ kind: 'completion', report: { status: 'completed', changed_files: [] } });
 assert.deepEqual(labels(result.all('span')), ['No files changed', 'Not verified']);
 assert.equal(result.all('button').length, 0);

@@ -736,6 +736,39 @@ assert.equal(view.path, 'c', 'wait for the worktree preview before choosing a fa
 assert.equal(view.diffBody.scrollTop, 207);
 console.log('File filtering, keyboard navigation and per-revision progress passed');
 
+// A recent page without edits is not an empty change set. Keep the keyboard
+// in Files while loading, on retry and after the last page disappears.
+{
+  const session = { id: 33, items: [], offset: 101, paging: '' };
+  const draw = () => view.render(session, 'Long chat');
+  view.open(session.id);
+  draw();
+  assert.ok(find('No changes in loaded messages.'));
+  assert.ok(!find('No files changed'));
+  click('Files');
+  find('Show earlier messages (101 more)').focus();
+  session.paging = 'loading';
+  draw();
+  assert.ok(find('Loading…').disabled);
+  assert.equal(document.activeElement, byLabel('Changed files'));
+  session.paging = 'failed';
+  draw();
+  assert.equal(document.activeElement, find('Retry loading earlier messages'));
+  session.paging = '';
+  session.offset = 1;
+  session.items.push({ kind: 'tool', key: 'middle', diff: file('middle.py', 'middle') });
+  draw();
+  assert.equal(view.path, 'middle.py');
+  assert.equal(document.activeElement, find('Show earlier messages (1 more)'));
+  session.offset = 0;
+  session.items.unshift({ kind: 'tool', key: 'first', diff: file('first.py', 'first') });
+  draw();
+  assert.equal(document.activeElement, byLabel('Changed files'));
+  assert.equal(view.path, 'middle.py', 'loading earlier files preserves the selection');
+  assert.ok(byLabel('first.py'));
+  assert.ok(!find('Show earlier messages (1 more)'));
+}
+
 // Reconnects can reuse an edit key, file and line counts. A changed second
 // line must still detach the original range and leave the first line usable.
 const revision = content => ({ kind: 'tool', key: 'same', diff: {

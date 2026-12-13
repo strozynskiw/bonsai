@@ -521,7 +521,7 @@ export function createWorkspace({ state, dom, $ }) {
           readOnly: state.readOnly || chat.rewindBlocked(s.id),
           stopping: s.stopping || state.link === 'reconnecting',
           goalState: s.goal?.state ?? null,
-          hasChanges: collectChanges(s.items).size > 0,
+          hasChanges: !!s.offset || collectChanges(s.items).size > 0,
           worktree: !!state.sessions.find((x) => x.id === s.id)?.worktree,
           canMoveToWorktree: state.readOnly && waitNotice(state.waitCode).canMove,
           mode: s.mode,

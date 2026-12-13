@@ -175,7 +175,7 @@ export function createConsole({
     // Rebuild the side panels only when what they show changed, so streaming
     // does not churn their DOM (and screen readers) on every frame.
     const contextKey = s
-      ? JSON.stringify([s.id, s.state, s.goal, s.goalElapsedMs, s.todos, s.usage, [...s.files], !!summary?.worktree])
+      ? JSON.stringify([s.id, s.state, s.goal, s.goalElapsedMs, s.todos, s.usage, [...s.files], !!s.offset, !!summary?.worktree])
       : '';
     if (contextKey !== state.contextKey) {
       state.contextKey = contextKey;
@@ -872,6 +872,10 @@ export function createConsole({
       if (e.key === 'Escape' && !panels.isOpen) finishGoalEditing();
     });
     for (const root of [dom.transcript, dom.review]) root.addEventListener('click', event => {
+      if (event.target.closest('.load-earlier')) {
+        if (root === dom.transcript) dom.conversation.focus({ preventScroll: true });
+        return loadEarlier();
+      }
       const key = event.target.dataset.checkTarget;
       if (!key) return;
       const node = state.cache.get(key)?.node;
@@ -888,10 +892,6 @@ export function createConsole({
       if (/** @type {Element} */ (e.target).closest('.retry-run')) retryFailedRun();
       const button = /** @type {Element} */ (e.target).closest('.open-review');
       if (button) openReview(button.dataset.reviewPath ?? null, button);
-      if (/** @type {Element} */ (e.target).closest('.load-earlier')) {
-        dom.conversation.focus({ preventScroll: true });
-        loadEarlier();
-      }
     });
     dom.message.title = dom.send.title = MAC ? '⌘ Enter to send' : 'Ctrl+Enter to send';
 
@@ -976,7 +976,8 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
   async function loadEarlier() {
     const s = state.session;
     if (!s?.offset || s.paging === 'loading') return;
-    state.followTail = false;
+    const reviewing = state.reviewing;
+    if (!reviewing) state.followTail = false;
     s.paging = 'loading';
     schedule();
     const limit = Math.min(100, s.offset);
@@ -989,7 +990,7 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
     }
     s.paging = '';
     if (state.session !== s) return;
-    if (state.followTail || !box.clientHeight) return schedule();
+    if (reviewing ? !state.reviewing : state.followTail || !box.clientHeight) return schedule();
     if (page?.session_id !== s.id || page.offset !== start || page.transcript?.length !== limit) {
       s.paging = 'failed';
       return schedule();
@@ -999,7 +1000,8 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
     const rows = dom.transcript.children;
     const anchor = rows[2] ?? rows[1];
     state.updates.remember(prependTranscript(s, page.transcript, start));
-    reflow(anchor);
+    if (reviewing) schedule();
+    else reflow(anchor);
   }
 
   // Keep the first visible turn in place as focus mode changes line wrapping.

@@ -239,4 +239,36 @@ document.activeElement = null;
 conversation.scrollTop = 500;
 frame();
 assert.equal(conversation.scrollTop, 500, 'leaving the link cancels the second reveal');
+
+// Review uses the same transcript pages while the chat is hidden. Loading
+// history there must not move chat or make old messages count as new.
+state.reviewing = true;
+conversation.clientHeight = 0;
+const beforeReview = renders;
+for (const following of [false, true]) {
+  state.followTail = following;
+  const session = state.session = applySnapshot(emptySession(7), { offset: 2, transcript: [user('latest')] });
+  state.updates.reset(session.items);
+  const invalid = loadEarlier();
+  requests.at(-1).resolve(page(0, 1));
+  await invalid;
+  assert.equal(session.paging, 'failed');
+  const retry = loadEarlier();
+  requests.at(-1).resolve(page(0, 2));
+  await retry;
+  assert.equal(session.offset, 0);
+  assert.equal(session.paging, '');
+  assert.deepEqual(session.items.map(item => item.text), ['0', '1', 'latest']);
+  assert.equal(state.followTail, following);
+  assert.equal(state.updates.observe(session.items, [], false), 0);
+  assert.equal(renders, beforeReview);
+}
+state.session = applySnapshot(emptySession(7), { offset: 2, transcript: [user('latest')] });
+const closing = loadEarlier();
+state.reviewing = false;
+conversation.clientHeight = 600;
+requests.at(-1).resolve(page(0, 2));
+await closing;
+assert.equal(state.session.offset, 2, 'closing Review cancels its pending page');
+assert.equal(state.session.paging, '');
 console.log('paging checks passed');

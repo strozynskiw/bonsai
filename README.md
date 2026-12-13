@@ -388,6 +388,12 @@ between **Files**, **Diff** and **Comments & report** in the Review header.
 The Comments panel also contains the completion report and, for an
 isolated worktree, the merge controls.
 
+Missing a file or a reply in a long chat? Open **Review changes** from
+the run context or **Open review** from the command palette. In **Files**,
+choose **Show earlier messages** to load another page of chat history.
+Repeat until you find the edit or the button disappears. Isolated worktree
+diffs already cover the whole worktree, even when older chat is unloaded.
+
 Use **Filter files** to search the full path. **Enter** opens the first
 matching text diff and **Esc** clears the filter. Move between file previews
 with **J** (next), **K** (previous) or the arrows beside the file number.

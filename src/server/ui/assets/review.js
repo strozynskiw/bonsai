@@ -1,7 +1,7 @@
 // Review (ui-design/SPEC.md §5.3): the session's change set, inline comments
 // with an intent, and the completion report. Comments are drafts in this
 // browser until sent; sending turns them into one follow-up message.
-import { acceptFix, compareEdits, completedReviewTurns, editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests, verificationPanel } from './view.js';
+import { acceptFix, compareEdits, completedReviewTurns, earlierButton, editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests, verificationPanel } from './view.js';
 import { renderMarkdown } from './markdown.js';
 import { button as actionButton, leaveGuard } from './dom.js';
 
@@ -261,8 +261,8 @@ function fileName(path, conflict) {
 
 const MERGE_STATUS = {
   clean: ['Merges cleanly into the checkout', 'ok'],
-  three_way: ['The checkout moved on; merges three-way without conflicts', 'ok'],
-  applied: ['The checkout already has these changes', 'ok'],
+  three_way: ['Clean three-way merge', 'ok'],
+  applied: ['Already in the checkout', 'ok'],
   conflicts: ['Conflicts with the checkout', 'warn'],
 };
 
@@ -283,19 +283,19 @@ export function landingState(worktree, { idle, busy }) {
   } else if (worktree?.error) {
     status = { text: `Could not check the merge: ${worktree.error}`, tone: 'warn' };
   } else {
-    status = { text: 'Checking how a merge would go…', tone: '' };
+    status = { text: 'Checking merge…', tone: '' };
   }
   const blocked = worktree?.checking ? status.text : busy ? 'Landing…' : idle ? '' : 'Wait for the agent to finish';
   const mergeWhy = !merge
     ? 'Wait for the merge check'
     : merge.status === 'conflicts'
-      ? 'A merge would conflict and apply nothing: keep the branch and merge it by hand, or discard'
-      : 'Apply its changes to the checkout';
+      ? 'Conflicts block merging. Keep the branch to merge manually.'
+      : 'Merge into the checkout';
   return {
     status,
     conflicts,
     merge: { disabled: !!blocked || !merge || !Object.hasOwn(MERGE_STATUS, merge.status) || merge.status === 'conflicts', title: blocked || mergeWhy },
-    keep: { disabled: !!blocked, title: blocked || 'Save its changes as a Git branch' },
+    keep: { disabled: !!blocked, title: blocked || 'Save as a Git branch' },
     discard: { disabled: !!blocked, title: blocked || 'Delete its worktree and changes' },
   };
 }
@@ -433,7 +433,7 @@ export class ReviewView {
     const verification = reportVerification(report, session.items);
     this.idle = !!summary && !summary.working && !(summary.pending_interactions > 0) && !this.running;
     const key = JSON.stringify([
-      title, this.split, this.wide?.matches,
+      title, this.split, this.wide?.matches, session.offset, session.paging,
       [...files.values()].map((f) => [f.path, f.edits.map((e) => e.key), f.added, f.removed]),
       report, verification,
       this.current.comments,
@@ -479,8 +479,8 @@ export class ReviewView {
     const omitted = inWorktree ? (this.worktree?.preview?.omitted ?? []) : [];
     this.root.replaceChildren(
       this.#header(title, inWorktree),
-      this.#fileList(files, inWorktree, omitted),
-      this.#diffPane(files, inWorktree),
+      this.#fileList(files, inWorktree, omitted, session),
+      this.#diffPane(files, inWorktree, session.offset),
       this.#side(report, verification, inWorktree ? landingState(this.worktree, { idle: this.idle, busy: this.landing }) : null),
     );
     this.#showPane(this.pane);
@@ -698,14 +698,12 @@ export class ReviewView {
     }
     const summary = [`${comments.length} comment${comments.length === 1 ? '' : 's'}`];
     const labels = {
-      sent: 'sent', working: 'in progress', waiting: 'waiting', stopping: 'stopping',
-      incomplete: 'incomplete', empty: 'without a reply',
+      working: 'in progress', empty: 'without a reply',
       replied: counts.replied === 1 ? 'with a reply' : 'with replies',
       draft: counts.draft === 1 ? 'draft' : 'drafts', note: counts.note === 1 ? 'note' : 'notes',
-      accepted: 'accepted', resolved: 'resolved',
     };
-    for (const [state, label] of Object.entries(labels)) {
-      if (counts[state]) summary.push(counts[state] + ' ' + label);
+    for (const [state, count] of Object.entries(counts)) {
+      summary.push(count + ' ' + (labels[state] ?? state));
     }
     const heading = el('h1', '', 'Review');
     heading.tabIndex = -1;
@@ -744,7 +742,7 @@ export class ReviewView {
       if (!allAsk) send.title = 'Only files marked Fix can be edited in this reply';
       send.disabled = this.current.busy || this.locked || this.running;
       const handoff = actionButton('New coding agent', () => this.send(pending, true));
-      handoff.title = 'Start a separate coding agent with normal permissions and no review file limits';
+      handoff.title = 'Normal permissions. No file limits from this review.';
       handoff.disabled = this.current.busy || this.locked;
       const actions = el('div', 'review-send');
       actions.append(handoff);
@@ -769,14 +767,19 @@ export class ReviewView {
     return head;
   }
 
-  #fileList(files, inWorktree = false, omitted = []) {
+  #fileList(files, inWorktree, omitted, session) {
     const nav = el('nav', 'review-files');
     nav.setAttribute('aria-label', 'Changed files');
-    nav.append(el('h2', 'label', inWorktree ? 'Changed in its worktree' : 'Changed files'));
-    if (inWorktree && !this.worktree?.preview && !this.worktree?.error) nav.append(el('p', 'meta', 'Loading the worktree’s changes…'));
-    else if (!files.size && !omitted.length) nav.append(el('p', 'meta', inWorktree ? 'No worktree changes.' : 'No files changed'));
+    nav.append(el('h2', 'label', inWorktree ? 'Worktree changes' : 'Changed files'));
+    if (inWorktree && !this.worktree?.preview && !this.worktree?.error) nav.append(el('p', 'meta', 'Loading worktree changes…'));
+    else if (!files.size && !omitted.length) nav.append(el('p', 'meta', inWorktree ? 'No worktree changes.' : session.offset ? 'No changes in loaded messages.' : 'No files changed'));
     const viewed = this.current.viewed;
     if (files.size) nav.append(el('div', 'meta review-progress', `${viewed.size} of ${files.size} viewed`));
+    const earlier = session.offset ? earlierButton(session) : null;
+    if (earlier) nav.append(earlier);
+    // Keep keyboard focus here while loading and when the last page arrives.
+    nav.tabIndex = -1;
+    (earlier && !earlier.disabled ? earlier : nav).dataset.reviewFocus = 'earlier';
     const list = el('ul');
     const rows = [];
     for (const file of files.values()) {
@@ -871,7 +874,7 @@ export class ReviewView {
     return picker;
   }
 
-  #diffPane(files, inWorktree = false) {
+  #diffPane(files, inWorktree, offset) {
     const column = el('div', 'review-diff');
     const pane = el('section', 'review-body');
     this.diffBody = pane;
@@ -899,8 +902,9 @@ export class ReviewView {
     if (!file) {
       if (this.path) pane.append(el('div', 'review-file-head path', this.path));
       const loading = inWorktree && !this.worktree?.preview && !this.worktree?.error;
-      pane.append(el('div', 'empty', loading ? 'Loading the worktree’s changes…'
-        : this.path ? 'No text diff available for this file.' : 'Nothing to review yet.'));
+      pane.append(el('div', 'empty', loading ? 'Loading worktree changes…'
+        : this.path ? 'No text diff available for this file.'
+        : offset && !inWorktree ? 'See Files for earlier messages.' : 'Nothing to review yet.'));
       return finish();
     }
     const head = el('div', 'review-file-head');
@@ -922,7 +926,7 @@ export class ReviewView {
     mark.dataset.reviewFocus = 'viewed';
     mark.setAttribute('aria-label', 'Viewed');
     mark.setAttribute('aria-pressed', String(viewed.has(file.path)));
-    mark.title = 'Track this diff in this window. New edits clear the mark.';
+    mark.title = 'New edits clear this mark.';
     controls.append(mark);
     if (this.paths.length > 1) controls.append(this.#navigation());
     const split = this.wide?.matches && this.split;
@@ -1359,7 +1363,7 @@ export class ReviewView {
       list.append(li);
     }
     comments.append(list);
-    const note = el('p', 'meta fine', 'In this chat, only files marked Fix can be edited. Ask alone is read-only. A new coding agent has normal permissions. Notes stay here.');
+    const note = el('p', 'meta fine', 'Fix limits edits to marked files. Ask alone is read-only. Notes stay private. New agents use normal permissions.');
     aside.append(comments, note, this.#reportPanel(report, verification), this.#historyButtons());
     return aside;
   }
