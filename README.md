@@ -391,7 +391,10 @@ isolated worktree, the merge controls.
 Use **Filter files** to search the full path. **Enter** opens the first
 matching text diff and **Esc** clears the filter. Move between file previews
 with **J** (next), **K** (previous) or the arrows beside the file number.
-Review remembers your scroll position when you switch files.
+When you return from chat, **Review changes** reopens the last file you
+read in that session. Each file keeps its scroll position until its diff
+changes or you reload the window. Links to specific files and comments
+still take you directly there.
 
 Toggle **Viewed** to track your progress in this window. A check beside
 the filename means you marked that diff as viewed. A new edit to the file

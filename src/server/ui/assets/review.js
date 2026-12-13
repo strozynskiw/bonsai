@@ -320,6 +320,7 @@ export function loadComments(sessionId) {
 export class ReviewView {
   #guard = leaveGuard();
   #unsaved = new Set();
+  #position;
 
   /**
    * @param {HTMLElement} root
@@ -345,7 +346,7 @@ export class ReviewView {
   // storage is full and a session switch would otherwise lose the decision.
   #review(sessionId) {
     if (!this.reviews.has(sessionId)) this.reviews.set(sessionId, {
-      comments: loadComments(sessionId), drafts: new Set(), viewed: new Map(), busy: false, error: '',
+      comments: loadComments(sessionId), drafts: new Set(), viewed: new Set(), positions: new Map(), busy: false, error: '',
     });
     return this.reviews.get(sessionId);
   }
@@ -373,7 +374,7 @@ export class ReviewView {
     this.path = path;
     this.filter = '';
     this.paths = [];
-    this.positions = new Map();
+    this.#position = null;
     this.explicitPath = !!path;
     this.focusTarget = target ?? 'heading';
     this.existingDraft = null;
@@ -385,7 +386,7 @@ export class ReviewView {
     this.selectedId = null;
     this.lastRequest = null;
     this.pane = 'diff';
-    this.lastPath = null;
+    this.comparisons = new WeakMap();
     this.key = '';
     // Fetch again on open: the checkout may have moved since the last look.
     if (this.worktree) this.worktree.sig = '';
@@ -406,12 +407,17 @@ export class ReviewView {
     else this.worktree = null;
     const files = inWorktree ? previewChanges(this.worktree?.preview) : edits;
     this.paths = [...files.keys()];
-    const viewed = this.current.viewed;
+    const { viewed, positions } = this.current;
+    // Both the check mark and the scroll offset belong to a specific diff.
+    // An empty preview while fetching the worktree isn't a revision.
     if (!inWorktree || this.worktree?.preview) {
-      for (const [path, previous] of viewed) {
+      for (const [path, position] of positions) {
         const file = files.get(path);
-        if (!file || !sameRevision(previous, file)) viewed.delete(path);
-        else viewed.set(path, file.edits);
+        if (file && sameRevision(position.edits, file)) position.edits = file.edits;
+        else {
+          viewed.delete(path);
+          positions.delete(path);
+        }
       }
     }
     const previous = this.exchanges;
@@ -422,7 +428,7 @@ export class ReviewView {
     this.activeRun = this.running ? session.runId : null;
     this.prompt = this.activeRun && !session.stopping ? session.pending?.[0] : null;
     this.progress = session.stopping ? 'stopping' : this.prompt ? 'waiting' : 'working';
-    this.path = selectReviewPath(files, this.path, this.explicitPath);
+    this.path = selectReviewPath(files, this.path ?? this.current.path, this.explicitPath);
     const report = [...session.items].reverse().find((item) => item.kind === 'completion')?.report ?? null;
     const verification = reportVerification(report, session.items);
     this.idle = !!summary && !summary.working && !(summary.pending_interactions > 0) && !this.running;
@@ -434,7 +440,7 @@ export class ReviewView {
       [...this.exchanges].map(([id, e]) => [id, e.key, e.reply, e.edits?.map(edit => edit.key), e.verification, e.outcome, e.resultKey, e.newer]),
       this.running, this.activeRun, this.progress, this.prompt?.kind, this.prompt?.request_id,
       this.path,
-      [...viewed.keys()],
+      [...viewed],
       this.current.error,
       this.current.busy,
       this.locked,
@@ -442,9 +448,8 @@ export class ReviewView {
     ]);
     // A snapshot can reuse keys and line counts with new line objects.
     const selected = files.get(this.path);
-    const unchanged = !selected || sameRevision(this.displayedEdits, selected);
-    this.displayedEdits = selected?.edits;
-    if (unchanged && key === this.key && ![...this.exchanges].some(([id, exchange]) =>
+    const position = positions.get(this.path);
+    if (position === this.#position && key === this.key && ![...this.exchanges].some(([id, exchange]) =>
       exchange.edits?.some((edit, i) => previous?.get(id)?.edits?.[i]?.file !== edit.file))) return;
     this.key = key;
     const active = this.root.contains(document.activeElement) ? document.activeElement : null;
@@ -461,8 +466,13 @@ export class ReviewView {
     this.#rememberPosition();
     // Keep comparisons open across merge checks, even if a toggle event
     // hasn't fired yet. Drop the old file's controls when navigating.
-    if (this.lastPath !== this.path) this.comparisons = new WeakMap();
-    this.lastPath = this.path;
+    if (position !== this.#position) this.comparisons = new WeakMap();
+    this.#position = position;
+    if (selected) {
+      this.current.path = this.path;
+      this.#position ??= { edits: selected.edits, top: 0 };
+      positions.set(this.path, this.#position);
+    }
     const selection = active instanceof HTMLTextAreaElement || active?.dataset.reviewFocus === 'filter'
       ? [active.selectionStart, active.selectionEnd] : null;
     this.focusTarget = null;
@@ -477,7 +487,7 @@ export class ReviewView {
     [...this.root.children].forEach((node, i) => {
       node.scrollTop = scroll[i] ?? 0;
     });
-    this.diffBody.scrollTop = this.positions.get(this.path) ?? 0;
+    this.diffBody.scrollTop = this.#position?.top ?? 0;
     const targets = [...this.root.querySelectorAll('[data-review-focus]')];
     if (reveal && this.path) targets.find(node => node.dataset.reviewFocus === 'file:' + this.path)
       ?.scrollIntoView({ block: 'nearest' });
@@ -581,7 +591,7 @@ export class ReviewView {
   }
 
   #rememberPosition() {
-    if (this.lastPath && this.diffBody?.clientHeight) this.positions.set(this.lastPath, this.diffBody.scrollTop);
+    if (this.#position && this.diffBody.clientHeight) this.#position.top = this.diffBody.scrollTop;
   }
 
   #showPane(name) {
@@ -589,7 +599,7 @@ export class ReviewView {
     if (switching && this.pane === 'diff') this.#rememberPosition();
     this.pane = name;
     this.root.dataset.pane = name;
-    if (switching && name === 'diff') this.diffBody.scrollTop = this.positions.get(this.path) ?? 0;
+    if (switching && name === 'diff') this.diffBody.scrollTop = this.#position?.top ?? 0;
     for (const button of this.root.querySelectorAll('[data-pane-name]')) {
       button.setAttribute('aria-pressed', String(button.dataset.paneName === name));
     }
@@ -663,16 +673,17 @@ export class ReviewView {
     return false;
   }
 
-  #requestNav(requests) {
+  #navigation(requests = null) {
     const nav = el('nav', 'request-nav');
-    nav.setAttribute('aria-label', 'Unresolved review requests');
-    const index = requests.findIndex(c => c.id === this.selectedId);
-    const button = (text, label, key, step) => navButton(text, label, key, () => this.stepRequest(step));
-    const count = requests.length + ' unresolved';
-    if (requests.length === 1) nav.append(button(count, 'Go to unresolved request', 'n', 1));
-    else nav.append(button('‹', 'Previous unresolved request', 'p', -1),
+    nav.setAttribute('aria-label', requests ? 'Unresolved review requests' : 'Changed files with previews');
+    const index = requests ? requests.findIndex(c => c.id === this.selectedId) : this.paths.indexOf(this.path);
+    const count = requests ? requests.length + ' unresolved' : this.paths.length;
+    const button = (text, label, key, step) => navButton(text, label + (requests ? ' unresolved request' : ' file'),
+      key, () => requests ? this.stepRequest(step) : this.stepFile(step));
+    if (requests?.length === 1) nav.append(button(count, 'Go to', 'n', 1));
+    else nav.append(button('‹', 'Previous', requests ? 'p' : 'K', -1),
       el('span', '', index < 0 ? count : `${index + 1} of ${count}`),
-      button('›', 'Next unresolved request', 'n', 1));
+      button('›', 'Next', requests ? 'n' : 'J', 1));
     return nav;
   }
 
@@ -711,7 +722,7 @@ export class ReviewView {
       head.append(button);
     }
     const requests = this.current.comments.filter(c => c.state === 'sent' && !c.resolved);
-    if (requests.length) head.append(this.#requestNav(requests));
+    if (requests.length) head.append(this.#navigation(requests));
     head.append(this.#historyButtons());
     const unsaved = this.#unsaved.has(this.current);
     if (this.current.error || unsaved) {
@@ -864,6 +875,7 @@ export class ReviewView {
     const column = el('div', 'review-diff');
     const pane = el('section', 'review-body');
     this.diffBody = pane;
+    pane.addEventListener('scroll', () => this.#rememberPosition());
     this.editLabels = [];
     pane.dataset.reviewFocus = 'diff-body';
     pane.tabIndex = 0;
@@ -904,7 +916,7 @@ export class ReviewView {
     const viewed = this.current.viewed;
     const mark = textButton('Viewed', () => {
       if (viewed.has(file.path)) viewed.delete(file.path);
-      else viewed.set(file.path, file.edits);
+      else viewed.add(file.path);
       this.actions.rerender();
     });
     mark.dataset.reviewFocus = 'viewed';
@@ -912,18 +924,7 @@ export class ReviewView {
     mark.setAttribute('aria-pressed', String(viewed.has(file.path)));
     mark.title = 'Track this diff in this window. New edits clear the mark.';
     controls.append(mark);
-    if (this.paths.length > 1) {
-      const nav = el('nav', 'request-nav');
-      nav.setAttribute('aria-label', 'Changed files with previews');
-      for (const direction of [-1, 1]) {
-        const key = direction > 0 ? 'J' : 'K';
-        const label = direction > 0 ? 'Next file' : 'Previous file';
-        const button = navButton(direction > 0 ? '›' : '‹', label, key, () => this.stepFile(direction));
-        if (direction > 0) nav.append(el('span', '', `${this.paths.indexOf(file.path) + 1} / ${this.paths.length}`));
-        nav.append(button);
-      }
-      controls.append(nav);
-    }
+    if (this.paths.length > 1) controls.append(this.#navigation());
     const split = this.wide?.matches && this.split;
     if (this.wide?.matches) {
       const layout = el('div', 'segmented');
