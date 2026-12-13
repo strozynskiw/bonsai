@@ -85,12 +85,12 @@ export class SessionSidebar {
     if (!browse) this.open(id);
   }
 
-  render(sessions, queue, workspace, current, live, now = Date.now()) {
+  render(sessions, queue, workspace, current, live, now = Date.now(), drafts = new Set()) {
     // Streaming tokens don't affect the list. Only compare small, live fields.
     const key = JSON.stringify([workspace?.name, workspace?.path, current, live?.running,
-      live?.goal, live?.pending.map(p => p.kind), Math.floor(now / 60000)]);
+      live?.goal, live?.pending.map(p => p.kind), Math.floor(now / 60000), ...drafts]);
     if (key === this.key && sessions === this.sessions && queue === this.queue) return;
-    Object.assign(this, { key, sessions, queue, workspace, current, live, now });
+    Object.assign(this, { key, sessions, queue, workspace, current, live, now, drafts });
     this.draw();
   }
 
@@ -102,6 +102,7 @@ export class SessionSidebar {
     const briefs = query ? loadBriefs() : {};
     const matching = !query || (!query.startsWith('#') && name.toLowerCase().includes(query))
       ? this.sessions : this.sessions.filter(s =>
+        (this.drafts.has(s.id) && 'draft'.startsWith(query)) ||
         matchesSession(s, queued.get(s.id)?.text ?? s.goal_objective ?? briefs[s.id], query));
     this.ids = matching.map(s => s.id);
     const focused = document.activeElement;
@@ -118,7 +119,8 @@ export class SessionSidebar {
     for (const [index, s] of matching.entries()) {
       const active = s.id === current;
       const entry = queued.get(s.id);
-      if (!query && index >= RECENT && !active && s.id !== focusId && !s.working && !s.pending_interactions && !entry) {
+      const draft = this.drafts.has(s.id);
+      if (!query && index >= RECENT && !active && !draft && s.id !== focusId && !s.working && !s.pending_interactions && !entry) {
         hidden++;
         if (!this.older) continue;
         firstOlder ??= s.id;
@@ -131,8 +133,10 @@ export class SessionSidebar {
       button.dataset.id = String(s.id);
       button.title = `${title} · session ${s.id}`;
       const status = entry && !meta.dot ? (entry.state === 'held' ? 'held' : 'queued') : meta.text;
-      button.append(el('span', `dot ${meta.dot}`), el('span', 'title', title),
-        el('span', `meta-field ${meta.tone}`, status));
+      const showStatus = !draft || entry || meta.dot || s.goal_state || (active && this.live?.goal);
+      const field = el('span', `meta-field ${meta.tone}`, showStatus ? status : '');
+      if (draft) field.append(el('span', 'draft', 'Draft'));
+      button.append(el('span', `dot ${meta.dot}`), el('span', 'title', title), field);
       button.addEventListener('click', () => this.open(s.id));
       this.rows.set(s.id, button);
       const li = el('li');

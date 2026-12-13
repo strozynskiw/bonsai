@@ -240,6 +240,7 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .session .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .session .meta-field { flex: none; font-size: var(--type-meta); color: var(--meta); }
 .session .meta-field.attention { color: var(--attention); white-space: nowrap; }
+.session .draft { display: block; text-align: right; color: var(--accent); font-weight: 500; }
 .show-older { border: 0; background: none; color: var(--meta); font-size: var(--type-meta); padding: 4px 8px 4px 24px; cursor: pointer; }
 .show-older:hover { color: var(--text); }
 .load-earlier { display: block; margin: 0 auto 18px; border: 1px solid var(--border); border-radius: 6px; background: none; color: var(--meta); font-size: var(--type-meta); padding: 5px 12px; cursor: pointer; }

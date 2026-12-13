@@ -36,6 +36,7 @@ export class ImageDrafts {
     this.changed = changed; this.read = read; this.urls = urls;
   }
   list(id) { return this.#sessions.get(id) ?? []; }
+  ids() { return this.#sessions.keys(); }
 
   async add(id, files) {
     const existing = this.list(id);

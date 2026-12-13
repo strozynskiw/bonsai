@@ -157,7 +157,7 @@ export function createWorkspace({ state, dom, $ }) {
     const s = state.session;
     const live = liveSession();
     sidebar.render(state.sessions, state.queue, state.about?.workspace, s?.id,
-      live && { pending: live.pending, running: isRunning(live), goal: live.goal?.state });
+      live && { pending: live.pending, running: isRunning(live), goal: live.goal?.state }, Date.now(), chat.draftIds);
     const summary = s && state.sessions.find((x) => x.id === s.id);
     const queued = s && state.queue.find(entry => entry.id === s.id);
     const home = !s && !!state.api && !state.settings && !state.library;
@@ -531,7 +531,7 @@ export function createWorkspace({ state, dom, $ }) {
         sessions: state.sessions.map((summary) => ({
           id: summary.id,
           title: sessionTitle(summary),
-          meta: sessionMeta(summary, null).text,
+          meta: [chat.draftIds.has(summary.id) && 'Draft', sessionMeta(summary, null).text].filter(Boolean).join(' · '),
         })),
         autonomy: s && !state.readOnly && !chat.rewindBlocked(s.id) && state.sessionAutonomy && {
           level: state.sessionAutonomy.level,

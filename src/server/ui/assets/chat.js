@@ -77,6 +77,70 @@ function conversationVersions(items, pending) {
   return versions;
 }
 
+/** Keep unsent chat content in memory. Only session IDs leave the composer. */
+export class ChatDrafts {
+  #text = new Map();
+  #restore;
+  ids = new Set();
+
+  constructor(input, images) {
+    this.input = input;
+    this.images = images;
+  }
+
+  #warn(event) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
+
+  update() {
+    const ids = new Set(this.images.ids());
+    for (const [id, draft] of this.#text) if (draft.text.trim()) ids.add(id);
+    if (ids.size && !this.ids.size) window.addEventListener('beforeunload', this.#warn);
+    if (!ids.size && this.ids.size) window.removeEventListener('beforeunload', this.#warn);
+    this.ids = ids;
+  }
+
+  capture(id) {
+    const text = this.input.value;
+    if (!text) this.#text.delete(id);
+    else if (this.#text.get(id)?.text !== text) this.#text.set(id, { text });
+    this.update();
+    return this.#text.get(id);
+  }
+
+  switchTo(from, to) {
+    const input = this.input;
+    const previous = from != null && this.capture(from);
+    if (previous && input.clientWidth) {
+      previous.range = [input.selectionStart, input.selectionEnd, input.selectionDirection];
+      previous.top = input.scrollTop;
+    }
+    const next = this.#text.get(to);
+    input.value = next?.text ?? '';
+    if (next?.range) input.setSelectionRange(...next.range);
+    this.#restore = next;
+  }
+
+  // The composer may be hidden until the first render after navigation.
+  restoreScroll() {
+    if (!this.#restore || !this.input.clientWidth) return;
+    this.input.scrollTop = this.#restore.top ?? 0;
+    this.#restore = null;
+  }
+
+  sent(id, submitted, current) {
+    // A replacement draft can have identical text to the one in flight.
+    if (this.#text.get(id) !== submitted) return false;
+    this.#text.delete(id);
+    this.update();
+    if (id !== current || this.input.value !== (submitted?.text ?? '')) return false;
+    this.input.value = '';
+    this.#restore = null;
+    return true;
+  }
+}
+
 /** Grow a draft without letting it displace the conversation off screen. */
 export function resizeMessageInput(input) {
   if (!input.clientWidth) return;

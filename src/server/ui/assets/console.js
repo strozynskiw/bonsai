@@ -3,7 +3,7 @@ import { ImageDrafts, attachmentPolicy } from './image-drafts.js';
 import { chatFind } from './find.js';
 import { TranscriptImages, renderImageDrafts } from './attachments.js';
 import { ApiError, requestId } from './api.js';
-import { canRetryRun, canSendMessage, nearConversationEnd, pendingFollowups, resizeMessageInput, RETRY_MESSAGE, retryTarget } from './chat.js';
+import { canRetryRun, canSendMessage, ChatDrafts, nearConversationEnd, pendingFollowups, resizeMessageInput, RETRY_MESSAGE, retryTarget } from './chat.js';
 import { readEvents } from './sse.js';
 import { holdReason } from './mission.js';
 import { fillModelSelect, parseChoice, sessionSelection } from './models.js';
@@ -17,7 +17,8 @@ export function createConsole({
   state, dom, $, schedule, renderWorkspace, setConn, panels, mission, MAC,
   refreshSessions, confirmInPage, openReview,
 }) {
-  const imageDrafts = new ImageDrafts(schedule);
+  const imageDrafts = new ImageDrafts(() => { drafts.update(); schedule(); });
+  const drafts = new ChatDrafts(dom.message, imageDrafts);
   const transcriptImages = new TranscriptImages(() => state.api, dom.conversation);
 
   const rewind = new RewindDialog($('rewind'), {
@@ -164,6 +165,7 @@ export function createConsole({
     dom.send.textContent = state.sending.has(s?.id) ? 'Sending…' : 'Send';
     dom.message.disabled = !s || state.readOnly;
     resizeMessageInput(dom.message);
+    drafts.restoreScroll();
     if (!state.hintLocked) {
       dom.hint.textContent = !running || s?.stopping
         ? ''
@@ -521,14 +523,13 @@ export function createConsole({
 
   async function send() {
     const s = state.session;
-    const draft = dom.message.value;
-    const text = draft.trim();
+    const text = dom.message.value.trim();
     const images = [...imageDrafts.list(s?.id)];
     if (!canSendMessage({ selected: !!s, text, images: images.length,
       imagesReady: !attachmentPolicy(images, s?.supportsImages), running: isRunning(s),
       goalActive: s?.goal?.state === 'active', readOnly: state.readOnly || rewind.flow.blocked(s?.id),
       offline: state.link === 'reconnecting', sending: state.sending.has(s?.id), stopping: s?.stopping })) return;
-    state.drafts.set(s.id, draft);
+    const submitted = drafts.capture(s.id);
     state.sending.add(s.id);
     dom.send.disabled = true;
     schedule();
@@ -541,9 +542,7 @@ export function createConsole({
       }
       imageDrafts.remove(s.id, images.map(image => image.key));
       state.imageErrors.delete(s.id);
-      if (state.drafts.get(s.id) === draft) state.drafts.delete(s.id);
-      if (state.session?.id === s.id && dom.message.value === draft) {
-        dom.message.value = '';
+      if (drafts.sent(s.id, submitted, state.session?.id)) {
         resizeMessageInput(dom.message);
         state.followTail = true;
       }
@@ -627,8 +626,7 @@ export function createConsole({
 
   /** Keep an unsent message attached to the session where it was written. */
   function switchDraft(id) {
-    if (state.session) state.drafts.set(state.session.id, dom.message.value);
-    dom.message.value = state.drafts.get(id) ?? '';
+    drafts.switchTo(state.session?.id, id);
     state.hintLocked = false;
     resizeMessageInput(dom.message);
   }
@@ -811,7 +809,7 @@ export function createConsole({
 
   function wire(exportSession) {
     dom.message.addEventListener('input', () => {
-      if (state.session) state.drafts.set(state.session.id, dom.message.value);
+      if (state.session) drafts.capture(state.session.id);
       resizeMessageInput(dom.message);
       schedule();
     });
@@ -915,6 +913,7 @@ export function createConsole({
   }
 
   return {
+    get draftIds() { return drafts.ids; },
     render: renderConsole, wire, reflow, revealItem, select, ensureLive, switchDraft, stop, focusConsole, find: find.open,
     refreshAutonomy, refreshModels, setAutonomyLevel, switchModel, editGoal, goalAction,
     continueInWorktree, detachStream, stream, notice, flashHint, openRewind, openFork,

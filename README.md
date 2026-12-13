@@ -345,8 +345,16 @@ a trusted workspace and skip hidden files, ignored files and symlinks.
 In a chat, use **Attach**, paste a screenshot, or drop images onto the
 composer. PNG, JPEG and WebP are supported with a vision model: up to four
 static images, 5 MiB each and 10 MiB per message. Click a sent thumbnail to
-open the original. Unsent attachments stay with their chat while you switch
-sessions; closing or reloading the page clears unsent drafts.
+open the original.
+
+**Resume a draft.** Switch chats or open Mission control without losing
+your text, selection or attachments. Look for **Draft** in the sidebar
+or type `draft` in the session filter or command palette. Older chats with
+drafts stay visible. The filter matches the label, never the unsent text.
+
+Drafts live in this window’s memory. Reloading or closing it clears them.
+Bonsai asks the browser to warn you first, but some browsers and desktop
+windows may skip the warning.
 
 ### Reviewing changes
 

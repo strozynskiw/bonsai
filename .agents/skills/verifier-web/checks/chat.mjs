@@ -2,7 +2,66 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { canSendMessage, ConversationUpdates, nearConversationEnd, resizeMessageInput } = await import(`${dir}/chat.js`);
+const { canSendMessage, ChatDrafts, ConversationUpdates, nearConversationEnd, resizeMessageInput } = await import(`${dir}/chat.js`);
+
+// Simulate a switch via Mission control, where the textarea is initially hidden.
+const listeners = new EventTarget();
+globalThis.window = listeners;
+const leave = () => {
+  const event = new Event('beforeunload', { cancelable: true });
+  // Node's generic Event lacks BeforeUnloadEvent's writable returnValue.
+  Object.defineProperty(event, 'returnValue', { writable: true });
+  return listeners.dispatchEvent(event);
+};
+const images = new Set();
+const message = {
+  value: '  ', clientWidth: 350, scrollTop: 54, selectionStart: 2, selectionEnd: 5, selectionDirection: 'backward',
+  setSelectionRange(...range) { this.range = range; },
+};
+const drafts = new ChatDrafts(message, { ids: () => images.keys() });
+drafts.capture(1);
+assert.equal(leave(), true, 'whitespace alone needs no warning');
+message.value = 'Ask me later';
+const sent = drafts.capture(1);
+assert.equal(leave(), false);
+drafts.switchTo(1, null);
+assert.equal(message.value, '');
+message.clientWidth = 0;
+message.scrollTop = 0;
+drafts.switchTo(null, 1);
+drafts.restoreScroll();
+assert.equal(message.scrollTop, 0);
+message.clientWidth = 350;
+drafts.restoreScroll();
+assert.equal(message.value, 'Ask me later');
+assert.deepEqual(message.range, [2, 5, 'backward']);
+assert.equal(message.scrollTop, 54);
+message.scrollTop = 12;
+drafts.restoreScroll();
+assert.equal(message.scrollTop, 12, 'streaming renders leave the editor alone');
+drafts.switchTo(1, 2);
+message.value = 'Other draft';
+drafts.capture(2);
+assert.deepEqual([...drafts.ids], [1, 2]);
+assert.equal(drafts.sent(1, sent, 2), false);
+assert.equal(message.value, 'Other draft', 'a late receipt leaves the visible chat alone');
+const previous = drafts.capture(2);
+message.value = '';
+drafts.capture(2);
+assert.equal(leave(), true, 'the last draft was cleared');
+message.value = 'Other draft';
+const next = drafts.capture(2);
+assert.equal(drafts.sent(2, previous, 2), false, 'retyping even identical text creates a new draft');
+images.add(3);
+drafts.update();
+assert.equal(drafts.sent(2, next, 2), true);
+assert.equal(message.value, '');
+assert.deepEqual([...drafts.ids], [3]);
+assert.equal(leave(), false, 'attachments alone need protection');
+images.clear();
+drafts.update();
+assert.equal(leave(), true);
+delete globalThis.window;
 
 // Changing text size can reflow an unchanged draft without resizing its column.
 const input = { clientWidth: 450, value: 'Keep my draft', style: {}, scrollHeight: 55 };

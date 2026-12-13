@@ -79,8 +79,6 @@ const state = {
   /** Newest first: `GET /sessions` entries. @type {any[]} */ sessions: [],
   /** @type {ReturnType<typeof emptySession>|null} */ session: null,
   readOnly: false,
-  /** Drafts stay with their session and never enter browser storage. */
-  drafts: new Map(),
   responses: new PromptResponses(),
   sending: new Set(),
   imageErrors: new Map(),
