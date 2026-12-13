@@ -107,13 +107,13 @@ def smoke():
             xdo("key", "ctrl+Return")
             visible("Mock reply: hello desktop")
             server = subprocess.check_output(["pgrep", "-P", str(app.pid), "-x", "bonsai"])
-            # The CLI can outlive its parent. Watch the original server through exit.
+            # The app must reap this exact server before exiting.
             fd = os.pidfd_open(int(server))
             try:
                 xdo("key", "alt+F4")
                 if app.wait(timeout=15) != 0:
                     raise RuntimeError(f"Bonsai exited with {app.returncode}")
-                if not select.select([fd], [], [], 10)[0]:
+                if not select.select([fd], [], [], 0)[0]:
                     raise RuntimeError("The workspace server survived closing the window")
             finally:
                 os.close(fd)

@@ -46,6 +46,7 @@ const WORKSPACE_PREFIX: &str = "workspace-";
 struct Shell {
     engine: Mutex<Option<Engine>>,
     open: Mutex<HashMap<String, Workspace>>,
+    stopping: Mutex<Vec<std::thread::JoinHandle<()>>>,
     next: AtomicU64,
 }
 
@@ -84,11 +85,36 @@ impl Shell {
         self.open.lock().ok()?.remove(label)?.server
     }
 
-    fn drain(&self) -> Vec<Server> {
-        self.open
+    fn stopping(&self) -> std::sync::MutexGuard<'_, Vec<std::thread::JoinHandle<()>>> {
+        self.stopping
             .lock()
-            .map(|mut open| open.drain().filter_map(|(_, w)| w.server).collect())
-            .unwrap_or_default()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    // Window destruction can immediately precede application exit. Keep the
+    // worker until it has interrupted and reaped its server, even on the last
+    // window. Other workspaces remain responsive during the grace period.
+    fn stop(&self, server: Server) {
+        let mut stopping = self.stopping();
+        stopping.retain(|worker| !worker.is_finished());
+        stopping.push(std::thread::spawn(move || server.stop()));
+    }
+
+    fn shutdown(&self) {
+        let open = self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+            .filter_map(|(_, w)| w.server)
+            .collect::<Vec<_>>();
+        for server in open {
+            self.stop(server);
+        }
+        let workers = std::mem::take(&mut *self.stopping());
+        for worker in workers {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -188,7 +214,7 @@ fn open_workspace(app: &AppHandle, path: &Path) {
             let shell = opener.state::<Shell>();
             let result = started.and_then(|server| {
                 if let Err(error) = build_window(&opener, &label, &path, &server) {
-                    std::thread::spawn(move || server.stop());
+                    shell.stop(server);
                     return Err(error);
                 }
                 let unclaimed = match shell.open.lock() {
@@ -202,7 +228,7 @@ fn open_workspace(app: &AppHandle, path: &Path) {
                     Err(_) => Some(server),
                 };
                 if let Some(server) = unclaimed {
-                    std::thread::spawn(move || server.stop());
+                    shell.stop(server);
                 }
                 Ok(())
             });
@@ -214,7 +240,7 @@ fn open_workspace(app: &AppHandle, path: &Path) {
                 }
                 Err(error) => {
                     if let Some(server) = shell.take_server(&label) {
-                        std::thread::spawn(move || server.stop());
+                        shell.stop(server);
                     }
                     report(
                         &opener,
@@ -361,7 +387,7 @@ fn main() -> Result<()> {
             }
             if let WindowEvent::Destroyed = event {
                 if let Some(server) = shell.take_server(window.label()) {
-                    std::thread::spawn(move || server.stop());
+                    shell.stop(server);
                 }
                 tray::refresh(window.app_handle());
             }
@@ -388,15 +414,7 @@ fn main() -> Result<()> {
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
-            let stopping: Vec<_> = handle
-                .state::<Shell>()
-                .drain()
-                .into_iter()
-                .map(|server| std::thread::spawn(move || server.stop()))
-                .collect();
-            for stop in stopping {
-                let _ = stop.join();
-            }
+            handle.state::<Shell>().shutdown();
         }
     });
     Ok(())
