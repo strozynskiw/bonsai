@@ -13,3 +13,32 @@ export function button(text, onClick, className = 'button') {
   node.addEventListener('click', onClick);
   return node;
 }
+
+/** @typedef {Record<string, HTMLElement> & {
+  notify: HTMLButtonElement, model: HTMLSelectElement, mode: HTMLSelectElement,
+  filter: HTMLInputElement, composer: HTMLFormElement, message: HTMLTextAreaElement,
+  stop: HTMLButtonElement, send: HTMLButtonElement, goalEditor: HTMLFormElement,
+  goalObjective: HTMLTextAreaElement, connect: HTMLDialogElement, confirm: HTMLDialogElement,
+  connectForm: HTMLFormElement, token: HTMLInputElement
+}} ShellElements */
+
+/**
+ * Bind the static shell once, before rendering any session content.
+ * Each hyphenated ID maps to camelCase (jump-latest becomes jumpLatest).
+ * @param {Document} root
+ */
+export function shellElements(root) {
+  const nodes = Object.fromEntries(Array.from(root.querySelectorAll('[id]'), node =>
+    [node.id.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), node]));
+  // Only names that differ from the markup need an explicit binding.
+  return /** @type {ShellElements} */ ({
+    ...nodes,
+    shell: root.querySelector('.shell'),
+    title: nodes.sessionTitle,
+    detail: nodes.sessionDetail,
+    project: nodes.projectName,
+    library: nodes.planLibrary,
+    hint: nodes.composerHint,
+    attach: nodes.attachImage,
+  });
+}

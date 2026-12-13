@@ -1,6 +1,7 @@
 // Boot the workspace and hold its in-memory state.
 import { Api, ApiError } from './api.js';
 import { ConversationUpdates } from './chat.js';
+import { shellElements } from './dom.js';
 import { InboxState } from './inbox.js';
 import { PromptResponses } from './responses.js';
 import { loadDensity } from './settings.js';
@@ -9,70 +10,7 @@ import { emptySession } from './store.js';
 import { createWorkspace } from './workspace.js';
 
 const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
-const dom = {
-  title: $('session-title'),
-  detail: $('session-detail'),
-  project: $('project-name'),
-  needsYou: $('needs-you'),
-  conn: $('conn'),
-  linkBar: $('link-bar'),
-  waitBar: $('wait-bar'),
-  waitText: $('wait-text'),
-  continueWorktree: $('continue-worktree'),
-  forkOpen: $('fork-open'),
-  forkParent: $('fork-parent'),
-  rewindOpen: $('rewind-open'),
-  rewindCheck: $('rewind-check'),
-  usage: $('usage'),
-  runSummary: $('run-summary'), runState: $('run-state'), runProgress: $('run-progress'),
-  paletteOpen: $('palette-open'),
-  settingsOpen: $('settings-open'),
-  settings: $('settings'),
-  library: $('plan-library'),
-  notify: /** @type {HTMLButtonElement} */ ($('notify')),
-  modeWrap: $('mode-wrap'),
-  modelWrap: $('model-wrap'),
-  model: /** @type {HTMLSelectElement} */ ($('model')),
-  mode: /** @type {HTMLSelectElement} */ ($('mode')),
-  filter: /** @type {HTMLInputElement} */ ($('filter')),
-  newSession: $('new-session'),
-  sessions: $('sessions'),
-  transcript: $('transcript'),
-  conversation: $('conversation'),
-  jumpLatest: $('jump-latest'),
-  pending: $('pending'),
-  statusLine: $('status-line'),
-  composer: /** @type {HTMLFormElement} */ ($('composer')),
-  message: /** @type {HTMLTextAreaElement} */ ($('message')),
-  hint: $('composer-hint'),
-  attach: $('attach-image'),
-  imageFiles: $('image-files'),
-  imageDrafts: $('image-drafts'),
-  attachmentNote: $('attachment-note'),
-  stop: /** @type {HTMLButtonElement} */ ($('stop')),
-  send: /** @type {HTMLButtonElement} */ ($('send')),
-  goal: $('goal'),
-  todoCount: $('todo-count'),
-  todos: $('todos'),
-  usageDetail: $('usage-detail'),
-  exportRow: $('export-row'),
-  plan: $('plan'),
-  planSection: $('plan-section'),
-  planSummary: $('plan-summary'),
-  files: $('files'),
-  shell: /** @type {HTMLElement} */ (document.querySelector('.shell')),
-  review: $('review'),
-  mission: $('mission'),
-  goalEditor: /** @type {HTMLFormElement} */ ($('goal-editor')),
-  goalObjective: /** @type {HTMLTextAreaElement} */ ($('goal-objective')),
-  goalCancel: $('goal-cancel'),
-  goalError: $('goal-error'),
-  connect: /** @type {HTMLDialogElement} */ ($('connect')),
-  confirm: /** @type {HTMLDialogElement} */ ($('confirm')),
-  connectForm: /** @type {HTMLFormElement} */ ($('connect-form')),
-  token: /** @type {HTMLInputElement} */ ($('token')),
-  connectError: $('connect-error'),
-};
+const dom = shellElements(document);
 
 const state = {
   /** @type {Api|null} */ api: null,
