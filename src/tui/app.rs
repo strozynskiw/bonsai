@@ -43,7 +43,9 @@ pub use mouse::{LastMouseClick, MouseArea, next_mouse_click};
 pub use provider_auth::{ProviderAuthField, ProviderAuthForm};
 pub use queue::{DeferredCommand, DeferredCommandPayload, FollowUpDelivery, QueuedInput};
 pub(crate) use reducer::scroll::clamped_scroll;
-pub(crate) use state_groups::{ModalUiState, ModeFlags, PlanRunState, QueueState, ScrollState};
+pub(crate) use state_groups::{
+    ModalUiState, ModeFlags, Notices, PlanRunState, QueueState, RunActivity, ScrollState,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlanPosition {
@@ -239,17 +241,6 @@ pub struct AppState {
     /// the provider factory: written here by the model picker, read there when a
     /// subagent is minted. Also read by the `/subagents` renderer for the badge.
     pub(crate) subagent_model_overrides: crate::subagent::SubagentModelOverrides,
-    pub(crate) task_list_status: Option<String>,
-    pub(crate) shutdown_notice: Option<String>,
-    /// Self-update hint ("updated to vX — restart to apply" / "update vX
-    /// available — …") shown in the composer meta line in place of the
-    /// version tag. Set once by the startup update task; never cleared, and
-    /// never written to the transcript.
-    pub(crate) update_notice: Option<String>,
-    /// Auto-expiring orientation banner for an actionable session-lifecycle hint
-    /// (e.g. "Interrupted session found. Use /resume…"). Ephemeral UI only —
-    /// never persisted into the transcript, so resumes don't accumulate notices.
-    pub(crate) session_hint: Option<SessionHint>,
     pub(crate) plan_selection: Option<PlanSelection>,
     pub(crate) transcript_selection: Option<TranscriptSelection>,
     pub(crate) transcript_focus: Option<usize>,
@@ -296,21 +287,7 @@ pub struct AppState {
     /// full absolute path. Empty until set (e.g. in tests) — paths show as-is.
     pub(crate) project_root: std::path::PathBuf,
     pub(crate) branch: Option<String>,
-    pub(crate) run_started_at: Option<Instant>,
-    pub(crate) completed_run_elapsed: Option<Duration>,
-    /// Live reading of the run's timing ledger, shown beside the run timer.
-    ///
-    /// `None` when nothing is charging or when the runtime wired no ledger. It
-    /// exists because the run timer is wall time and the session budget is not:
-    /// an operator watching a prompt wait open can see the compute clock stand
-    /// still while wall time keeps moving.
-    pub(crate) session_clock_label: Option<String>,
     pub(crate) session_goal: Option<crate::goal::GoalRecord>,
-    pub(crate) goal_elapsed: Duration,
-    pub(crate) current_phase: Option<String>,
-    /// Tool calls currently executing in this turn, in `started_at` order.
-    /// More than one entry means the agent is running concurrent tool calls.
-    pub(crate) active_tools: Vec<(String, Instant)>,
     pub(crate) latest_context_report: Option<crate::agent::ContextReport>,
     pub(crate) context_state: ContextModalState,
     pub(crate) todo: Vec<TodoItem>,
@@ -334,11 +311,6 @@ pub struct AppState {
     /// The bonsai in the empty todo sidebar. Fully grown at startup; `/bonsai`
     /// replants the tree and replays the growth.
     pub(crate) sidebar_bonsai: crate::tui::widgets::bonsai::BonsaiGrowth,
-    pub(crate) copy_notice: Option<CopyNotice>,
-    /// Auto-expiring confirmation toast for a completed session-lifecycle action
-    /// (e.g. "Resumed session #9."). Ephemeral UI only — cleared on a tick window
-    /// like `copy_notice`, never written to the transcript.
-    pub(crate) session_toast: Option<SessionToast>,
     pub(crate) next_execution_group_id: u64,
     pub(crate) active_execution_group_id: Option<u64>,
     /// Scroll offsets, follow flags and pending scroll requests.
@@ -383,6 +355,10 @@ pub struct AppState {
     pub(crate) cached_model_choices: Vec<ModelOption>,
     /// Recent non-active persisted sessions for synchronous command completion.
     pub(crate) session_choices: Vec<crate::storage::SessionSummary>,
+    /// Timing and progress of the current (or last finished) agent run.
+    pub(crate) activity: RunActivity,
+    /// Transient status-line notices, toasts and hints (never persisted).
+    pub(crate) notices: Notices,
     pub(crate) path_search: Option<crate::tui::path_search::PathSearch>,
 }
 
@@ -485,10 +461,6 @@ impl AppState {
             subagent_model_overrides: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
             )),
-            task_list_status: None,
-            shutdown_notice: None,
-            update_notice: None,
-            session_hint: None,
             plan_selection: None,
             transcript_selection: None,
             transcript_focus: None,
@@ -523,13 +495,7 @@ impl AppState {
             cwd,
             project_root: std::path::PathBuf::new(),
             branch,
-            run_started_at: None,
-            completed_run_elapsed: None,
-            session_clock_label: None,
             session_goal: None,
-            goal_elapsed: Duration::ZERO,
-            current_phase: None,
-            active_tools: Vec::new(),
             latest_context_report: None,
             context_state: ContextModalState::default(),
             todo: Vec::new(),
@@ -552,8 +518,6 @@ impl AppState {
             mcp_loading: 0,
             mcp_hub: None,
             sidebar_bonsai: crate::tui::widgets::bonsai::BonsaiGrowth::sprout(),
-            copy_notice: None,
-            session_toast: None,
             next_execution_group_id: 1,
             active_execution_group_id: None,
             scroll: ScrollState {
@@ -600,6 +564,22 @@ impl AppState {
             provider_choices: Vec::new(),
             cached_model_choices: Vec::new(),
             session_choices: Vec::new(),
+            activity: RunActivity {
+                started_at: None,
+                completed_elapsed: None,
+                session_clock_label: None,
+                goal_elapsed: Duration::ZERO,
+                phase: None,
+                active_tools: Vec::new(),
+            },
+            notices: Notices {
+                task_list_status: None,
+                shutdown: None,
+                update: None,
+                session_hint: None,
+                copy: None,
+                session_toast: None,
+            },
             path_search: None,
         }
     }
@@ -923,36 +903,38 @@ impl AppState {
 
     pub fn elapsed_label(&self) -> String {
         let elapsed = self
-            .run_started_at
+            .activity
+            .started_at
             .map(|started_at| started_at.elapsed())
-            .or(self.completed_run_elapsed)
+            .or(self.activity.completed_elapsed)
             .unwrap_or_default();
 
         let label = Self::format_elapsed_label(elapsed);
-        match &self.session_clock_label {
+        match &self.activity.session_clock_label {
             Some(clock) => format!("{label} · {clock}"),
             None => label,
         }
     }
 
     pub fn mark_run_started(&mut self, started_at: Instant) {
-        if self.run_started_at.is_none() {
-            self.run_started_at = Some(started_at);
-            self.completed_run_elapsed = None;
-            self.session_clock_label = None;
+        if self.activity.started_at.is_none() {
+            self.activity.started_at = Some(started_at);
+            self.activity.completed_elapsed = None;
+            self.activity.session_clock_label = None;
         }
     }
 
     pub fn mark_run_finished(&mut self, finished_at: Instant) {
-        if let Some(started_at) = self.run_started_at.take() {
-            self.completed_run_elapsed = Some(finished_at.saturating_duration_since(started_at));
-            self.session_clock_label = None;
+        if let Some(started_at) = self.activity.started_at.take() {
+            self.activity.completed_elapsed =
+                Some(finished_at.saturating_duration_since(started_at));
+            self.activity.session_clock_label = None;
         }
     }
 
     pub fn clear_run_timer(&mut self) {
-        self.run_started_at = None;
-        self.completed_run_elapsed = None;
+        self.activity.started_at = None;
+        self.activity.completed_elapsed = None;
     }
 
     pub(crate) fn format_elapsed_label(elapsed: Duration) -> String {
@@ -1018,13 +1000,13 @@ impl AppState {
                 self.retract_streamed_attempt();
             }
             UiEvent::AssistantDone => {
-                if self.current_phase.as_deref() != Some("Reading the model response…") {
-                    self.current_phase = Some("Reading the model response…".to_string());
+                if self.activity.phase.as_deref() != Some("Reading the model response…") {
+                    self.activity.phase = Some("Reading the model response…".to_string());
                 }
             }
             UiEvent::Thinking(text) => {
-                if self.current_phase.as_deref() != Some(text.as_str()) {
-                    self.current_phase = Some(text);
+                if self.activity.phase.as_deref() != Some(text.as_str()) {
+                    self.activity.phase = Some(text);
                 }
             }
             UiEvent::ToolStarted {
@@ -1034,7 +1016,7 @@ impl AppState {
                 started_at,
                 started_at_ms,
             } => {
-                self.current_phase = Some(self.active_phase_text());
+                self.activity.phase = Some(self.active_phase_text());
                 self.record_tool_started(id, name, arguments, started_at, started_at_ms);
                 self.maybe_scroll_to_bottom_current();
             }
@@ -1043,7 +1025,7 @@ impl AppState {
                 started_at,
                 started_at_ms,
             } => {
-                self.current_phase = Some(self.active_phase_text());
+                self.activity.phase = Some(self.active_phase_text());
                 self.record_tools_started(calls, started_at, started_at_ms);
                 self.maybe_scroll_to_bottom_current();
             }
@@ -1054,7 +1036,7 @@ impl AppState {
             } => {
                 self.update_tool_output(&id, output, updated_at);
                 self.recompute_active_tools();
-                self.current_phase = Some(self.active_phase_text());
+                self.activity.phase = Some(self.active_phase_text());
                 self.maybe_scroll_to_bottom_current();
             }
             UiEvent::ToolResult {
@@ -1102,7 +1084,7 @@ impl AppState {
                 {
                     self.close_active_execution_group_if_no_running_tools();
                 }
-                self.current_phase = Some(self.active_phase_text());
+                self.activity.phase = Some(self.active_phase_text());
                 self.maybe_scroll_to_bottom_current();
             }
             UiEvent::OutputDeliveryBarrier(barrier) => barrier.acknowledge(),
@@ -1136,9 +1118,9 @@ impl AppState {
             UiEvent::Interrupted => {
                 self.task_state = TaskState::Idle;
                 self.current_session_status = SessionStatus::Interrupted;
-                self.current_phase = None;
+                self.activity.phase = None;
                 self.reconcile_orphaned_running_tools(Instant::now());
-                self.active_tools.clear();
+                self.activity.active_tools.clear();
                 self.close_active_execution_group();
             }
         }
@@ -1148,9 +1130,9 @@ impl AppState {
     /// tools are running concurrently, say so explicitly; when one is
     /// running, name it; when none, return an empty string.
     fn active_phase_text(&self) -> String {
-        match self.active_tools.len() {
+        match self.activity.active_tools.len() {
             0 => String::new(),
-            1 => format!("Running {}", self.active_tools[0].0),
+            1 => format!("Running {}", self.activity.active_tools[0].0),
             n => format!("Running {n} tools"),
         }
     }
@@ -1288,10 +1270,10 @@ impl AppState {
                 }
                 if keep_background_group {
                     self.recompute_active_tools();
-                    self.current_phase = Some(self.active_phase_text());
+                    self.activity.phase = Some(self.active_phase_text());
                 } else {
-                    self.active_tools.clear();
-                    self.current_phase = waiting_phase;
+                    self.activity.active_tools.clear();
+                    self.activity.phase = waiting_phase;
                 }
                 match result {
                     Err(err) => {
@@ -1358,7 +1340,7 @@ impl AppState {
                         self.active_group_tool_selection = None;
                         self.expanded_execution_groups.clear();
                         self.active_execution_group_id = None;
-                        self.active_tools.clear();
+                        self.activity.active_tools.clear();
                         self.reset_next_execution_group_id();
                         self.scroll.scroll_transcript_focus_into_view = false;
                     }
@@ -1426,7 +1408,7 @@ impl AppState {
                 } else {
                     format!("Removed {task_id}.")
                 };
-                self.task_list_status = Some(status);
+                self.notices.task_list_status = Some(status);
             }
             // Applied in the event loop (it holds the agent lock to rebuild the
             // system message); never routed through the reducer.
@@ -1457,7 +1439,7 @@ impl AppState {
                 self.branch = branch;
             }
             RuntimeEvent::UpdateNotice(notice) => {
-                self.update_notice = Some(notice);
+                self.notices.update = Some(notice);
             }
             RuntimeEvent::UpdateCommandFinished {
                 message,
@@ -1465,7 +1447,7 @@ impl AppState {
                 staged_notice,
             } => {
                 if let Some(notice) = staged_notice {
-                    self.update_notice = Some(notice);
+                    self.notices.update = Some(notice);
                 }
                 if matches!(kind, CommandOutputKind::Error) {
                     self.push_transcript_item(TranscriptItem::CommandOutput {
@@ -1757,7 +1739,7 @@ mod tests {
 
         app.reduce(AppAction::ToggleMouseCapture);
         assert!(!app.modes.mouse_capture, "toggle releases capture");
-        let notice = app.copy_notice.as_ref().expect("a notice is shown");
+        let notice = app.notices.copy.as_ref().expect("a notice is shown");
         assert!(
             notice.text.contains("select"),
             "off notice mentions selection"
@@ -1766,7 +1748,8 @@ mod tests {
         app.reduce(AppAction::ToggleMouseCapture);
         assert!(app.modes.mouse_capture, "toggle again restores capture");
         assert!(
-            app.copy_notice
+            app.notices
+                .copy
                 .as_ref()
                 .is_some_and(|notice| notice.text.contains("on")),
             "on notice confirms restore"
@@ -1784,11 +1767,11 @@ mod tests {
         ))));
 
         assert_eq!(app.task_state, TaskState::Idle);
-        assert!(app.run_started_at.is_some());
+        assert!(app.activity.started_at.is_some());
         assert_eq!(app.elapsed_label(), "1m 5s");
 
         app.mark_run_finished(Instant::now());
-        assert!(app.run_started_at.is_none());
+        assert!(app.activity.started_at.is_none());
         assert_eq!(app.elapsed_label(), "1m 5s");
     }
 
@@ -1823,7 +1806,7 @@ mod tests {
         // Result was present -> treated as succeeded, and the timer is frozen.
         assert_eq!(activity.status, ToolStatus::Succeeded);
         assert!(activity.finished_at.is_some());
-        assert!(app.active_tools.is_empty());
+        assert!(app.activity.active_tools.is_empty());
     }
 
     #[test]
@@ -1881,7 +1864,7 @@ mod tests {
 
         assert_eq!(app.task_state, TaskState::Idle);
         assert_eq!(app.current_session_status, SessionStatus::Active);
-        assert_eq!(app.current_phase.as_deref(), Some("Waiting for peer #45"));
+        assert_eq!(app.activity.phase.as_deref(), Some("Waiting for peer #45"));
         assert_eq!(
             app.queue.waiting_for_peer,
             Some(crate::agent::PeerWait {
@@ -1889,7 +1872,7 @@ mod tests {
                 subscription_id: 7,
             })
         );
-        assert!(app.run_started_at.is_some());
+        assert!(app.activity.started_at.is_some());
 
         // The park's structured state clears when a new run starts…
         app.reduce(AppAction::Runtime(RuntimeEvent::AgentStarted));
@@ -1909,11 +1892,11 @@ mod tests {
     #[test]
     fn starting_run_clears_previous_elapsed_label() {
         let mut app = app();
-        app.completed_run_elapsed = Some(Duration::from_secs(65));
+        app.activity.completed_elapsed = Some(Duration::from_secs(65));
 
         app.mark_run_started(Instant::now());
 
-        assert!(app.completed_run_elapsed.is_none());
+        assert!(app.activity.completed_elapsed.is_none());
         assert_eq!(app.elapsed_label(), "0s");
     }
 
@@ -3185,7 +3168,11 @@ mod tests {
         app.reduce(AppAction::PasteText(token));
 
         assert_eq!(app.input(), "", "credential must not enter the composer");
-        let notice = app.copy_notice.as_ref().expect("a refusal notice is shown");
+        let notice = app
+            .notices
+            .copy
+            .as_ref()
+            .expect("a refusal notice is shown");
         assert_eq!(notice.kind, CopyNoticeKind::Error);
         assert!(
             notice.text.contains("GitHub token"),
@@ -3202,7 +3189,7 @@ mod tests {
         app.reduce(AppAction::PasteText("just some pasted text".to_string()));
 
         assert_eq!(app.input(), "just some pasted text");
-        assert!(app.copy_notice.is_none());
+        assert!(app.notices.copy.is_none());
     }
 
     #[test]
@@ -3598,7 +3585,7 @@ mod tests {
 
         app.task_state = TaskState::Running;
         app.reduce(AppAction::Agent(UiEvent::Thinking("planning".to_string())));
-        assert_eq!(app.current_phase.as_deref(), Some("planning"));
+        assert_eq!(app.activity.phase.as_deref(), Some("planning"));
         app.reduce(AppAction::Agent(UiEvent::ReasoningDelta(
             "I should inspect the file first".to_string(),
         )));
@@ -3610,8 +3597,8 @@ mod tests {
             started_at,
             started_at_ms: crate::util::time::now_ms(),
         }));
-        assert_eq!(app.active_tools.len(), 1);
-        assert_eq!(app.active_tools[0].0, "read_file");
+        assert_eq!(app.activity.active_tools.len(), 1);
+        assert_eq!(app.activity.active_tools[0].0, "read_file");
         app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
             result: Box::new(crate::protocol::ToolResult::legacy(
@@ -3630,7 +3617,7 @@ mod tests {
             AgentRunOutcome::Completed,
         ))));
 
-        assert_eq!(app.current_phase, None);
+        assert_eq!(app.activity.phase, None);
         assert_eq!(app.task_state, TaskState::Idle);
         assert_eq!(app.transcript.len(), 3);
         assert!(
@@ -3787,7 +3774,7 @@ mod tests {
             activity.result.as_deref(),
             Some("Started background task bg-1")
         );
-        assert_eq!(app.active_tools.len(), 1);
+        assert_eq!(app.activity.active_tools.len(), 1);
 
         app.reduce(AppAction::Agent(UiEvent::ToolResult {
             id: "call-bg".to_string(),
@@ -3802,7 +3789,7 @@ mod tests {
         let activity = app.tool_activity("call-bg").expect("tool exists");
         assert_eq!(activity.status, ToolStatus::Succeeded);
         assert_eq!(activity.result.as_deref(), Some("bg-1 succeeded"));
-        assert!(app.active_tools.is_empty());
+        assert!(app.activity.active_tools.is_empty());
         assert!(app.active_execution_group_id.is_none());
     }
 
@@ -3940,7 +3927,7 @@ mod tests {
             AgentRunOutcome::Completed,
         ))));
         assert_eq!(app.task_state, TaskState::Idle);
-        assert_eq!(app.current_phase, None);
+        assert_eq!(app.activity.phase, None);
     }
 
     #[test]
@@ -5106,7 +5093,10 @@ mod tests {
             "permission wait time should be excluded from the visible tool duration"
         );
         assert_eq!(
-            app.active_tools.first().map(|(name, _)| name.as_str()),
+            app.activity
+                .active_tools
+                .first()
+                .map(|(name, _)| name.as_str()),
             Some("bash")
         );
     }
@@ -5210,7 +5200,10 @@ mod tests {
 
         assert!(app.transcript.is_empty());
         assert_eq!(
-            app.session_toast.as_ref().map(|toast| toast.text.as_str()),
+            app.notices
+                .session_toast
+                .as_ref()
+                .map(|toast| toast.text.as_str()),
             Some("Settings saved.")
         );
     }
@@ -5223,7 +5216,7 @@ mod tests {
             "Action required.".to_string(),
         )));
 
-        assert_eq!(app.session_toast, None);
+        assert_eq!(app.notices.session_toast, None);
         assert!(matches!(
             app.transcript.as_slice(),
             [TranscriptItem::CommandOutput {
@@ -5245,7 +5238,10 @@ mod tests {
 
         assert!(app.transcript.is_empty());
         assert_eq!(
-            app.session_toast.as_ref().map(|toast| toast.text.as_str()),
+            app.notices
+                .session_toast
+                .as_ref()
+                .map(|toast| toast.text.as_str()),
             Some("Bonsai is up to date.")
         );
 

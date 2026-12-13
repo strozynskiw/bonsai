@@ -2447,7 +2447,10 @@ mod tests {
 
         assert!(app.transcript.is_empty());
         assert_eq!(
-            app.session_toast.as_ref().map(|toast| toast.text.as_str()),
+            app.notices
+                .session_toast
+                .as_ref()
+                .map(|toast| toast.text.as_str()),
             Some("SMOL preference set to on.")
         );
     }

@@ -1228,8 +1228,8 @@ pub(in crate::tui::run) async fn open_saved_plan_clean(
     app.expanded_execution_groups.clear();
     app.active_execution_group_id = None;
     app.reset_next_execution_group_id();
-    app.active_tools.clear();
-    app.current_phase = None;
+    app.activity.active_tools.clear();
+    app.activity.phase = None;
     app.clear_run_timer();
     app.scroll.transcript_autoscroll = true;
     app.scroll.scroll_transcript_focus_into_view = false;
@@ -1615,8 +1615,8 @@ pub(in crate::tui) async fn resume_session(
     app.active_group_tool_selection = None;
     app.expanded_execution_groups.clear();
     app.active_execution_group_id = None;
-    app.active_tools.clear();
-    app.current_phase = None;
+    app.activity.active_tools.clear();
+    app.activity.phase = None;
     app.clear_run_timer();
     app.scroll.transcript_autoscroll = true;
     app.scroll.scroll_transcript_focus_into_view = false;
@@ -1624,7 +1624,7 @@ pub(in crate::tui) async fn resume_session(
     // The resume confirmation is a transient toast, not a transcript row: a
     // resumed session must not accumulate a "Resumed session #N" line every time
     // it is reopened. Acting on the interrupted hint also retires it.
-    app.session_hint = None;
+    app.notices.session_hint = None;
     app.set_session_toast(format!("Resumed session #{session_id}."));
 
     *state.current_session_id = session_id;

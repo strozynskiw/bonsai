@@ -10,6 +10,7 @@ pub(super) fn render_task_list(
     cursor: usize,
 ) {
     let status = app
+        .notices
         .task_list_status
         .clone()
         .unwrap_or_else(|| "Del stops and removes the selected task.".to_string());

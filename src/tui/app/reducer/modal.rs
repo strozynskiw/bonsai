@@ -79,7 +79,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             // background-task registry.
         }
         AppAction::SetTaskListStatus(status) => {
-            app.task_list_status = status;
+            app.notices.task_list_status = status;
         }
         AppAction::OpenPeerList { peers } => {
             let cursor =
@@ -451,7 +451,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             // (Esc) must not leak into a later normal `/model` submit.
             app.modal_ui.pending_agent_model_override = None;
             app.modal_ui.pending_self_review_model = false;
-            app.task_list_status = None;
+            app.notices.task_list_status = None;
             app.provider_auth_form.clear(app.credential_persistence);
             app.model_picker.filter.clear();
             app.model_picker.active_pane = ModelPickerPane::Model;

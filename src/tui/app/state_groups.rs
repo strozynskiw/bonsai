@@ -1,10 +1,14 @@
 //! Grouped sub-state of [`AppState`](super::AppState).
 
 use std::collections::{BTreeMap, VecDeque};
+use std::time::{Duration, Instant};
 
 use ratatui::text::Line;
 
-use super::{DeferredCommand, Focus, ModalSelection, PhaseAdvance, PlanExecution, QueuedInput};
+use super::{
+    CopyNotice, DeferredCommand, Focus, ModalSelection, PhaseAdvance, PlanExecution, QueuedInput,
+    SessionHint, SessionToast,
+};
 
 /// Scroll offsets, follow flags and pending scroll requests.
 pub(crate) struct ScrollState {
@@ -142,4 +146,42 @@ pub(crate) struct ModeFlags {
     /// The autonomy / approval level (mirrors the shared `YoloMode` holder).
     /// Set via `/autonomy`, `/yolo`, or Alt+M; surfaced in the status bar.
     pub(crate) approval_level: crate::tool::ApprovalLevel,
+}
+
+/// Timing and progress of the current (or last finished) agent run.
+pub(crate) struct RunActivity {
+    pub(crate) started_at: Option<Instant>,
+    pub(crate) completed_elapsed: Option<Duration>,
+    /// Live reading of the run's timing ledger, shown beside the run timer.
+    ///
+    /// `None` when nothing is charging or when the runtime wired no ledger. It
+    /// exists because the run timer is wall time and the session budget is not:
+    /// an operator watching a prompt wait open can see the compute clock stand
+    /// still while wall time keeps moving.
+    pub(crate) session_clock_label: Option<String>,
+    pub(crate) goal_elapsed: Duration,
+    pub(crate) phase: Option<String>,
+    /// Tool calls currently executing in this turn, in `started_at` order.
+    /// More than one entry means the agent is running concurrent tool calls.
+    pub(crate) active_tools: Vec<(String, Instant)>,
+}
+
+/// Transient status-line notices, toasts and hints (never persisted).
+pub(crate) struct Notices {
+    pub(crate) task_list_status: Option<String>,
+    pub(crate) shutdown: Option<String>,
+    /// Self-update hint ("updated to vX — restart to apply" / "update vX
+    /// available — …") shown in the composer meta line in place of the
+    /// version tag. Set once by the startup update task; never cleared, and
+    /// never written to the transcript.
+    pub(crate) update: Option<String>,
+    /// Auto-expiring orientation banner for an actionable session-lifecycle hint
+    /// (e.g. "Interrupted session found. Use /resume…"). Ephemeral UI only —
+    /// never persisted into the transcript, so resumes don't accumulate notices.
+    pub(crate) session_hint: Option<SessionHint>,
+    pub(crate) copy: Option<CopyNotice>,
+    /// Auto-expiring confirmation toast for a completed session-lifecycle action
+    /// (e.g. "Resumed session #9."). Ephemeral UI only — cleared on a tick window
+    /// like `notices.copy`, never written to the transcript.
+    pub(crate) session_toast: Option<SessionToast>,
 }

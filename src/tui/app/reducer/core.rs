@@ -73,7 +73,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             // composes the hand-off prompt from the plan canvas.
         }
         AppAction::SetShutdownNotice(notice) => {
-            app.shutdown_notice = notice;
+            app.notices.shutdown = notice;
         }
         AppAction::SetTaskState(state) => {
             app.task_state = state;

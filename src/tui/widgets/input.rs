@@ -471,7 +471,8 @@ fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'stati
     // session hint, then a copy notice, then the low-key resume toast. All are
     // ephemeral — none of these are transcript rows.
     let notice = app
-        .shutdown_notice
+        .notices
+        .shutdown
         .as_ref()
         .map(|text| {
             (
@@ -480,12 +481,13 @@ fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'stati
             )
         })
         .or_else(|| {
-            app.session_hint
+            app.notices
+                .session_hint
                 .as_ref()
                 .map(|hint| (hint.text.clone(), theme::body(theme::palette().todo)))
         })
         .or_else(|| {
-            app.copy_notice.as_ref().map(|n| {
+            app.notices.copy.as_ref().map(|n| {
                 let style = match n.kind {
                     CopyNoticeKind::Status => theme::body(theme::palette().success),
                     CopyNoticeKind::Error => theme::body(theme::palette().error),
@@ -494,7 +496,8 @@ fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'stati
             })
         })
         .or_else(|| {
-            app.session_toast
+            app.notices
+                .session_toast
                 .as_ref()
                 .map(|toast| (toast.text.clone(), theme::body(theme::palette().muted)))
         });
@@ -565,7 +568,7 @@ fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'stati
         left.push(view::mcp_loading_span(app));
     }
     if app.task_state.is_busy()
-        && let Some(phase) = &app.current_phase
+        && let Some(phase) = &app.activity.phase
         && phase.starts_with("Loading MCP ")
     {
         push_sep(&mut left, " · ");
@@ -641,7 +644,7 @@ fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'stati
         // Trailing version tag keeps the running build visible at a glance; a
         // self-update notice takes its place for the rest of the session.
         const VERSION_HINT: &str = concat!("v", env!("CARGO_PKG_VERSION"));
-        vec![("", app.update_notice.as_deref().unwrap_or(VERSION_HINT))]
+        vec![("", app.notices.update.as_deref().unwrap_or(VERSION_HINT))]
     };
     let mut right = Vec::with_capacity(hints.len() * 2);
     for (key, label) in hints {
@@ -1160,7 +1163,7 @@ mod tests {
             "workspace".to_string(),
             None,
         );
-        app.copy_notice = Some(CopyNotice {
+        app.notices.copy = Some(CopyNotice {
             text: "Copied selected text.".to_string(),
             kind: CopyNoticeKind::Status,
             expires_at_tick: 99,
@@ -1222,7 +1225,7 @@ mod tests {
             None,
         );
         app.task_state = crate::tui::event::TaskState::Running;
-        app.current_phase = Some("Loading MCP resources…".into());
+        app.activity.phase = Some("Loading MCP resources…".into());
         assert!(line_text(&meta_line(&app, 130, false)).contains("Loading MCP resources"));
         app.task_state = crate::tui::event::TaskState::Idle;
         assert!(!line_text(&meta_line(&app, 130, false)).contains("Loading MCP resources"));

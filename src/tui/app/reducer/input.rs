@@ -289,7 +289,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
         AppAction::SubmitInput(text) => {
             // The user has engaged with the new session, so retire the startup
             // interrupted-session hint (an ephemeral banner, never persisted).
-            app.session_hint = None;
+            app.notices.session_hint = None;
             app.finish_input_submission(text.clone());
             app.push_transcript_item(TranscriptItem::UserMessage { text });
         }

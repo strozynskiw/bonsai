@@ -150,7 +150,7 @@ impl AppState {
     }
 
     pub(super) fn close_active_execution_group_if_no_running_tools(&mut self) {
-        if self.active_tools.is_empty() {
+        if self.activity.active_tools.is_empty() {
             self.close_active_execution_group();
         }
     }

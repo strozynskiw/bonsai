@@ -56,7 +56,7 @@ impl AppState {
     ) {
         self.current_session_id = Some(session_id);
         self.session_goal = None;
-        self.goal_elapsed = std::time::Duration::ZERO;
+        self.activity.goal_elapsed = std::time::Duration::ZERO;
         // A newly adopted session has not completed a run in this process yet.
         // AgentFinished replaces this with the typed run outcome.
         self.current_session_status = crate::storage::SessionStatus::Active;
@@ -68,7 +68,7 @@ impl AppState {
     pub(crate) fn clear_session_identity(&mut self) {
         self.current_session_id = None;
         self.session_goal = None;
-        self.goal_elapsed = std::time::Duration::ZERO;
+        self.activity.goal_elapsed = std::time::Duration::ZERO;
         self.current_session_name.clear();
         self.current_session_summary.clear();
     }
@@ -538,7 +538,8 @@ mod tests {
             matches!(app.transcript.as_slice(), [TranscriptItem::UserMessage { text }] if text == "follow up")
         );
         assert!(
-            app.session_toast
+            app.notices
+                .session_toast
                 .as_ref()
                 .is_some_and(|toast| toast.text.contains("already sent"))
         );

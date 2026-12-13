@@ -234,7 +234,7 @@ fn append_header_workspace_spans(spans: &mut Vec<Span<'static>>, app: &AppState,
             format!(
                 "goal {} · {}",
                 goal.state.label(),
-                AppState::format_elapsed_label(app.goal_elapsed)
+                AppState::format_elapsed_label(app.activity.goal_elapsed)
             )
         },
     );
@@ -490,19 +490,19 @@ fn sandbox_status_pill(sandbox: &crate::sandbox::CommandSandbox) -> Span<'static
 /// `● ready`) so the header stays self-explanatory without the meta line.
 pub(crate) fn header_status_pill(app: &AppState) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
-    if let Some(notice) = &app.shutdown_notice {
+    if let Some(notice) = &app.notices.shutdown {
         spans.push(Span::styled(
             format!(" {notice} "),
             theme::pill(theme::palette().edit),
         ));
-    } else if let Some(hint) = &app.session_hint {
+    } else if let Some(hint) = &app.notices.session_hint {
         // Surface the actionable interrupted-session hint even on short terminals
         // where the composer (and its meta line) is hidden, until it expires.
         spans.push(Span::styled(
             format!(" {} ", hint.text),
             theme::pill(theme::palette().todo),
         ));
-    } else if let Some(toast) = &app.session_toast {
+    } else if let Some(toast) = &app.notices.session_toast {
         // Resume confirmations are transient UI, not transcript rows. When the
         // composer is hidden, surface them in the header so they remain visible.
         spans.push(Span::styled(
@@ -552,8 +552,8 @@ pub(crate) fn header_status_pill(app: &AppState) -> Vec<Span<'static>> {
     // shutdown notice is armed so the header doesn't read both the exit
     // pill and a stale "Working: ..." line.
     if app.task_state.is_busy()
-        && app.shutdown_notice.is_none()
-        && let Some(phase) = &app.current_phase
+        && app.notices.shutdown.is_none()
+        && let Some(phase) = &app.activity.phase
     {
         spans.push(Span::styled("  ", theme::base()));
         spans.push(Span::styled(truncate_phase(phase, 48), theme::dim()));
@@ -642,7 +642,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        app.goal_elapsed = std::time::Duration::from_secs(3725);
+        app.activity.goal_elapsed = std::time::Duration::from_secs(3725);
         let text = header_line(&app, true, 120)
             .spans
             .into_iter()
@@ -658,7 +658,7 @@ mod tests {
         assert!(text.contains("goal paused · 1h 2m 5s"), "{text}");
         app.clear_session_identity();
         assert!(app.session_goal.is_none());
-        assert_eq!(app.goal_elapsed, std::time::Duration::ZERO);
+        assert_eq!(app.activity.goal_elapsed, std::time::Duration::ZERO);
     }
 
     #[test]
@@ -923,7 +923,7 @@ mod tests {
         app.plan.edit().add_task("Define the approach");
         app.plan.edit().add_task("Write the tests");
         app.plan.edit().check_task("Define the approach");
-        app.active_tools = vec![("bash".to_string(), Instant::now())];
+        app.activity.active_tools = vec![("bash".to_string(), Instant::now())];
         app.scroll_to_bottom_current();
     }
 
@@ -1605,7 +1605,7 @@ mod tests {
             Some("master".to_string()),
         );
         app.task_state = crate::tui::event::TaskState::Running;
-        app.current_phase = Some("Running read".to_string());
+        app.activity.phase = Some("Running read".to_string());
         terminal.draw(|frame| draw(frame, &app)).unwrap();
         let buffer = terminal.backend().buffer().clone();
 
@@ -1632,7 +1632,7 @@ mod tests {
             Some("master".to_string()),
         );
         app.task_state = crate::tui::event::TaskState::Running;
-        app.current_phase = Some("Running read".to_string());
+        app.activity.phase = Some("Running read".to_string());
         terminal.draw(|frame| draw(frame, &app)).unwrap();
         let buffer = terminal.backend().buffer().clone();
 
@@ -1768,7 +1768,7 @@ mod tests {
             "bonsai".to_string(),
             Some("master".to_string()),
         );
-        app.shutdown_notice = Some("Ctrl+C again to exit".to_string());
+        app.notices.shutdown = Some("Ctrl+C again to exit".to_string());
 
         terminal.draw(|frame| draw(frame, &app)).unwrap();
         let buffer = terminal.backend().buffer().clone();
@@ -1786,7 +1786,7 @@ mod tests {
             "bonsai".to_string(),
             Some("master".to_string()),
         );
-        app.update_notice = Some("updated to v9.9.9 — restart to apply".to_string());
+        app.notices.update = Some("updated to v9.9.9 — restart to apply".to_string());
 
         terminal.draw(|frame| draw(frame, &app)).unwrap();
         let buffer = terminal.backend().buffer().clone();
@@ -1843,7 +1843,7 @@ mod tests {
             Some("master".to_string()),
         );
         app.task_state = crate::tui::event::TaskState::Running;
-        app.current_phase = Some("Running read".to_string());
+        app.activity.phase = Some("Running read".to_string());
         terminal.draw(|frame| draw(frame, &app)).unwrap();
         let buffer = terminal.backend().buffer().clone();
 
@@ -1916,7 +1916,7 @@ mod tests {
             "bonsai".to_string(),
             Some("master".to_string()),
         );
-        app.shutdown_notice = Some("Ctrl+C again to exit".to_string());
+        app.notices.shutdown = Some("Ctrl+C again to exit".to_string());
 
         terminal.draw(|frame| draw(frame, &app)).unwrap();
         let buffer = terminal.backend().buffer().clone();

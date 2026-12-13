@@ -73,7 +73,7 @@ pub(super) fn set_ctrl_c_prompt(
 }
 
 pub(super) fn clear_ctrl_c_prompt(app: &mut AppState, prompt: &mut Option<CtrlCExitPrompt>) {
-    if prompt.take().is_some() || app.shutdown_notice.is_some() {
+    if prompt.take().is_some() || app.notices.shutdown.is_some() {
         app.reduce(AppAction::SetShutdownNotice(None));
     }
 }

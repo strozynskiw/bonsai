@@ -164,7 +164,7 @@ impl AppState {
     }
 
     pub(crate) fn set_copy_notice(&mut self, text: impl Into<String>, kind: CopyNoticeKind) {
-        self.copy_notice = Some(CopyNotice {
+        self.notices.copy = Some(CopyNotice {
             text: text.into(),
             kind,
             expires_at_tick: self.tick.saturating_add(COPY_NOTICE_TICKS),
@@ -172,11 +172,11 @@ impl AppState {
     }
 
     pub(super) fn clear_expired_copy_notice(&mut self) {
-        let Some(notice) = &self.copy_notice else {
+        let Some(notice) = &self.notices.copy else {
             return;
         };
         if self.tick >= notice.expires_at_tick {
-            self.copy_notice = None;
+            self.notices.copy = None;
         }
     }
 
@@ -184,18 +184,18 @@ impl AppState {
     /// session found. Use /resume…"). These are hints, not state indicators, so
     /// they should not pin the composer meta line indefinitely.
     pub(crate) fn set_session_hint(&mut self, text: impl Into<String>) {
-        self.session_hint = Some(SessionHint {
+        self.notices.session_hint = Some(SessionHint {
             text: text.into(),
             expires_at_tick: self.tick.saturating_add(SESSION_HINT_TICKS),
         });
     }
 
     pub(super) fn clear_expired_session_hint(&mut self) {
-        let Some(hint) = &self.session_hint else {
+        let Some(hint) = &self.notices.session_hint else {
             return;
         };
         if self.tick >= hint.expires_at_tick {
-            self.session_hint = None;
+            self.notices.session_hint = None;
         }
     }
 
@@ -203,18 +203,18 @@ impl AppState {
     /// #9."). `pub(crate)` so the run-loop persistence layer can set it without
     /// pushing a persisted transcript row.
     pub(crate) fn set_session_toast(&mut self, text: impl Into<String>) {
-        self.session_toast = Some(SessionToast {
+        self.notices.session_toast = Some(SessionToast {
             text: text.into(),
             expires_at_tick: self.tick.saturating_add(SESSION_TOAST_TICKS),
         });
     }
 
     pub(super) fn clear_expired_session_toast(&mut self) {
-        let Some(toast) = &self.session_toast else {
+        let Some(toast) = &self.notices.session_toast else {
             return;
         };
         if self.tick >= toast.expires_at_tick {
-            self.session_toast = None;
+            self.notices.session_toast = None;
         }
     }
 }
@@ -305,14 +305,14 @@ mod tests {
         // Nothing is copied mid-drag: the clipboard and notice stay untouched
         // until the button is released.
         assert_eq!(copied_text(&copied), None);
-        assert!(app.copy_notice.is_none());
+        assert!(app.notices.copy.is_none());
 
         app.reduce(AppAction::PointerSelectionEnd);
 
         assert_eq!(copied_text(&copied).as_deref(), Some("hello"));
         assert_eq!(app.transcript.len(), 1);
         assert!(matches!(
-            app.copy_notice.as_ref(),
+            app.notices.copy.as_ref(),
             Some(CopyNotice {
                 text,
                 kind: CopyNoticeKind::Status,
@@ -375,7 +375,7 @@ mod tests {
 
         assert_eq!(copied_text(&copied).as_deref(), Some("copy"));
         assert!(matches!(
-            app.copy_notice.as_ref(),
+            app.notices.copy.as_ref(),
             Some(CopyNotice {
                 text,
                 kind: CopyNoticeKind::Status,
@@ -431,7 +431,7 @@ mod tests {
         assert_eq!(copied_text(&copied).as_deref(), Some("hello world"));
         assert_eq!(app.transcript.len(), 1);
         assert!(matches!(
-            app.copy_notice.as_ref(),
+            app.notices.copy.as_ref(),
             Some(CopyNotice {
                 text,
                 kind: CopyNoticeKind::Status,
@@ -458,7 +458,7 @@ mod tests {
 
         assert_eq!(copied_text(&copied).as_deref(), Some("hello"));
         assert!(matches!(
-            app.copy_notice.as_ref(),
+            app.notices.copy.as_ref(),
             Some(CopyNotice {
                 text,
                 kind: CopyNoticeKind::Status,
@@ -492,7 +492,7 @@ mod tests {
         app.reduce(AppAction::PointerSelectionEnd);
 
         assert_eq!(copied_text(&copied), None);
-        assert!(app.copy_notice.is_none());
+        assert!(app.notices.copy.is_none());
     }
 
     #[test]
@@ -508,7 +508,7 @@ mod tests {
         assert_eq!(copied_text(&copied).as_deref(), Some("hello"));
         assert!(app.transcript.is_empty());
         assert!(matches!(
-            app.copy_notice.as_ref(),
+            app.notices.copy.as_ref(),
             Some(CopyNotice {
                 text,
                 kind: CopyNoticeKind::Status,
@@ -549,7 +549,7 @@ mod tests {
 
         assert_eq!(copied_text(&copied).as_deref(), Some("focused prompt"));
         assert!(matches!(
-            app.copy_notice.as_ref(),
+            app.notices.copy.as_ref(),
             Some(CopyNotice {
                 text,
                 kind: CopyNoticeKind::Status,
@@ -597,7 +597,7 @@ mod tests {
         assert_eq!(copied_text(&copied).as_deref(), Some("first\n\nreply"));
         assert_eq!(app.transcript.len(), 2);
         assert!(matches!(
-            app.copy_notice.as_ref(),
+            app.notices.copy.as_ref(),
             Some(CopyNotice {
                 text,
                 kind: CopyNoticeKind::Status,
@@ -613,7 +613,7 @@ mod tests {
         assert!(app.handle_copy_command("/copy latest"));
 
         assert!(matches!(
-            app.copy_notice.as_ref(),
+            app.notices.copy.as_ref(),
             Some(CopyNotice {
                 text,
                 kind: CopyNoticeKind::Error,
@@ -633,7 +633,7 @@ mod tests {
         assert!(app.handle_copy_command("/copy"));
 
         assert!(matches!(
-            app.copy_notice.as_ref(),
+            app.notices.copy.as_ref(),
             Some(CopyNotice {
                 text,
                 kind: CopyNoticeKind::Error,
@@ -651,13 +651,13 @@ mod tests {
         app.composer.set_text("hello".to_string());
         app.composer.set_selection(0, 5);
         assert!(app.handle_copy_command("/copy"));
-        assert!(app.copy_notice.is_some());
+        assert!(app.notices.copy.is_some());
 
         for _ in 0..COPY_NOTICE_TICKS {
             app.reduce(AppAction::Tick);
         }
 
-        assert!(app.copy_notice.is_none());
+        assert!(app.notices.copy.is_none());
     }
 
     #[test]
@@ -668,7 +668,10 @@ mod tests {
         // The toast is ephemeral UI: it never becomes a transcript row, so
         // resuming a session can't accumulate "Resumed session #N" lines.
         assert_eq!(
-            app.session_toast.as_ref().map(|toast| toast.text.as_str()),
+            app.notices
+                .session_toast
+                .as_ref()
+                .map(|toast| toast.text.as_str()),
             Some("Resumed session #9.")
         );
         assert!(app.transcript.is_empty());
@@ -677,7 +680,7 @@ mod tests {
             app.reduce(AppAction::Tick);
         }
 
-        assert!(app.session_toast.is_none());
+        assert!(app.notices.session_toast.is_none());
     }
 
     #[test]
@@ -690,7 +693,7 @@ mod tests {
 
         // Engaging with the new session (submitting a prompt) retires the hint.
         app.reduce(AppAction::SubmitInput("hello".to_string()));
-        assert!(app.session_hint.is_none());
+        assert!(app.notices.session_hint.is_none());
     }
 
     #[test]
@@ -699,7 +702,10 @@ mod tests {
         app.set_session_hint("Interrupted session found. Use /resume to bring it back.");
 
         assert_eq!(
-            app.session_hint.as_ref().map(|hint| hint.text.as_str()),
+            app.notices
+                .session_hint
+                .as_ref()
+                .map(|hint| hint.text.as_str()),
             Some("Interrupted session found. Use /resume to bring it back.")
         );
         assert!(app.transcript.is_empty());
@@ -708,6 +714,6 @@ mod tests {
             app.reduce(AppAction::Tick);
         }
 
-        assert!(app.session_hint.is_none());
+        assert!(app.notices.session_hint.is_none());
     }
 }

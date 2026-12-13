@@ -62,19 +62,21 @@ impl AppState {
     }
 
     pub(super) fn recompute_active_tools(&mut self) {
-        self.active_tools.clear();
+        self.activity.active_tools.clear();
         for item in &self.transcript {
             match item {
                 TranscriptItem::ToolActivity(activity)
                     if matches!(activity.status, ToolStatus::Running) =>
                 {
-                    self.active_tools
+                    self.activity
+                        .active_tools
                         .push((activity.name.clone(), activity.started_at));
                 }
                 TranscriptItem::ExecutionGroup(group) => {
                     for activity in &group.tools {
                         if matches!(activity.status, ToolStatus::Running) {
-                            self.active_tools
+                            self.activity
+                                .active_tools
                                 .push((activity.name.clone(), activity.started_at));
                         }
                     }
@@ -83,7 +85,9 @@ impl AppState {
             }
         }
         // Stable sort by started_at — `Vec::sort_by_key` is stable.
-        self.active_tools.sort_by_key(|(_, started_at)| *started_at);
+        self.activity
+            .active_tools
+            .sort_by_key(|(_, started_at)| *started_at);
     }
 
     /// Turn-end safety net: flip any tool still marked `Running` to a terminal
@@ -256,7 +260,7 @@ impl AppState {
             activity.tool_result = Some(result);
             activity.finished_at.get_or_insert(finished_at);
             activity.timing.finish(finished_at_ms);
-            self.current_phase = Some(format!("Finished {}", activity.name));
+            self.activity.phase = Some(format!("Finished {}", activity.name));
             return;
         }
         self.push_transcript_item(TranscriptItem::CommandOutput {
@@ -271,7 +275,7 @@ impl AppState {
                 activity.result.as_deref(),
                 &output,
             ));
-            self.current_phase = Some(format!("Running {}", activity.name));
+            self.activity.phase = Some(format!("Running {}", activity.name));
             return;
         }
 

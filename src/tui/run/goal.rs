@@ -21,9 +21,9 @@ pub(super) async fn sync_goal_snapshot(
                         .as_ref()
                         .is_some_and(|goal| goal.id == record.id);
                     let changed = app.session_goal.as_ref() != Some(record)
-                        || (!same_goal && !app.goal_elapsed.is_zero());
+                        || (!same_goal && !app.activity.goal_elapsed.is_zero());
                     if !same_goal {
-                        app.goal_elapsed = std::time::Duration::ZERO;
+                        app.activity.goal_elapsed = std::time::Duration::ZERO;
                     }
                     app.session_goal = Some(record.clone());
                     return changed;
@@ -43,9 +43,10 @@ pub(super) async fn sync_goal_snapshot(
         }
         _ => std::time::Duration::ZERO,
     };
-    let changed = app.session_goal != record || app.goal_elapsed.as_secs() != elapsed.as_secs();
+    let changed =
+        app.session_goal != record || app.activity.goal_elapsed.as_secs() != elapsed.as_secs();
     app.session_goal = record;
-    app.goal_elapsed = elapsed;
+    app.activity.goal_elapsed = elapsed;
     changed
 }
 
@@ -119,7 +120,7 @@ pub(super) async fn handle_goal_command(
                             .unwrap_or_default(),
                         progress,
                         limits,
-                        AppState::format_elapsed_label(app.goal_elapsed),
+                        AppState::format_elapsed_label(app.activity.goal_elapsed),
                         record.question_timeout_seconds,
                     )
                 }
@@ -186,7 +187,7 @@ pub(super) async fn handle_goal_command(
     }
     let record = goal.snapshot().await;
     if app.session_goal.as_ref().map(|goal| &goal.id) != record.as_ref().map(|goal| &goal.id) {
-        app.goal_elapsed = std::time::Duration::ZERO;
+        app.activity.goal_elapsed = std::time::Duration::ZERO;
     }
     app.session_goal = record;
     Ok(())

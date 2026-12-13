@@ -651,13 +651,13 @@ impl TuiLoop {
         // a reading: the ledger keeps the finished run's intervals until the next
         // run re-anchors, so an unguarded snapshot would keep advertising compute
         // beside the frozen run timer.
-        let session_clock = if self.app.run_started_at.is_some() {
+        let session_clock = if self.app.activity.started_at.is_some() {
             session_clock_label(self.interaction.timing().map(|ledger| ledger.snapshot()))
         } else {
             None
         };
-        if self.app.session_clock_label != session_clock {
-            self.app.session_clock_label = session_clock;
+        if self.app.activity.session_clock_label != session_clock {
+            self.app.activity.session_clock_label = session_clock;
             frame.needs_redraw = true;
         }
         if mirror_run_status(&mut self.app, &self.tasks, &self.subagents, &self.busy_flag) {
