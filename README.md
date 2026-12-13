@@ -423,10 +423,16 @@ retrying. A reply without a recorded diff gets a separate notice.
 
 After a completed review reply, expand **Review** below the run result
 in chat. Select a comment to jump to its original lines. **Diff recorded**
-means the agent produced a diff for that file during the reply. Check the
-lines yourself before choosing **Resolve**. You can **Reopen** a comment
-from the same list. Both actions update Review locally and leave the
-files untouched. Lists with more than three comments start collapsed.
+means the agent edited that file during the reply. Expand **Compare** in
+chat to check the original lines against each recorded edit before choosing
+**Resolve**. Use **Reopen** to bring a comment back. Both actions update
+Review locally and leave the files untouched. Lists with more than three
+comments start collapsed.
+
+Choose **Reply** beside an open comment in chat to open the editor on
+the same lines in Review. A new reply starts as **Ask**. You can switch
+to **Fix** to request another change. If you already have a draft on
+those lines, Bonsai restores it. Nothing is sent until you choose to send.
 
 In Review, press **N** for the next unresolved request or **P** for the
 previous one, or use the arrows beside **unresolved**. Navigation wraps
@@ -443,10 +449,8 @@ from that run. Comments sent together share one reply. Use **View in chat**
 to see the full exchange. These links rely on a unique request in the
 loaded chat. Older messages may need to load first.
 
-Choose **Reply** to follow up on the same lines. It starts as **Ask**.
-Choose **Fix** to request another change. **Resolve** moves a sent
-comment to the end of the list and **Reopen** brings it back. Both only
-update your local review status and leave the files unchanged.
+**Reply** is also available in Review. Resolved comments move to the
+end of the comments list.
 
 ### Forking and rewinding sessions
 

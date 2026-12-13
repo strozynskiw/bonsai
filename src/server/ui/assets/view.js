@@ -777,6 +777,41 @@ function counts(added, removed) {
   return node;
 }
 
+export function compareEdits(location, code, edits) {
+  const details = el('details', 'compare-edits');
+  details.append(el('summary', '', `Compare ${edits.length === 1 ? 'edit' : edits.length + ' edits'} with original lines`));
+  // Render potentially long diffs only on demand. A run can touch other
+  // parts of this file, so don't imply that a specific line was fixed.
+  function populate() {
+    const body = el('div', 'diff');
+    body.tabIndex = 0;
+    body.setAttribute('aria-label', 'Original selection and recorded edits to ' + location);
+    body.append(el('div', 'more', 'Original selection · ' + location),
+      el('div', 'original', code));
+    edits.forEach(({ file }, i) => {
+      body.append(el('div', 'more', `Edit ${i + 1} of ${edits.length} · ${file.path}`));
+      if (!file.hunks?.length) body.append(el('div', 'more', file.status === 'deleted' ? 'File deleted' : 'No line changes'));
+      for (const hunk of file.hunks ?? []) {
+        const first = hunk.lines?.[0];
+        if (first) body.append(el('div', 'more', 'Line ' + (first.new_line ?? first.old_line)));
+        for (const line of hunk.lines ?? []) {
+          const kind = line.kind === 'added' ? 'added' : line.kind === 'removed' ? 'removed' : 'unchanged';
+          const prefix = kind === 'added' ? '+ ' : kind === 'removed' ? '− ' : '  ';
+          body.append(el('div', kind, prefix + line.content));
+        }
+      }
+      if (file.truncated) body.append(el('div', 'more', 'Diff truncated by the server'));
+    });
+    details.append(body);
+  }
+  details.addEventListener('toggle', () => {
+    if (!details.open) return;
+    if (details.childElementCount === 1) populate();
+    details.scrollIntoView({ block: 'nearest' });
+  });
+  return details;
+}
+
 function reviewResults(node, batch) {
   const panel = el('details', 'review-results');
   panel.open = batch.length <= 3;
@@ -792,21 +827,39 @@ function reviewResults(node, batch) {
     link.setAttribute('aria-label', `Review ${c.intent} on ${c.location} — ${c.text}`);
     const evidence = el('span', 'meta');
     link.append(el('span', 'result-path', `${c.intent} · ${c.location}`), el('span', 'result-text', c.text));
+    const actions = el('div', 'result-actions');
+    const reply = el('button', 'link-button open-review', 'Reply');
+    reply.type = 'button';
+    reply.dataset.reviewPath = c.path;
+    reply.dataset.reviewTarget = 'reply:' + c.id;
+    reply.setAttribute('aria-label', `Reply to ${c.intent} on ${c.location} — ${c.text}`);
     const toggle = el('button', 'link-button resolve-comment');
     toggle.type = 'button';
     toggle.title = 'Only changes your local review status. Files stay unchanged.';
-    row.append(link, evidence);
+    actions.append(reply);
     if (c.toggle) {
       toggle.addEventListener('click', c.toggle);
-      row.append(toggle);
+      actions.append(toggle);
     }
+    row.append(link, evidence, actions);
     panel.append(row);
+    let previous, comparison;
     return turn => {
-      const state = c.intent === 'Fix' ? turn.edits.has(c.path) ? 'Diff recorded' : 'No diff recorded'
-        : !turn.reply ? 'No reply text' : batch.length > 1 ? 'Shared reply' : 'Reply';
+      // Keep the open comparison while resolving a comment or streaming a
+      // later turn. Replace stale evidence if history is reloaded.
+      const edits = c.intent === 'Fix' ? turn.edits.get(c.path) : undefined;
+      if (edits?.length !== previous?.length || edits?.some((edit, i) => edit.file !== previous[i].file)) {
+        comparison?.remove();
+        comparison = edits && compareEdits(c.location, c.code, edits);
+        if (comparison) row.append(comparison);
+        previous = edits;
+      }
+      const state = c.intent === 'Fix' ? edits ? 'Diff recorded' : 'No diff recorded'
+        : !turn.reply ? 'No reply text' : batch.length > 1 ? 'Shared reply' : 'Agent replied';
       const label = c.resolved ? 'Resolved' : state;
       if (evidence.textContent === label) return;
       row.dataset.resolved = String(c.resolved);
+      reply.hidden = c.resolved;
       evidence.textContent = label;
       toggle.textContent = c.resolved ? 'Reopen' : 'Resolve';
       toggle.setAttribute('aria-label', `${toggle.textContent} ${c.intent} on ${c.location} — ${c.text}`);

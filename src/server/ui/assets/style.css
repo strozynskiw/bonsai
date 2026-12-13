@@ -713,13 +713,19 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px;
   align-items: center; padding: 8px 0; border-top: 1px solid var(--hairline);
 }
-.review-result .open-review { display: grid; min-width: 0; gap: 3px; text-align: left; }
+.review-result > .open-review { display: grid; min-width: 0; gap: 3px; text-align: left; }
 .review-result .open-review span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .result-path { font-family: var(--mono); }
 .result-text { color: var(--text); }
 .review-result .meta { grid-column: 1; }
 .review-result[data-resolved="true"] .result-text { color: var(--muted); text-decoration: line-through; }
-.review-result .resolve-comment { grid-column: 2; grid-row: 1 / 3; min-height: 44px; }
+.result-actions { display: flex; gap: 16px; grid-column: 2; grid-row: 1 / 3; }
+.result-actions button { min-height: 44px; }
+.review-result .compare-edits { grid-column: 1 / -1; min-width: 0; scroll-margin-bottom: 36px; }
+@media (max-width: 540px) {
+  .review-result > .open-review { grid-column: 1 / -1; }
+  .result-actions { grid-row: 2; }
+}
 
 /* Review (SPEC §5.3) */
 .review { grid-column: 1 / -1; grid-row: 2; display: grid; grid-template-columns: clamp(180px, 16vw, 240px) minmax(0, 1fr) clamp(250px, 24vw, 340px); grid-template-rows: auto minmax(0, 1fr); min-height: 0; min-width: 0; }
@@ -1034,7 +1040,7 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .compare-edits summary { color: var(--link); cursor: pointer; overflow-wrap: anywhere; }
 .compare-edits[open] + .edit-preview { display: none; }
 .compare-edits .diff { max-height: 45dvh; margin-top: 6px; }
-.compare-edits .diff .more { overflow-wrap: anywhere; padding-block: 4px; background: var(--bg); }
+.compare-edits .diff .more { white-space: normal; overflow-wrap: anywhere; padding-block: 4px; background: var(--bg); }
 .compare-edits .diff .original { color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .reply-checks summary { cursor: pointer; }
 .reply-checks .report-list { padding-top: 6px; overflow-wrap: anywhere; }

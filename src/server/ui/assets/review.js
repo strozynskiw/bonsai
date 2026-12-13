@@ -1,7 +1,7 @@
 // Review (ui-design/SPEC.md §5.3): the session's change set, inline comments
 // with an intent, and the completion report. Comments are drafts in this
 // browser until sent; sending turns them into one follow-up message.
-import { completedReviewTurns, editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests } from './view.js';
+import { compareEdits, completedReviewTurns, editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests } from './view.js';
 import { renderMarkdown } from './markdown.js';
 
 /** @typedef {'ask'|'fix'|'note'} Intent */
@@ -55,6 +55,10 @@ function anchorComments(lines, prefix, pending, drafts) {
 
 function locationOf(comment) {
   return comment.line + (comment.end > comment.line ? '-' + comment.end : '') + (comment.removed ? ' (old)' : '');
+}
+
+function reviewLocation(c) {
+  return c.line ? c.path + ':' + locationOf(c) : c.path;
 }
 
 const INTENTS = /** @type {const} */ (['ask', 'fix', 'note']);
@@ -114,7 +118,7 @@ export function composeMessage(comments, from = null) {
     '',
   ];
   comments.forEach((comment, index) => {
-    const where = comment.line ? comment.path + ':' + locationOf(comment) : comment.path;
+    const where = reviewLocation(comment);
     lines.push(`${index + 1}. ${INTENT_LABEL[comment.intent]} — ${where}`);
     if (comment.replyTo) lines.push('   Follow-up on the earlier review of this excerpt. Check the current file before relying on these lines.');
     if (comment.end) lines.push('   Lines:', ...comment.code.split('\n').map(line => '    ' + line));
@@ -127,7 +131,7 @@ export function composeMessage(comments, from = null) {
 }
 
 function questionFor(c) {
-  const location = c.line ? c.path + ':' + locationOf(c) : c.path;
+  const location = reviewLocation(c);
   return { location, code: c.code, text: c.text };
 }
 
@@ -155,7 +159,7 @@ export function reviewRequests(comments, toggle) {
     requests.set(text, requests.has(text) ? null : batch.map(c => ({
       id: c.id, path: c.path, text: c.text, intent: INTENT_LABEL[c.intent],
       readOnly, scoped,
-      location: c.line ? c.path + ':' + locationOf(c) : c.path,
+      location: reviewLocation(c), code: c.code,
       get resolved() { return !!c.resolved; },
       toggle: toggle && (() => toggle(c)),
     })));
@@ -352,6 +356,12 @@ export class ReviewView {
     this.positions = new Map();
     this.explicitPath = !!path;
     this.focusTarget = target ?? 'heading';
+    this.existingDraft = null;
+    if (target?.startsWith('reply:')) {
+      const comment = this.current.comments.find(c => c.id === target.slice(6) && c.path === path && c.state === 'sent');
+      this.focusTarget = 'heading';
+      if (comment && !comment.resolved) this.startReply(comment);
+    }
     this.selectedId = null;
     this.lastRequest = null;
     this.pane = 'diff';
@@ -941,7 +951,7 @@ export class ReviewView {
       diff.setAttribute('aria-label', 'Last edit to this file in the reply');
       const check = exchange.verification;
       const label = `Run · ${check.label} · ${check.detail}`;
-      panel.append(this.compareEdits(comment, exchange.edits), diff);
+      panel.append(compareEdits(reviewLocation(comment), comment.code, exchange.edits), diff);
       if (check.checks.length) {
         const details = el('details', 'reply-checks');
         const list = el('ul', 'report-list');
@@ -959,35 +969,17 @@ export class ReviewView {
     return panel;
   }
 
-  compareEdits(comment, edits) {
-    const details = el('details', 'compare-edits');
-    details.append(el('summary', '', `Compare ${edits.length === 1 ? 'edit' : edits.length + ' edits'} with original lines`));
-    // Render potentially long diffs only on demand. A run can touch other
-    // parts of this file, so don't imply that a specific line was fixed.
-    details.addEventListener('toggle', () => {
-      if (!details.open || details.childElementCount > 1) return;
-      const body = el('div', 'diff');
-      body.tabIndex = 0;
-      body.setAttribute('aria-label', 'Original selection and recorded edits to ' + comment.path);
-      body.append(el('div', 'more', 'Original selection' + (comment.line ? ' · ' + locationOf(comment) : '')),
-        el('div', 'original', comment.code));
-      edits.forEach(({ file }, i) => {
-        body.append(el('div', 'more', `Edit ${i + 1} of ${edits.length} · ${file.path}`));
-        if (!file.hunks?.length) body.append(el('div', 'more', file.status === 'deleted' ? 'File deleted' : 'No line changes'));
-        for (const hunk of file.hunks ?? []) {
-          const first = hunk.lines?.[0];
-          if (first) body.append(el('div', 'more', 'Line ' + (first.new_line ?? first.old_line)));
-          for (const line of hunk.lines ?? []) {
-            const kind = line.kind === 'added' ? 'added' : line.kind === 'removed' ? 'removed' : 'unchanged';
-            const prefix = kind === 'added' ? '+ ' : kind === 'removed' ? '− ' : '  ';
-            body.append(el('div', kind, prefix + line.content));
-          }
-        }
-        if (file.truncated) body.append(el('div', 'more', 'Diff truncated by the server'));
-      });
-      details.append(body);
-    });
-    return details;
+  startReply(comment) {
+    const { path, anchor, line, end, removed, code } = comment;
+    const draft = this.current.drafts.get(anchor);
+    if (!draft) {
+      this.current.drafts.set(anchor, { path, anchor, line, end, removed, code,
+        replyTo: comment.id, text: '', intent: 'ask' });
+    } else if (draft.replyTo !== comment.id) {
+      this.existingDraft = draft;
+    }
+    this.focusTarget = 'composer:' + anchor;
+    this.invalidate();
   }
 
   thread(comment) {
@@ -1015,11 +1007,7 @@ export class ReviewView {
       }
       if (!comment.resolved && !this.current.drafts.has(comment.anchor)) {
         actions.append(this.textButton('Reply', () => {
-          const { path, anchor, line, end, removed, code } = comment;
-          this.current.drafts.set(anchor, { path, anchor, line, end, removed, code,
-            replyTo: comment.id, text: '', intent: 'ask' });
-          this.focusTarget = 'composer:' + anchor;
-          this.invalidate();
+          this.startReply(comment);
           this.actions.rerender();
         }));
       }
@@ -1077,6 +1065,9 @@ export class ReviewView {
       label.append(' through ', end);
     }
     box.append(label);
+    if (this.existingDraft === draft) {
+      box.append(el('div', 'review-hint', 'Finish or cancel the existing draft on these lines before replying.'));
+    }
     const text = /** @type {HTMLTextAreaElement} */ (el('textarea'));
     text.rows = 3;
     text.placeholder = 'What should change, or what do you want to know?';
