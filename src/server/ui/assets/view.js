@@ -358,6 +358,9 @@ function renderError(item) {
 
 function reviewMessage(comments, text) {
   const body = el('div', 'review-message');
+  const { readOnly, scoped } = comments[0];
+  const targets = new Set(comments.filter(c => c.intent === 'Fix').map(c => c.path));
+  const fixLabel = targets.size === 1 ? 'Fix · this file only' : `Fix · ${targets.size} files`;
   for (const comment of comments) {
     const row = el('div', 'review-request');
     const link = el('button', 'link-button open-review', comment.location);
@@ -365,11 +368,13 @@ function reviewMessage(comments, text) {
     link.dataset.reviewPath = comment.path;
     link.dataset.reviewTarget = 'comment:' + comment.id;
     link.setAttribute('aria-label', 'Open review comment on ' + comment.location);
-    row.append(el('span', 'chip', comment.readOnly ? 'Ask · read-only' : comment.intent), link, el('div', 'body', comment.text));
+    const label = readOnly ? 'Ask · read-only' : scoped && comment.intent === 'Fix' ? fixLabel : comment.intent;
+    row.append(el('span', 'chip', label), link, el('div', 'body', comment.text));
     body.append(row);
   }
   const original = el('details', 'request-source');
-  original.append(el('summary', '', comments[0]?.readOnly ? 'Questions and selected lines' : 'Full message to agent'), el('div', '', text));
+  const summary = readOnly ? 'Questions and selected lines' : scoped ? 'Fixes and selected lines' : 'Full message to agent';
+  original.append(el('summary', '', summary), el('div', '', text));
   body.append(original);
   return body;
 }

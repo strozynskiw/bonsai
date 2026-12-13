@@ -180,6 +180,8 @@ def plan(payload):
                 {"content": "without the intermediate `result` variable."}], 0.3
     revision = (user.startswith("Review comments on the changes in this session.") and
                 "Fix — calc.py:" in user and "comment: simplify return" in user.lower())
+    if user.startswith("Apply the requested code review fixes."):
+        revision = "calc.py" in user and 'fix: "simplify return"' in user.lower()
     if user.lower() == "split showcase" or revision:
         start = max(i for i, message in enumerate(messages)
                     if message.get("role") == "user" and text_of(message.get("content")) == user)

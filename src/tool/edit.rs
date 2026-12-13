@@ -381,6 +381,15 @@ file_mutation_tool_ctors!(EditTool);
 
 #[async_trait]
 impl Tool for EditTool {
+    fn for_review_files(
+        &self,
+        files: std::sync::Arc<std::collections::HashSet<PathBuf>>,
+    ) -> Option<std::sync::Arc<dyn Tool>> {
+        Some(std::sync::Arc::new(Self {
+            ctx: self.ctx.for_review_files(files),
+        }))
+    }
+
     fn effect_policy(&self) -> crate::tool::ToolEffectPolicy {
         crate::tool::ToolEffectPolicy::SelfAuthorized
     }

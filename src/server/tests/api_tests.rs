@@ -996,6 +996,83 @@ async fn review_questions_isolate_tools_replay_and_restore_the_coding_session() 
 }
 
 #[tokio::test]
+async fn review_fix_retry_after_resume_cannot_write_to_ask_files() {
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    let path = format!("/sessions/{}/review/fixes", h.f.id);
+    let input = json!({"request_id":"fix", "comments":[
+        {"intent":"fix","path":"calc.py","range":"2","code":"@secret","text":"Simplify return"},
+        {"intent":"ask","path":"review-probe.txt","range":"1","code":"pass","text":"Why?"}
+    ]});
+    for (field, invalid) in [
+        ("intent", "note"),
+        ("intent", "ask"),
+        ("path", "../other"),
+        ("text", " "),
+    ] {
+        let mut bad = input.clone();
+        bad["comments"][0][field] = json!(invalid);
+        assert_eq!(
+            h.post(&path, bad).send().await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    h.f.mock.fail_next.store(true, Ordering::SeqCst);
+    let response = h.post(&path, input.clone()).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let receipt: Value = response.json().await.unwrap();
+    wait_http_idle(&h).await;
+    let replay: Value = h
+        .post(&path, input)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(receipt["run_id"], replay["run_id"]);
+    h.api.0.pool.release_idle(h.f.id).await.unwrap();
+    h.post(
+        &format!("/sessions/{}/resume", h.f.id),
+        json!({"request_id":"second-resume"}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    h.f.mock.immediate.store(true, Ordering::SeqCst);
+    h.f.mock.probe_edit.store(true, Ordering::SeqCst);
+    h.post(
+        &format!("/sessions/{}/messages", h.f.id),
+        json!({"request_id":"retry","text":"Continue","retry":{"after_run_id":null}}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    wait_http_idle(&h).await;
+    assert!(!h.f.db.project_path().join("review-probe.txt").exists());
+    {
+        let requests = h.f.mock.requests.lock().unwrap();
+        assert!(!requests[0].contains("@secret"));
+        assert!(requests.iter().any(|s| s.contains("outside this review")));
+        for tools in h.f.mock.advertised.lock().unwrap().iter() {
+            assert!(tools.iter().any(|name| name == "write"), "{tools:?}");
+            assert!(tools.iter().any(|name| name == "edit"), "{tools:?}");
+            assert!(
+                !tools
+                    .iter()
+                    .any(|name| matches!(name.as_str(), "bash" | "agent" | "apply_patch")),
+                "{tools:?}"
+            );
+        }
+    }
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn retry_failed_review_question_after_resume_keeps_inspection_tools() {
     let h = HttpFixture::new().await;
     h.resume().await;

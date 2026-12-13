@@ -62,7 +62,7 @@ wide.matches = true;
 globalThis.matchMedia = () => wide;
 const view = new ReviewView(root, {
   rerender: render,
-  send: text => new Promise(resolve => { messages.push(text); finish = resolve; }),
+  send: (id, request) => new Promise(resolve => { messages.push(request); finish = resolve; }),
   preview: () => new Promise(resolve => previews.push(resolve)),
 });
 function open(session) {
@@ -124,15 +124,14 @@ render();
 const sending = view.send(view.openComments());
 await view.send(view.openComments());
 assert.equal(messages.length, 1);
-assert.match(messages[0], /Revised/);
-assert.doesNotMatch(messages[0], /private/);
+assert.deepEqual(messages[0], {questions:[{location:'a:1',code:'one',text:'Revised'}]});
 open(2);
 assert.equal(line('one').value, 'Other');
 finish();
 await sending;
 assert.deepEqual(loadComments(1).map(c => c.state), ['note', 'sent']);
 assert.equal(loadComments(1)[1].readOnly, true);
-assert.equal(view.requests(1).get(messages[0])[0].readOnly, true);
+assert.equal(view.requests(1).get('Read-only review questions\n\n1. a:1\nRevised\none')[0].readOnly, true);
 assert.deepEqual(loadComments(2), []);
 
 // An earlier preview with the same signature must not replace the reopened view.
@@ -156,7 +155,10 @@ assert.equal(root.all().find(node => node instanceof HTMLTextAreaElement).value,
 const { createSessionViews } = await import(`${dir}/session-views.js`);
 const session = { id: 8, items };
 const sent = [];
-const state = { session, sessions: [], api: { message: async id => { sent.push(id); } } };
+const state = { session, sessions: [], api: { fixReview: async (id, comments) => {
+  assert.deepEqual(comments, [{intent:'fix',path:'a',range:'1',code:'one',text:'Follow up'}]);
+  sent.push(id);
+} } };
 const dom = { review: root, plan: new Element(), library: new Element(), planSection: new Element() };
 let resume;
 globalThis.matchMedia = () => new EventTarget();
@@ -187,6 +189,8 @@ assert.equal(state.reviewing, false);
 assert.equal(state.followTail, true);
 const sentComment = loadComments(8)[0];
 const request = views.reviewRequests(8).get(composeMessage([sentComment]));
+assert.equal(request[0].scoped, true);
+assert.equal(composeMessage([sentComment]), 'Review fixes for ["a"]\n\n1. Fix — a:1\nFollow up\none');
 assert.equal(request[0].location, 'a:1');
 assert.equal(request[0].id, sentComment.id);
 assert.equal(views.reviewRequests(9).size, 0);
@@ -255,7 +259,7 @@ assert.deepEqual(reopened.requests(8).get(composeMessage([sentComment])), reques
 // An acknowledged send must not steal focus from a different review that
 // opened in the meantime, even when it happens to be the very same file.
 let acknowledge;
-state.api.message = () => new Promise(resolve => { acknowledge = resolve; });
+state.api.fixReview = () => new Promise(resolve => { acknowledge = resolve; });
 state.followTail = false;
 line('one').input('Another fix');
 click('Send now');
@@ -269,7 +273,7 @@ assert.equal(state.followTail, false);
 assert.equal(loadComments(8).at(-1).state, 'sent');
 
 // Failed sends leave a retryable draft in Review.
-state.api.message = async () => { throw { code: 'message_conflict' }; };
+state.api.fixReview = async () => { throw { code: 'message_conflict' }; };
 line('one').input('Retry this one');
 click('Send now');
 resume(true);
@@ -301,6 +305,21 @@ for (let i = 0; i < 2; i++) {
 }
 assert.equal(state.reviewing, false);
 assert.equal(views.reviewRequests(10).get('Read-only review questions\n\n1. a:1\nWhy this value?\none')[0].readOnly, true);
+
+views.openReview('a');
+line('one').input('Explain this');
+click('Ask');
+click('Add to review');
+let mixed;
+state.api.fixReview = async (id, comments) => { mixed = comments; };
+click('Send 2 open comments');
+resume(true);
+await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(mixed, [
+  {intent:'fix',path:'a',range:'1',code:'one',text:'Change this'},
+  {intent:'ask',path:'a',range:'1',code:'one',text:'Explain this'},
+]);
+assert.equal(views.reviewRequests(10).get('Review fixes for ["a"]\n\n1. Fix — a:1\nChange this\none\n\n2. Ask — a:1\nExplain this\none').length, 2);
 
 // Context stays visible while the shell hides its separate Context panel.
 const lines = [

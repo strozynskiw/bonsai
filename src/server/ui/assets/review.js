@@ -5,7 +5,7 @@ import { editFiles, el, renderEditPreview, reportVerification, uniqueReviewReque
 import { renderMarkdown } from './markdown.js';
 
 /** @typedef {'ask'|'fix'|'note'} Intent */
-/** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number, batch?: string, readOnly?: boolean, resolved?: boolean, replyTo?: string}} Comment */
+/** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number, batch?: string, readOnly?: boolean, scoped?: boolean, resolved?: boolean, replyTo?: string}} Comment */
 /** @typedef {{location: string, code: string, text: string}} ReviewQuestion */
 
 const LAYOUT = 'bonsai.review.layout';
@@ -92,6 +92,12 @@ export function composeMessage(comments, from = null) {
   // Local notes never belong in the message, even in a mixed selection.
   comments = comments.filter(c => c.intent === 'ask' || c.intent === 'fix');
   if (!comments.length) return '';
+  // Older reviews and new-agent handoffs used an ordinary text message.
+  if (!from && comments.every(c => c.scoped)) {
+    const paths = [...new Set(comments.filter(c => c.intent === 'fix').map(c => c.path))];
+    return 'Review fixes for ' + JSON.stringify(paths) + comments.map((c, i) =>
+      `\n\n${i + 1}. ${INTENT_LABEL[c.intent]} — ${questionFor(c).location}\n${c.text}\n${c.code}`).join('');
+  }
   const lines = [
     from
       ? `Review comments on changes another agent made in session ${from.id} (${from.title}); they are in the working tree now. Read each file before you change it. Handle each one:`
@@ -137,10 +143,11 @@ export function reviewRequests(comments) {
   }
   for (const batch of batches.values()) {
     const readOnly = batch.every(c => c.readOnly && c.intent === 'ask');
+    const scoped = batch.every(c => c.scoped);
     const text = readOnly ? questionDisplay(batch.map(questionFor)) : composeMessage(batch);
     requests.set(text, requests.has(text) ? null : batch.map(c => ({
       id: c.id, path: c.path, text: c.text, intent: INTENT_LABEL[c.intent],
-      readOnly,
+      readOnly, scoped,
       location: c.line ? c.path + ':' + locationOf(c) : c.path,
     })));
   }
@@ -303,7 +310,7 @@ function saveComments(sessionId, comments) {
 export class ReviewView {
   /**
    * @param {HTMLElement} root
-   * @param {{send: (text: string, id: number, questions?: ReviewQuestion[]) => Promise<void>, handoff: (comments: Comment[], id: number) => Promise<boolean>, preview: (id: number) => Promise<any>, land: (id: number, action: 'merge'|'keep'|'discard') => Promise<void>, close: () => void, rerender: () => void}} actions
+   * @param {{send: (id: number, request: {questions: ReviewQuestion[]} | {comments: {path:string, range:string, code:string, text:string, intent:Intent}[]}) => Promise<void>, handoff: (comments: Comment[], id: number) => Promise<boolean>, preview: (id: number) => Promise<any>, land: (id: number, action: 'merge'|'keep'|'discard') => Promise<void>, close: () => void, rerender: () => void}} actions
    */
   constructor(root, actions) {
     this.root = root;
@@ -632,11 +639,12 @@ export class ReviewView {
       const send = el('button', 'button primary', allAsk ? 'Ask read-only' :
         `Send ${pending.length} open comment${pending.length === 1 ? '' : 's'}`);
       send.type = 'button';
+      if (!allAsk) send.title = 'Only files marked Fix can be edited in this reply';
       send.disabled = this.current.busy || this.locked;
       send.addEventListener('click', () => this.send(pending));
-      const handoff = el('button', 'button', allAsk ? 'New coding agent' : 'New agent');
+      const handoff = el('button', 'button', 'New coding agent');
       handoff.type = 'button';
-      handoff.title = 'Hand the open comments to a new agent instead of this one';
+      handoff.title = 'Start a separate coding agent with normal permissions and no review file limits';
       handoff.disabled = this.current.busy || this.locked;
       handoff.addEventListener('click', () => this.send(pending, true));
       const actions = el('div', 'review-send');
@@ -1079,6 +1087,7 @@ export class ReviewView {
     row.append(intents, el('span', 'spacer'), cancel, add);
     if (draft.intent !== 'note') row.append(now);
     box.append(text, row);
+    if (draft.intent === 'fix') box.append(el('div', 'meta fine', 'Send now allows edits to this file only.'));
     text.addEventListener('keydown', (e) => {
       if (e.isComposing) return;
       if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
@@ -1129,18 +1138,25 @@ export class ReviewView {
     const questions = !handoff && comments.every(c => c.intent === 'ask') ? comments.map(questionFor) : undefined;
     const sent = () => {
       review.comments = review.comments.map(c => ids.has(c.id)
-        ? { ...c, state: 'sent', readOnly: !!questions, batch: handoff ? undefined : comments[0].id } : c);
+        ? { ...c, state: 'sent', readOnly: !!questions, scoped: !handoff && !questions, batch: handoff ? undefined : comments[0].id } : c);
       saveComments(sessionId, review.comments);
     };
     try {
       if (handoff) {
         if (await this.actions.handoff(comments, sessionId)) sent();
       } else {
-        await this.actions.send(questions ? questionDisplay(questions) : composeMessage(comments), sessionId, questions);
+        await this.actions.send(sessionId, questions ? { questions } : {
+          comments: comments.map(c => ({
+            path: c.path, range: c.line ? locationOf(c) : '', intent: c.intent, code: c.code, text: c.text,
+          })),
+        });
         sent();
       }
     } catch (e) {
-      review.error = e.code === 'message_conflict' ? 'Agent is busy — wait for the run to end, then send' : `Not sent: ${e.code ?? e.message}`;
+      review.error = e.code === 'message_conflict'
+        ? questions ? 'Wait for the session to be idle, then ask again.'
+          : 'Fixes need an idle coding session and files in its workspace. Your drafts are saved.'
+        : `Not sent: ${e.code ?? e.message}`;
     } finally {
       review.busy = false;
       this.invalidate();
@@ -1199,7 +1215,7 @@ export class ReviewView {
       list.append(li);
     }
     comments.append(list);
-    const note = el('p', 'meta fine', 'Ask read-only keeps editing tools off for this reply. Batches with fixes and new agents can edit files. Notes stay here.');
+    const note = el('p', 'meta fine', 'In this chat, only files marked Fix can be edited. Ask alone is read-only. A new coding agent has normal permissions. Notes stay here.');
     aside.append(comments, note, this.reportPanel(report), this.historyButtons());
     return aside;
   }

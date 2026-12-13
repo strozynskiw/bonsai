@@ -28,6 +28,15 @@ file_mutation_tool_ctors!(WriteTool);
 
 #[async_trait]
 impl Tool for WriteTool {
+    fn for_review_files(
+        &self,
+        files: std::sync::Arc<std::collections::HashSet<PathBuf>>,
+    ) -> Option<std::sync::Arc<dyn Tool>> {
+        Some(std::sync::Arc::new(Self {
+            ctx: self.ctx.for_review_files(files),
+        }))
+    }
+
     fn effect_policy(&self) -> crate::tool::ToolEffectPolicy {
         crate::tool::ToolEffectPolicy::SelfAuthorized
     }
@@ -127,6 +136,84 @@ mod tests {
     use async_trait::async_trait;
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn review_fix_tools_are_literal_isolated_and_still_require_reads() {
+        let fixture = TestFixture::new();
+        let path = fixture.create_file("choice[1].txt", "before");
+        let original = WriteTool::new(fixture.project_root.clone(), fixture.read_tracker.clone());
+        let files = Arc::new(std::collections::HashSet::from([PathBuf::from(
+            "choice[1].txt",
+        )]));
+        let first = original.for_review_files(files.clone()).unwrap();
+        let other = original
+            .for_review_files(Arc::new(std::collections::HashSet::from([PathBuf::from(
+                "choice1.txt",
+            )])))
+            .unwrap();
+        let edit =
+            crate::tool::EditTool::new(fixture.project_root.clone(), fixture.read_tracker.clone())
+                .for_review_files(files)
+                .unwrap();
+        let allowed = json!({"path":"choice[1].txt","content":"after"});
+        let sibling = json!({"path":"choice1.txt","content":"separate"});
+        let error = first.execute(allowed.clone()).await.unwrap_err();
+        assert!(error.to_string().contains("must be read"), "{error}");
+        let (blocked, created) =
+            tokio::join!(first.execute(sibling.clone()), other.execute(sibling));
+        assert!(
+            blocked
+                .unwrap_err()
+                .to_string()
+                .contains("outside this review")
+        );
+        created.unwrap();
+        let error = edit
+            .execute(json!({"path":"choice1.txt","old_string":"separate","new_string":"bad"}))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("outside this review"), "{error}");
+        fixture
+            .read_tracker
+            .mark_read(&path.canonicalize().unwrap())
+            .await;
+        first.execute(allowed).await.unwrap();
+        edit.execute(json!({"path":"choice[1].txt","old_string":"after","new_string":"approved"}))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "approved");
+        original
+            .execute(json!({"path":"ordinary.txt","content":"still available"}))
+            .await
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn review_fix_rejects_retargeted_paths_even_in_yolo() {
+        let fixture = TestFixture::new();
+        let target = fixture.create_file("other.txt", "keep");
+        let alias = fixture.project_root.join("selected");
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        let tool = WriteTool::with_yolo_mode(
+            fixture.project_root.clone(),
+            fixture.read_tracker.clone(),
+            YoloMode::with_level(crate::tool::ApprovalLevel::Yolo),
+        )
+        .for_review_files(Arc::new(std::collections::HashSet::from([PathBuf::from(
+            "selected",
+        )])))
+        .unwrap();
+        for path in ["selected", "other.txt", "../selected"] {
+            assert!(
+                tool.execute(json!({"path":path,"content":"bad"}))
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "keep");
+        assert!(alias.is_symlink());
+    }
 
     struct RemovedSchemaGate;
 

@@ -35,7 +35,7 @@ console.log('review checks passed');
   try {
     globalThis.fetch = async (url, options) => {
       requests.push({url, body: JSON.parse(options.body)});
-      if (requests.length === 1) throw new TypeError('response lost');
+      if (requests.length === 1 || requests.length === 4) throw new TypeError('response lost');
       return new Response('{"state":"accepted"}', { headers: { 'Bonsai-API-Version': 'experimental-v0' } });
     };
     const api = new Api('synthetic-token');
@@ -47,6 +47,15 @@ console.log('review checks passed');
     assert.deepEqual(requests[1].body.questions, questions);
     await api.askReview(8, questions);
     assert.notEqual(requests[1].body.request_id, requests[2].body.request_id);
+    const comments = [{path:'calc.py',range:'2',intent:'fix',text:'Simplify return',code:'    result = a + b'},
+      {path:'test.py',range:'',intent:'ask',text:'What is covered?',code:''}];
+    await assert.rejects(api.fixReview(8, comments));
+    await api.fixReview(8, comments);
+    assert.deepEqual(requests[3], requests[4]);
+    assert.equal(requests[4].url, '/api/experimental/v0/sessions/8/review/fixes');
+    assert.deepEqual(requests[4].body.comments, comments);
+    const batch = comments.map((c,i) => ({...c,line:i ? null : 2, scoped:true}));
+    assert.equal(composeMessage(batch), 'Review fixes for ["calc.py"]\n\n1. Fix — calc.py:2\nSimplify return\n    result = a + b\n\n2. Ask — test.py\nWhat is covered?\n');
   } finally { globalThis.fetch = previous; }
 }
 {

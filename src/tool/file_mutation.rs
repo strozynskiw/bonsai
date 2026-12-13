@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,6 +53,7 @@ pub(crate) struct FileMutationGuard<'a> {
     policy: &'a ActionPolicy,
     action: FileMutationAction,
     memory: Option<&'a Arc<crate::memory::MemoryService>>,
+    review_files: Option<&'a HashSet<PathBuf>>,
 }
 
 impl<'a> FileMutationGuard<'a> {
@@ -73,6 +75,7 @@ impl<'a> FileMutationGuard<'a> {
             policy,
             action,
             memory: None,
+            review_files: None,
         }
     }
 
@@ -98,8 +101,20 @@ impl<'a> FileMutationGuard<'a> {
 
         let resolved = ProjectPathResolver::new(self.project_root)
             .action(self.action.resolve_action())
-            .yolo(self.yolo_enabled())
+            .yolo(self.yolo_enabled() && self.review_files.is_none())
             .resolve(args_path)?;
+        if let Some(files) = self.review_files {
+            // Both the requested path and the resolver's actual destination
+            // must agree. A symlink cannot retarget a historical selection.
+            anyhow::ensure!(
+                resolved
+                    .project_relative_path
+                    .as_deref()
+                    .is_some_and(|path| files.contains(path)
+                        && resolved.path == self.project_root.join(path)),
+                "Cannot change '{args_path}': outside this review's Fix files"
+            );
+        }
         let authorized_path = resolved
             .project_relative_path
             .as_deref()
@@ -311,7 +326,7 @@ impl<'a> FileMutationGuard<'a> {
             content,
             precondition,
             parent_dirs,
-            allow_external: self.yolo_enabled(),
+            allow_external: self.yolo_enabled() && self.review_files.is_none(),
             workspace_lock,
         })
         .await
@@ -503,6 +518,7 @@ pub(crate) use file_mutation_tool_ctors;
 
 /// Owns the shared state (`project_root`, `read_tracker`, `yolo_mode`) that the
 /// write and edit tools need to build a [`FileMutationGuard`] per invocation.
+#[derive(Clone)]
 pub(crate) struct FileMutationContext {
     project_root: PathBuf,
     read_tracker: ReadTracker,
@@ -511,9 +527,17 @@ pub(crate) struct FileMutationContext {
     workspace_locks: WorkspaceLockContext,
     policy: ActionPolicy,
     memory: Option<Arc<crate::memory::MemoryService>>,
+    review_files: Option<Arc<HashSet<PathBuf>>>,
 }
 
 impl FileMutationContext {
+    pub(crate) fn for_review_files(&self, files: Arc<HashSet<PathBuf>>) -> Self {
+        Self {
+            review_files: Some(files),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn set_memory(&mut self, memory: Option<Arc<crate::memory::MemoryService>>) {
         self.memory = memory;
     }
@@ -535,6 +559,7 @@ impl FileMutationContext {
             workspace_locks,
             policy,
             memory: None,
+            review_files: None,
         }
     }
 
@@ -549,6 +574,7 @@ impl FileMutationContext {
             action,
         );
         guard.memory = self.memory.as_ref();
+        guard.review_files = self.review_files.as_deref();
         guard
     }
 

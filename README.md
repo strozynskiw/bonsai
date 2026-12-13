@@ -391,9 +391,14 @@ If you have questions and fixes ready, **Ask separately** sends just the
 questions and keeps the fixes as drafts.
 
 Use **Send now** for one fix or **Send … open comments** to send fixes and
-questions together. These batches can change files. **New agent** hands
-the review to another coding agent that can also edit files. This option
-is labelled **New coding agent** when the review contains only questions.
+questions together. In the current chat, the agent can edit only files
+marked **Fix** for that reply and its retries. The limit covers whole files,
+including lines outside the selection. Normal approvals still apply.
+Shell commands and delegation are disabled for the reply. To run tests,
+ask in a regular chat message afterward.
+
+**New coding agent** hands the review to a separate agent with normal
+permissions, without the file limits or read-only mode described above.
 Notes and unfinished edits stay local. Saved comments are tied to the
 current site, including its port. A server on a different port won’t
 show them. You can edit or delete a saved comment until you send it.
@@ -402,7 +407,7 @@ After you send a request to the current agent, chat opens at the latest
 message and keeps your unsent chat draft. Follow the reply there and
 answer any permission prompts. In that browser, select the file and line
 beside **Ask** or **Fix** to revisit the comment. Expand **Questions and
-selected lines** for a read-only request or **Full message to agent**
+selected lines** for a read-only request or **Fixes and selected lines**
 for a batch with fixes. If the agent edits the same file again, use
 **Open diff** on the new edit to jump to that revision. Isolated worktrees
 show the combined changes against their starting point.

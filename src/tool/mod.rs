@@ -1138,6 +1138,14 @@ pub trait Tool: Send + Sync {
     fn name(&self) -> &str;
     fn description(&self) -> &str;
     fn parameters_schema(&self) -> serde_json::Value;
+    /// Return a mutation tool limited to these exact workspace paths for
+    /// one review reply. Tools without an enforcing implementation stay out.
+    fn for_review_files(
+        &self,
+        _files: Arc<std::collections::HashSet<PathBuf>>,
+    ) -> Option<Arc<dyn Tool>> {
+        None
+    }
     #[cfg(not(test))]
     fn effect_policy(&self) -> ToolEffectPolicy;
     #[cfg(test)]

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,11 +45,33 @@ pub(crate) enum AutonomyScope {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum MessageIntent<'a> {
     Prompt,
-    ReviewQuestions(&'a str),
+    Review {
+        display: &'a str,
+        files: &'a [String],
+    },
     RetryAfter(Option<&'a str>),
 }
 
 pub(super) const QUESTION_HEADER: &str = "Read-only review questions\n\n";
+pub(super) const FIX_HEADER: &str = "Review fixes for ";
+
+fn review_paths(root: &Path, files: &[String]) -> Result<HashSet<PathBuf>> {
+    files
+        .iter()
+        .map(|file| {
+            let path = Path::new(file);
+            let relative = path.strip_prefix(root).unwrap_or(path);
+            anyhow::ensure!(
+                !file.trim().is_empty()
+                    && !file.contains('\0')
+                    && relative.file_name().is_some()
+                    && crate::tool::is_safe_relative_path(relative),
+                "Review fixes require exact workspace paths"
+            );
+            Ok(relative.components().collect())
+        })
+        .collect()
+}
 
 pub(crate) struct SessionRuntime {
     pub(crate) root: PathBuf,
@@ -190,8 +213,9 @@ impl SessionMode {
 #[derive(Debug)]
 enum TurnInput {
     Prompt,
-    ReviewQuestions {
+    Review {
         display: String,
+        files: HashSet<PathBuf>,
     },
     Images(Vec<crate::storage::SessionImage>),
     PlanComment {
@@ -813,8 +837,11 @@ impl Controller {
         if !images.is_empty() && !loaded.control.lock().await.supports_images {
             return Err(super::images::UnsupportedModel.into());
         }
-        let mut questions = match intent {
-            MessageIntent::ReviewQuestions(display) => Some(display.to_owned()),
+        let mut review = match intent {
+            MessageIntent::Review { display, files } => Some((
+                display.to_owned(),
+                review_paths(&self.execution_root, files)?,
+            )),
             _ => None,
         };
         if let MessageIntent::RetryAfter(after_run) = intent {
@@ -845,21 +872,33 @@ impl Controller {
             anyhow::ensure!(failed, "The latest run did not fail");
             // After a restart only the transcript survives. A matching prefix
             // can only narrow a retry's tools, never grant new capabilities.
-            if transcript.iter().rev().find_map(|item| match item {
-                crate::protocol::TranscriptItem::UserMessage { text } => {
-                    Some(text.starts_with(QUESTION_HEADER))
-                }
-                crate::protocol::TranscriptItem::UserImageMessage { .. } => Some(false),
+            if let Some(text) = transcript.iter().rev().find_map(|item| match item {
+                crate::protocol::TranscriptItem::UserMessage { text } => Some(text.as_str()),
+                crate::protocol::TranscriptItem::UserImageMessage { .. } => Some(""),
                 _ => None,
-            }) == Some(true)
-            {
-                questions = Some(format!("{QUESTION_HEADER}{prompt}"));
+            }) {
+                if text.starts_with(QUESTION_HEADER) {
+                    review = Some((format!("{QUESTION_HEADER}{prompt}"), HashSet::new()));
+                } else if let Some(rest) = text.strip_prefix(FIX_HEADER) {
+                    // The first line is a JSON array, independent of any
+                    // embedded newlines in filenames or historical code.
+                    let (encoded, _) = rest.split_once('\n').context("Incomplete Fix scope")?;
+                    let paths: Vec<String> = serde_json::from_str(encoded)?;
+                    review = Some((
+                        format!("{FIX_HEADER}{encoded}\n\n{prompt}"),
+                        review_paths(&self.execution_root, &paths)?,
+                    ));
+                }
             }
         }
-        if let Some(display) = questions {
+        if let Some((display, files)) = review {
             anyhow::ensure!(
                 images.is_empty(),
-                "Review questions do not accept attachments"
+                "Review replies do not accept attachments"
+            );
+            anyhow::ensure!(
+                files.is_empty() || loaded.control.lock().await.mode == SessionMode::Coding,
+                "Fix requests require the coding agent"
             );
             anyhow::ensure!(
                 loaded
@@ -867,7 +906,7 @@ impl Controller {
                     .as_ref()
                     .is_none_or(|worker| worker.is_finished())
                     && loaded.goal.active_run_lease().await.is_none(),
-                "Review questions need an idle session"
+                "Review replies need an idle session"
             );
             return self
                 .spawn_run(
@@ -875,7 +914,7 @@ impl Controller {
                     id,
                     request,
                     prompt,
-                    TurnInput::ReviewQuestions { display },
+                    TurnInput::Review { display, files },
                 )
                 .await;
         }
@@ -1234,9 +1273,7 @@ impl Controller {
         drop(control);
         let checkpoint_position = if images.is_empty() {
             loaded.sink.user_message(match &input {
-                TurnInput::PlanComment { display } | TurnInput::ReviewQuestions { display } => {
-                    display
-                }
+                TurnInput::PlanComment { display } | TurnInput::Review { display, .. } => display,
                 _ => prompt,
             })
         } else {
@@ -2041,12 +2078,16 @@ async fn execute_turn(
         ))
     } else {
         match input {
-            TurnInput::ReviewQuestions { .. } => {
+            TurnInput::Review { files, .. } => {
                 let mut input = crate::agent::UserInput::from_text(prompt);
                 input.checkpoint_position = Some(checkpoint_position);
-                core.agent
-                    .answer_review_questions(input, cancel.clone(), shared_sink.clone())
-                    .await
+                Box::pin(core.agent.run_review_reply(
+                    input,
+                    files,
+                    cancel.clone(),
+                    shared_sink.clone(),
+                ))
+                .await
             }
             TurnInput::PlanComment { .. } => {
                 let mut input = crate::agent::UserInput::from_text(prompt);
