@@ -175,74 +175,22 @@ impl Agent {
                     serde_json::Value::Bool(true),
                 );
             }
-            match effect_policy {
-                crate::tool::ToolEffectPolicy::LocalState => {
-                    tool_registry
-                        .authorization_ledger()
-                        .record_internal(&tool_call.name)
-                        .await;
-                }
-                crate::tool::ToolEffectPolicy::Delegated => {
-                    tool_registry
-                        .authorization_ledger()
-                        .record_delegation(&tool_call.name)
-                        .await;
-                }
-                crate::tool::ToolEffectPolicy::ReadOnly
-                | crate::tool::ToolEffectPolicy::SelfAuthorized => {}
-            }
+            record_effect_authorization(&tool_registry, &tool_call.name, effect_policy).await;
             let hook_name = tool.hook_match_name().to_string();
-
-            #[cfg(unix)]
-            if crate::recovery::rewind::journal_is_active() && !hooks.hook_names().is_empty() {
-                crate::recovery::rewind::mark_unavailable(
-                    "configured hooks can change files outside the checkpoint journal",
-                );
-            }
-            let pre_outcome = hooks
-                .fire(
-                    crate::hooks::HookEvent::PreToolUse,
-                    crate::hooks::HookContext {
-                        tool_name: Some(&hook_name),
-                        tool_args: Some(&args),
-                        ..Default::default()
-                    },
-                )
-                .await;
-            emit_hook_warnings(&sink, &pre_outcome.warnings);
-            match pre_outcome.decision {
-                crate::hooks::HookDecision::Block { reason } => {
-                    break 'call (
-                        ToolOutput::Text(reason),
-                        crate::output::ToolExecutionStatus::Failed,
-                    );
-                }
-                crate::hooks::HookDecision::ModifyArgs { args: rewritten } => {
-                    if (batch_is_parallel && rewritten != args)
-                        || (tool_rejections
-                            .bound_verification_calls
-                            .contains(&tool_call.id)
-                            && verification_binding_arguments_changed(&args, &rewritten))
-                    {
-                        let message = if batch_is_parallel {
-                            "Tool arguments changed after parallel scheduling; retry so the batch can be replanned under the current hook."
-                        } else {
-                            "Tool arguments changed after verification binding; retry so the check can be replanned under the current hook."
-                        };
-                        break 'call (
-                            ToolOutput::Text(message.to_string()),
-                            crate::output::ToolExecutionStatus::Skipped,
-                        );
-                    }
-                    sink.status(&format!(
-                        "[hooks] rewrote arguments for '{}'",
-                        tool_call.name
-                    ));
-                    args = rewritten;
-                }
-                crate::hooks::HookDecision::Continue
-                | crate::hooks::HookDecision::AddContext { .. } => {}
-            }
+            let args = match run_pre_tool_hook(
+                &hooks,
+                &sink,
+                &tool_call,
+                &hook_name,
+                args,
+                batch_is_parallel,
+                &tool_rejections,
+            )
+            .await
+            {
+                Ok(args) => args,
+                Err(stop) => break 'call stop.into_outcome(),
+            };
 
             executed_hook_name = Some(hook_name);
             let tool_cancellation = cancellation_token.child_token();
@@ -260,54 +208,22 @@ impl Agent {
             #[cfg(unix)]
             observe_rewind_effect(tool.as_ref(), &args);
             let execution = tool.execute_with_context(args, context);
-            let execution_result = match max_tool_duration {
-                Some(limit) => {
-                    tokio::select! {
-                        biased;
-                        _ = async {
-                            if !limit.is_zero() {
-                                tokio::time::sleep(limit).await;
-                            }
-                        } => {
-                            tool_cancellation.cancel();
-                            break 'call (
-                                ToolOutput::Text(format!(
-                                    "Error: tool '{}' exceeded its {}s runtime budget and was cancelled.",
-                                    tool_call.name,
-                                    limit.as_secs()
-                                )),
-                                crate::output::ToolExecutionStatus::Interrupted,
-                            );
-                        }
-                        result = execution => result,
-                    }
-                }
-                None => execution.await,
-            };
-            match execution_result {
-                Ok(mut result) => {
-                    if let Some(delta) = tool_rejections.precomputed_read_delta.get(&tool_call.id) {
-                        result = match result {
-                            ToolOutput::Read { text, evidence } => ToolOutput::ReadDelta {
-                                text: format!("{}\n{}", delta.prefix, text),
-                                evidence,
-                                target_call_ids: delta.target_call_ids.clone(),
-                                avoided_chars: delta.avoided_chars,
-                            },
-                            other => other,
-                        };
-                    }
-                    if tool_rejections.auto_background.contains(&tool_call.id)
-                        && let ToolOutput::BackgroundTaskStarted { message, .. } = &mut result
-                    {
-                        *message = format!(
-                            "Auto-promoted known slow verification to background execution. {message}"
-                        );
-                    }
+            match within_runtime_budget(
+                execution,
+                max_tool_duration,
+                &tool_cancellation,
+                &tool_call.name,
+            )
+            .await
+            {
+                Err(stop) => stop.into_outcome(),
+                Ok(Ok(result)) => {
+                    let result =
+                        reshape_precomputed_result(result, &tool_call.id, &tool_rejections);
                     let status = result.execution_status();
                     (result, status)
                 }
-                Err(e) => (
+                Ok(Err(e)) => (
                     ToolOutput::Text(format!("Error: {e}")),
                     crate::output::ToolExecutionStatus::Failed,
                 ),
@@ -315,39 +231,7 @@ impl Agent {
         };
 
         if let Some(hook_name) = &executed_hook_name {
-            // Hooks receive only a redacted excerpt. Keep the full result intact
-            // until the final redaction boundary below so a post hook's context
-            // is masked in the same pass as the tool output.
-            let redacted_summary = crate::redact::redact(result.rendered_summary());
-            let output_excerpt = crate::hooks::truncate_excerpt(redacted_summary.as_ref());
-            let post_outcome = hooks
-                .fire(
-                    crate::hooks::HookEvent::PostToolUse,
-                    crate::hooks::HookContext {
-                        tool_name: Some(hook_name),
-                        output_excerpt: Some(&output_excerpt),
-                        ..Default::default()
-                    },
-                )
-                .await;
-            emit_hook_warnings(&sink, &post_outcome.warnings);
-            // Non-veto: folded into the result as framed untrusted data,
-            // never a system message. Preserve delegated usage/effect metadata
-            // on `TextWithUsage`; every other variant collapses to `Text` (and
-            // e.g. loses `Command`'s separate stdout/stderr) so a formerly
-            // `Trusted` result cannot carry a post-hook note through trusted-
-            // context promotion in `apply_tool_result`.
-            if let crate::hooks::HookDecision::AddContext { text } = post_outcome.decision
-                && !matches!(result, ToolOutput::Image { .. })
-            {
-                let framed = crate::tool::wrap_untrusted_content("hook:PostToolUse", &text);
-                if let ToolOutput::TextWithUsage { text, .. } = &mut result {
-                    text.push_str("\n\n");
-                    text.push_str(&framed);
-                } else {
-                    result = ToolOutput::Text(format!("{}\n\n{framed}", result.rendered_summary()));
-                }
-            }
+            run_post_tool_hook(&hooks, &sink, hook_name, &mut result).await;
         }
 
         // PostToolUse can append arbitrary hook context. This final boundary
@@ -360,6 +244,209 @@ impl Agent {
         report_tool_completion(&sink, &tool_call, &result, status);
 
         (tool_call, result, status)
+    }
+}
+
+/// A call that ends before or instead of a normal execution: the text the
+/// model sees and the status it is reported with.
+#[derive(Debug)]
+struct CallStop {
+    message: String,
+    status: crate::output::ToolExecutionStatus,
+}
+
+impl CallStop {
+    fn into_outcome(self) -> (ToolOutput, crate::output::ToolExecutionStatus) {
+        (ToolOutput::Text(self.message), self.status)
+    }
+}
+
+/// Record a tool's declared effect in the authorization ledger before it runs.
+async fn record_effect_authorization(
+    tool_registry: &ToolRegistry,
+    tool_name: &str,
+    effect_policy: crate::tool::ToolEffectPolicy,
+) {
+    match effect_policy {
+        crate::tool::ToolEffectPolicy::LocalState => {
+            tool_registry
+                .authorization_ledger()
+                .record_internal(tool_name)
+                .await;
+        }
+        crate::tool::ToolEffectPolicy::Delegated => {
+            tool_registry
+                .authorization_ledger()
+                .record_delegation(tool_name)
+                .await;
+        }
+        crate::tool::ToolEffectPolicy::ReadOnly | crate::tool::ToolEffectPolicy::SelfAuthorized => {
+        }
+    }
+}
+
+/// Fire `PreToolUse` and return the arguments the tool should run with, or
+/// the outcome that ends the call: a hook block, or a rewrite that would
+/// invalidate parallel scheduling or a bound verification check.
+async fn run_pre_tool_hook(
+    hooks: &crate::hooks::HookEngine,
+    sink: &SharedSink,
+    tool_call: &ToolCall,
+    hook_name: &str,
+    args: serde_json::Value,
+    batch_is_parallel: bool,
+    tool_rejections: &ToolRejections,
+) -> std::result::Result<serde_json::Value, CallStop> {
+    #[cfg(unix)]
+    if crate::recovery::rewind::journal_is_active() && !hooks.hook_names().is_empty() {
+        crate::recovery::rewind::mark_unavailable(
+            "configured hooks can change files outside the checkpoint journal",
+        );
+    }
+    let pre_outcome = hooks
+        .fire(
+            crate::hooks::HookEvent::PreToolUse,
+            crate::hooks::HookContext {
+                tool_name: Some(hook_name),
+                tool_args: Some(&args),
+                ..Default::default()
+            },
+        )
+        .await;
+    emit_hook_warnings(sink, &pre_outcome.warnings);
+    match pre_outcome.decision {
+        crate::hooks::HookDecision::Block { reason } => Err(CallStop {
+            message: reason,
+            status: crate::output::ToolExecutionStatus::Failed,
+        }),
+        crate::hooks::HookDecision::ModifyArgs { args: rewritten } => {
+            if (batch_is_parallel && rewritten != args)
+                || (tool_rejections
+                    .bound_verification_calls
+                    .contains(&tool_call.id)
+                    && verification_binding_arguments_changed(&args, &rewritten))
+            {
+                let message = if batch_is_parallel {
+                    "Tool arguments changed after parallel scheduling; retry so the batch can be replanned under the current hook."
+                } else {
+                    "Tool arguments changed after verification binding; retry so the check can be replanned under the current hook."
+                };
+                return Err(CallStop {
+                    message: message.to_string(),
+                    status: crate::output::ToolExecutionStatus::Skipped,
+                });
+            }
+            sink.status(&format!(
+                "[hooks] rewrote arguments for '{}'",
+                tool_call.name
+            ));
+            Ok(rewritten)
+        }
+        crate::hooks::HookDecision::Continue | crate::hooks::HookDecision::AddContext { .. } => {
+            Ok(args)
+        }
+    }
+}
+
+/// Await a tool's execution under its optional runtime budget. Past the
+/// budget the tool is cancelled and the call ends as interrupted.
+async fn within_runtime_budget<T>(
+    execution: impl std::future::Future<Output = T>,
+    max_tool_duration: Option<Duration>,
+    tool_cancellation: &CancellationToken,
+    tool_name: &str,
+) -> std::result::Result<T, CallStop> {
+    let Some(limit) = max_tool_duration else {
+        return Ok(execution.await);
+    };
+    tokio::select! {
+        biased;
+        _ = async {
+            if !limit.is_zero() {
+                tokio::time::sleep(limit).await;
+            }
+        } => {
+            tool_cancellation.cancel();
+            Err(CallStop {
+                message: format!(
+                    "Error: tool '{tool_name}' exceeded its {}s runtime budget and was cancelled.",
+                    limit.as_secs()
+                ),
+                status: crate::output::ToolExecutionStatus::Interrupted,
+            })
+        }
+        result = execution => Ok(result),
+    }
+}
+
+/// Present a successful result the way preflight planned it: a precomputed
+/// partial read becomes a `ReadDelta`, and an auto-backgrounded verification
+/// says it was promoted.
+fn reshape_precomputed_result(
+    mut result: ToolOutput,
+    tool_call_id: &str,
+    tool_rejections: &ToolRejections,
+) -> ToolOutput {
+    if let Some(delta) = tool_rejections.precomputed_read_delta.get(tool_call_id) {
+        result = match result {
+            ToolOutput::Read { text, evidence } => ToolOutput::ReadDelta {
+                text: format!("{}\n{}", delta.prefix, text),
+                evidence,
+                target_call_ids: delta.target_call_ids.clone(),
+                avoided_chars: delta.avoided_chars,
+            },
+            other => other,
+        };
+    }
+    if tool_rejections.auto_background.contains(tool_call_id)
+        && let ToolOutput::BackgroundTaskStarted { message, .. } = &mut result
+    {
+        *message =
+            format!("Auto-promoted known slow verification to background execution. {message}");
+    }
+    result
+}
+
+/// Fire `PostToolUse` for a call that reached its tool and fold any added
+/// context into the result as framed untrusted data.
+async fn run_post_tool_hook(
+    hooks: &crate::hooks::HookEngine,
+    sink: &SharedSink,
+    hook_name: &str,
+    result: &mut ToolOutput,
+) {
+    // Hooks receive only a redacted excerpt. Keep the full result intact
+    // until the final redaction boundary so a post hook's context is masked
+    // in the same pass as the tool output.
+    let redacted_summary = crate::redact::redact(result.rendered_summary());
+    let output_excerpt = crate::hooks::truncate_excerpt(redacted_summary.as_ref());
+    let post_outcome = hooks
+        .fire(
+            crate::hooks::HookEvent::PostToolUse,
+            crate::hooks::HookContext {
+                tool_name: Some(hook_name),
+                output_excerpt: Some(&output_excerpt),
+                ..Default::default()
+            },
+        )
+        .await;
+    emit_hook_warnings(sink, &post_outcome.warnings);
+    // Non-veto: folded into the result as framed untrusted data, never a
+    // system message. Preserve delegated usage/effect metadata on
+    // `TextWithUsage`; every other variant collapses to `Text` (and e.g. loses
+    // `Command`'s separate stdout/stderr) so a formerly `Trusted` result
+    // cannot carry a post-hook note through trusted-context promotion in
+    // `apply_tool_result`.
+    if let crate::hooks::HookDecision::AddContext { text } = post_outcome.decision
+        && !matches!(result, ToolOutput::Image { .. })
+    {
+        let framed = crate::tool::wrap_untrusted_content("hook:PostToolUse", &text);
+        if let ToolOutput::TextWithUsage { text, .. } = result {
+            text.push_str("\n\n");
+            text.push_str(&framed);
+        } else {
+            *result = ToolOutput::Text(format!("{}\n\n{framed}", result.rendered_summary()));
+        }
     }
 }
 
