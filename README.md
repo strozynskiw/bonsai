@@ -412,6 +412,15 @@ for a batch with fixes. If the agent edits the same file again, use
 **Open diff** on the new edit to jump to that revision. Isolated worktrees
 show the combined changes against their starting point.
 
+When a file has several recorded edits, use the **edits** menu beside
+its name in Review to jump to one. Each entry shows the lines added and
+removed in that edit. The latest entry appears last.
+
+If the file changed after a review reply, **Edited again · View latest**
+in chat and Review opens the newest recorded diff for that file. **Compare**
+still shows only the edits from the original reply. These links use the
+loaded session history. Changes made outside Bonsai may be missing.
+
 While the agent works, Review shows progress on the comments sent in
 that run. **View approval** or **View question** takes you to the waiting
 prompt in chat. You still decide how to answer. Use **Add to review** to

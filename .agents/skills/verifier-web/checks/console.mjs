@@ -279,6 +279,15 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
   assert.deepEqual(decisions, ['f','a','f','a']);
   assert.equal(summary.textContent, 'Review · 2 open');
   assert.equal(reply.hidden, false);
+  const newer = () => panel.all('button').filter(b => b.dataset.reviewTarget === 'latest' && !b.hidden);
+  assert.equal(newer().length, 0);
+  const later = {...tool,key:'later'};
+  renderTranscript(transcript, [requestItem, tool, next, done, later], cache, null, null, index);
+  assert.deepEqual(newer().map(b => b.dataset.reviewPath), ['calc.py', 'calc.py']);
+  assert.equal(panel.all('details')[1], compare);
+  assert.equal(compare.open, true);
+  redraw();
+  assert.equal(newer().length, 0, 'a refreshed transcript drops the newer-edit link');
   let removed = false;
   compare.remove = () => { removed = true; };
   renderTranscript(transcript, [requestItem, done], cache, null, null, index);

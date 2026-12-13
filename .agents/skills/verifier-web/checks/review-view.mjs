@@ -169,6 +169,7 @@ const views = createSessionViews({
   state, dom, goHome() {},
   schedule: () => views.render(state.session, null, false),
   chat: { rewindBlocked: () => false, ensureLive: () => new Promise(resolve => { resume = resolve; }),
+    revealItem: node => { restoredPosition = node; },
     focusConsole: () => { state.reviewing = false; } },
 });
 views.openReview('a');
@@ -275,6 +276,37 @@ const compared = compare.all().map(n => n.textContent).filter(Boolean);
 assert.ok(compared.includes(sentComment.code));
 assert.ok(compared.includes('Diff truncated by the server'));
 assert.deepEqual(compared.filter(t => t.startsWith('+ ')), ['+ first pass', '+ simpler']);
+assert.ok(!find('Edited again · View latest'));
+session.items.push({kind:'tool',key:'later-edit',diff:{...file('b','unrelated'),additional_files:[file('a','latest')]}});
+views.render(session, null, false);
+click('Edited again · View latest');
+assert.equal(document.activeElement.dataset.reviewFocus, 'edit:later-edit:1');
+assert.equal(document.activeElement.textContent, 'Edit 4 of 4');
+const picker = root.all().find(n => n.dataset.reviewFocus === 'edit-picker');
+assert.equal(picker['aria-label'], 'Jump to edit in a');
+assert.equal(picker.children.length, 5);
+assert.equal(picker.children.at(-1).textContent, 'Edit 4 (latest) · +1 −0');
+picker.selectedIndex = 2;
+picker.dispatchEvent(new Event('change'));
+assert.equal(document.activeElement.dataset.reviewFocus, 'edit:initial:0');
+assert.equal(picker.selectedIndex, 0);
+const origin = new Element();
+origin.dataset.reviewTarget = 'latest';
+origin.isConnected = true;
+dom.transcript = new Element();
+dom.transcript.append(origin);
+let restoredPosition;
+views.openReview('a', origin);
+assert.equal(document.activeElement.dataset.reviewFocus, 'edit:later-edit:1');
+globalThis.requestAnimationFrame = callback => callback();
+views.closeReview();
+delete globalThis.requestAnimationFrame;
+assert.equal(document.activeElement, origin);
+assert.equal(restoredPosition, origin, 'Back reveals the original control after a reflow');
+views.openReview('a');
+session.items.pop();
+views.render(session, null, false);
+assert.ok(!find('Edited again · View latest'));
 assert.ok(find('1 unresolved'));
 assert.equal(root.all().filter(node => node.textContent === 'replied').length, 2);
 click('Resolve');
@@ -309,6 +341,9 @@ assert.equal(document.activeElement.textContent, 'Review');
 assert.ok(!find('Reply · line 1'));
 session.items = items;
 assert.deepEqual(sent, [8], 'opening and resolving never send a request');
+views.openReview('b', {dataset:{reviewTarget:'edit:t:1'}});
+assert.equal(document.activeElement.dataset.reviewFocus, 'diff-body');
+assert.ok(!root.all().some(n => n.dataset.reviewFocus === 'edit-picker'));
 items.push({kind:'tool', key:'revision', diff:file('a','new')});
 const { renderEditPreview } = await import(`${dir}/view.js`);
 const shortcut = renderEditPreview(items.at(-1).diff, 'revision', 0).all().find(n => n.dataset.reviewPath);

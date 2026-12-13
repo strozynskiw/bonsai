@@ -805,7 +805,7 @@ export function createConsole({
     schedule();
   }
 
-  const { trackReadingPosition, loadEarlier, reflow } = conversationHistory(state, dom, schedule, renderWorkspace);
+  const { trackReadingPosition, loadEarlier, reflow, revealItem } = conversationHistory(state, dom, schedule, renderWorkspace);
   const find = chatFind({ $, state, dom, schedule, loadEarlier });
   $('find-open').title = MAC ? 'Find in chat (⌘F)' : 'Find in chat (Ctrl+F)';
 
@@ -915,7 +915,7 @@ export function createConsole({
   }
 
   return {
-    render: renderConsole, wire, reflow, select, ensureLive, switchDraft, stop, focusConsole, find: find.open,
+    render: renderConsole, wire, reflow, revealItem, select, ensureLive, switchDraft, stop, focusConsole, find: find.open,
     refreshAutonomy, refreshModels, setAutonomyLevel, switchModel, editGoal, goalAction,
     continueInWorktree, detachStream, stream, notice, flashHint, openRewind, openFork,
     rewindBlocked: (id) => rewind.flow.blocked(id),
@@ -1001,7 +1001,24 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
     pinned = anchor?.isConnected ? { session: state.session, top: box.scrollTop, anchor, y } : null;
   }
 
-  return { trackReadingPosition, loadEarlier, reflow };
+  // Returning from Review can unhide a transcript at a different width.
+  // Keep the link visible while earlier rows replace their height estimates.
+  function revealItem(anchor, block = 'nearest') {
+    const session = state.session;
+    anchor.scrollIntoView({ block });
+    // Widening the window can clamp scrollTop to a new, shorter transcript
+    // after the first layout. Measure again once the focused row is visible.
+    requestAnimationFrame(() => {
+      if (state.session !== session || document.activeElement !== anchor || !box.clientHeight) return;
+      anchor.scrollIntoView({ block });
+      trackReadingPosition();
+      if (!state.followTail) {
+        pinned = { session, top: box.scrollTop, anchor, y: anchor.getBoundingClientRect().top };
+      }
+    });
+  }
+
+  return { trackReadingPosition, loadEarlier, reflow, revealItem };
 }
 
 /** The palette can stay open across run changes. Recheck after confirmation,

@@ -45,7 +45,7 @@ let top = 36;
 const anchor = { isConnected: true, getBoundingClientRect: () => ({ top }) };
 const dom = { conversation, transcript: { children: [{}, {}, anchor] } };
 let renders = 0;
-const { trackReadingPosition, loadEarlier, reflow } = conversationHistory(state, dom, () => {}, () => {
+const { trackReadingPosition, loadEarlier, reflow, revealItem } = conversationHistory(state, dom, () => {}, () => {
   renders++;
   top += 4500;
   conversation.scrollHeight += 4800; // 300px from a simultaneous live reply
@@ -168,4 +168,35 @@ assert.equal(conversation.scrollTop, 5420);
 scroll(700);
 resized();
 assert.equal(conversation.scrollTop, 700);
+// Review can cover the transcript while its width changes. An earlier
+// message may grow or shrink after the review link receives focus.
+anchor.scrollIntoView = ({block}) => {
+  assert.equal(block, 'nearest');
+  conversation.scrollTop = 1000;
+  top = 300;
+};
+state.followTail = true;
+let frame;
+globalThis.requestAnimationFrame = fn => { frame = fn; };
+globalThis.document = { activeElement: anchor };
+revealItem(anchor);
+conversation.scrollTop = 850;
+frame();
+assert.equal(conversation.scrollTop, 1000, 'correct for a clamped position after the first layout');
+assert.equal(state.followTail, false);
+top = 880;
+resized();
+assert.equal(conversation.scrollTop, 1580);
+top = 70;
+resized();
+assert.equal(conversation.scrollTop, 1350);
+scroll(900);
+top = 800;
+resized();
+assert.equal(conversation.scrollTop, 900, 'a manual scroll wins');
+revealItem(anchor);
+document.activeElement = null;
+conversation.scrollTop = 500;
+frame();
+assert.equal(conversation.scrollTop, 500, 'leaving the link cancels the second reveal');
 console.log('paging checks passed');

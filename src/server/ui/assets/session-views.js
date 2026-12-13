@@ -52,7 +52,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
         }
         if (!commentId) link.tabIndex = -1;
         link.focus({ preventScroll: true });
-        link.scrollIntoView({ block: 'center' });
+        chat.revealItem(link, 'center');
       });
     },
     send: async (id, request) => {
@@ -209,7 +209,10 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     reviewOrigin = null;
     requestAnimationFrame(() => {
       if (state.reviewing || state.session?.id !== origin?.sessionId) return;
-      (origin.node?.isConnected ? origin.node : dom.message).focus({ preventScroll: true });
+      const target = origin.node?.isConnected ? origin.node : dom.message;
+      target.focus({ preventScroll: true });
+      // The chat may have reflowed or grown while Review covered it.
+      if (dom.transcript.contains(target)) chat.revealItem(target);
     });
   }
 

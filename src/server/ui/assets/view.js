@@ -114,6 +114,21 @@ export function completedReviewTurns(items, unique, onRequest, onIncomplete) {
       turn = null;
     }
   }
+  // Only edits after the completion can date a reply. Include ordinary
+  // chat turns and multi-file edits without adding them to the comparison.
+  const later = new Set();
+  let remaining = turns.size;
+  for (let i = items.length - 1; i >= 0 && remaining; i--) {
+    const item = items[i];
+    if (item.kind === 'tool' && item.diff) {
+      for (const file of editFiles(item.diff)) later.add(file.path);
+    }
+    const reply = turns.get(item);
+    if (reply) {
+      reply.newer = new Set(reply.batch.filter(c => later.has(c.path)).map(c => c.path));
+      remaining--;
+    }
+  }
   return turns;
 }
 
@@ -843,8 +858,17 @@ function reviewResults(node, batch) {
     }
     row.append(link, evidence, actions);
     panel.append(row);
-    let previous, comparison;
+    let previous, comparison, latest;
     return turn => {
+      if (turn.newer.has(c.path) && !latest) {
+        latest = el('button', 'link-button open-review newer-edit', 'Edited again · View latest');
+        latest.type = 'button';
+        latest.dataset.reviewPath = c.path;
+        latest.dataset.reviewTarget = 'latest';
+        latest.setAttribute('aria-label', `${c.path} was edited again. View latest diff`);
+        row.insertBefore(latest, comparison ?? null);
+      }
+      if (latest) latest.hidden = !turn.newer.has(c.path);
       // Keep the open comparison while resolving a comment or streaming a
       // later turn. Replace stale evidence if history is reloaded.
       const edits = c.intent === 'Fix' ? turn.edits.get(c.path) : undefined;

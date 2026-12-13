@@ -80,6 +80,18 @@ console.log('review checks passed');
   assert.equal(full.get('ask').shared, true);
   assert.equal(full.get('ask').reply, answer.text);
   assert.equal(full.get('ask').edits, undefined, 'Ask never claims an edit in a shared response');
+  assert.equal(full.get('fix').newer, false, 'multiple edits within the reply do not date it');
+  const later = {kind:'tool',key:'later',diff:{...diff('sub/a.py',2),additional_files:[diff('a.py',1)]}};
+  const dated = exchange(start, items[0], answer, end, {kind:'user',text:'Continue'}, later);
+  assert.equal(dated.get('fix').newer, true);
+  assert.equal(dated.get('ask').newer, true);
+  assert.deepEqual(dated.get('fix').edits.map(e => e.key), ['t-1:0'], 'the original evidence stays scoped to the reply');
+  assert.equal(exchange(start, answer, end, {...later,diff:diff('sub/a.py',1)}).get('ask').newer, false);
+  const again = {...fix,id:'again',batch:'again',text:'One more pass'};
+  const sessions = reviewExchanges([start,items[0],end,
+    {kind:'user',text:composeMessage([again])},later,{...end}], reviewRequests([...batch,again]));
+  assert.equal(sessions.get('fix').newer, true);
+  assert.equal(sessions.get('again').newer, false);
   assert.equal(exchange(start, items[0], end).get('fix').edits[0].file.path, 'a.py');
   assert.equal(exchange(start, {kind:'tool', diff:diff('other.py', 1)}, end, ...items).get('fix').edits, undefined);
   assert.equal(exchange(start, answer, items[0], end).get('fix').reply, null, 'progress before a tool is not a final reply');

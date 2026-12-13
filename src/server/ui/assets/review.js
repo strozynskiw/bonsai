@@ -187,6 +187,7 @@ export function reviewExchanges(items, requests) {
     for (const c of turn.batch) {
       Object.assign(exchanges.get(c.id), {
         shared: turn.batch.length > 1, reply: turn.reply, verification,
+        newer: turn.newer.has(c.path),
         edits: c.intent === 'Fix' ? turn.edits.get(c.path) : undefined,
       });
     }
@@ -408,7 +409,7 @@ export class ReviewView {
       [...files.values()].map((f) => [f.path, f.edits.map((e) => e.key), f.added, f.removed]),
       report,
       this.current.comments,
-      [...this.exchanges].map(([id, e]) => [id, e.key, e.reply, e.edits?.map(edit => edit.key), e.verification, e.outcome, e.resultKey]),
+      [...this.exchanges].map(([id, e]) => [id, e.key, e.reply, e.edits?.map(edit => edit.key), e.verification, e.outcome, e.resultKey, e.newer]),
       this.running, this.activeRun, this.progress, this.prompt?.kind, this.prompt?.request_id,
       this.path,
       [...viewed.keys()],
@@ -425,6 +426,9 @@ export class ReviewView {
       this.selectedId = reveal.startsWith('comment:') ? reveal.slice('comment:'.length) : null;
       if (this.current.comments.some(c => c.id === this.selectedId && c.state === 'sent')) this.lastRequest = this.selectedId;
     }
+    const revisions = files.get(this.path)?.edits;
+    const jump = reveal === 'latest' || (reveal?.startsWith('edit:') &&
+      (inWorktree || (revisions?.length === 1 && reveal === 'edit:' + revisions[0].key)));
     const focusKey = reveal ?? active?.dataset.reviewFocus;
     const scroll = [...this.root.children].map(node => node.scrollTop);
     this.rememberPosition();
@@ -445,12 +449,13 @@ export class ReviewView {
     });
     this.diffBody.scrollTop = this.positions.get(this.path) ?? 0;
     const targets = [...this.root.querySelectorAll('[data-review-focus]')];
+    if (reveal && this.path) targets.find(node => node.dataset.reviewFocus === 'file:' + this.path)
+      ?.scrollIntoView({ block: 'nearest' });
+    if (jump) return this.jumpToEdit(this.editLabels.at(-1));
     const target = targets.find(node => node.dataset.reviewFocus === focusKey && node.getClientRects().length)
       ?? (reveal ? targets.find(node => node.dataset.reviewFocus === 'heading') : null);
     target?.focus({ preventScroll: true });
     if (!reveal && selection) target?.setSelectionRange?.(...selection);
-    if (reveal && this.path) targets.find(node => node.dataset.reviewFocus === 'file:' + this.path)
-      ?.scrollIntoView({ block: 'nearest' });
     if (reveal && target) target.scrollIntoView({ block: /^(edit|comment):/.test(reveal) ? 'start'
       : reveal.startsWith('composer:') ? 'center' : 'nearest' });
     else if (selection && target instanceof HTMLTextAreaElement) target.scrollIntoView({ block: 'nearest' });
@@ -785,10 +790,41 @@ export class ReviewView {
     return nav;
   }
 
+  jumpToEdit(label) {
+    // A worktree preview and a single change have no separate edit labels.
+    if (!label) this.diffBody.scrollTop = 0;
+    const target = label ?? this.diffBody;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'start' });
+  }
+
+  editPicker(file) {
+    const picker = el('select', 'edit-picker');
+    picker.dataset.reviewFocus = 'edit-picker';
+    picker.setAttribute('aria-label', 'Jump to edit in ' + file.path);
+    picker.title = 'Jump to a recorded edit';
+    const prompt = el('option', '', file.edits.length + ' edits');
+    prompt.disabled = true;
+    prompt.selected = true;
+    picker.append(prompt);
+    file.edits.forEach(({ diff }, i) => {
+      const last = i === file.edits.length - 1;
+      const choice = el('option', '', `Edit ${i + 1}${last ? ' (latest)' : ''} · +${diff.added_lines ?? 0} −${diff.removed_lines ?? 0}`);
+      picker.append(choice);
+    });
+    picker.addEventListener('change', () => {
+      const label = this.editLabels[picker.selectedIndex - 1];
+      picker.selectedIndex = 0;
+      if (label) this.jumpToEdit(label);
+    });
+    return picker;
+  }
+
   diffPane(files, inWorktree = false) {
     const column = el('div', 'review-diff');
     const pane = el('section', 'review-body');
     this.diffBody = pane;
+    this.editLabels = [];
     pane.dataset.reviewFocus = 'diff-body';
     pane.tabIndex = 0;
     pane.setAttribute('aria-label', this.path ?? 'Diff');
@@ -822,6 +858,7 @@ export class ReviewView {
     counts.append(el('span', 'plus', `+${file.added}`), ' ', el('span', 'minus', `−${file.removed}`));
     const title = el('div', 'review-file-title');
     title.append(el('span', 'path', file.path), counts);
+    if (file.edits.length > 1) title.append(this.editPicker(file));
     head.append(title);
     const controls = el('div', 'review-file-controls');
     const viewed = this.current.viewed;
@@ -872,6 +909,7 @@ export class ReviewView {
         const label = el('div', 'edit-label', `Edit ${editIndex + 1} of ${file.edits.length}`);
         label.tabIndex = -1;
         label.dataset.reviewFocus = 'edit:' + edit.key;
+        this.editLabels.push(label);
         pane.append(label);
       }
       const block = el('div', 'review-hunks');
@@ -998,6 +1036,9 @@ export class ReviewView {
       if (state === 'replied') box.append(this.exchangePanel(exchange, comment));
       if (state === 'replied' && comment.intent === 'fix' && !exchange.edits) {
         box.append(el('div', 'meta', 'No diff recorded for this file in the reply.'));
+      }
+      if (exchange?.newer) {
+        actions.append(this.textButton('Edited again · View latest', () => this.jumpToEdit(this.editLabels.at(-1))));
       }
       if (state === 'incomplete' && this.actions.chat) {
         actions.append(this.textButton('View run result', () => this.actions.chat(exchange.resultKey)));
