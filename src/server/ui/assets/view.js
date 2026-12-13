@@ -774,7 +774,7 @@ function appendEditLines(preview, { file, itemKey, fileIndex }, hunkIndex, lines
   for (const [index, line] of lines.entries()) {
     const kind = ['added', 'removed'].includes(line.kind) ? line.kind : 'unchanged';
     const sign = kind === 'added' ? '+' : kind === 'removed' ? '−' : ' ';
-    const row = el('div', `edit-preview-row ${kind}`, `${sign} ${line.content}`);
+    const row = el('div', `edit-preview-row ${kind}`);
     const number = line.new_line ?? line.old_line;
     if (itemKey != null && number != null) {
       const anchor = `${itemKey}:${fileIndex}:${hunkIndex}:${index}`;
@@ -785,8 +785,10 @@ function appendEditLines(preview, { file, itemKey, fileIndex }, hunkIndex, lines
       previewLines.set(button, { itemKey, fileIndex, hunkIndex, index, line });
       if (onComment) button.addEventListener('click', () => onComment(button));
       navigate(button);
-      row.prepend(button);
+      row.append(button);
     }
+    // WebKit can skip search highlights on anonymous flex items.
+    row.append(el('span', '', `${sign} ${line.content}`));
     preview.append(row);
   }
 }

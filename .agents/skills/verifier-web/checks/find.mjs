@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
-const { findMatches } = await import(`${dir}/find.js`);
+const { chatFind, findMatches } = await import(`${dir}/find.js`);
+const { conversationHistory } = await import(`${dir}/console.js`);
 const { buildCommands } = await import(`${dir}/palette.js`);
 
 const a = { textContent: 'Use add(a, b) twice. ADD(a, b)' };
@@ -19,3 +20,75 @@ assert.equal(find(null), undefined);
 assert.equal(find({readOnly:true}).detail, '⌘F');
 find({running:true}).run();
 assert.equal(opened, 1);
+
+// Model two matches in a long conversation. The browser only measures
+// the tall replies above a search result after scrolling it into view.
+let resize;
+globalThis.ResizeObserver = class {
+  constructor(callback) { resize = callback; }
+  observe() {}
+};
+globalThis.MutationObserver = class { observe() {} disconnect() {} };
+globalThis.NodeFilter = { SHOW_TEXT: 4 };
+globalThis.document = {
+  createTreeWalker: block => ({ nextNode: () => block.textContent }),
+  createRange: () => ({
+    setStart() {}, setEnd() {},
+    getBoundingClientRect: () => ({ top: 150, height: 20 }),
+  }),
+};
+const controls = new Map();
+function $(id) {
+  if (!controls.has(id)) controls.set(id, Object.assign(new EventTarget(), {
+    hidden: true, value: '', focus() {}, select() {}, setAttribute() {},
+  }));
+  return controls.get(id);
+}
+const conversation = { scrollTop: 0, clientHeight: 320, getBoundingClientRect: () => ({ top: 0 }) };
+const transcript = {
+  parentElement: conversation, getBoundingClientRect: () => ({ top: 0 }),
+  querySelectorAll: selector => selector.includes('.user') ? blocks : [],
+};
+const blocks = [1000, 4000].map(y => ({
+  y, textContent: 'result', isConnected: true, parentElement: transcript,
+  classList: { add() {}, remove() {} },
+  scrollIntoView() { conversation.scrollTop = this.y - 150; },
+  getBoundingClientRect() { return { top: this.y - conversation.scrollTop }; },
+}));
+const state = { session: { id: 1 }, followTail: true, reviewing: false };
+const dom = { transcript, conversation, jumpLatest: {} };
+const schedule = () => {};
+const { pin, trackReadingPosition } = conversationHistory(state, dom, schedule);
+const search = chatFind({ $, state, dom, pin, schedule });
+search.sync();
+search.open();
+$('find-text').value = 'result';
+$('find-text').dispatchEvent(new Event('input'));
+assert.equal($('find-count').textContent, '2 of 2');
+assert.equal(state.followTail, false);
+blocks[1].y += 19000;
+resize();
+assert.equal(blocks[1].getBoundingClientRect().top, 150, 'a deferred layout keeps the match in view');
+conversation.scrollTop -= 60;
+trackReadingPosition();
+blocks[1].y += 500;
+resize();
+assert.equal(conversation.scrollTop, 22790, 'the reader can scroll away from a match');
+$('find-tools').checked = true;
+$('find-tools').dispatchEvent(new Event('change'));
+$('find-prev').dispatchEvent(new Event('click'));
+state.reviewing = true;
+search.sync();
+assert.equal($('find-open').hidden, true);
+state.reviewing = false;
+search.sync();
+assert.equal($('find-open').hidden, false);
+assert.equal($('chat-find').hidden, false);
+assert.equal($('find-text').value, 'result');
+assert.equal($('find-tools').checked, true);
+assert.equal($('find-count').textContent, '1 of 2');
+state.session = { id: 2 };
+search.sync();
+assert.equal($('chat-find').hidden, true);
+assert.equal($('find-text').value, '');
+assert.equal($('find-tools').checked, false);

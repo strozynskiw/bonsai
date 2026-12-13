@@ -801,8 +801,8 @@ export function createConsole({
     schedule();
   }
 
-  const { trackReadingPosition, loadEarlier, reflow, revealItem } = conversationHistory(state, dom, schedule, renderWorkspace);
-  const find = chatFind({ $, state, dom, schedule, loadEarlier });
+  const { trackReadingPosition, loadEarlier, reflow, revealItem, pin } = conversationHistory(state, dom, schedule, renderWorkspace);
+  const find = chatFind({ $, state, dom, schedule, loadEarlier, pin });
   $('find-open').title = MAC ? 'Find in chat (⌘F)' : 'Find in chat (Ctrl+F)';
 
   function wire(exportSession) {
@@ -939,6 +939,10 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
   let previousTop = Infinity;
   let pinned = null;
 
+  function pin(anchor, y = anchor?.getBoundingClientRect().top) {
+    pinned = anchor?.isConnected ? { session: state.session, top: box.scrollTop, anchor, y } : null;
+  }
+
   // Browsers replace estimated row heights as off-screen messages come into
   // view. Follow those changes only until the reader scrolls elsewhere.
   const layout = new ResizeObserver(() => {
@@ -1015,7 +1019,7 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
     renderWorkspace();
     if (state.followTail || !box.clientHeight) return;
     box.scrollTop += anchor?.isConnected ? anchor.getBoundingClientRect().top - y : box.scrollHeight - height;
-    pinned = anchor?.isConnected ? { session: state.session, top: box.scrollTop, anchor, y } : null;
+    pin(anchor, y);
   }
 
   // Returning from Review can unhide a transcript at a different width.
@@ -1029,13 +1033,11 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
       if (state.session !== session || document.activeElement !== anchor || !box.clientHeight) return;
       anchor.scrollIntoView({ block });
       trackReadingPosition();
-      if (!state.followTail) {
-        pinned = { session, top: box.scrollTop, anchor, y: anchor.getBoundingClientRect().top };
-      }
+      if (!state.followTail) pin(anchor);
     });
   }
 
-  return { trackReadingPosition, loadEarlier, reflow, revealItem };
+  return { trackReadingPosition, loadEarlier, reflow, revealItem, pin };
 }
 
 /** The palette can stay open across run changes. Recheck after confirmation,

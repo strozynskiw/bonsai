@@ -35,7 +35,7 @@ function matchRange({ block, start, end }) {
   }
 }
 
-export function chatFind({ $, state, dom, schedule, loadEarlier }) {
+export function chatFind({ $, state, dom, schedule, loadEarlier, pin }) {
   const bar = $('chat-find');
   const field = $('find-text');
   const tools = $('find-tools');
@@ -62,33 +62,36 @@ export function chatFind({ $, state, dom, schedule, loadEarlier }) {
     count.textContent = !field.value ? '' : capped ? 'Too many matches. Keep typing.' : hit ? `${index + 1} of ${hits.length}` : 'No matches';
     prev.disabled = next.disabled = !hit;
     if (!hit) return;
+    const { block } = hit;
     const range = matchRange(hit);
     if (range && globalThis.CSS?.highlights && globalThis.Highlight) {
       CSS.highlights.set('chat-match', new Highlight(range));
-    } else hit.block.classList.add('find-active');
+    } else block.classList.add('find-active');
     if (!scroll) return;
     state.followTail = false;
     // Reserve the return row before centering the match.
     dom.jumpLatest.hidden = false;
-    for (let node = hit.block.parentElement; node && node !== dom.transcript; node = node.parentElement) {
+    for (let node = block.parentElement; node && node !== dom.transcript; node = node.parentElement) {
       if (node.tagName === 'DETAILS') node.open = true;
     }
-    hit.block.scrollIntoView({ block: 'center', inline: 'nearest' });
+    block.scrollIntoView({ block: 'center', inline: 'nearest' });
     // A code block or log can be much taller than the viewport.
     if (range) {
-      const box = dom.conversation;
-      for (let node = hit.block; node && node !== box; node = node.parentElement) {
+      for (let node = block; node; node = node.parentElement) {
         const area = node.getBoundingClientRect();
         const rect = range.getBoundingClientRect();
+        if (node === dom.conversation) {
+          if (rect.height) node.scrollTop += rect.top - area.top - (node.clientHeight - rect.height) / 2;
+          break;
+        }
         if (node.scrollHeight > node.clientHeight && (rect.top < area.top || rect.bottom > area.bottom))
           node.scrollTop += rect.top - area.top - node.clientHeight / 2;
         if (node.scrollWidth > node.clientWidth && (rect.left < area.left || rect.right > area.right))
           node.scrollLeft += rect.left - area.left - node.clientWidth / 2;
       }
-      const rect = range.getBoundingClientRect();
-      const bounds = box.getBoundingClientRect();
-      if (rect.height) box.scrollTop += rect.top - bounds.top - (box.clientHeight - rect.height) / 2;
     }
+    // Earlier replies can replace their estimated heights after this frame.
+    pin(block);
     schedule();
   }
 
@@ -101,8 +104,9 @@ export function chatFind({ $, state, dom, schedule, loadEarlier }) {
     const selector = tools.checked ? CHAT + ', ' + TOOLS : CHAT;
     hits = findMatches(dom.transcript.querySelectorAll(selector), field.value);
     index = -1;
-    const same = active ? hits.findIndex(hit => hit.block === active.block && hit.start === active.start) : -1;
-    const first = previousFirst && hits.findIndex(hit => hit.block === previousFirst.block && hit.start === previousFirst.start);
+    const locate = target => target ? hits.findIndex(hit => hit.block === target.block && hit.start === target.start) : -1;
+    const same = locate(active);
+    const first = locate(previousFirst);
     const position = first > 0 ? first - 1 : same >= 0 && !scroll ? same : hits.length - 1;
     show(hits.length > LIMIT ? -1 : position, scroll || first > 0);
   }
@@ -129,8 +133,9 @@ export function chatFind({ $, state, dom, schedule, loadEarlier }) {
   }
 
   function sync() {
-    const current = state.settings || state.library || state.reviewing || state.planning ? null : state.session;
-    trigger.hidden = !current;
+    // Review covers the chat. Keep its search when returning to the same session.
+    const current = state.settings || state.library || state.planning ? null : state.session;
+    trigger.hidden = !current || state.reviewing;
     if (bar.hidden) return;
     if (!current || current.id !== session) return close(false);
     earlier.hidden = !current.offset;

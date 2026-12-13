@@ -309,7 +309,8 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
   assert.ok(diff.includes('Diff truncated by the server'));
   assert.ok(!labels(compare.all('button')).includes('Accept fix'), 'all edits must be available');
   assert.deepEqual(diff.filter(t => t?.startsWith('Edit ')), ['Edit 1 of 2 · calc.py','Edit 2 of 2 · calc.py']);
-  assert.ok(diff.includes('−   return result') && diff.includes('+   return a + b'));
+  const code = labels(compare.all('span'));
+  assert.ok(code.includes('−   return result') && code.includes('+   return a + b'));
   const compared = compare.all('button');
   assert.deepEqual(compared.map(b => b.tabIndex), [0, -1, -1]);
   assert.equal(compared[0]['aria-label'], 'Comment on calc.py, old line 3');
@@ -455,5 +456,7 @@ const unchanged = {kind:'context', old_line:9, new_line:9, content:'same'};
 const contextRow = renderEditPreview({hunks:[{lines:[unchanged]}]}, 'one', 0).children[0];
 assert.equal(contextRow.className, 'edit-preview-row unchanged', 'never inherit the context panel layout or mobile hiding');
 assert.equal(contextRow.all('button')[0].dataset.number, '9');
+assert.equal(contextRow.children[1].tag, 'span', 'searchable code has its own element beside the line control');
+assert.equal(contextRow.children[1].textContent, '  same');
 const other = renderEditPreview(source, 'two', 1).all('button')[0];
 assert.equal(previewComment(other, [{key:'two',diff:{path:'b.py',additional_files:[source]}}]).anchor, 'two:1:0:0');

@@ -311,7 +311,9 @@ Search starts with the latest match in loaded messages, code and edit
 previews. Turn on **Tool output** to include retained logs and file reads.
 Use **Load earlier** to include another page of the conversation. **Enter**
 moves to the next match, **Shift+Enter** goes back and **Esc** closes
-search. Searches stay in this window and never go to the agent.
+search. Open a diff and return to the same chat to continue from your
+current match. Switching chats clears the search. Searches stay in this
+window and never go to the agent.
 
 Select **Wrap lines** on a wide code block to read it without scrolling
 sideways. Select it again to restore the original layout. On phones,
