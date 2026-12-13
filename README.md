@@ -414,6 +414,11 @@ choose **Show earlier messages** to load another page of chat history.
 Repeat until you find the edit or the button disappears. Isolated worktree
 diffs already cover the whole worktree, even when older chat is unloaded.
 
+Press **Tab** to enter an edit, then **↑** or **↓** to move between rows
+and **Home** or **End** to jump to its first or last line. In Split view,
+use **←** and **→** to switch between the old and new sides of a change.
+Press **Enter** to comment or **Tab** to move on to the next control.
+
 Use **Filter files** to search the full path. **Enter** opens the first
 matching text diff and **Esc** clears the filter. Move between file previews
 with **J** (next), **K** (previous) or the arrows beside the file number.

@@ -1,7 +1,7 @@
 // Review (ui-design/SPEC.md §5.3): the session's change set, inline comments
 // with an intent, and the completion report. Comments are drafts in this
 // browser until sent; sending turns them into one follow-up message.
-import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, renderCompletion, renderEditPreview, reportTools, reportVerification, uniqueReviewRequests, verificationPanel } from './view.js';
+import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, lineNavigation, renderCompletion, renderEditPreview, reportTools, reportVerification, uniqueReviewRequests, verificationPanel } from './view.js';
 import { renderMarkdown } from './markdown.js';
 import { button as actionButton, leaveGuard } from './dom.js';
 
@@ -988,6 +988,7 @@ export class ReviewView {
         pane.append(label);
       }
       const block = el('div', 'review-hunks');
+      const navigate = lineNavigation();
       if (!edit.diff.hunks?.length) block.append(el('div', 'more', edit.diff.status === 'deleted' ? 'File deleted' : 'No line changes'));
       (edit.diff.hunks ?? []).forEach((hunk, hunkIndex) => {
         if (hunkIndex > 0) block.append(el('div', 'hunk-gap', '⋯'));
@@ -1000,6 +1001,7 @@ export class ReviewView {
           for (const index of indices) {
             const line = lines[index];
             const row = this.#lineRow(file.path, prefix + index, lines, index, split);
+            navigate(row, index !== indices[0]);
             pair.append(row);
             if (selected.has(line)) row.dataset.marked = 'true';
             for (const { entry, range } of after.get(line) ?? []) appendEntry(block, entry, range);
@@ -1053,7 +1055,7 @@ export class ReviewView {
     const line = lines[index];
     const row = el('button', `diff-row ${line.kind === 'context' ? 'unchanged' : line.kind}`);
     row.dataset.reviewFocus = `line:${anchor}`;
-    row.title = 'Comment on this line';
+    row.title = 'Comment on this line · ↑ ↓ to move';
     const sign = line.kind === 'added' ? '+' : line.kind === 'removed' ? '−' : ' ';
     for (const n of [line.old_line, line.new_line]) {
       if (split && n == null) continue;

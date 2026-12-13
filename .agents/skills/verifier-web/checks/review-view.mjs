@@ -24,7 +24,7 @@ class Element extends EventTarget {
     return this.all().filter(node => node.dataset[field]);
   }
   getClientRects() { return [{}]; }
-  focus() { document.activeElement = this; }
+  focus() { document.activeElement = this; this.dispatchEvent(new Event('focus')); }
   scrollIntoView() {}
   click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }
 }
@@ -526,10 +526,41 @@ assert.deepEqual(diffRows(lines, false), lines.map((_, i) => [i]));
 items[0].diff.hunks = [{ lines }, { lines: [{ kind: 'added', new_line: 28, content: 'next' }] }];
 open(11);
 assert.equal(find('Unified')['aria-pressed'], 'true');
+const rows = () => root.all().filter(n => n.classList.contains('diff-row'));
+function move(key, index, flags = {}) {
+  const event = Object.assign(new Event('keydown', { cancelable: true }), { key, ...flags });
+  document.activeElement.dispatchEvent(event);
+  assert.equal(event.defaultPrevented, !Object.keys(flags).length);
+  assert.equal(document.activeElement, rows()[index], key);
+  assert.deepEqual(rows().filter(row => row.tabIndex === 0), [rows()[index]]);
+}
+assert.deepEqual(rows().map(row => row.tabIndex), [0, -1, -1, -1, -1, -1, -1]);
+rows()[0].focus();
+move('ArrowUp', 0);
+move('ArrowDown', 1);
+move('ArrowDown', 2);
+move('End', 6);
+move('ArrowUp', 5); // Previous hunk.
+move('Home', 0);
+move('End', 0, { ctrlKey: true });
+move('ArrowDown', 0, { isComposing: true });
 click('Split');
 assert.ok(new ReviewView(new Element(), { rerender() {} }).split);
-const rows = () => root.all().filter(n => n.classList.contains('diff-row'));
 assert.equal(rows().length, 7);
+rows()[0].focus();
+move('ArrowDown', 1);
+move('ArrowRight', 2);
+move('ArrowDown', 3);
+move('ArrowUp', 2); // Keep the new side through a single-sided line.
+move('ArrowLeft', 1);
+move('ArrowRight', 2);
+document.activeElement.click();
+assert.ok(document.activeElement instanceof HTMLTextAreaElement);
+document.activeElement.press('Escape');
+assert.equal(document.activeElement, rows()[2]);
+move('End', 6);
+move('ArrowDown', 6);
+move('Home', 0);
 assert.equal(rows()[0].classList.contains('context'), false);
 assert.equal(rows()[0].children.length, 4);
 assert.equal(rows()[0].children[3]['aria-hidden'], 'true');

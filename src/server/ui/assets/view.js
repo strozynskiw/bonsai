@@ -733,8 +733,44 @@ export function previewComment(button, items) {
   return { path: file.path, anchor, lines: lines.slice(index) };
 }
 
-// One keyboard stop for the whole comparison, including later hunks and edits.
-function appendEditLines(preview, { file, itemKey, fileIndex }, hunkIndex, lines, buttons, onComment) {
+// A single Tab stop per diff. Keep the two sides of a split change
+// together and touch only the old and new buttons as focus moves.
+export function lineNavigation() {
+  const rows = [];
+  let active, side = 0;
+  return (button, paired = false) => {
+    if (!paired) rows.push([]);
+    const index = rows.length - 1;
+    const row = rows[index];
+    const column = row.push(button) - 1;
+    active ??= button;
+    button.tabIndex = active === button ? 0 : -1;
+    button.addEventListener('focus', () => {
+      active.tabIndex = -1;
+      active = button;
+      button.tabIndex = 0;
+      if (row.length > 1) side = column;
+    });
+    button.addEventListener('keydown', event => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+      let next = index, lane = side;
+      switch (event.key) {
+        case 'ArrowUp': next--; break;
+        case 'ArrowDown': next++; break;
+        case 'ArrowLeft': lane = 0; break;
+        case 'ArrowRight': lane = 1; break;
+        case 'Home': next = 0; break;
+        case 'End': next = rows.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      const target = rows[next];
+      (target?.[lane] ?? target?.[0])?.focus();
+    });
+  };
+}
+
+function appendEditLines(preview, { file, itemKey, fileIndex }, hunkIndex, lines, navigate, onComment) {
   for (const [index, line] of lines.entries()) {
     const kind = ['added', 'removed'].includes(line.kind) ? line.kind : 'unchanged';
     const sign = kind === 'added' ? '+' : kind === 'removed' ? '−' : ' ';
@@ -748,17 +784,7 @@ function appendEditLines(preview, { file, itemKey, fileIndex }, hunkIndex, lines
       button.title = label + ' · ↑ ↓ to move';
       previewLines.set(button, { itemKey, fileIndex, hunkIndex, index, line });
       if (onComment) button.addEventListener('click', () => onComment(button));
-      button.tabIndex = buttons.length ? -1 : 0;
-      button.addEventListener('keydown', event => {
-        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-        event.preventDefault();
-        buttons[buttons.indexOf(button) + (event.key === 'ArrowUp' ? -1 : 1)]?.focus();
-      });
-      button.addEventListener('focus', () => {
-        for (const other of buttons) other.tabIndex = other === button ? 0 : -1;
-      });
-      buttons.push(button);
+      navigate(button);
       row.prepend(button);
     }
     preview.append(row);
@@ -768,7 +794,7 @@ function appendEditLines(preview, { file, itemKey, fileIndex }, hunkIndex, lines
 export function renderEditPreview(file, itemKey, fileIndex, onComment) {
   const preview = el('div', 'diff edit-preview');
   const { lines, hidden } = editPreview(file);
-  appendEditLines(preview, { file, itemKey, fileIndex }, 0, lines, [], onComment);
+  appendEditLines(preview, { file, itemKey, fileIndex }, 0, lines, lineNavigation(), onComment);
   if (!lines.length) preview.append(el('div', 'more', file.status === 'deleted' ? 'File deleted' : 'No line changes'));
   if (hidden) preview.append(el('div', 'more', `${hidden} more lines in Review`));
   if (file.truncated) preview.append(el('div', 'more', 'Diff truncated by the server'));
@@ -829,14 +855,14 @@ export function compareEdits(location, code, edits, onComment, accept, restore =
     body.setAttribute('aria-label', 'Original lines and edits to ' + location);
     body.append(el('div', 'more', 'Original selection · ' + location),
       el('div', 'original', code));
-    const buttons = [];
+    const navigate = lineNavigation();
     edits.forEach((edit, i) => {
       const { file } = edit;
       body.append(el('div', 'more', `Edit ${i + 1} of ${edits.length} · ${file.path}`));
       if (!file.hunks?.length) body.append(el('div', 'more', file.status === 'deleted' ? 'File deleted' : 'No line changes'));
       for (const [hunkIndex, hunk] of (file.hunks ?? []).entries()) {
         if (hunkIndex) body.append(el('div', 'more', '⋯'));
-        appendEditLines(body, edit, hunkIndex, hunk.lines ?? [], buttons, onComment);
+        appendEditLines(body, edit, hunkIndex, hunk.lines ?? [], navigate, onComment);
       }
       if (file.truncated) body.append(el('div', 'more', 'Diff truncated by the server'));
     });
