@@ -962,24 +962,17 @@ pub(super) fn semantic_evidence_for_result(
     let fingerprint = match result {
         ToolOutput::Read { evidence, .. } | ToolOutput::ReadDelta { evidence, .. } => {
             let observation = evidence.observation();
-            let mut hasher = blake3::Hasher::new();
-            hash_semantic_part(&mut hasher, tool_name.as_bytes());
-            hash_semantic_part(
-                &mut hasher,
+            let window = observation.window();
+            semantic_hash(&[
+                tool_name.as_bytes(),
                 observation.canonical_path().to_string_lossy().as_bytes(),
-            );
-            hash_semantic_part(
-                &mut hasher,
                 format!(
                     "{}:{:?}:{:?}",
-                    observation.window().start_line,
-                    observation.window().end_line,
-                    observation.window().total_lines
+                    window.start_line, window.end_line, window.total_lines
                 )
                 .as_bytes(),
-            );
-            hash_semantic_part(&mut hasher, observation.visible_digest().as_bytes());
-            hasher.finalize()
+                observation.visible_digest().as_bytes(),
+            ])
         }
         // A reuse is explicit proof that the requested bytes were already in
         // context. Counting it would turn unchanged reads back into progress.
@@ -990,20 +983,12 @@ pub(super) fn semantic_evidence_for_result(
             exit_code,
             timed_out,
             ..
-        } => {
-            let mut hasher = blake3::Hasher::new();
-            hash_semantic_part(&mut hasher, tool_name.as_bytes());
-            hash_semantic_part(
-                &mut hasher,
-                normalize_command_evidence_text(stdout).as_bytes(),
-            );
-            hash_semantic_part(
-                &mut hasher,
-                normalize_command_evidence_text(stderr).as_bytes(),
-            );
-            hash_semantic_part(&mut hasher, format!("{exit_code:?}:{timed_out}").as_bytes());
-            hasher.finalize()
-        }
+        } => semantic_hash(&[
+            tool_name.as_bytes(),
+            normalize_command_evidence_text(stdout).as_bytes(),
+            normalize_command_evidence_text(stderr).as_bytes(),
+            format!("{exit_code:?}:{timed_out}").as_bytes(),
+        ]),
         ToolOutput::Text(text) | ToolOutput::TextWithUsage { text, .. } => {
             semantic_text_fingerprint(tool_name, text)
         }
@@ -1011,11 +996,11 @@ pub(super) fn semantic_evidence_for_result(
             source, content, ..
         } => {
             let normalized = normalize_semantic_evidence_text(tool_name, content);
-            let mut hasher = blake3::Hasher::new();
-            hash_semantic_part(&mut hasher, tool_name.as_bytes());
-            hash_semantic_part(&mut hasher, source.as_bytes());
-            hash_semantic_part(&mut hasher, normalized.as_bytes());
-            hasher.finalize()
+            semantic_hash(&[
+                tool_name.as_bytes(),
+                source.as_bytes(),
+                normalized.as_bytes(),
+            ])
         }
         ToolOutput::Image { description, .. } => semantic_text_fingerprint(tool_name, description),
         ToolOutput::TrustedContext { .. }
@@ -1032,15 +1017,18 @@ pub(super) fn semantic_evidence_for_result(
 
 pub(super) fn semantic_text_fingerprint(tool_name: &str, text: &str) -> blake3::Hash {
     let normalized = normalize_semantic_evidence_text(tool_name, text);
-    let mut hasher = blake3::Hasher::new();
-    hash_semantic_part(&mut hasher, tool_name.as_bytes());
-    hash_semantic_part(&mut hasher, normalized.as_bytes());
-    hasher.finalize()
+    semantic_hash(&[tool_name.as_bytes(), normalized.as_bytes()])
 }
 
-pub(super) fn hash_semantic_part(hasher: &mut blake3::Hasher, part: &[u8]) {
-    hasher.update(&(part.len() as u64).to_le_bytes());
-    hasher.update(part);
+/// Hash `parts` with a length prefix on each, so adjacent parts can't
+/// shift bytes between each other and collide.
+fn semantic_hash(parts: &[&[u8]]) -> blake3::Hash {
+    let mut hasher = blake3::Hasher::new();
+    for part in parts {
+        hasher.update(&(part.len() as u64).to_le_bytes());
+        hasher.update(part);
+    }
+    hasher.finalize()
 }
 
 pub(super) fn semantic_evidence_description(tool_name: &str) -> String {
@@ -1621,25 +1609,7 @@ impl ImplementationStallGuard {
             };
         }
 
-        let repeated_turn = self.remember_evidence_turn(observations);
-        let mut novel_evidence = BTreeSet::new();
-        for evidence in observations
-            .iter()
-            .filter_map(|observation| observation.semantic_evidence.as_ref())
-            .filter(|_| !repeated_turn)
-        {
-            if self.seen_evidence.contains(&evidence.fingerprint) {
-                continue;
-            }
-            if self.seen_evidence.len() >= IMPLEMENTATION_STALL_EVIDENCE_LIMIT
-                && let Some(oldest) = self.evidence_order.pop_front()
-            {
-                self.seen_evidence.remove(&oldest);
-            }
-            self.seen_evidence.insert(evidence.fingerprint);
-            self.evidence_order.push_back(evidence.fingerprint);
-            novel_evidence.insert(evidence.label());
-        }
+        let novel_evidence = self.admit_novel_evidence(observations);
         if !novel_evidence.is_empty() {
             let reason = format_progress_transition_reason(
                 &format!(
@@ -1658,6 +1628,42 @@ impl ImplementationStallGuard {
             };
         }
 
+        self.record_stalled_turn(observations)
+    }
+
+    /// Remember the turn's evidence fingerprints that were not seen before
+    /// (evicting the oldest past the limit) and return their labels. A turn
+    /// whose whole evidence set repeats an earlier turn admits nothing.
+    fn admit_novel_evidence(&mut self, observations: &[ToolCallObservation]) -> BTreeSet<String> {
+        let mut novel_evidence = BTreeSet::new();
+        if self.remember_evidence_turn(observations) {
+            return novel_evidence;
+        }
+        for evidence in observations
+            .iter()
+            .filter_map(|observation| observation.semantic_evidence.as_ref())
+        {
+            if self.seen_evidence.contains(&evidence.fingerprint) {
+                continue;
+            }
+            if self.seen_evidence.len() >= IMPLEMENTATION_STALL_EVIDENCE_LIMIT
+                && let Some(oldest) = self.evidence_order.pop_front()
+            {
+                self.seen_evidence.remove(&oldest);
+            }
+            self.seen_evidence.insert(evidence.fingerprint);
+            self.evidence_order.push_back(evidence.fingerprint);
+            novel_evidence.insert(evidence.label());
+        }
+        novel_evidence
+    }
+
+    /// Count a turn without progress, remember what it saw, and return the
+    /// nudge/recovery/stop transition when the count reaches a threshold.
+    fn record_stalled_turn(
+        &mut self,
+        observations: &[ToolCallObservation],
+    ) -> ImplementationStallDecision {
         self.turns_without_progress = self.turns_without_progress.saturating_add(1);
         let turn_evidence = observations
             .iter()
