@@ -425,6 +425,24 @@ impl Agent {
         .await
     }
 
+    /// A long-running goal can outlive a transient outage, so its parent lane
+    /// retries past the normal limit. Not when a fallback exists (the bounded
+    /// policy hands over to it first), and never for rate/quota limits, which
+    /// stay terminal rather than hidden.
+    fn goal_retry_allowed(&self, err: &ProviderFailure) -> bool {
+        self.goal_run_lease.is_some()
+            && self.execution_lane.kind == ExecutionLaneKind::Parent
+            && self.provider_fallback.is_none()
+            && self.retry_backoff == RetryBackoff::Exponential
+            // Failed attempts are metered after this retry sequence.
+            // Keep bounded retries when an exact billed-token or
+            // cost limit must be enforced between requests.
+            && self.budget.max_session_billed_tokens.is_none()
+            && self.budget.max_session_cost_micros.is_none()
+            && !matches!(err, ProviderFailure::Decode { .. })
+            && err.limit_kind().is_none()
+    }
+
     async fn chat_stream_with_retry_policy(
         &mut self,
         messages: &[ChatCompletionRequestMessage],
@@ -471,37 +489,14 @@ impl Agent {
                 attempt_cancellation.clone(),
                 provider_sink,
             );
-            // Optional inactivity deadline: when a generation budget is set,
-            // wake only after the stream has been idle (no streamed delta) for
-            // `max_duration`. Each delta advances the sink's idle floor, so a
-            // generation that keeps producing output — however long in total —
-            // never trips it; only a genuinely stalled stream does. Unset (the
-            // default) leaves the call unbounded here; the stall guard and
-            // retry limits catch a stuck model instead.
-            let response = match budget.max_duration {
-                Some(max_duration) => {
-                    let idle_deadline = {
-                        let attempt_sink = attempt_sink.clone();
-                        async move {
-                            loop {
-                                let idle = attempt_sink.idle_duration();
-                                if idle >= max_duration {
-                                    break;
-                                }
-                                sleep(max_duration - idle).await;
-                            }
-                        }
-                    };
-                    tokio::select! {
-                        response = provider_call => Some(response),
-                        _ = idle_deadline => {
-                            attempt_cancellation.cancel();
-                            None
-                        }
-                    }
-                }
-                None => Some(provider_call.await),
-            };
+            // Optional inactivity deadline from the generation budget.
+            let response = with_idle_deadline(
+                provider_call,
+                budget.max_duration,
+                &attempt_sink,
+                &attempt_cancellation,
+            )
+            .await;
             let Some(response) = response else {
                 return Ok(budget_exit(
                     &attempt_sink,
@@ -542,20 +537,7 @@ impl Agent {
                     // Compute the (owned) backoff while the borrow of `err` is
                     // live, then fall through to retry; any non-retryable error
                     // or exhausted budget returns `err` directly.
-                    // A long-running goal can outlive a transient outage. Use
-                    // the ordinary bounded policy first when a fallback exists,
-                    // and keep rate/quota limits terminal rather than hiding them.
-                    let goal_retry = self.goal_run_lease.is_some()
-                        && self.execution_lane.kind == ExecutionLaneKind::Parent
-                        && self.provider_fallback.is_none()
-                        && self.retry_backoff == RetryBackoff::Exponential
-                        // Failed attempts are metered after this retry sequence.
-                        // Keep bounded retries when an exact billed-token or
-                        // cost limit must be enforced between requests.
-                        && self.budget.max_session_billed_tokens.is_none()
-                        && self.budget.max_session_cost_micros.is_none()
-                        && !matches!(err, ProviderFailure::Decode { .. })
-                        && err.limit_kind().is_none();
+                    let goal_retry = self.goal_retry_allowed(&err);
                     let retry = match err.is_retryable() {
                         true if attempt < MAX_PROVIDER_RETRIES || goal_retry => Some((
                             self.retry_backoff.delay(&err, attempt),
@@ -594,50 +576,14 @@ impl Agent {
                         // estimator, and context admission. The model-call
                         // boundary owns failover after metering this provider's
                         // failed attempts; transport retries reuse this request.
-                        if let Some(limit) = err.limit_kind() {
-                            let exhaustion = match limit {
-                                crate::provider::ProviderLimitKind::RateLimit => {
-                                    crate::run_budget::RunBudgetExhaustion::ProviderRateLimit {
-                                        attempts: attempt + 1,
-                                    }
-                                }
-                                crate::provider::ProviderLimitKind::Quota => {
-                                    crate::run_budget::RunBudgetExhaustion::ProviderQuota
-                                }
-                            };
-                            return Err(ProviderRetryError::new(
-                                anyhow::Error::new(exhaustion),
-                                attempts,
-                            ));
-                        }
-                        return Err(ProviderRetryError::new(err.into(), attempts));
+                        return Err(terminal_retry_error(err, attempt, attempts));
                     };
-                    let retry_status = if goal_retry && attempt >= MAX_PROVIDER_RETRIES {
-                        if delay.is_zero() {
-                            format!(
-                                "[{retry_label}] goal will retry immediately (attempt {})",
-                                attempt + 1
-                            )
-                        } else {
-                            format!(
-                                "[{retry_label}] goal will retry in {}s (attempt {})",
-                                delay.as_secs(),
-                                attempt + 1
-                            )
-                        }
-                    } else if delay.is_zero() {
-                        format!(
-                            "[{retry_label}] retrying immediately (attempt {}/{MAX_PROVIDER_RETRIES})",
-                            attempt + 1,
-                        )
-                    } else {
-                        format!(
-                            "[{retry_label}] retrying in {}s (attempt {}/{MAX_PROVIDER_RETRIES})",
-                            delay.as_secs(),
-                            attempt + 1,
-                        )
-                    };
-                    sink.transient_status(&retry_status);
+                    sink.transient_status(&retry_status_message(
+                        retry_label,
+                        delay,
+                        attempt,
+                        goal_retry && attempt >= MAX_PROVIDER_RETRIES,
+                    ));
                     tokio::select! {
                         _ = cancellation_token.cancelled() => {
                             return Ok(RetriedStream {
@@ -652,6 +598,83 @@ impl Agent {
                 }
             }
         }
+    }
+}
+
+/// Await `call`, giving up once the attempt's stream has been idle (no streamed
+/// delta) for `max_duration`. Each delta advances the sink's idle floor, so a
+/// generation that keeps producing output — however long in total — never
+/// trips it; only a genuinely stalled stream does. `None` means the call
+/// stalled: the attempt is cancelled. Without a deadline the call is unbounded
+/// here; the stall guard and retry limits catch a stuck model instead.
+async fn with_idle_deadline<T>(
+    call: impl std::future::Future<Output = T>,
+    max_duration: Option<Duration>,
+    attempt_sink: &AttemptSink,
+    attempt_cancellation: &CancellationToken,
+) -> Option<T> {
+    let Some(max_duration) = max_duration else {
+        return Some(call.await);
+    };
+    let idle_deadline = async {
+        loop {
+            let idle = attempt_sink.idle_duration();
+            if idle >= max_duration {
+                break;
+            }
+            sleep(max_duration - idle).await;
+        }
+    };
+    tokio::select! {
+        response = call => Some(response),
+        _ = idle_deadline => {
+            attempt_cancellation.cancel();
+            None
+        }
+    }
+}
+
+/// The error for a failure that will not be retried: provider rate/quota
+/// limits become typed budget exhaustions, anything else passes through.
+fn terminal_retry_error(
+    err: ProviderFailure,
+    attempt: usize,
+    attempts: Vec<ProviderAttemptReport>,
+) -> ProviderRetryError {
+    let Some(limit) = err.limit_kind() else {
+        return ProviderRetryError::new(err.into(), attempts);
+    };
+    let exhaustion = match limit {
+        crate::provider::ProviderLimitKind::RateLimit => {
+            crate::run_budget::RunBudgetExhaustion::ProviderRateLimit {
+                attempts: attempt + 1,
+            }
+        }
+        crate::provider::ProviderLimitKind::Quota => {
+            crate::run_budget::RunBudgetExhaustion::ProviderQuota
+        }
+    };
+    ProviderRetryError::new(anyhow::Error::new(exhaustion), attempts)
+}
+
+/// The transient status shown while waiting to retry `attempt` (0-based).
+/// Goal retries past the normal limit are unbounded, so they show no total.
+fn retry_status_message(
+    label: &str,
+    delay: Duration,
+    attempt: usize,
+    beyond_normal_limit: bool,
+) -> String {
+    let attempt = attempt + 1;
+    let when = if delay.is_zero() {
+        "immediately".to_string()
+    } else {
+        format!("in {}s", delay.as_secs())
+    };
+    if beyond_normal_limit {
+        format!("[{label}] goal will retry {when} (attempt {attempt})")
+    } else {
+        format!("[{label}] retrying {when} (attempt {attempt}/{MAX_PROVIDER_RETRIES})")
     }
 }
 
@@ -2144,5 +2167,25 @@ mod tests {
 
         assert!(error.to_string().contains("missing credentials"));
         assert_eq!(attempts.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn retry_status_message_shows_the_bound_only_for_normal_retries() {
+        assert_eq!(
+            retry_status_message("rate limit", Duration::ZERO, 0, false),
+            format!("[rate limit] retrying immediately (attempt 1/{MAX_PROVIDER_RETRIES})")
+        );
+        assert_eq!(
+            retry_status_message("transport error", Duration::from_secs(4), 1, false),
+            format!("[transport error] retrying in 4s (attempt 2/{MAX_PROVIDER_RETRIES})")
+        );
+        assert_eq!(
+            retry_status_message("provider error", Duration::ZERO, 5, true),
+            "[provider error] goal will retry immediately (attempt 6)"
+        );
+        assert_eq!(
+            retry_status_message("provider error", Duration::from_secs(30), 5, true),
+            "[provider error] goal will retry in 30s (attempt 6)"
+        );
     }
 }
