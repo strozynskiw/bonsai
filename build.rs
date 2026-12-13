@@ -11,7 +11,7 @@ use oxc::ast::ast::{
 };
 use oxc::ast_visit::Visit;
 use oxc::codegen::{Codegen, CodegenOptions, CommentOptions};
-use oxc::minifier::{CompressOptions, Minifier, MinifierOptions};
+use oxc::minifier::{CompressOptions, CompressOptionsUnused, Minifier, MinifierOptions};
 use oxc::parser::Source;
 use oxc::span::SourceType;
 
@@ -53,8 +53,8 @@ fn main() -> Result<()> {
             fs::read_to_string(&path).with_context(|| format!("Read {}", path.display()))?;
         let body = match content_type {
             "text/javascript; charset=utf-8" => {
-                let (code, imports) =
-                    minify(&original).with_context(|| format!("Optimize {name}"))?;
+                let (code, imports) = minify(&original, CompressOptionsUnused::Keep)
+                    .with_context(|| format!("Optimize {name}"))?;
                 modules.insert(name.to_owned(), imports);
                 code
             }
@@ -148,8 +148,8 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-// Link the checked ESM graph, then use the same conservative optimizer as
-// the standalone module checks. No external runtime or generated source tree.
+// Only discard unused declarations after validating and linking the whole
+// graph. Standalone checks still need the exports used only by tests.
 fn bundle(source: &Path) -> Result<String> {
     use rolldown::{Bundler, BundlerOptions, CodeSplittingMode, TreeshakeOptions};
 
@@ -179,7 +179,10 @@ fn bundle(source: &Path) -> Result<String> {
     let [entry] = output.assets.as_slice() else {
         anyhow::bail!("Expected a single UI bundle");
     };
-    let (body, imports) = minify(std::str::from_utf8(entry.content_as_bytes())?)?;
+    let (body, imports) = minify(
+        std::str::from_utf8(entry.content_as_bytes())?,
+        CompressOptionsUnused::Remove,
+    )?;
     ensure!(imports.is_empty(), "Unresolved UI imports: {imports:?}");
     Ok(body)
 }
@@ -266,7 +269,7 @@ fn etag(body: &[u8]) -> String {
     format!("\"{hash:016x}\"")
 }
 
-fn minify(text: &str) -> Result<(String, BTreeSet<String>)> {
+fn minify(text: &str, unused: CompressOptionsUnused) -> Result<(String, BTreeSet<String>)> {
     let allocator = Allocator::default();
     let parsed = Source::from_str(text, SourceType::mjs(), &allocator).parse();
     ensure!(
@@ -278,11 +281,13 @@ fn minify(text: &str) -> Result<(String, BTreeSet<String>)> {
     let mut imports = Imports::default();
     imports.visit_program(&program);
     ensure!(!imports.computed, "UI imports must name a literal module");
-    // Keep names and unused declarations during compression. The conservative
-    // preset treats global and property reads as observable (browser getters).
+    // Keep global and property reads observable, including browser getters.
     // Only local bindings are mangled, never public properties.
     let result = Minifier::new(MinifierOptions {
-        compress: Some(CompressOptions::safest()),
+        compress: Some(CompressOptions {
+            unused,
+            ..CompressOptions::safest()
+        }),
         mangle: Some(Default::default()),
         mangle_properties: None,
     })

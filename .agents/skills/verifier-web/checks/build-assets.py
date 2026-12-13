@@ -60,6 +60,21 @@ if ((await inspect()).sample !== new Probe().read() ||
     (await inspectTemplate()).sample !== "<script>inert</script>") throw Error("unlinked import");
 """], input=first[0]["app.js"], check=True, timeout=10)
 assert b'./missing.js' in first[0]['app.js'], "Strings that resemble imports must stay strings"
+# The standalone module retains its test API. Linking can drop the unused
+# export, but must keep side effects even when their return value is unused.
+linked, _ = build({**base, "app.js": """
+import './peer.js';
+globalThis.fire();
+if (globalThis.events.join() !== "init,click") throw Error("missing callback");
+""", "peer.js": """
+export function testOnly() { return "test-only-marker"; }
+globalThis.events = [];
+const unused = globalThis.events.push("init");
+globalThis.fire = () => globalThis.events.push("click");
+"""})
+assert b"test-only-marker" in linked["peer.js"]
+assert b"test-only-marker" not in linked["app.js"]
+subprocess.run(["node", "--input-type=module"], input=linked["app.js"], check=True, timeout=10)
 # Trim between rules and declarations without changing selectors or values.
 css = """/*! license */
 /* top level
