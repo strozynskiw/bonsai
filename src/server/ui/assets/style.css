@@ -730,7 +730,8 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .result-actions { display: flex; gap: 16px; grid-column: 2; grid-row: 1 / 3; }
 .result-actions button { min-height: 44px; }
 .review-result .newer-edit { grid-column: 1 / -1; grid-row: 3; justify-self: start; min-height: 32px; text-align: left; }
-.review-result .compare-edits { grid-column: 1 / -1; min-width: 0; scroll-margin-bottom: 36px; }
+/* Opening a comparison can also reveal the Jump to latest row. */
+.review-result .compare-edits { grid-column: 1 / -1; min-width: 0; scroll-margin-bottom: 44px; }
 @media (max-width: 540px) {
   .review-result > .open-review { grid-column: 1 / -1; }
   .result-actions { grid-row: 2; }
@@ -1051,7 +1052,7 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .thread-reply .diff .more { white-space: normal; }
 .compare-edits summary { color: var(--link); cursor: pointer; overflow-wrap: anywhere; }
 .compare-edits[open] + .edit-preview { display: none; }
-.compare-edits .diff { max-height: 45dvh; margin-top: 6px; }
+.compare-edits .diff { max-height: 45dvh; margin-block: 8px; }
 .compare-edits .diff .more { white-space: normal; overflow-wrap: anywhere; padding-block: 4px; background: var(--bg); }
 .compare-edits .diff .original { color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .reply-checks { min-width: 0; overflow-wrap: anywhere; }

@@ -416,6 +416,14 @@ function renderError(item) {
   return node;
 }
 
+function reviewLink(path, target, text, label, style = 'link-button open-review') {
+  const link = el('button', style, text);
+  link.dataset.reviewPath = path;
+  link.dataset.reviewTarget = target;
+  link.setAttribute('aria-label', label);
+  return link;
+}
+
 function reviewMessage(comments, text) {
   const body = el('div', 'review-message');
   const { readOnly, scoped } = comments[0];
@@ -423,10 +431,8 @@ function reviewMessage(comments, text) {
   const fixLabel = targets.size === 1 ? 'Fix · this file only' : `Fix · ${targets.size} files`;
   for (const comment of comments) {
     const row = el('div', 'review-request');
-    const link = el('button', 'link-button open-review', comment.location);
-    link.dataset.reviewPath = comment.path;
-    link.dataset.reviewTarget = 'comment:' + comment.id;
-    link.setAttribute('aria-label', 'Open review comment on ' + comment.location);
+    const link = reviewLink(comment.path, 'comment:' + comment.id, comment.location,
+      'Open review comment on ' + comment.location);
     const label = readOnly ? 'Ask · read-only' : scoped && comment.intent === 'Fix' ? fixLabel : comment.intent;
     row.append(el('span', 'chip', label), link, el('div', 'body', comment.text));
     body.append(row);
@@ -722,13 +728,10 @@ function appendEditLines(preview, { file, itemKey, fileIndex }, hunkIndex, lines
     const row = el('div', `edit-preview-row ${kind}`, `${sign} ${line.content}`);
     const number = line.new_line ?? line.old_line;
     if (itemKey != null && number != null) {
-      const button = el('button', 'open-review comment-line');
-      button.dataset.reviewPath = file.path;
       const anchor = `${itemKey}:${fileIndex}:${hunkIndex}:${index}`;
-      button.dataset.reviewTarget = 'line:' + anchor;
-      button.dataset.number = String(number);
       const label = `Comment on ${file.path}, ${kind === 'removed' ? 'old ' : ''}line ${number}`;
-      button.setAttribute('aria-label', label);
+      const button = reviewLink(file.path, 'line:' + anchor, undefined, label, 'open-review comment-line');
+      button.dataset.number = String(number);
       button.title = label + ' · ↑ ↓ to move';
       previewLines.set(button, { itemKey, fileIndex, hunkIndex, index, line, anchor });
       if (onComment) button.addEventListener('click', () => onComment(button));
@@ -764,10 +767,7 @@ function editHead(file, key) {
   const path = el('span', 'path', file.path);
   path.title = file.path;
   const status = { added: 'Created', created: 'Created', deleted: 'Deleted', modified: 'Modified' }[file.status] ?? 'Changed';
-  const review = el('button', 'link-button open-review', 'Open diff');
-  review.dataset.reviewPath = file.path;
-  review.dataset.reviewTarget = 'edit:' + key;
-  review.setAttribute('aria-label', `Open diff for ${file.path}`);
+  const review = reviewLink(file.path, 'edit:' + key, 'Open diff', `Open diff for ${file.path}`);
   head.append(path, el('span', 'edit-status', status), counts(file.added_lines, file.removed_lines), review);
   return head;
 }
@@ -800,7 +800,18 @@ function counts(added, removed) {
   return node;
 }
 
-export function compareEdits(location, code, edits, onComment) {
+// A reply records edits per file. Only the reviewer can decide which
+// requests they satisfy, even when several comments share the same diff.
+export function acceptFix(location, edits, accept) {
+  if (!accept || edits.some(e => e.file.truncated) ||
+      !edits.some(e => e.file.hunks?.some(h => h.lines?.some(l => l.kind === 'added' || l.kind === 'removed')))) return;
+  const button = actionButton('Accept fix', accept);
+  button.setAttribute('aria-label', 'Accept fix for ' + location);
+  button.title = 'Only changes your local review status. Files stay unchanged.';
+  return button;
+}
+
+export function compareEdits(location, code, edits, onComment, accept) {
   const details = el('details', 'compare-edits');
   details.append(el('summary', '', `Compare ${edits.length === 1 ? 'edit' : edits.length + ' edits'} with original lines`));
   // Render potentially long diffs only on demand. A run can touch other
@@ -823,6 +834,7 @@ export function compareEdits(location, code, edits, onComment) {
       if (file.truncated) body.append(el('div', 'more', 'Diff truncated by the server'));
     });
     details.append(body);
+    if (accept) details.append(accept);
   }
   details.addEventListener('toggle', () => {
     if (!details.open) return;
@@ -839,19 +851,14 @@ function reviewResults(node, batch) {
   panel.append(summary);
   const updates = batch.map(c => {
     const row = el('div', 'review-result');
-    const link = el('button', 'link-button open-review');
-    link.dataset.reviewPath = c.path;
-    link.dataset.reviewTarget = 'comment:' + c.id;
+    const description = `${c.intent} on ${c.location} — ${c.text}`;
+    const link = reviewLink(c.path, 'comment:' + c.id, undefined, 'Review ' + description);
     link.title = c.text;
-    link.setAttribute('aria-label', `Review ${c.intent} on ${c.location} — ${c.text}`);
     const evidence = el('span', 'meta');
     link.append(el('span', 'result-path', `${c.intent} · ${c.location}`), el('span', 'result-text', c.text));
     const actions = el('div', 'result-actions');
-    const reply = el('button', 'link-button open-review', 'Reply');
-    reply.dataset.reviewPath = c.path;
-    reply.dataset.reviewTarget = 'reply:' + c.id;
-    reply.setAttribute('aria-label', `Reply to ${c.intent} on ${c.location} — ${c.text}`);
-    const toggle = el('button', 'link-button resolve-comment');
+    const reply = reviewLink(c.path, 'reply:' + c.id, 'Reply', 'Reply to ' + description);
+    const toggle = el('button', 'link-button');
     toggle.title = 'Only changes your local review status. Files stay unchanged.';
     actions.append(reply);
     if (c.toggle) {
@@ -860,13 +867,11 @@ function reviewResults(node, batch) {
     }
     row.append(link, evidence, actions);
     panel.append(row);
-    let previous, comparison, latest;
+    let previous, comparison, latest, accept;
     return turn => {
       if (turn.newer.has(c.path) && !latest) {
-        latest = el('button', 'link-button open-review newer-edit', 'Edited again · View latest');
-        latest.dataset.reviewPath = c.path;
-        latest.dataset.reviewTarget = 'latest';
-        latest.setAttribute('aria-label', `${c.path} was edited again. View latest diff`);
+        latest = reviewLink(c.path, 'latest', 'Edited again · View latest', `${c.path} was edited again. View latest diff`);
+        latest.className += ' newer-edit';
         row.insertBefore(latest, comparison ?? null);
       }
       if (latest) latest.hidden = !turn.newer.has(c.path);
@@ -876,19 +881,25 @@ function reviewResults(node, batch) {
       if (edits?.length !== previous?.length || edits?.some((edit, i) =>
         edit.key !== previous[i].key || edit.file !== previous[i].file)) {
         comparison?.remove();
-        comparison = edits && compareEdits(c.location, c.code, edits);
+        accept = edits && acceptFix(c.location, edits, c.toggle && (() => {
+          toggle.focus({ preventScroll: true });
+          toggle.scrollIntoView({ block: 'center' });
+          c.toggle(true);
+        }));
+        comparison = edits && compareEdits(c.location, c.code, edits, undefined, accept);
         if (comparison) row.append(comparison);
         previous = edits;
       }
       const state = c.intent === 'Fix' ? edits ? 'Diff recorded' : 'No diff recorded'
         : !turn.reply ? 'No reply text' : batch.length > 1 ? 'Shared reply' : 'Agent replied';
-      const label = c.resolved ? 'Resolved' : state;
+      if (accept) accept.hidden = c.resolved || turn.newer.has(c.path);
+      const label = c.resolved ? c.accepted ? 'Accepted' : 'Resolved' : state;
       if (evidence.textContent === label) return;
       row.dataset.resolved = String(c.resolved);
       reply.hidden = c.resolved;
       evidence.textContent = label;
       toggle.textContent = c.resolved ? 'Reopen' : 'Resolve';
-      toggle.setAttribute('aria-label', `${toggle.textContent} ${c.intent} on ${c.location} — ${c.text}`);
+      toggle.setAttribute('aria-label', toggle.textContent + ' ' + description);
     };
   });
   node.append(panel);

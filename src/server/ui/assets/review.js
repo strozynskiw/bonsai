@@ -1,12 +1,12 @@
 // Review (ui-design/SPEC.md §5.3): the session's change set, inline comments
 // with an intent, and the completion report. Comments are drafts in this
 // browser until sent; sending turns them into one follow-up message.
-import { compareEdits, completedReviewTurns, editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests, verificationPanel } from './view.js';
+import { acceptFix, compareEdits, completedReviewTurns, editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests, verificationPanel } from './view.js';
 import { renderMarkdown } from './markdown.js';
 import { button as actionButton } from './dom.js';
 
 /** @typedef {'ask'|'fix'|'note'} Intent */
-/** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number, batch?: string, runId?: string, readOnly?: boolean, scoped?: boolean, resolved?: boolean, replyTo?: string}} Comment */
+/** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number, batch?: string, runId?: string, readOnly?: boolean, scoped?: boolean, resolved?: boolean, accepted?: boolean, replyTo?: string}} Comment */
 /** @typedef {{location: string, code: string, text: string}} ReviewQuestion */
 
 const LAYOUT = 'bonsai.review.layout';
@@ -70,6 +70,18 @@ function locationOf(comment) {
 
 function commentTitle(comment) {
   return comment.text.trim().split('\n', 1)[0] || 'Continue editing';
+}
+
+function textButton(label, onClick) {
+  return actionButton(label, onClick, 'link-button');
+}
+
+function navButton(text, label, key, onClick) {
+  const button = textButton(text, onClick);
+  button.title = label + ' (' + key.toUpperCase() + ')';
+  button.setAttribute('aria-label', label);
+  button.setAttribute('aria-keyshortcuts', key);
+  return button;
 }
 
 function reviewLocation(c) {
@@ -176,7 +188,8 @@ export function reviewRequests(comments, toggle) {
       readOnly, scoped,
       location: reviewLocation(c), code: c.code,
       get resolved() { return !!c.resolved; },
-      toggle: toggle && (() => toggle(c)),
+      get accepted() { return c.accepted; },
+      toggle: toggle && (accept => toggle(c, accept === true)),
     })));
   }
   return requests;
@@ -342,10 +355,10 @@ export class ReviewView {
     const comments = this.reviews.get(sessionId)?.comments;
     if (this.index?.sessionId !== sessionId || (comments && this.index.comments !== comments)) {
       const source = comments ?? loadComments(sessionId);
-      const requests = reviewRequests(source, comment => {
+      const requests = reviewRequests(source, (comment, accept) => {
         // A chat card can outlive its session or a newer send.
         if (this.index?.requests !== requests || comment.state !== 'sent') return;
-        this.toggleResolved(sessionId, source, comment);
+        this.toggleResolved(sessionId, source, comment, accept);
       });
       this.index = { sessionId, comments: source, requests };
     }
@@ -531,8 +544,9 @@ export class ReviewView {
     this.invalidate();
   }
 
-  toggleResolved(sessionId, comments, comment) {
+  toggleResolved(sessionId, comments, comment, accept = false) {
     comment.resolved = !comment.resolved;
+    comment.accepted = comment.resolved && accept;
     saveComments(sessionId, comments);
     this.invalidate();
     this.actions.rerender();
@@ -561,10 +575,9 @@ export class ReviewView {
     const group = el('div', 'review-history');
     for (const [action, label] of [['fork', 'Fork…'], ['rewind', 'Rewind…']]) {
       if (!this.actions[action]) continue;
-      const button = el('button', 'button', label);
+      const button = actionButton(label, () => this.actions[action]());
       button.setAttribute('aria-haspopup', 'dialog');
       button.dataset.reviewFocus = action;
-      button.addEventListener('click', () => this.actions[action]());
       group.append(button);
     }
     return group;
@@ -580,6 +593,7 @@ export class ReviewView {
   }
 
   stateLabel(comment, state) {
+    if (state === 'resolved' && comment.accepted) return 'accepted';
     if (state === 'incomplete') return this.exchanges.get(comment.id).outcome;
     if (state === 'working') return comment.intent === 'fix' ? 'fixing…' : 'answering…';
     return STATE_LABEL[state];
@@ -635,13 +649,7 @@ export class ReviewView {
     const nav = el('nav', 'request-nav');
     nav.setAttribute('aria-label', 'Unresolved review requests');
     const index = requests.findIndex(c => c.id === this.selectedId);
-    const button = (text, label, key, step) => {
-      const b = this.textButton(text, () => this.stepRequest(step));
-      b.title = label + ' (' + key.toUpperCase() + ')';
-      b.setAttribute('aria-label', label);
-      b.setAttribute('aria-keyshortcuts', key);
-      return b;
-    };
+    const button = (text, label, key, step) => navButton(text, label, key, () => this.stepRequest(step));
     const count = requests.length + ' unresolved';
     if (requests.length === 1) nav.append(button(count, 'Go to unresolved request', 'n', 1));
     else nav.append(button('‹', 'Previous unresolved request', 'p', -1),
@@ -652,24 +660,24 @@ export class ReviewView {
 
   header(title, inWorktree) {
     const head = el('header', 'review-head');
-    const back = el('button', 'link-button', `← ${title}`);
-    back.addEventListener('click', () => this.actions.close());
-    const counts = { draft: 0, sent: 0, replied: 0, note: 0, resolved: 0,
-      working: 0, waiting: 0, stopping: 0, incomplete: 0, empty: 0 };
-    for (const c of this.current.comments) counts[this.commentState(c)] += 1;
-    const summary = [
-      `${this.current.comments.length} comment${this.current.comments.length === 1 ? '' : 's'}`,
-      counts.sent && `${counts.sent} sent`,
-      counts.working && `${counts.working} in progress`,
-      counts.waiting && `${counts.waiting} waiting`,
-      counts.stopping && `${counts.stopping} stopping`,
-      counts.incomplete && `${counts.incomplete} incomplete`,
-      counts.empty && `${counts.empty} without a reply`,
-      counts.replied && `${counts.replied} with ${counts.replied === 1 ? 'a reply' : 'replies'}`,
-      counts.draft && `${counts.draft} draft${counts.draft === 1 ? '' : 's'}`,
-      counts.note && `${counts.note} note${counts.note === 1 ? '' : 's'}`,
-      counts.resolved && `${counts.resolved} resolved`,
-    ].filter(Boolean);
+    const back = textButton(`← ${title}`, () => this.actions.close());
+    const { comments } = this.current;
+    const counts = {};
+    for (const comment of comments) {
+      const state = comment.accepted && comment.resolved ? 'accepted' : this.commentState(comment);
+      counts[state] = (counts[state] ?? 0) + 1;
+    }
+    const summary = [`${comments.length} comment${comments.length === 1 ? '' : 's'}`];
+    const labels = {
+      sent: 'sent', working: 'in progress', waiting: 'waiting', stopping: 'stopping',
+      incomplete: 'incomplete', empty: 'without a reply',
+      replied: counts.replied === 1 ? 'with a reply' : 'with replies',
+      draft: counts.draft === 1 ? 'draft' : 'drafts', note: counts.note === 1 ? 'note' : 'notes',
+      accepted: 'accepted', resolved: 'resolved',
+    };
+    for (const [state, label] of Object.entries(labels)) {
+      if (counts[state]) summary.push(counts[state] + ' ' + label);
+    }
     const heading = el('h1', '', 'Review');
     heading.tabIndex = -1;
     heading.dataset.reviewFocus = 'heading';
@@ -679,7 +687,7 @@ export class ReviewView {
       const target = { run_id: this.activeRun, request_id: this.prompt.request_id };
       const id = this.sessionId;
       const label = this.prompt.kind === 'question' ? 'View question' : 'View approval';
-      const button = this.textButton(label, () => this.actions.openWaiting(id, target));
+      const button = textButton(label, () => this.actions.openWaiting(id, target));
       button.className = 'button review-waiting';
       button.dataset.reviewFocus = 'waiting';
       head.append(button);
@@ -696,22 +704,20 @@ export class ReviewView {
     if (pending.length) {
       const questions = pending.filter(c => c.intent === 'ask');
       const allAsk = questions.length === pending.length;
-      const send = el('button', 'button primary', allAsk ? 'Ask read-only' :
-        `Send ${pending.length} open comment${pending.length === 1 ? '' : 's'}`);
+      const send = actionButton(allAsk ? 'Ask read-only' :
+        `Send ${pending.length} open comment${pending.length === 1 ? '' : 's'}`,
+        () => this.send(pending), 'button primary');
       if (!allAsk) send.title = 'Only files marked Fix can be edited in this reply';
       send.disabled = this.current.busy || this.locked || this.running;
-      send.addEventListener('click', () => this.send(pending));
-      const handoff = el('button', 'button', 'New coding agent');
+      const handoff = actionButton('New coding agent', () => this.send(pending, true));
       handoff.title = 'Start a separate coding agent with normal permissions and no review file limits';
       handoff.disabled = this.current.busy || this.locked;
-      handoff.addEventListener('click', () => this.send(pending, true));
       const actions = el('div', 'review-send');
       actions.append(handoff);
       if (questions.length && !allAsk) {
-        const ask = el('button', 'button', 'Ask separately');
+        const ask = actionButton('Ask separately', () => this.send(questions));
         ask.title = 'Send only the questions read-only. Keep fixes as drafts.';
         ask.disabled = send.disabled;
-        ask.addEventListener('click', () => this.send(questions));
         actions.append(ask);
       }
       actions.append(send);
@@ -720,7 +726,7 @@ export class ReviewView {
     }
     const panels = el('div', 'review-panels');
     for (const [name, label] of [['files', 'Files'], ['diff', 'Diff'], ['side', inWorktree ? 'Comments & merge' : 'Comments & report']]) {
-      const button = this.textButton(label, () => this.showPane(name));
+      const button = textButton(label, () => this.showPane(name));
       button.dataset.paneName = name;
       button.dataset.reviewFocus = name;
       panels.append(button);
@@ -734,14 +740,14 @@ export class ReviewView {
     nav.setAttribute('aria-label', 'Changed files');
     nav.append(el('h2', 'label', inWorktree ? 'Changed in its worktree' : 'Changed files'));
     if (inWorktree && !this.worktree?.preview && !this.worktree?.error) nav.append(el('p', 'meta', 'Loading the worktree’s changes…'));
-    else if (!files.size && !omitted.length) nav.append(el('p', 'meta', inWorktree ? 'Its worktree has no changes.' : 'This session has not changed any files yet.'));
+    else if (!files.size && !omitted.length) nav.append(el('p', 'meta', inWorktree ? 'No worktree changes.' : 'No files changed'));
     const viewed = this.current.viewed;
     if (files.size) nav.append(el('div', 'meta review-progress', `${viewed.size} of ${files.size} viewed`));
     const list = el('ul');
     const rows = [];
     for (const file of files.values()) {
       const li = el('li');
-      const button = el('button', 'review-file');
+      const button = actionButton(undefined, () => this.selectFile(file.path), 'review-file');
       button.dataset.reviewFocus = `file:${file.path}`;
       button.setAttribute('aria-current', String(file.path === this.path));
       const open = this.current.comments.filter((c) => c.path === file.path && !c.resolved).length;
@@ -752,7 +758,6 @@ export class ReviewView {
       button.setAttribute('aria-label', [file.path, open && `${open} open comment${open === 1 ? '' : 's'}`,
         seen && 'viewed'].filter(Boolean).join(', '));
       button.title = `${file.path} · +${file.added} −${file.removed}`;
-      button.addEventListener('click', () => this.selectFile(file.path));
       rows.push({ li, path: file.path, button });
       li.append(button);
       list.append(li);
@@ -859,7 +864,7 @@ export class ReviewView {
       if (this.path) pane.append(el('div', 'review-file-head path', this.path));
       const loading = inWorktree && !this.worktree?.preview && !this.worktree?.error;
       pane.append(el('div', 'empty', loading ? 'Loading the worktree’s changes…'
-        : this.path ? 'This file has no text diff in the current change set. It may have been reverted, omitted, or changed outside this session.' : 'Nothing to review yet.'));
+        : this.path ? 'No text diff available for this file.' : 'Nothing to review yet.'));
       return finish();
     }
     const head = el('div', 'review-file-head');
@@ -873,7 +878,7 @@ export class ReviewView {
     head.append(title);
     const controls = el('div', 'review-file-controls');
     const viewed = this.current.viewed;
-    const mark = this.textButton('Viewed', () => {
+    const mark = textButton('Viewed', () => {
       if (viewed.has(file.path)) viewed.delete(file.path);
       else viewed.set(file.path, file.edits);
       this.actions.rerender();
@@ -889,10 +894,7 @@ export class ReviewView {
       for (const direction of [-1, 1]) {
         const key = direction > 0 ? 'J' : 'K';
         const label = direction > 0 ? 'Next file' : 'Previous file';
-        const button = this.textButton(direction > 0 ? '›' : '‹', () => this.stepFile(direction));
-        button.title = label + ' (' + key + ')';
-        button.setAttribute('aria-label', label);
-        button.setAttribute('aria-keyshortcuts', key);
+        const button = navButton(direction > 0 ? '›' : '‹', label, key, () => this.stepFile(direction));
         if (direction > 0) nav.append(el('span', '', `${this.paths.indexOf(file.path) + 1} / ${this.paths.length}`));
         nav.append(button);
       }
@@ -902,7 +904,7 @@ export class ReviewView {
     if (this.wide?.matches) {
       const layout = el('div', 'segmented');
       for (const name of ['Unified', 'Split']) {
-        const button = this.textButton(name, () => {
+        const button = textButton(name, () => {
           this.split = name === 'Split';
           try { localStorage.setItem(LAYOUT, name.toLowerCase()); } catch { /* page only */ }
           this.actions.rerender();
@@ -1023,10 +1025,17 @@ export class ReviewView {
       const diff = renderEditPreview(last.file, last.itemKey, last.fileIndex, commentLine);
       diff.tabIndex = 0;
       diff.setAttribute('aria-label', 'Last edit to this file in the reply');
-      panel.append(compareEdits(reviewLocation(comment), comment.code, exchange.edits, commentLine), diff,
+      const location = reviewLocation(comment);
+      const accept = !exchange.newer && acceptFix(location, exchange.edits, () => this.decide(comment, true));
+      panel.append(compareEdits(location, comment.code, exchange.edits, commentLine, accept), diff,
         verificationPanel(exchange.verification));
     }
     return panel;
+  }
+
+  decide(comment, accept = false) {
+    this.focusTarget = 'comment:' + comment.id;
+    this.toggleResolved(this.sessionId, this.current.comments, comment, accept);
   }
 
   startReply(comment) {
@@ -1055,41 +1064,38 @@ export class ReviewView {
         box.append(el('div', 'meta', 'No diff recorded for this file in the reply.'));
       }
       if (exchange?.newer) {
-        actions.append(this.textButton('Edited again · View latest', () => this.jumpToEdit(this.editLabels.at(-1))));
+        actions.append(textButton('Edited again · View latest', () => this.jumpToEdit(this.editLabels.at(-1))));
       }
       if (state === 'incomplete' && this.actions.chat) {
-        actions.append(this.textButton('View run result', () => this.actions.chat(exchange.resultKey)));
+        actions.append(textButton('View run result', () => this.actions.chat(exchange.resultKey)));
       }
       if (exchange && this.actions.chat) {
-        actions.append(this.textButton('View in chat', () => this.actions.chat(exchange.key, comment.id)));
+        actions.append(textButton('View in chat', () => this.actions.chat(exchange.key, comment.id)));
       }
       if (!comment.resolved && !this.draftFor(comment)) {
-        actions.append(this.textButton('Reply', () => {
+        actions.append(textButton('Reply', () => {
           this.startReply(comment);
           this.actions.rerender();
         }));
       }
-      const toggle = this.textButton(comment.resolved ? 'Reopen' : 'Resolve', () => {
-        this.focusTarget = 'comment:' + comment.id;
-        this.toggleResolved(this.sessionId, this.current.comments, comment);
-      });
-      toggle.title = 'Only changes the review status in this browser';
+      const toggle = textButton(comment.resolved ? 'Reopen' : 'Resolve', () => this.decide(comment));
+      toggle.title = 'Only changes your local review status. Files stay unchanged.';
       actions.append(toggle);
     }
     if (comment.state === 'draft' && comment.intent !== 'note') {
-      const send = this.textButton(comment.intent === 'ask' ? 'Ask read-only' : 'Send now', () => this.send([comment]));
+      const send = textButton(comment.intent === 'ask' ? 'Ask read-only' : 'Send now', () => this.send([comment]));
       send.disabled = this.current.busy || this.locked || this.running;
       actions.append(send);
     }
     if (comment.state !== 'sent' && !this.current.busy) {
       if (!this.draftFor(comment)) {
-        actions.append(this.textButton('Edit', () => {
+        actions.append(textButton('Edit', () => {
           this.focusDraft({ ...comment });
           this.actions.rerender();
         }));
       }
       actions.append(
-        this.textButton('Delete', () => {
+        textButton('Delete', () => {
           this.current.comments = this.current.comments.filter((c) => c.id !== comment.id);
           this.persist();
           this.actions.rerender();
@@ -1154,16 +1160,16 @@ export class ReviewView {
       });
       intents.append(option);
     }
-    const cancel = this.textButton('Cancel', () => {
+    const cancel = textButton('Cancel', () => {
       this.current.drafts.delete(draft);
       this.focusTarget = draft.replyTo ? 'comment:' + draft.replyTo : `line:${draft.anchor}`;
       this.invalidate();
       this.actions.rerender();
     });
-    const add = el('button', 'button', draft.intent === 'note' ? 'Save note' : draft.id ? 'Save changes' : 'Add to review');
-    add.addEventListener('click', () => this.addComment(draft, false));
-    const now = el('button', 'button primary', draft.intent === 'ask' ? 'Ask read-only' : 'Send now');
-    now.addEventListener('click', () => this.addComment(draft, true));
+    const add = actionButton(draft.intent === 'note' ? 'Save note' : draft.id ? 'Save changes' : 'Add to review',
+      () => this.addComment(draft, false));
+    const now = actionButton(draft.intent === 'ask' ? 'Ask read-only' : 'Send now',
+      () => this.addComment(draft, true), 'button primary');
     update();
     row.append(intents, el('span', 'spacer'), cancel, add);
     if (draft.intent !== 'note') row.append(now);
@@ -1262,10 +1268,9 @@ export class ReviewView {
     }
     const row = el('div', 'land-actions');
     for (const [action, label] of /** @type {const} */ ([['merge', 'Merge'], ['keep', 'Keep branch'], ['discard', 'Discard']])) {
-      const button = el('button', `button${action === 'merge' ? ' primary' : ''}`, label);
+      const button = actionButton(label, () => this.land(action), action === 'merge' ? 'button primary' : 'button');
       button.disabled = this.locked || state[action].disabled;
       button.title = this.locked ? 'Changes unavailable in this session' : state[action].title;
-      button.addEventListener('click', () => this.land(action));
       row.append(button);
     }
     section.append(row);
@@ -1285,7 +1290,7 @@ export class ReviewView {
     for (const comment of entries.sort((a, b) => Number(!!a.resolved) - Number(!!b.resolved))) {
       const editing = this.current.drafts.has(comment);
       const li = el('li');
-      const button = el('button', 'comment-row');
+      const button = actionButton(undefined, () => this.showComment(comment), 'comment-row');
       const where = `${comment.path.split('/').pop()}${comment.line ? ':' + locationOf(comment) : ''} · ${comment.intent}`;
       const text = el('span', 'comment-text');
       const title = el('span', '', commentTitle(comment));
@@ -1294,7 +1299,6 @@ export class ReviewView {
       const state = this.commentState(comment);
       button.append(el('span', `dot ${state}`), text, el('span', 'state', editing ? 'unsaved' : this.stateLabel(comment, state)));
       if (this.selectedId === comment.id) button.setAttribute('aria-current', 'true');
-      button.addEventListener('click', () => this.showComment(comment));
       li.append(button);
       list.append(li);
     }
@@ -1326,11 +1330,7 @@ export class ReviewView {
     add('Changed files', String(report.changed_files?.length ?? 0));
     section.append(list, verificationPanel(verification));
     for (const caveat of report.caveats ?? []) section.append(el('p', 'caveat', caveat));
-    section.append(el('p', 'meta fine', "Built from bonsai's ledgers, not from the model's summary."));
+    section.append(el('p', 'meta fine', 'Based on recorded agent activity.'));
     return section;
-  }
-
-  textButton(label, onClick) {
-    return actionButton(label, onClick, 'link-button');
   }
 }

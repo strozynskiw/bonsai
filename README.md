@@ -457,10 +457,15 @@ retrying. A reply without a recorded diff gets a separate notice.
 After a completed review reply, expand **Review** below the run result
 in chat. Select a comment to jump to its original lines. **Diff recorded**
 means the agent edited that file during the reply. Expand **Compare** in
-chat to check the original lines against each recorded edit before choosing
-**Resolve**. Use **Reopen** to bring a comment back. Both actions update
-Review locally and leave the files untouched. Lists with more than three
-comments start collapsed.
+chat or Review to check the original lines against the edits to that file.
+Several comments can share a diff. Check each request separately.
+
+Choose **Accept fix** below the comparison when the change meets that
+request. This option requires a complete recorded diff with line changes
+and no later recorded edit to the file. **Resolve** closes a comment
+without accepting a fix. **Reopen** clears either decision. These actions
+only update your local review status. They leave files, Git and verification
+results unchanged.
 
 To ask about the **original lines**, choose **Reply** beside the open
 comment. The editor starts in **Ask** mode.

@@ -287,6 +287,7 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
   assert.ok(diff.includes('Original selection · calc.py:2-3'));
   assert.ok(diff.includes(sentFix.code));
   assert.ok(diff.includes('Diff truncated by the server'));
+  assert.ok(!labels(compare.all('button')).includes('Accept fix'), 'all edits must be available');
   assert.deepEqual(diff.filter(t => t?.startsWith('Edit ')), ['Edit 1 of 2 · calc.py','Edit 2 of 2 · calc.py']);
   assert.ok(diff.includes('−   return result') && diff.includes('+   return a + b'));
   const compared = compare.all('button');
@@ -351,6 +352,42 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
     [{...requestItem,requestId:'queued'},done],
     [requestItem,{kind:'user',text:'unrelated',key:'later'},done],
   ]) assert.equal(reviewChat(history).all('details').some(node => node.className === 'review-results'), false);
+
+  // Two requests can share the exact same file and recorded patch.
+  const fixes = [{...sentFix}, {...sentFix, id:'other', line:3, text:'Check operands'}];
+  const choices = reviewRequests(fixes, (c, accept) => {
+    c.resolved = !c.resolved;
+    c.accepted = c.resolved && accept;
+  });
+  const history = {items:[{...requestItem, text:composeMessage(fixes)}, next, done]};
+  const chat = new Element('div'), cards = new Map();
+  const draw = () => renderTranscript(chat, history, cards, null, null, choices);
+  draw();
+  const comparisons = chat.all('details').filter(n => n.className === 'compare-edits');
+  const accepts = () => chat.all('button').filter(n => n.textContent === 'Accept fix' && !n.hidden);
+  assert.equal(accepts().length, 0, 'inspect the comparison first');
+  for (const details of comparisons) {
+    details.open = true;
+    details.toggle();
+  }
+  assert.equal(accepts().length, 2);
+  accepts()[0].click();
+  draw();
+  assert.ok(labels(chat.all('span')).includes('Accepted'));
+  assert.equal(accepts().length, 1);
+  assert.ok(fixes[0].accepted && !fixes[1].resolved);
+  assert.equal(document.activeElement.textContent, 'Reopen');
+  assert.ok(document.activeElement.scrolled, 'return to the decision after a tall comparison');
+  document.activeElement.click();
+  draw();
+  assert.equal(accepts().length, 2);
+  assert.ok(!fixes[0].accepted);
+  history.items.push(later);
+  draw();
+  assert.equal(accepts().length, 0, 'newer edits invalidate acceptance in both open comparisons');
+  history.items = history.items.slice(0, -1);
+  draw();
+  assert.equal(accepts().length, 2);
 }
 const edit = render({kind:'tool', name:'write', status:'succeeded', diff:{path:'calc.py',hunks:[],additional_files:[{path:'other',hunks:[]}]}});
 assert.deepEqual(edit.all('button').map(b => b.dataset.reviewTarget), ['edit:one:0','edit:one:1']);
