@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
@@ -57,6 +56,8 @@ enum TaskRunIntent {
     ContinueActive,
     RetryLatest,
 }
+
+mod agent_run;
 
 struct ActiveTask {
     started_at: Instant,
@@ -405,7 +406,6 @@ impl TaskController {
         }
 
         let cancellation = RunCancellation::split();
-        let run_cancellation = cancellation.clone();
         let (queue_sender, queue_receiver) = mpsc::unbounded_channel();
         for message in queued_messages {
             queue_sender
@@ -417,386 +417,22 @@ impl TaskController {
                     )
                 })?;
         }
-        let sender = self.sender.clone();
-        let max_run_duration = self.max_run_duration;
-        let session_runtime_budget = self.session_runtime_budget.clone();
-        let persona_model_deps = self.persona_model_deps.clone();
-        let persona_for_model = agent_persona.clone();
         let active_task_run_id = Arc::new(tokio::sync::Mutex::new(None));
-        let spawned_task_run_id = active_task_run_id.clone();
-        let _ = sender.send(RuntimeEvent::AgentStarted);
-        let handle = tokio::spawn(async move {
-            // Every run starts under the model its persona selected: the
-            // per-mode `/model` entry (Coding/Planning) or a custom agent's
-            // `model:`. Applied here — the single choke point for all agent
-            // dispatch paths (submit, queued, retry, implement, phases,
-            // continuations) — before the run future takes the agent lock.
-            if let Some(deps) = &persona_model_deps
-                && let Some(selection) = apply_persona_model(deps, &persona_for_model).await
-            {
-                let _ = sender.send(RuntimeEvent::PersonaModelApplied(Box::new(selection)));
-            }
-            let session_timing = match begin_session_timing(session_runtime_budget.as_ref()).await {
-                Ok(timing) => timing,
-                Err(err) => {
-                    let _ = sender.send(RuntimeEvent::AgentFinished(Err(UiError::new(
-                        "Persistence failed",
-                        format!("{err:#}"),
-                    ))));
-                    return;
-                }
-            };
-            let explicit_goal = match completion.as_ref() {
-                Some(context) => context.agent.lock().await.goal.active_run_lease().await,
-                None => None,
-            };
-            let task_run_intent = explicit_goal.as_ref().map_or(task_run_intent, |goal| {
-                TaskRunIntent::ExplicitGoal {
-                    id: goal.record.id.clone(),
-                    objective: goal.record.objective.clone(),
-                }
-            });
-            let task_run_id = match begin_task_run(
-                session_runtime_budget.as_ref(),
-                session_timing.map(|timing| timing.session_id),
-                task_run_intent,
-            )
-            .await
-            {
-                Ok(task_run_id) => task_run_id,
-                Err(err) => {
-                    let _ = finish_session_timing(
-                        session_runtime_budget.as_ref(),
-                        session_timing.map(|timing| timing.session_id),
-                    )
-                    .await;
-                    block_goal_after_failure(
-                        completion.as_ref(),
-                        explicit_goal.as_ref(),
-                        "Could not start the task.",
-                    )
-                    .await;
-                    let _ = sender.send(RuntimeEvent::AgentFinished(Err(UiError::new(
-                        "Persistence failed",
-                        format!("{err:#}"),
-                    ))));
-                    return;
-                }
-            };
-            *spawned_task_run_id.lock().await = task_run_id;
-            // Re-anchor the run clock before the run future takes the agent lock:
-            // one agent serves every task run of the session, so a run must not
-            // inherit the previous run's intervals — and because a checkpoint is
-            // the only thing that consumes them, a session that never re-anchored
-            // would keep them for the whole process lifetime.
-            // The session budget rides on the same restored state as the other
-            // session counters: a resumed session must enforce the remainder, not
-            // the full limit, and a later run in this process must not restart a
-            // cumulative reading at zero.
-            if let Some(context) = completion.as_ref() {
-                let mut agent = context.agent.lock().await;
-                if let Some(timing) = session_timing {
-                    agent.restore_session_time(timing.active_compute_ms, timing.active_run_ms);
-                }
-                agent.begin_timing_run();
-                agent.defer_goal_finalization = explicit_goal.is_some();
-            }
-            let completion_baseline = match completion.as_ref() {
-                Some(context) => {
-                    context.sink.begin_completion_run();
-                    Some(
-                        capture_completion_baseline(
-                            context,
-                            session_runtime_budget.as_ref(),
-                            session_timing.map(|timing| timing.session_id),
-                        )
-                        .await,
-                    )
-                }
-                None => None,
-            };
-            let selected_timeout = crate::run_budget::select_budget_timeout(
-                max_run_duration,
-                session_runtime_budget
-                    .as_ref()
-                    .and_then(|runtime| runtime.max_active_duration),
-                session_timing.map_or(0, |timing| timing.active_run_ms),
-                session_runtime_budget
-                    .as_ref()
-                    .map_or_else(session_timing_policy, |runtime| runtime.timing_policy),
-            );
-            let preflight_exhaustion = selected_timeout
-                .filter(|(duration, _)| duration.is_zero())
-                .map(|(_, exhaustion)| exhaustion);
-            let run_time_exhausted = Arc::new(AtomicBool::new(false));
-            let timeout_task = selected_timeout
-                .filter(|(duration, _)| !duration.is_zero())
-                .map(|(duration, _)| {
-                    let timeout_cancellation = run_cancellation.clone();
-                    let run_time_exhausted = run_time_exhausted.clone();
-                    tokio::spawn(async move {
-                        tokio::time::sleep(duration).await;
-                        run_time_exhausted.store(true, Ordering::Release);
-                        timeout_cancellation.cancel_all();
-                    })
-                });
-            let result = if preflight_exhaustion.is_some() {
-                None
-            } else {
-                Some(run(run_cancellation, queue_receiver).await)
-            };
-            if let Some(context) = completion.as_ref() {
-                context.agent.lock().await.defer_goal_finalization = false;
-            }
-            if let Some(timeout_task) = timeout_task {
-                timeout_task.abort();
-            }
-            let final_active_run_ms = match finish_session_timing(
-                session_runtime_budget.as_ref(),
-                session_timing.map(|timing| timing.session_id),
-            )
-            .await
-            {
-                Ok(active_run_ms) => active_run_ms,
-                Err(err) => {
-                    finish_task_after_persistence_failure(
-                        session_runtime_budget.as_ref(),
-                        task_run_id,
-                        &err,
-                    )
-                    .await;
-                    block_goal_after_failure(
-                        completion.as_ref(),
-                        explicit_goal.as_ref(),
-                        "Session timing could not be persisted.",
-                    )
-                    .await;
-                    let _ = sender.send(RuntimeEvent::AgentFinished(Err(UiError::new(
-                        "Persistence failed",
-                        format!("{err:#}"),
-                    ))));
-                    return;
-                }
-            };
-            let timeout_exhaustion = selected_timeout.map(|(_, exhaustion)| {
-                crate::run_budget::refresh_session_time_exhaustion(exhaustion, final_active_run_ms)
-            });
-            if let Err(err) = attach_task_episode(
-                session_runtime_budget.as_ref(),
-                task_run_id,
-                completion.as_ref(),
-            )
-            .await
-            {
-                tracing::warn!(error = %format!("{err:#}"), "failed to attach task episode");
-            }
-            let mut outcome = if let Some(exhaustion) = preflight_exhaustion {
-                crate::tui::event::AgentRunOutcome::BudgetExhausted(
-                    crate::run_budget::refresh_session_time_exhaustion(
-                        exhaustion,
-                        final_active_run_ms,
-                    ),
-                )
-            } else if run_time_exhausted.load(Ordering::Acquire) {
-                crate::tui::event::AgentRunOutcome::BudgetExhausted(timeout_exhaustion.unwrap_or(
-                    crate::run_budget::RunBudgetExhaustion::RunTime {
-                        limit_seconds:
-                            max_run_duration.map_or(1, |duration| duration.as_secs().max(1)),
-                    },
-                ))
-            } else {
-                let Some(result) = result else {
-                    let detail = "Agent run did not produce a result.";
-                    // A run that fails before reaching its own checkpoint still
-                    // has to account for the intervals it opened: the next
-                    // dispatch re-anchors the ledger and clears them, so an
-                    // unrecorded failure loses them instead of deferring them.
-                    persist_task_timing(
-                        session_runtime_budget.as_ref(),
-                        completion.as_ref(),
-                        task_run_id,
-                    )
-                    .await;
-                    if let Err(err) = finish_task_run(
-                        session_runtime_budget.as_ref(),
-                        task_run_id,
-                        TaskOutcome::Failed,
-                        Some(TaskTerminalReason::new(
-                            TaskTerminalReasonCode::ExecutionFailure,
-                            detail,
-                        )),
-                    )
-                    .await
-                    {
-                        tracing::warn!(error = %format!("{err:#}"), "failed to persist missing agent result");
-                    }
-                    block_goal_after_failure(completion.as_ref(), explicit_goal.as_ref(), detail)
-                        .await;
-                    let _ = sender.send(RuntimeEvent::AgentFinished(Err(UiError::new(
-                        "Agent failed",
-                        detail,
-                    ))));
-                    return;
-                };
-                match result {
-                    Ok(AgentRunResult::Completed(_)) => {
-                        crate::tui::event::AgentRunOutcome::Completed
-                    }
-                    Ok(AgentRunResult::Incomplete { failure, .. }) => {
-                        crate::tui::event::AgentRunOutcome::Incomplete(failure)
-                    }
-                    Ok(AgentRunResult::Interrupted(_)) => {
-                        crate::tui::event::AgentRunOutcome::Interrupted
-                    }
-                    Ok(AgentRunResult::Waiting(reason)) => {
-                        crate::tui::event::AgentRunOutcome::Waiting(reason)
-                    }
-                    Err(err) => {
-                        let Some(exhaustion) = err
-                            .downcast_ref::<crate::run_budget::RunBudgetExhaustion>()
-                            .copied()
-                        else {
-                            let detail = crate::provider::agent_failure_detail(&err);
-                            let reason_code = if err
-                                .downcast_ref::<crate::provider::ProviderFailure>()
-                                .is_some()
-                            {
-                                TaskTerminalReasonCode::ProviderFailure
-                            } else {
-                                TaskTerminalReasonCode::ExecutionFailure
-                            };
-                            // Same reason as the missing-result branch above:
-                            // a failed provider call is still a terminal run,
-                            // and its recorded intervals must land before the
-                            // task row does.
-                            persist_task_timing(
-                                session_runtime_budget.as_ref(),
-                                completion.as_ref(),
-                                task_run_id,
-                            )
-                            .await;
-                            if let Err(persist_err) = finish_task_run(
-                                session_runtime_budget.as_ref(),
-                                task_run_id,
-                                TaskOutcome::Failed,
-                                Some(TaskTerminalReason::new(reason_code, &detail)),
-                            )
-                            .await
-                            {
-                                tracing::warn!(
-                                    error = %format!("{persist_err:#}"),
-                                    "failed to persist agent task failure"
-                                );
-                            }
-                            block_goal_after_failure(
-                                completion.as_ref(),
-                                explicit_goal.as_ref(),
-                                &detail,
-                            )
-                            .await;
-                            let _ = sender.send(RuntimeEvent::AgentFinished(Err(UiError::new(
-                                "Agent failed",
-                                detail,
-                            ))));
-                            return;
-                        };
-                        crate::tui::event::AgentRunOutcome::BudgetExhausted(exhaustion)
-                    }
-                }
-            };
-            let mut completion_report = None;
-            if let (Some(context), Some(baseline)) = (completion.as_ref(), completion_baseline)
-                && let Some(report) = build_completion_report(
-                    context,
-                    baseline,
-                    &outcome,
-                    session_runtime_budget.as_ref(),
-                    session_timing.map(|timing| timing.session_id),
-                    final_active_run_ms,
-                )
-                .await
-            {
-                apply_completion_report_status(&mut outcome, report.status);
-                completion_report = Some(report);
-            }
-            persist_task_timing(
-                session_runtime_budget.as_ref(),
-                completion.as_ref(),
-                task_run_id,
-            )
-            .await;
-            if let Err(err) = finish_task_for_outcome(
-                session_runtime_budget.as_ref(),
-                task_run_id,
-                &outcome,
-                completion_report.as_ref(),
-            )
-            .await
-            {
-                block_goal_after_failure(
-                    completion.as_ref(),
-                    explicit_goal.as_ref(),
-                    "Task outcome could not be persisted.",
-                )
-                .await;
-                let _ = sender.send(RuntimeEvent::AgentFinished(Err(UiError::new(
-                    "Persistence failed",
-                    format!("{err:#}"),
-                ))));
-                return;
-            }
-            if let (Some(goal), Some(context), Some(report)) = (
-                explicit_goal.as_ref(),
-                completion.as_ref(),
-                completion_report.as_ref(),
-            ) {
-                let exhaustion = match &outcome {
-                    crate::tui::event::AgentRunOutcome::BudgetExhausted(reason) => Some(*reason),
-                    _ => None,
-                };
-                let (state, reason) = crate::goal::terminal_from_completion_guarded(
-                    report.status,
-                    exhaustion,
-                    report.completion_guard.as_ref(),
-                );
-                let service = context.agent.lock().await.goal.clone();
-                if let Err(error) = service
-                    .transition_for_run(goal, state, reason.as_deref())
-                    .await
-                {
-                    let _ = sender.send(RuntimeEvent::AgentFinished(Err(UiError::new(
-                        "Goal persistence failed",
-                        format!("{error:#}"),
-                    ))));
-                    return;
-                }
-            }
-            if let Some(report) = completion_report {
-                if let (Some(runtime), Some(timing)) =
-                    (session_runtime_budget.as_ref(), session_timing)
-                {
-                    let reason = match &outcome {
-                        crate::tui::event::AgentRunOutcome::BudgetExhausted(reason) => {
-                            Some(*reason)
-                        }
-                        _ => None,
-                    };
-                    if let Err(error) = runtime
-                        .storage
-                        .mark_session_termination(
-                            timing.session_id,
-                            report.status.session_status(),
-                            reason,
-                        )
-                        .await
-                    {
-                        tracing::warn!(%error, "failed to persist completion report status");
-                    }
-                }
-                let _ = sender.send(RuntimeEvent::CompletionReport(Box::new(report)));
-            }
-            let _ = sender.send(RuntimeEvent::AgentFinished(Ok(outcome)));
-        });
+        let job = agent_run::AgentRunJob {
+            sender: self.sender.clone(),
+            max_run_duration: self.max_run_duration,
+            budget: self.session_runtime_budget.clone(),
+            persona_model_deps: self.persona_model_deps.clone(),
+            persona: agent_persona.clone(),
+            intent: task_run_intent,
+            completion,
+            task_run_id: active_task_run_id.clone(),
+            cancellation: cancellation.clone(),
+            queue: queue_receiver,
+            run,
+        };
+        let _ = self.sender.send(RuntimeEvent::AgentStarted);
+        let handle = tokio::spawn(job.run_to_end());
 
         self.active = Some(ActiveTask {
             started_at: Instant::now(),
@@ -2193,6 +1829,7 @@ fn perf_report_title(input: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[tokio::test]
     async fn live_goal_timer_distinguishes_pending_identity_from_inactive_run() {
