@@ -412,6 +412,15 @@ for a batch with fixes. If the agent edits the same file again, use
 **Open diff** on the new edit to jump to that revision. Isolated worktrees
 show the combined changes against their starting point.
 
+While the agent works, Review shows progress on the comments sent in
+that run. **View approval** or **View question** takes you to the waiting
+prompt in chat. You still decide how to answer. Use **Add to review** to
+save more comments and send them once the agent is idle.
+
+If a run stops early, the comment stays open. Choose **View run result**
+to see what happened in chat. Check any edits already made before
+retrying. A reply without a recorded diff gets a separate notice.
+
 After a completed review reply, expand **Review** below the run result
 in chat. Select a comment to jump to its original lines. **Diff recorded**
 means the agent produced a diff for that file during the reply. Check the

@@ -84,7 +84,7 @@ export function uniqueReviewRequests(items, requests) {
 
 // Only link an uninterrupted, completed exchange. Queued steering
 // messages can appear in another turn, and an edit is never acceptance.
-export function completedReviewTurns(items, unique, onRequest) {
+export function completedReviewTurns(items, unique, onRequest, onIncomplete) {
   const turns = new Map();
   if (!unique.size) return turns;
   let turn = null;
@@ -102,12 +102,15 @@ export function completedReviewTurns(items, unique, onRequest) {
       });
     } else if (turn && item.kind === 'assistant') {
       turn.reply = item.streaming ? null : item.text?.length > 1200 ? item.text.slice(0, 1200) + '…' : item.text;
-    } else if (item.kind === 'error' || item.kind === 'retried') {
+    } else if (turn && item.kind === 'error') {
+      // The failure report may follow the error. Never publish partial text.
+      turn.error = true;
+    } else if (item.kind === 'retried') {
       turn = null;
     } else if (turn && item.kind === 'completion') {
       if (item.report?.status === 'completed') {
-        turns.set(item, turn);
-      }
+        if (!turn.error) turns.set(item, turn);
+      } else onIncomplete?.(item, turn.batch);
       turn = null;
     }
   }

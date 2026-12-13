@@ -5,7 +5,7 @@ import { completedReviewTurns, editFiles, el, renderEditPreview, reportVerificat
 import { renderMarkdown } from './markdown.js';
 
 /** @typedef {'ask'|'fix'|'note'} Intent */
-/** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number, batch?: string, readOnly?: boolean, scoped?: boolean, resolved?: boolean, replyTo?: string}} Comment */
+/** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number, batch?: string, runId?: string, readOnly?: boolean, scoped?: boolean, resolved?: boolean, replyTo?: string}} Comment */
 /** @typedef {{location: string, code: string, text: string}} ReviewQuestion */
 
 const LAYOUT = 'bonsai.review.layout';
@@ -59,7 +59,14 @@ function locationOf(comment) {
 
 const INTENTS = /** @type {const} */ (['ask', 'fix', 'note']);
 const INTENT_LABEL = { ask: 'Ask', fix: 'Fix', note: 'Note' };
-const STATE_LABEL = { draft: 'draft', sent: 'sent', replied: 'replied', note: 'note to self', resolved: 'resolved' };
+const STATE_LABEL = {
+  draft: 'draft', sent: 'sent', replied: 'replied', note: 'note to self', resolved: 'resolved',
+  working: 'working', waiting: 'needs you', stopping: 'stopping', empty: 'no reply',
+};
+const INCOMPLETE = new Map([
+  ['failed', 'failed'], ['interrupted', 'stopped'], ['budget_exhausted', 'budget reached'],
+  ['blocked', 'blocked'], ['unverified', 'unverified'],
+]);
 
 /**
  * Files this session changed, in first-touched order, with every edit's
@@ -160,6 +167,11 @@ export function reviewExchanges(items, requests) {
   const exchanges = new Map();
   const turns = completedReviewTurns(items, uniqueReviewRequests(items, requests), (item, batch) => {
     for (const c of batch) exchanges.set(c.id, { key: item.key });
+  }, (item, batch) => {
+    const outcome = INCOMPLETE.get(item.report?.status);
+    if (outcome) for (const c of batch) {
+      Object.assign(exchanges.get(c.id), { outcome, resultKey: item.key });
+    }
   });
   for (const [item, turn] of turns) {
     const verification = {
@@ -281,13 +293,12 @@ function saveComments(sessionId, comments) {
 }
 
 /**
- * Owns the Review section. `send(text)` posts one follow-up message and
- * rejects with the API error when the agent cannot take it.
+ * Owns the Review section. A successful send returns the run receipt.
  */
 export class ReviewView {
   /**
    * @param {HTMLElement} root
-   * @param {{send: (id: number, request: {questions: ReviewQuestion[]} | {comments: {path:string, range:string, code:string, text:string, intent:Intent}[]}) => Promise<void>, handoff: (comments: Comment[], id: number) => Promise<boolean>, preview: (id: number) => Promise<any>, land: (id: number, action: 'merge'|'keep'|'discard') => Promise<void>, close: () => void, rerender: () => void}} actions
+   * @param {{send: (id: number, request: {questions: ReviewQuestion[]} | {comments: {path:string, range:string, code:string, text:string, intent:Intent}[]}) => Promise<{run_id:string}>, openWaiting?: (id:number, target:{run_id:string, request_id:number}) => void, chat?: (key:string, commentId?:string) => void, handoff: (comments: Comment[], id: number) => Promise<boolean>, preview: (id: number) => Promise<any>, land: (id: number, action: 'merge'|'keep'|'discard') => Promise<void>, close: () => void, rerender: () => void}} actions
    */
   constructor(root, actions) {
     this.root = root;
@@ -373,6 +384,12 @@ export class ReviewView {
       }
     }
     this.exchanges = reviewExchanges(session.items, this.requests(session.id));
+    // Live activity must belong to the run acknowledged for this batch.
+    // A later chat turn or a different agent cannot make it look active.
+    this.running = session.state === 'running';
+    this.activeRun = this.running ? session.runId : null;
+    this.prompt = this.activeRun && !session.stopping ? session.pending?.[0] : null;
+    this.progress = session.stopping ? 'stopping' : this.prompt ? 'waiting' : 'working';
     this.path = selectReviewPath(files, this.path, this.explicitPath);
     const report = [...session.items].reverse().find((item) => item.kind === 'completion')?.report ?? null;
     const idle = !!summary && !summary.working && !(summary.pending_interactions > 0);
@@ -381,7 +398,8 @@ export class ReviewView {
       [...files.values()].map((f) => [f.path, f.edits.map((e) => e.key), f.added, f.removed]),
       report,
       this.current.comments,
-      [...this.exchanges].map(([id, e]) => [id, e.key, e.reply, e.edits?.map(edit => edit.key), e.verification]),
+      [...this.exchanges].map(([id, e]) => [id, e.key, e.reply, e.edits?.map(edit => edit.key), e.verification, e.outcome, e.resultKey]),
+      this.running, this.activeRun, this.progress, this.prompt?.kind, this.prompt?.request_id,
       this.path,
       [...viewed.keys()],
       this.current.error,
@@ -525,7 +543,15 @@ export class ReviewView {
     if (comment.state !== 'sent') return comment.state;
     if (comment.resolved) return 'resolved';
     const exchange = this.exchanges.get(comment.id);
-    return exchange?.reply || exchange?.edits ? 'replied' : 'sent';
+    if (exchange?.outcome) return 'incomplete';
+    if (exchange?.verification) return exchange.reply || exchange.edits ? 'replied' : 'empty';
+    return this.activeRun && this.activeRun === comment.runId ? this.progress : 'sent';
+  }
+
+  stateLabel(comment, state) {
+    if (state === 'incomplete') return this.exchanges.get(comment.id).outcome;
+    if (state === 'working') return comment.intent === 'fix' ? 'fixing…' : 'answering…';
+    return STATE_LABEL[state];
   }
 
   showComment(comment) {
@@ -598,11 +624,17 @@ export class ReviewView {
     const back = el('button', 'link-button', `← ${title}`);
     back.type = 'button';
     back.addEventListener('click', () => this.actions.close());
-    const counts = { draft: 0, sent: 0, replied: 0, note: 0, resolved: 0 };
+    const counts = { draft: 0, sent: 0, replied: 0, note: 0, resolved: 0,
+      working: 0, waiting: 0, stopping: 0, incomplete: 0, empty: 0 };
     for (const c of this.current.comments) counts[this.commentState(c)] += 1;
     const summary = [
       `${this.current.comments.length} comment${this.current.comments.length === 1 ? '' : 's'}`,
       counts.sent && `${counts.sent} sent`,
+      counts.working && `${counts.working} in progress`,
+      counts.waiting && `${counts.waiting} waiting`,
+      counts.stopping && `${counts.stopping} stopping`,
+      counts.incomplete && `${counts.incomplete} incomplete`,
+      counts.empty && `${counts.empty} without a reply`,
       counts.replied && `${counts.replied} with ${counts.replied === 1 ? 'a reply' : 'replies'}`,
       counts.draft && `${counts.draft} draft${counts.draft === 1 ? '' : 's'}`,
       counts.note && `${counts.note} note${counts.note === 1 ? '' : 's'}`,
@@ -613,6 +645,15 @@ export class ReviewView {
     heading.dataset.reviewFocus = 'heading';
     back.dataset.reviewFocus = 'back';
     head.append(back, heading, el('span', 'meta', summary.join(' · ')), el('span', 'spacer'));
+    if (this.prompt && this.actions.openWaiting && !this.locked) {
+      const target = { run_id: this.activeRun, request_id: this.prompt.request_id };
+      const id = this.sessionId;
+      const label = this.prompt.kind === 'question' ? 'View question' : 'View approval';
+      const button = this.textButton(label, () => this.actions.openWaiting(id, target));
+      button.className = 'button review-waiting';
+      button.dataset.reviewFocus = 'waiting';
+      head.append(button);
+    }
     const requests = this.current.comments.filter(c => c.state === 'sent' && !c.resolved);
     if (requests.length) head.append(this.requestNav(requests));
     head.append(this.historyButtons());
@@ -629,7 +670,7 @@ export class ReviewView {
         `Send ${pending.length} open comment${pending.length === 1 ? '' : 's'}`);
       send.type = 'button';
       if (!allAsk) send.title = 'Only files marked Fix can be edited in this reply';
-      send.disabled = this.current.busy || this.locked;
+      send.disabled = this.current.busy || this.locked || this.running;
       send.addEventListener('click', () => this.send(pending));
       const handoff = el('button', 'button', 'New coding agent');
       handoff.type = 'button';
@@ -648,6 +689,7 @@ export class ReviewView {
       }
       actions.append(send);
       head.append(actions);
+      if (this.running) head.append(el('span', 'review-hint', 'Saved as drafts. Send when the agent is idle.'));
     }
     const panels = el('div', 'review-panels');
     for (const [name, label] of [['files', 'Files'], ['diff', 'Diff'], ['side', inWorktree ? 'Comments & merge' : 'Comments & report']]) {
@@ -955,13 +997,19 @@ export class ReviewView {
     box.dataset.reviewFocus = `comment:${comment.id}`;
     if (this.selectedId === comment.id) box.dataset.selected = 'true';
     const head = el('div', 'thread-head');
-    head.append(el('span', '', comment.replyTo ? 'You · Reply' : 'You'), el('span', 'chip', INTENT_LABEL[comment.intent].toLowerCase()), el('span', 'spacer'), el('span', `state ${state}`, STATE_LABEL[state]));
+    head.append(el('span', '', comment.replyTo ? 'You · Reply' : 'You'), el('span', 'chip', INTENT_LABEL[comment.intent].toLowerCase()), el('span', 'spacer'), el('span', `state ${state}`, this.stateLabel(comment, state)));
     if (comment.end || comment.removed) head.append(el('span', '', locationOf(comment)));
     box.append(head, el('div', 'thread-body', comment.text));
     const actions = el('div', 'thread-actions');
     if (comment.state === 'sent') {
       const exchange = this.exchanges.get(comment.id);
       if (state === 'replied') box.append(this.exchangePanel(exchange, comment));
+      if (state === 'replied' && comment.intent === 'fix' && !exchange.edits) {
+        box.append(el('div', 'meta', 'No diff recorded for this file in the reply.'));
+      }
+      if (state === 'incomplete' && this.actions.chat) {
+        actions.append(this.textButton('View run result', () => this.actions.chat(exchange.resultKey)));
+      }
       if (exchange && this.actions.chat) {
         actions.append(this.textButton('View in chat', () => this.actions.chat(exchange.key, comment.id)));
       }
@@ -984,7 +1032,7 @@ export class ReviewView {
     }
     if (comment.state === 'draft' && comment.intent !== 'note') {
       const send = this.textButton(comment.intent === 'ask' ? 'Ask read-only' : 'Send now', () => this.send([comment]));
-      send.disabled = this.current.busy || this.locked;
+      send.disabled = this.current.busy || this.locked || this.running;
       actions.append(send);
     }
     if (comment.state !== 'sent' && !this.current.busy) {
@@ -1038,7 +1086,7 @@ export class ReviewView {
     const update = () => {
       draft.text = text.value;
       add.disabled = !draft.text.trim();
-      now.disabled = add.disabled || draft.intent === 'note' || this.current.busy || this.locked;
+      now.disabled = add.disabled || draft.intent === 'note' || this.current.busy || this.locked || this.running;
     };
     text.addEventListener('input', update);
     const row = el('div', 'composer-row');
@@ -1074,7 +1122,8 @@ export class ReviewView {
     row.append(intents, el('span', 'spacer'), cancel, add);
     if (draft.intent !== 'note') row.append(now);
     box.append(text, row);
-    if (draft.intent === 'fix') box.append(el('div', 'meta fine', 'Send now allows edits to this file only.'));
+    if (this.running && draft.intent !== 'note') box.append(el('div', 'meta fine', 'Add to review now and send when the agent is idle.'));
+    else if (draft.intent === 'fix') box.append(el('div', 'meta fine', 'Send now allows edits to this file only.'));
     text.addEventListener('keydown', (e) => {
       if (e.isComposing) return;
       if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
@@ -1114,7 +1163,7 @@ export class ReviewView {
   async send(comments, handoff = false) {
     const review = this.current;
     const open = new Set(this.openComments());
-    if (!comments.length || this.locked || review.busy || !comments.every(c => open.has(c))) return;
+    if (!comments.length || this.locked || review.busy || (!handoff && this.running) || !comments.every(c => open.has(c))) return;
     review.busy = true;
     review.error = '';
     this.invalidate();
@@ -1123,21 +1172,22 @@ export class ReviewView {
     const sessionId = this.sessionId;
     const ids = new Set(comments.map((c) => c.id));
     const questions = !handoff && comments.every(c => c.intent === 'ask') ? comments.map(questionFor) : undefined;
-    const sent = () => {
+    const sent = (receipt = undefined) => {
+      const runId = typeof receipt?.run_id === 'string' ? receipt.run_id : undefined;
       review.comments = review.comments.map(c => ids.has(c.id)
-        ? { ...c, state: 'sent', readOnly: !!questions, scoped: !handoff && !questions, batch: handoff ? undefined : comments[0].id } : c);
+        ? { ...c, state: 'sent', runId, readOnly: !!questions, scoped: !handoff && !questions, batch: handoff ? undefined : comments[0].id } : c);
       saveComments(sessionId, review.comments);
     };
     try {
       if (handoff) {
         if (await this.actions.handoff(comments, sessionId)) sent();
       } else {
-        await this.actions.send(sessionId, questions ? { questions } : {
+        const receipt = await this.actions.send(sessionId, questions ? { questions } : {
           comments: comments.map(c => ({
             path: c.path, range: c.line ? locationOf(c) : '', intent: c.intent, code: c.code, text: c.text,
           })),
         });
-        sent();
+        sent(receipt);
       }
     } catch (e) {
       review.error = e.code === 'message_conflict'
@@ -1195,7 +1245,7 @@ export class ReviewView {
       const text = el('span', 'comment-text');
       text.append(el('span', '', editing ? 'Continue editing' : comment.text.split('\n')[0]), el('span', 'where', where));
       const state = this.commentState(comment);
-      button.append(el('span', `dot ${state}`), text, el('span', 'state', editing ? 'unsaved' : STATE_LABEL[state]));
+      button.append(el('span', `dot ${state}`), text, el('span', 'state', editing ? 'unsaved' : this.stateLabel(comment, state)));
       if (this.selectedId === comment.id) button.setAttribute('aria-current', 'true');
       button.addEventListener('click', () => this.showComment(comment));
       li.append(button);

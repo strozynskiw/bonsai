@@ -158,11 +158,14 @@ const sent = [];
 const state = { session, sessions: [], api: { fixReview: async (id, comments) => {
   assert.deepEqual(comments, [{intent:'fix',path:'a',range:'1',code:'one',text:'Follow up'}]);
   sent.push(id);
+  return {run_id:'review-8'};
 } } };
 const dom = { review: root, plan: new Element(), library: new Element(), planSection: new Element() };
 let resume;
 globalThis.matchMedia = () => new EventTarget();
+const waiting = [];
 const views = createSessionViews({
+  openWaiting: (id, target) => waiting.push({id, target}),
   state, dom, goHome() {},
   schedule: () => views.render(state.session, null, false),
   chat: { rewindBlocked: () => false, ensureLive: () => new Promise(resolve => { resume = resolve; }),
@@ -188,6 +191,7 @@ assert.equal(loadComments(8)[0].state, 'sent');
 assert.equal(state.reviewing, false);
 assert.equal(state.followTail, true);
 const sentComment = loadComments(8)[0];
+assert.equal(sentComment.runId, 'review-8');
 const request = views.reviewRequests(8).get(composeMessage([sentComment]));
 assert.equal(request[0].scoped, true);
 assert.equal(composeMessage([sentComment]), 'Review fixes for ["a"]\n\n1. Fix — a:1\nFollow up\none');
@@ -199,6 +203,51 @@ assert.ok(!loadComments(8)[0].resolved, 'an inactive chat cannot resolve a comme
 views.openReview('a', {dataset:{reviewTarget:'comment:' + sentComment.id}});
 assert.equal(document.activeElement.dataset.reviewFocus, 'comment:' + sentComment.id);
 assert.ok(find('1 comment · 1 sent'));
+session.state = 'running';
+session.runId = 'other-run';
+views.render(session, null, false);
+assert.ok(find('1 comment · 1 sent'), 'a later run never owns a previous request');
+session.runId = 'review-8';
+views.render(session, null, false);
+assert.ok(find('fixing…'));
+assert.ok(find('1 comment · 1 in progress'));
+line('one').input('Follow up after the run');
+assert.equal(find('Send now').disabled, true);
+assert.equal(find('Add to review').disabled, false);
+session.pending = [{kind:'permission',request_id:27}];
+views.render(session, null, false);
+assert.equal(document.activeElement.value, 'Follow up after the run');
+assert.ok(find('needs you'));
+click('Cancel');
+click('View approval');
+assert.deepEqual(waiting, [{id:8,target:{run_id:'review-8',request_id:27}}]);
+session.pending = [{kind:'question',request_id:28}];
+views.render(session, null, false);
+assert.ok(!find('View approval'));
+click('View question');
+assert.deepEqual(waiting[1], {id:8,target:{run_id:'review-8',request_id:28}});
+session.stopping = true;
+views.render(session, null, false);
+assert.ok(find('stopping'));
+assert.ok(!find('View question'));
+session.pending = [];
+session.stopping = false;
+session.state = 'idle';
+const aborted = [...items, {kind:'user',key:'asked',text:composeMessage([sentComment])},
+  {kind:'assistant',key:'partial',text:'Partial output'}];
+session.items = [...aborted, {kind:'completion',key:'aborted',report:{status:'interrupted'}}];
+views.render(session, null, false);
+assert.ok(find('stopped'));
+assert.ok(find('View run result'));
+assert.ok(!find('Partial output'));
+assert.ok(find('1 unresolved'));
+session.items = [...aborted, {kind:'completion',key:'reply',report:{status:'completed'}}];
+views.render(session, null, false);
+assert.ok(!find('View run result'));
+assert.ok(find('No diff recorded for this file in the reply.'));
+session.items = [ ...aborted.slice(0,-1), {kind:'completion',key:'reply',report:{status:'completed'}} ];
+views.render(session, null, false);
+assert.ok(find('no reply'));
 session.items = [...items,
   {kind:'user', key:'request', text:composeMessage([sentComment])},
   {kind:'tool', key:'initial', diff:{...file('a', 'first pass'), truncated:true}},
@@ -300,6 +349,7 @@ const asked = [];
 state.api.askReview = async (id, questions) => {
   asked.push({id, questions});
   if (asked.length === 1) throw {code:'message_conflict'};
+  return {run_id:'ask-10'};
 };
 views.openReview('a');
 line('one').input('Change this');
@@ -317,6 +367,13 @@ for (let i = 0; i < 2; i++) {
 assert.equal(state.reviewing, false);
 assert.equal(views.reviewRequests(10).get('Read-only review questions\n\n1. a:1\nWhy this value?\none')[0].readOnly, true);
 
+Object.assign(state.session, {state:'running',runId:'ask-10'});
+views.openReview('a');
+assert.ok(find('answering…'));
+assert.equal(find('Send now').disabled, true);
+assert.equal(find('Send 1 open comment').disabled, true);
+assert.ok(find('Saved as drafts. Send when the agent is idle.'));
+state.session.state = 'idle';
 views.openReview('a');
 line('one').input('Explain this');
 click('Ask');

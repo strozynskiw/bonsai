@@ -109,7 +109,7 @@ export function createWorkspace({ state, dom, $ }) {
     state, confirmInPage, refreshSessions, select, openPlan: () => views.openPlan(), setConn,
   });
   const views = createSessionViews({
-    state, dom, schedule, setConn, refreshSessions, goHome, chat, spawn, landWorktree,
+    state, dom, schedule, setConn, refreshSessions, goHome, chat, spawn, landWorktree, openWaiting,
   });
 
   // ---------------------------------------------------------------- render loop

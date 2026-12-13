@@ -87,7 +87,16 @@ console.log('review checks passed');
     assert.deepEqual(exchange(start, boundary, answer, end).get('fix'), { key:'u' });
   }
   assert.deepEqual(exchange(start, answer).get('fix'), {key:'u'}, 'no partial reply');
-  assert.deepEqual(exchange(start, answer, {kind:'completion',report:{status:'interrupted'}}).get('fix'), {key:'u'});
+  for (const [status, outcome] of [['interrupted','stopped'],['failed','failed'],['blocked','blocked'],
+    ['unverified','unverified'],['budget_exhausted','budget reached']]) {
+    const report = {kind:'completion',key:'end',report:{status}};
+    const failed = exchange(start, items[0], answer, {kind:'error'}, report);
+    for (const c of batch) assert.deepEqual(failed.get(c.id), {key:'u',outcome,resultKey:'end'},
+      'an incomplete run points at the report without claiming any answer or fix');
+    assert.deepEqual(exchange(start, {kind:'user',text:'other'}, report).get('ask'), {key:'u'});
+    assert.deepEqual(exchange({...start,requestId:'queued'}, report).get('ask'), {key:'u'});
+    assert.equal(exchange(start, report, start, report).size, 0);
+  }
   assert.deepEqual(exchange({...start, queued:'delivered'}, answer, end).get('fix'), {key:'u'});
   assert.equal(exchange(start, answer, end, start, answer, end).size, 0, 'ambiguous requests have no links');
   assert.equal(exchange({...start,images:['image']}, answer, end).size, 0);

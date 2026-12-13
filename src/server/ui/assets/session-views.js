@@ -6,7 +6,7 @@ import { PlanLibraryView } from './plans.js';
 import { isRunning } from './store.js';
 import { el, previewComment, sessionTitle } from './view.js';
 
-export function createSessionViews({ state, dom, schedule, setConn, refreshSessions, goHome, chat, spawn, landWorktree }) {
+export function createSessionViews({ state, dom, schedule, setConn, refreshSessions, goHome, chat, spawn, landWorktree, openWaiting }) {
   const { rewindBlocked, openRewind, select, ensureLive, flashHint } = chat;
 
   function render(s, summary, locked) {
@@ -38,17 +38,19 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
   }
 
   const review = new ReviewView(dom.review, {
+    openWaiting,
     chat: (key, commentId) => {
       state.followTail = false;
       chat.focusConsole(() => {
         const node = state.cache.get(key)?.node;
-        const link = [...(node?.querySelectorAll('[data-review-target]') ?? [])]
+        const link = !commentId ? node : [...(node?.querySelectorAll('[data-review-target]') ?? [])]
           .find(button => button.dataset.reviewTarget === 'comment:' + commentId);
         if (!link) {
           dom.conversation.focus({ preventScroll: true });
           flashHint('Review request is outside the loaded chat.');
           return;
         }
+        if (!commentId) link.tabIndex = -1;
         link.focus({ preventScroll: true });
         link.scrollIntoView({ block: 'center' });
       });
@@ -59,14 +61,16 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
       const path = review.path;
       if (!(await ensureLive())) throw new Error('Open the session in chat to resume it');
       if (state.session?.id !== id || rewindBlocked(id)) throw new Error('Session changed');
-      if ('questions' in request) await state.api.askReview(id, request.questions);
-      else await state.api.fixReview(id, request.comments);
+      const receipt = 'questions' in request
+        ? await state.api.askReview(id, request.questions)
+        : await state.api.fixReview(id, request.comments);
       // The response can arrive after the reviewer has switched away,
       // reopened Review or started writing another comment.
       if (state.session?.id !== id || !state.reviewing || state.settings || state.library ||
-          reviewOrigin !== origin || review.path !== path || document.activeElement instanceof HTMLTextAreaElement) return;
+          reviewOrigin !== origin || review.path !== path || document.activeElement instanceof HTMLTextAreaElement) return receipt;
       state.followTail = true;
       chat.focusConsole(() => dom.message.focus({ preventScroll: true }));
+      return receipt;
     },
     // A fresh agent on the same model; it starts now or waits its turn on
     // Mission control like any other new agent.
