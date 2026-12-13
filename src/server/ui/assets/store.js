@@ -109,7 +109,10 @@ export function prependTranscript(session, entries, offset) {
 }
 
 function push(session, kind, data) {
-  const item = { key: `${kind}-${session.seq++}`, kind, version: 0, ...data };
+  // Review falls back to the row key when tool timing is missing or ambiguous.
+  // Reusing a row number after a snapshot could move a comment to another call.
+  const key = kind === 'tool' ? crypto.randomUUID() : `${kind}-${session.seq++}`;
+  const item = { key, kind, version: 0, ...data };
   session.items.push(item);
   if (item.streaming) session.open.push(item);
   if (kind === 'tool') {

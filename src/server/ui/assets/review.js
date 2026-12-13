@@ -1,7 +1,7 @@
 // Review (ui-design/SPEC.md §5.3): the session's change set, inline comments
 // with an intent, and the completion report. Comments are drafts in this
 // browser until sent; sending turns them into one follow-up message.
-import { acceptFix, compareEdits, completedReviewTurns, earlierButton, editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests, verificationPanel } from './view.js';
+import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests, verificationPanel } from './view.js';
 import { renderMarkdown } from './markdown.js';
 import { button as actionButton, leaveGuard } from './dom.js';
 
@@ -102,17 +102,18 @@ const INCOMPLETE = new Map([
 /**
  * Files this session changed, in first-touched order, with every edit's
  * diff (several edits to one file stay separate, oldest first).
- * @returns {Map<string, {path: string, added: number, removed: number, edits: {key: string, diff: any}[]}>}
+ * @returns {Map<string, {path: string, added: number, removed: number, edits: {key: string, anchor: string, diff: any}[]}>}
  */
 export function collectChanges(items) {
   const files = new Map();
+  const anchors = editAnchors(items);
   for (const item of items) {
     if (item.kind !== 'tool' || !item.diff) continue;
     editFiles(item.diff).forEach((diff, index) => {
       const file = files.get(diff.path) ?? { path: diff.path, added: 0, removed: 0, edits: [] };
       file.added += diff.added_lines ?? 0;
       file.removed += diff.removed_lines ?? 0;
-      file.edits.push({ key: `${item.key}:${index}`, diff });
+      file.edits.push({ key: `${item.key}:${index}`, anchor: `${anchors.get(item.key) ?? item.key}:${index}`, diff });
       files.set(diff.path, file);
     });
   }
@@ -227,7 +228,8 @@ export function previewChanges(preview) {
   const files = new Map();
   for (const diff of preview?.files ?? []) {
     if (!diff?.path) continue;
-    files.set(diff.path, { path: diff.path, added: diff.added_lines ?? 0, removed: diff.removed_lines ?? 0, edits: [{ key: `worktree:${diff.path}`, diff }] });
+    const key = `worktree:${diff.path}`;
+    files.set(diff.path, { path: diff.path, added: diff.added_lines ?? 0, removed: diff.removed_lines ?? 0, edits: [{ key, anchor: key, diff }] });
   }
   return files;
 }
@@ -241,9 +243,9 @@ export function selectReviewPath(files, path, explicit) {
 // Only the hunks displayed for this path count. The first file of a
 // multi-file tool result also carries the other files in additional_files.
 function sameRevision(previous, file) {
-  return previous?.length === file.edits.length && previous.every(({ key, diff }, i) => {
+  return previous?.length === file.edits.length && previous.every(({ anchor, diff }, i) => {
     const edit = file.edits[i];
-    return key === edit.key && (diff === edit.diff ||
+    return anchor === edit.anchor && (diff === edit.diff ||
       (diff.added_lines === edit.diff.added_lines && diff.removed_lines === edit.diff.removed_lines &&
        diff.status === edit.diff.status && diff.truncated === edit.diff.truncated &&
        JSON.stringify(diff.hunks) === JSON.stringify(edit.diff.hunks)));
@@ -346,7 +348,7 @@ export class ReviewView {
   // storage is full and a session switch would otherwise lose the decision.
   #review(sessionId) {
     if (!this.reviews.has(sessionId)) this.reviews.set(sessionId, {
-      comments: loadComments(sessionId), drafts: new Set(), viewed: new Set(), positions: new Map(), busy: false, error: '',
+      comments: loadComments(sessionId), drafts: new Set(), positions: new Map(), busy: false, error: '',
     });
     return this.reviews.get(sessionId);
   }
@@ -407,17 +409,17 @@ export class ReviewView {
     else this.worktree = null;
     const files = inWorktree ? previewChanges(this.worktree?.preview) : edits;
     this.paths = [...files.keys()];
-    const { viewed, positions } = this.current;
+    const { positions } = this.current;
     // Both the check mark and the scroll offset belong to a specific diff.
     // An empty preview while fetching the worktree isn't a revision.
     if (!inWorktree || this.worktree?.preview) {
       for (const [path, position] of positions) {
         const file = files.get(path);
+        // A shorter snapshot may temporarily omit a file. Count it again
+        // only after loading the same revision from the older page.
+        if (!file && !inWorktree && session.offset) continue;
         if (file && sameRevision(position.edits, file)) position.edits = file.edits;
-        else {
-          viewed.delete(path);
-          positions.delete(path);
-        }
+        else positions.delete(path);
       }
     }
     const previous = this.exchanges;
@@ -440,7 +442,6 @@ export class ReviewView {
       [...this.exchanges].map(([id, e]) => [id, e.key, e.reply, e.edits?.map(edit => edit.key), e.verification, e.outcome, e.resultKey, e.newer]),
       this.running, this.activeRun, this.progress, this.prompt?.kind, this.prompt?.request_id,
       this.path,
-      [...viewed],
       this.current.error,
       this.current.busy,
       this.locked,
@@ -448,7 +449,8 @@ export class ReviewView {
     ]);
     // A snapshot can reuse keys and line counts with new line objects.
     const selected = files.get(this.path);
-    const position = positions.get(this.path);
+    // Keep an open comparison through a failed worktree check and retry.
+    const position = (selected || inWorktree) && positions.get(this.path);
     if (position === this.#position && key === this.key && ![...this.exchanges].some(([id, exchange]) =>
       exchange.edits?.some((edit, i) => previous?.get(id)?.edits?.[i]?.file !== edit.file))) return;
     this.key = key;
@@ -458,7 +460,7 @@ export class ReviewView {
       this.selectedId = reveal.startsWith('comment:') ? reveal.slice('comment:'.length) : null;
       if (this.current.comments.some(c => c.id === this.selectedId && c.state === 'sent')) this.lastRequest = this.selectedId;
     }
-    const revisions = files.get(this.path)?.edits;
+    const revisions = selected?.edits;
     const jump = reveal === 'latest' || (reveal?.startsWith('edit:') &&
       (inWorktree || (revisions?.length === 1 && reveal === 'edit:' + revisions[0].key)));
     const focusKey = reveal ?? active?.dataset.reviewFocus;
@@ -528,7 +530,7 @@ export class ReviewView {
     }
     if (this.worktree !== request) return;
     request.checking = false;
-    this.#invalidate();
+    this.key = '';
     if (comment && !comment.resolved && !this.#blocked(comment.path) &&
         this.exchanges.get(comment.id)?.newer === false) return this.#decide(comment, true);
     this.actions.rerender();
@@ -545,20 +547,19 @@ export class ReviewView {
   async #land(action) {
     if (this.locked || this.landing || this.sessionId == null) return;
     this.landing = true;
-    this.#invalidate();
-    this.actions.rerender();
+    this.#refresh();
     try {
       await this.actions.land(this.sessionId, action);
     } finally {
       this.landing = false;
       if (this.worktree) this.worktree.sig = '';
-      this.#invalidate();
-      this.actions.rerender();
+      this.#refresh();
     }
   }
 
-  #invalidate() {
+  #refresh() {
     this.key = '';
+    this.actions.rerender();
   }
 
   #protect(key, dirty) {
@@ -576,7 +577,7 @@ export class ReviewView {
       this.#protect(review, true);
       this.actions.flashHint?.(`Session ${id} · ${UNSAVED}`);
     }
-    this.#invalidate();
+    this.key = '';
   }
 
   #toggleResolved(sessionId, comment, accept = false) {
@@ -644,8 +645,7 @@ export class ReviewView {
     this.filter = '';
     this.pane = 'diff';
     this.focusTarget = focus;
-    this.#invalidate();
-    this.actions.rerender();
+    this.#refresh();
   }
 
   stepFile(direction) {
@@ -739,7 +739,7 @@ export class ReviewView {
       const send = actionButton(allAsk ? 'Ask read-only' :
         `Send ${pending.length} open comment${pending.length === 1 ? '' : 's'}`,
         () => this.send(pending), 'button primary');
-      if (!allAsk) send.title = 'Only files marked Fix can be edited in this reply';
+      if (!allAsk) send.title = 'Limit edits to files marked Fix';
       send.disabled = this.current.busy || this.locked || this.running;
       const handoff = actionButton('New coding agent', () => this.send(pending, true));
       handoff.title = 'Normal permissions. No file limits from this review.';
@@ -748,7 +748,7 @@ export class ReviewView {
       actions.append(handoff);
       if (questions.length && !allAsk) {
         const ask = actionButton('Ask separately', () => this.send(questions));
-        ask.title = 'Send only the questions read-only. Keep fixes as drafts.';
+        ask.title = 'Ask read-only and keep fixes as drafts.';
         ask.disabled = send.disabled;
         actions.append(ask);
       }
@@ -773,8 +773,8 @@ export class ReviewView {
     nav.append(el('h2', 'label', inWorktree ? 'Worktree changes' : 'Changed files'));
     if (inWorktree && !this.worktree?.preview && !this.worktree?.error) nav.append(el('p', 'meta', 'Loading worktree changes…'));
     else if (!files.size && !omitted.length) nav.append(el('p', 'meta', inWorktree ? 'No worktree changes.' : session.offset ? 'No changes in loaded messages.' : 'No files changed'));
-    const viewed = this.current.viewed;
-    if (files.size) nav.append(el('div', 'meta review-progress', `${viewed.size} of ${files.size} viewed`));
+    const viewed = path => this.current.positions.get(path)?.viewed;
+    if (files.size) nav.append(el('div', 'meta review-progress', `${this.paths.filter(viewed).length} of ${files.size} viewed`));
     const earlier = session.offset ? earlierButton(session) : null;
     if (earlier) nav.append(earlier);
     // Keep keyboard focus here while loading and when the last page arrives.
@@ -791,7 +791,7 @@ export class ReviewView {
       const conflict = this.#conflict(file.path) && MERGE_STATUS.conflicts[0];
       button.append(fileName(file.path, conflict));
       if (open) button.append(el('span', 'count', String(open)));
-      const seen = viewed.has(file.path);
+      const seen = viewed(file.path);
       if (seen) button.append(el('span', 'plus', '✓'));
       button.setAttribute('aria-label', [file.path, conflict, open && `${open} open comment${open === 1 ? '' : 's'}`,
         seen && 'viewed'].filter(Boolean).join(', '));
@@ -903,29 +903,26 @@ export class ReviewView {
       if (this.path) pane.append(el('div', 'review-file-head path', this.path));
       const loading = inWorktree && !this.worktree?.preview && !this.worktree?.error;
       pane.append(el('div', 'empty', loading ? 'Loading worktree changes…'
-        : this.path ? 'No text diff available for this file.'
+        : this.path ? 'No text diff for this file.'
         : offset && !inWorktree ? 'See Files for earlier messages.' : 'Nothing to review yet.'));
       return finish();
     }
     const head = el('div', 'review-file-head');
     head.tabIndex = -1;
     head.dataset.reviewFocus = 'file-heading';
-    const counts = el('span', 'mono');
-    counts.append(el('span', 'plus', `+${file.added}`), ' ', el('span', 'minus', `−${file.removed}`));
     const title = el('div', 'review-file-title');
-    title.append(el('span', 'path', file.path), counts);
+    title.append(el('span', 'path', file.path), diffCounts(file.added, file.removed));
     if (file.edits.length > 1) title.append(this.#editPicker(file));
     head.append(title);
     const controls = el('div', 'review-file-controls');
-    const viewed = this.current.viewed;
+    const position = this.#position;
     const mark = textButton('Viewed', () => {
-      if (viewed.has(file.path)) viewed.delete(file.path);
-      else viewed.add(file.path);
-      this.actions.rerender();
+      position.viewed = !position.viewed;
+      this.#refresh();
     });
     mark.dataset.reviewFocus = 'viewed';
     mark.setAttribute('aria-label', 'Viewed');
-    mark.setAttribute('aria-pressed', String(viewed.has(file.path)));
+    mark.setAttribute('aria-pressed', String(!!position.viewed));
     mark.title = 'New edits clear this mark.';
     controls.append(mark);
     if (this.paths.length > 1) controls.append(this.#navigation());
@@ -959,7 +956,7 @@ export class ReviewView {
       (edit.diff.hunks ?? []).forEach((hunk, hunkIndex) => {
         if (hunkIndex > 0) block.append(el('div', 'hunk-gap', '⋯'));
         const lines = hunk.lines ?? [];
-        const prefix = edit.key + ':' + hunkIndex + ':';
+        const prefix = edit.anchor + ':' + hunkIndex + ':';
         const { selected, after } = anchorComments(lines, prefix, pending, this.current.drafts);
         for (const indices of diffRows(lines, split)) {
           const pair = split ? el('div', 'diff-pair') : block;
@@ -1006,7 +1003,7 @@ export class ReviewView {
       drafts.add(draft);
     }
     this.focusTarget = 'composer:' + draft.slot;
-    this.#invalidate();
+    this.key = '';
   }
 
   startComment(path, anchor, lines) {
@@ -1124,7 +1121,7 @@ export class ReviewView {
         }));
       }
       const toggle = textButton(comment.resolved ? 'Reopen' : 'Resolve', () => this.#decide(comment));
-      toggle.title = 'Only changes your local review status. Files stay unchanged.';
+      toggle.title = 'Local review status only. Files stay unchanged.';
       actions.append(toggle);
     }
     if (comment.state === 'draft' && comment.intent !== 'note') {
@@ -1166,8 +1163,7 @@ export class ReviewView {
         this.focusTarget = end.dataset.reviewFocus;
         draft.end = end.selectedIndex ? Number(end.value) : undefined;
         draft.code = lines.slice(0, end.selectedIndex + 1).map(l => l.content).join('\n');
-        this.#invalidate();
-        this.actions.rerender();
+        this.#refresh();
       });
       label.append(' through ', end);
     }
@@ -1177,7 +1173,7 @@ export class ReviewView {
     }
     const text = /** @type {HTMLTextAreaElement} */ (el('textarea'));
     text.rows = 3;
-    text.placeholder = 'What should change, or what do you want to know?';
+    text.placeholder = 'Ask or suggest a change…';
     text.setAttribute('aria-label', 'Comment');
     text.dataset.reviewFocus = `composer:${draft.slot}`;
     text.value = draft.text;
@@ -1202,8 +1198,7 @@ export class ReviewView {
       option.setAttribute('aria-checked', String(draft.intent === intent));
       option.addEventListener('click', () => {
         draft.intent = intent;
-        this.#invalidate();
-        this.actions.rerender();
+        this.#refresh();
       });
       intents.append(option);
     }
@@ -1211,8 +1206,7 @@ export class ReviewView {
       this.current.drafts.delete(draft);
       this.#protect(draft, false);
       this.focusTarget = draft.replyTo ? 'comment:' + draft.replyTo : `line:${draft.anchor}`;
-      this.#invalidate();
-      this.actions.rerender();
+      this.#refresh();
     });
     const add = actionButton(draft.intent === 'note' ? 'Save note' : draft.id ? 'Save changes' : 'Add to review',
       () => this.#addComment(draft, false));
@@ -1222,7 +1216,7 @@ export class ReviewView {
     row.append(intents, el('span', 'spacer'), cancel, add);
     if (draft.intent !== 'note') row.append(now);
     box.append(text, row);
-    if (this.running && draft.intent !== 'note') box.append(el('div', 'meta fine', 'Add to review now and send when the agent is idle.'));
+    if (this.running && draft.intent !== 'note') box.append(el('div', 'meta fine', 'Save a draft and send when the agent is idle.'));
     else if (draft.intent === 'fix') box.append(el('div', 'meta fine', 'Send now allows edits to this file only.'));
     text.addEventListener('keydown', (e) => {
       if (e.isComposing) return;
@@ -1238,7 +1232,7 @@ export class ReviewView {
     if (!draft.text.trim()) return;
     /** @type {Comment} */
     const comment = {
-      id: draft.id ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+      id: draft.id ?? crypto.randomUUID(),
       path: draft.path,
       anchor: draft.anchor,
       line: draft.line, end: draft.end, removed: draft.removed,
@@ -1267,8 +1261,7 @@ export class ReviewView {
     if (!comments.length || this.locked || review.busy || (!handoff && this.running) || !comments.every(c => open.has(c))) return;
     review.busy = true;
     review.error = '';
-    this.#invalidate();
-    this.actions.rerender();
+    this.#refresh();
     // Mark them sent before a hand-off navigates away from this review.
     const sessionId = this.sessionId;
     const ids = new Set(comments.map((c) => c.id));
@@ -1292,13 +1285,12 @@ export class ReviewView {
       }
     } catch (e) {
       review.error = e.code === 'message_conflict'
-        ? questions ? 'Wait for the session to be idle, then ask again.'
+        ? questions ? 'Ask again when the agent is idle.'
           : 'Fixes need an idle coding session and files in its workspace.'
         : `Not sent: ${e.code ?? e.message}`;
     } finally {
       review.busy = false;
-      this.#invalidate();
-      this.actions.rerender();
+      this.#refresh();
     }
   }
 
@@ -1343,7 +1335,7 @@ export class ReviewView {
     const comments = el('section');
     comments.append(el('h2', 'label', 'Comments'));
     const entries = this.entries();
-    if (!entries.length) comments.append(el('p', 'meta', 'Click a line in the diff to comment on it.'));
+    if (!entries.length) comments.append(el('p', 'meta', 'Select a line to comment.'));
     const list = el('ul', 'comment-list');
     this.draftLabels = new Map();
     // Keep active work first. Resolved requests remain reachable for reopening.

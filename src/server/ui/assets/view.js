@@ -13,19 +13,35 @@ const previewLines = new WeakMap();
 const inspectionViews = new WeakMap();
 
 /** A recorded start distinguishes calls whose provider id was reused. */
-export function toolDisclosureKey(item) {
+export function toolDisclosureKey(item, forReview = false) {
   const start = item.timing?.started_at_ms;
-  return item.kind === 'tool' && typeof item.id === 'string' && Number.isSafeInteger(start)
-    ? JSON.stringify([item.id,item.name,item.args,start]) : null;
+  if (item.kind !== 'tool' || !item.id || typeof item.id !== 'string' || !Number.isSafeInteger(start)) return null;
+  return JSON.stringify(forReview ? [item.id, item.name, start] : [item.id, item.name, item.args, start]);
+}
+
+function uniqueTools(items, forReview = false) {
+  const candidates = new Map();
+  for (const item of items) {
+    if (forReview && !item.diff) continue;
+    const key = toolDisclosureKey(item, forReview);
+    if (key) candidates.set(key, candidates.has(key) ? null : item.key);
+  }
+  return candidates;
+}
+
+// Row numbers move when a snapshot drops earlier turns. Never persist tool
+// arguments in a comment or guess which of two identical calls it belongs to.
+export function editAnchors(items) {
+  const anchors = new Map();
+  for (const [identity, key] of uniqueTools(items, true)) {
+    if (key) anchors.set(key, identity);
+  }
+  return anchors;
 }
 
 /** Ambiguous legacy identities must not transfer disclosure or keyboard focus. */
 export function matchToolDisclosures(items, saved) {
-  const candidates = new Map(), previous = new Map();
-  for (const item of items) {
-    const key = toolDisclosureKey(item);
-    if (key) candidates.set(key, candidates.has(key) ? null : item.key);
-  }
+  const candidates = uniqueTools(items), previous = new Map();
   for (const row of saved) previous.set(row.identity, previous.has(row.identity) ? null : row);
   const matches = new Map();
   for (const [identity,row] of previous) {
@@ -548,7 +564,7 @@ function renderActivity(item, activity, inspect) {
   intro.append(el('code', 'task-id', activity.task ?? ''), el('p', '', activity.text));
   details.append(intro);
   if (!item.inspection?.id || !inspect) {
-    details.append(el('p', 'activity-note', 'Details were not retained for this recorded task.'));
+    details.append(el('p', 'activity-note', 'No details were retained.'));
     return details;
   }
   const id = item.inspection.id;
@@ -578,13 +594,13 @@ function renderActivity(item, activity, inspect) {
       for (const section of captured.sections ?? []) {
         const block = el('section', 'inspection-section');
         block.append(el('h4', '', section.label), el('pre', '', section.text));
-        if (section.truncated) block.append(el('p', 'activity-note', 'Earlier content omitted · showing the retained tail.'));
+        if (section.truncated) block.append(el('p', 'activity-note', 'Earlier content omitted.'));
         sections.append(block);
       }
       setNote(!captured.sections?.length ? 'No details were retained.'
-        : response.live ? 'From this runtime · read-only' : 'Last recorded details · read-only');
+        : response.live ? 'Live details · read-only' : 'Recorded · read-only');
     } catch (error) {
-      if (details.isConnected) setNote(error.status === 404 ? 'Details are no longer available.' : 'Could not load details. Try refreshing.');
+      if (details.isConnected) setNote(error.status === 404 ? 'Details unavailable.' : 'Could not load details. Try refreshing.');
     } finally {
       pending = false;
       refresh.disabled = false;
@@ -715,11 +731,12 @@ export function editPreview(diff) {
 export function previewComment(button, items) {
   const source = previewLines.get(button);
   if (!source) return null;
-  const { itemKey, fileIndex, hunkIndex, index, line, anchor } = source;
+  const { itemKey, fileIndex, hunkIndex, index, line } = source;
   const item = items.find(row => row.key === itemKey);
   const file = editFiles(item?.diff)[fileIndex];
   const lines = file?.hunks?.[hunkIndex]?.lines;
   if (lines?.[index] !== line) return null;
+  const anchor = `${editAnchors(items).get(itemKey) ?? itemKey}:${fileIndex}:${hunkIndex}:${index}`;
   return { path: file.path, anchor, lines: lines.slice(index) };
 }
 
@@ -736,7 +753,7 @@ function appendEditLines(preview, { file, itemKey, fileIndex }, hunkIndex, lines
       const button = reviewLink(file.path, 'line:' + anchor, undefined, label, 'open-review comment-line');
       button.dataset.number = String(number);
       button.title = label + ' · ↑ ↓ to move';
-      previewLines.set(button, { itemKey, fileIndex, hunkIndex, index, line, anchor });
+      previewLines.set(button, { itemKey, fileIndex, hunkIndex, index, line });
       if (onComment) button.addEventListener('click', () => onComment(button));
       button.tabIndex = buttons.length ? -1 : 0;
       button.addEventListener('keydown', event => {
@@ -771,7 +788,7 @@ function editHead(file, key) {
   path.title = file.path;
   const status = { added: 'Created', created: 'Created', deleted: 'Deleted', modified: 'Modified' }[file.status] ?? 'Changed';
   const review = reviewLink(file.path, 'edit:' + key, 'Open diff', `Open diff for ${file.path}`);
-  head.append(path, el('span', 'edit-status', status), counts(file.added_lines, file.removed_lines), review);
+  head.append(path, el('span', 'edit-status', status), diffCounts(file.added_lines, file.removed_lines), review);
   return head;
 }
 
@@ -797,7 +814,7 @@ function renderEdit(item) {
   return card;
 }
 
-function counts(added, removed) {
+export function diffCounts(added, removed) {
   const node = el('span', 'mono');
   node.append(el('span', 'plus', `+${added ?? 0}`), ' ', el('span', 'minus', `−${removed ?? 0}`));
   return node;
@@ -810,7 +827,7 @@ export function acceptFix(location, edits, accept) {
       !edits.some(e => e.file.hunks?.some(h => h.lines?.some(l => l.kind === 'added' || l.kind === 'removed')))) return;
   const button = actionButton('Accept fix', accept);
   button.setAttribute('aria-label', 'Accept fix for ' + location);
-  button.title = 'Only changes your local review status. Files stay unchanged.';
+  button.title = 'Local review status only. Files stay unchanged.';
   return button;
 }
 
@@ -822,7 +839,7 @@ export function compareEdits(location, code, edits, onComment, accept, restore =
   function populate() {
     const body = el('div', 'diff');
     body.tabIndex = 0;
-    body.setAttribute('aria-label', 'Original selection and recorded edits to ' + location);
+    body.setAttribute('aria-label', 'Original lines and edits to ' + location);
     body.append(el('div', 'more', 'Original selection · ' + location),
       el('div', 'original', code));
     const buttons = [];
@@ -868,7 +885,7 @@ function reviewResults(node, batch) {
     const actions = el('div', 'result-actions');
     const reply = reviewLink(c.path, 'reply:' + c.id, 'Reply', 'Reply to ' + description);
     const toggle = el('button', 'link-button');
-    toggle.title = 'Only changes your local review status. Files stay unchanged.';
+    toggle.title = 'Local review status only. Files stay unchanged.';
     actions.append(reply);
     if (c.toggle) {
       toggle.addEventListener('click', c.toggle);

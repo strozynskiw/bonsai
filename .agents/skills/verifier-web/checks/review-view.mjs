@@ -671,9 +671,9 @@ assert.equal(line('sum').value, 'Half-written comment');
 assert.ok(find('2 of 2 viewed'));
 byLabel('Previous file').click();
 assert.equal(view.path, 'tests/calc.py');
-const scrollDiff = scrollTop => {
-  Object.assign(view.diffBody, { clientHeight: 420, scrollTop });
-  view.diffBody.dispatchEvent(new Event('scroll'));
+const scrollDiff = (scrollTop, body = view.diffBody) => {
+  Object.assign(body, { clientHeight: 420, scrollTop });
+  body.dispatchEvent(new Event('scroll'));
 };
 scrollDiff(182);
 items[0] = structuredClone(items[0]);
@@ -807,6 +807,83 @@ view.selectFile('b');
 assert.equal(line('first').value, '', 'recycled anchors on another file cannot steal drafts');
 assert.equal(view.current.drafts.size, 2);
 console.log('Refreshed diffs and overlapping draft locations passed');
+
+// A chat preview can be live, then part of an execution group, then paged
+// back into a new snapshot. The same code may also recur in another edit.
+{
+  const { emptySession, applyEvent, applySnapshot, prependTranscript } = await import(`${dir}/store.js`);
+  const { previewComment } = await import(`${dir}/view.js`);
+  const activity = start => ({
+    id: 'reused:1', name: 'write', arguments: 'private tool arguments',
+    timing: start == null ? null : { started_at_ms: start },
+    diff: { ...file('other.py', 'other'), additional_files: [file('calc.py', 'same')] },
+  });
+  const group = (...tools) => ({type: 'execution_group', data: { tools }});
+  const snapshot = (...transcript) => applySnapshot(emptySession(34), { transcript });
+  const live = emptySession(34);
+  const change = activity(100);
+  applyEvent(live, {kind: 'tool_started', ...change});
+  applyEvent(live, {kind: 'tool_result', id: change.id, result: {
+    status: 'succeeded', content: {type: 'edit', diff: change.diff},
+  }});
+  const preview = session => {
+    const item = session.items.find(i => i.diff);
+    const button = renderEditPreview(item.diff.additional_files[0], item.key, 1).all().find(n => n.dataset.reviewPath);
+    return previewComment(button, session.items);
+  };
+  const source = preview(live);
+  let current = live;
+  const view = new ReviewView(root, { rerender: () => draw(current) });
+  const draw = session => {
+    current = session;
+    view.render(current, 'Reconnected');
+  };
+  view.open(34, source.path);
+  view.startComment(source.path, source.anchor, source.lines);
+  draw(live);
+  document.activeElement.input('Only this edit');
+  const refreshed = snapshot({type:'user_message', data:{text:'earlier'}}, group(activity(100)));
+  draw(refreshed);
+  assert.equal(line('same').value, 'Only this edit', 'Review resumes the editor from chat');
+  click('Note');
+  click('Save note');
+  const [note] = loadComments(34);
+  assert.equal(note.anchor, source.anchor);
+  assert.doesNotMatch(storage.get('bonsai.review.34'), /private tool arguments/);
+  click('Viewed');
+  scrollDiff(98, view.diffBody);
+  const recent = snapshot(group({ ...activity(200), diff: file('recent.py', 'recent') }));
+  recent.offset = 1;
+  draw(recent);
+  assert.ok(find('0 of 1 viewed'), 'a missing file is not counted');
+  assert.ok(find('Earlier diff · line 1'));
+  scrollDiff(0, view.diffBody);
+  prependTranscript(recent, [group(activity(100))], 0);
+  draw(recent);
+  assert.ok(find('1 of 3 viewed'));
+  assert.equal(find('Viewed')['aria-pressed'], 'true');
+  assert.equal(view.diffBody.scrollTop, 98, 'an unloaded excerpt cannot replace the saved scroll offset');
+  const paged = snapshot(group(activity(200)));
+  draw(paged);
+  assert.ok(find('Earlier diff · line 1'), 'a reused ID and identical text are insufficient');
+  assert.equal(find('Viewed')['aria-pressed'], 'false');
+  prependTranscript(paged, [group(activity(100))], 0);
+  draw(paged);
+  assert.ok(!find('Earlier diff · line 1'));
+  const all = root.all();
+  assert.ok(all.indexOf(find('Only this edit')) < all.indexOf(find('Edit 2 of 2')));
+  assert.equal(preview(paged).anchor, source.anchor);
+  click('Viewed');
+  draw(snapshot(group(activity(100), activity(200))));
+  assert.equal(find('Viewed')['aria-pressed'], 'true', 'the same revisions keep their progress');
+  draw(snapshot(group(activity(100), activity(100))));
+  assert.ok(find('Earlier diff · line 1'), 'duplicate invocation identities must not guess');
+  for (const start of [null, 100]) {
+    const pair = () => snapshot(group(activity(start), activity(start)));
+    assert.notEqual(preview(pair()).anchor, preview(pair()).anchor, 'ambiguous fallback is local to the snapshot');
+  }
+}
+console.log('Live, reconnected and paged review anchors passed');
 
 // The main checkout can change while a reviewer reads the comparison.
 {

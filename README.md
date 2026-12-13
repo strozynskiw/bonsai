@@ -381,6 +381,11 @@ original comment stays with the old code under **Earlier diff**. Select
 the revised line to start a separate comment. You can return to either
 draft from **Comments**.
 
+After a reconnect, Bonsai matches new comments to the recorded edit and
+checks the selected lines. If the edit is missing or ambiguous, the
+comment stays under **Earlier diff** with its original excerpt. Older
+comments without an edit identifier can also appear there.
+
 Choose **Split** to compare old and new lines side by side or **Unified**
 to see them together. Bonsai remembers your choice for this site when
 local storage is available. Narrow screens use a single column. Switch
@@ -404,9 +409,10 @@ still take you directly there.
 
 Toggle **Viewed** to track your progress in this window. A check beside
 the filename means you marked that diff as viewed. A new edit to the file
-clears the mark. Files without a preview stay out of the count. Viewing a
-diff leaves comments, permissions and files unchanged. Reloading resets
-the marks.
+clears the mark. The count includes only files with a loaded preview.
+If you load an earlier page, unchanged diffs regain their check marks
+and scroll positions. Viewing a diff leaves comments, permissions and
+files unchanged. Reloading the window resets the marks.
 
 Select the first line to comment. To include more lines, change the last
 line in the **through** menu. The range stays on the same side of the diff
