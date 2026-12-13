@@ -128,8 +128,13 @@ def review_chat(visible, project):
         raise RuntimeError("The approved fix did not restore the direct return")
     click("Review Fix on calc.py:3 — simplify return")
     click("View in chat")
+    # The last reply can render before the run finishes. The composer accepts
+    # drafts then, but ignores Ctrl+Enter until Send becomes available.
+    visible("Send", enabled=True, role=pyatspi.ROLE_PUSH_BUTTON)
     command(visible, "write a message")
-    visible("Message", focused=True)
+    message = visible("Message", focused=True)
+    if message.queryText().getText(0, -1) != "hello desktop":
+        raise RuntimeError("The chat draft changed while reviewing calc.py")
     xdo("key", "ctrl+Return")
     visible("Mock reply: hello desktop")
 
@@ -191,11 +196,13 @@ def smoke():
     def root_property(name):
         return subprocess.check_output(["xprop", "-root", name], text=True).strip()
 
-    def visible(label, focused=False, role=None):
+    def visible(label, focused=False, role=None, enabled=False):
         def matches(node):
             if role is not None and node.getRole() != role:
                 return False
             if focused and not node.getState().contains(pyatspi.STATE_FOCUSED):
+                return False
+            if enabled and not node.getState().contains(pyatspi.STATE_ENABLED):
                 return False
             # WebKit exposes paragraph contents through Text, not the name.
             return node.name == label or (
