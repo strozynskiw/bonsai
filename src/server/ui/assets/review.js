@@ -3,13 +3,14 @@
 // browser until sent; sending turns them into one follow-up message.
 import { acceptFix, compareEdits, completedReviewTurns, editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests, verificationPanel } from './view.js';
 import { renderMarkdown } from './markdown.js';
-import { button as actionButton } from './dom.js';
+import { button as actionButton, leaveGuard } from './dom.js';
 
 /** @typedef {'ask'|'fix'|'note'} Intent */
 /** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number, batch?: string, runId?: string, readOnly?: boolean, scoped?: boolean, resolved?: boolean, accepted?: boolean, replyTo?: string}} Comment */
 /** @typedef {{location: string, code: string, text: string}} ReviewQuestion */
 
 const LAYOUT = 'bonsai.review.layout';
+const UNSAVED = 'Review not saved. Keep this window open.';
 
 // Pair changes only within one uninterrupted run. Keep source indices for
 // anchors so changing layouts never moves a draft onto the opposite line.
@@ -91,8 +92,7 @@ function reviewLocation(c) {
 const INTENTS = /** @type {const} */ (['ask', 'fix', 'note']);
 const INTENT_LABEL = { ask: 'Ask', fix: 'Fix', note: 'Note' };
 const STATE_LABEL = {
-  draft: 'draft', sent: 'sent', replied: 'replied', note: 'note to self', resolved: 'resolved',
-  working: 'working', waiting: 'needs you', stopping: 'stopping', empty: 'no reply',
+  note: 'note to self', waiting: 'needs you', empty: 'no reply',
 };
 const INCOMPLETE = new Map([
   ['failed', 'failed'], ['interrupted', 'stopped'], ['budget_exhausted', 'budget reached'],
@@ -314,21 +314,16 @@ export function loadComments(sessionId) {
   }
 }
 
-function saveComments(sessionId, comments) {
-  try {
-    localStorage.setItem(storageKey(sessionId), JSON.stringify(comments));
-  } catch {
-    // Storage full or disabled: comments stay in memory for this page.
-  }
-}
-
 /**
  * Owns the Review section. A successful send returns the run receipt.
  */
 export class ReviewView {
+  #guard = leaveGuard();
+  #unsaved = new Set();
+
   /**
    * @param {HTMLElement} root
-   * @param {{send: (id: number, request: {questions: ReviewQuestion[]} | {comments: {path:string, range:string, code:string, text:string, intent:Intent}[]}) => Promise<{run_id:string}>, commentLine?: (button: HTMLButtonElement) => void, openWaiting?: (id:number, target:{run_id:string, request_id:number}) => void, chat?: (key:string, commentId?:string) => void, handoff: (comments: Comment[], id: number) => Promise<boolean>, preview: (id: number) => Promise<any>, land: (id: number, action: 'merge'|'keep'|'discard') => Promise<void>, close: () => void, rerender: () => void}} actions
+   * @param {{flashHint?: (text:string) => void, send: (id: number, request: {questions: ReviewQuestion[]} | {comments: {path:string, range:string, code:string, text:string, intent:Intent}[]}) => Promise<{run_id:string}>, commentLine?: (button: HTMLButtonElement) => void, openWaiting?: (id:number, target:{run_id:string, request_id:number}) => void, chat?: (key:string, commentId?:string) => void, handoff: (comments: Comment[], id: number) => Promise<boolean>, preview: (id: number) => Promise<any>, land: (id: number, action: 'merge'|'keep'|'discard') => Promise<void>, close: () => void, rerender: () => void}} actions
    */
   constructor(root, actions) {
     this.root = root;
@@ -341,27 +336,30 @@ export class ReviewView {
     this.wide?.addEventListener('change', () => this.actions.rerender());
     this.split = false;
     try { this.split = localStorage.getItem(LAYOUT) === 'split'; } catch { /* use unified */ }
-    this.path = null;
-    this.explicitPath = false;
-    this.focusTarget = null;
-    this.pane = 'diff';
-    this.key = '';
     /** @type {{sig: string, preview: any, error: string, checking: boolean}|null} */
     this.worktree = null;
     this.landing = false;
   }
 
+  // Chat decisions and Review share one in-memory copy, including when
+  // storage is full and a session switch would otherwise lose the decision.
+  #review(sessionId) {
+    if (!this.reviews.has(sessionId)) this.reviews.set(sessionId, {
+      comments: loadComments(sessionId), drafts: new Set(), viewed: new Map(), busy: false, error: '',
+    });
+    return this.reviews.get(sessionId);
+  }
+
   requests(sessionId, isolated = false) {
     if (sessionId == null) return;
-    const comments = this.reviews.get(sessionId)?.comments;
-    if (this.index?.sessionId !== sessionId || this.index.isolated !== isolated || (comments && this.index.comments !== comments)) {
-      const source = comments ?? (this.index?.sessionId === sessionId ? this.index.comments : loadComments(sessionId));
-      const requests = reviewRequests(source, (comment, accept) => {
+    const { comments } = this.#review(sessionId);
+    if (this.index?.comments !== comments || this.index.isolated !== isolated) {
+      const requests = reviewRequests(comments, (comment, accept) => {
         // A chat card can outlive its session or a newer send.
         if (this.index?.requests !== requests || comment.state !== 'sent' || (accept && isolated)) return;
-        this.toggleResolved(sessionId, source, comment, accept);
+        this.#toggleResolved(sessionId, comment, accept);
       }, isolated);
-      this.index = { sessionId, comments: source, requests, isolated };
+      this.index = { comments, requests, isolated };
     }
     return this.index.requests;
   }
@@ -369,11 +367,7 @@ export class ReviewView {
   open(sessionId, path = null, target = null) {
     if (this.sessionId !== sessionId) {
       this.sessionId = sessionId;
-      if (!this.reviews.has(sessionId)) this.reviews.set(sessionId, {
-        comments: this.index?.sessionId === sessionId ? this.index.comments : loadComments(sessionId),
-        drafts: new Set(), viewed: new Map(), busy: false, error: '',
-      });
-      this.current = this.reviews.get(sessionId);
+      this.current = this.#review(sessionId);
       this.worktree = null;
     }
     this.path = path;
@@ -386,7 +380,7 @@ export class ReviewView {
     if (target?.startsWith('reply:')) {
       const comment = this.current.comments.find(c => c.id === target.slice(6) && c.path === path && c.state === 'sent');
       this.focusTarget = 'heading';
-      if (comment && !comment.resolved) this.startReply(comment);
+      if (comment && !comment.resolved) this.#startReply(comment);
     }
     this.selectedId = null;
     this.lastRequest = null;
@@ -408,7 +402,7 @@ export class ReviewView {
     this.locked = locked;
     const edits = collectChanges(session.items);
     const inWorktree = !!summary?.worktree;
-    if (inWorktree) this.syncWorktree(summary, edits);
+    if (inWorktree) this.#syncWorktree(summary, edits);
     else this.worktree = null;
     const files = inWorktree ? previewChanges(this.worktree?.preview) : edits;
     this.paths = [...files.keys()];
@@ -464,7 +458,7 @@ export class ReviewView {
       (inWorktree || (revisions?.length === 1 && reveal === 'edit:' + revisions[0].key)));
     const focusKey = reveal ?? active?.dataset.reviewFocus;
     const scroll = [...this.root.children].map(node => node.scrollTop);
-    this.rememberPosition();
+    this.#rememberPosition();
     // Keep comparisons open across merge checks, even if a toggle event
     // hasn't fired yet. Drop the old file's controls when navigating.
     if (this.lastPath !== this.path) this.comparisons = new WeakMap();
@@ -474,12 +468,12 @@ export class ReviewView {
     this.focusTarget = null;
     const omitted = inWorktree ? (this.worktree?.preview?.omitted ?? []) : [];
     this.root.replaceChildren(
-      this.header(title, inWorktree),
-      this.fileList(files, inWorktree, omitted),
-      this.diffPane(files, inWorktree),
-      this.side(report, verification, inWorktree ? landingState(this.worktree, { idle: this.idle, busy: this.landing }) : null),
+      this.#header(title, inWorktree),
+      this.#fileList(files, inWorktree, omitted),
+      this.#diffPane(files, inWorktree),
+      this.#side(report, verification, inWorktree ? landingState(this.worktree, { idle: this.idle, busy: this.landing }) : null),
     );
-    this.showPane(this.pane);
+    this.#showPane(this.pane);
     [...this.root.children].forEach((node, i) => {
       node.scrollTop = scroll[i] ?? 0;
     });
@@ -487,7 +481,7 @@ export class ReviewView {
     const targets = [...this.root.querySelectorAll('[data-review-focus]')];
     if (reveal && this.path) targets.find(node => node.dataset.reviewFocus === 'file:' + this.path)
       ?.scrollIntoView({ block: 'nearest' });
-    if (jump) return this.jumpToEdit(this.editLabels.at(-1));
+    if (jump) return this.#jumpToEdit(this.editLabels.at(-1));
     const target = targets.find(node => node.dataset.reviewFocus === focusKey && node.getClientRects().length)
       ?? (reveal ? targets.find(node => node.dataset.reviewFocus === 'heading') : null);
     target?.focus({ preventScroll: true });
@@ -502,18 +496,18 @@ export class ReviewView {
    * Fetches the preview again when the worktree, the agent's state or its
    * edits changed since the last fetch; the old preview stays on screen.
    */
-  syncWorktree(summary, edits) {
+  #syncWorktree(summary, edits) {
     const sig = JSON.stringify([summary.id, summary.worktree?.id, summary.worktree?.state, !!summary.working, [...edits.values()].map((f) => f.edits.length)]);
-    if (this.worktree?.sig !== sig) this.checkMerge(sig);
+    if (this.worktree?.sig !== sig) this.#checkMerge(sig);
   }
 
-  conflict(path) {
+  #conflict(path) {
     return this.worktree?.preview?.merge?.conflicts?.includes(path);
   }
 
   // The checkout can move independently of the session. Recheck at the
   // point of acceptance, and discard results from a replaced preview.
-  async checkMerge(sig, comment) {
+  async #checkMerge(sig, comment) {
     const request = { sig, preview: this.worktree?.preview ?? null, error: '', checking: true };
     this.worktree = request;
     try {
@@ -524,63 +518,75 @@ export class ReviewView {
     }
     if (this.worktree !== request) return;
     request.checking = false;
-    this.invalidate();
-    if (comment && !comment.resolved && !this.blocked(comment.path) &&
-        this.exchanges.get(comment.id)?.newer === false) return this.decide(comment, true);
+    this.#invalidate();
+    if (comment && !comment.resolved && !this.#blocked(comment.path) &&
+        this.exchanges.get(comment.id)?.newer === false) return this.#decide(comment, true);
     this.actions.rerender();
   }
 
-  blocked(path) {
+  #blocked(path) {
     const merge = this.worktree?.preview?.merge;
     return this.worktree && (this.worktree.checking || this.landing || !this.idle ||
       !merge || !Object.hasOwn(MERGE_STATUS, merge.status) ||
-      (merge.status === 'conflicts' && (!merge.conflicts?.length || this.conflict(path))));
+      (merge.status === 'conflicts' && (!merge.conflicts?.length || this.#conflict(path))));
   }
 
   /** @param {'merge'|'keep'|'discard'} action */
-  async land(action) {
+  async #land(action) {
     if (this.locked || this.landing || this.sessionId == null) return;
     this.landing = true;
-    this.invalidate();
+    this.#invalidate();
     this.actions.rerender();
     try {
       await this.actions.land(this.sessionId, action);
     } finally {
       this.landing = false;
       if (this.worktree) this.worktree.sig = '';
-      this.invalidate();
+      this.#invalidate();
       this.actions.rerender();
     }
   }
 
-  invalidate() {
+  #invalidate() {
     this.key = '';
   }
 
-  persist() {
-    saveComments(this.sessionId, this.current.comments);
-    this.invalidate();
+  #protect(key, dirty) {
+    if (dirty) this.#unsaved.add(key);
+    else this.#unsaved.delete(key);
+    this.#guard(this.#unsaved.size);
   }
 
-  toggleResolved(sessionId, comments, comment, accept = false) {
+  #persist(id = this.sessionId) {
+    const review = this.#review(id);
+    try {
+      localStorage.setItem(storageKey(id), JSON.stringify(review.comments));
+      this.#protect(review, false);
+    } catch {
+      this.#protect(review, true);
+      this.actions.flashHint?.(`Session ${id} · ${UNSAVED}`);
+    }
+    this.#invalidate();
+  }
+
+  #toggleResolved(sessionId, comment, accept = false) {
     comment.resolved = !comment.resolved;
     comment.accepted = comment.resolved && accept;
-    saveComments(sessionId, comments);
-    this.invalidate();
+    this.#persist(sessionId);
     this.actions.rerender();
   }
 
   openComments() {
-    return this.savedComments().filter(c => c.state === 'draft' && c.intent !== 'note');
+    return this.#savedComments().filter(c => c.state === 'draft' && c.intent !== 'note');
   }
 
-  rememberPosition() {
+  #rememberPosition() {
     if (this.lastPath && this.diffBody?.clientHeight) this.positions.set(this.lastPath, this.diffBody.scrollTop);
   }
 
-  showPane(name) {
+  #showPane(name) {
     const switching = this.pane !== name;
-    if (switching && this.pane === 'diff') this.rememberPosition();
+    if (switching && this.pane === 'diff') this.#rememberPosition();
     this.pane = name;
     this.root.dataset.pane = name;
     if (switching && name === 'diff') this.diffBody.scrollTop = this.positions.get(this.path) ?? 0;
@@ -589,7 +595,7 @@ export class ReviewView {
     }
   }
 
-  historyButtons() {
+  #historyButtons() {
     const group = el('div', 'review-history');
     for (const [action, label] of [['fork', 'Fork…'], ['rewind', 'Rewind…']]) {
       if (!this.actions[action]) continue;
@@ -601,7 +607,7 @@ export class ReviewView {
     return group;
   }
 
-  commentState(comment) {
+  #commentState(comment) {
     if (comment.state !== 'sent') return comment.state;
     if (comment.resolved) return 'resolved';
     const exchange = this.exchanges.get(comment.id);
@@ -610,31 +616,25 @@ export class ReviewView {
     return this.activeRun && this.activeRun === comment.runId ? this.progress : 'sent';
   }
 
-  stateLabel(comment, state) {
+  #stateLabel(comment, state) {
     if (state === 'resolved' && comment.accepted) return 'accepted';
     if (state === 'incomplete') return this.exchanges.get(comment.id).outcome;
     if (state === 'working') return comment.intent === 'fix' ? 'fixing…' : 'answering…';
-    return STATE_LABEL[state];
+    return STATE_LABEL[state] ?? state;
   }
 
   showComment(comment) {
-    this.filter = '';
-    this.path = comment.path;
-    this.explicitPath = true;
-    this.pane = 'diff';
-    this.focusTarget = this.current.drafts.has(comment)
-      ? 'composer:' + comment.slot : 'comment:' + comment.id;
-    this.invalidate();
-    this.actions.rerender();
+    this.selectFile(comment.path, this.current.drafts.has(comment)
+      ? 'composer:' + comment.slot : 'comment:' + comment.id);
   }
 
-  selectFile(path) {
+  selectFile(path, focus = 'diff-body') {
     this.path = path;
     this.explicitPath = true;
     this.filter = '';
     this.pane = 'diff';
-    this.focusTarget = 'diff-body';
-    this.invalidate();
+    this.focusTarget = focus;
+    this.#invalidate();
     this.actions.rerender();
   }
 
@@ -663,7 +663,7 @@ export class ReviewView {
     return false;
   }
 
-  requestNav(requests) {
+  #requestNav(requests) {
     const nav = el('nav', 'request-nav');
     nav.setAttribute('aria-label', 'Unresolved review requests');
     const index = requests.findIndex(c => c.id === this.selectedId);
@@ -676,13 +676,13 @@ export class ReviewView {
     return nav;
   }
 
-  header(title, inWorktree) {
+  #header(title, inWorktree) {
     const head = el('header', 'review-head');
     const back = textButton(`← ${title}`, () => this.actions.close());
     const { comments } = this.current;
     const counts = {};
     for (const comment of comments) {
-      const state = comment.accepted && comment.resolved ? 'accepted' : this.commentState(comment);
+      const state = comment.accepted && comment.resolved ? 'accepted' : this.#commentState(comment);
       counts[state] = (counts[state] ?? 0) + 1;
     }
     const summary = [`${comments.length} comment${comments.length === 1 ? '' : 's'}`];
@@ -711,11 +711,16 @@ export class ReviewView {
       head.append(button);
     }
     const requests = this.current.comments.filter(c => c.state === 'sent' && !c.resolved);
-    if (requests.length) head.append(this.requestNav(requests));
-    head.append(this.historyButtons());
-    if (this.current.error) {
+    if (requests.length) head.append(this.#requestNav(requests));
+    head.append(this.#historyButtons());
+    const unsaved = this.#unsaved.has(this.current);
+    if (this.current.error || unsaved) {
       const error = el('span', 'review-error', this.current.error);
       error.setAttribute('role', 'alert');
+      if (unsaved) error.append(' ' + UNSAVED + ' ', textButton('Retry save', () => {
+        this.#persist();
+        this.actions.rerender();
+      }));
       head.append(error);
     }
     const pending = this.openComments();
@@ -744,7 +749,7 @@ export class ReviewView {
     }
     const panels = el('div', 'review-panels');
     for (const [name, label] of [['files', 'Files'], ['diff', 'Diff'], ['side', inWorktree ? 'Comments & merge' : 'Comments & report']]) {
-      const button = textButton(label, () => this.showPane(name));
+      const button = textButton(label, () => this.#showPane(name));
       button.dataset.paneName = name;
       button.dataset.reviewFocus = name;
       panels.append(button);
@@ -753,7 +758,7 @@ export class ReviewView {
     return head;
   }
 
-  fileList(files, inWorktree = false, omitted = []) {
+  #fileList(files, inWorktree = false, omitted = []) {
     const nav = el('nav', 'review-files');
     nav.setAttribute('aria-label', 'Changed files');
     nav.append(el('h2', 'label', inWorktree ? 'Changed in its worktree' : 'Changed files'));
@@ -769,7 +774,7 @@ export class ReviewView {
       button.dataset.reviewFocus = `file:${file.path}`;
       button.setAttribute('aria-current', String(file.path === this.path));
       const open = this.current.comments.filter((c) => c.path === file.path && !c.resolved).length;
-      const conflict = this.conflict(file.path) && MERGE_STATUS.conflicts[0];
+      const conflict = this.#conflict(file.path) && MERGE_STATUS.conflicts[0];
       button.append(fileName(file.path, conflict));
       if (open) button.append(el('span', 'count', String(open)));
       const seen = viewed.has(file.path);
@@ -785,7 +790,7 @@ export class ReviewView {
     for (const file of omitted) {
       const li = el('li');
       const row = el('div', 'review-file omitted');
-      row.append(fileName(file.path, this.conflict(file.path)), el('span', 'count', file.kind === 'deleted' ? 'deleted' : 'no preview'));
+      row.append(fileName(file.path, this.#conflict(file.path)), el('span', 'count', file.kind === 'deleted' ? 'deleted' : 'no preview'));
       row.title = `${file.path} · +${file.added} −${file.removed} · binary or too large to show`;
       li.append(row);
       rows.push({ li, path: file.path });
@@ -825,7 +830,7 @@ export class ReviewView {
     return nav;
   }
 
-  jumpToEdit(label) {
+  #jumpToEdit(label) {
     // A worktree preview and a single change have no separate edit labels.
     if (!label) this.diffBody.scrollTop = 0;
     const target = label ?? this.diffBody;
@@ -833,7 +838,7 @@ export class ReviewView {
     target.scrollIntoView({ block: 'start' });
   }
 
-  editPicker(file) {
+  #editPicker(file) {
     const picker = el('select', 'edit-picker');
     picker.dataset.reviewFocus = 'edit-picker';
     picker.setAttribute('aria-label', 'Jump to edit in ' + file.path);
@@ -850,12 +855,12 @@ export class ReviewView {
     picker.addEventListener('change', () => {
       const label = this.editLabels[picker.selectedIndex - 1];
       picker.selectedIndex = 0;
-      if (label) this.jumpToEdit(label);
+      if (label) this.#jumpToEdit(label);
     });
     return picker;
   }
 
-  diffPane(files, inWorktree = false) {
+  #diffPane(files, inWorktree = false) {
     const column = el('div', 'review-diff');
     const pane = el('section', 'review-body');
     this.diffBody = pane;
@@ -868,7 +873,7 @@ export class ReviewView {
     // snippet visible instead of attributing the comment to an unrelated line.
     const pending = new Set(this.entries().filter(entry => entry.path === this.path));
     const appendEntry = (node, entry, lines = []) => {
-      node.append(this.current.drafts.has(entry) ? this.composer(entry, lines) : this.thread(entry));
+      node.append(this.current.drafts.has(entry) ? this.#composer(entry, lines) : this.#thread(entry));
       pending.delete(entry);
     };
     const finish = () => {
@@ -893,7 +898,7 @@ export class ReviewView {
     counts.append(el('span', 'plus', `+${file.added}`), ' ', el('span', 'minus', `−${file.removed}`));
     const title = el('div', 'review-file-title');
     title.append(el('span', 'path', file.path), counts);
-    if (file.edits.length > 1) title.append(this.editPicker(file));
+    if (file.edits.length > 1) title.append(this.#editPicker(file));
     head.append(title);
     const controls = el('div', 'review-file-controls');
     const viewed = this.current.viewed;
@@ -956,7 +961,7 @@ export class ReviewView {
           if (split) block.append(pair);
           for (const index of indices) {
             const line = lines[index];
-            const row = this.lineRow(file.path, prefix + index, lines, index, split);
+            const row = this.#lineRow(file.path, prefix + index, lines, index, split);
             pair.append(row);
             if (selected.has(line)) row.dataset.marked = 'true';
             for (const { entry, range } of after.get(line) ?? []) appendEntry(block, entry, range);
@@ -970,24 +975,24 @@ export class ReviewView {
   }
 
   // Hide originals while editing, including from the batch-send action.
-  savedComments() {
+  #savedComments() {
     const { comments, drafts } = this.current;
     const editing = new Set([...drafts].map(d => d.id));
     return comments.filter(c => !editing.has(c.id));
   }
 
   entries() {
-    return [...this.savedComments(), ...this.current.drafts];
+    return [...this.#savedComments(), ...this.current.drafts];
   }
 
-  draftFor(comment) {
+  #draftFor(comment) {
     return [...this.current.drafts].find(d => d.path === comment.path && d.anchor === comment.anchor &&
       d.line === comment.line && !!d.removed === !!comment.removed && d.code === comment.code);
   }
 
   // Focus and cancel each editor independently, even when two revisions
   // occupy the same position. The slot is local and never sent or persisted.
-  focusDraft(draft) {
+  #focusDraft(draft) {
     const drafts = this.current.drafts;
     if (!drafts.has(draft)) {
       const slots = new Set([...drafts].map(d => d.slot));
@@ -996,17 +1001,17 @@ export class ReviewView {
       drafts.add(draft);
     }
     this.focusTarget = 'composer:' + draft.slot;
-    this.invalidate();
+    this.#invalidate();
   }
 
   startComment(path, anchor, lines) {
     const line = lines[0];
     const existing = [...this.current.drafts].find(d => d.anchor === anchor && d.path === path && matchingRange(d, lines));
-    this.focusDraft(existing ?? { anchor, path, line: line.new_line ?? line.old_line ?? null,
+    this.#focusDraft(existing ?? { anchor, path, line: line.new_line ?? line.old_line ?? null,
       removed: line.kind === 'removed', code: line.content, text: '', intent: 'fix' });
   }
 
-  lineRow(path, anchor, lines, index, split) {
+  #lineRow(path, anchor, lines, index, split) {
     const line = lines[index];
     const row = el('button', `diff-row ${line.kind === 'context' ? 'unchanged' : line.kind}`);
     row.dataset.reviewFocus = `line:${anchor}`;
@@ -1029,7 +1034,7 @@ export class ReviewView {
     return row;
   }
 
-  exchangePanel(exchange, comment) {
+  #exchangePanel(exchange, comment) {
     const panel = el('div', 'thread-reply');
     panel.append(el('div', 'meta', exchange.shared ? 'bonsai · shared reply' : 'bonsai'));
     if (exchange.reply) {
@@ -1046,14 +1051,14 @@ export class ReviewView {
       diff.setAttribute('aria-label', 'Last edit to this file in the reply');
       const location = reviewLocation(comment);
       const accept = !exchange.newer && acceptFix(location, exchange.edits, () => {
-        if (!this.worktree) return this.decide(comment, true);
-        if (this.blocked(comment.path)) return;
+        if (!this.worktree) return this.#decide(comment, true);
+        if (this.#blocked(comment.path)) return;
         this.explicitPath = true;
         this.focusTarget = 'comment:' + comment.id;
-        this.checkMerge(this.worktree.sig, comment);
+        this.#checkMerge(this.worktree.sig, comment);
         this.actions.rerender();
       });
-      if (accept) accept.disabled = !!this.blocked(comment.path);
+      if (accept) accept.disabled = !!this.#blocked(comment.path);
       const comparison = compareEdits(location, comment.code, exchange.edits, commentLine, accept,
         this.comparisons.get(comment)?.open);
       this.comparisons.set(comment, comparison);
@@ -1062,44 +1067,44 @@ export class ReviewView {
     return panel;
   }
 
-  decide(comment, accept = false) {
+  #decide(comment, accept = false) {
     this.comparisons.delete(comment);
     this.focusTarget = 'comment:' + comment.id;
-    this.toggleResolved(this.sessionId, this.current.comments, comment, accept);
+    this.#toggleResolved(this.sessionId, comment, accept);
   }
 
-  startReply(comment) {
+  #startReply(comment) {
     const { path, anchor, line, end, removed, code } = comment;
-    const draft = this.draftFor(comment);
+    const draft = this.#draftFor(comment);
     if (draft && draft.replyTo !== comment.id) this.existingDraft = draft;
-    this.focusDraft(draft ?? { path, anchor, line, end, removed, code,
+    this.#focusDraft(draft ?? { path, anchor, line, end, removed, code,
       replyTo: comment.id, text: '', intent: 'ask' });
   }
 
-  thread(comment) {
-    const state = this.commentState(comment);
+  #thread(comment) {
+    const state = this.#commentState(comment);
     const box = el('div', `thread ${state}`);
     box.tabIndex = -1;
     box.dataset.reviewFocus = `comment:${comment.id}`;
     if (this.selectedId === comment.id) box.dataset.selected = 'true';
     const head = el('div', 'thread-head');
-    head.append(el('span', '', comment.replyTo ? 'You · Reply' : 'You'), el('span', 'chip', INTENT_LABEL[comment.intent].toLowerCase()), el('span', 'spacer'), el('span', `state ${state}`, this.stateLabel(comment, state)));
+    head.append(el('span', '', comment.replyTo ? 'You · Reply' : 'You'), el('span', 'chip', INTENT_LABEL[comment.intent].toLowerCase()), el('span', 'spacer'), el('span', `state ${state}`, this.#stateLabel(comment, state)));
     if (comment.end || comment.removed) head.append(el('span', '', locationOf(comment)));
     box.append(head, el('div', 'thread-body', comment.text));
-    if (this.conflict(comment.path) || this.worktree?.error) {
+    if (this.#conflict(comment.path) || this.worktree?.error) {
       const warning = el('div', 'review-error', this.worktree.error ? 'Could not check the merge' : MERGE_STATUS.conflicts[0]);
       warning.setAttribute('role', 'status');
-      box.append(warning, this.recheck(comment));
+      box.append(warning, this.#recheck(comment));
     }
     const actions = el('div', 'thread-actions');
     if (comment.state === 'sent') {
       const exchange = this.exchanges.get(comment.id);
-      if (state === 'replied') box.append(this.exchangePanel(exchange, comment));
+      if (state === 'replied') box.append(this.#exchangePanel(exchange, comment));
       if (state === 'replied' && comment.intent === 'fix' && !exchange.edits) {
         box.append(el('div', 'meta', 'No diff recorded for this file in the reply.'));
       }
       if (exchange?.newer) {
-        actions.append(textButton('Edited again · View latest', () => this.jumpToEdit(this.editLabels.at(-1))));
+        actions.append(textButton('Edited again · View latest', () => this.#jumpToEdit(this.editLabels.at(-1))));
       }
       if (state === 'incomplete' && this.actions.chat) {
         actions.append(textButton('View run result', () => this.actions.chat(exchange.resultKey)));
@@ -1107,13 +1112,13 @@ export class ReviewView {
       if (exchange && this.actions.chat) {
         actions.append(textButton('View in chat', () => this.actions.chat(exchange.key, comment.id)));
       }
-      if (!comment.resolved && !this.draftFor(comment)) {
+      if (!comment.resolved && !this.#draftFor(comment)) {
         actions.append(textButton('Reply', () => {
-          this.startReply(comment);
+          this.#startReply(comment);
           this.actions.rerender();
         }));
       }
-      const toggle = textButton(comment.resolved ? 'Reopen' : 'Resolve', () => this.decide(comment));
+      const toggle = textButton(comment.resolved ? 'Reopen' : 'Resolve', () => this.#decide(comment));
       toggle.title = 'Only changes your local review status. Files stay unchanged.';
       actions.append(toggle);
     }
@@ -1123,16 +1128,16 @@ export class ReviewView {
       actions.append(send);
     }
     if (comment.state !== 'sent' && !this.current.busy) {
-      if (!this.draftFor(comment)) {
+      if (!this.#draftFor(comment)) {
         actions.append(textButton('Edit', () => {
-          this.focusDraft({ ...comment });
+          this.#focusDraft({ ...comment });
           this.actions.rerender();
         }));
       }
       actions.append(
         textButton('Delete', () => {
           this.current.comments = this.current.comments.filter((c) => c.id !== comment.id);
-          this.persist();
+          this.#persist();
           this.actions.rerender();
         }),
       );
@@ -1141,7 +1146,7 @@ export class ReviewView {
     return box;
   }
 
-  composer(draft, lines) {
+  #composer(draft, lines) {
     const box = el('div', 'composer-box');
     const label = el('div', 'meta', (draft.id ? 'Edit' : 'New') + (draft.removed ? ' comment · old line ' : ' comment · line ') + (draft.line ?? '—'));
     if (draft.replyTo) {
@@ -1156,7 +1161,7 @@ export class ReviewView {
         this.focusTarget = end.dataset.reviewFocus;
         draft.end = end.selectedIndex ? Number(end.value) : undefined;
         draft.code = lines.slice(0, end.selectedIndex + 1).map(l => l.content).join('\n');
-        this.invalidate();
+        this.#invalidate();
         this.actions.rerender();
       });
       label.append(' through ', end);
@@ -1171,8 +1176,10 @@ export class ReviewView {
     text.setAttribute('aria-label', 'Comment');
     text.dataset.reviewFocus = `composer:${draft.slot}`;
     text.value = draft.text;
+    const original = draft.id && this.current.comments.find(c => c.id === draft.id);
     const update = () => {
       draft.text = text.value;
+      this.#protect(draft, original ? ['text', 'intent', 'end'].some(key => draft[key] !== original[key]) : draft.text.trim());
       const label = this.draftLabels?.get(draft);
       if (label) label.textContent = commentTitle(draft);
       add.disabled = !draft.text.trim();
@@ -1190,21 +1197,22 @@ export class ReviewView {
       option.setAttribute('aria-checked', String(draft.intent === intent));
       option.addEventListener('click', () => {
         draft.intent = intent;
-        this.invalidate();
+        this.#invalidate();
         this.actions.rerender();
       });
       intents.append(option);
     }
     const cancel = textButton('Cancel', () => {
       this.current.drafts.delete(draft);
+      this.#protect(draft, false);
       this.focusTarget = draft.replyTo ? 'comment:' + draft.replyTo : `line:${draft.anchor}`;
-      this.invalidate();
+      this.#invalidate();
       this.actions.rerender();
     });
     const add = actionButton(draft.intent === 'note' ? 'Save note' : draft.id ? 'Save changes' : 'Add to review',
-      () => this.addComment(draft, false));
+      () => this.#addComment(draft, false));
     const now = actionButton(draft.intent === 'ask' ? 'Ask read-only' : 'Send now',
-      () => this.addComment(draft, true), 'button primary');
+      () => this.#addComment(draft, true), 'button primary');
     update();
     row.append(intents, el('span', 'spacer'), cancel, add);
     if (draft.intent !== 'note') row.append(now);
@@ -1221,7 +1229,7 @@ export class ReviewView {
     return box;
   }
 
-  addComment(draft, sendNow) {
+  #addComment(draft, sendNow) {
     if (!draft.text.trim()) return;
     /** @type {Comment} */
     const comment = {
@@ -1240,8 +1248,9 @@ export class ReviewView {
     if (draft.id) review.comments = review.comments.map(c => c.id === draft.id ? comment : c);
     else review.comments.push(comment);
     review.drafts.delete(draft);
+    this.#protect(draft, false);
     this.focusTarget = `comment:${comment.id}`;
-    this.persist();
+    this.#persist();
     if (sendNow && comment.state === 'draft') this.send([comment]);
     else this.actions.rerender();
   }
@@ -1253,7 +1262,7 @@ export class ReviewView {
     if (!comments.length || this.locked || review.busy || (!handoff && this.running) || !comments.every(c => open.has(c))) return;
     review.busy = true;
     review.error = '';
-    this.invalidate();
+    this.#invalidate();
     this.actions.rerender();
     // Mark them sent before a hand-off navigates away from this review.
     const sessionId = this.sessionId;
@@ -1263,7 +1272,7 @@ export class ReviewView {
       const runId = typeof receipt?.run_id === 'string' ? receipt.run_id : undefined;
       review.comments = review.comments.map(c => ids.has(c.id)
         ? { ...c, state: 'sent', runId, readOnly: !!questions, scoped: !handoff && !questions, batch: handoff ? undefined : comments[0].id } : c);
-      saveComments(sessionId, review.comments);
+      this.#persist(sessionId);
     };
     try {
       if (handoff) {
@@ -1279,19 +1288,19 @@ export class ReviewView {
     } catch (e) {
       review.error = e.code === 'message_conflict'
         ? questions ? 'Wait for the session to be idle, then ask again.'
-          : 'Fixes need an idle coding session and files in its workspace. Your drafts are saved.'
+          : 'Fixes need an idle coding session and files in its workspace.'
         : `Not sent: ${e.code ?? e.message}`;
     } finally {
       review.busy = false;
-      this.invalidate();
+      this.#invalidate();
       this.actions.rerender();
     }
   }
 
-  recheck(comment) {
+  #recheck(comment) {
     const check = actionButton('Recheck', () => {
       if (comment) this.focusTarget = 'comment:' + comment.id;
-      this.checkMerge(this.worktree.sig);
+      this.#checkMerge(this.worktree.sig);
       this.actions.rerender();
     });
     check.disabled = this.worktree.checking || this.landing;
@@ -1299,7 +1308,7 @@ export class ReviewView {
   }
 
   /** Worktree status and Merge / Keep branch / Discard (SPEC §5.3, G13). */
-  landingPanel(state) {
+  #landingPanel(state) {
     const section = el('section', 'review-landing');
     section.append(el('h2', 'label', 'Worktree'));
     const status = el('p', `land-status ${state.status.tone}`, state.status.text);
@@ -1312,9 +1321,9 @@ export class ReviewView {
       section.append(list);
     }
     const row = el('div', 'land-actions');
-    row.append(this.recheck());
+    row.append(this.#recheck());
     for (const [action, label] of /** @type {const} */ ([['merge', 'Merge'], ['keep', 'Keep branch'], ['discard', 'Discard']])) {
-      const button = actionButton(label, () => this.land(action), action === 'merge' ? 'button primary' : 'button');
+      const button = actionButton(label, () => this.#land(action), action === 'merge' ? 'button primary' : 'button');
       button.disabled = this.locked || state[action].disabled;
       button.title = this.locked ? 'Changes unavailable in this session' : state[action].title;
       row.append(button);
@@ -1323,9 +1332,9 @@ export class ReviewView {
     return section;
   }
 
-  side(report, verification, landing = null) {
+  #side(report, verification, landing = null) {
     const aside = el('aside', 'review-side');
-    if (landing) aside.append(this.landingPanel(landing));
+    if (landing) aside.append(this.#landingPanel(landing));
     const comments = el('section');
     comments.append(el('h2', 'label', 'Comments'));
     const entries = this.entries();
@@ -1342,19 +1351,19 @@ export class ReviewView {
       const title = el('span', '', commentTitle(comment));
       if (editing) this.draftLabels.set(comment, title);
       text.append(title, el('span', 'where', where));
-      const state = this.commentState(comment);
-      button.append(el('span', `dot ${state}`), text, el('span', 'state', editing ? 'unsaved' : this.stateLabel(comment, state)));
+      const state = this.#commentState(comment);
+      button.append(el('span', `dot ${state}`), text, el('span', 'state', editing ? 'unsaved' : this.#stateLabel(comment, state)));
       if (this.selectedId === comment.id) button.setAttribute('aria-current', 'true');
       li.append(button);
       list.append(li);
     }
     comments.append(list);
     const note = el('p', 'meta fine', 'In this chat, only files marked Fix can be edited. Ask alone is read-only. A new coding agent has normal permissions. Notes stay here.');
-    aside.append(comments, note, this.reportPanel(report, verification), this.historyButtons());
+    aside.append(comments, note, this.#reportPanel(report, verification), this.#historyButtons());
     return aside;
   }
 
-  reportPanel(report, verification) {
+  #reportPanel(report, verification) {
     const section = el('section', 'report');
     section.append(el('h2', 'label', 'Completion report'));
     if (!report) {

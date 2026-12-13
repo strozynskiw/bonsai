@@ -38,6 +38,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
   }
 
   const review = new ReviewView(dom.review, {
+    flashHint,
     openWaiting,
     commentLine(button) {
       if (!state.reviewing || state.session?.id !== review.sessionId || !dom.review.contains(button)) return;

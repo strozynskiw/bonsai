@@ -406,7 +406,14 @@ request a change, or **Note** for a private reminder. **⌘Enter** on macOS
 or **Ctrl+Enter** on Linux saves the comment locally. **Esc** in the
 editor cancels the edit. Switch files or sessions freely and use
 **Continue editing** in Comments to return to unfinished text. Save it
-before reloading or closing the window.
+before reloading or closing the window. Bonsai asks the browser to warn
+you if any session still has unsaved edits. Some browsers and desktop
+windows can close without showing a warning.
+
+If you see **Review not saved**, keep the window open. Check that the
+site can store data and has space available, then choose **Retry save**
+in that session’s Review header. This saves the local copy, including
+any decisions or send receipts. It never sends a request to the agent.
 
 Use **Ask read-only** to ask about the selected lines. The current agent
 can inspect code for this reply, with editing, shell and delegation tools

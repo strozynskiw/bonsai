@@ -1,3 +1,18 @@
+/** Each draft owner can independently request the browser's leave warning. */
+export function leaveGuard() {
+  let active = false;
+  const warn = event => {
+    event.preventDefault();
+    event.returnValue = true;
+  };
+  return count => {
+    if (active === !!count) return;
+    active = !!count;
+    if (active) window.addEventListener('beforeunload', warn);
+    else window.removeEventListener('beforeunload', warn);
+  };
+}
+
 /** @param {string} tag @param {string} [className] @param {string} [text] */
 export function el(tag, className, text) {
   const node = document.createElement(tag);

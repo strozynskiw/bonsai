@@ -1,6 +1,6 @@
 /* bonsai web UI — calm themes. Tokens follow ui-design/SPEC.md §6.2. */
+/* Type sizes are relative to the browser default and the local Appearance setting. */
 :root {
-  /* Relative to the browser default and the local Appearance setting. */
   --type-meta: .75rem;
   --type-code: .8125rem;
   --type-small: .8125rem;

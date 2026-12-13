@@ -42,6 +42,7 @@ globalThis.document = {
   createElement: tag => tag === 'textarea' ? new HTMLTextAreaElement() : new Element(),
 };
 const storage = new Map();
+globalThis.window = new EventTarget();
 globalThis.localStorage = { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) };
 
 const root = new Element();
@@ -808,3 +809,98 @@ console.log('Refreshed diffs and overlapping draft locations passed');
   assert.equal(pending.length, 0);
 }
 console.log('Worktree conflict checks and recovery passed');
+
+// Use a fresh page for the leave guard. Earlier scenarios intentionally
+// leave editors open in other sessions.
+{
+  globalThis.window = new EventTarget();
+  function canLeave() {
+    const event = new Event('beforeunload', {cancelable:true});
+    Object.defineProperty(event, 'returnValue', {writable:true});
+    return window.dispatchEvent(event);
+  }
+  const { ChatDrafts } = await import(`${dir}/chat.js`);
+  const input = {value:'Separate chat draft'};
+  const drafts = new ChatDrafts(input, {ids:() => []});
+  let selected, sends = 0, acknowledge, hint;
+  const draw = () => editor.render({id:selected, items:[{kind:'tool', key:'t', diff:file('a','line')}]}, 'Drafts');
+  const editor = new ReviewView(root, {
+    rerender:draw,
+    flashHint: text => { hint = text; },
+    send: () => new Promise(resolve => { sends++; acknowledge = resolve; }),
+  });
+  const select = id => { selected = id; editor.open(id); draw(); };
+  select(90);
+  const comment = line('line');
+  comment.input('   ');
+  assert.ok(canLeave());
+  comment.input('Keep this private');
+  assert.ok(!canLeave());
+  select(91);
+  assert.ok(!canLeave(), 'the unsaved editor in 90 still matters');
+  line('line').input('Please fix');
+  click('Add to review');
+  assert.ok(!canLeave());
+  select(90);
+  drafts.capture(90);
+  click('Note');
+  click('Save note');
+  assert.ok(!canLeave(), 'saving a review cannot clear the chat guard');
+  input.value = '';
+  drafts.capture(90);
+  assert.ok(canLeave());
+  click('Edit');
+  assert.ok(canLeave(), 'unchanged saved note');
+  document.activeElement.input('Modified');
+  assert.ok(!canLeave());
+  document.activeElement.input('Keep this private');
+  assert.ok(canLeave());
+  click('Fix');
+  assert.ok(!canLeave(), 'intent changed');
+  click('Cancel');
+  assert.ok(canLeave());
+
+  const write = localStorage.setItem;
+  const reject = () => { throw new Error('Storage unavailable'); };
+  localStorage.setItem = reject;
+  click('Edit');
+  document.activeElement.input('Unsaved note');
+  click('Save note');
+  assert.ok(!canLeave() && find('Retry save'));
+  assert.match(hint, /not saved/);
+  assert.ok(!hint.includes('Unsaved note'));
+  assert.equal(loadComments(90)[0].text, 'Keep this private');
+  click('Retry save');
+  assert.ok(find('Retry save'));
+  select(91);
+  assert.ok(!find('Retry save'));
+  const sending = editor.send(editor.openComments());
+  select(90);
+  acknowledge({run_id:'sent-once'});
+  await sending;
+  assert.ok(find('Unsaved note'));
+  localStorage.setItem = write;
+  click('Retry save');
+  assert.equal(loadComments(90)[0].text, 'Unsaved note');
+  assert.ok(!canLeave(), 'the late receipt in 91 is still unsaved');
+  select(91);
+  click('Retry save');
+  assert.equal(sends, 1, 'saving a receipt never resends the request');
+  assert.equal(loadComments(91)[0].runId, 'sent-once');
+  assert.ok(canLeave());
+
+  // A chat-only decision made before opening Review also survives a switch.
+  const chatOnly = new ReviewView(root, {rerender() {}});
+  const text = composeMessage(loadComments(91));
+  localStorage.setItem = reject;
+  chatOnly.requests(91).get(text)[0].toggle(false);
+  chatOnly.requests(90);
+  assert.ok(chatOnly.requests(91).get(text)[0].resolved);
+  assert.ok(!canLeave());
+  localStorage.setItem = write;
+  chatOnly.open(91);
+  chatOnly.render({id:91, items:[]}, 'Retry');
+  click('Retry save');
+  assert.ok(loadComments(91)[0].resolved && canLeave());
+}
+console.log('Unsaved reviews, independent chat drafts and local save recovery passed');

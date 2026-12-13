@@ -1,4 +1,6 @@
 // Composer policy and scroll geometry shared by desktop and phone layouts.
+import { leaveGuard } from './dom.js';
+
 const inputSizes = new WeakMap();
 
 /** A retry continues from completed work, instead of replaying tool calls. */
@@ -77,6 +79,7 @@ export class ConversationUpdates {
 /** Keep unsent chat content in memory. Only session IDs leave the composer. */
 export class ChatDrafts {
   #text = new Map();
+  #guard = leaveGuard();
   #restore;
   ids = new Set();
 
@@ -85,16 +88,10 @@ export class ChatDrafts {
     this.images = images;
   }
 
-  #warn(event) {
-    event.preventDefault();
-    event.returnValue = true;
-  }
-
   update() {
     const ids = new Set(this.images.ids());
     for (const [id, draft] of this.#text) if (draft.text.trim()) ids.add(id);
-    if (ids.size && !this.ids.size) window.addEventListener('beforeunload', this.#warn);
-    if (!ids.size && this.ids.size) window.removeEventListener('beforeunload', this.#warn);
+    this.#guard(ids.size);
     this.ids = ids;
   }
 
