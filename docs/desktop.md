@@ -15,8 +15,8 @@ work on the same sessions, settings and history.
 
 ## Install
 
-To install both products from a checkout, use the [source install](../README.md#install-the-optimized-desktop-app-and-agent)
-or [download a preview](#install-a-preview-without-compiling).
+To install both products together, [download a preview](#install-a-preview-without-compiling)
+or [build from source](../README.md#install-the-optimized-desktop-app-and-agent).
 
 ### Tagged desktop releases
 
@@ -149,7 +149,11 @@ so and how to install or update it.
 
 ## Update
 
-The two products update independently, from the same release channel:
+For a preview or a local build, [repeat the installation](../README.md#update-the-desktop-app-and-cli)
+to update both parts together. Updating only the CLI can change the web UI
+served to the desktop app. The preview has no desktop updater key.
+
+Signed releases support independent updates.
 
 | Product | Updates with |
 | --- | --- |
@@ -224,8 +228,16 @@ The install commands do the following:
 ### Install a preview without compiling
 
 The Rust workflow builds the optimized CLI and desktop app together on
-Apple Silicon macOS and x86-64 Ubuntu 24.04. From the repository root,
-use an authenticated GitHub CLI (`gh`) with access to Actions artifacts.
+Apple Silicon macOS and x86-64 Ubuntu 24.04. For a published archive, follow
+the [download and checksum instructions](../README.md#install-the-desktop-preview-without-compiling).
+The archive includes its own `install.sh`. Run it from the extracted preview,
+not the source repository, where `install.sh` installs the signed CLI alone.
+The archive's `COMMIT` identifies the build even when the version number
+matches an older release.
+
+To install directly from Actions instead, use an authenticated GitHub CLI
+(`gh`) with access to Actions artifacts. From the repository root, run
+the following commands.
 
 ```sh
 scripts/desktop.sh install --from-ci
