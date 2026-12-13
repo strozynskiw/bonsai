@@ -132,7 +132,12 @@ jobs:
         set -euo pipefail
         source scripts/desktop.sh
         name="bonsai-desktop-preview-$(target_triple)"
-        mkdir -p preview
+        mkdir -p preview/scripts preview/desktop/icons
+        cp scripts/install-preview.sh preview/install.sh
+        cp scripts/desktop.sh preview/scripts/
+        cp desktop/icons/128x128.png preview/desktop/icons/
+        cp LICENSE preview/
+        target_triple > preview/TARGET
         if [[ "$RUNNER_OS" == macOS ]]; then
           ditto desktop/target/release/bundle/macos/Bonsai.app preview/Bonsai.app
         else
@@ -146,6 +151,12 @@ jobs:
         INSTALL_DIR="$scratch/bin"
         export BONSAI_APP_DIR="$scratch/Applications" XDG_DATA_HOME="$scratch/share"
         install_preview "$name.tar.gz" "$scratch" "$GITHUB_SHA"
+        # Also test the standalone installer from the extracted archive.
+        export BONSAI_INSTALL_DIR="$scratch/offline/bin"
+        export BONSAI_APP_DIR="$scratch/offline/Applications"
+        export XDG_DATA_HOME="$scratch/offline/share"
+        bash "$scratch/install.sh"
+        INSTALL_DIR="$BONSAI_INSTALL_DIR"
         "$INSTALL_DIR/bonsai" --version
         if [[ "$RUNNER_OS" == macOS ]]; then
           test -x "$BONSAI_APP_DIR/Bonsai.app/Contents/MacOS/bonsai-desktop"

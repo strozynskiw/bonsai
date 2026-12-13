@@ -22,7 +22,6 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALL_DIR="${BONSAI_INSTALL_DIR:-$HOME/.local/bin}"
 GITHUB_REPO="${BONSAI_GITHUB_REPO:-strozynskiw/bonsai}"
-TAURI_CLI_VERSION="$(cat "$REPO/desktop/tauri-cli.version")"
 
 die() { echo "error: $*" >&2; exit 1; }
 say() { echo "==> $*" >&2; }
@@ -105,10 +104,9 @@ install_mac_app() {
   local staged
   staged="$(mktemp -d "$dest/.bonsai-install.XXXXXX")"
   ditto "$app" "$staged/Bonsai.app"
-  # Builds without a Developer ID are ad-hoc signed; re-sign after copying
-  # and drop the download quarantine so Gatekeeper does not block it.
+  # Keep download quarantine intact. Local builds and previews use an
+  # ad-hoc signature, which does not establish a publisher identity.
   codesign --force --deep --sign - "$staged/Bonsai.app" >/dev/null 2>&1 || true
-  xattr -dr com.apple.quarantine "$staged/Bonsai.app" 2>/dev/null || true
   rm -rf "$dest/Bonsai.previous.app"
   [[ ! -d "$dest/Bonsai.app" ]] || mv "$dest/Bonsai.app" "$dest/Bonsai.previous.app"
   mv "$staged/Bonsai.app" "$dest/Bonsai.app"
@@ -152,6 +150,8 @@ EOF
 }
 
 install_from_source() {
+  local TAURI_CLI_VERSION
+  TAURI_CLI_VERSION="$(cat "$REPO/desktop/tauri-cli.version")"
   command -v cargo >/dev/null || die "cargo is needed"
   if [[ "$(uname -s)" == Linux ]]; then
     if ! command -v pkg-config >/dev/null \
@@ -182,9 +182,15 @@ install_from_source() {
 }
 
 install_preview() {
-  local archive="$1" work="$2" commit="$3" app libs
+  local archive="$1" work="$2" commit="$3"
   tar -xzf "$archive" -C "$work"
   [[ -f "$work/COMMIT" && "$(cat "$work/COMMIT")" == "$commit" ]] || die "preview commit does not match the selected build"
+  install_preview_files "$work"
+}
+
+# Used by both the Actions downloader and the offline archive installer.
+install_preview_files() {
+  local work="$1" app libs
   # Check both halves before touching an existing installation.
   app="$work/bonsai-desktop"
   if [[ "$(uname -s)" == Darwin ]]; then
@@ -192,8 +198,9 @@ install_preview() {
   fi
   [[ -f "$app" && -x "$app" && -f "$work/bonsai" && -x "$work/bonsai" ]] || die "preview is missing the executable app or CLI"
   if [[ "$(uname -s)" == Linux ]]; then
+    [[ -f "$REPO/desktop/icons/128x128.png" ]] || die "missing desktop icon; extract the entire preview"
     libs="$(LC_ALL=C ldd "$app" 2>&1)" || die "cannot load the Linux preview: $libs"
-    [[ "$libs" != *"not found"* ]] || die "missing Linux runtime libraries; see docs/desktop.md#linux-prerequisites
+    [[ "$libs" != *"not found"* ]] || die "missing Linux runtime libraries; see https://github.com/strozynskiw/bonsai#install-the-desktop-preview-without-compiling
 $libs"
   fi
   "$work/bonsai" --version >/dev/null || die "preview CLI cannot run on this system"

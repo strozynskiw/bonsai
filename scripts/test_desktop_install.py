@@ -92,7 +92,7 @@ esac
         entry = Path(self.env["HOME"]) / ".local/share/applications/dev.bonsai.desktop.desktop"
         self.assertTrue(entry.is_file())
 
-    def linux_preview(self, *, app=True, commit="a" * 40, missing_lib=False):
+    def linux_preview(self, *, app=True, commit="a" * 40, missing_lib=False, offline_target=None):
         # Exercise the entire download/install path offline on either host.
         tools = self.root / "tools"
         tools.mkdir()
@@ -127,6 +127,21 @@ esac
         self.bin.mkdir()
         (self.bin / "bonsai").write_text("existing cli")
         (self.bin / "bonsai-desktop").write_text("existing desktop")
+        if offline_target:
+            bundle = self.root / "unpacked preview"
+            (bundle / "scripts").mkdir(parents=True)
+            (bundle / "desktop/icons").mkdir(parents=True)
+            shutil.copy(REPO / "scripts/desktop.sh", bundle / "scripts")
+            shutil.copy(REPO / "scripts/install-preview.sh", bundle / "install.sh")
+            shutil.copy(REPO / "desktop/icons/128x128.png", bundle / "desktop/icons")
+            shutil.copy(stamp, bundle)
+            shutil.copy(cli, bundle)
+            shutil.copy(self.image, bundle / "bonsai-desktop")
+            (bundle / "TARGET").write_text(offline_target + "\n")
+            return subprocess.run(
+                ["bash", str(bundle / "install.sh")], cwd=self.root,
+                env=self.env, capture_output=True, text=True,
+            )
         return subprocess.run(
             ["bash", str(REPO / "scripts/desktop.sh"), "install", "--from-ci"],
             env=self.env, capture_output=True, text=True,
@@ -148,6 +163,16 @@ esac
 
     def test_missing_app_leaves_the_old_pair_alone(self):
         self.assert_rejected_preview("missing the executable", app=False)
+
+    def test_standalone_preview_installs_without_a_checkout(self):
+        result = self.linux_preview(offline_target="x86_64-unknown-linux-gnu")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("bonsai 0.8.0", (self.bin / "bonsai").read_text())
+        self.assertEqual((self.bin / "bonsai-desktop").read_bytes(), self.image.read_bytes())
+        self.assertTrue((self.data / "applications/dev.bonsai.desktop.desktop").is_file())
+
+    def test_standalone_preview_rejects_another_platform(self):
+        self.assert_rejected_preview("download the preview for", offline_target="aarch64-apple-darwin")
 
     def test_wrong_commit_leaves_the_old_pair_alone(self):
         self.assert_rejected_preview("commit does not match", commit="b" * 40)
