@@ -691,41 +691,22 @@ impl Agent {
                 id
             });
         while let Some(batch) = batches.next() {
-            if let Some(lease) = self.goal_run_lease.as_ref()
-                && self.goal.snapshot_for_run(lease).await.is_none()
+            let baselines = match self
+                .preflight_batch(
+                    &batch,
+                    tool_registry,
+                    &mut tool_rejections,
+                    &mut changed_scoped_steering,
+                    &mut scoped_contexts,
+                    &mut queued_messages,
+                    &cancellation_token,
+                )
+                .await
             {
-                self.stop_batches(
-                    BatchStop::GoalInactive,
-                    batch,
-                    &mut batches,
-                    sink,
-                    &mut trusted_contexts,
-                    &mut image_messages,
-                    &mut outcome,
-                )
-                .await?;
-                break;
-            }
-            self.refresh_scoped_steering_for_batch(
-                &batch,
-                tool_registry,
-                &mut tool_rejections,
-                &mut changed_scoped_steering,
-                &mut scoped_contexts,
-            )
-            .await;
-            if self.self_review.baseline_pending()
-                && batch.iter().any(|call| {
-                    tool_rejections.message_for(call).is_none()
-                        && may_mutate_workspace_for_self_review(call, tool_registry)
-                })
-            {
-                // Steering that arrived while the previous batch finished must
-                // take priority over even the pre-mutation baseline capture.
-                let queued = queued_messages.next();
-                if !queued.is_empty() {
+                Ok(baselines) => baselines,
+                Err(stop) => {
                     self.stop_batches(
-                        BatchStop::Steering(queued),
+                        stop,
                         batch,
                         &mut batches,
                         sink,
@@ -736,144 +717,6 @@ impl Agent {
                     .await?;
                     break;
                 }
-                let (baseline, steering) = tokio::select! {
-                    biased;
-                    _ = cancellation_token.cancelled() => (None, None),
-                    steering = queued_messages.wait_for_message() => (None, Some(steering)),
-                    baseline = capture_review_baseline(&self.project_root) => (Some(baseline), None),
-                };
-                if let Some(steering) = steering {
-                    self.stop_batches(
-                        BatchStop::Steering(steering),
-                        batch,
-                        &mut batches,
-                        sink,
-                        &mut trusted_contexts,
-                        &mut image_messages,
-                        &mut outcome,
-                    )
-                    .await?;
-                    break;
-                }
-                if let Some(baseline) = baseline {
-                    self.self_review.set_deferred_baseline(baseline);
-                }
-                if cancellation_token.is_cancelled() {
-                    self.stop_batches(
-                        BatchStop::Interrupted,
-                        batch,
-                        &mut batches,
-                        sink,
-                        &mut trusted_contexts,
-                        &mut image_messages,
-                        &mut outcome,
-                    )
-                    .await?;
-                    break;
-                }
-            }
-            // Reject before any verification or workspace capture: those
-            // captures can run Git and repository-configured filters even when
-            // the tool itself never executes.
-            let eligible_calls = batch
-                .iter()
-                .filter(|call| tool_rejections.message_for(call).is_none())
-                .cloned()
-                .collect::<Vec<_>>();
-            let (verification_rejections, steering) = tokio::select! {
-                biased;
-                _ = cancellation_token.cancelled() => (None, None),
-                steering = queued_messages.wait_for_message() => (None, Some(steering)),
-                rejections = self.capture_pending_verification_bindings(&eligible_calls) => (Some(rejections), None),
-            };
-            if verification_rejections.is_none() {
-                self.release_verification_bindings(&eligible_calls);
-                self.stop_batches(
-                    BatchStop::steering_or_interrupted(steering),
-                    batch,
-                    &mut batches,
-                    sink,
-                    &mut trusted_contexts,
-                    &mut image_messages,
-                    &mut outcome,
-                )
-                .await?;
-                break;
-            }
-            tool_rejections
-                .repeated_failure
-                .extend(verification_rejections.unwrap_or_default());
-            let eligible_calls = eligible_calls
-                .into_iter()
-                .filter(|call| tool_rejections.message_for(call).is_none())
-                .collect::<Vec<_>>();
-            tool_rejections.bound_verification_calls.clear();
-            tool_rejections.bound_verification_calls.extend(
-                batch
-                    .iter()
-                    .filter(|call| {
-                        self.verification
-                            .pending_verification_bindings
-                            .contains_key(&call.id)
-                    })
-                    .map(|call| call.id.clone()),
-            );
-            let todo_baseline = if batch.iter().any(|tool_call| tool_call.name == "todowrite") {
-                match &self.todo_store {
-                    Some(store) => Some(store.lock().await.todos().to_vec()),
-                    None => None,
-                }
-            } else {
-                None
-            };
-            let foreground_bash = eligible_calls.iter().any(foreground_bash_call);
-            // Git-based snapshots can execute repository-configured clean
-            // filters. Never run them before workspace trust, even when a
-            // tool call will later be denied or a child is read-only.
-            let allow_git_snapshot =
-                self.workspace_trust == crate::workspace_trust::WorkspaceTrust::Trusted;
-            let capture_baselines = async {
-                let diagnostic = if foreground_bash && self.lsp_hub.is_some() {
-                    Some(crate::lsp::DiagnosticSnapshot::default())
-                } else {
-                    self.lsp_diagnostic_baseline_for_batch(&eligible_calls)
-                        .await
-                };
-                let bash = if foreground_bash && allow_git_snapshot {
-                    capture_worktree_snapshot(&self.project_root).await
-                } else {
-                    None
-                };
-                let delegated = if allow_git_snapshot
-                    && eligible_calls
-                        .iter()
-                        .any(|call| tools::is_delegation_call(tool_registry, call))
-                {
-                    capture_worktree_snapshot(&self.project_root).await
-                } else {
-                    None
-                };
-                (diagnostic, bash, delegated)
-            };
-            let (baselines, steering) = tokio::select! {
-                biased;
-                _ = cancellation_token.cancelled() => (None, None),
-                steering = queued_messages.wait_for_message() => (None, Some(steering)),
-                baselines = capture_baselines => (Some(baselines), None),
-            };
-            let Some((diagnostic_baseline, bash_baseline, delegated_baseline)) = baselines else {
-                self.release_verification_bindings(&eligible_calls);
-                self.stop_batches(
-                    BatchStop::steering_or_interrupted(steering),
-                    batch,
-                    &mut batches,
-                    sink,
-                    &mut trusted_contexts,
-                    &mut image_messages,
-                    &mut outcome,
-                )
-                .await?;
-                break;
             };
             // A batch made only of delegations is child work, not a tool
             // process: the parent is waiting on agents that are themselves
@@ -883,41 +726,6 @@ impl Agent {
                 && batch
                     .iter()
                     .all(|call| tools::is_delegation_call(tool_registry, call));
-            // Preflight above can await filesystem and tool work. Recheck the
-            // queue immediately before launching this batch as well as after
-            // each completed batch.
-            let queued = queued_messages.next();
-            if !queued.is_empty() {
-                self.stop_batches(
-                    BatchStop::Steering(queued),
-                    batch,
-                    &mut batches,
-                    sink,
-                    &mut trusted_contexts,
-                    &mut image_messages,
-                    &mut outcome,
-                )
-                .await?;
-                break;
-            }
-            // The goal may have been paused or replaced during asynchronous
-            // preflight, even if a resumed goal still has the same ID.
-            if let Some(lease) = self.goal_run_lease.as_ref()
-                && self.goal.snapshot_for_run(lease).await.is_none()
-            {
-                self.release_verification_bindings(&eligible_calls);
-                self.stop_batches(
-                    BatchStop::GoalInactive,
-                    batch,
-                    &mut batches,
-                    sink,
-                    &mut trusted_contexts,
-                    &mut image_messages,
-                    &mut outcome,
-                )
-                .await?;
-                break;
-            }
             let batch_owner = batch
                 .iter()
                 .map(|tool_call| tool_call.name.as_str())
@@ -996,12 +804,7 @@ impl Agent {
             let batch_wait_reason = self
                 .apply_batch_results(
                     results,
-                    BatchBaselines {
-                        diagnostic: diagnostic_baseline,
-                        bash: bash_baseline,
-                        delegated: delegated_baseline,
-                        todo: todo_baseline,
-                    },
+                    baselines,
                     tool_registry,
                     &launch_group_id,
                     sink,
@@ -1060,6 +863,169 @@ impl Agent {
             self.emit_context_updated(sink);
         }
         Ok(outcome)
+    }
+
+    /// Everything that must happen before a batch may run: the goal check,
+    /// scoped steering, the self-review baseline, verification bindings and
+    /// the effect baselines. Each await races cancellation and queued steering.
+    /// `Err` means the batch must not run; verification bindings it took are
+    /// already released.
+    #[allow(clippy::too_many_arguments)]
+    async fn preflight_batch(
+        &mut self,
+        batch: &[ToolCall],
+        tool_registry: &ToolRegistry,
+        tool_rejections: &mut ToolRejections,
+        changed_scoped_steering: &mut HashSet<PathBuf>,
+        scoped_contexts: &mut Vec<String>,
+        queued_messages: &mut QueuedMessageState<'_, '_>,
+        cancellation_token: &CancellationToken,
+    ) -> std::result::Result<BatchBaselines, BatchStop> {
+        if let Some(lease) = self.goal_run_lease.as_ref()
+            && self.goal.snapshot_for_run(lease).await.is_none()
+        {
+            return Err(BatchStop::GoalInactive);
+        }
+        self.refresh_scoped_steering_for_batch(
+            batch,
+            tool_registry,
+            tool_rejections,
+            changed_scoped_steering,
+            scoped_contexts,
+        )
+        .await;
+        if self.self_review.baseline_pending()
+            && batch.iter().any(|call| {
+                tool_rejections.message_for(call).is_none()
+                    && may_mutate_workspace_for_self_review(call, tool_registry)
+            })
+        {
+            // Steering that arrived while the previous batch finished must
+            // take priority over even the pre-mutation baseline capture.
+            let queued = queued_messages.next();
+            if !queued.is_empty() {
+                return Err(BatchStop::Steering(queued));
+            }
+            let (baseline, steering) = tokio::select! {
+                biased;
+                _ = cancellation_token.cancelled() => (None, None),
+                steering = queued_messages.wait_for_message() => (None, Some(steering)),
+                baseline = capture_review_baseline(&self.project_root) => (Some(baseline), None),
+            };
+            if let Some(steering) = steering {
+                return Err(BatchStop::Steering(steering));
+            }
+            if let Some(baseline) = baseline {
+                self.self_review.set_deferred_baseline(baseline);
+            }
+            if cancellation_token.is_cancelled() {
+                return Err(BatchStop::Interrupted);
+            }
+        }
+        // Reject before any verification or workspace capture: those
+        // captures can run Git and repository-configured filters even when
+        // the tool itself never executes.
+        let eligible_calls = batch
+            .iter()
+            .filter(|call| tool_rejections.message_for(call).is_none())
+            .cloned()
+            .collect::<Vec<_>>();
+        let (verification_rejections, steering) = tokio::select! {
+            biased;
+            _ = cancellation_token.cancelled() => (None, None),
+            steering = queued_messages.wait_for_message() => (None, Some(steering)),
+            rejections = self.capture_pending_verification_bindings(&eligible_calls) => (Some(rejections), None),
+        };
+        if verification_rejections.is_none() {
+            self.release_verification_bindings(&eligible_calls);
+            return Err(BatchStop::steering_or_interrupted(steering));
+        }
+        tool_rejections
+            .repeated_failure
+            .extend(verification_rejections.unwrap_or_default());
+        let eligible_calls = eligible_calls
+            .into_iter()
+            .filter(|call| tool_rejections.message_for(call).is_none())
+            .collect::<Vec<_>>();
+        tool_rejections.bound_verification_calls.clear();
+        tool_rejections.bound_verification_calls.extend(
+            batch
+                .iter()
+                .filter(|call| {
+                    self.verification
+                        .pending_verification_bindings
+                        .contains_key(&call.id)
+                })
+                .map(|call| call.id.clone()),
+        );
+        let todo_baseline = if batch.iter().any(|tool_call| tool_call.name == "todowrite") {
+            match &self.todo_store {
+                Some(store) => Some(store.lock().await.todos().to_vec()),
+                None => None,
+            }
+        } else {
+            None
+        };
+        let foreground_bash = eligible_calls.iter().any(foreground_bash_call);
+        // Git-based snapshots can execute repository-configured clean
+        // filters. Never run them before workspace trust, even when a
+        // tool call will later be denied or a child is read-only.
+        let allow_git_snapshot =
+            self.workspace_trust == crate::workspace_trust::WorkspaceTrust::Trusted;
+        let capture_baselines = async {
+            let diagnostic = if foreground_bash && self.lsp_hub.is_some() {
+                Some(crate::lsp::DiagnosticSnapshot::default())
+            } else {
+                self.lsp_diagnostic_baseline_for_batch(&eligible_calls)
+                    .await
+            };
+            let bash = if foreground_bash && allow_git_snapshot {
+                capture_worktree_snapshot(&self.project_root).await
+            } else {
+                None
+            };
+            let delegated = if allow_git_snapshot
+                && eligible_calls
+                    .iter()
+                    .any(|call| tools::is_delegation_call(tool_registry, call))
+            {
+                capture_worktree_snapshot(&self.project_root).await
+            } else {
+                None
+            };
+            (diagnostic, bash, delegated)
+        };
+        let (baselines, steering) = tokio::select! {
+            biased;
+            _ = cancellation_token.cancelled() => (None, None),
+            steering = queued_messages.wait_for_message() => (None, Some(steering)),
+            baselines = capture_baselines => (Some(baselines), None),
+        };
+        let Some((diagnostic, bash, delegated)) = baselines else {
+            self.release_verification_bindings(&eligible_calls);
+            return Err(BatchStop::steering_or_interrupted(steering));
+        };
+        // Preflight above can await filesystem and tool work. Recheck the
+        // queue immediately before launching this batch as well as after
+        // each completed batch.
+        let queued = queued_messages.next();
+        if !queued.is_empty() {
+            return Err(BatchStop::Steering(queued));
+        }
+        // The goal may have been paused or replaced during asynchronous
+        // preflight, even if a resumed goal still has the same ID.
+        if let Some(lease) = self.goal_run_lease.as_ref()
+            && self.goal.snapshot_for_run(lease).await.is_none()
+        {
+            self.release_verification_bindings(&eligible_calls);
+            return Err(BatchStop::GoalInactive);
+        }
+        Ok(BatchBaselines {
+            diagnostic,
+            bash,
+            delegated,
+            todo: todo_baseline,
+        })
     }
 
     /// Attributes a finished batch's workspace effects, records an observation
