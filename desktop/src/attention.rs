@@ -266,16 +266,9 @@ async fn test_alert() -> Result<(), &'static str> {
 }
 
 #[cfg(target_os = "linux")]
-async fn test_alert() -> Result<(), &'static str> {
-    notify_rust::Notification::new()
-        .appname("Bonsai")
-        .summary("Bonsai")
-        .body(TEST_BODY)
-        .show_async()
-        .await
-        .map(|_| ())
-        .map_err(|_| "Could not send the test alert. Check your desktop notification service.")
-}
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::{authorize, clicked, test_alert};
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 async fn test_alert() -> Result<(), &'static str> {
@@ -300,32 +293,6 @@ async fn clicked(id: u64, kind: Kind) -> anyhow::Result<bool> {
         .timeout(Duration::from_secs(3600));
     let handle = notification.send().await?;
     Ok(handle.response().await?.is_default_action())
-}
-
-#[cfg(target_os = "linux")]
-async fn authorize() -> Result<(), &'static str> {
-    tauri::async_runtime::spawn_blocking(notify_rust::get_capabilities)
-        .await
-        .map_err(|_| "Could not check desktop notifications.")?
-        .map(|_| ())
-        .map_err(|_| "No desktop notification service is available.")
-}
-
-#[cfg(target_os = "linux")]
-async fn clicked(id: u64, kind: Kind) -> anyhow::Result<bool> {
-    use notify_rust::{Notification, NotificationResponse};
-    let handle = Notification::new()
-        .appname("Bonsai")
-        .summary("Bonsai")
-        .body(&kind.message(id))
-        .action("default", "Open")
-        .show_async()
-        .await?;
-    let mut open = false;
-    let wait = handle
-        .wait_for_action_async(|response| open = matches!(response, NotificationResponse::Default));
-    let _ = tokio::time::timeout(Duration::from_secs(3600), wait).await;
-    Ok(open)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]

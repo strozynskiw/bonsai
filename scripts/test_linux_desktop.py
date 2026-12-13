@@ -114,7 +114,12 @@ def wayland_alert(visible, mock, project, mako):
     xdo("mousemove", "1460", "34", "sleep", "0.5", "click", "1")
     open_request()
     command(visible, "settings")
-    visible("Send test alert")
+    if not visible("Send test alert").queryAction().doAction(0):
+        raise RuntimeError("Could not request a test alert")
+    test = wait_for("test alert", lambda: next(
+        (n for n in mako.ListNotifications() if n["body"] == "This is a test alert from Bonsai."), None))
+    if test["summary"] != "Bonsai" or test.get("actions"):
+        raise RuntimeError("The test alert must not open a session")
     xdo("key", "ctrl+shift+j")
     open_request()
     # Finish the mock turn before measuring the idle server's shutdown.

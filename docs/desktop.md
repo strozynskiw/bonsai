@@ -307,6 +307,10 @@ the same workspace trust and agent permissions as the TUI and browser UI.
 
 ### Test the Linux desktop
 
+The desktop unit tests use `dbus-daemon` to check that an immediate
+notification click opens the right request and a dismissal leaves it alone.
+They run on a private bus without displaying a banner on your desktop.
+
 The Linux preview job tests the installed app on two private displays.
 On X11 it restores the window with Ctrl+Alt+B and starts a chat from the
 command palette. On Wayland it runs Sway with XWayland disabled, checks
@@ -321,6 +325,7 @@ the Linux build prerequisites above and run these commands as a regular user.
 ```sh
 sudo apt-get install -y procps dbus-daemon at-spi2-core libatk-adaptor python3-pyatspi \
   xvfb xauth x11-utils openbox xdotool sway mako-notifier python3-dbus
+cargo test --locked --manifest-path desktop/Cargo.toml
 cargo build --locked
 cargo build --locked --manifest-path desktop/Cargo.toml
 /usr/bin/python3 scripts/test_linux_desktop.py target/debug/bonsai desktop/target/debug/bonsai-desktop
