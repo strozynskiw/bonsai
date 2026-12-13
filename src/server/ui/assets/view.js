@@ -166,7 +166,7 @@ export function renderTranscript(container, items, cache, inspect, images, reque
       if (entry && updateItem(entry.node, item)) {
         entry.version = item.version;
       } else {
-        const node = renderItem(item, inspect, images, request);
+        const node = renderItem(item, inspect, images, request, items);
         if (entry) {
           // A rebuilt card stays open if the reader had opened it.
           if (entry.node instanceof HTMLDetailsElement && node instanceof HTMLDetailsElement) node.open = entry.node.open;
@@ -345,7 +345,7 @@ function renderReads(item) {
   return details;
 }
 
-function renderItem(item, inspect, images, request) {
+function renderItem(item, inspect, images, request, items) {
   switch (item.kind) {
     case 'earlier': {
       const button = el('button', 'load-earlier', item.paging === 'loading' ? 'Loading…'
@@ -388,7 +388,7 @@ function renderItem(item, inspect, images, request) {
     case 'tool':
       return renderTool(item, inspect);
     case 'completion':
-      return renderCompletion(item.report);
+      return renderCompletion(item.report, items);
     case 'error':
       return renderError(item);
     default:
@@ -902,17 +902,14 @@ function reviewResults(node, batch) {
   };
 }
 
-function renderCompletion(report) {
+function renderCompletion(report, items) {
   const node = el('div', 'item completion');
   const status = report?.status ?? 'unknown';
   node.dataset.status = status;
   node.append(el('h3', '', status === 'completed' ? 'Run complete' : `Run ${status}`));
   const files = report?.changed_files?.length ?? 0;
   node.append(el('span', 'file-count', files ? `${files} file${files === 1 ? '' : 's'} changed` : 'No files changed'));
-  const verification = reportVerification(report);
-  const evidence = el('span', `verification ${verification.tone}`, verification.label);
-  evidence.title = verification.detail;
-  node.append(evidence);
+  node.append(verificationPanel(reportVerification(report, items)));
   if (report?.caveats?.length) {
     const list = el('ul');
     for (const caveat of report.caveats) list.append(el('li', '', caveat));
@@ -926,17 +923,64 @@ function renderCompletion(report) {
   return node;
 }
 
-export function reportVerification(report) {
+export function reportVerification(report, items = []) {
   const checks = report?.verification?.checks ?? [];
-  return verificationSummary({ status: report?.verification?.status,
+  const summary = verificationSummary({ status: report?.verification?.status,
     freshness: report?.verification_evidence?.freshness,
     passed: checks.filter(check => check.status === 'passed').length, total: checks.length });
+  // Provider call IDs can repeat. Never link to another turn or guess by command.
+  const tools = new Map();
+  if (checks.length) {
+    for (let i = items.findIndex(item => item.report === report) - 1; i >= 0; i--) {
+      const item = items[i];
+      if (['completion', 'user', 'retried'].includes(item.kind)) break;
+      if (item.kind === 'tool' && item.id) tools.set(item.id, tools.has(item.id) ? null : item);
+    }
+  }
+  return { ...summary, reason: report?.verification_evidence?.reason?.replaceAll('_', ' '),
+    checks: checks.map(check => {
+      const { name, command, status, exit_code, attempt_count, tool_call_id } = check;
+      const item = tools.get(tool_call_id);
+      const terminal = item?.content?.type === 'command' && commandDetails(item);
+      const target = terminal && terminal.command === command && terminal.output &&
+        item.content.exit_code === exit_code ? item.key : null;
+      const result = [status === 'pending' ? 'not run' : status?.replaceAll('_', ' ') || 'unknown',
+        exit_code != null && 'exit ' + exit_code, attempt_count > 1 && attempt_count + ' attempts',
+        check.terminal_reason_kind?.replaceAll('_', ' ')].filter(Boolean).join(' · ');
+      return { command: command || name, result, target, passed: status === 'passed' };
+    }) };
+}
+
+export function verificationPanel({ tone, label, detail, checks, reason }) {
+  const title = el('span', `verification ${tone}`, label);
+  title.title = detail;
+  if (!checks.length && !reason) return title;
+  const panel = el('details', 'reply-checks');
+  const head = el('summary');
+  head.append(title);
+  panel.append(head, el('div', 'meta', [detail, reason].filter(Boolean).join(' · ')));
+  const list = el('ul', 'report-list');
+  for (const { command, result, target, passed } of checks) {
+    const row = el('li');
+    const value = el('span', passed ? 'v ok' : 'v warn', result);
+    if (target) {
+      const button = el('button', 'link-button', 'View output');
+      button.type = 'button';
+      button.dataset.checkTarget = target;
+      button.setAttribute('aria-label', 'View output for ' + command);
+      value.append(button);
+    }
+    row.append(el('code', 'k', command), value);
+    list.append(row);
+  }
+  if (checks.length) panel.append(list);
+  return panel;
 }
 
 /** A completed run alone never proves that its delivered work was verified. */
 export function verificationSummary(evidence) {
   const { status, freshness, passed = 0, total = 0 } = evidence ?? {};
-  const detail = total > 0 ? `${passed} of ${total} checks passed${freshness ? ` · ${freshness} evidence` : ' · freshness unconfirmed'}` : 'No verification checks recorded';
+  const detail = total > 0 ? `${passed} of ${total} passed${freshness ? '' : ' · freshness unconfirmed'}` : 'No verification checks recorded';
   if (status === 'failed') return { label: 'Verification failed', tone: 'error', detail };
   if (freshness === 'stale' || status === 'stale') return { label: 'Verification stale', tone: 'attention', detail };
   if (status === 'blocked' || freshness === 'blocked') return { label: 'Verification blocked', tone: 'attention', detail };

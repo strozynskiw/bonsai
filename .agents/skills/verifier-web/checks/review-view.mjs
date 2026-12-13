@@ -253,9 +253,11 @@ session.items = [...items,
   {kind:'user', key:'request', text:composeMessage([sentComment])},
   {kind:'tool', key:'initial', diff:{...file('a', 'first pass'), truncated:true}},
   {kind:'tool', key:'fix', diff:file('a','simpler')},
+  {kind:'tool', key:'run-check', id:'cmd', name:'bash', args:'{"command":"cargo test"}',
+    content:{type:'command',exit_code:101,stderr:'failure'}},
   {kind:'assistant', key:'answer', text:'This is the reply.'},
   {kind:'completion', key:'done', report:{status:'completed', verification:{
-    status:'failed', checks:[{command:'cargo test', status:'failed', exit_code:101}],
+    status:'failed', checks:[{command:'cargo test', status:'failed', exit_code:101, tool_call_id:'cmd'}],
   }}},
   {kind:'user', key:'other', text:'Next task'},
   {kind:'completion', key:'later', report:{status:'completed'}},
@@ -265,6 +267,7 @@ assert.ok(find('1 comment · 1 with a reply'));
 assert.ok(find('This is the reply.'));
 assert.ok(find('cargo test'));
 assert.ok(find('failed · exit 101'));
+assert.equal(find('View output').dataset.checkTarget, 'run-check', 'use the original check even after another run finishes');
 const compare = root.all().find(n => n.className === 'compare-edits');
 assert.equal(compare.children.length, 1, 'long comparisons are built on demand');
 assert.ok(find('Compare 2 edits with original lines'));

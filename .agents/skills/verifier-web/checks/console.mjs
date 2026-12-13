@@ -184,6 +184,38 @@ const changed = render({ kind: 'completion', report: {
 assert.deepEqual(labels(changed.all('span')), ['1 file changed', 'Verification failed']);
 assert.deepEqual(labels(changed.all('li')), ['Check manually']);
 assert.deepEqual(labels(changed.all('button')), ['Review changes']);
+{
+  const tool = {kind:'tool', key:'recorded', name:'bash', status:'failed', id:'check',
+    args: JSON.stringify({command:'cargo test'}), content:{type:'command',exit_code:101,stderr:'assertion failed'}};
+  const report = {status:'failed',verification:{status:'failed', checks:[
+    {command:'cargo test',tool_call_id:'check',status:'failed',exit_code:101,attempt_count:2},
+    {command:'cargo build',status:'pending',terminal_reason_kind:'environment_blocked'},
+    {command:'npm test',status:'timed_out'},
+  ]}, verification_evidence:{freshness:'blocked',reason:'repair_budget_exhausted'}};
+  const outcome = {kind:'completion',key:'result',report};
+  const review = (...items) => {
+    const root = new Element('div'), cache = new Map();
+    renderTranscript(root, [...items,outcome],cache);
+    return cache.get('result').node;
+  };
+  const node = review(tool);
+  assert.ok(labels(node.all('span')).includes('Verification failed'));
+  assert.ok(labels(node.all('span')).includes('failed · exit 101 · 2 attempts'));
+  assert.ok(labels(node.all('span')).includes('not run · environment blocked'));
+  assert.ok(labels(node.all('span')).includes('timed out'));
+  assert.ok(labels(node.all('div')).some(t => t?.includes('repair budget exhausted')));
+  assert.deepEqual(labels(node.all('code')), ['cargo test','cargo build','npm test']);
+  assert.deepEqual(node.all('button').map(b => b.dataset.checkTarget), ['recorded']);
+  for (const history of [
+    [tool,{kind:'user',key:'another',text:'again'}],
+    [tool,{kind:'completion',key:'older',report:{status:'completed'}}],
+    [tool,{...tool,key:'duplicate'}],
+    [{...tool,args:'{"command":"something else"}'}],
+    [{...tool,content:{...tool.content,exit_code:0}}],
+    [{...tool,content:null,preview:'cargo test'}],
+    [{...tool,id:'unrelated'}],
+  ]) assert.equal(review(...history).all('button').length, 0, 'only link unambiguous output from the same run');
+}
 const command = render({ kind: 'tool', name: 'bash', args: '{"command":"cargo test"}', status: 'succeeded' });
 assert.deepEqual(labels(command.all('span')), ['Terminal', '$', 'cargo test', 'Done']);
 

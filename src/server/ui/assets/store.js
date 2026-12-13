@@ -88,6 +88,9 @@ export function prependTranscript(session, entries, offset) {
   older.seq = session.seq;
   for (const entry of entries) fromTranscript(older, entry);
   const added = older.items.filter(item => !item.requestId || !session.followups.has(followupKey(item.runId, item.requestId)));
+  // Only the turn spanning the page boundary can gain or lose an output link.
+  const first = session.items.find(item => ['user', 'completion', 'retried'].includes(item.kind));
+  if (first?.report?.verification?.checks?.length) touch(first);
   session.items = added.concat(session.items);
   session.seq = older.seq;
   for (const [id, tool] of older.tools) if (!session.tools.has(id)) session.tools.set(id, tool);

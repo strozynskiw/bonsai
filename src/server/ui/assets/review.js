@@ -1,7 +1,7 @@
 // Review (ui-design/SPEC.md §5.3): the session's change set, inline comments
 // with an intent, and the completion report. Comments are drafts in this
 // browser until sent; sending turns them into one follow-up message.
-import { compareEdits, completedReviewTurns, editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests } from './view.js';
+import { compareEdits, completedReviewTurns, editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests, verificationPanel } from './view.js';
 import { renderMarkdown } from './markdown.js';
 
 /** @typedef {'ask'|'fix'|'note'} Intent */
@@ -178,12 +178,7 @@ export function reviewExchanges(items, requests) {
     }
   });
   for (const [item, turn] of turns) {
-    const verification = {
-      ...reportVerification(item.report),
-      checks: (item.report.verification?.checks ?? []).map(({ name, command, status, exit_code }) => ({
-        command: command || name, result: exit_code == null ? status : `${status} · exit ${exit_code}`,
-      })),
-    };
+    const verification = reportVerification(item.report, items);
     for (const c of turn.batch) {
       Object.assign(exchanges.get(c.id), {
         shared: turn.batch.length > 1, reply: turn.reply, verification,
@@ -404,11 +399,12 @@ export class ReviewView {
     this.progress = session.stopping ? 'stopping' : this.prompt ? 'waiting' : 'working';
     this.path = selectReviewPath(files, this.path, this.explicitPath);
     const report = [...session.items].reverse().find((item) => item.kind === 'completion')?.report ?? null;
+    const verification = reportVerification(report, session.items);
     const idle = !!summary && !summary.working && !(summary.pending_interactions > 0);
     const key = JSON.stringify([
       title, this.split, this.wide?.matches,
       [...files.values()].map((f) => [f.path, f.edits.map((e) => e.key), f.added, f.removed]),
-      report,
+      report, verification,
       this.current.comments,
       [...this.exchanges].map(([id, e]) => [id, e.key, e.reply, e.edits?.map(edit => edit.key), e.verification, e.outcome, e.resultKey, e.newer]),
       this.running, this.activeRun, this.progress, this.prompt?.kind, this.prompt?.request_id,
@@ -444,7 +440,7 @@ export class ReviewView {
       this.header(title, inWorktree),
       this.fileList(files, inWorktree, omitted),
       this.diffPane(files, inWorktree),
-      this.side(report, inWorktree ? landingState(this.worktree, { idle, busy: this.landing }) : null),
+      this.side(report, verification, inWorktree ? landingState(this.worktree, { idle, busy: this.landing }) : null),
     );
     this.showPane(this.pane);
     [...this.root.children].forEach((node, i) => {
@@ -992,22 +988,8 @@ export class ReviewView {
       const diff = renderEditPreview(last.file, last.itemKey, last.fileIndex, commentLine);
       diff.tabIndex = 0;
       diff.setAttribute('aria-label', 'Last edit to this file in the reply');
-      const check = exchange.verification;
-      const label = `Run · ${check.label} · ${check.detail}`;
-      panel.append(compareEdits(reviewLocation(comment), comment.code, exchange.edits, commentLine), diff);
-      if (check.checks.length) {
-        const details = el('details', 'reply-checks');
-        const list = el('ul', 'report-list');
-        for (const { command, result } of check.checks) {
-          const row = el('li');
-          row.append(el('code', 'k', command), el('span', 'v', result));
-          list.append(row);
-        }
-        details.append(el('summary', 'meta', label), list);
-        panel.append(details);
-      } else {
-        panel.append(el('div', 'meta', label));
-      }
+      panel.append(compareEdits(reviewLocation(comment), comment.code, exchange.edits, commentLine), diff,
+        verificationPanel(exchange.verification));
     }
     return panel;
   }
@@ -1264,7 +1246,7 @@ export class ReviewView {
     return section;
   }
 
-  side(report, landing = null) {
+  side(report, verification, landing = null) {
     const aside = el('aside', 'review-side');
     if (landing) aside.append(this.landingPanel(landing));
     const comments = el('section');
@@ -1290,11 +1272,11 @@ export class ReviewView {
     }
     comments.append(list);
     const note = el('p', 'meta fine', 'In this chat, only files marked Fix can be edited. Ask alone is read-only. A new coding agent has normal permissions. Notes stay here.');
-    aside.append(comments, note, this.reportPanel(report), this.historyButtons());
+    aside.append(comments, note, this.reportPanel(report, verification), this.historyButtons());
     return aside;
   }
 
-  reportPanel(report) {
+  reportPanel(report, verification) {
     const section = el('section', 'report');
     section.append(el('h2', 'label', 'Completion report'));
     if (!report) {
@@ -1308,23 +1290,13 @@ export class ReviewView {
       list.append(li);
     };
     add('Run', report.status ?? 'unknown', report.status === 'completed' ? 'ok' : 'warn');
-    const verification = report.verification;
-    if (verification) {
-      const freshness = report.verification_evidence?.freshness;
-      add('Verification', `${verification.status}${freshness && freshness !== 'fresh' ? ` · ${freshness}` : ''}`, verification.status === 'passed' && freshness === 'fresh' ? 'ok' : 'warn');
-      for (const check of verification.checks ?? []) {
-        add(`  ${check.name}`, `${check.status}${check.exit_code != null ? ` · exit ${check.exit_code}` : ''}`, check.status === 'passed' ? 'ok' : 'warn');
-      }
-    } else {
-      add('Verification', 'not run', 'warn');
-    }
     if (report.review) add('Self-review', report.review.status ?? 'recorded');
     const auth = report.authorization;
     if (auth?.decisions) {
       add('Permissions', `${auth.allowed} allowed · ${auth.denied} denied${auth.user_approved ? ` · ${auth.user_approved} by you` : ''}`);
     }
     add('Changed files', String(report.changed_files?.length ?? 0));
-    section.append(list);
+    section.append(list, verificationPanel(verification));
     for (const caveat of report.caveats ?? []) section.append(el('p', 'caveat', caveat));
     section.append(el('p', 'meta fine', "Built from bonsai's ledgers, not from the model's summary."));
     return section;

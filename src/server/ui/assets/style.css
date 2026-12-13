@@ -265,7 +265,7 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 @media (max-width: 1100px) {
   .focused .model-pick { display: none; }
 }
-.conversation-wrap { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.conversation-wrap { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: clip; }
 #find-open[aria-expanded="true"] { background: var(--surface-active); color: var(--accent); }
 #chat-find { padding: 8px var(--inset) 4px; background: var(--surface); border-bottom: 1px solid var(--hairline); }
 .find-row { display: flex; align-items: center; gap: 4px; }
@@ -284,7 +284,9 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
   #chat-find label { min-height: 44px; }
   #chat-find .find-row + .find-row { font-size: var(--type-meta); column-gap: 8px; }
 }
-.conversation { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior-y: contain; scroll-padding-block: 20px; }
+/* Keep absolute labels in the scrollable transcript. Otherwise focusing a
+   check in a long chat can scroll the entire shell past the composer. */
+.conversation { position: relative; flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior-y: contain; scroll-padding-block: 20px; }
 .conversation:focus-visible { outline-offset: -2px; }
 .jump-latest { position: absolute; z-index: 1; bottom: 12px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 32px); min-height: 36px; padding: 6px 14px; border: 1px solid var(--accent); border-radius: 20px; background: var(--surface); color: var(--text); font-size: var(--type-small); white-space: nowrap; cursor: pointer; box-shadow: 0 3px 12px var(--shadow); }
 .jump-latest:hover { background: var(--surface-active); }
@@ -464,8 +466,8 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .completion h3 { margin: 0; font-size: var(--type-small); font-weight: 500; color: var(--muted); }
 .completion[data-status="completed"] h3::before { content: '✓'; color: var(--accent); margin-right: 6px; }
 .completion[data-status="failed"] h3 { color: var(--error); }
-.completion :is(.file-count, .verification)::before { content: '·'; margin-right: 12px; color: var(--meta); }
-.completion ul { order: 1; flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--muted); font-size: var(--type-small); }
+.completion > :is(.file-count, .verification)::before { content: '·'; margin-right: 12px; color: var(--meta); }
+.completion > ul { order: 1; flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--muted); font-size: var(--type-small); }
 
 .pending { padding: 0 var(--inset); display: flex; flex-direction: column; gap: 10px; }
 .prompt { border: 1px solid var(--control-border); border-radius: 8px; background: var(--surface); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
@@ -1048,15 +1050,20 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .compare-edits .diff { max-height: 45dvh; margin-top: 6px; }
 .compare-edits .diff .more { white-space: normal; overflow-wrap: anywhere; padding-block: 4px; background: var(--bg); }
 .compare-edits .diff .original { color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
-.reply-checks summary { cursor: pointer; }
-.reply-checks .report-list { padding-top: 6px; overflow-wrap: anywhere; }
-.reply-checks .v { flex-shrink: 0; max-width: 45%; }
+.reply-checks { min-width: 0; overflow-wrap: anywhere; }
+.completion .reply-checks[open] { order: 1; flex-basis: 100%; }
+.reply-checks summary { cursor: pointer; padding: 6px 0; font-size: var(--type-small); }
+.reply-checks button { flex: none; margin-left: auto; min-height: 36px; }
+.reply-checks .report-list li { flex-direction: column; gap: 2px; padding: 8px 0; border-bottom: 1px solid var(--hairline); }
+.reply-checks .report-list .k { max-width: 100%; color: var(--text-2); }
+.reply-checks .report-list .v { display: flex; align-items: center; gap: 8px; text-align: left; }
 .thread-actions .link-button { min-height: 30px; }
 .thread-actions .link-button:disabled { color: var(--meta); cursor: default; text-decoration: none; }
 @media (max-width: 760px) {
   .thread-actions .link-button { min-height: 44px; }
   .request-nav .link-button { min-height: 44px; min-width: 44px; }
   .compare-edits summary { padding-block: 10px; }
+  .reply-checks :is(summary, button) { min-height: 44px; }
 }
 .thread-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: var(--type-meta); color: var(--meta); }
 .chip { border: 1px solid var(--border); border-radius: 9px; padding: 0 7px; font-size: var(--type-meta); }

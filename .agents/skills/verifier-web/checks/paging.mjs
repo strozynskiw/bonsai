@@ -6,6 +6,24 @@ const { emptySession, applySnapshot, prependTranscript, applyEvent } = await imp
 
 const user = (text) => ({ type: 'user_message', data: { text } });
 
+// Loading a command from a prior page must refresh its cached result card.
+{
+  const { reportVerification } = await import(`${dir}/view.js`);
+  const report = {verification:{status:'passed',checks:[
+    {command:'cargo test',tool_call_id:'call',exit_code:0,status:'passed'},
+  ]},verification_evidence:{freshness:'fresh'}};
+  const session = applySnapshot(emptySession(8), {state:'idle',offset:2,total:3,
+    transcript:[{type:'completion_report', data:report}]});
+  const completion = session.items[0], before = completion.version;
+  assert.equal(reportVerification(report, session.items).checks[0].target, null);
+  prependTranscript(session, [user('test'), {type:'tool_activity',data:{
+    id:'call',name:'bash',arguments:'{"command":"cargo test"}',status:'succeeded',
+    tool_result:{content:{type:'command',stdout:'passed',exit_code:0}},
+  }}], 0);
+  assert.notEqual(completion.version, before);
+  assert.equal(reportVerification(report, session.items).checks[0].target,session.items[1].key);
+}
+
 // A long session arrives as its newest entries, with where they start.
 const tail = applySnapshot(emptySession(7), { state: 'idle', offset: 250, total: 252, transcript: [user('new 1'), user('new 2')] });
 assert.equal(tail.offset, 250);

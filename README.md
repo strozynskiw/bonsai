@@ -318,6 +318,13 @@ file and search. Select a row to inspect its output. **Untrusted** marks
 external content, and opening that row shows its source. Failed, skipped
 and interrupted calls appear separately.
 
+When a run records checks, expand its verification status in chat or
+Review. You can see the commands, results, exit codes, retries and any
+recorded reason for stopping. **View output** opens the matching terminal
+log in chat when Bonsai can identify it in the loaded conversation.
+Opening a log never reruns a command. **Verified** requires every check
+to pass against the delivered workspace.
+
 To stop a run, select **Stop**, press **⌘.** on macOS or **Ctrl+.** on
 Linux, or choose **Stop the run** in the command palette. If a file change
 is in progress, choose **Stop run** to confirm or press **Esc** to keep

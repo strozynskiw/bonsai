@@ -872,6 +872,19 @@ export function createConsole({
       }
       if (e.key === 'Escape' && !panels.isOpen) finishGoalEditing();
     });
+    for (const root of [dom.transcript, dom.review]) root.addEventListener('click', event => {
+      const key = event.target.dataset.checkTarget;
+      if (!key) return;
+      const node = state.cache.get(key)?.node;
+      if (!node?.matches('details.command')) return;
+      state.followTail = false;
+      focusConsole(() => {
+        if (state.cache.get(key)?.node !== node) return;
+        node.open = true;
+        node.firstChild.focus({ preventScroll: true });
+        revealItem(node.firstChild, 'center');
+      });
+    });
     dom.transcript.addEventListener('click', (e) => {
       if (/** @type {Element} */ (e.target).closest('.retry-run')) retryFailedRun();
       const button = /** @type {Element} */ (e.target).closest('.open-review');
