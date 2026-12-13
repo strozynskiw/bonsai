@@ -200,7 +200,7 @@ export function createWorkspace({ state, dom, $ }) {
       : home
         ? todayLine(todayUsage(state.sessions))
         : '';
-    const rewindBlocked = chat.render(s, summary, queued, views.reviewRequests(s?.id));
+    const rewindBlocked = chat.render(s, summary, queued, views.reviewRequests(s?.id, !!summary?.worktree));
     restorePrompt?.();
     if (focusWaiting) {
       if (focusWaiting.id !== s?.id || focusWaiting.generation !== state.selectGeneration ||

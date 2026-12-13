@@ -293,7 +293,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
   }
 
   return {
-    reviewRequests: id => review.requests(id),
+    reviewRequests: (id, isolated) => review.requests(id, isolated),
     stepRequest: direction => review.stepRequest(direction),
     stepFile: direction => review.stepFile(direction),
     render, openReview, closeReview, openPlan, closePlan, openPlans, saveCurrentPlan,

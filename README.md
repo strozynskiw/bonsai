@@ -467,6 +467,12 @@ without accepting a fix. **Reopen** clears either decision. These actions
 only update your local review status. They leave files, Git and verification
 results unchanged.
 
+For an isolated worktree, choose **Check in Review** from the chat
+comparison. Bonsai checks the file against the main checkout again when
+you choose **Accept fix**. A conflict keeps that request open. After
+resolving it, choose **Recheck**, then inspect the comparison again.
+**Merge** is a separate action and requires all conflicts to be clear.
+
 To ask about the **original lines**, choose **Reply** beside the open
 comment. The editor starts in **Ask** mode.
 

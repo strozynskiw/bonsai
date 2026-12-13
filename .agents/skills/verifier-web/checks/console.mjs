@@ -388,6 +388,15 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
   history.items = history.items.slice(0, -1);
   draw();
   assert.equal(accepts().length, 2);
+
+  const isolated = new Element('div');
+  renderTranscript(isolated, history, new Map(), null, null, reviewRequests(fixes, assert.fail, true));
+  const comparison = isolated.all('details').find(n => n.className === 'compare-edits');
+  comparison.open = true;
+  comparison.toggle();
+  const buttons = isolated.all('button');
+  assert.equal(buttons.find(n => n.textContent === 'Check in Review').dataset.reviewTarget, 'comment:f');
+  assert.ok(!buttons.some(n => n.textContent === 'Accept fix'));
 }
 const edit = render({kind:'tool', name:'write', status:'succeeded', diff:{path:'calc.py',hunks:[],additional_files:[{path:'other',hunks:[]}]}});
 assert.deepEqual(edit.all('button').map(b => b.dataset.reviewTarget), ['edit:one:0','edit:one:1']);

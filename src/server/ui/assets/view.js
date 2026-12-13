@@ -811,7 +811,7 @@ export function acceptFix(location, edits, accept) {
   return button;
 }
 
-export function compareEdits(location, code, edits, onComment, accept) {
+export function compareEdits(location, code, edits, onComment, accept, restore = false) {
   const details = el('details', 'compare-edits');
   details.append(el('summary', '', `Compare ${edits.length === 1 ? 'edit' : edits.length + ' edits'} with original lines`));
   // Render potentially long diffs only on demand. A run can touch other
@@ -836,7 +836,13 @@ export function compareEdits(location, code, edits, onComment, accept) {
     details.append(body);
     if (accept) details.append(accept);
   }
+  if (restore) {
+    details.open = true;
+    populate();
+  }
   details.addEventListener('toggle', () => {
+    // Restoring an expanded comparison must not scroll away from the thread.
+    if (restore) { restore = false; return; }
     if (!details.open) return;
     if (details.childElementCount === 1) populate();
     details.scrollIntoView({ block: 'nearest' });
@@ -881,11 +887,13 @@ function reviewResults(node, batch) {
       if (edits?.length !== previous?.length || edits?.some((edit, i) =>
         edit.key !== previous[i].key || edit.file !== previous[i].file)) {
         comparison?.remove();
-        accept = edits && acceptFix(c.location, edits, c.toggle && (() => {
-          toggle.focus({ preventScroll: true });
-          toggle.scrollIntoView({ block: 'center' });
-          c.toggle(true);
-        }));
+        accept = edits && (c.isolated
+          ? reviewLink(c.path, 'comment:' + c.id, 'Check in Review', 'Check in Review · ' + description)
+          : acceptFix(c.location, edits, c.toggle && (() => {
+            toggle.focus({ preventScroll: true });
+            toggle.scrollIntoView({ block: 'center' });
+            c.toggle(true);
+          })));
         comparison = edits && compareEdits(c.location, c.code, edits, undefined, accept);
         if (comparison) row.append(comparison);
         previous = edits;

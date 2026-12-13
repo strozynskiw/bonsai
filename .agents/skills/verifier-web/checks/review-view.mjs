@@ -742,3 +742,69 @@ view.selectFile('b');
 assert.equal(line('first').value, '', 'recycled anchors on another file cannot steal drafts');
 assert.equal(view.current.drafts.size, 2);
 console.log('Refreshed diffs and overlapping draft locations passed');
+
+// The main checkout can change while a reviewer reads the comparison.
+{
+  const fix = {...sentComment, id:'guard', batch:'guard', anchor:'worktree:a:0:0', resolved:false, accepted:false};
+  storage.set('bonsai.review.88', JSON.stringify([fix]));
+  const text = composeMessage([fix]);
+  const session = {id:88, state:'idle', items:[
+    {kind:'user', key:'request', text},
+    {kind:'tool', key:'fix', diff:file('a','new')},
+    {kind:'completion', key:'done', report:{status:'completed'}},
+  ]};
+  const pending = [];
+  const rerender = () => guard.render(session, 'Guard', {id:88, worktree:{id:'w'}});
+  const guard = new ReviewView(root, {
+    rerender,
+    preview: () => new Promise((resolve, reject) => pending.push({resolve, reject})),
+  });
+  const openGuard = () => {
+    guard.open(88, 'a', 'comment:guard');
+    rerender();
+  };
+  const finishCheck = async (conflicts = []) => {
+    pending.shift().resolve({files:[file('a','new')], merge:{status:conflicts.length ? 'conflicts' : 'clean', conflicts}});
+    await Promise.resolve();
+  };
+  const accepted = () => loadComments(88)[0].accepted;
+  const old = guard.requests(88).get(text)[0];
+  openGuard();
+  old.toggle(true);
+  guard.requests(88, true).get(text)[0].toggle(true);
+  assert.ok(!accepted(), 'chat cannot bypass the check');
+  inspect();
+  assert.ok(find('Accept fix').disabled);
+  await finishCheck();
+  assert.ok(root.all().find(n => n.className === 'compare-edits').open, 'initial check keeps the comparison open');
+  click('Accept fix');
+  assert.ok(!accepted());
+  assert.ok(find('Accept fix').disabled);
+  await finishCheck(['a']);
+  assert.ok(find('Accept fix').disabled && !accepted());
+  assert.ok(byLabel('a, Conflicts with the checkout, 1 open comment'));
+  assert.ok(find('Conflicts with the checkout'));
+  click('Recheck');
+  await finishCheck(['b']);
+  assert.ok(find('Merge').disabled, 'a different file blocks the merge only');
+  click('Accept fix');
+  pending.shift().reject(new Error('offline'));
+  await Promise.resolve();
+  assert.ok(!accepted() && find('Could not check the merge'));
+  click('Recheck');
+  await finishCheck();
+  click('Accept fix');
+  openGuard();
+  await finishCheck();
+  assert.ok(!accepted(), 'ignore superseded checks');
+  await finishCheck();
+  inspect();
+  click('Accept fix');
+  await finishCheck();
+  assert.ok(accepted());
+  click('Reopen');
+  assert.ok(!accepted());
+  assert.ok(!find('Accept fix'), 'reopening a decision requires a fresh inspection');
+  assert.equal(pending.length, 0);
+}
+console.log('Worktree conflict checks and recovery passed');

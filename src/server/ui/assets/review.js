@@ -171,7 +171,7 @@ function questionDisplay(questions) {
 // A presentation index only. Never infer delivery, authorship or run status
 // from transcript text. Require a complete locally sent batch, retain the
 // original message, and fall back to plain text for ambiguous matches.
-export function reviewRequests(comments, toggle) {
+export function reviewRequests(comments, toggle, isolated = false) {
   const batches = new Map(), requests = new Map();
   for (const c of comments) {
     if (!c?.batch || c.state !== 'sent' || !['ask','fix'].includes(c.intent) ||
@@ -185,7 +185,7 @@ export function reviewRequests(comments, toggle) {
     const text = readOnly ? questionDisplay(batch.map(questionFor)) : composeMessage(batch);
     requests.set(text, requests.has(text) ? null : batch.map(c => ({
       id: c.id, path: c.path, text: c.text, intent: INTENT_LABEL[c.intent],
-      readOnly, scoped,
+      readOnly, scoped, isolated,
       location: reviewLocation(c), code: c.code,
       get resolved() { return !!c.resolved; },
       get accepted() { return c.accepted; },
@@ -250,11 +250,12 @@ function sameRevision(previous, file) {
   });
 }
 
-function fileName(path) {
+function fileName(path, conflict) {
   const name = el('span', 'path');
   const start = path.lastIndexOf('/') + 1;
   name.append(el('span', '', path.slice(start)));
   if (start) name.append(el('span', 'meta', path.slice(0, start)));
+  if (conflict) name.append(el('span', 'count', 'Conflict'));
   return name;
 }
 
@@ -269,11 +270,11 @@ const MERGE_STATUS = {
  * What the landing buttons say and allow, from the latest preview. Merge is
  * off while the preview is missing or names conflicts (it would apply
  * nothing); every button is off while the agent works or a landing runs.
- * @param {{preview: any, error: string}|null} worktree
+ * @param {{preview: any, error: string, checking?: boolean}|null} worktree
  * @param {{idle: boolean, busy: boolean}} state
  */
 export function landingState(worktree, { idle, busy }) {
-  const merge = worktree?.preview?.merge ?? null;
+  const merge = !worktree?.checking && worktree?.preview?.merge;
   const conflicts = merge?.status === 'conflicts' ? (merge.conflicts ?? []) : [];
   let status;
   if (merge) {
@@ -284,7 +285,7 @@ export function landingState(worktree, { idle, busy }) {
   } else {
     status = { text: 'Checking how a merge would go…', tone: '' };
   }
-  const blocked = busy ? 'Landing…' : idle ? '' : 'Wait for the agent to finish';
+  const blocked = worktree?.checking ? status.text : busy ? 'Landing…' : idle ? '' : 'Wait for the agent to finish';
   const mergeWhy = !merge
     ? 'Wait for the merge check'
     : merge.status === 'conflicts'
@@ -293,7 +294,7 @@ export function landingState(worktree, { idle, busy }) {
   return {
     status,
     conflicts,
-    merge: { disabled: !!blocked || !merge || merge.status === 'conflicts', title: blocked || mergeWhy },
+    merge: { disabled: !!blocked || !merge || !Object.hasOwn(MERGE_STATUS, merge.status) || merge.status === 'conflicts', title: blocked || mergeWhy },
     keep: { disabled: !!blocked, title: blocked || 'Save its changes as a Git branch' },
     discard: { disabled: !!blocked, title: blocked || 'Delete its worktree and changes' },
   };
@@ -345,22 +346,22 @@ export class ReviewView {
     this.focusTarget = null;
     this.pane = 'diff';
     this.key = '';
-    /** The latest worktree preview; `sig` names what it was fetched for. @type {{sig: string, preview: any, error: string}|null} */
+    /** @type {{sig: string, preview: any, error: string, checking: boolean}|null} */
     this.worktree = null;
     this.landing = false;
   }
 
-  requests(sessionId) {
+  requests(sessionId, isolated = false) {
     if (sessionId == null) return;
     const comments = this.reviews.get(sessionId)?.comments;
-    if (this.index?.sessionId !== sessionId || (comments && this.index.comments !== comments)) {
-      const source = comments ?? loadComments(sessionId);
+    if (this.index?.sessionId !== sessionId || this.index.isolated !== isolated || (comments && this.index.comments !== comments)) {
+      const source = comments ?? (this.index?.sessionId === sessionId ? this.index.comments : loadComments(sessionId));
       const requests = reviewRequests(source, (comment, accept) => {
         // A chat card can outlive its session or a newer send.
-        if (this.index?.requests !== requests || comment.state !== 'sent') return;
+        if (this.index?.requests !== requests || comment.state !== 'sent' || (accept && isolated)) return;
         this.toggleResolved(sessionId, source, comment, accept);
-      });
-      this.index = { sessionId, comments: source, requests };
+      }, isolated);
+      this.index = { sessionId, comments: source, requests, isolated };
     }
     return this.index.requests;
   }
@@ -408,6 +409,7 @@ export class ReviewView {
     const edits = collectChanges(session.items);
     const inWorktree = !!summary?.worktree;
     if (inWorktree) this.syncWorktree(summary, edits);
+    else this.worktree = null;
     const files = inWorktree ? previewChanges(this.worktree?.preview) : edits;
     this.paths = [...files.keys()];
     const viewed = this.current.viewed;
@@ -419,7 +421,7 @@ export class ReviewView {
       }
     }
     const previous = this.exchanges;
-    this.exchanges = reviewExchanges(session.items, this.requests(session.id));
+    this.exchanges = reviewExchanges(session.items, this.requests(session.id, inWorktree));
     // Live activity must belong to the run acknowledged for this batch.
     // A later chat turn or a different agent cannot make it look active.
     this.running = session.state === 'running';
@@ -429,7 +431,7 @@ export class ReviewView {
     this.path = selectReviewPath(files, this.path, this.explicitPath);
     const report = [...session.items].reverse().find((item) => item.kind === 'completion')?.report ?? null;
     const verification = reportVerification(report, session.items);
-    const idle = !!summary && !summary.working && !(summary.pending_interactions > 0);
+    this.idle = !!summary && !summary.working && !(summary.pending_interactions > 0) && !this.running;
     const key = JSON.stringify([
       title, this.split, this.wide?.matches,
       [...files.values()].map((f) => [f.path, f.edits.map((e) => e.key), f.added, f.removed]),
@@ -442,7 +444,7 @@ export class ReviewView {
       this.current.error,
       this.current.busy,
       this.locked,
-      inWorktree && [this.worktree?.preview?.merge, this.worktree?.preview?.omitted, this.worktree?.error, idle, this.landing],
+      inWorktree && [this.worktree.checking, this.worktree.preview?.merge, this.worktree.preview?.omitted, this.worktree.error, this.idle, this.landing],
     ]);
     // A snapshot can reuse keys and line counts with new line objects.
     const selected = files.get(this.path);
@@ -463,6 +465,9 @@ export class ReviewView {
     const focusKey = reveal ?? active?.dataset.reviewFocus;
     const scroll = [...this.root.children].map(node => node.scrollTop);
     this.rememberPosition();
+    // Keep comparisons open across merge checks, even if a toggle event
+    // hasn't fired yet. Drop the old file's controls when navigating.
+    if (this.lastPath !== this.path) this.comparisons = new WeakMap();
     this.lastPath = this.path;
     const selection = active instanceof HTMLTextAreaElement || active?.dataset.reviewFocus === 'filter'
       ? [active.selectionStart, active.selectionEnd] : null;
@@ -472,7 +477,7 @@ export class ReviewView {
       this.header(title, inWorktree),
       this.fileList(files, inWorktree, omitted),
       this.diffPane(files, inWorktree),
-      this.side(report, verification, inWorktree ? landingState(this.worktree, { idle, busy: this.landing }) : null),
+      this.side(report, verification, inWorktree ? landingState(this.worktree, { idle: this.idle, busy: this.landing }) : null),
     );
     this.showPane(this.pane);
     [...this.root.children].forEach((node, i) => {
@@ -499,24 +504,37 @@ export class ReviewView {
    */
   syncWorktree(summary, edits) {
     const sig = JSON.stringify([summary.id, summary.worktree?.id, summary.worktree?.state, !!summary.working, [...edits.values()].map((f) => f.edits.length)]);
-    if (this.worktree?.sig === sig) return;
-    const sessionId = this.sessionId;
-    const request = { sig, preview: this.worktree?.preview ?? null, error: '' };
+    if (this.worktree?.sig !== sig) this.checkMerge(sig);
+  }
+
+  conflict(path) {
+    return this.worktree?.preview?.merge?.conflicts?.includes(path);
+  }
+
+  // The checkout can move independently of the session. Recheck at the
+  // point of acceptance, and discard results from a replaced preview.
+  async checkMerge(sig, comment) {
+    const request = { sig, preview: this.worktree?.preview ?? null, error: '', checking: true };
     this.worktree = request;
-    this.actions.preview(summary.id).then(
-      (preview) => {
-        if (this.sessionId !== sessionId || this.worktree !== request) return;
-        this.worktree = { sig, preview, error: '' };
-        this.invalidate();
-        this.actions.rerender();
-      },
-      (e) => {
-        if (this.sessionId !== sessionId || this.worktree !== request) return;
-        this.worktree = { sig, preview: null, error: e.code ?? e.message };
-        this.invalidate();
-        this.actions.rerender();
-      },
-    );
+    try {
+      request.preview = await this.actions.preview(this.sessionId);
+    } catch (e) {
+      request.preview = null;
+      request.error = e.code ?? e.message;
+    }
+    if (this.worktree !== request) return;
+    request.checking = false;
+    this.invalidate();
+    if (comment && !comment.resolved && !this.blocked(comment.path) &&
+        this.exchanges.get(comment.id)?.newer === false) return this.decide(comment, true);
+    this.actions.rerender();
+  }
+
+  blocked(path) {
+    const merge = this.worktree?.preview?.merge;
+    return this.worktree && (this.worktree.checking || this.landing || !this.idle ||
+      !merge || !Object.hasOwn(MERGE_STATUS, merge.status) ||
+      (merge.status === 'conflicts' && (!merge.conflicts?.length || this.conflict(path))));
   }
 
   /** @param {'merge'|'keep'|'discard'} action */
@@ -751,11 +769,12 @@ export class ReviewView {
       button.dataset.reviewFocus = `file:${file.path}`;
       button.setAttribute('aria-current', String(file.path === this.path));
       const open = this.current.comments.filter((c) => c.path === file.path && !c.resolved).length;
-      button.append(fileName(file.path));
+      const conflict = this.conflict(file.path) && MERGE_STATUS.conflicts[0];
+      button.append(fileName(file.path, conflict));
       if (open) button.append(el('span', 'count', String(open)));
       const seen = viewed.has(file.path);
       if (seen) button.append(el('span', 'plus', '✓'));
-      button.setAttribute('aria-label', [file.path, open && `${open} open comment${open === 1 ? '' : 's'}`,
+      button.setAttribute('aria-label', [file.path, conflict, open && `${open} open comment${open === 1 ? '' : 's'}`,
         seen && 'viewed'].filter(Boolean).join(', '));
       button.title = `${file.path} · +${file.added} −${file.removed}`;
       rows.push({ li, path: file.path, button });
@@ -766,7 +785,7 @@ export class ReviewView {
     for (const file of omitted) {
       const li = el('li');
       const row = el('div', 'review-file omitted');
-      row.append(fileName(file.path), el('span', 'count', file.kind === 'deleted' ? 'deleted' : 'no preview'));
+      row.append(fileName(file.path, this.conflict(file.path)), el('span', 'count', file.kind === 'deleted' ? 'deleted' : 'no preview'));
       row.title = `${file.path} · +${file.added} −${file.removed} · binary or too large to show`;
       li.append(row);
       rows.push({ li, path: file.path });
@@ -1026,14 +1045,25 @@ export class ReviewView {
       diff.tabIndex = 0;
       diff.setAttribute('aria-label', 'Last edit to this file in the reply');
       const location = reviewLocation(comment);
-      const accept = !exchange.newer && acceptFix(location, exchange.edits, () => this.decide(comment, true));
-      panel.append(compareEdits(location, comment.code, exchange.edits, commentLine, accept), diff,
-        verificationPanel(exchange.verification));
+      const accept = !exchange.newer && acceptFix(location, exchange.edits, () => {
+        if (!this.worktree) return this.decide(comment, true);
+        if (this.blocked(comment.path)) return;
+        this.explicitPath = true;
+        this.focusTarget = 'comment:' + comment.id;
+        this.checkMerge(this.worktree.sig, comment);
+        this.actions.rerender();
+      });
+      if (accept) accept.disabled = !!this.blocked(comment.path);
+      const comparison = compareEdits(location, comment.code, exchange.edits, commentLine, accept,
+        this.comparisons.get(comment)?.open);
+      this.comparisons.set(comment, comparison);
+      panel.append(comparison, diff, verificationPanel(exchange.verification));
     }
     return panel;
   }
 
   decide(comment, accept = false) {
+    this.comparisons.delete(comment);
     this.focusTarget = 'comment:' + comment.id;
     this.toggleResolved(this.sessionId, this.current.comments, comment, accept);
   }
@@ -1056,6 +1086,11 @@ export class ReviewView {
     head.append(el('span', '', comment.replyTo ? 'You · Reply' : 'You'), el('span', 'chip', INTENT_LABEL[comment.intent].toLowerCase()), el('span', 'spacer'), el('span', `state ${state}`, this.stateLabel(comment, state)));
     if (comment.end || comment.removed) head.append(el('span', '', locationOf(comment)));
     box.append(head, el('div', 'thread-body', comment.text));
+    if (this.conflict(comment.path) || this.worktree?.error) {
+      const warning = el('div', 'review-error', this.worktree.error ? 'Could not check the merge' : MERGE_STATUS.conflicts[0]);
+      warning.setAttribute('role', 'status');
+      box.append(warning, this.recheck(comment));
+    }
     const actions = el('div', 'thread-actions');
     if (comment.state === 'sent') {
       const exchange = this.exchanges.get(comment.id);
@@ -1253,6 +1288,16 @@ export class ReviewView {
     }
   }
 
+  recheck(comment) {
+    const check = actionButton('Recheck', () => {
+      if (comment) this.focusTarget = 'comment:' + comment.id;
+      this.checkMerge(this.worktree.sig);
+      this.actions.rerender();
+    });
+    check.disabled = this.worktree.checking || this.landing;
+    return check;
+  }
+
   /** Worktree status and Merge / Keep branch / Discard (SPEC §5.3, G13). */
   landingPanel(state) {
     const section = el('section', 'review-landing');
@@ -1267,6 +1312,7 @@ export class ReviewView {
       section.append(list);
     }
     const row = el('div', 'land-actions');
+    row.append(this.recheck());
     for (const [action, label] of /** @type {const} */ ([['merge', 'Merge'], ['keep', 'Keep branch'], ['discard', 'Discard']])) {
       const button = actionButton(label, () => this.land(action), action === 'merge' ? 'button primary' : 'button');
       button.disabled = this.locked || state[action].disabled;
