@@ -128,7 +128,6 @@ export class SessionSidebar {
       const meta = sessionMeta(s, active ? this.live : null, this.now);
       const title = sessionTitle(s);
       const button = el('button', 'session');
-      button.type = 'button';
       button.setAttribute('aria-current', String(active));
       button.dataset.id = String(s.id);
       button.title = `${title} · session ${s.id}`;
@@ -147,7 +146,6 @@ export class SessionSidebar {
     if (hidden) {
       const li = el('li');
       const more = el('button', 'show-older', this.older ? 'Hide older' : `Show ${hidden} older`);
-      more.type = 'button';
       more.setAttribute('aria-expanded', String(this.older));
       more.addEventListener('click', () => {
         this.older = !this.older;

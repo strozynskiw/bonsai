@@ -32,7 +32,6 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
       ? 'The plan agent has not written anything yet.'
       : `${s.plan.title?.trim() || 'Untitled plan'}${tasks ? ` · ${tasks} task${tasks === 1 ? '' : 's'}` : ''}`);
     const open = el('button', 'link-button', 'Open plan');
-    open.type = 'button';
     open.addEventListener('click', openPlan);
     dom.planSummary.replaceChildren(line, open);
   }

@@ -186,7 +186,6 @@ export class InboxView {
     this.status.setAttribute('role', 'status');
     this.statusText = el('span', 'meta');
     this.retry = el('button', 'button', 'Retry');
-    this.retry.type = 'button';
     this.retry.setAttribute('aria-label', 'Retry loading waiting prompts');
     this.retry.addEventListener('click', hooks.retry);
     this.status.append(this.statusText, this.retry);
@@ -248,7 +247,6 @@ export class InboxView {
     node.classList.add('inbox-card');
     const source = el('div', 'inbox-source');
     const open = el('button', 'inbox-session', `${entry.title} · ${promptKind(entry.request)}`);
-    open.type = 'button';
     open.title = `Open ${entry.title}`;
     open.addEventListener('click', () => this.hooks.open(entry.sessionId, { run_id: entry.runId, request_id: entry.request.request_id }));
     const age = el('span', 'meta mono');

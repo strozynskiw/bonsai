@@ -473,7 +473,6 @@ export class MissionView {
       welcome.append(el('h1', '', 'Start your first agent'),
         el('p', '', 'Describe a task, choose a model, and follow its work here. Approvals appear in Needs you.'));
       const create = el('button', 'button primary', 'New agent');
-      create.type = 'button';
       create.addEventListener('click', () => this.focus());
       welcome.append(create);
       this.board.replaceChildren(welcome);
@@ -498,7 +497,6 @@ export class MissionView {
       if ((name === 'done' || name === 'recent') && olderDone > 0) {
         const more = el('button', 'show-older', this.showOlder ? 'Hide older' : `Show ${olderDone} older`);
         more.setAttribute('aria-expanded', String(this.showOlder));
-        more.type = 'button';
         more.addEventListener('click', () => {
           this.showOlder = !this.showOlder;
           this.hooks.rerender();
@@ -522,7 +520,6 @@ export class MissionView {
     const row = el('div', 'card-land');
     const pending = this.landing.has(id);
     const review = el('button', 'card-cancel', 'Review');
-    review.type = 'button';
     review.dataset.cardAction = 'review';
     review.title = 'See its changes and whether they merge cleanly';
     review.addEventListener('click', () => this.hooks.review(id));
@@ -533,7 +530,6 @@ export class MissionView {
       ['discard', 'Discard', 'Delete its worktree and changes'],
     ]) {
       const button = el('button', `card-cancel${action === 'merge' ? ' strong' : ''}`, label);
-      button.type = 'button';
       button.dataset.cardAction = action;
       button.title = title;
       button.disabled = pending;
@@ -562,7 +558,6 @@ export class MissionView {
     const open = el('button', 'card-open');
     this.cards.push(open);
     open.addEventListener('keydown', e => this.navigate(e));
-    open.type = 'button';
     open.dataset.cardAction = 'open';
     const meta = card.held ? { dot: '', tone: 'attention', text: 'Held' } : card.queued ? { dot: '', tone: '', text: 'Queued' } : sessionMeta(summary, null, now);
     const head = el('div', 'card-head');
@@ -599,7 +594,6 @@ export class MissionView {
       node.append(el('p', 'card-held', holdReason(card.reason)));
       const release = el('button', 'card-cancel strong', `Start at ${card.heldLevel ?? 'unknown level'}`);
       release.disabled = !LEVELS.includes(card.heldLevel) || card.reason === 'session_changed';
-      release.type = 'button';
       release.dataset.cardAction = 'release';
       release.addEventListener('click', () => this.hooks.release(summary.id));
       node.append(release);
@@ -607,7 +601,6 @@ export class MissionView {
     if (landable(summary) && !card.queued) node.append(this.#landing(summary.id));
     if (card.queued) {
       const cancel = el('button', 'card-cancel', 'Remove from queue');
-      cancel.type = 'button';
       cancel.dataset.cardAction = 'unqueue';
       cancel.addEventListener('click', () => this.hooks.unqueue(summary.id));
       node.append(cancel);

@@ -102,7 +102,7 @@ export class PlanCommentView {
     this.status.setAttribute('role', 'status');
     this.submit = el('button', 'button primary', 'Send to planner');
     this.submit.type = 'submit';
-    const clear = el('button', 'link-button', 'Dismiss'); clear.type = 'button';
+    const clear = el('button', 'link-button', 'Dismiss');
     clear.addEventListener('click', () => { this.drafts.delete(this.sessionId); this.render(); });
     this.clear = clear;
     const actions = el('div', 'plan-comment-actions'); actions.append(clear, this.submit);

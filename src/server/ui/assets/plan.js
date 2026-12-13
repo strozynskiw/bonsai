@@ -319,7 +319,6 @@ export class PlanView {
 
   renderHead(title, mode, plan, can, canSave) {
     const back = el('button', 'plan-back', `← ${title}`);
-    back.type = 'button';
     back.addEventListener('click', () => this.actions.close());
     const badge = el('span', `plan-badge ${mode === 'planning' ? 'planning' : ''}`, mode === 'planning' ? 'Plan mode · read-only' : 'Coding mode');
     const name = el('span', 'plan-title', plan?.title?.trim() || 'Untitled plan');
@@ -328,7 +327,6 @@ export class PlanView {
     for (const label of ['Document', 'Board', 'Graph']) {
       const value = label.toLowerCase(), on = value === this.viewMode;
       const tab = el('button', on ? 'active' : '', label);
-      tab.type = 'button';
       tab.setAttribute('role', 'tab');
       tab.setAttribute('aria-selected', String(on));
       tab.id = `plan-view-${value}`;
@@ -346,21 +344,17 @@ export class PlanView {
       tabs.append(tab);
     }
     const exportButton = el('button', 'button quiet', 'Export');
-    exportButton.type = 'button';
     exportButton.disabled = planIsEmpty(plan);
     exportButton.addEventListener('click', () => this.actions.exportPlan());
     const save = el('button', 'button', this.saving ? 'Saving…' : 'Save');
-    save.type = 'button';
     save.disabled = !canSave.ok || this.saving;
     save.title = canSave.why;
     save.addEventListener('click', () => this.save(plan.revision));
     const savedStatus = el('span', 'meta plan-save-status', saveStatus(plan, this.savedRevision));
     savedStatus.setAttribute('role', 'status');
     const library = el('button', 'button quiet', 'Saved plans');
-    library.type = 'button';
     library.addEventListener('click', () => this.actions.library());
     const start = el('button', 'button primary', this.busy ? 'Starting…' : 'Start coding →');
-    start.type = 'button';
     start.disabled = !can.ok || this.busy;
     start.title = can.why;
     start.addEventListener('click', () => this.start(null));
@@ -375,7 +369,6 @@ export class PlanView {
     for (const part of parts) {
       const li = el('li');
       const go = el('button', part.key === drafting ? 'drafting' : '', part.label);
-      go.type = 'button';
       go.addEventListener('click', () => this.showPart(`[data-part="${part.key}"]`));
       li.append(go);
       list.append(li);
@@ -384,7 +377,6 @@ export class PlanView {
     this.outline.append(el('h2', 'label saved-plans-label', 'Saved plans'));
     for (const saved of savedPlans) {
       const open = el('button', 'saved-plan-link', saved.title?.trim() || 'Untitled plan');
-      open.type = 'button';
       open.title = 'Preview this saved snapshot';
       open.addEventListener('click', () => this.actions.library(saved.id));
       this.outline.append(open);
@@ -446,7 +438,6 @@ export class PlanView {
       const heading = el('div', 'plan-section-head');
       heading.append(renderPlanText(el('h2', 'plan-heading'), s.heading, { kind: 'section_heading', index: i }));
       const comment = el('button', 'link-button', 'Comment');
-      comment.type = 'button';
       comment.setAttribute('aria-label', `Comment on ${s.heading}`);
       comment.disabled = !editable;
       comment.addEventListener('click', () => {
@@ -462,7 +453,6 @@ export class PlanView {
       head.append(name, el('span', 'meta', `${p.tasks.length} task${p.tasks.length === 1 ? '' : 's'}`));
       if (canStart && plan.phases.length > 1) {
         const go = el('button', 'link-button', 'Start this phase');
-        go.type = 'button';
         go.addEventListener('click', () => this.start(i));
         head.append(go);
       }
@@ -496,7 +486,6 @@ export class PlanView {
       li.dataset.taskPosition = `${phase ?? 'flat'}-${index}`;
       li.tabIndex = -1;
       const mark = /** @type {HTMLButtonElement} */ (el('button', 'task-mark'));
-      mark.type = 'button';
       mark.setAttribute('role', 'checkbox');
       mark.setAttribute('aria-checked', taskState(task) === 'in_progress' ? 'mixed' : String(task.done));
       mark.setAttribute('aria-label', task.text);
@@ -547,7 +536,6 @@ export class PlanView {
       const section = (this.currentPlan?.sections ?? []).findIndex((s) => s.heading === f.task);
       const issue = el(section >= 0 ? 'button' : 'span', `finding-issue${section >= 0 ? ' link-button' : ''}`, f.issue);
       if (section >= 0) {
-        issue.type = 'button';
         issue.title = 'Show associated section';
         issue.addEventListener('click', () => {
           this.showPart(`[data-part="section-${section}"]`);

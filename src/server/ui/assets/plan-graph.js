@@ -93,7 +93,7 @@ function taskCard(task, rows, actions, graph = false) {
   const card = el('article', `plan-task-card ${task.state}`);
   card.setAttribute('aria-label', `Task ${task.number}: ${task.text}`);
   const head = el('div', 'plan-task-card-head');
-  const mark = el('button', 'task-mark'); mark.type = 'button';
+  const mark = el('button', 'task-mark');
   mark.setAttribute('role', 'checkbox');
   mark.setAttribute('aria-label', task.text);
   mark.setAttribute('aria-checked', task.state === 'in_progress' ? 'mixed' : String(task.state === 'done'));
@@ -109,7 +109,7 @@ function taskCard(task, rows, actions, graph = false) {
     state.addEventListener('change', () => actions.status(task, state.value));
     head.append(state);
   }
-  const open = el('button', 'plan-task-label'); open.type = 'button';
+  const open = el('button', 'plan-task-label');
   const label = renderMarkdown(task.text);
   // A task label is one button; links remain readable without nested controls.
   for (const link of label.querySelectorAll('a')) link.replaceWith(...link.childNodes);
