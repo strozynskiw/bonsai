@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use crate::agent::AgentMode;
 use crate::output::ToolCallStart;
 use crate::provider::ReasoningSelection;
-use crate::storage::{SavedPlanId, SessionId, SessionStatus};
+use crate::storage::SessionStatus;
 use crate::todo::TodoItem;
 use crate::tui::event::{
     AgentRunOutcome, AppAction, CommandOutcomeEvent, CommandOutputKind, Focus, ModalKind,
@@ -45,6 +45,7 @@ pub use queue::{DeferredCommand, DeferredCommandPayload, FollowUpDelivery, Queue
 pub(crate) use reducer::scroll::clamped_scroll;
 pub(crate) use state_groups::{
     ModalUiState, ModeFlags, Notices, PlanRunState, QueueState, RunActivity, ScrollState,
+    SessionInfo,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,15 +273,6 @@ pub struct AppState {
     /// render time so the status bar shows a `sandbox` marker while confinement is
     /// active. `None` in tests (no marker).
     pub(crate) sandbox: Option<crate::sandbox::CommandSandbox>,
-    pub(crate) current_session_id: Option<SessionId>,
-    /// Status of the live session, shown next to the id in the header so the user
-    /// can always see which session they're in. The live session is always
-    /// `Active`; transient "resumed" wording rides on `session_toast` instead.
-    pub(crate) current_session_status: SessionStatus,
-    pub(crate) current_terminal_reason: Option<crate::run_budget::RunBudgetExhaustion>,
-    pub(crate) current_session_name: String,
-    pub(crate) current_session_summary: String,
-    pub(crate) active_saved_plan_session_id: Option<SavedPlanId>,
     pub(crate) cwd: String,
     /// Absolute project root, set by the run loop after construction. Used to
     /// display tool paths under it as root-relative (`src/foo.rs`) instead of the
@@ -359,6 +351,8 @@ pub struct AppState {
     pub(crate) activity: RunActivity,
     /// Transient status-line notices, toasts and hints (never persisted).
     pub(crate) notices: Notices,
+    /// Identity and status of the live session shown in the header.
+    pub(crate) session: SessionInfo,
     pub(crate) path_search: Option<crate::tui::path_search::PathSearch>,
 }
 
@@ -486,12 +480,6 @@ impl AppState {
             },
             run_budget: crate::run_budget::RunBudget::default(),
             sandbox: None,
-            current_session_id: None,
-            current_session_status: SessionStatus::Active,
-            current_terminal_reason: None,
-            current_session_name: String::new(),
-            current_session_summary: String::new(),
-            active_saved_plan_session_id: None,
             cwd,
             project_root: std::path::PathBuf::new(),
             branch,
@@ -579,6 +567,14 @@ impl AppState {
                 session_hint: None,
                 copy: None,
                 session_toast: None,
+            },
+            session: SessionInfo {
+                id: None,
+                status: SessionStatus::Active,
+                terminal_reason: None,
+                name: String::new(),
+                summary: String::new(),
+                saved_plan_id: None,
             },
             path_search: None,
         }
@@ -1074,7 +1070,7 @@ impl AppState {
                         )
                     }) && let Some(title) = session_title_from_tool_result(&result.preview)
                     {
-                        self.current_session_summary = title;
+                        self.session.summary = title;
                     }
                     self.finish_tool(&id, result, observed_at, observed_at_ms);
                 }
@@ -1117,7 +1113,7 @@ impl AppState {
             }
             UiEvent::Interrupted => {
                 self.task_state = TaskState::Idle;
-                self.current_session_status = SessionStatus::Interrupted;
+                self.session.status = SessionStatus::Interrupted;
                 self.activity.phase = None;
                 self.reconcile_orphaned_running_tools(Instant::now());
                 self.activity.active_tools.clear();
@@ -1149,8 +1145,8 @@ impl AppState {
         match event {
             RuntimeEvent::AgentStarted => {
                 self.plan_run.pending_safe_plan_start_confirmation = false;
-                self.current_session_status = SessionStatus::Active;
-                self.current_terminal_reason = None;
+                self.session.status = SessionStatus::Active;
+                self.session.terminal_reason = None;
                 self.queue.waiting_for_peer = None;
                 self.queue.waiting_for_background_work = None;
             }
@@ -1240,11 +1236,11 @@ impl AppState {
                         crate::agent::WaitReason::StartNewPlan
                     ))
                 ) && !interrupted;
-                self.current_terminal_reason = match &result {
+                self.session.terminal_reason = match &result {
                     Ok(AgentRunOutcome::BudgetExhausted(reason)) => Some(*reason),
                     _ => None,
                 };
-                self.current_session_status = if waiting {
+                self.session.status = if waiting {
                     SessionStatus::Active
                 } else if interrupted {
                     SessionStatus::Interrupted
@@ -1605,6 +1601,7 @@ mod tests {
     use crate::agent::AgentMode;
     use crate::background::{BackgroundTaskSnapshot, BackgroundTaskStatus};
     use crate::provider::{ReasoningEffort, ReasoningSelection};
+    use crate::storage::SessionId;
     use crate::tui::event::{ModeAxisId, ModeRow, SubtaskListPane};
     use ratatui::text::Line;
     use std::path::PathBuf;
@@ -1668,7 +1665,7 @@ mod tests {
             }),
         ))));
 
-        assert_eq!(app.current_session_status, SessionStatus::Interrupted);
+        assert_eq!(app.session.status, SessionStatus::Interrupted);
         assert!(!app.plan_run.pending_safe_plan_start_confirmation);
         // The guard detail is technical and must not reach the transcript.
         assert!(matches!(
@@ -1694,8 +1691,8 @@ mod tests {
             }),
         ))));
 
-        assert_eq!(app.current_session_status, SessionStatus::Unverified);
-        assert!(app.current_session_status.is_terminal());
+        assert_eq!(app.session.status, SessionStatus::Unverified);
+        assert!(app.session.status.is_terminal());
         assert_eq!(
             SessionStatus::from_db_str("unverified"),
             SessionStatus::Unverified
@@ -1722,7 +1719,7 @@ mod tests {
             }),
         ))));
 
-        assert_eq!(app.current_session_status, SessionStatus::Failed);
+        assert_eq!(app.session.status, SessionStatus::Failed);
         assert!(matches!(
             app.transcript.as_slice(),
             [TranscriptItem::CommandOutput {
@@ -1844,7 +1841,7 @@ mod tests {
         ))));
 
         assert_eq!(app.task_state, TaskState::Idle);
-        assert_eq!(app.current_session_status, SessionStatus::Completed);
+        assert_eq!(app.session.status, SessionStatus::Completed);
         assert!(app.plan_run.pending_start_new_plan);
         assert!(app.queue.waiting_for_peer.is_none());
     }
@@ -1863,7 +1860,7 @@ mod tests {
         ))));
 
         assert_eq!(app.task_state, TaskState::Idle);
-        assert_eq!(app.current_session_status, SessionStatus::Active);
+        assert_eq!(app.session.status, SessionStatus::Active);
         assert_eq!(app.activity.phase.as_deref(), Some("Waiting for peer #45"));
         assert_eq!(
             app.queue.waiting_for_peer,
@@ -3425,7 +3422,7 @@ mod tests {
             AgentRunOutcome::Completed,
         ))));
         assert_eq!(app.plan_run.phase_advance, None);
-        assert_eq!(app.current_session_status, SessionStatus::Completed);
+        assert_eq!(app.session.status, SessionStatus::Completed);
 
         // Phased run, clean finish → advance to the next phase.
         app.plan_run.plan_execution = Some(PlanExecution { phase_index: 0 });
@@ -3442,7 +3439,7 @@ mod tests {
             UiError::new("Agent failed", "boom"),
         ))));
         assert_eq!(app.plan_run.phase_advance, Some(PhaseAdvance::Halt));
-        assert_eq!(app.current_session_status, SessionStatus::Failed);
+        assert_eq!(app.session.status, SessionStatus::Failed);
 
         // Phased run interrupted (Cancelling) reports Ok but must still halt.
         app.plan_run.phase_advance = None;
@@ -3468,7 +3465,7 @@ mod tests {
             Some(PhaseAdvance::Halt),
             "an interrupted phase must never auto-advance"
         );
-        assert_eq!(app.current_session_status, SessionStatus::Interrupted);
+        assert_eq!(app.session.status, SessionStatus::Interrupted);
 
         app.plan_run.phase_advance = None;
         app.task_state = TaskState::Running;
@@ -3481,8 +3478,8 @@ mod tests {
             Some(PhaseAdvance::Continue),
             "BudgetExhausted should auto-advance phases"
         );
-        assert_eq!(app.current_session_status, SessionStatus::Interrupted);
-        assert_eq!(app.current_terminal_reason, Some(reason));
+        assert_eq!(app.session.status, SessionStatus::Interrupted);
+        assert_eq!(app.session.terminal_reason, Some(reason));
         assert!(app.transcript.iter().any(|item| matches!(
             item,
             TranscriptItem::CommandOutput { kind: CommandOutputKind::Status, text }
@@ -3490,8 +3487,8 @@ mod tests {
         )));
 
         app.reduce(AppAction::SetTaskState(TaskState::Running));
-        assert_eq!(app.current_session_status, SessionStatus::Active);
-        assert_eq!(app.current_terminal_reason, None);
+        assert_eq!(app.session.status, SessionStatus::Active);
+        assert_eq!(app.session.terminal_reason, None);
     }
 
     #[test]
@@ -3526,7 +3523,7 @@ mod tests {
             AgentRunOutcome::Failed,
         ))));
 
-        assert_eq!(app.current_session_status, SessionStatus::Failed);
+        assert_eq!(app.session.status, SessionStatus::Failed);
         // A repeated-tool-failure run end is narrated, but only by its derived
         // human line — completion reports themselves stay out of the transcript.
         assert_eq!(app.transcript.len(), transcript_len + 1);
@@ -3548,7 +3545,7 @@ mod tests {
             AgentRunOutcome::Interrupted,
         ))));
 
-        assert_eq!(app.current_session_status, SessionStatus::Interrupted);
+        assert_eq!(app.session.status, SessionStatus::Interrupted);
         assert!(matches!(
             app.transcript.as_slice(),
             [TranscriptItem::CommandOutput {
@@ -3845,7 +3842,7 @@ mod tests {
             observed_at_ms: crate::util::time::now_ms(),
         }));
 
-        assert_eq!(app.current_session_summary, "Polish resume picker");
+        assert_eq!(app.session.summary, "Polish resume picker");
     }
 
     #[test]
@@ -3873,7 +3870,7 @@ mod tests {
             observed_at_ms: crate::util::time::now_ms(),
         }));
 
-        assert_eq!(app.current_session_summary, "Refactor editor");
+        assert_eq!(app.session.summary, "Refactor editor");
     }
 
     #[test]
@@ -5719,12 +5716,12 @@ mod tests {
             crate::storage::SavedPlanId::from_raw(42),
         )));
         assert_eq!(
-            app.active_saved_plan_session_id,
+            app.session.saved_plan_id,
             Some(crate::storage::SavedPlanId::from_raw(42))
         );
 
         app.reduce(AppAction::SetActiveSavedPlan(None));
-        assert_eq!(app.active_saved_plan_session_id, None);
+        assert_eq!(app.session.saved_plan_id, None);
     }
 
     #[test]

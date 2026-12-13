@@ -419,7 +419,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             // plan open/delete operations.
         }
         AppAction::SetActiveSavedPlan(plan_id) => {
-            app.active_saved_plan_session_id = plan_id;
+            app.session.saved_plan_id = plan_id;
         }
         AppAction::AgentComposer(crate::tui::event::AgentComposerAction::InputChar(ch)) => {
             if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =

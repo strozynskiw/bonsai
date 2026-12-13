@@ -2057,7 +2057,7 @@ pub(in crate::tui) async fn implement_plan_with_context(
 
     app.reduce(AppAction::SetView(View::Agent));
     if !plan.title.trim().is_empty() {
-        app.current_session_summary = plan.title.clone();
+        app.session.summary = plan.title.clone();
     }
     app.reduce(AppAction::ScrollBottom);
     app.reduce(AppAction::SetTaskState(TaskState::Running));
@@ -2187,7 +2187,7 @@ pub(in crate::tui) async fn mark_started_saved_plan(
     storage: &Storage,
     current_session_id: SessionId,
 ) {
-    let Some(plan_id) = app.active_saved_plan_session_id else {
+    let Some(plan_id) = app.session.saved_plan_id else {
         return;
     };
     match storage.mark_plan_started(plan_id, current_session_id).await {

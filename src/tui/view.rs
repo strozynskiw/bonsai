@@ -216,8 +216,8 @@ fn header_session_spans(app: &AppState) -> Vec<Span<'static>> {
 }
 
 fn header_session_label(app: &AppState) -> Option<String> {
-    let session_id = app.current_session_id?;
-    let status = app.current_session_status.label();
+    let session_id = app.session.id?;
+    let status = app.session.status.label();
     Some(match app.view {
         crate::tui::event::View::Plan => format!("#{session_id}"),
         crate::tui::event::View::Agent => format!("#{session_id} {status}"),
@@ -669,7 +669,7 @@ mod tests {
             "bonsai".to_string(),
             None,
         );
-        app.current_session_summary = "Polish terminal title".to_string();
+        app.session.summary = "Polish terminal title".to_string();
 
         assert_eq!(terminal_title(&app), "bonsai · Polish terminal title");
 
@@ -689,7 +689,7 @@ mod tests {
             "bonsai".to_string(),
             None,
         );
-        app.current_session_summary = "Accessible run".to_string();
+        app.session.summary = "Accessible run".to_string();
         app.task_state = crate::tui::event::TaskState::Running;
         app.modes.reduced_motion = true;
 
@@ -708,7 +708,7 @@ mod tests {
             "bonsai".to_string(),
             None,
         );
-        app.current_session_summary = "Approve command".to_string();
+        app.session.summary = "Approve command".to_string();
         app.task_state = crate::tui::event::TaskState::Running;
         app.modal = Some(crate::tui::event::ModalKind::Detail(
             crate::tui::event::DetailModal::PermissionPrompt {

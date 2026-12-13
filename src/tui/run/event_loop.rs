@@ -3238,9 +3238,9 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
 }
 
 fn prepare_termination_shutdown(app: &mut AppState) {
-    if !app.current_session_status.is_terminal() {
-        app.current_session_status = SessionStatus::Interrupted;
-        app.current_terminal_reason = None;
+    if !app.session.status.is_terminal() {
+        app.session.status = SessionStatus::Interrupted;
+        app.session.terminal_reason = None;
     }
     app.reduce(AppAction::SetTaskState(TaskState::Exiting));
 }
@@ -3442,7 +3442,7 @@ async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
     // after the snapshot flush inside one shared 1s budget, a slow flush leaves
     // the row `Active`, which the next launch promotes to `Interrupted` —
     // mis-reporting a genuine clean quit as a crash.
-    let (task_outcome, task_reason) = if app.current_session_status == SessionStatus::Interrupted {
+    let (task_outcome, task_reason) = if app.session.status == SessionStatus::Interrupted {
         (
             crate::storage::TaskOutcome::Failed,
             crate::storage::TaskTerminalReason::new(
@@ -3472,8 +3472,8 @@ async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
     if let Err(err) = storage
         .mark_session_termination(
             current_session_id,
-            terminal_session_status(&app.current_session_status),
-            app.current_terminal_reason,
+            terminal_session_status(&app.session.status),
+            app.session.terminal_reason,
         )
         .await
     {
@@ -3751,10 +3751,10 @@ fn install_termination_signal_handler(spawns: &mut tokio::task::JoinSet<()>) -> 
 /// agent's `set_session_title` tool can still refine it later; this only fills
 /// the gap when the agent never sets one (common for non-Claude models).
 async fn maybe_seed_session_title(app: &mut AppState, storage: &Storage, input: &str) {
-    if !app.current_session_summary.trim().is_empty() {
+    if !app.session.summary.trim().is_empty() {
         return;
     }
-    let Some(session_id) = app.current_session_id else {
+    let Some(session_id) = app.session.id else {
         return;
     };
     let Some(title) = derive_session_title(input) else {
@@ -3763,7 +3763,7 @@ async fn maybe_seed_session_title(app: &mut AppState, storage: &Storage, input: 
     if let Err(err) = storage.set_session_summary(session_id, &title).await {
         tracing::warn!(session_id = %session_id, error = %err, "failed to seed session title");
     }
-    app.current_session_summary = title;
+    app.session.summary = title;
 }
 
 fn apply_ui_events_for_frame(

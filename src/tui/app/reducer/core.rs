@@ -78,8 +78,8 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
         AppAction::SetTaskState(state) => {
             app.task_state = state;
             if matches!(state, crate::tui::event::TaskState::Running) {
-                app.current_session_status = crate::storage::SessionStatus::Active;
-                app.current_terminal_reason = None;
+                app.session.status = crate::storage::SessionStatus::Active;
+                app.session.terminal_reason = None;
             }
         }
         AppAction::CommandOutput { kind, text } => {

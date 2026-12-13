@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
+use crate::storage::{SavedPlanId, SessionId, SessionStatus};
+
 use ratatui::text::Line;
 
 use super::{
@@ -184,4 +186,17 @@ pub(crate) struct Notices {
     /// (e.g. "Resumed session #9."). Ephemeral UI only — cleared on a tick window
     /// like `notices.copy`, never written to the transcript.
     pub(crate) session_toast: Option<SessionToast>,
+}
+
+/// Identity and status of the live session shown in the header.
+pub(crate) struct SessionInfo {
+    pub(crate) id: Option<SessionId>,
+    /// Status of the live session, shown next to the id in the header so the user
+    /// can always see which session they're in. The live session is always
+    /// `Active`; transient "resumed" wording rides on `session_toast` instead.
+    pub(crate) status: SessionStatus,
+    pub(crate) terminal_reason: Option<crate::run_budget::RunBudgetExhaustion>,
+    pub(crate) name: String,
+    pub(crate) summary: String,
+    pub(crate) saved_plan_id: Option<SavedPlanId>,
 }

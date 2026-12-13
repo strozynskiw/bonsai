@@ -11,7 +11,7 @@ pub(super) async fn sync_goal_snapshot(
     let Some(record) = goal.try_snapshot() else {
         return false;
     };
-    let elapsed = match (&record, app.current_session_id) {
+    let elapsed = match (&record, app.session.id) {
         (Some(record), Some(session_id)) => {
             let live_run = match tasks.live_task_runtime() {
                 crate::tui::task::LiveTaskRuntime::Inactive => None,

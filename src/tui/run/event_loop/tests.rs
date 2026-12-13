@@ -1086,7 +1086,7 @@ async fn fresh_plan_protection_clears_an_empty_canvas_without_saving() {
 
     assert!(app.plan.is_empty());
     assert!(plan_store.lock().await.is_empty());
-    assert!(app.active_saved_plan_session_id.is_none());
+    assert!(app.session.saved_plan_id.is_none());
     assert!(
         storage
             .saved_plans_for_project(temp_dir.path(), 10)
@@ -1109,7 +1109,7 @@ async fn fresh_plan_protection_saves_then_clears_an_unsaved_canvas() {
 
     assert!(app.plan.is_empty());
     assert!(plan_store.lock().await.is_empty());
-    assert!(app.active_saved_plan_session_id.is_none());
+    assert!(app.session.saved_plan_id.is_none());
     let saved = storage
         .saved_plans_for_project(temp_dir.path(), 10)
         .await
@@ -1159,7 +1159,7 @@ async fn fresh_plan_protection_refreshes_linked_plan_in_place() {
         .save_plan_to_library(session_id, None, &app.plan, None)
         .await
         .unwrap();
-    app.active_saved_plan_session_id = Some(saved.id);
+    app.session.saved_plan_id = Some(saved.id);
     let saved_id = saved.id;
     plan_store.lock().await.edit().set_title("Refreshed title");
 
@@ -1168,7 +1168,7 @@ async fn fresh_plan_protection_refreshes_linked_plan_in_place() {
         .unwrap();
 
     assert!(app.plan.is_empty());
-    assert!(app.active_saved_plan_session_id.is_none());
+    assert!(app.session.saved_plan_id.is_none());
     let saved = storage.load_saved_plan(saved_id).await.unwrap().unwrap();
     assert_eq!(saved.plan.title, "Refreshed title");
     assert_eq!(
@@ -1235,7 +1235,7 @@ async fn general_review_saves_then_clears_canvas_before_spawn() {
     assert!(tasks.is_busy(), "reviewer should spawn after the preflight");
     assert!(app.plan.is_empty());
     assert!(plan_store.lock().await.is_empty());
-    assert!(app.active_saved_plan_session_id.is_none());
+    assert!(app.session.saved_plan_id.is_none());
     let saved = storage
         .saved_plans_for_project(&fixture.project_root, 10)
         .await
@@ -1261,7 +1261,7 @@ async fn general_review_without_diff_preserves_canvas_and_binding() {
     let mut tasks = TaskController::new(runtime_tx);
     let mut app = app();
     app.plan = canvas.clone();
-    app.active_saved_plan_session_id = Some(saved.id);
+    app.session.saved_plan_id = Some(saved.id);
 
     let started = review_changes(
         &mut app,
@@ -1277,7 +1277,7 @@ async fn general_review_without_diff_preserves_canvas_and_binding() {
     assert!(!tasks.is_busy());
     assert_eq!(app.plan, canvas);
     assert_eq!(*plan_store.lock().await, canvas);
-    assert_eq!(app.active_saved_plan_session_id, Some(saved.id));
+    assert_eq!(app.session.saved_plan_id, Some(saved.id));
 }
 
 #[tokio::test]
@@ -1337,7 +1337,7 @@ async fn security_review_save_failure_preserves_canvas_and_skips_spawn() {
     let mut tasks = TaskController::new(runtime_tx);
     let mut app = app();
     app.plan = plan.clone();
-    app.active_saved_plan_session_id = Some(missing_saved_plan_id);
+    app.session.saved_plan_id = Some(missing_saved_plan_id);
 
     let started = security_review_changes(
         &mut app,
@@ -1356,10 +1356,7 @@ async fn security_review_save_failure_preserves_canvas_and_skips_spawn() {
     assert_eq!(app.task_state, TaskState::Idle);
     assert_eq!(app.plan, plan);
     assert_eq!(*plan_store.lock().await, plan);
-    assert_eq!(
-        app.active_saved_plan_session_id,
-        Some(missing_saved_plan_id)
-    );
+    assert_eq!(app.session.saved_plan_id, Some(missing_saved_plan_id));
     assert!(app.transcript.iter().any(|item| matches!(
         item,
         TranscriptItem::Error { error } if error.detail.contains("no longer exists")
@@ -1377,7 +1374,7 @@ async fn start_new_plan_save_failure_keeps_coding_and_skips_continuation() {
     let mut tasks = TaskController::new(runtime_tx);
     let agent = test_agent(Box::new(CompleteProvider));
     let mut app = app();
-    app.active_saved_plan_session_id = Some(missing_saved_plan_id);
+    app.session.saved_plan_id = Some(missing_saved_plan_id);
     app.plan_run.pending_start_new_plan = true;
     let mut repo_map = empty_repo_map_injector();
 
@@ -1401,10 +1398,7 @@ async fn start_new_plan_save_failure_keeps_coding_and_skips_continuation() {
     assert!(!app.plan_run.pending_start_new_plan);
     assert_eq!(app.plan, plan);
     assert_eq!(*plan_store.lock().await, plan);
-    assert_eq!(
-        app.active_saved_plan_session_id,
-        Some(missing_saved_plan_id)
-    );
+    assert_eq!(app.session.saved_plan_id, Some(missing_saved_plan_id));
 }
 
 fn runtime_action_deps<'a>(
@@ -1662,17 +1656,17 @@ fn ctrl_c_idle_first_press_arms_and_second_press_exits() {
 #[test]
 fn termination_signal_marks_the_session_interrupted_and_resumable() {
     let mut app = app();
-    app.current_session_status = crate::storage::SessionStatus::Active;
-    app.current_terminal_reason =
+    app.session.status = crate::storage::SessionStatus::Active;
+    app.session.terminal_reason =
         Some(crate::run_budget::RunBudgetExhaustion::MaxTurns { limit: 10 });
 
     prepare_termination_shutdown(&mut app);
 
     assert_eq!(
-        app.current_session_status,
+        app.session.status,
         crate::storage::SessionStatus::Interrupted
     );
-    assert_eq!(app.current_terminal_reason, None);
+    assert_eq!(app.session.terminal_reason, None);
     assert_eq!(app.task_state, TaskState::Exiting);
 }
 
@@ -5031,7 +5025,8 @@ async fn running_save_command_persists_plan_without_user_message() {
             .any(|item| matches!(item, TranscriptItem::UserMessage { text } if text == "/save"))
     );
     let saved_id = app
-        .active_saved_plan_session_id
+        .session
+        .saved_plan_id
         .expect("/save should bind the canvas to the new library entry");
     assert_eq!(
         storage
@@ -6054,7 +6049,7 @@ async fn start_handoff_seeds_visible_todos_and_sends_plan_context() {
     assert!(started, "non-empty plan should start implementation");
     assert_eq!(app.view, View::Agent);
     assert_eq!(
-        app.current_session_summary, "Start handoff plan",
+        app.session.summary, "Start handoff plan",
         "/start should move the plan title to the session title"
     );
     assert_eq!(app.todo.len(), 1);
@@ -7195,7 +7190,8 @@ async fn save_and_plans_commands_persist_and_open_project_picker() {
     .unwrap();
 
     let saved_id = app
-        .active_saved_plan_session_id
+        .session
+        .saved_plan_id
         .expect("saving should bind the canvas to the new library entry");
     assert_eq!(
         storage
@@ -7339,7 +7335,7 @@ async fn export_command_writes_plan_markdown_to_relative_path() {
             .map(|toast| toast.text.as_str()),
         Some("Exported plan to plans/current.md.")
     );
-    assert_eq!(app.active_saved_plan_session_id, None);
+    assert_eq!(app.session.saved_plan_id, None);
 }
 
 #[tokio::test]
@@ -7987,7 +7983,7 @@ async fn clean_saved_plan_open_creates_new_empty_session_with_loaded_plan() {
         *active_session_id.lock().await,
         Some(*state.current_session_id)
     );
-    assert_eq!(app.active_saved_plan_session_id, Some(saved.id));
+    assert_eq!(app.session.saved_plan_id, Some(saved.id));
     assert_eq!(app.view, View::Plan);
     assert!(app.transcript.is_empty());
     assert_eq!(app.plan.title, "Clean open plan");
@@ -8081,7 +8077,7 @@ async fn resume_session_restores_active_saved_plan_association() {
     .await
     .unwrap();
 
-    assert_eq!(app.active_saved_plan_session_id, Some(saved.id));
+    assert_eq!(app.session.saved_plan_id, Some(saved.id));
     assert_eq!(*state.current_session_id, execution_id);
 }
 
@@ -8246,9 +8242,9 @@ async fn resume_session_provider_preparation_failure_preserves_runtime_state() {
     assert!(format!("{error:#}").contains("Unknown provider 'missing-provider'"));
     assert_eq!(*state.current_session_id, current_id);
     assert_eq!(*active_session_id.lock().await, Some(current_id));
-    assert_eq!(app.current_session_id, Some(current_id));
-    assert_eq!(app.current_session_name, "Current");
-    assert_eq!(app.current_session_summary, "keep me");
+    assert_eq!(app.session.id, Some(current_id));
+    assert_eq!(app.session.name, "Current");
+    assert_eq!(app.session.summary, "keep me");
     assert_eq!(app.transcript.len(), 1);
     assert_eq!(
         agent.lock().await.context_message_snapshot().messages,
@@ -8379,9 +8375,9 @@ async fn resume_session_storage_failure_preserves_all_runtime_owners() {
     assert!(format!("{error:#}").contains("injected TUI recovery failure"));
     assert_eq!(*state.current_session_id, current_id);
     assert_eq!(*active_session_id.lock().await, Some(current_id));
-    assert_eq!(app.current_session_id, Some(current_id));
-    assert_eq!(app.current_session_name, "Current");
-    assert_eq!(app.current_session_summary, "keep me");
+    assert_eq!(app.session.id, Some(current_id));
+    assert_eq!(app.session.name, "Current");
+    assert_eq!(app.session.summary, "keep me");
     assert_eq!(app.transcript.len(), 1);
     assert_eq!(
         agent.lock().await.context_message_snapshot().messages,
@@ -8499,7 +8495,7 @@ async fn saved_plan_source_resume_restores_source_session_and_tracks_plan() {
     .unwrap();
 
     assert_eq!(*state.current_session_id, source_id);
-    assert_eq!(app.active_saved_plan_session_id, Some(saved_id));
+    assert_eq!(app.session.saved_plan_id, Some(saved_id));
     assert_eq!(app.view, View::Plan);
     assert!(app.transcript.iter().any(|item| {
         matches!(item, TranscriptItem::UserMessage { text } if text == "source context")
@@ -8535,7 +8531,7 @@ async fn mark_started_saved_plan_links_current_execution_session() {
         .await
         .unwrap();
     let mut app = app();
-    app.active_saved_plan_session_id = Some(saved.id);
+    app.session.saved_plan_id = Some(saved.id);
 
     mark_started_saved_plan(&mut app, &storage, execution_id).await;
 
@@ -9746,7 +9742,7 @@ async fn new_plan_clears_canvas_but_keeps_transcript() {
 
     assert!(app.plan.is_empty(), "the canvas should clear");
     assert!(
-        app.active_saved_plan_session_id.is_none(),
+        app.session.saved_plan_id.is_none(),
         "the saved-plan binding should drop"
     );
     assert!(
@@ -9778,9 +9774,7 @@ async fn new_plan_unbinds_saved_plan_without_deleting_record() {
     )
     .await
     .unwrap();
-    let saved_id = app
-        .active_saved_plan_session_id
-        .expect("plan should be saved");
+    let saved_id = app.session.saved_plan_id.expect("plan should be saved");
 
     // /new-plan resets the canvas but leaves the saved record intact.
     apply_persistence_command(
@@ -9794,7 +9788,7 @@ async fn new_plan_unbinds_saved_plan_without_deleting_record() {
 
     assert!(app.plan.is_empty(), "the canvas should clear");
     assert!(
-        app.active_saved_plan_session_id.is_none(),
+        app.session.saved_plan_id.is_none(),
         "the saved-plan binding should drop without a confirm modal"
     );
     assert!(app.modal.is_none(), "/new-plan never opens a confirm modal");
@@ -9846,7 +9840,7 @@ async fn discard_unsaved_plan_clears_canvas_without_prompt() {
     };
     let mut app = app();
     app.plan = sample_plan("Throwaway");
-    assert!(app.active_saved_plan_session_id.is_none());
+    assert!(app.session.saved_plan_id.is_none());
 
     apply_persistence_command(
         PersistenceCommand::DiscardPlan,
@@ -9859,7 +9853,7 @@ async fn discard_unsaved_plan_clears_canvas_without_prompt() {
 
     assert!(app.plan.is_empty(), "an unsaved canvas should clear");
     assert!(app.modal.is_none(), "an unsaved discard should not prompt");
-    assert!(app.active_saved_plan_session_id.is_none());
+    assert!(app.session.saved_plan_id.is_none());
 }
 
 #[tokio::test]
@@ -9883,9 +9877,7 @@ async fn discard_saved_plan_opens_confirm_without_deleting() {
     )
     .await
     .unwrap();
-    let saved_id = app
-        .active_saved_plan_session_id
-        .expect("plan should be saved");
+    let saved_id = app.session.saved_plan_id.expect("plan should be saved");
 
     apply_persistence_command(
         PersistenceCommand::DiscardPlan,
@@ -9975,9 +9967,7 @@ async fn discard_confirm_deletes_saved_record_and_clears_canvas() {
     )
     .await
     .unwrap();
-    let saved_id = app
-        .active_saved_plan_session_id
-        .expect("plan should be saved");
+    let saved_id = app.session.saved_plan_id.expect("plan should be saved");
     app.modal = Some(ModalKind::Confirm(
         crate::tui::event::ConfirmModal::PlanDiscard {
             saved_plan_id: saved_id,
@@ -10019,7 +10009,7 @@ async fn discard_confirm_deletes_saved_record_and_clears_canvas() {
     assert!(matches!(result, RuntimeActionResult::Handled));
     assert!(app.modal.is_none(), "the modal should close after confirm");
     assert!(app.plan.is_empty(), "the canvas should clear after confirm");
-    assert!(app.active_saved_plan_session_id.is_none());
+    assert!(app.session.saved_plan_id.is_none());
     assert!(
         storage.load_saved_plan(saved_id).await.unwrap().is_none(),
         "the saved record should be deleted"

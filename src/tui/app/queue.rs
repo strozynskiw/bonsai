@@ -54,31 +54,31 @@ impl AppState {
         name: impl Into<String>,
         summary: impl Into<String>,
     ) {
-        self.current_session_id = Some(session_id);
+        self.session.id = Some(session_id);
         self.session_goal = None;
         self.activity.goal_elapsed = std::time::Duration::ZERO;
         // A newly adopted session has not completed a run in this process yet.
         // AgentFinished replaces this with the typed run outcome.
-        self.current_session_status = crate::storage::SessionStatus::Active;
-        self.current_terminal_reason = None;
-        self.current_session_name = name.into();
-        self.current_session_summary = summary.into();
+        self.session.status = crate::storage::SessionStatus::Active;
+        self.session.terminal_reason = None;
+        self.session.name = name.into();
+        self.session.summary = summary.into();
     }
 
     pub(crate) fn clear_session_identity(&mut self) {
-        self.current_session_id = None;
+        self.session.id = None;
         self.session_goal = None;
         self.activity.goal_elapsed = std::time::Duration::ZERO;
-        self.current_session_name.clear();
-        self.current_session_summary.clear();
+        self.session.name.clear();
+        self.session.summary.clear();
     }
 
     pub(crate) fn current_session_title(&self) -> Option<String> {
-        let summary = self.current_session_summary.trim();
+        let summary = self.session.summary.trim();
         if !summary.is_empty() {
             Some(summary.to_string())
         } else {
-            let name = self.current_session_name.trim();
+            let name = self.session.name.trim();
             if !name.is_empty() {
                 Some(name.to_string())
             } else {

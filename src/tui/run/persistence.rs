@@ -901,7 +901,7 @@ async fn save_current_plan(
         &app.plan,
         deps.storage,
         *state.current_session_id,
-        app.active_saved_plan_session_id,
+        app.session.saved_plan_id,
         app.branch.as_deref(),
     )
     .await?;
@@ -1005,7 +1005,7 @@ async fn discard_current_plan(app: &mut AppState, deps: PersistenceCommandDeps<'
         );
         return Ok(());
     }
-    if let Some(saved_plan_id) = app.active_saved_plan_session_id {
+    if let Some(saved_plan_id) = app.session.saved_plan_id {
         app.reduce(AppAction::OpenModal(ModalKind::Confirm(
             crate::tui::event::ConfirmModal::PlanDiscard {
                 saved_plan_id,
@@ -1102,7 +1102,7 @@ async fn protect_canvas_before_transition(
             &snapshot,
             storage,
             current_session_id,
-            app.active_saved_plan_session_id,
+            app.session.saved_plan_id,
             app.branch.as_deref(),
         )
         .await?;
@@ -1137,7 +1137,7 @@ pub(in crate::tui) async fn open_saved_plan(
             let storage = deps.storage;
             let agent = deps.agent.clone();
             resume_session(source_session_id, app, deps, state).await?;
-            if app.current_session_id == Some(source_session_id) {
+            if app.session.id == Some(source_session_id) {
                 storage
                     .set_session_source_plan(source_session_id, Some(plan_id))
                     .await?;
@@ -1248,7 +1248,7 @@ pub(in crate::tui) async fn delete_saved_plan_from_picker(
     plan: crate::storage::SavedPlanSummary,
 ) -> Result<()> {
     let deleted = storage.delete_saved_plan(plan.id).await?;
-    if app.active_saved_plan_session_id == Some(plan.id) {
+    if app.session.saved_plan_id == Some(plan.id) {
         app.reduce(AppAction::SetActiveSavedPlan(None));
     }
     let plans = storage.saved_plans_for_project(project_root, 100).await?;
@@ -1321,7 +1321,7 @@ pub(in crate::tui) async fn resume_session(
         );
         return Ok(());
     }
-    let outgoing_status = terminal_session_status(&app.current_session_status);
+    let outgoing_status = terminal_session_status(&app.session.status);
     let Some(snapshot) = deps
         .storage
         .load_runtime_session_snapshot(session_id)
@@ -1605,7 +1605,7 @@ pub(in crate::tui) async fn resume_session(
     app.provider = selection.provider.clone();
     app.model = selection.model.clone();
     app.reasoning = selection.reasoning;
-    app.active_saved_plan_session_id = summary.source_plan_id;
+    app.session.saved_plan_id = summary.source_plan_id;
     app.task_state = TaskState::Idle;
     app.focus = Focus::Input;
     app.modal = None;
@@ -1784,8 +1784,8 @@ pub(in crate::tui::run) async fn rotate_persisted_session(
     storage
         .mark_session_termination(
             current_session_id,
-            terminal_session_status(&app.current_session_status),
-            app.current_terminal_reason,
+            terminal_session_status(&app.session.status),
+            app.session.terminal_reason,
         )
         .await?;
     storage

@@ -1238,7 +1238,7 @@ mod tests {
         use ratatui::backend::TestBackend;
 
         let mut app = app();
-        app.current_session_summary = "Ship queued tasks".to_string();
+        app.session.summary = "Ship queued tasks".to_string();
         app.plan.edit().set_section("Goal", "Do the thing.");
         app.plan.edit().add_task("One");
 

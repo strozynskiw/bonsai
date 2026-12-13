@@ -3196,7 +3196,7 @@ fn open_selected_session_delete_confirm(app: &mut AppState) {
         return;
     };
     // Guard: don't allow deleting the currently active session.
-    if Some(session.id) == app.current_session_id {
+    if Some(session.id) == app.session.id {
         push_command_message(
             app,
             CommandOutputKind::Error,
@@ -3221,8 +3221,8 @@ async fn submit_session_delete_confirm(app: &mut AppState, deps: RuntimeActionDe
         .await
     {
         Ok(crate::storage::ForgetSessionOutcome::Forgotten) => {
-            if Some(session.id) == app.current_session_id {
-                app.current_session_id = None;
+            if Some(session.id) == app.session.id {
+                app.session.id = None;
             }
             // Refresh the session picker list, removing the deleted session
             // and excluding the active session.
