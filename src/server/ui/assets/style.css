@@ -335,7 +335,8 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .snippet-bar [role="status"] { color: var(--accent); font-size: var(--type-meta); line-height: 1.4; }
 .snippet-bar .button { padding-inline: 8px; flex: none; }
 .snippet-bar .button:hover { background: var(--surface-active); }
-.streaming .incomplete .button { visibility: hidden; }
+.snippet-bar [aria-pressed="true"] { background: var(--surface-active); text-decoration: underline; }
+.snippet:has([aria-pressed="true"]) pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .snippet pre { margin: 0; border: 0; padding-block: 12px; tab-size: 4; }
 .md-table { overflow-x: auto; }
 .md-table table { width: 100%; border-collapse: collapse; font-size: var(--type-small); color: var(--text-2); }
@@ -346,6 +347,7 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .md-table .center { text-align: center; }
 .md .md-table code { background: var(--bg); }
 @media (max-width: 760px) {
+  .snippet-bar [aria-pressed] { display: none; }
   .snippet pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   .md-table :is(th, td) { min-width: 4rem; padding-inline: 7px; }
   .md-table .right { min-width: 0; }

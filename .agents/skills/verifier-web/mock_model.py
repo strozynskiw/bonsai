@@ -13,6 +13,7 @@ The last user message picks the behaviour:
   huge               answer with ~24 KB (build long transcripts for paging)
   showcase           reasoning, a Git command and a formatted answer (chat styles)
   markdown sample    streamed table, code fences and long lines
+  streaming code     slowly extend a wide snippet, including a split end fence
   activity showcase  background command, delegated agent, context and wait cards
   progress showcase  todo progress, a slow update, then resolved work
   ask checks         ask which verification checks to run (multiple choice)
@@ -111,6 +112,22 @@ def plan(payload):
             return [{"tool_calls": [{"index": 0, "id": f"review-read-{time.time_ns()}", "type": "function",
                                      "function": {"name": "read", "arguments": json.dumps({"path": "calc.py"})}}]}], 0
         return [{"content": "Read-only review complete. The addition returns the sum of both inputs."}], 0
+    if user.lower() == "streaming code":
+        lines = [
+            "The helper checks the file names in order.\n```python\n",
+            "def check_names(paths, *, include_hidden=False, allow_empty=False, ignore_case=True, strip_spaces=True):\n",
+            "    for path in paths:\n",
+            "        name = path.name\n",
+            "        if strip_spaces:\n",
+            "            name = name.strip()\n",
+            "        if not include_hidden and name.startswith('.'):\n",
+            "            continue\n",
+            "        if not name and not allow_empty:\n",
+            "            raise ValueError('Missing name')\n",
+            "        yield name.casefold() if ignore_case else name\n",
+            "`", "`", "`", "\nThe original paths stay unchanged.",
+        ]
+        return [{"content": line} for line in lines], 0.8
     if user.lower() == "markdown sample":
         return [{"content": part} for part in [
             "## Test results\n\nThe focused checks passed on both platforms.\n\n",

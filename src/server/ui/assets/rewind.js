@@ -1,5 +1,6 @@
 // Explicit checkpoint recovery. Uncertain requests survive closing the dialog
 // in this tab, and keep their original receipt and exact restore selection.
+import { button, el as node } from './dom.js';
 import { requestId } from './api.js';
 
 export const REWIND_MODES = [
@@ -137,12 +138,6 @@ export class CheckpointRecovery {
   }
 }
 
-function node(tag, className = '', text) {
-  const value = document.createElement(tag); value.className = className;
-  if (text !== undefined) value.textContent = text;
-  return value;
-}
-
 /** Native modal with stable controls; streaming never replaces its inputs. */
 export class RewindDialog {
   constructor(dialog, actions) {
@@ -156,8 +151,7 @@ export class RewindDialog {
     });
     const head = node('header', 'rewind-head');
     this.heading = node('h2', '', 'Rewind'); this.heading.id = 'rewind-title'; this.heading.tabIndex = -1;
-    const close = node('button', 'button quiet', 'Close'); close.type = 'button';
-    close.addEventListener('click', () => dialog.close());
+    const close = button('Close', () => dialog.close(), 'button quiet');
     head.append(this.heading, close);
     const body = node('div', 'rewind-body');
     this.target = node('p', 'rewind-target');
@@ -183,12 +177,9 @@ export class RewindDialog {
     this.treeNote = node('p', 'rewind-footnote', 'The new worktree starts from the current project checkout, including local changes. Other worktrees stay separate. The fork starts in Ask mode.');
     body.append(this.target, this.forkNote, this.status, this.error, label, this.points, modes, this.fileNote, this.rewindNote, this.treeNote);
     const foot = node('footer', 'rewind-actions');
-    this.refresh = node('button', 'button', 'Refresh checkpoints'); this.refresh.type = 'button';
-    this.refresh.addEventListener('click', () => this.flow.load(this.id));
-    this.resume = node('button', 'button', 'Load session'); this.resume.type = 'button';
-    this.resume.addEventListener('click', () => this.flow.load(this.id, true));
-    this.submit = node('button', 'button danger', 'Rewind conversation'); this.submit.type = 'button';
-    this.submit.addEventListener('click', () => this.flow.submit(this.id));
+    this.refresh = button('Refresh checkpoints', () => this.flow.load(this.id));
+    this.resume = button('Load session', () => this.flow.load(this.id, true));
+    this.submit = button('Rewind conversation', () => this.flow.submit(this.id), 'button danger');
     foot.append(this.refresh, this.resume, this.submit);
     dialog.append(head, body, foot);
     dialog.addEventListener('close', () => { if (!dialog.open) this.id = null; });

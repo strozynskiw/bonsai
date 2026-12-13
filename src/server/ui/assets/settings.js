@@ -1,6 +1,7 @@
 // Workspace settings (SPEC §5.7). Server policy is read-only; notification
 // choices and density are local to this browser and never grant authority.
-import { el, formatCost } from './view.js';
+import { button, el } from './dom.js';
+import { formatCost } from './view.js';
 import { NOTIFICATION_KINDS, desktop } from './notify.js';
 import { THEMES } from './theme.js';
 
@@ -59,13 +60,6 @@ export function limitRows(limits = {}) {
     ['Daily cost cap', limits.daily_cost_micros === null ? 'No global cap' : typeof limits.daily_cost_micros === 'number' && limits.daily_cost_micros >= 0 ? formatCost(limits.daily_cost_micros) : 'Not reported'],
     ['Idle agents', limits.idle_policy === 'on_demand' ? 'Released when a slot is needed' : 'Not reported'],
   ];
-}
-
-function button(text, onClick, className = 'button') {
-  const node = el('button', className, text);
-  node.type = 'button';
-  node.addEventListener('click', onClick);
-  return node;
 }
 
 function section(title, description) {

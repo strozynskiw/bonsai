@@ -3,6 +3,7 @@
 // browser until sent; sending turns them into one follow-up message.
 import { compareEdits, completedReviewTurns, editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests, verificationPanel } from './view.js';
 import { renderMarkdown } from './markdown.js';
+import { button as actionButton } from './dom.js';
 
 /** @typedef {'ask'|'fix'|'note'} Intent */
 /** @typedef {{id: string, path: string, anchor: string, line: number|null, end?: number, removed?: boolean, code: string, text: string, intent: Intent, state: 'draft'|'sent'|'note', at: number, batch?: string, runId?: string, readOnly?: boolean, scoped?: boolean, resolved?: boolean, replyTo?: string}} Comment */
@@ -561,7 +562,6 @@ export class ReviewView {
     for (const [action, label] of [['fork', 'Fork…'], ['rewind', 'Rewind…']]) {
       if (!this.actions[action]) continue;
       const button = el('button', 'button', label);
-      button.type = 'button';
       button.setAttribute('aria-haspopup', 'dialog');
       button.dataset.reviewFocus = action;
       button.addEventListener('click', () => this.actions[action]());
@@ -653,7 +653,6 @@ export class ReviewView {
   header(title, inWorktree) {
     const head = el('header', 'review-head');
     const back = el('button', 'link-button', `← ${title}`);
-    back.type = 'button';
     back.addEventListener('click', () => this.actions.close());
     const counts = { draft: 0, sent: 0, replied: 0, note: 0, resolved: 0,
       working: 0, waiting: 0, stopping: 0, incomplete: 0, empty: 0 };
@@ -699,12 +698,10 @@ export class ReviewView {
       const allAsk = questions.length === pending.length;
       const send = el('button', 'button primary', allAsk ? 'Ask read-only' :
         `Send ${pending.length} open comment${pending.length === 1 ? '' : 's'}`);
-      send.type = 'button';
       if (!allAsk) send.title = 'Only files marked Fix can be edited in this reply';
       send.disabled = this.current.busy || this.locked || this.running;
       send.addEventListener('click', () => this.send(pending));
       const handoff = el('button', 'button', 'New coding agent');
-      handoff.type = 'button';
       handoff.title = 'Start a separate coding agent with normal permissions and no review file limits';
       handoff.disabled = this.current.busy || this.locked;
       handoff.addEventListener('click', () => this.send(pending, true));
@@ -712,7 +709,6 @@ export class ReviewView {
       actions.append(handoff);
       if (questions.length && !allAsk) {
         const ask = el('button', 'button', 'Ask separately');
-        ask.type = 'button';
         ask.title = 'Send only the questions read-only. Keep fixes as drafts.';
         ask.disabled = send.disabled;
         ask.addEventListener('click', () => this.send(questions));
@@ -746,7 +742,6 @@ export class ReviewView {
     for (const file of files.values()) {
       const li = el('li');
       const button = el('button', 'review-file');
-      button.type = 'button';
       button.dataset.reviewFocus = `file:${file.path}`;
       button.setAttribute('aria-current', String(file.path === this.path));
       const open = this.current.comments.filter((c) => c.path === file.path && !c.resolved).length;
@@ -993,7 +988,6 @@ export class ReviewView {
   lineRow(path, anchor, lines, index, split) {
     const line = lines[index];
     const row = el('button', `diff-row ${line.kind === 'context' ? 'unchanged' : line.kind}`);
-    row.type = 'button';
     row.dataset.reviewFocus = `line:${anchor}`;
     row.title = 'Comment on this line';
     const sign = line.kind === 'added' ? '+' : line.kind === 'removed' ? '−' : ' ';
@@ -1150,7 +1144,6 @@ export class ReviewView {
     intents.setAttribute('aria-label', 'Intent');
     for (const intent of INTENTS) {
       const option = el('button', '', INTENT_LABEL[intent]);
-      option.type = 'button';
       option.dataset.reviewFocus = `intent:${draft.slot}:${intent}`;
       option.setAttribute('role', 'radio');
       option.setAttribute('aria-checked', String(draft.intent === intent));
@@ -1168,10 +1161,8 @@ export class ReviewView {
       this.actions.rerender();
     });
     const add = el('button', 'button', draft.intent === 'note' ? 'Save note' : draft.id ? 'Save changes' : 'Add to review');
-    add.type = 'button';
     add.addEventListener('click', () => this.addComment(draft, false));
     const now = el('button', 'button primary', draft.intent === 'ask' ? 'Ask read-only' : 'Send now');
-    now.type = 'button';
     now.addEventListener('click', () => this.addComment(draft, true));
     update();
     row.append(intents, el('span', 'spacer'), cancel, add);
@@ -1272,7 +1263,6 @@ export class ReviewView {
     const row = el('div', 'land-actions');
     for (const [action, label] of /** @type {const} */ ([['merge', 'Merge'], ['keep', 'Keep branch'], ['discard', 'Discard']])) {
       const button = el('button', `button${action === 'merge' ? ' primary' : ''}`, label);
-      button.type = 'button';
       button.disabled = this.locked || state[action].disabled;
       button.title = this.locked ? 'Changes unavailable in this session' : state[action].title;
       button.addEventListener('click', () => this.land(action));
@@ -1296,7 +1286,6 @@ export class ReviewView {
       const editing = this.current.drafts.has(comment);
       const li = el('li');
       const button = el('button', 'comment-row');
-      button.type = 'button';
       const where = `${comment.path.split('/').pop()}${comment.line ? ':' + locationOf(comment) : ''} · ${comment.intent}`;
       const text = el('span', 'comment-text');
       const title = el('span', '', commentTitle(comment));
@@ -1342,9 +1331,6 @@ export class ReviewView {
   }
 
   textButton(label, onClick) {
-    const button = el('button', 'link-button', label);
-    button.type = 'button';
-    button.addEventListener('click', onClick);
-    return button;
+    return actionButton(label, onClick, 'link-button');
   }
 }

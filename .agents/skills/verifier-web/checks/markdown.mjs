@@ -13,16 +13,26 @@ class Node {
     }
   }
   remove() { if (this.parent) this.parent.childNodes.splice(this.parent.childNodes.indexOf(this), 1); this.parent = null; }
+  replaceChildren() { this.childNodes = []; }
+  get firstChild() { return this.childNodes[0]; }
+  get lastChild() { return this.childNodes.at(-1); }
   setAttribute(name, value) { this[name] = value; }
   addEventListener(name, callback) { this[name] = callback; }
   set textContent(v) { this.childNodes = [new Text(String(v))]; }
   get textContent() { return this.childNodes.map((n) => n.textContent).join(''); }
 }
-class Text extends Node { constructor(t) { super('#text'); this._text = t; } get textContent() { return this._text; } }
+class Text extends Node {
+  constructor(t) { super('#text'); this._text = t; }
+  get textContent() { return this._text; }
+  get length() { return this._text.length; }
+  appendData(chunk) { this._text += chunk; }
+  deleteData(start, count) { this._text = this._text.slice(0, start) + this._text.slice(start + count); }
+}
 class Fragment extends Node { constructor() { super('#fragment'); } }
 globalThis.document = { createElement: (tag) => new Node(tag), createDocumentFragment: () => new Fragment(), createTextNode: (text) => new Text(text) };
 
-const { markdownBlocks, renderMarkdown, patchMarkdown } = await import(`${dir}/markdown.js`);
+const { markdownBlocks: blocks, renderMarkdown, patchMarkdown } = await import(`${dir}/markdown.js`);
+const markdownBlocks = source => Array.from(blocks(source), block => block.src);
 const tags = (node) => node.childNodes.map((n) => n.tag);
 
 // Blocks split at blank lines, never inside a fence.
@@ -99,15 +109,31 @@ const chat = document.createElement('div');
 const snippet = '```python title=sample.py\n    x = "<img>"\n\n\tprint(x)';
 patchMarkdown(chat, snippet);
 assert.equal(chat.childNodes[0].className, 'snippet incomplete');
+const pane = chat.firstChild;
+const snippetText = pane.lastChild.firstChild.firstChild;
+const wrap = pane.firstChild.childNodes[2];
+assert.equal(wrap.textContent, 'Wrap lines');
+assert.equal(wrap.ariaPressed, 'false');
+wrap.click();
+assert.equal(wrap.ariaPressed, 'true');
+pane.lastChild.scrollLeft = 128;
+patchMarkdown(chat, snippet + '\n`');
+assert.equal(snippetText.textContent, '    x = "<img>"\n\n\tprint(x)\n`');
 patchMarkdown(chat, snippet + '\n```');
 const box = chat.childNodes[0];
+assert.equal(box, pane);
+assert.equal(box.lastChild.scrollLeft, 128);
+assert.equal(box.lastChild.firstChild.firstChild, snippetText);
 assert.equal(box.className, 'snippet');
 const [bar, pre] = box.childNodes;
-assert.deepEqual(tags(bar), ['span','span','button']);
-const [lang, status, copy] = bar.childNodes;
+assert.deepEqual(tags(bar), ['span','span','button','button']);
+const [lang, status, toggle, copy] = bar.childNodes;
+assert.equal(toggle, wrap);
+assert.equal(toggle.ariaPressed, 'true');
 assert.equal(lang.textContent, 'python');
 assert.equal(status.role, 'status');
 assert.equal(copy.textContent, 'Copy code');
+assert.equal(copy.type, 'button');
 assert.equal(pre.tabIndex, 0);
 assert.deepEqual(tags(pre), ['code']);
 patchMarkdown(chat, snippet + '\n```\nAfter');
@@ -122,7 +148,21 @@ globalThis.setTimeout = () => 1;
 assert.equal(writes.length, 0);
 await copy.click();
 assert.deepEqual(writes, ['    x = "<img>"\n\n\tprint(x)']);
+toggle.click();
+assert.equal(toggle.ariaPressed, 'false');
 assert.equal(status.textContent, 'Copied');
+const stream = new Node('div');
+const start = 'Intro\r\n~~~~js\r\nconst answer = ';
+patchMarkdown(stream, start);
+const toolbar = stream.lastChild.firstChild;
+await toolbar.lastChild.click();
+patchMarkdown(stream, start + '42;\r\n~~~~\r\nNext');
+assert.equal(stream.childNodes[1].firstChild, toolbar);
+assert.equal(writes.at(-1), 'const answer = ');
+assert.equal(toolbar.childNodes[1].textContent, 'Copied so far');
+await toolbar.lastChild.click();
+assert.equal(writes.at(-1), 'const answer = 42;');
+assert.equal(toolbar.childNodes[1].textContent, 'Copied');
 pre.isConnected = true;
 navigator.clipboard.writeText = async () => { throw new Error('denied'); };
 await copy.click();
@@ -135,3 +175,27 @@ await copy.click();
 assert.equal(selected, null, 'a stale copy cannot change another chat selection');
 patchMarkdown(chat, '~~~<script>\nfoo\n~~~');
 assert.equal(chat.childNodes[0].childNodes[0].childNodes[0].textContent, 'Code');
+assert.equal(chat.childNodes.length, 1, 'a replacement removes the old reply');
+
+// Each partial reply must agree with a single render, including a closing
+// fence which becomes code again when the next character arrives.
+const tree = n => [n.tag, n.className, n.tag === '#text' ? n.textContent : n.childNodes.map(tree)];
+for (const source of [
+  'Intro\n```js\nlet α = "🌱";\n```x\n```\nDone',
+  'a\r\n\r\n  ~~~~ts\r\n~~~\r\n\r\n  ~~~~~  \r\n# Title',
+  '```\n\n```\n```python\nx\n```\n\n' + tableSource,
+  'before\n```x``` y\n\n- after\n- **more**\n\n## heading',
+]) {
+  const live = new Node('div');
+  for (let i = 0; i <= source.length; i++) {
+    const full = new Node('div');
+    const prefix = source.slice(0, i);
+    patchMarkdown(live, prefix);
+    patchMarkdown(full, prefix);
+    assert.deepEqual(tree(live), tree(full), prefix);
+  }
+  const normalized = source.replace(/\r\n?/g, '\n');
+  renderMarkdown(source, (node, offset) => {
+    assert.equal(normalized.slice(offset, offset + node.length), node.textContent);
+  });
+}

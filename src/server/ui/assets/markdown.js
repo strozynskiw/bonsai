@@ -3,9 +3,11 @@
 // text. Supported: headings, paragraphs, fenced code, inline code, bold, italic,
 // lists, pipe tables, and links shown as text plus their domain.
 //
-// Blocks end at blank lines outside code or the end of a fence. Appending text
+// Blank lines and fenced code separate blocks. Appending text
 // only ever changes the last block, so a streaming reply re-renders its tail
 // and leaves finished blocks alone (SPEC §7.1).
+
+import { button, el as element } from './dom.js';
 
 // An info string never holds a backtick, so ```x``` on one line is inline.
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
@@ -23,36 +25,37 @@ function closes(line, fence) {
 const LIST_ITEM = /^\s*([-*]|\d+\.)\s+/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*)|$)/;
 
-/**
- * Splits markdown into independently renderable block sources.
- * @param {string} source
- * @returns {string[]}
- */
-export function markdownBlocks(source) {
-  const lines = source.replace(/\r\n?/g, '\n').split('\n');
-  const blocks = [];
-  let current = [];
-  let fence = null;
-  for (const line of lines) {
+// A fence is its own block even when it immediately follows a paragraph.
+// Until its first newline the apparent opener can still become inline code.
+export function* markdownBlocks(source, start = 0) {
+  const lines = source.slice(start).split('\n');
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i];
+    if (!line.trim()) {
+      start += line.length + 1;
+      i++;
+      continue;
+    }
+    const first = i++;
+    const fence = i < lines.length && opening(line);
+    const block = { start };
     if (fence) {
-      current.push(line);
-      if (closes(line, fence)) {
-        blocks.push(current.join('\n'));
-        current = [];
-        fence = null;
-      }
-      continue;
+      while (i < lines.length && !closes(lines[i], fence)) i++;
+      block.info = line.trimStart().slice(fence.length);
+      block.code = lines.slice(first + 1, i).join('\n');
+      block.closed = i < lines.length;
+      if (block.closed) i++;
+    } else {
+      while (i < lines.length && lines[i].trim() && (i === lines.length - 1 || !opening(lines[i]))) i++;
     }
-    if (line.trim() === '') {
-      if (current.length) blocks.push(current.join('\n'));
-      current = [];
-      continue;
-    }
-    fence = opening(line);
-    current.push(line);
+    block.src = lines.slice(first, i).join('\n');
+    yield block;
+    start += block.src.length + 1;
   }
-  if (current.length) blocks.push(current.join('\n'));
-  return blocks;
+}
+
+function normalize(source) {
+  return source.replace(/\r\n?/g, '\n');
 }
 
 /**
@@ -63,42 +66,59 @@ export function markdownBlocks(source) {
  */
 export function renderMarkdown(source, mapText = null) {
   const out = document.createDocumentFragment();
-  const normalized = source.replace(/\r\n?/g, '\n');
-  let offset = 0;
-  for (const block of markdownBlocks(normalized)) {
-    const start = normalized.indexOf(block, offset);
-    out.append(renderBlock(block, start, mapText));
-    offset = start + block.length;
-  }
+  for (const block of markdownBlocks(normalize(source))) out.append(renderBlock(block, mapText));
   return out;
 }
 
-/**
- * Brings `container` in line with `source`, rebuilding only the blocks that
- * changed since the last call on the same container.
- * @param {HTMLElement} container
- * @param {string} source
- */
+// Only the last block can change on append. A snapshot or retry can also
+// replace earlier text, in which case no part of the tail is safe to reuse.
+const tails = new WeakMap();
 export function patchMarkdown(container, source) {
-  /** @type {{src: string, nodes: ChildNode[]}[]} */
-  const old = /** @type {any} */ (container).mdBlocks ?? [];
-  const blocks = markdownBlocks(source);
-  let same = 0;
-  while (same < old.length && same < blocks.length && old[same].src === blocks[same]) same += 1;
-  for (const stale of old.slice(same)) for (const node of stale.nodes) node.remove();
-  const next = old.slice(0, same);
-  for (const src of blocks.slice(same)) {
-    const fragment = renderBlock(src, 0, null, true);
-    const nodes = [...fragment.childNodes];
-    container.append(fragment);
-    next.push({ src, nodes });
+  source = normalize(source);
+  let tail = tails.get(container);
+  if (tail && !source.startsWith(tail.source)) {
+    container.replaceChildren();
+    tails.delete(container);
+    tail = null;
   }
-  /** @type {any} */ (container).mdBlocks = next;
+  for (const block of markdownBlocks(source, tail?.start)) {
+    if (tail?.src === block.src || (tail?.code && block.code)) {
+      block.nodes = tail.nodes;
+      block.text = tail.text;
+      // Only a partial closing marker can make the displayed text shrink.
+      // Edit the suffix so the selection, focus and scroll position survive.
+      if (block.code && tail.src !== block.src) {
+        const {code, text} = block;
+        if (code.length < text.length) text.deleteData(code.length, text.length);
+        else if (code.length > text.length) text.appendData(code.slice(text.length));
+        block.nodes[0].className = snippetClass(block);
+      }
+    } else {
+      for (const node of tail?.nodes ?? []) node.remove();
+      const fragment = renderBlock(block, null, true);
+      block.nodes = [...fragment.childNodes];
+      container.append(fragment);
+    }
+    block.source = source;
+    tails.set(container, block);
+    tail = null;
+  }
 }
 
 /** Renders one block (which may still hold several paragraphs or lists). */
-function renderBlock(source, origin = 0, mapText = null, chat = false) {
+function renderBlock(block, mapText, chat = false) {
   const out = document.createDocumentFragment();
+  const {src:source, start:origin, code} = block;
+  if (code !== undefined) {
+    const pre = element('pre');
+    const content = element('code');
+    content.append(mappedText(code, origin + source.indexOf('\n') + 1, mapText));
+    block.text = content.firstChild;
+    pre.append(content);
+    // Plan fields can be nested in buttons and use exact text offsets.
+    out.append(chat && code ? snippet(pre, block) : pre);
+    return out;
+  }
   const lines = source.split('\n');
   const offsets = [];
   let offset = origin;
@@ -106,33 +126,16 @@ function renderBlock(source, origin = 0, mapText = null, chat = false) {
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
-    const fence = opening(line);
-    if (fence) {
-      const code = [];
-      i += 1;
-      const start = offsets[i] ?? origin + source.length;
-      while (i < lines.length && !closes(lines[i], fence)) code.push(lines[i++]);
-      const closed = i < lines.length;
-      i += 1;
-      const pre = document.createElement('pre');
-      const el = document.createElement('code');
-      el.append(mappedText(code.join('\n'), start, mapText));
-      pre.append(el);
-      // Plan fields can be nested in buttons and use exact text offsets.
-      out.append(chat && el.textContent ? snippet(pre, line.trimStart().slice(fence.length), closed) : pre);
-      continue;
-    }
     const columns = tableAt(lines, i);
     if (columns) {
-      const wrap = document.createElement('div');
-      wrap.className = 'md-table';
+      const wrap = element('div', 'md-table');
       if (chat) wrap.tabIndex = 0;
-      const table = document.createElement('table');
-      const head = document.createElement('thead');
-      const body = document.createElement('tbody');
+      const table = element('table');
+      const head = element('thead');
+      const body = element('tbody');
       head.append(tableRow(columns.header, offsets[i], columns.align, 'th', mapText));
       i += 2;
-      while (i < lines.length && !opening(lines[i])) {
+      while (i < lines.length) {
         const cells = tableCells(lines[i]);
         if (!cells || cells.length > columns.header.length) break;
         body.append(tableRow(cells, offsets[i], columns.align, 'td', mapText));
@@ -147,7 +150,7 @@ function renderBlock(source, origin = 0, mapText = null, chat = false) {
     if (heading) {
       const raw = heading[2] ?? '';
       const text = raw.replace(/[ \t]+#+[ \t]*$/, '');
-      const node = document.createElement(`h${heading[1].length}`);
+      const node = element(`h${heading[1].length}`);
       node.append(inline(text, offsets[i] + line.length - raw.length, mapText));
       out.append(node);
       i += 1;
@@ -155,9 +158,9 @@ function renderBlock(source, origin = 0, mapText = null, chat = false) {
     }
     if (LIST_ITEM.test(line)) {
       const ordered = /\d/.test(LIST_ITEM.exec(line)?.[1] ?? '');
-      const el = document.createElement(ordered ? 'ol' : 'ul');
+      const el = element(ordered ? 'ol' : 'ul');
       while (i < lines.length && LIST_ITEM.test(lines[i])) {
-        const li = document.createElement('li');
+        const li = element('li');
         const text = lines[i].replace(LIST_ITEM, '');
         li.append(inline(text, offsets[i] + lines[i].length - text.length, mapText));
         el.append(li);
@@ -166,45 +169,43 @@ function renderBlock(source, origin = 0, mapText = null, chat = false) {
       out.append(el);
       continue;
     }
-    if (line.trim() === '') {
-      i += 1;
-      continue;
-    }
-    // A paragraph runs to the next fence, heading or list; it always takes at
-    // least its first line, so every pass makes progress.
+    // A paragraph always takes at least its first line.
     const start = offsets[i];
     const para = [lines[i++]];
-    while (i < lines.length && lines[i].trim() !== '' && !opening(lines[i]) && !HEADING.test(lines[i]) && !LIST_ITEM.test(lines[i]) && !tableAt(lines, i)) {
+    while (i < lines.length && !HEADING.test(lines[i]) && !LIST_ITEM.test(lines[i]) && !tableAt(lines, i)) {
       para.push(lines[i++]);
     }
-    const p = document.createElement('p');
+    const p = element('p');
     p.append(inline(para.join('\n'), start, mapText));
     out.append(p);
   }
   return out;
 }
 
+function snippetClass(block) {
+  return block.closed ? 'snippet' : 'snippet incomplete';
+}
+
 // Keep the toolbar outside the scrolling pre and out of the copied text.
-function snippet(pre, info, closed) {
-  const box = document.createElement('div');
-  box.className = closed ? 'snippet' : 'snippet incomplete';
-  const bar = document.createElement('div');
-  bar.className = 'snippet-bar';
-  const language = document.createElement('span');
-  const token = info.trim().split(/\s+/, 1)[0];
+function snippet(pre, block) {
+  const box = element('div', snippetClass(block));
+  const bar = element('div', 'snippet-bar');
+  const language = element('span');
+  const token = block.info.trim().split(/\s+/, 1)[0];
   language.textContent = /^[a-z0-9][a-z0-9+#._-]{0,23}$/i.test(token) ? token : 'Code';
-  const status = document.createElement('span');
+  const status = element('span');
   status.setAttribute('role', 'status');
-  const copy = document.createElement('button');
-  copy.type = 'button';
-  copy.className = 'button quiet';
-  copy.textContent = 'Copy code';
+  const wrap = button('Wrap lines', () => {
+    wrap.ariaPressed = String(wrap.ariaPressed !== 'true');
+  }, 'button quiet');
+  wrap.ariaPressed = 'false';
   let reset;
-  copy.addEventListener('click', async () => {
+  const copy = button('Copy code', async () => {
     clearTimeout(reset);
     try {
+      const message = box.className === 'snippet' ? 'Copied' : 'Copied so far';
       await navigator.clipboard.writeText(pre.textContent);
-      status.textContent = 'Copied';
+      status.textContent = message;
     } catch {
       // Some webviews have no clipboard API. Leave the text ready for
       // the platform Copy command without changing another chat's selection.
@@ -213,8 +214,8 @@ function snippet(pre, info, closed) {
       status.textContent = 'Use the system Copy command';
     }
     reset = setTimeout(() => { status.textContent = ''; }, 3500);
-  });
-  bar.append(language, status, copy);
+  }, 'button quiet');
+  bar.append(language, status, wrap, copy);
   pre.tabIndex = 0;
   box.append(bar, pre);
   return box;
@@ -255,9 +256,9 @@ function tableAt(lines, i) {
 }
 
 function tableRow(cells, start, align, tag, mapText) {
-  const row = document.createElement('tr');
+  const row = element('tr');
   for (const [index, {text, offset}] of cells.entries()) {
-    const cell = document.createElement(tag);
+    const cell = element(tag);
     if (tag === 'th') cell.scope = 'col';
     cell.className = align[index];
     cell.append(inline(text, start + offset, mapText, true));
@@ -285,15 +286,15 @@ function inline(text, origin = 0, mapText = null, inTable = false) {
     if (match.index > 0) out.append(mappedText(rest.slice(0, match.index), origin, mapText));
     const token = match[0];
     if (match[1]) {
-      const code = document.createElement('code');
+      const code = element('code');
       code.append(mappedText(token.slice(1, -1), origin + match.index + 1, mapText));
       out.append(code);
     } else if (match[2]) {
-      const strong = document.createElement('strong');
+      const strong = element('strong');
       strong.append(mappedText(token.slice(2, -2), origin + match.index + 2, mapText));
       out.append(strong);
     } else if (match[3]) {
-      const em = document.createElement('em');
+      const em = element('em');
       em.append(mappedText(token.slice(1, -1), origin + match.index + 1, mapText));
       out.append(em);
     } else if (match[5]) {
@@ -313,7 +314,7 @@ function inline(text, origin = 0, mapText = null, inTable = false) {
  * that a hostile transcript could disguise. @param {string} token */
 function link(token, origin = 0, mapText = null) {
   const [, label, href] = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(token) ?? [];
-  const span = document.createElement('span');
+  const span = element('span');
   span.append(mappedText(label, origin + 1, mapText));
   let host = '';
   try {
@@ -321,8 +322,7 @@ function link(token, origin = 0, mapText = null) {
   } catch {
     host = href;
   }
-  const meta = document.createElement('span');
-  meta.className = 'meta';
+  const meta = element('span', 'meta');
   meta.textContent = ` (${host})`;
   span.append(meta);
   return span;

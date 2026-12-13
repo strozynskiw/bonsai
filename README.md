@@ -308,10 +308,16 @@ Use **Load earlier** to include another page of the conversation. **Enter**
 moves to the next match, **Shift+Enter** goes back and **Esc** closes
 search. Searches stay in this window and never go to the agent.
 
-Choose **Copy code** on a code block to copy just the snippet, including
-indentation. If the browser blocks clipboard access, Bonsai selects the
-code so you can press **⌘C** or **Ctrl+C**. On phones, long lines wrap
-without changing the copied text. Swipe across wide tables to see more columns.
+Select **Wrap lines** on a wide code block to read it without scrolling
+sideways. Select it again to restore the original layout. On phones,
+long lines wrap automatically. Swipe across wide tables to see more columns.
+
+Choose **Copy code** to copy just the snippet, including indentation and
+original line breaks.
+**Copied so far** means the code block was still open when you copied it.
+Copy again after the reply finishes to include any remaining lines.
+If the browser blocks clipboard access, Bonsai selects the
+code so you can press **⌘C** or **Ctrl+C**.
 
 Open a summary such as **Read 2 files, searched 2 patterns** to see each
 file and search. Select a row to inspect its output. **Untrusted** marks

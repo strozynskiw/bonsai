@@ -1,10 +1,5 @@
 // Authenticated images use short-lived object URLs; credentials never enter URLs.
-function element(tag, className, text) {
-  const node = document.createElement(tag);
-  node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
+import { el as element } from './dom.js';
 
 export class TranscriptImages {
   #rows = new Map();
@@ -29,7 +24,6 @@ export class TranscriptImages {
     const gallery = element('div', 'message-images');
     for (const image of images) {
       const button = element('button', 'message-image');
-      button.type = 'button';
       button.setAttribute('aria-label', `Open image ${image.name}`);
       const thumb = element('img', 'image-thumbnail');
       thumb.alt = image.name;
@@ -95,7 +89,7 @@ export class TranscriptImages {
       this.#dialog = element('dialog', 'image-dialog');
       const title = element('h2', '', 'Image'); title.id = 'image-preview-title';
       this.#dialog.setAttribute('aria-labelledby', title.id);
-      const close = element('button', 'image-close', 'Close'); close.type = 'button';
+      const close = element('button', 'image-close', 'Close');
       close.addEventListener('click', () => this.#dialog.close());
       this.#dialog.addEventListener('close', () => this.#closePreview());
       const status = element('p', 'meta'); status.setAttribute('role', 'status');
@@ -131,7 +125,7 @@ export function renderImageDrafts(container, images, remove) {
       const thumb = element('img', 'image-draft-thumb'); thumb.src = image.url; thumb.alt = image.name;
       const details = element('div', 'image-draft-details');
       details.append(element('span', 'image-name', image.name), element('span', 'meta'));
-      const button = element('button', 'image-remove', '×'); button.type = 'button';
+      const button = element('button', 'image-remove', '×');
       button.setAttribute('aria-label', `Remove image ${image.name}`);
       button.addEventListener('click', () => remove(image.key));
       row.append(thumb, details, button); container.append(row);

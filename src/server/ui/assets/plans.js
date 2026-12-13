@@ -1,6 +1,6 @@
 // Saved plan library: inspect frozen snapshots and open one in a fresh,
 // idle planning session. Execution remains an explicit Start coding action.
-import { el } from './view.js';
+import { button, el } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { findingWhere, orderFindings } from './plan.js';
 import { planTasks, taskState, taskDetailsNode, STATE_LABEL } from './plan-graph.js';
@@ -31,13 +31,6 @@ export function libraryError(code, action = 'read') {
   if (code === 'request_conflict') return 'That open request already has a different result. Refresh before trying again.';
   if (code === 'interrupted_acceptance') return 'The previous open was interrupted after acceptance. Check Mission control for the created session before opening another copy.';
   return action === 'open' ? 'Could not open this plan. Check the connection and try again.' : 'Could not read saved plans. Check the connection and try Refresh.';
-}
-
-function button(text, onClick, className = 'button') {
-  const node = el('button', className, text);
-  node.type = 'button';
-  node.addEventListener('click', onClick);
-  return node;
 }
 
 export class PlanLibraryView {

@@ -1,7 +1,10 @@
 // DOM rendering. Every text from the server goes through textContent or the
 // safe markdown renderer; nothing is assigned as HTML.
+import { button as actionButton, el } from './dom.js';
 import { patchMarkdown } from './markdown.js';
 import { entryKey } from './responses.js';
+
+export { el };
 
 const DIFF_PREVIEW_LINES = 8;
 const commandOutputLoaders = new WeakMap();
@@ -59,14 +62,6 @@ export function restoreToolDisclosures(items, cache, saved) {
       : row.focus === 'summary' ? node.querySelector(':scope > summary') : null;
     target?.focus({preventScroll:true});
   }
-}
-
-/** @param {string} tag @param {string} [className] @param {string} [text] */
-export function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
 }
 
 /** Chat and Review must agree on which requests have an unambiguous link. */
@@ -362,7 +357,6 @@ function renderItem(item, inspect, images, request, items) {
     case 'earlier': {
       const button = el('button', 'load-earlier', item.paging === 'loading' ? 'Loading…'
         : item.paging === 'failed' ? 'Retry loading earlier messages' : `Show earlier messages (${item.count} more)`);
-      button.type = 'button';
       button.disabled = item.paging === 'loading';
       return button;
     }
@@ -412,7 +406,6 @@ function renderError(item) {
   const node = el('div', 'item error run-error');
   const head = el('div', 'run-error-head');
   const retry = el('button', 'link-button retry-run', 'Retry');
-  retry.type = 'button';
   retry.hidden = true;
   retry.title = 'Continue the failed request with the existing conversation and completed work';
   head.append(el('strong', '', 'Run failed'), el('span', 'run-error-code', item.code ?? 'execution_failed'), retry);
@@ -431,7 +424,6 @@ function reviewMessage(comments, text) {
   for (const comment of comments) {
     const row = el('div', 'review-request');
     const link = el('button', 'link-button open-review', comment.location);
-    link.type = 'button';
     link.dataset.reviewPath = comment.path;
     link.dataset.reviewTarget = 'comment:' + comment.id;
     link.setAttribute('aria-label', 'Open review comment on ' + comment.location);
@@ -555,7 +547,6 @@ function renderActivity(item, activity, inspect) {
   const note = el('span', 'meta');
   note.setAttribute('role', 'status');
   const refresh = el('button', 'link-button', 'Refresh details');
-  refresh.type = 'button';
   controls.append(note, refresh);
   const sections = el('div', 'inspection-sections');
   details.append(controls, sections);
@@ -732,7 +723,6 @@ function appendEditLines(preview, { file, itemKey, fileIndex }, hunkIndex, lines
     const number = line.new_line ?? line.old_line;
     if (itemKey != null && number != null) {
       const button = el('button', 'open-review comment-line');
-      button.type = 'button';
       button.dataset.reviewPath = file.path;
       const anchor = `${itemKey}:${fileIndex}:${hunkIndex}:${index}`;
       button.dataset.reviewTarget = 'line:' + anchor;
@@ -775,7 +765,6 @@ function editHead(file, key) {
   path.title = file.path;
   const status = { added: 'Created', created: 'Created', deleted: 'Deleted', modified: 'Modified' }[file.status] ?? 'Changed';
   const review = el('button', 'link-button open-review', 'Open diff');
-  review.type = 'button';
   review.dataset.reviewPath = file.path;
   review.dataset.reviewTarget = 'edit:' + key;
   review.setAttribute('aria-label', `Open diff for ${file.path}`);
@@ -851,7 +840,6 @@ function reviewResults(node, batch) {
   const updates = batch.map(c => {
     const row = el('div', 'review-result');
     const link = el('button', 'link-button open-review');
-    link.type = 'button';
     link.dataset.reviewPath = c.path;
     link.dataset.reviewTarget = 'comment:' + c.id;
     link.title = c.text;
@@ -860,12 +848,10 @@ function reviewResults(node, batch) {
     link.append(el('span', 'result-path', `${c.intent} · ${c.location}`), el('span', 'result-text', c.text));
     const actions = el('div', 'result-actions');
     const reply = el('button', 'link-button open-review', 'Reply');
-    reply.type = 'button';
     reply.dataset.reviewPath = c.path;
     reply.dataset.reviewTarget = 'reply:' + c.id;
     reply.setAttribute('aria-label', `Reply to ${c.intent} on ${c.location} — ${c.text}`);
     const toggle = el('button', 'link-button resolve-comment');
-    toggle.type = 'button';
     toggle.title = 'Only changes your local review status. Files stay unchanged.';
     actions.append(reply);
     if (c.toggle) {
@@ -878,7 +864,6 @@ function reviewResults(node, batch) {
     return turn => {
       if (turn.newer.has(c.path) && !latest) {
         latest = el('button', 'link-button open-review newer-edit', 'Edited again · View latest');
-        latest.type = 'button';
         latest.dataset.reviewPath = c.path;
         latest.dataset.reviewTarget = 'latest';
         latest.setAttribute('aria-label', `${c.path} was edited again. View latest diff`);
@@ -930,7 +915,6 @@ function renderCompletion(report, items) {
   }
   if (files) {
     const review = el('button', 'link-button open-review', 'Review changes');
-    review.type = 'button';
     node.append(review);
   }
   return node;
@@ -978,7 +962,6 @@ export function verificationPanel({ tone, label, detail, checks, reason }) {
     const value = el('span', passed ? 'v ok' : 'v warn', result);
     if (target) {
       const button = el('button', 'link-button', 'View output');
-      button.type = 'button';
       button.dataset.checkTarget = target;
       button.setAttribute('aria-label', 'View output for ' + command);
       value.append(button);
@@ -1103,9 +1086,7 @@ export function renderPrompt(request, onAnswer, response = {}) {
     sync();
   };
   const button = (label, style, onClick) => {
-    const b = /** @type {HTMLButtonElement} */ (el('button', `button ${style}`.trim(), label));
-    b.type = 'button';
-    b.addEventListener('click', onClick);
+    const b = actionButton(label, onClick, `button ${style}`.trim());
     buttons.push(b);
     return b;
   };
@@ -1260,12 +1241,7 @@ function promptTarget(request) {
 export function renderContext(dom, session, actions, { worktree = false } = {}) {
   const goal = session?.goal;
   const running = session?.state === 'running';
-  const link = (label, onClick, className = '') => {
-    const b = el('button', className, label);
-    b.type = 'button';
-    b.addEventListener('click', onClick);
-    return b;
-  };
+  const link = (label, onClick, className = '') => actionButton(label, onClick, className);
   if (!session) {
     dom.goal.replaceChildren();
   } else if (!goal) {
