@@ -298,8 +298,9 @@ that window. Small screens already use this single-column layout.
 
 Scroll up to read earlier messages. Bonsai loads older pages as you approach
 the top. You can also use **Show earlier messages** or retry a failed page
-there. New replies wait below while you read. Select **Jump to latest** to
-follow the conversation again.
+there. New replies wait below while you read. Select **Jump to latest**
+above the message box to follow the conversation again. On short screens,
+close **Find in chat** to see this button.
 
 Choose **Find in chat** or press **⌘F** on macOS or **Ctrl+F** on Linux.
 Search starts with the latest match in loaded messages, code and edit

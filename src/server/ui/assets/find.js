@@ -68,6 +68,8 @@ export function chatFind({ $, state, dom, schedule, loadEarlier }) {
     } else hit.block.classList.add('find-active');
     if (!scroll) return;
     state.followTail = false;
+    // Reserve the return row before centering the match.
+    dom.jumpLatest.hidden = false;
     for (let node = hit.block.parentElement; node && node !== dom.transcript; node = node.parentElement) {
       if (node.tagName === 'DETAILS') node.open = true;
     }

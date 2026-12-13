@@ -812,12 +812,13 @@ export function createConsole({
       schedule();
     });
     dom.conversation.addEventListener('scroll', trackReadingPosition, { passive: true });
-    // Only a reader's activation changes follow mode. Restoring an open card
-    // during streaming is not a reading action. Measure after lazy output loads.
+    // Measure a wrap immediately, before ResizeObserver can pull a reader
+    // past the code. A disclosure needs its lazy output to load first.
     dom.transcript.addEventListener('click', (event) => {
-      const summary = event.target instanceof Element ? event.target.closest('summary') : null;
-      const details = summary?.parentElement;
-      if (details instanceof HTMLDetailsElement) {
+      if (!(event.target instanceof Element)) return;
+      const details = event.target.closest('summary')?.parentElement;
+      if (event.target.matches('.snippet-bar [aria-pressed]')) trackReadingPosition();
+      else if (details instanceof HTMLDetailsElement) {
         details.addEventListener('toggle', () => queueMicrotask(trackReadingPosition), { once: true });
       }
     });
@@ -940,7 +941,7 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
 
   // Browsers replace estimated row heights as off-screen messages come into
   // view. Follow those changes only until the reader scrolls elsewhere.
-  new ResizeObserver(() => {
+  const layout = new ResizeObserver(() => {
     if (pinned && (state.session !== pinned.session || state.followTail || !box.clientHeight ||
         !pinned.anchor.isConnected || box.scrollTop !== pinned.top)) pinned = null;
     if (state.followTail && box.clientHeight) box.scrollTop = box.scrollHeight;
@@ -948,7 +949,11 @@ export function conversationHistory(state, dom, schedule, renderWorkspace) {
       box.scrollTop += pinned.anchor.getBoundingClientRect().top - pinned.y;
       pinned.top = box.scrollTop;
     }
-  }).observe(dom.transcript);
+  });
+  layout.observe(dom.transcript);
+  // Search and the composer also change the available reading area without
+  // resizing a single transcript row.
+  layout.observe(box);
 
   function trackReadingPosition(event) {
     if (!box.clientHeight) return;

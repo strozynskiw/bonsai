@@ -49,9 +49,10 @@ assert.equal(applySnapshot(emptySession(8), { transcript: [user('only')] }).offs
 
 const { conversationHistory } = await import(`${dir}/console.js`);
 let resized;
+const observed = new Set();
 globalThis.ResizeObserver = class {
   constructor(callback) { resized = callback; }
-  observe(element) { assert.equal(element, dom.transcript); }
+  observe(element) { observed.add(element); }
 };
 const requests = [];
 const state = {
@@ -71,10 +72,28 @@ const { trackReadingPosition, loadEarlier, reflow, revealItem } = conversationHi
   top += 4500;
   conversation.scrollHeight += 4800; // 300px from a simultaneous live reply
 });
+assert.deepEqual(observed, new Set([dom.transcript, conversation]));
 const scroll = y => { conversation.scrollTop = y; trackReadingPosition({ type: 'scroll' }); };
 const page = (offset, length = 100) => ({
   session_id: 7, offset, transcript: Array.from({ length }, (_, i) => user(String(i + offset))),
 });
+
+// A growing composer or opening Find can shrink only the viewport.
+// Follow the end until the reader opens a large log or wraps wide code.
+conversation.clientHeight = 480;
+resized();
+assert.equal(conversation.scrollTop, conversation.scrollHeight);
+scroll(1520);
+conversation.scrollHeight += 180;
+trackReadingPosition();
+assert.equal(state.followTail, false);
+conversation.clientHeight -= 42; // space for Jump to latest
+resized();
+assert.equal(conversation.scrollTop, 1520, 'keep reading at the same line');
+conversation.scrollHeight -= 180;
+trackReadingPosition();
+assert.equal(state.followTail, true, 'collapsing back to the end resumes following');
+conversation.clientHeight = 600;
 
 // Only scrolling up near the top starts a request. Double clicks and
 // additional scroll events during a request must not duplicate it.
