@@ -39,6 +39,13 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
 
   const review = new ReviewView(dom.review, {
     openWaiting,
+    commentLine(button) {
+      if (!state.reviewing || state.session?.id !== review.sessionId || !dom.review.contains(button)) return;
+      const source = previewComment(button, state.session.items);
+      if (!source || source.path !== review.path) return;
+      review.startComment(source.path, source.anchor, source.line);
+      schedule();
+    },
     chat: (key, commentId) => {
       state.followTail = false;
       chat.focusConsole(() => {

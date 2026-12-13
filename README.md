@@ -446,10 +446,15 @@ chat to check the original lines against each recorded edit before choosing
 Review locally and leave the files untouched. Lists with more than three
 comments start collapsed.
 
-Choose **Reply** beside an open comment in chat to open the editor on
-the same lines in Review. A new reply starts as **Ask**. You can switch
-to **Fix** to request another change. If you already have a draft on
-those lines, Bonsai restores it. Nothing is sent until you choose to send.
+To ask about the **original lines**, choose **Reply** beside the open
+comment. The editor starts in **Ask** mode.
+
+To request a change to **the agent’s edit**, expand **Compare** in chat or
+Review and select a line number in the recorded edit. You can also use
+↑ and ↓ to move between lines and edits, then press Enter. This opens a
+separate **Fix** comment on that revision. The original comment stays open.
+If you already have a draft on the selected line, Bonsai restores it.
+You can change the intent before sending.
 
 In Review, press **N** for the next unresolved request or **P** for the
 previous one, or use the arrows beside **unresolved**. Navigation wraps

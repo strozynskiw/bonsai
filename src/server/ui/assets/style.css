@@ -432,7 +432,7 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .diff .added { color: var(--added); background: var(--added-bg); }
 .diff .removed { color: var(--removed); background: var(--removed-bg); }
 .diff .more { color: var(--meta); font-family: var(--sans); font-size: var(--type-meta); }
-.edit-card .edit-preview-row { min-width: 100%; width: max-content; }
+.diff .edit-preview-row { min-width: 100%; width: max-content; }
 .edit-preview-row:has(.comment-line) { padding-left: 0; }
 .comment-line {
   position: sticky; left: 0; min-height: 26px; min-width: 7ch; padding: 0 8px;
@@ -1041,7 +1041,7 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .thread-reply { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; margin: 12px 0 4px; padding-left: 12px; border-left: 2px solid var(--control-border); color: var(--text-2); font-size: var(--type-small); }
 .thread-reply .md { max-height: 15rem; overflow: auto; }
 .thread-reply .diff { border: 0; padding: 0; }
-.thread-reply .diff div { padding-inline: 8px; }
+.thread-reply .diff div:not(.edit-preview-row) { padding-inline: 8px; }
 .thread-reply .diff .more { white-space: normal; }
 .compare-edits summary { color: var(--link); cursor: pointer; overflow-wrap: anywhere; }
 .compare-edits[open] + .edit-preview { display: none; }

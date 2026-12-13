@@ -98,7 +98,7 @@ export function completedReviewTurns(items, unique, onRequest, onIncomplete) {
       turn.reply = null;
       if (item.diff) editFiles(item.diff).forEach((file, i) => {
         if (!turn.edits.has(file.path)) turn.edits.set(file.path, []);
-        turn.edits.get(file.path).push({ file, key: item.key + ':' + i });
+        turn.edits.get(file.path).push({ file, key: item.key + ':' + i, itemKey: item.key, fileIndex: i });
       });
     } else if (turn && item.kind === 'assistant') {
       turn.reply = item.streaming ? null : item.text?.length > 1200 ? item.text.slice(0, 1200) + '…' : item.text;
@@ -703,17 +703,15 @@ export function editPreview(diff) {
 export function previewComment(button, items) {
   const source = previewLines.get(button);
   if (!source) return null;
-  const { itemKey, fileIndex, index, line } = source;
+  const { itemKey, fileIndex, hunkIndex, index, line, anchor } = source;
   const item = items.find(row => row.key === itemKey);
   const file = editFiles(item?.diff)[fileIndex];
-  if (file?.hunks?.[0]?.lines?.[index] !== line) return null;
-  return { path: file.path, anchor: `${itemKey}:${fileIndex}:0:${index}`, line };
+  if (file?.hunks?.[hunkIndex]?.lines?.[index] !== line) return null;
+  return { path: file.path, anchor, line };
 }
 
-export function renderEditPreview(file, itemKey, fileIndex) {
-  const preview = el('div', 'diff edit-preview');
-  const { lines, hidden } = editPreview(file);
-  const buttons = [];
+// One keyboard stop for the whole comparison, including later hunks and edits.
+function appendEditLines(preview, { file, itemKey, fileIndex }, hunkIndex, lines, buttons, onComment) {
   for (const [index, line] of lines.entries()) {
     const kind = ['added', 'removed'].includes(line.kind) ? line.kind : 'unchanged';
     const sign = kind === 'added' ? '+' : kind === 'removed' ? '−' : ' ';
@@ -723,12 +721,14 @@ export function renderEditPreview(file, itemKey, fileIndex) {
       const button = el('button', 'open-review comment-line');
       button.type = 'button';
       button.dataset.reviewPath = file.path;
-      button.dataset.reviewTarget = `line:${itemKey}:${fileIndex}:0:${index}`;
+      const anchor = `${itemKey}:${fileIndex}:${hunkIndex}:${index}`;
+      button.dataset.reviewTarget = 'line:' + anchor;
       button.dataset.number = String(number);
       const label = `Comment on ${file.path}, ${kind === 'removed' ? 'old ' : ''}line ${number}`;
       button.setAttribute('aria-label', label);
       button.title = label + ' · ↑ ↓ to move';
-      previewLines.set(button, { itemKey, fileIndex, index, line });
+      previewLines.set(button, { itemKey, fileIndex, hunkIndex, index, line, anchor });
+      if (onComment) button.addEventListener('click', () => onComment(button));
       button.tabIndex = buttons.length ? -1 : 0;
       button.addEventListener('keydown', event => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -744,6 +744,12 @@ export function renderEditPreview(file, itemKey, fileIndex) {
     }
     preview.append(row);
   }
+}
+
+export function renderEditPreview(file, itemKey, fileIndex, onComment) {
+  const preview = el('div', 'diff edit-preview');
+  const { lines, hidden } = editPreview(file);
+  appendEditLines(preview, { file, itemKey, fileIndex }, 0, lines, [], onComment);
   if (!lines.length) preview.append(el('div', 'more', file.status === 'deleted' ? 'File deleted' : 'No line changes'));
   if (hidden) preview.append(el('div', 'more', `${hidden} more lines in Review`));
   if (file.truncated) preview.append(el('div', 'more', 'Diff truncated by the server'));
@@ -792,7 +798,7 @@ function counts(added, removed) {
   return node;
 }
 
-export function compareEdits(location, code, edits) {
+export function compareEdits(location, code, edits, onComment) {
   const details = el('details', 'compare-edits');
   details.append(el('summary', '', `Compare ${edits.length === 1 ? 'edit' : edits.length + ' edits'} with original lines`));
   // Render potentially long diffs only on demand. A run can touch other
@@ -803,17 +809,14 @@ export function compareEdits(location, code, edits) {
     body.setAttribute('aria-label', 'Original selection and recorded edits to ' + location);
     body.append(el('div', 'more', 'Original selection · ' + location),
       el('div', 'original', code));
-    edits.forEach(({ file }, i) => {
+    const buttons = [];
+    edits.forEach((edit, i) => {
+      const { file } = edit;
       body.append(el('div', 'more', `Edit ${i + 1} of ${edits.length} · ${file.path}`));
       if (!file.hunks?.length) body.append(el('div', 'more', file.status === 'deleted' ? 'File deleted' : 'No line changes'));
-      for (const hunk of file.hunks ?? []) {
-        const first = hunk.lines?.[0];
-        if (first) body.append(el('div', 'more', 'Line ' + (first.new_line ?? first.old_line)));
-        for (const line of hunk.lines ?? []) {
-          const kind = line.kind === 'added' ? 'added' : line.kind === 'removed' ? 'removed' : 'unchanged';
-          const prefix = kind === 'added' ? '+ ' : kind === 'removed' ? '− ' : '  ';
-          body.append(el('div', kind, prefix + line.content));
-        }
+      for (const [hunkIndex, hunk] of (file.hunks ?? []).entries()) {
+        if (hunkIndex) body.append(el('div', 'more', '⋯'));
+        appendEditLines(body, edit, hunkIndex, hunk.lines ?? [], buttons, onComment);
       }
       if (file.truncated) body.append(el('div', 'more', 'Diff truncated by the server'));
     });
@@ -872,7 +875,8 @@ function reviewResults(node, batch) {
       // Keep the open comparison while resolving a comment or streaming a
       // later turn. Replace stale evidence if history is reloaded.
       const edits = c.intent === 'Fix' ? turn.edits.get(c.path) : undefined;
-      if (edits?.length !== previous?.length || edits?.some((edit, i) => edit.file !== previous[i].file)) {
+      if (edits?.length !== previous?.length || edits?.some((edit, i) =>
+        edit.key !== previous[i].key || edit.file !== previous[i].file)) {
         comparison?.remove();
         comparison = edits && compareEdits(c.location, c.code, edits);
         if (comparison) row.append(comparison);

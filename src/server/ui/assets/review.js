@@ -303,7 +303,7 @@ function saveComments(sessionId, comments) {
 export class ReviewView {
   /**
    * @param {HTMLElement} root
-   * @param {{send: (id: number, request: {questions: ReviewQuestion[]} | {comments: {path:string, range:string, code:string, text:string, intent:Intent}[]}) => Promise<{run_id:string}>, openWaiting?: (id:number, target:{run_id:string, request_id:number}) => void, chat?: (key:string, commentId?:string) => void, handoff: (comments: Comment[], id: number) => Promise<boolean>, preview: (id: number) => Promise<any>, land: (id: number, action: 'merge'|'keep'|'discard') => Promise<void>, close: () => void, rerender: () => void}} actions
+   * @param {{send: (id: number, request: {questions: ReviewQuestion[]} | {comments: {path:string, range:string, code:string, text:string, intent:Intent}[]}) => Promise<{run_id:string}>, commentLine?: (button: HTMLButtonElement) => void, openWaiting?: (id:number, target:{run_id:string, request_id:number}) => void, chat?: (key:string, commentId?:string) => void, handoff: (comments: Comment[], id: number) => Promise<boolean>, preview: (id: number) => Promise<any>, land: (id: number, action: 'merge'|'keep'|'discard') => Promise<void>, close: () => void, rerender: () => void}} actions
    */
   constructor(root, actions) {
     this.root = root;
@@ -394,6 +394,7 @@ export class ReviewView {
         else viewed.set(path, file.edits);
       }
     }
+    const previous = this.exchanges;
     this.exchanges = reviewExchanges(session.items, this.requests(session.id));
     // Live activity must belong to the run acknowledged for this batch.
     // A later chat turn or a different agent cannot make it look active.
@@ -418,7 +419,9 @@ export class ReviewView {
       this.locked,
       inWorktree && [this.worktree?.preview?.merge, this.worktree?.preview?.omitted, this.worktree?.error, idle, this.landing],
     ]);
-    if (key === this.key) return;
+    // A snapshot can reuse keys and line counts with new line objects.
+    if (key === this.key && ![...this.exchanges].some(([id, exchange]) =>
+      exchange.edits?.some((edit, i) => previous?.get(id)?.edits?.[i]?.file !== edit.file))) return;
     this.key = key;
     const active = this.root.contains(document.activeElement) ? document.activeElement : null;
     const reveal = this.focusTarget;
@@ -984,12 +987,14 @@ export class ReviewView {
       panel.append(body);
     }
     if (exchange.edits) {
-      const diff = renderEditPreview(exchange.edits.at(-1).file);
+      const last = exchange.edits.at(-1);
+      const commentLine = this.actions.commentLine;
+      const diff = renderEditPreview(last.file, last.itemKey, last.fileIndex, commentLine);
       diff.tabIndex = 0;
       diff.setAttribute('aria-label', 'Last edit to this file in the reply');
       const check = exchange.verification;
       const label = `Run · ${check.label} · ${check.detail}`;
-      panel.append(compareEdits(reviewLocation(comment), comment.code, exchange.edits), diff);
+      panel.append(compareEdits(reviewLocation(comment), comment.code, exchange.edits, commentLine), diff);
       if (check.checks.length) {
         const details = el('details', 'reply-checks');
         const list = el('ul', 'report-list');

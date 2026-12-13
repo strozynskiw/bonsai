@@ -217,7 +217,10 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
   const tool = {kind:'tool', key:'write',name:'write',status:'succeeded',diff:{path:'other',hunks:[],additional_files:[
     {path:'calc.py',truncated:true,hunks:[{lines:[{kind:'removed',old_line:3,content:'  return result'}]}]},
   ]}};
-  const next = {...tool,key:'again',diff:{path:'calc.py',hunks:[{lines:[{kind:'added',new_line:2,content:'  return a + b'}]}]}};
+  const next = {...tool,key:'again',diff:{path:'calc.py',hunks:[
+    {lines:[{kind:'added',new_line:2,content:'  return a + b'}]},
+    {lines:[{kind:'context',old_line:24,new_line:23,content:'  # later'}]},
+  ]}};
   const decisions = [];
   const index = reviewRequests(batch, c => { c.resolved = !c.resolved; decisions.push(c.id); });
   const transcript = new Element('div'), cache = new Map();
@@ -253,6 +256,18 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
   assert.ok(diff.includes('Diff truncated by the server'));
   assert.deepEqual(diff.filter(t => t?.startsWith('Edit ')), ['Edit 1 of 2 · calc.py','Edit 2 of 2 · calc.py']);
   assert.ok(diff.includes('−   return result') && diff.includes('+   return a + b'));
+  const compared = compare.all('button');
+  assert.deepEqual(compared.map(b => b.tabIndex), [0, -1, -1]);
+  assert.equal(compared[0]['aria-label'], 'Comment on calc.py, old line 3');
+  assert.equal(previewComment(compared[0], [tool, next]).anchor, 'write:1:0:0');
+  compared[0].keydown({key:'ArrowDown', preventDefault() {}});
+  assert.equal(document.activeElement, compared[1], 'cross edit boundaries with the arrow keys');
+  compared[1].keydown({key:'ArrowDown', preventDefault() {}});
+  assert.equal(document.activeElement, compared[2]);
+  assert.deepEqual(previewComment(compared[2], [tool, next]), {
+    path:'calc.py', anchor:'again:0:1:0', line:next.diff.hunks[1].lines[0],
+  });
+  assert.equal(previewComment(compared[2], [tool, structuredClone(next)]), null);
   assert.equal(link.dataset.reviewTarget, 'comment:f');
   assert.equal(ask.dataset.reviewTarget, 'comment:a');
   assert.equal(link.dataset.reviewPath, 'calc.py');
@@ -319,7 +334,7 @@ assert.deepEqual([oldLine.tabIndex, newLine.tabIndex], [-1, 0]);
 assert.deepEqual(previewComment(oldLine, [item]), {path:'a.py', anchor:'one:0:0:0', line:removed});
 assert.deepEqual(previewComment(newLine, [item]), {path:'a.py', anchor:'one:0:0:1', line:added});
 assert.equal(previewComment(newLine, [structuredClone(item)]), null, 'snapshot keys alone cannot select code');
-assert.equal(renderEditPreview(source).all('button').length, 0, 'reply excerpts are read-only');
+assert.equal(renderEditPreview(source).all('button').length, 0, 'an excerpt without a recorded edit stays read-only');
 const unchanged = {kind:'context', old_line:9, new_line:9, content:'same'};
 const contextRow = renderEditPreview({hunks:[{lines:[unchanged]}]}, 'one', 0).children[0];
 assert.equal(contextRow.className, 'edit-preview-row unchanged', 'never inherit the context panel layout or mobile hiding');
