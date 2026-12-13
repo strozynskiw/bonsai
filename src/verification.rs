@@ -180,6 +180,11 @@ pub(crate) enum VerificationCheckStatus {
 }
 
 impl VerificationCheckStatus {
+    /// Whether the check ran and did not pass.
+    pub(crate) const fn is_failure(self) -> bool {
+        matches!(self, Self::Failed | Self::TimedOut)
+    }
+
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Pending => "pending",
@@ -263,6 +268,24 @@ pub(crate) struct VerificationCheckRecord {
     /// was produced or reused by the verification scheduler. Linked evidence is
     /// authoritative for this session and is not an accidental duplicate.
     pub(crate) shared_job_key: Option<String>,
+}
+
+impl VerificationCheckRecord {
+    /// Record one completed attempt of this check by `tool_call_id` at `now_ms`.
+    pub(crate) fn record_attempt(
+        &mut self,
+        tool_call_id: &str,
+        status: VerificationCheckStatus,
+        exit_code: Option<i32>,
+        now_ms: i64,
+    ) {
+        self.status = status;
+        self.tool_call_id = Some(tool_call_id.to_string());
+        self.exit_code = exit_code;
+        self.completed_at_ms = Some(now_ms);
+        self.attempt_count = self.attempt_count.saturating_add(1);
+        self.attempt_timestamps_ms.push(now_ms);
+    }
 }
 
 /// Evidence that a failed repair caused one request-local reasoning increase.

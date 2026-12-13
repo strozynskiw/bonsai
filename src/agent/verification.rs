@@ -574,16 +574,9 @@ impl Agent {
     pub(super) fn verification_kind_for_command(&self, command: &str) -> Option<VerificationKind> {
         let normalized = normalize_verification_command(command);
         let active_kind = self
-            .verification
-            .active_verification
-            .as_ref()
-            .and_then(|active| self.verification.verification_runs.get(active.record_index))
-            .and_then(|run| {
-                run.checks
-                    .iter()
-                    .any(|check| normalize_verification_command(&check.command) == normalized)
-                    .then_some(run.kind)
-            });
+            .active_record_index_for(command)
+            .and_then(|index| self.verification.verification_runs.get(index))
+            .map(|run| run.kind);
         active_kind
             .or_else(|| {
                 self.config
@@ -829,87 +822,25 @@ impl Agent {
             .pending_verification_bindings
             .remove(&tool_call.id);
         if status == ToolExecutionStatus::Started {
-            let ToolOutput::BackgroundTaskStarted { task_id, .. } = result else {
-                return;
-            };
-            if let Some(task) = self.background_tasks.snapshot(task_id).await {
-                let binding = pending_binding
-                    .filter(|binding| binding_matches_background_start(binding, &task.cwd))
-                    .unwrap_or(VerificationBinding::Blocked {
-                        reason: VerificationTerminalReason::EnvironmentBlocked,
-                    });
-                let record_index = self
-                    .verification
-                    .active_verification
-                    .as_ref()
-                    .filter(|active| {
-                        self.verification
-                            .verification_runs
-                            .get(active.record_index)
-                            .is_some_and(|record| {
-                                let command = normalize_verification_command(&command);
-                                record.checks.iter().any(|check| {
-                                    normalize_verification_command(&check.command) == command
-                                })
-                            })
-                    })
-                    .map(|active| active.record_index);
-                if let Some(record_index) = record_index
-                    && let Some(check) = self
-                        .verification
-                        .verification_runs
-                        .get_mut(record_index)
-                        .and_then(|record| {
-                            let command = normalize_verification_command(&command);
-                            record.checks.iter_mut().find(|check| {
-                                normalize_verification_command(&check.command) == command
-                            })
-                        })
-                {
-                    check.tool_call_id = Some(tool_call.id.clone());
-                    check.binding = Some(binding.clone());
-                }
-                self.verification.background_verification_bindings.insert(
-                    task_id.clone(),
-                    BackgroundVerificationCapture {
-                        binding,
-                        record_index,
-                        command: command.clone(),
-                    },
-                );
-            } else {
-                let binding = match pending_binding {
-                    Some(binding) => binding,
-                    None => {
-                        self.verification_workspace_binding(&command_cwd, &command)
-                            .await
-                    }
-                };
-                self.record_nonexecuted_verification(
-                    &command,
-                    Some(&tool_call.id),
-                    VerificationTerminalReason::Delegated,
-                    binding,
-                    "Verification was delegated to an interactive process without a capturable terminal result.",
-                );
-            }
+            self.record_started_verification(
+                &command,
+                &command_cwd,
+                tool_call,
+                result,
+                pending_binding,
+            )
+            .await;
             return;
         }
+        let not_executed = matches!(
+            status,
+            ToolExecutionStatus::Skipped | ToolExecutionStatus::Interrupted
+        );
         let binding = match pending_binding {
             Some(binding) => binding,
-            None if matches!(
-                status,
-                ToolExecutionStatus::Skipped | ToolExecutionStatus::Interrupted
-            ) =>
-            {
-                VerificationBinding::Blocked {
-                    reason: if status == ToolExecutionStatus::Interrupted {
-                        VerificationTerminalReason::Interrupted
-                    } else {
-                        verification_nonexecution_reason(result, status)
-                    },
-                }
-            }
+            None if not_executed => VerificationBinding::Blocked {
+                reason: verification_nonexecution_reason(result, status),
+            },
             None => {
                 self.verification_workspace_binding(&command_cwd, &command)
                     .await
@@ -928,42 +859,24 @@ impl Agent {
             .verification
             .suppressed_verification_calls
             .remove(&tool_call.id);
-        if matches!(
-            status,
-            ToolExecutionStatus::Skipped | ToolExecutionStatus::Interrupted
-        ) {
-            let reason = if deterministic_failure_suppressed {
-                VerificationTerminalReason::RepeatedDeterministicFailure
-            } else if status == ToolExecutionStatus::Interrupted {
-                VerificationTerminalReason::Interrupted
-            } else {
-                verification_nonexecution_reason(result, status)
-            };
-            let message = if deterministic_failure_suppressed {
-                format!(
-                    "Verification blocked: {command:?} was not executed because the same workspace already produced a confirmed deterministic failure."
+        if not_executed || !matches!(result, ToolOutput::Command { .. }) {
+            let (reason, message) = if not_executed && deterministic_failure_suppressed {
+                (
+                    VerificationTerminalReason::RepeatedDeterministicFailure,
+                    format!(
+                        "Verification blocked: {command:?} was not executed because the same workspace already produced a confirmed deterministic failure."
+                    ),
                 )
             } else {
-                format!(
-                    "Verification did not execute {command:?}: {}.",
-                    reason.label()
+                let reason = verification_nonexecution_reason(result, status);
+                (
+                    reason,
+                    format!(
+                        "Verification did not execute {command:?}: {}.",
+                        reason.label()
+                    ),
                 )
             };
-            self.record_nonexecuted_verification(
-                &command,
-                Some(&tool_call.id),
-                reason,
-                binding,
-                &message,
-            );
-            return;
-        }
-        if !matches!(result, ToolOutput::Command { .. }) {
-            let reason = verification_nonexecution_reason(result, status);
-            let message = format!(
-                "Verification did not execute {command:?}: {}.",
-                reason.label()
-            );
             self.record_nonexecuted_verification(
                 &command,
                 Some(&tool_call.id),
@@ -977,19 +890,7 @@ impl Agent {
             && binding_command_cwd(&binding).is_some_and(|cwd| {
                 self.project_root.canonicalize().ok().as_deref() == Some(Path::new(cwd))
             });
-        let explicit = self
-            .verification
-            .active_verification
-            .as_ref()
-            .and_then(|active| self.verification.verification_runs.get(active.record_index))
-            .is_some_and(|record| {
-                let command = normalize_verification_command(&command);
-                record
-                    .checks
-                    .iter()
-                    .any(|check| normalize_verification_command(&check.command) == command)
-            })
-            || explicit_requested;
+        let explicit = explicit_requested || self.active_record_index_for(&command).is_some();
         let rewritten_command = self
             .tool_registry
             .get("bash")
@@ -1017,6 +918,73 @@ impl Agent {
             self.record_observed_verification(&command, tool_call, result, outcome, binding);
             return;
         }
+        self.record_active_verification_check(&command, tool_call, result, outcome, binding)
+            .await;
+    }
+
+    /// Bind a verification command that started in the background (or was
+    /// handed to an interactive process) to the active run, if it belongs there.
+    async fn record_started_verification(
+        &mut self,
+        command: &str,
+        command_cwd: &Path,
+        tool_call: &ToolCall,
+        result: &ToolOutput,
+        pending_binding: Option<VerificationBinding>,
+    ) {
+        let ToolOutput::BackgroundTaskStarted { task_id, .. } = result else {
+            return;
+        };
+        let Some(task) = self.background_tasks.snapshot(task_id).await else {
+            let binding = match pending_binding {
+                Some(binding) => binding,
+                None => {
+                    self.verification_workspace_binding(command_cwd, command)
+                        .await
+                }
+            };
+            self.record_nonexecuted_verification(
+                command,
+                Some(&tool_call.id),
+                VerificationTerminalReason::Delegated,
+                binding,
+                "Verification was delegated to an interactive process without a capturable terminal result.",
+            );
+            return;
+        };
+        let binding = pending_binding
+            .filter(|binding| binding_matches_background_start(binding, &task.cwd))
+            .unwrap_or(VerificationBinding::Blocked {
+                reason: VerificationTerminalReason::EnvironmentBlocked,
+            });
+        let record_index = self.active_record_index_for(command);
+        if let Some(check) = record_index
+            .and_then(|index| self.verification.verification_runs.get_mut(index))
+            .and_then(|record| check_for_command_mut(record, command))
+        {
+            check.tool_call_id = Some(tool_call.id.clone());
+            check.binding = Some(binding.clone());
+        }
+        self.verification.background_verification_bindings.insert(
+            task_id.clone(),
+            BackgroundVerificationCapture {
+                binding,
+                record_index,
+                command: command.to_string(),
+            },
+        );
+    }
+
+    /// Apply a completed check result to the active verification run and
+    /// decide whether the run repairs, reruns, or blocks.
+    async fn record_active_verification_check(
+        &mut self,
+        command: &str,
+        tool_call: &ToolCall,
+        result: &ToolOutput,
+        (check_status, exit_code): (VerificationCheckStatus, Option<i32>),
+        binding: VerificationBinding,
+    ) {
         let Some(active) = self.verification.active_verification.as_ref() else {
             return;
         };
@@ -1024,7 +992,7 @@ impl Agent {
         let Some(record) = self.verification.verification_runs.get(record_index) else {
             return;
         };
-        let normalized = normalize_verification_command(&command);
+        let normalized = normalize_verification_command(command);
         let Some(check_index) = record.checks.iter().position(|check| {
             check.status != VerificationCheckStatus::Passed
                 && normalize_verification_command(&check.command) == normalized
@@ -1032,7 +1000,6 @@ impl Agent {
             return;
         };
 
-        let (check_status, exit_code) = outcome;
         let retained_paths = active
             .last_check_snapshot
             .as_ref()
@@ -1049,11 +1016,7 @@ impl Agent {
                 _ => false,
             };
         let binding_blocker = binding_terminal_reason(&binding);
-        let failure_signature = matches!(
-            check_status,
-            VerificationCheckStatus::Failed | VerificationCheckStatus::TimedOut
-        )
-        .then(|| verification_failure_signature(&command, result, check_status));
+        let failure_signature = failure_signature_for(command, result, check_status);
 
         let base_reasoning = self.provider.reasoning();
         let available_reasoning_escalation = self.provider.reasoning_escalation();
@@ -1065,13 +1028,12 @@ impl Agent {
         if let Some(record) = self.verification.verification_runs.get_mut(record_index)
             && let Some(check) = record.checks.get_mut(check_index)
         {
-            check.status = check_status;
-            check.tool_call_id = Some(tool_call.id.clone());
-            check.exit_code = exit_code;
-            let now = crate::util::time::now_ms();
-            check.completed_at_ms = Some(now);
-            check.attempt_count = check.attempt_count.saturating_add(1);
-            check.attempt_timestamps_ms.push(now);
+            check.record_attempt(
+                &tool_call.id,
+                check_status,
+                exit_code,
+                crate::util::time::now_ms(),
+            );
             check.binding = Some(binding);
 
             if let Some(reason) = binding_blocker {
@@ -1079,10 +1041,7 @@ impl Agent {
                     "Verification evidence for {command:?} could not be bound to the workspace: {}.",
                     reason.label()
                 );
-                check.terminal_reason_kind = Some(reason);
-                record.terminal_reason = Some(message.clone());
-                record.terminal_reason_kind = Some(reason);
-                active.pending_blocker = Some(message);
+                block_active_check(record, check_index, &mut active, reason, message);
             } else if check_status == VerificationCheckStatus::Passed {
                 // Escalation is repair-local. Once the failed check is green,
                 // subsequent verification bookkeeping returns to the user's
@@ -1091,7 +1050,7 @@ impl Agent {
                 if active.last_failure_signature.take().is_some() && !workspace_changed {
                     active.unstable_observed = true;
                     recovery_event = Some(VerificationRecoveryEvent::UnstablePass {
-                        command: command.clone(),
+                        command: command.to_string(),
                     });
                 }
                 active.flaky_rerun_used = false;
@@ -1099,79 +1058,42 @@ impl Agent {
                 check.last_failure_signature = Some(signature.clone());
                 check.failure_signatures.push(signature.clone());
                 let previous_signature = active.last_failure_signature.replace(signature.clone());
-                match previous_signature {
-                    None if record.repair_attempts >= MAX_VERIFICATION_REPAIR_ATTEMPTS => {
-                        let reason = format!(
-                            "Verification blocked: {command:?} failed after the run exhausted its {MAX_VERIFICATION_REPAIR_ATTEMPTS} focused repair attempts."
-                        );
-                        record.terminal_reason = Some(reason.clone());
-                        record.terminal_reason_kind =
-                            Some(VerificationTerminalReason::RepairBudgetExhausted);
-                        check.terminal_reason_kind =
-                            Some(VerificationTerminalReason::RepairBudgetExhausted);
-                        active.pending_blocker = Some(reason);
+                let step = failed_check_step(
+                    command,
+                    previous_signature.as_deref(),
+                    &signature,
+                    workspace_changed,
+                    active.flaky_rerun_used,
+                    record.repair_attempts,
+                );
+                let escalates = matches!(step, FailedCheckStep::Repair);
+                match step {
+                    FailedCheckStep::Block(reason, message) => {
+                        block_active_check(record, check_index, &mut active, reason, message);
                     }
-                    None => {
-                        record.repair_attempts = record.repair_attempts.saturating_add(1);
-                        recovery_event = Some(VerificationRecoveryEvent::Repair {
-                            command: command.clone(),
-                            signature,
-                            attempt: record.repair_attempts,
-                            reasoning_escalation: None,
-                        });
-                    }
-                    Some(previous) if !workspace_changed && previous == signature => {
-                        let reason = format!(
-                            "Verification blocked: {command:?} repeated the same deterministic failure ({signature}) without a workspace change."
-                        );
-                        record.terminal_reason = Some(reason.clone());
-                        record.terminal_reason_kind =
-                            Some(VerificationTerminalReason::RepeatedDeterministicFailure);
-                        check.terminal_reason_kind =
-                            Some(VerificationTerminalReason::RepeatedDeterministicFailure);
-                        active.pending_blocker = Some(reason);
-                    }
-                    Some(_) if !workspace_changed && !active.flaky_rerun_used => {
+                    FailedCheckStep::FlakyRerun => {
                         active.flaky_rerun_used = true;
                         recovery_event = Some(VerificationRecoveryEvent::FlakyRerun {
-                            command: command.clone(),
+                            command: command.to_string(),
                             signature,
                         });
                     }
-                    Some(_) if !workspace_changed => {
-                        let reason = format!(
-                            "Verification blocked: {command:?} remained unstable after its one bounded no-change rerun."
-                        );
-                        record.terminal_reason = Some(reason.clone());
-                        record.terminal_reason_kind =
-                            Some(VerificationTerminalReason::UnstableFailure);
-                        check.terminal_reason_kind =
-                            Some(VerificationTerminalReason::UnstableFailure);
-                        active.pending_blocker = Some(reason);
-                    }
-                    Some(_) if record.repair_attempts >= MAX_VERIFICATION_REPAIR_ATTEMPTS => {
-                        let reason = format!(
-                            "Verification blocked: {command:?} still failed after {MAX_VERIFICATION_REPAIR_ATTEMPTS} focused repair attempts."
-                        );
-                        record.terminal_reason = Some(reason.clone());
-                        record.terminal_reason_kind =
-                            Some(VerificationTerminalReason::RepairBudgetExhausted);
-                        check.terminal_reason_kind =
-                            Some(VerificationTerminalReason::RepairBudgetExhausted);
-                        active.pending_blocker = Some(reason);
-                    }
-                    Some(_) => {
+                    FailedCheckStep::FirstRepair | FailedCheckStep::Repair => {
                         record.repair_attempts = record.repair_attempts.saturating_add(1);
-                        active.flaky_rerun_used = false;
-                        let reasoning_escalation = maybe_escalate_verification_reasoning(
-                            &mut active,
-                            record,
-                            base_reasoning,
-                            available_reasoning_escalation,
-                            &signature,
-                        );
+                        let reasoning_escalation = if escalates {
+                            active.flaky_rerun_used = false;
+                            maybe_escalate_verification_reasoning(
+                                &mut active,
+                                record,
+                                base_reasoning,
+                                available_reasoning_escalation,
+                                &signature,
+                            )
+                        } else {
+                            None
+                        };
                         recovery_event = Some(VerificationRecoveryEvent::Repair {
-                            command: command.clone(),
+                            command: command.to_string(),
                             signature,
                             attempt: record.repair_attempts,
                             reasoning_escalation,
@@ -1184,6 +1106,19 @@ impl Agent {
         if let Some(event) = recovery_event {
             self.push_harness_note(&event.harness_note());
         }
+    }
+
+    /// Index of the active verification run when it has a check for `command`.
+    fn active_record_index_for(&self, command: &str) -> Option<usize> {
+        let index = self.verification.active_verification.as_ref()?.record_index;
+        let normalized = normalize_verification_command(command);
+        self.verification
+            .verification_runs
+            .get(index)?
+            .checks
+            .iter()
+            .any(|check| normalize_verification_command(&check.command) == normalized)
+            .then_some(index)
     }
 
     fn record_observed_verification(
@@ -1213,11 +1148,7 @@ impl Agent {
         // attempt instead of looking like an unexplained copy of it.
         let shared_job_key = shared_verification_job_key(result);
         let now = crate::util::time::now_ms();
-        let failure_signature = matches!(
-            check_status,
-            VerificationCheckStatus::Failed | VerificationCheckStatus::TimedOut
-        )
-        .then(|| verification_failure_signature(command, result, check_status));
+        let failure_signature = failure_signature_for(command, result, check_status);
         let failure_signatures = failure_signature.iter().cloned().collect();
         let existing_index = self
             .verification
@@ -1240,22 +1171,15 @@ impl Agent {
             let check = &mut existing.checks[0];
             let previous_status = check.status;
             let previous_signature = check.last_failure_signature.clone();
-            check.status = check_status;
-            check.tool_call_id = Some(tool_call.id.clone());
-            check.exit_code = exit_code;
-            check.completed_at_ms = Some(now);
-            check.attempt_count = check.attempt_count.saturating_add(1);
-            check.attempt_timestamps_ms.push(now);
+            check.record_attempt(&tool_call.id, check_status, exit_code, now);
             check.delivered_binding = None;
             check.shared_job_key = shared_job_key.clone();
             if let Some(signature) = failure_signature.as_ref() {
                 check.last_failure_signature = Some(signature.clone());
                 check.failure_signatures.push(signature.clone());
             }
-            let repeated_failure = matches!(
-                previous_status,
-                VerificationCheckStatus::Failed | VerificationCheckStatus::TimedOut
-            ) && failure_signature.is_some()
+            let repeated_failure = previous_status.is_failure()
+                && failure_signature.is_some()
                 && previous_signature.as_ref() == failure_signature.as_ref();
             existing.status = if let Some(reason) = binding_blocker {
                 check.terminal_reason_kind = Some(reason);
@@ -1271,10 +1195,7 @@ impl Agent {
                 ));
                 VerificationRunStatus::Blocked
             } else if check_status == VerificationCheckStatus::Passed
-                && matches!(
-                    previous_status,
-                    VerificationCheckStatus::Failed | VerificationCheckStatus::TimedOut
-                )
+                && previous_status.is_failure()
             {
                 existing.terminal_reason = Some(
                     "The check passed only after a no-change rerun and is unstable.".to_string(),
@@ -1364,34 +1285,14 @@ impl Agent {
         message: &str,
     ) {
         let now = crate::util::time::now_ms();
-        let normalized = normalize_verification_command(command);
-        let active_index = self
-            .verification
-            .active_verification
-            .as_ref()
-            .map(|active| active.record_index)
-            .filter(|index| {
-                self.verification
-                    .verification_runs
-                    .get(*index)
-                    .is_some_and(|record| {
-                        record.checks.iter().any(|check| {
-                            normalize_verification_command(&check.command) == normalized
-                        })
-                    })
-            });
-        if let Some(index) = active_index {
+        if let Some(index) = self.active_record_index_for(command) {
             if let Some(record) = self.verification.verification_runs.get_mut(index) {
                 record.status = verification_status_for_terminal_reason(reason);
                 record.finished_at_ms = Some(now);
                 record.observed_final_workspace = None;
                 record.terminal_reason = Some(message.to_string());
                 record.terminal_reason_kind = Some(reason);
-                if let Some(check) = record
-                    .checks
-                    .iter_mut()
-                    .find(|check| normalize_verification_command(&check.command) == normalized)
-                {
+                if let Some(check) = check_for_command_mut(record, command) {
                     check.tool_call_id = tool_call_id.map(str::to_string);
                     check.completed_at_ms = Some(now);
                     check.binding = Some(binding);
@@ -1530,12 +1431,7 @@ impl Agent {
         if let Some(reason) = delivery_blocker {
             record.terminal_reason_kind = Some(reason);
         }
-        let any_failed = record.checks.iter().any(|check| {
-            matches!(
-                check.status,
-                VerificationCheckStatus::Failed | VerificationCheckStatus::TimedOut
-            )
-        });
+        let any_failed = record.checks.iter().any(|check| check.status.is_failure());
         let all_passed = !record.checks.is_empty()
             && record
                 .checks
@@ -2294,6 +2190,100 @@ fn pytest_output_summary(line: &str) -> Option<VerificationCheckStatus> {
     result
 }
 
+/// What a failed check means for the active run, given the run's previous
+/// failure signature and whether the workspace changed since that failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FailedCheckStep {
+    /// Stop the run with this reason and user-facing message.
+    Block(VerificationTerminalReason, String),
+    /// The run's first failure: ask for one focused repair.
+    FirstRepair,
+    /// The signature changed without a workspace change: rerun once unchanged.
+    FlakyRerun,
+    /// The workspace changed and the check still fails: repair again, with a
+    /// request-local reasoning escalation when one is available.
+    Repair,
+}
+
+fn failed_check_step(
+    command: &str,
+    previous_signature: Option<&str>,
+    signature: &str,
+    workspace_changed: bool,
+    flaky_rerun_used: bool,
+    repair_attempts: u32,
+) -> FailedCheckStep {
+    let budget_exhausted = repair_attempts >= MAX_VERIFICATION_REPAIR_ATTEMPTS;
+    match previous_signature {
+        None if budget_exhausted => FailedCheckStep::Block(
+            VerificationTerminalReason::RepairBudgetExhausted,
+            format!(
+                "Verification blocked: {command:?} failed after the run exhausted its {MAX_VERIFICATION_REPAIR_ATTEMPTS} focused repair attempts."
+            ),
+        ),
+        None => FailedCheckStep::FirstRepair,
+        Some(previous) if !workspace_changed && previous == signature => FailedCheckStep::Block(
+            VerificationTerminalReason::RepeatedDeterministicFailure,
+            format!(
+                "Verification blocked: {command:?} repeated the same deterministic failure ({signature}) without a workspace change."
+            ),
+        ),
+        Some(_) if !workspace_changed && !flaky_rerun_used => FailedCheckStep::FlakyRerun,
+        Some(_) if !workspace_changed => FailedCheckStep::Block(
+            VerificationTerminalReason::UnstableFailure,
+            format!(
+                "Verification blocked: {command:?} remained unstable after its one bounded no-change rerun."
+            ),
+        ),
+        Some(_) if budget_exhausted => FailedCheckStep::Block(
+            VerificationTerminalReason::RepairBudgetExhausted,
+            format!(
+                "Verification blocked: {command:?} still failed after {MAX_VERIFICATION_REPAIR_ATTEMPTS} focused repair attempts."
+            ),
+        ),
+        Some(_) => FailedCheckStep::Repair,
+    }
+}
+
+/// Record `reason` as terminal for the run and the check at `check_index`,
+/// and surface `message` as the active run's blocker.
+fn block_active_check(
+    record: &mut VerificationRunRecord,
+    check_index: usize,
+    active: &mut ActiveVerificationRun,
+    reason: VerificationTerminalReason,
+    message: String,
+) {
+    if let Some(check) = record.checks.get_mut(check_index) {
+        check.terminal_reason_kind = Some(reason);
+    }
+    record.terminal_reason = Some(message.clone());
+    record.terminal_reason_kind = Some(reason);
+    active.pending_blocker = Some(message);
+}
+
+fn check_for_command_mut<'a>(
+    record: &'a mut VerificationRunRecord,
+    command: &str,
+) -> Option<&'a mut VerificationCheckRecord> {
+    let normalized = normalize_verification_command(command);
+    record
+        .checks
+        .iter_mut()
+        .find(|check| normalize_verification_command(&check.command) == normalized)
+}
+
+/// The failure signature of a check result, when the check failed.
+fn failure_signature_for(
+    command: &str,
+    result: &ToolOutput,
+    status: VerificationCheckStatus,
+) -> Option<String> {
+    status
+        .is_failure()
+        .then(|| verification_failure_signature(command, result, status))
+}
+
 fn maybe_escalate_verification_reasoning(
     active: &mut ActiveVerificationRun,
     record: &mut VerificationRunRecord,
@@ -2731,6 +2721,45 @@ mod tests {
         assert_ne!(
             verification_failure_signature("cargo test", &second, VerificationCheckStatus::Failed,),
             verification_failure_signature("cargo test", &changed, VerificationCheckStatus::Failed,)
+        );
+    }
+
+    #[test]
+    fn failed_check_step_follows_the_repair_rerun_block_ladder() {
+        let step = |previous, changed, flaky_used, attempts| {
+            failed_check_step("cargo test", previous, "sig", changed, flaky_used, attempts)
+        };
+        let blocked = |step: FailedCheckStep| match step {
+            FailedCheckStep::Block(reason, _) => Some(reason),
+            _ => None,
+        };
+
+        assert_eq!(step(None, false, false, 0), FailedCheckStep::FirstRepair);
+        assert_eq!(
+            blocked(step(None, true, false, MAX_VERIFICATION_REPAIR_ATTEMPTS)),
+            Some(VerificationTerminalReason::RepairBudgetExhausted)
+        );
+        assert_eq!(
+            blocked(step(Some("sig"), false, false, 1)),
+            Some(VerificationTerminalReason::RepeatedDeterministicFailure)
+        );
+        assert_eq!(
+            step(Some("other"), false, false, 1),
+            FailedCheckStep::FlakyRerun
+        );
+        assert_eq!(
+            blocked(step(Some("other"), false, true, 1)),
+            Some(VerificationTerminalReason::UnstableFailure)
+        );
+        assert_eq!(step(Some("sig"), true, false, 1), FailedCheckStep::Repair);
+        assert_eq!(
+            blocked(step(
+                Some("sig"),
+                true,
+                false,
+                MAX_VERIFICATION_REPAIR_ATTEMPTS
+            )),
+            Some(VerificationTerminalReason::RepairBudgetExhausted)
         );
     }
 }
