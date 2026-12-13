@@ -30,7 +30,7 @@ pub(super) fn item_selection_state(
     content_width: usize,
 ) -> ItemSelection {
     use crate::tui::app::ItemSelection;
-    let Some(selection) = app.transcript_selection else {
+    let Some(selection) = app.selection.transcript else {
         return ItemSelection::None;
     };
     if !selection.contains_item(index) {

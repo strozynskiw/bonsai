@@ -7,7 +7,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
     match action {
         AppAction::OpenExecutionGroup { group_id } => {
             if let Some(index) = app.execution_group_index(group_id) {
-                app.active_group_tool_selection = None;
+                app.selection.group_tool = None;
                 app.focus = Focus::Transcript;
                 if app
                     .execution_group(group_id)
@@ -23,7 +23,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             app.toggle_execution_group_expansion(group_id);
         }
         AppAction::ExecutionGroupMoveSelection { delta } => {
-            let Some(selection) = app.active_group_tool_selection else {
+            let Some(selection) = app.selection.group_tool else {
                 return ActionResult::Handled;
             };
             if let Some(next_selected) = app.move_execution_group_selection(
@@ -35,7 +35,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             }
         }
         AppAction::ClearExecutionGroupSelection => {
-            app.active_group_tool_selection = None;
+            app.selection.group_tool = None;
         }
         AppAction::OpenSelectedExecutionGroupTool => {
             if let Some(tool_id) = app

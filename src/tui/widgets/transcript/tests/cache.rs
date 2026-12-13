@@ -145,10 +145,10 @@ fn focus_move_rerenders_exactly_both_items() {
     app.transcript.push(assistant("a"));
     app.transcript.push(assistant("b"));
     app.transcript.push(assistant("c"));
-    app.transcript_focus = Some(0);
+    app.selection.transcript_focus = Some(0);
     fill(&app, 80);
 
-    app.transcript_focus = Some(2);
+    app.selection.transcript_focus = Some(2);
     assert_eq!(fill(&app, 80), 2, "old and new focused items re-render");
 }
 
@@ -180,13 +180,13 @@ fn group_expansion_and_inline_selection_are_item_precise() {
     app.expanded_execution_groups.insert(1);
     assert_eq!(fill(&app, 80), 1, "expansion re-renders only that group");
 
-    app.active_group_tool_selection = Some(InlineToolSelection {
+    app.selection.group_tool = Some(InlineToolSelection {
         group_id: 1,
         selected_tool: 0,
     });
     assert_eq!(fill(&app, 80), 1, "selecting into group 1 re-renders it");
 
-    app.active_group_tool_selection = Some(InlineToolSelection {
+    app.selection.group_tool = Some(InlineToolSelection {
         group_id: 2,
         selected_tool: 0,
     });

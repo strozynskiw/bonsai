@@ -5,16 +5,16 @@ use unicode_segmentation::UnicodeSegmentation;
 impl AppState {
     pub(super) fn apply_transcript_click(&mut self, position: TranscriptPosition, extend: bool) {
         if !self.is_selectable_item(position.item) {
-            self.transcript_selection = None;
+            self.selection.transcript = None;
             return;
         }
-        if extend && let Some(existing) = self.transcript_selection {
-            self.transcript_selection = Some(TranscriptSelection {
+        if extend && let Some(existing) = self.selection.transcript {
+            self.selection.transcript = Some(TranscriptSelection {
                 anchor: existing.anchor,
                 caret: position,
             });
         } else {
-            self.transcript_selection = Some(TranscriptSelection {
+            self.selection.transcript = Some(TranscriptSelection {
                 anchor: position,
                 caret: position,
             });
@@ -26,10 +26,11 @@ impl AppState {
             return;
         }
         let anchor = self
-            .transcript_selection
+            .selection
+            .transcript
             .map(|existing| existing.anchor)
             .unwrap_or(position);
-        self.transcript_selection = Some(TranscriptSelection {
+        self.selection.transcript = Some(TranscriptSelection {
             anchor,
             caret: position,
         });
@@ -48,7 +49,8 @@ impl AppState {
             return;
         }
         let caret = self
-            .transcript_selection
+            .selection
+            .transcript
             .map(|s| s.caret)
             .unwrap_or(TranscriptPosition {
                 item: 0,
@@ -56,8 +58,8 @@ impl AppState {
                 width: self.transcript_layout.selection_width().unwrap_or(80),
             });
         let target = self.advance_transcript_position(caret, delta);
-        let anchor = self.transcript_selection.map(|s| s.anchor).unwrap_or(caret);
-        self.transcript_selection = Some(TranscriptSelection {
+        let anchor = self.selection.transcript.map(|s| s.anchor).unwrap_or(caret);
+        self.selection.transcript = Some(TranscriptSelection {
             anchor,
             caret: target,
         });
@@ -148,7 +150,7 @@ impl AppState {
 
     pub(super) fn select_all_transcript(&mut self) {
         if self.transcript.is_empty() {
-            self.transcript_selection = None;
+            self.selection.transcript = None;
             return;
         }
         let last = self.transcript.len() - 1;
@@ -157,7 +159,7 @@ impl AppState {
             crate::tui::widgets::transcript::selection_text_for(&self.transcript[last], width)
                 .graphemes(true)
                 .count();
-        self.transcript_selection = Some(TranscriptSelection {
+        self.selection.transcript = Some(TranscriptSelection {
             anchor: TranscriptPosition {
                 item: 0,
                 grapheme: 0,
@@ -176,6 +178,7 @@ impl AppState {
             return;
         }
         let Some(current) = self
+            .selection
             .transcript_focus
             .filter(|index| *index < self.transcript.len())
         else {
@@ -193,7 +196,7 @@ impl AppState {
     }
 
     pub(super) fn set_transcript_focus(&mut self, index: usize) {
-        self.transcript_focus = Some(index);
+        self.selection.transcript_focus = Some(index);
         self.scroll.transcript_autoscroll = false;
         self.scroll.scroll_transcript_focus_into_view = true;
     }
@@ -209,7 +212,7 @@ impl AppState {
         let total = body.graphemes(true).count();
         let cursor = position.grapheme.min(total);
         let (start, end) = text_bounds::word_bounds_at(&body, cursor);
-        self.transcript_selection = Some(TranscriptSelection {
+        self.selection.transcript = Some(TranscriptSelection {
             anchor: TranscriptPosition {
                 item: position.item,
                 grapheme: start,
@@ -234,7 +237,7 @@ impl AppState {
         let total = body.graphemes(true).count();
         let cursor = position.grapheme.min(total);
         let (start, end) = text_bounds::line_bounds_at(&body, cursor);
-        self.transcript_selection = Some(TranscriptSelection {
+        self.selection.transcript = Some(TranscriptSelection {
             anchor: TranscriptPosition {
                 item: position.item,
                 grapheme: start,

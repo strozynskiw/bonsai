@@ -247,7 +247,7 @@ impl TuiLoop {
         }
         clear_expired_ctrl_c_prompt(&mut self.app, &mut self.ctrl_c_prompt, Instant::now());
         if let Some(pending) = self.pending_selection_auto_scroll
-            && self.app.pointer_selecting
+            && self.app.selection.pointer_selecting
             && Instant::now() >= pending.due_at
         {
             self.pending_selection_auto_scroll = handle_mouse_event(
@@ -264,7 +264,7 @@ impl TuiLoop {
                 due_at: Instant::now() + SELECTION_AUTO_SCROLL_INTERVAL,
             });
             frame.needs_redraw = true;
-        } else if !self.app.pointer_selecting {
+        } else if !self.app.selection.pointer_selecting {
             self.pending_selection_auto_scroll = None;
         }
         Ok(None)

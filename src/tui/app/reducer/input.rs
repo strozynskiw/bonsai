@@ -253,16 +253,16 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             column,
             row,
         } => {
-            app.transcript_selection = None;
-            app.transcript_focus = None;
+            app.selection.transcript = None;
+            app.selection.transcript_focus = None;
             app.scroll.scroll_transcript_focus_into_view = false;
-            app.active_group_tool_selection = None;
+            app.selection.group_tool = None;
             app.focus = Focus::Input;
             app.apply_composer_click(char_index, kind);
             // Copy happens on release (PointerSelectionEnd), not per drag tick.
-            app.pointer_selecting = true;
-            app.last_mouse_click = Some(next_mouse_click(
-                app.last_mouse_click,
+            app.selection.pointer_selecting = true;
+            app.selection.last_click = Some(next_mouse_click(
+                app.selection.last_click,
                 MouseArea::Composer,
                 column,
                 row,
@@ -271,7 +271,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
         AppAction::ComposerDrag { char_index } => {
             if app.focus == Focus::Input {
                 app.composer.extend_selection_to(char_index);
-                app.pointer_selecting = true;
+                app.selection.pointer_selecting = true;
             }
         }
         AppAction::ComposerSelectAll => {
@@ -372,8 +372,8 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 app.queue.queued_inputs.clear();
                 app.transcript
                     .retain(|item| !matches!(item, TranscriptItem::QueuedUserMessage { .. }));
-                if let Some(index) = app.transcript_focus {
-                    app.transcript_focus = if app.transcript.is_empty() {
+                if let Some(index) = app.selection.transcript_focus {
+                    app.selection.transcript_focus = if app.transcript.is_empty() {
                         None
                     } else {
                         Some(index.min(app.transcript.len().saturating_sub(1)))

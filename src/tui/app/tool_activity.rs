@@ -234,7 +234,7 @@ impl AppState {
                 self.set_execution_group_tool_selection(group_id, selected_tool);
             }
             None => {
-                self.active_group_tool_selection = None;
+                self.selection.group_tool = None;
                 self.set_transcript_focus(index);
             }
         }

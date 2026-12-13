@@ -54,7 +54,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             app.active_persona = crate::agent::next_persona(&app.active_persona, &registry);
             app.view = view_for_active_persona(app);
             if !matches!(app.view, View::Agent) {
-                app.active_group_tool_selection = None;
+                app.selection.group_tool = None;
             }
             app.normalize_hidden_focus();
             app.scroll.transcript_autoscroll = true;
@@ -63,7 +63,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             app.view = view;
             app.active_persona = ActivePersona::Builtin(default_mode_for_view(view));
             if !matches!(app.view, View::Agent) {
-                app.active_group_tool_selection = None;
+                app.selection.group_tool = None;
             }
             app.scroll.transcript_autoscroll = true;
             app.normalize_hidden_focus();
@@ -137,7 +137,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
         }
         AppAction::SetSerenityMode(on) => {
             app.modes.serenity_mode = on;
-            app.active_group_tool_selection = None;
+            app.selection.group_tool = None;
             if !on {
                 app.expanded_execution_groups.clear();
             }
@@ -159,11 +159,11 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
         }
         AppAction::SetFocus(focus) => {
             if !matches!(focus, Focus::Transcript) {
-                app.active_group_tool_selection = None;
+                app.selection.group_tool = None;
             }
             if matches!(focus, Focus::Input) {
-                app.transcript_selection = None;
-                app.transcript_focus = None;
+                app.selection.transcript = None;
+                app.selection.transcript_focus = None;
                 app.scroll.scroll_transcript_focus_into_view = false;
             }
             app.focus = focus;

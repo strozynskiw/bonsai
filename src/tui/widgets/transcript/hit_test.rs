@@ -526,7 +526,7 @@ mod tests {
                     })
                     .collect(),
             }));
-        app.active_group_tool_selection = Some(InlineToolSelection {
+        app.selection.group_tool = Some(InlineToolSelection {
             group_id: 9,
             selected_tool: 0,
         });

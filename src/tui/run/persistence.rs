@@ -1222,9 +1222,9 @@ pub(in crate::tui::run) async fn open_saved_plan_clean(
     app.focus = Focus::Input;
     app.modal = None;
     app.modal_ui.modal_return_focus = None;
-    app.transcript_selection = None;
-    app.transcript_focus = None;
-    app.active_group_tool_selection = None;
+    app.selection.transcript = None;
+    app.selection.transcript_focus = None;
+    app.selection.group_tool = None;
     app.expanded_execution_groups.clear();
     app.active_execution_group_id = None;
     app.reset_next_execution_group_id();
@@ -1610,9 +1610,9 @@ pub(in crate::tui) async fn resume_session(
     app.focus = Focus::Input;
     app.modal = None;
     app.modal_ui.modal_return_focus = None;
-    app.transcript_selection = None;
-    app.transcript_focus = None;
-    app.active_group_tool_selection = None;
+    app.selection.transcript = None;
+    app.selection.transcript_focus = None;
+    app.selection.group_tool = None;
     app.expanded_execution_groups.clear();
     app.active_execution_group_id = None;
     app.activity.active_tools.clear();

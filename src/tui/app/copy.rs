@@ -52,6 +52,7 @@ impl AppState {
             || self.has_transcript_text_selection()
             || self.selected_execution_group_tool().is_some()
             || self
+                .selection
                 .transcript_focus
                 .is_some_and(|index| index < self.transcript.len())
     }
@@ -98,6 +99,7 @@ impl AppState {
             return Some(crate::copy::clean_tool_activity(activity));
         }
         let index = self
+            .selection
             .transcript_focus
             .filter(|index| *index < self.transcript.len())?;
         let text = crate::copy::clean_transcript_item(&self.transcript[index]).into_owned();
@@ -130,7 +132,7 @@ impl AppState {
     }
 
     fn transcript_selected_text(&self) -> Option<String> {
-        self.transcript.selected_text(self.transcript_selection)
+        self.transcript.selected_text(self.selection.transcript)
     }
 
     fn plan_selected_text(&self) -> Option<String> {
@@ -142,7 +144,7 @@ impl AppState {
     }
 
     fn has_transcript_text_selection(&self) -> bool {
-        TranscriptModel::has_text_selection(self.transcript_selection)
+        TranscriptModel::has_text_selection(self.selection.transcript)
     }
 
     fn copy_transcript(&mut self) {
@@ -543,7 +545,7 @@ mod tests {
             text: "focused prompt".to_string(),
         });
         app.focus = Focus::Transcript;
-        app.transcript_focus = Some(0);
+        app.selection.transcript_focus = Some(0);
 
         assert!(app.handle_copy_command("/copy"));
 
@@ -567,8 +569,8 @@ mod tests {
         group.tools.push(tool_activity("tool-1", "bash"));
         app.transcript.push(TranscriptItem::ExecutionGroup(group));
         app.focus = Focus::Transcript;
-        app.transcript_focus = Some(0);
-        app.active_group_tool_selection = Some(InlineToolSelection {
+        app.selection.transcript_focus = Some(0);
+        app.selection.group_tool = Some(InlineToolSelection {
             group_id: 7,
             selected_tool: 0,
         });

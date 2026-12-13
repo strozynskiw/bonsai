@@ -476,7 +476,7 @@ fn item_key(
     ItemKey {
         rev,
         selected: item_selection_state(app, index, width),
-        focused: app.transcript_focus == Some(index),
+        focused: app.selection.transcript_focus == Some(index),
         expanded: execution_group_expanded_for_item(app, item),
         reasoning_active,
         group_tool_selected: group_tool_selection(app, item),
@@ -501,8 +501,8 @@ fn render_item(
             width,
             TranscriptRenderOptions {
                 selected: item_selection_state(app, index, width),
-                focused: app.transcript_focus == Some(index),
-                active_group_tool_selection: app.active_group_tool_selection.as_ref(),
+                focused: app.selection.transcript_focus == Some(index),
+                active_group_tool_selection: app.selection.group_tool.as_ref(),
                 serenity_mode: app.modes.serenity_mode,
                 linear_output: app.modes.screen_reader_mode,
                 execution_group_expanded: execution_group_expanded_for_item(app, item),
@@ -538,7 +538,8 @@ fn group_tool_selection(app: &AppState, item: &TranscriptItem) -> Option<usize> 
     let TranscriptItem::ExecutionGroup(group) = item else {
         return None;
     };
-    app.active_group_tool_selection
+    app.selection
+        .group_tool
         .as_ref()
         .filter(|selection| selection.group_id == group.id)
         .map(|selection| selection.selected_tool)

@@ -433,7 +433,7 @@ fn focused_block_uses_distinct_gutter_without_selection_background() {
     app.transcript.push(TranscriptItem::UserMessage {
         text: "hi".to_string(),
     });
-    app.transcript_focus = Some(0);
+    app.selection.transcript_focus = Some(0);
 
     let lines = transcript_lines(&app, 80);
     let has_focus_gutter = lines
@@ -461,7 +461,7 @@ fn transcript_lines_skip_unselected_items() {
     app.transcript.push(TranscriptItem::AssistantMessage {
         text: "hello".to_string(),
     });
-    app.transcript_selection = Some(TranscriptSelection {
+    app.selection.transcript = Some(TranscriptSelection {
         anchor: TranscriptPosition {
             item: 1,
             grapheme: 0,
@@ -624,7 +624,7 @@ fn zero_length_text_selection_does_not_render_selection_background() {
     app.transcript.push(TranscriptItem::AssistantMessage {
         text: "hello".to_string(),
     });
-    app.transcript_selection = Some(TranscriptSelection {
+    app.selection.transcript = Some(TranscriptSelection {
         anchor: TranscriptPosition {
             item: 0,
             grapheme: 2,

@@ -182,7 +182,7 @@ impl AppState {
     }
 
     pub(crate) fn selected_execution_group_tool(&self) -> Option<&ToolActivity> {
-        let selection = self.active_group_tool_selection.as_ref()?;
+        let selection = self.selection.group_tool.as_ref()?;
         self.execution_group_tool(selection.group_id, selection.selected_tool)
     }
 
@@ -198,7 +198,7 @@ impl AppState {
         if !self.expanded_execution_groups.remove(&group_id) {
             self.expanded_execution_groups.insert(group_id);
         }
-        self.active_group_tool_selection = None;
+        self.selection.group_tool = None;
         if let Some(index) = self.execution_group_index(group_id) {
             self.focus = Focus::Transcript;
             self.set_transcript_focus(index);
@@ -217,7 +217,7 @@ impl AppState {
             return;
         }
         let selected_tool = selected_tool.min(group.tools.len().saturating_sub(1));
-        self.active_group_tool_selection = Some(InlineToolSelection {
+        self.selection.group_tool = Some(InlineToolSelection {
             group_id,
             selected_tool,
         });

@@ -898,8 +898,8 @@ fn selected_large_execution_group_expands_nested_rows() {
             tools,
             Some(now),
         )));
-    app.transcript_focus = Some(0);
-    app.active_group_tool_selection = Some(InlineToolSelection {
+    app.selection.transcript_focus = Some(0);
+    app.selection.group_tool = Some(InlineToolSelection {
         group_id: 1,
         selected_tool: 0,
     });
@@ -1595,8 +1595,8 @@ fn inline_group_selection_highlights_only_selected_nested_tool_row() {
             ],
             Some(now),
         )));
-    app.transcript_focus = Some(0);
-    app.active_group_tool_selection = Some(InlineToolSelection {
+    app.selection.transcript_focus = Some(0);
+    app.selection.group_tool = Some(InlineToolSelection {
         group_id: 1,
         selected_tool: 0,
     });

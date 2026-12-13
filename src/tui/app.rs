@@ -45,7 +45,7 @@ pub use queue::{DeferredCommand, DeferredCommandPayload, FollowUpDelivery, Queue
 pub(crate) use reducer::scroll::clamped_scroll;
 pub(crate) use state_groups::{
     ModalUiState, ModeFlags, Notices, PlanRunState, QueueState, RunActivity, ScrollState,
-    SessionInfo,
+    SelectionState, SessionInfo,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,9 +242,6 @@ pub struct AppState {
     /// the provider factory: written here by the model picker, read there when a
     /// subagent is minted. Also read by the `/subagents` renderer for the badge.
     pub(crate) subagent_model_overrides: crate::subagent::SubagentModelOverrides,
-    pub(crate) plan_selection: Option<PlanSelection>,
-    pub(crate) transcript_selection: Option<TranscriptSelection>,
-    pub(crate) transcript_focus: Option<usize>,
     /// Transcript index where the currently streaming provider attempt's
     /// cells begin (set by `UiEvent::AttemptStarted`). Bounds the removal on
     /// `UiEvent::AttemptDiscarded` so retraction can never eat committed
@@ -254,14 +251,7 @@ pub struct AppState {
     /// transcript cell instead of merging into a trailing cell left by an
     /// earlier (committed) model call, so a retraction removes whole cells.
     stream_cell_break: bool,
-    pub(crate) active_group_tool_selection: Option<InlineToolSelection>,
     pub(crate) expanded_execution_groups: HashSet<u64>,
-    pub(crate) last_mouse_click: Option<LastMouseClick>,
-    /// True while a left-button pointer selection gesture is in progress
-    /// (between mouse-down and mouse-up). Gates the copy-on-release so stray
-    /// mouse-ups — e.g. after clicking a tool card — don't re-copy a stale
-    /// selection.
-    pub(crate) pointer_selecting: bool,
     pub(crate) provider: String,
     pub(crate) model: String,
     pub(crate) reasoning: ReasoningSelection,
@@ -353,6 +343,8 @@ pub struct AppState {
     pub(crate) notices: Notices,
     /// Identity and status of the live session shown in the header.
     pub(crate) session: SessionInfo,
+    /// Transcript/plan selections, focused transcript item and pointer gesture state.
+    pub(crate) selection: SelectionState,
     pub(crate) path_search: Option<crate::tui::path_search::PathSearch>,
 }
 
@@ -455,15 +447,9 @@ impl AppState {
             subagent_model_overrides: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
             )),
-            plan_selection: None,
-            transcript_selection: None,
-            transcript_focus: None,
             attempt_stream_floor: None,
             stream_cell_break: false,
-            active_group_tool_selection: None,
             expanded_execution_groups: HashSet::new(),
-            last_mouse_click: None,
-            pointer_selecting: false,
             provider: provider_id.to_string(),
             model,
             reasoning: ReasoningSelection::default(),
@@ -575,6 +561,14 @@ impl AppState {
                 name: String::new(),
                 summary: String::new(),
                 saved_plan_id: None,
+            },
+            selection: SelectionState {
+                plan: None,
+                transcript: None,
+                transcript_focus: None,
+                group_tool: None,
+                last_click: None,
+                pointer_selecting: false,
             },
             path_search: None,
         }
@@ -1331,9 +1325,9 @@ impl AppState {
                     };
                     if clear_transcript {
                         self.transcript.clear();
-                        self.transcript_focus = None;
-                        self.transcript_selection = None;
-                        self.active_group_tool_selection = None;
+                        self.selection.transcript_focus = None;
+                        self.selection.transcript = None;
+                        self.selection.group_tool = None;
                         self.expanded_execution_groups.clear();
                         self.active_execution_group_id = None;
                         self.activity.active_tools.clear();
@@ -1514,7 +1508,7 @@ impl AppState {
         self.stream_cell_break = false;
         let mut index = self.transcript.first_trailing_queued_index();
         let mut removed = 0usize;
-        let mut focus = self.transcript_focus;
+        let mut focus = self.selection.transcript_focus;
         let mut focus_lost = false;
         while index > floor {
             index -= 1;
@@ -1544,8 +1538,8 @@ impl AppState {
                 Some(floor.min(self.transcript.len() - 1))
             };
         }
-        self.transcript_focus = focus;
-        self.transcript_selection = None;
+        self.selection.transcript_focus = focus;
+        self.selection.transcript = None;
         self.maybe_scroll_to_bottom_current();
     }
 
@@ -2252,7 +2246,7 @@ mod tests {
 
         // "abc\ndef" graphemes 1..5 span the line break: "bc\nd".
         assert_eq!(copied.lock().unwrap().as_deref(), Some("bc\nd"));
-        assert!(!app.pointer_selecting);
+        assert!(!app.selection.pointer_selecting);
     }
 
     #[test]
@@ -3704,7 +3698,7 @@ mod tests {
             text: "steer".to_string(),
             delivery: crate::tui::app::FollowUpDelivery::Steer,
         });
-        app.transcript_focus = Some(2);
+        app.selection.transcript_focus = Some(2);
 
         app.reduce(AppAction::Agent(UiEvent::AttemptDiscarded));
 
@@ -3713,7 +3707,7 @@ mod tests {
             app.transcript[1],
             TranscriptItem::QueuedUserMessage { .. }
         ));
-        assert_eq!(app.transcript_focus, Some(1));
+        assert_eq!(app.selection.transcript_focus, Some(1));
     }
 
     #[test]
@@ -4060,7 +4054,7 @@ mod tests {
         let mut app = app();
         add_three_text_blocks(&mut app);
         app.focus = Focus::Input;
-        app.active_group_tool_selection = Some(InlineToolSelection {
+        app.selection.group_tool = Some(InlineToolSelection {
             group_id: 99,
             selected_tool: 0,
         });
@@ -4079,10 +4073,10 @@ mod tests {
         });
 
         assert_eq!(app.focus, Focus::Transcript);
-        assert_eq!(app.transcript_focus, Some(1));
-        assert_eq!(app.active_group_tool_selection, None);
+        assert_eq!(app.selection.transcript_focus, Some(1));
+        assert_eq!(app.selection.group_tool, None);
         assert_eq!(
-            app.transcript_selection,
+            app.selection.transcript,
             Some(TranscriptSelection {
                 anchor: position,
                 caret: position,
@@ -4107,8 +4101,8 @@ mod tests {
         ));
         assert_eq!(app.focus, Focus::Modal);
         assert_eq!(app.modal_ui.modal_return_focus, Some(Focus::Transcript));
-        assert_eq!(app.transcript_focus, Some(0));
-        assert_eq!(app.active_group_tool_selection, None);
+        assert_eq!(app.selection.transcript_focus, Some(0));
+        assert_eq!(app.selection.group_tool, None);
     }
 
     #[test]
@@ -4129,9 +4123,9 @@ mod tests {
 
         assert_eq!(app.modal, None);
         assert_eq!(app.focus, Focus::Transcript);
-        assert_eq!(app.transcript_focus, Some(0));
+        assert_eq!(app.selection.transcript_focus, Some(0));
         assert_eq!(
-            app.active_group_tool_selection,
+            app.selection.group_tool,
             Some(InlineToolSelection {
                 group_id: 1,
                 selected_tool: 0,
@@ -4158,8 +4152,8 @@ mod tests {
 
         assert_eq!(app.modal, None);
         assert_eq!(app.focus, Focus::Transcript);
-        assert_eq!(app.transcript_focus, Some(0));
-        assert_eq!(app.active_group_tool_selection, None);
+        assert_eq!(app.selection.transcript_focus, Some(0));
+        assert_eq!(app.selection.group_tool, None);
         assert!(app.expanded_execution_groups.contains(&1));
 
         app.reduce(AppAction::ToggleExecutionGroup { group_id: 1 });
@@ -4177,12 +4171,12 @@ mod tests {
                 tools: vec![tool_activity("call-1", "bash")],
             }));
         app.reduce(AppAction::OpenExecutionGroup { group_id: 1 });
-        assert!(app.active_group_tool_selection.is_some());
+        assert!(app.selection.group_tool.is_some());
 
         app.reduce(AppAction::SetSerenityMode(true));
 
         assert!(app.modes.serenity_mode);
-        assert_eq!(app.active_group_tool_selection, None);
+        assert_eq!(app.selection.group_tool, None);
     }
 
     #[test]
@@ -4207,9 +4201,9 @@ mod tests {
         ));
         assert_eq!(app.focus, Focus::Modal);
         assert_eq!(app.modal_ui.modal_return_focus, Some(Focus::Transcript));
-        assert_eq!(app.transcript_focus, Some(0));
+        assert_eq!(app.selection.transcript_focus, Some(0));
         assert_eq!(
-            app.active_group_tool_selection,
+            app.selection.group_tool,
             Some(InlineToolSelection {
                 group_id: 1,
                 selected_tool: 1,
@@ -4224,16 +4218,16 @@ mod tests {
         app.focus = Focus::Transcript;
 
         app.reduce(AppAction::MoveTranscriptFocus(-1));
-        assert_eq!(app.transcript_focus, Some(2));
+        assert_eq!(app.selection.transcript_focus, Some(2));
 
         app.reduce(AppAction::MoveTranscriptFocus(-1));
-        assert_eq!(app.transcript_focus, Some(1));
+        assert_eq!(app.selection.transcript_focus, Some(1));
 
         app.reduce(AppAction::MoveTranscriptFocus(-20));
-        assert_eq!(app.transcript_focus, Some(0));
+        assert_eq!(app.selection.transcript_focus, Some(0));
 
         app.reduce(AppAction::MoveTranscriptFocus(20));
-        assert_eq!(app.transcript_focus, Some(2));
+        assert_eq!(app.selection.transcript_focus, Some(2));
     }
 
     #[test]
@@ -4244,13 +4238,13 @@ mod tests {
         app.scroll.transcript_autoscroll = true;
 
         app.reduce(AppAction::FocusTranscriptFirst);
-        assert_eq!(app.transcript_focus, Some(0));
+        assert_eq!(app.selection.transcript_focus, Some(0));
         assert!(!app.scroll.transcript_autoscroll);
         assert!(app.scroll.scroll_transcript_focus_into_view);
 
         app.scroll.scroll_transcript_focus_into_view = false;
         app.reduce(AppAction::FocusTranscriptLast);
-        assert_eq!(app.transcript_focus, Some(2));
+        assert_eq!(app.selection.transcript_focus, Some(2));
         assert!(app.scroll.scroll_transcript_focus_into_view);
     }
 
@@ -4259,8 +4253,8 @@ mod tests {
         let mut app = app();
         add_three_text_blocks(&mut app);
         app.focus = Focus::Transcript;
-        app.transcript_focus = Some(1);
-        app.transcript_selection = Some(TranscriptSelection {
+        app.selection.transcript_focus = Some(1);
+        app.selection.transcript = Some(TranscriptSelection {
             anchor: TranscriptPosition {
                 item: 0,
                 grapheme: 0,
@@ -4277,8 +4271,8 @@ mod tests {
         app.reduce(AppAction::SetFocus(Focus::Input));
 
         assert_eq!(app.focus, Focus::Input);
-        assert_eq!(app.transcript_selection, None);
-        assert_eq!(app.transcript_focus, None);
+        assert_eq!(app.selection.transcript, None);
+        assert_eq!(app.selection.transcript_focus, None);
         assert!(!app.scroll.scroll_transcript_focus_into_view);
     }
 
@@ -4287,8 +4281,8 @@ mod tests {
         let mut app = app();
         add_three_text_blocks(&mut app);
         app.focus = Focus::Transcript;
-        app.transcript_focus = Some(1);
-        app.transcript_selection = Some(TranscriptSelection {
+        app.selection.transcript_focus = Some(1);
+        app.selection.transcript = Some(TranscriptSelection {
             anchor: TranscriptPosition {
                 item: 0,
                 grapheme: 0,
@@ -4310,8 +4304,8 @@ mod tests {
         });
 
         assert_eq!(app.focus, Focus::Input);
-        assert_eq!(app.transcript_selection, None);
-        assert_eq!(app.transcript_focus, None);
+        assert_eq!(app.selection.transcript, None);
+        assert_eq!(app.selection.transcript_focus, None);
         assert!(!app.scroll.scroll_transcript_focus_into_view);
     }
 
@@ -4320,7 +4314,7 @@ mod tests {
         let mut app = app();
         add_three_text_blocks(&mut app);
         app.focus = Focus::Transcript;
-        app.transcript_selection = Some(TranscriptSelection {
+        app.selection.transcript = Some(TranscriptSelection {
             anchor: TranscriptPosition {
                 item: 0,
                 grapheme: 0,
@@ -4332,15 +4326,15 @@ mod tests {
                 width: 80,
             },
         });
-        let selection = app.transcript_selection;
+        let selection = app.selection.transcript;
 
         app.reduce(AppAction::MoveTranscriptFocus(1));
-        assert_eq!(app.transcript_selection, selection);
+        assert_eq!(app.selection.transcript, selection);
 
         app.reduce(AppAction::MoveTranscriptFocus(1));
         app.reduce(AppAction::ClearSelection);
-        assert_eq!(app.transcript_selection, None);
-        assert_eq!(app.transcript_focus, None);
+        assert_eq!(app.selection.transcript, None);
+        assert_eq!(app.selection.transcript_focus, None);
     }
 
     #[test]
@@ -4348,7 +4342,7 @@ mod tests {
         let mut app = app();
         add_three_text_blocks(&mut app);
         app.focus = Focus::Transcript;
-        app.transcript_focus = Some(1);
+        app.selection.transcript_focus = Some(1);
 
         app.reduce(AppAction::OpenFocusedDetail);
         assert!(matches!(
@@ -4381,7 +4375,7 @@ mod tests {
                 finished_at: Some(Instant::now()),
                 timing: Default::default(),
             }));
-        app.transcript_focus = Some(0);
+        app.selection.transcript_focus = Some(0);
 
         app.reduce(AppAction::OpenFocusedDetail);
 
@@ -4488,7 +4482,7 @@ mod tests {
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
         }));
-        app.transcript_focus = Some(0);
+        app.selection.transcript_focus = Some(0);
 
         app.reduce(AppAction::OpenFocusedDetail);
 
@@ -4497,9 +4491,9 @@ mod tests {
             "inline selection must not open a modal"
         );
         assert_eq!(app.focus, Focus::Transcript);
-        assert_eq!(app.transcript_focus, Some(0));
+        assert_eq!(app.selection.transcript_focus, Some(0));
         assert!(matches!(
-            app.active_group_tool_selection,
+            app.selection.group_tool,
             Some(InlineToolSelection {
                 group_id: 1,
                 selected_tool: 0
@@ -4525,7 +4519,7 @@ mod tests {
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
         }));
-        app.transcript_focus = Some(0);
+        app.selection.transcript_focus = Some(0);
         app.reduce(AppAction::OpenFocusedDetail);
 
         app.reduce(AppAction::ExecutionGroupMoveSelection { delta: 1 });
@@ -4540,7 +4534,7 @@ mod tests {
         assert_eq!(app.focus, Focus::Transcript);
         assert!(app.modal.is_none());
         assert!(matches!(
-            app.active_group_tool_selection,
+            app.selection.group_tool,
             Some(InlineToolSelection {
                 group_id: 1,
                 selected_tool: 1
@@ -4549,8 +4543,8 @@ mod tests {
 
         app.reduce(AppAction::ClearExecutionGroupSelection);
         assert_eq!(app.focus, Focus::Transcript);
-        assert_eq!(app.active_group_tool_selection, None);
-        assert_eq!(app.transcript_focus, Some(0));
+        assert_eq!(app.selection.group_tool, None);
+        assert_eq!(app.selection.transcript_focus, Some(0));
     }
 
     #[test]
@@ -4590,7 +4584,7 @@ mod tests {
             observed_at: Instant::now(),
             observed_at_ms: crate::util::time::now_ms(),
         }));
-        app.transcript_focus = Some(0);
+        app.selection.transcript_focus = Some(0);
         app.reduce(AppAction::OpenFocusedDetail);
 
         app.reduce(AppAction::OpenSelectedExecutionGroupDiff);
@@ -4600,7 +4594,7 @@ mod tests {
         app.reduce(AppAction::CloseModal);
         assert_eq!(app.focus, Focus::Transcript);
         assert!(matches!(
-            app.active_group_tool_selection,
+            app.selection.group_tool,
             Some(InlineToolSelection {
                 group_id: 1,
                 selected_tool: 0
@@ -5276,7 +5270,7 @@ mod tests {
             row: 0,
         });
         assert_eq!(
-            app.transcript_selection,
+            app.selection.transcript,
             Some(TranscriptSelection {
                 anchor: TranscriptPosition {
                     item: 0,
@@ -5302,7 +5296,7 @@ mod tests {
             row: 0,
         });
         assert_eq!(
-            app.transcript_selection,
+            app.selection.transcript,
             Some(TranscriptSelection {
                 anchor: TranscriptPosition {
                     item: 0,
@@ -5345,7 +5339,7 @@ mod tests {
             scroll_delta: 0,
         });
         assert_eq!(
-            app.transcript_selection,
+            app.selection.transcript,
             Some(TranscriptSelection {
                 anchor: TranscriptPosition {
                     item: 0,
@@ -5378,7 +5372,7 @@ mod tests {
             column: 0,
             row: 0,
         });
-        assert_eq!(app.transcript_focus, Some(0));
+        assert_eq!(app.selection.transcript_focus, Some(0));
         assert_eq!(app.scroll.transcript_scroll, 12);
         assert!(!app.scroll.scroll_transcript_focus_into_view);
 
@@ -5391,7 +5385,7 @@ mod tests {
             },
             scroll_delta: 0,
         });
-        assert_eq!(app.transcript_focus, Some(0));
+        assert_eq!(app.selection.transcript_focus, Some(0));
         assert_eq!(app.scroll.transcript_scroll, 12);
         assert!(!app.scroll.scroll_transcript_focus_into_view);
     }

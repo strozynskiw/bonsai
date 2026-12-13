@@ -142,8 +142,8 @@ impl AppState {
     pub(super) fn push_transcript_item(&mut self, item: TranscriptItem) {
         self.transcript.push_item(
             item,
-            &mut self.transcript_focus,
-            &mut self.transcript_selection,
+            &mut self.selection.transcript_focus,
+            &mut self.selection.transcript,
         );
     }
 
@@ -200,7 +200,7 @@ impl AppState {
     }
 
     pub fn focused_queued_input_id(&self) -> Option<u64> {
-        let index = self.transcript_focus?;
+        let index = self.selection.transcript_focus?;
         match self.transcript.get(index) {
             Some(TranscriptItem::QueuedUserMessage { id, .. }) => Some(*id),
             _ => None,
@@ -255,8 +255,8 @@ impl AppState {
         };
 
         self.transcript.remove(index);
-        if let Some(focus) = self.transcript_focus {
-            self.transcript_focus = if self.transcript.is_empty() {
+        if let Some(focus) = self.selection.transcript_focus {
+            self.selection.transcript_focus = if self.transcript.is_empty() {
                 None
             } else if focus == index {
                 Some(index.min(self.transcript.len().saturating_sub(1)))
@@ -266,7 +266,7 @@ impl AppState {
                 Some(focus)
             };
         }
-        self.transcript_selection = None;
+        self.selection.transcript = None;
         self.maybe_scroll_to_bottom_current();
     }
 }
@@ -458,7 +458,7 @@ mod tests {
             mode: AgentMode::Planning,
         });
         app.focus = Focus::Transcript;
-        app.transcript_focus = Some(0);
+        app.selection.transcript_focus = Some(0);
 
         app.reduce(AppAction::CancelQueuedInput { id: 1 });
 
@@ -476,7 +476,7 @@ mod tests {
             app.transcript.as_slice(),
             [TranscriptItem::QueuedUserMessage { id: 2, text, .. }] if text == "second"
         ));
-        assert_eq!(app.transcript_focus, Some(0));
+        assert_eq!(app.selection.transcript_focus, Some(0));
     }
 
     #[test]
@@ -495,7 +495,7 @@ mod tests {
             mode: AgentMode::Coding,
         });
         app.focus = Focus::Transcript;
-        app.transcript_focus = Some(1);
+        app.selection.transcript_focus = Some(1);
 
         app.reduce(AppAction::CancelFocusedQueuedInput);
 

@@ -39,7 +39,7 @@ pub fn map_mouse(mouse: MouseEvent, app: &AppState, area: Rect) -> Option<AppAct
                 // Try body text selection first (double-click word, triple-click line).
                 if let Some(offset) = modal_body_hit(app, mouse.column, mouse.row) {
                     let click = next_mouse_click(
-                        app.last_mouse_click,
+                        app.selection.last_click,
                         MouseArea::Modal,
                         mouse.column,
                         mouse.row,
@@ -162,7 +162,7 @@ fn down_action(
             column,
             row,
         ) {
-            let last = next_mouse_click(app.last_mouse_click, MouseArea::Composer, column, row);
+            let last = next_mouse_click(app.selection.last_click, MouseArea::Composer, column, row);
             let kind = selection_kind_from_count(last.count);
             return Some(AppAction::ComposerClick {
                 char_index: display.to_buffer(display_index),
@@ -180,7 +180,7 @@ fn down_action(
         && plan_area.contains((column, row).into())
     {
         if let Some(position) = plan::position_at(app, plan_area, column, row) {
-            let last = next_mouse_click(app.last_mouse_click, MouseArea::Plan, column, row);
+            let last = next_mouse_click(app.selection.last_click, MouseArea::Plan, column, row);
             let kind = selection_kind_from_count(last.count);
             return Some(AppAction::PlanClick {
                 position,
@@ -222,8 +222,12 @@ fn down_action(
                 })
                 | transcript::TranscriptHit::Tool(tool_id) => AppAction::OpenToolDetail(tool_id),
                 transcript::TranscriptHit::Position(position) => {
-                    let last =
-                        next_mouse_click(app.last_mouse_click, MouseArea::Transcript, column, row);
+                    let last = next_mouse_click(
+                        app.selection.last_click,
+                        MouseArea::Transcript,
+                        column,
+                        row,
+                    );
                     AppAction::TranscriptClick {
                         position,
                         kind: selection_kind_from_count(last.count),
@@ -250,10 +254,10 @@ fn drag_action(
     {
         return None;
     }
-    if app.pointer_selecting && app.focus == Focus::Transcript {
+    if app.selection.pointer_selecting && app.focus == Focus::Transcript {
         return transcript_drag_action(column, row, app, regions.main);
     }
-    if app.pointer_selecting
+    if app.selection.pointer_selecting
         && app.focus == Focus::Plan
         && let Some(plan_area) = regions.plan
     {
@@ -791,7 +795,7 @@ mod tests {
                 .join("\n"),
         });
         app.focus = crate::tui::event::Focus::Transcript;
-        app.pointer_selecting = true;
+        app.selection.pointer_selecting = true;
         let area = Rect::new(0, 0, 80, 24);
         let regions = crate::tui::layout::split(area, app.surface());
         let col = regions.main.x + 10;
@@ -824,7 +828,7 @@ mod tests {
             app.plan.edit().add_task(&format!("copy this task {index}"));
         }
         app.focus = crate::tui::event::Focus::Plan;
-        app.pointer_selecting = true;
+        app.selection.pointer_selecting = true;
         let area = Rect::new(0, 0, 120, 32);
         let regions = crate::tui::layout::split(area, app.surface());
         let plan_area = regions.plan.expect("plan view should have a canvas");

@@ -25,7 +25,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
 
     let content_width = area.width.saturating_sub(4).max(20) as usize;
     let mut lines = canvas_lines(app, content_width);
-    apply_selection_to_lines(&mut lines, app.plan_selection, content_width);
+    apply_selection_to_lines(&mut lines, app.selection.plan, content_width);
     let viewport_height = viewport_height(area);
     // Reuse the `lines` we just built rather than re-laying-out the whole
     // canvas via `wrapped_line_count`.
@@ -133,7 +133,7 @@ pub(crate) fn position_at(
 }
 
 pub(crate) fn selected_text(app: &AppState) -> Option<String> {
-    let selection = app.plan_selection?;
+    let selection = app.selection.plan?;
     if !has_text_selection(app) {
         return None;
     }
@@ -164,7 +164,7 @@ pub(crate) fn selected_text(app: &AppState) -> Option<String> {
 }
 
 pub(crate) fn has_text_selection(app: &AppState) -> bool {
-    let Some(selection) = app.plan_selection else {
+    let Some(selection) = app.selection.plan else {
         return false;
     };
     selection.anchor != selection.caret

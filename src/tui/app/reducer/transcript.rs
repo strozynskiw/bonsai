@@ -17,8 +17,8 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
         } => {
             if app.is_selectable_item(position.item) {
                 app.focus = Focus::Transcript;
-                app.active_group_tool_selection = None;
-                app.transcript_focus = Some(position.item);
+                app.selection.group_tool = None;
+                app.selection.transcript_focus = Some(position.item);
                 app.scroll.transcript_autoscroll = false;
                 app.scroll.scroll_transcript_focus_into_view = false;
                 match kind {
@@ -28,9 +28,9 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 }
                 // A pointer gesture has begun; the selection is copied once the
                 // button is released (PointerSelectionEnd), not on every tick.
-                app.pointer_selecting = true;
-                app.last_mouse_click = Some(next_mouse_click(
-                    app.last_mouse_click,
+                app.selection.pointer_selecting = true;
+                app.selection.last_click = Some(next_mouse_click(
+                    app.selection.last_click,
                     MouseArea::Transcript,
                     column,
                     row,
@@ -43,8 +43,8 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
         } => {
             if app.is_selectable_item(position.item) {
                 app.focus = Focus::Transcript;
-                app.active_group_tool_selection = None;
-                app.transcript_focus = Some(position.item);
+                app.selection.group_tool = None;
+                app.selection.transcript_focus = Some(position.item);
                 app.scroll.transcript_autoscroll = false;
                 app.scroll.scroll_transcript_focus_into_view = false;
                 if scroll_delta != 0 {
@@ -55,7 +55,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                         );
                 }
                 app.apply_transcript_drag(position);
-                app.pointer_selecting = true;
+                app.selection.pointer_selecting = true;
             }
         }
         AppAction::PlanClick {
@@ -65,15 +65,15 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             row,
         } => {
             app.focus = Focus::Plan;
-            app.transcript_selection = None;
-            app.active_group_tool_selection = None;
-            app.transcript_focus = None;
+            app.selection.transcript = None;
+            app.selection.group_tool = None;
+            app.selection.transcript_focus = None;
             match kind {
                 SelectionKind::Word => {
-                    app.plan_selection = crate::tui::widgets::plan::word_selection(app, position)
+                    app.selection.plan = crate::tui::widgets::plan::word_selection(app, position)
                 }
                 SelectionKind::Line => {
-                    app.plan_selection = Some(PlanSelection {
+                    app.selection.plan = Some(PlanSelection {
                         anchor: PlanPosition {
                             line: position.line,
                             grapheme: 0,
@@ -83,15 +83,15 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                     });
                 }
                 SelectionKind::Position => {
-                    app.plan_selection = Some(PlanSelection {
+                    app.selection.plan = Some(PlanSelection {
                         anchor: position,
                         caret: position,
                     });
                 }
             }
-            app.pointer_selecting = true;
-            app.last_mouse_click = Some(next_mouse_click(
-                app.last_mouse_click,
+            app.selection.pointer_selecting = true;
+            app.selection.last_click = Some(next_mouse_click(
+                app.selection.last_click,
                 MouseArea::Plan,
                 column,
                 row,
@@ -102,8 +102,8 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             scroll_delta,
         } => {
             app.focus = Focus::Plan;
-            app.transcript_selection = None;
-            app.active_group_tool_selection = None;
+            app.selection.transcript = None;
+            app.selection.group_tool = None;
             if scroll_delta != 0 {
                 app.scroll.plan_scroll = crate::tui::app::reducer::scroll::clamped_scroll(
                     app.scroll.plan_scroll,
@@ -111,14 +111,15 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 );
             }
             let anchor = app
-                .plan_selection
+                .selection
+                .plan
                 .map(|selection| selection.anchor)
                 .unwrap_or(position);
-            app.plan_selection = Some(PlanSelection {
+            app.selection.plan = Some(PlanSelection {
                 anchor,
                 caret: position,
             });
-            app.pointer_selecting = true;
+            app.selection.pointer_selecting = true;
         }
         AppAction::ModalClick {
             offset,
@@ -127,9 +128,9 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             row,
         } => {
             // Clear non-modal selections.
-            app.transcript_selection = None;
-            app.plan_selection = None;
-            app.active_group_tool_selection = None;
+            app.selection.transcript = None;
+            app.selection.plan = None;
+            app.selection.group_tool = None;
             let body_lines = app.modal_ui.modal_body_lines.borrow();
             let plain = crate::tui::widgets::modal::modal_body_plain_text(&body_lines);
             match kind {
@@ -156,18 +157,18 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                         anchor: offset,
                         caret: offset,
                     });
-                    app.pointer_selecting = true;
+                    app.selection.pointer_selecting = true;
                 }
             }
-            app.last_mouse_click = Some(next_mouse_click(
-                app.last_mouse_click,
+            app.selection.last_click = Some(next_mouse_click(
+                app.selection.last_click,
                 MouseArea::Modal,
                 column,
                 row,
             ));
             drop(body_lines);
             // Word and line selections copy immediately.
-            if !app.pointer_selecting {
+            if !app.selection.pointer_selecting {
                 app.copy_modal_selection();
             }
         }
@@ -177,7 +178,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                     anchor: sel.anchor,
                     caret: offset,
                 });
-                app.pointer_selecting = true;
+                app.selection.pointer_selecting = true;
             }
         }
         AppAction::PointerSelectionEnd => {
@@ -185,8 +186,8 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             // so the notice reflects the final selection rather than a mid-drag
             // prefix. The flag keeps stray mouse-ups (clicks that opened a tool
             // card, scrollbar drags, …) from re-copying a stale selection.
-            if app.pointer_selecting {
-                app.pointer_selecting = false;
+            if app.selection.pointer_selecting {
+                app.selection.pointer_selecting = false;
                 if app.modal_ui.modal_selection.is_some() {
                     app.copy_modal_selection();
                 } else {
@@ -211,25 +212,25 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             if matches!(app.focus, Focus::Input) {
                 app.composer.clear_selection();
             } else if matches!(app.focus, Focus::Plan) {
-                app.plan_selection = None;
+                app.selection.plan = None;
             } else {
-                app.transcript_selection = None;
+                app.selection.transcript = None;
                 if matches!(app.focus, Focus::Transcript) {
-                    app.active_group_tool_selection = None;
-                    app.transcript_focus = None;
+                    app.selection.group_tool = None;
+                    app.selection.transcript_focus = None;
                     app.scroll.scroll_transcript_focus_into_view = false;
                 }
             }
         }
         AppAction::MoveTranscriptFocus(delta) => {
             if matches!(app.focus, Focus::Transcript) {
-                app.active_group_tool_selection = None;
+                app.selection.group_tool = None;
                 app.move_transcript_focus(delta);
             }
         }
         AppAction::FocusTranscriptFirst => {
             if matches!(app.focus, Focus::Transcript) && !app.transcript.is_empty() {
-                app.active_group_tool_selection = None;
+                app.selection.group_tool = None;
                 app.set_transcript_focus(0);
             }
         }
@@ -237,13 +238,14 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             if matches!(app.focus, Focus::Transcript)
                 && let Some(index) = app.transcript.len().checked_sub(1)
             {
-                app.active_group_tool_selection = None;
+                app.selection.group_tool = None;
                 app.set_transcript_focus(index);
             }
         }
         AppAction::OpenFocusedDetail => {
             if matches!(app.focus, Focus::Transcript)
                 && let Some(index) = app
+                    .selection
                     .transcript_focus
                     .filter(|index| *index < app.transcript.len())
             {

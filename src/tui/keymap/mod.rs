@@ -611,7 +611,7 @@ fn word_modifier(modifiers: KeyModifiers) -> bool {
 /// transcript is plain chat scrolling, left to [`map_unfocused_key`].
 fn map_transcript_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
     let agent_view = matches!(app.view, View::Agent);
-    let group_selection = agent_view && app.active_group_tool_selection.is_some();
+    let group_selection = agent_view && app.selection.group_tool.is_some();
     let action = match key {
         KeyEvent {
             code: KeyCode::Esc, ..
@@ -645,7 +645,7 @@ fn map_transcript_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
         } if group_selection => AppAction::ExecutionGroupMoveSelection { delta: 1 },
         KeyEvent {
             code: KeyCode::Esc, ..
-        } if app.transcript_selection.is_some() => AppAction::ClearSelection,
+        } if app.selection.transcript.is_some() => AppAction::ClearSelection,
         KeyEvent {
             code: KeyCode::Esc, ..
         } => AppAction::SetFocus(Focus::Input),
@@ -703,7 +703,7 @@ fn map_transcript_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
             code: KeyCode::Enter,
             ..
         } if agent_view => {
-            return Some(if app.transcript_focus.is_some() {
+            return Some(if app.selection.transcript_focus.is_some() {
                 KeyIntent::Action(AppAction::OpenFocusedDetail)
             } else {
                 KeyIntent::Noop
@@ -1504,7 +1504,7 @@ mod tests {
         let mut app = app();
         app.view = View::Agent;
         app.focus = Focus::Transcript;
-        app.transcript_focus = Some(1);
+        app.selection.transcript_focus = Some(1);
 
         let up = map_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &app);
         assert!(matches!(
@@ -1559,7 +1559,7 @@ mod tests {
         let mut app = app();
         app.view = View::Agent;
         app.focus = Focus::Transcript;
-        app.active_group_tool_selection = Some(InlineToolSelection {
+        app.selection.group_tool = Some(InlineToolSelection {
             group_id: 1,
             selected_tool: 0,
         });
@@ -1621,7 +1621,7 @@ mod tests {
         let mut app = app();
         app.view = View::Agent;
         app.focus = Focus::Transcript;
-        app.active_group_tool_selection = Some(InlineToolSelection {
+        app.selection.group_tool = Some(InlineToolSelection {
             group_id: 1,
             selected_tool: 0,
         });
@@ -1812,7 +1812,7 @@ mod tests {
     fn ctrl_shift_c_is_ignored_for_copy() {
         let mut app = app();
         app.focus = Focus::Transcript;
-        app.transcript_selection = Some(TranscriptSelection {
+        app.selection.transcript = Some(TranscriptSelection {
             anchor: TranscriptPosition {
                 item: 0,
                 grapheme: 0,
@@ -2996,7 +2996,7 @@ mod tests {
         let mut app = app();
         app.view = View::Agent;
         app.focus = Focus::Transcript;
-        app.transcript_focus = Some(0);
+        app.selection.transcript_focus = Some(0);
 
         let intent = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
 
@@ -3025,7 +3025,7 @@ mod tests {
         let mut app = app();
         app.view = View::Plan;
         app.focus = Focus::Transcript;
-        app.transcript_focus = Some(0);
+        app.selection.transcript_focus = Some(0);
 
         let intent = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
 

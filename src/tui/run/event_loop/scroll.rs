@@ -116,7 +116,7 @@ fn scroll_transcript_focus_into_view(app: &mut AppState, area: Rect, max_scroll:
     }
     app.scroll.scroll_transcript_focus_into_view = false;
     app.scroll.transcript_autoscroll = false;
-    let Some(index) = app.transcript_focus else {
+    let Some(index) = app.selection.transcript_focus else {
         return;
     };
     let Some((start, end)) =

@@ -8,8 +8,9 @@ use crate::storage::{SavedPlanId, SessionId, SessionStatus};
 use ratatui::text::Line;
 
 use super::{
-    CopyNotice, DeferredCommand, Focus, ModalSelection, PhaseAdvance, PlanExecution, QueuedInput,
-    SessionHint, SessionToast,
+    CopyNotice, DeferredCommand, Focus, InlineToolSelection, LastMouseClick, ModalSelection,
+    PhaseAdvance, PlanExecution, PlanSelection, QueuedInput, SessionHint, SessionToast,
+    TranscriptSelection,
 };
 
 /// Scroll offsets, follow flags and pending scroll requests.
@@ -199,4 +200,18 @@ pub(crate) struct SessionInfo {
     pub(crate) name: String,
     pub(crate) summary: String,
     pub(crate) saved_plan_id: Option<SavedPlanId>,
+}
+
+/// Transcript/plan selections, focused transcript item and pointer gesture state.
+pub(crate) struct SelectionState {
+    pub(crate) plan: Option<PlanSelection>,
+    pub(crate) transcript: Option<TranscriptSelection>,
+    pub(crate) transcript_focus: Option<usize>,
+    pub(crate) group_tool: Option<InlineToolSelection>,
+    pub(crate) last_click: Option<LastMouseClick>,
+    /// True while a left-button pointer selection gesture is in progress
+    /// (between mouse-down and mouse-up). Gates the copy-on-release so stray
+    /// mouse-ups — e.g. after clicking a tool card — don't re-copy a stale
+    /// selection.
+    pub(crate) pointer_selecting: bool,
 }

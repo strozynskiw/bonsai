@@ -606,8 +606,8 @@ async fn apply_rewind_picker(
             .collect::<Vec<_>>()
             .into();
         app.reset_next_execution_group_id();
-        app.transcript_selection = None;
-        app.transcript_focus = None;
+        app.selection.transcript = None;
+        app.selection.transcript_focus = None;
         app.reduce(AppAction::CloseModal);
         app.reduce(AppAction::ScrollBottom);
         state.signatures.reset();
