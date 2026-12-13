@@ -23,6 +23,7 @@ The last user message picks the behaviour:
   split showcase     replace lines in calc.py for side-by-side review
   simplify return    as a Fix on calc.py after split showcase, edit it again
   edit showcase      create two files for review (patch or separate writes)
+  wide edit showcase include indented code and a long identifier in the first file
   failure showcase   finish a write, then fail; Retry continues without replay
   retry showcase     stream partial output, drop the connection, then recover
   anything else      answer at once with "Mock reply: <first words>"
@@ -229,6 +230,14 @@ def plan(payload):
             prefix + "review-example.py": "".join(f"print('review line {n}: <script>inert</script>')\n" for n in range(1, 21)),
             prefix + "review-notes.md": "# Review notes\n\nSecond file for review.\n<button>Plain text, never an action</button>\n",
         }
+        if "wide edit showcase" in user.lower():
+            files[prefix + "review-example.py"] = (
+                "def describe(record):\n"
+                "    description = record." + "long_field_" * 14 + "value\n"
+                "    return description.strip()\n"
+                "\n"
+                "print(describe(current_record))\n"
+            )
         # The default coding profile offers write but excludes apply_patch
         # even from discovery. Exercise both files without a discovery loop.
         if has_tool(payload, "apply_patch"):

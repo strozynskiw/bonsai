@@ -427,7 +427,6 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .edit-extra > summary::-webkit-details-marker { display: none; }
 .edit-extra > summary::before { content: '›'; display: inline-block; margin-right: 6px; }
 .edit-extra[open] > summary::before { transform: rotate(90deg); }
-.edit-preview .more { white-space: normal; }
 @media (max-width: 520px) {
   .edit-head { flex-wrap: wrap; gap: 8px; }
   .edit-head .path { flex-basis: calc(100% - 80px); }
@@ -435,16 +434,17 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
   .edit-extra > summary { min-height: 44px; display: flex; align-items: center; }
 }
 .diff { font-family: var(--mono); font-size: var(--type-meta); line-height: 1.7; border-top: 1px solid var(--hairline); padding: 4px 0; overflow-x: auto; }
-.diff div { padding: 0 12px; white-space: pre; color: var(--meta); }
+.diff div { padding: 0 12px; color: var(--meta); }
+.diff div, .diff-row .code { white-space: pre-wrap; word-break: break-all; }
 .diff .added { color: var(--added); background: var(--added-bg); }
 .diff .removed { color: var(--removed); background: var(--removed-bg); }
-.diff .more { color: var(--meta); font-family: var(--sans); font-size: var(--type-meta); }
-.diff .edit-preview-row { min-width: 100%; width: max-content; }
-.edit-preview-row:has(.comment-line) { padding-left: 0; }
+.diff .more { font-family: var(--sans); }
+.edit-preview { max-height: 60dvh; }
+.edit-preview-row:has(.comment-line) { display: flex; align-items: baseline; padding-left: 0; text-indent: -2ch; }
 .comment-line {
-  position: sticky; left: 0; min-height: 26px; min-width: 7ch; padding: 0 8px;
-  margin-right: 10px; text-align: right; border: 0; border-right: 1px solid var(--hairline);
-  background: var(--surface); color: var(--meta); font: inherit; cursor: pointer; user-select: none;
+  flex: none; min-height: 26px; min-width: 7ch; padding: 0 8px;
+  margin-right: 3ch; text-indent: 0; text-align: right; border: 0; border-right: 1px solid var(--hairline);
+  background: none; color: var(--meta); cursor: pointer; user-select: none;
 }
 .comment-line::after { content: attr(data-number); }
 .comment-line::before { content: '+'; float: left; color: var(--link); visibility: hidden; }
@@ -1034,7 +1034,7 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .diff-row:focus-visible { outline-offset: -2px; }
 .diff-row:hover { background: var(--surface-active); }
 .diff-row .ln { text-align: right; padding-right: 10px; color: var(--meta); user-select: none; }
-.diff-row .code { white-space: pre-wrap; word-break: break-word; padding-right: 12px; }
+.diff-row .code { padding: 0 12px 0 2ch; text-indent: -2ch; }
 .diff-row.added { background: var(--added-bg); color: var(--added); }
 .diff-row.removed { background: var(--removed-bg); color: var(--removed); }
 .hunk-gap { color: var(--meta); text-align: center; font-size: var(--type-meta); border-top: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline); }
@@ -1049,12 +1049,11 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .thread-reply .md { max-height: 15rem; overflow: auto; }
 .thread-reply .diff { border: 0; padding: 0; }
 .thread-reply .diff div:not(.edit-preview-row) { padding-inline: 8px; }
-.thread-reply .diff .more { white-space: normal; }
 .compare-edits summary { color: var(--link); cursor: pointer; overflow-wrap: anywhere; }
 .compare-edits[open] + .edit-preview { display: none; }
 .compare-edits .diff { max-height: 45dvh; margin-block: 8px; }
-.compare-edits .diff .more { white-space: normal; overflow-wrap: anywhere; padding-block: 4px; background: var(--bg); }
-.compare-edits .diff .original { color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.compare-edits .diff .more { padding-block: 4px; background: var(--bg); }
+.compare-edits .diff .original { color: var(--text); }
 .reply-checks { min-width: 0; overflow-wrap: anywhere; }
 .completion .reply-checks[open] { order: 1; flex-basis: 100%; }
 .reply-checks summary { cursor: pointer; padding: 6px 0; font-size: var(--type-small); }

@@ -384,6 +384,7 @@ palette shows the **Last finished run** instead. A reply can have no
 recorded edits even when earlier replies changed files.
 
 To comment directly from chat, select a line number in the edit preview.
+Long lines wrap to fit the preview and keep their original line number.
 You can also Tab from **Open diff** to the line numbers, move with ↑ or ↓
 and press Enter. Review opens the editor on that line and restores any
 unfinished comment for that excerpt. If the selected lines change, your
