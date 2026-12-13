@@ -43,7 +43,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
       if (!state.reviewing || state.session?.id !== review.sessionId || !dom.review.contains(button)) return;
       const source = previewComment(button, state.session.items);
       if (!source || source.path !== review.path) return;
-      review.startComment(source.path, source.anchor, source.line);
+      review.startComment(source.path, source.anchor, source.lines);
       schedule();
     },
     chat: (key, commentId) => {
@@ -105,7 +105,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     reviewOrigin = { node: origin ?? document.activeElement, sessionId: state.session.id };
     const source = previewComment(origin, state.session.items);
     review.open(state.session.id, path, origin?.dataset?.reviewTarget);
-    if (source) review.startComment(source.path, source.anchor, source.line);
+    if (source) review.startComment(source.path, source.anchor, source.lines);
     state.reviewing = true;
     state.planning = false;
     schedule();

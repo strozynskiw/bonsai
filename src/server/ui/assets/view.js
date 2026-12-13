@@ -706,8 +706,9 @@ export function previewComment(button, items) {
   const { itemKey, fileIndex, hunkIndex, index, line, anchor } = source;
   const item = items.find(row => row.key === itemKey);
   const file = editFiles(item?.diff)[fileIndex];
-  if (file?.hunks?.[hunkIndex]?.lines?.[index] !== line) return null;
-  return { path: file.path, anchor, line };
+  const lines = file?.hunks?.[hunkIndex]?.lines;
+  if (lines?.[index] !== line) return null;
+  return { path: file.path, anchor, lines: lines.slice(index) };
 }
 
 // One keyboard stop for the whole comparison, including later hunks and edits.

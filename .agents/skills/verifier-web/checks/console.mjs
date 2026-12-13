@@ -297,7 +297,7 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
   compared[1].keydown({key:'ArrowDown', preventDefault() {}});
   assert.equal(document.activeElement, compared[2]);
   assert.deepEqual(previewComment(compared[2], [tool, next]), {
-    path:'calc.py', anchor:'again:0:1:0', line:next.diff.hunks[1].lines[0],
+    path:'calc.py', anchor:'again:0:1:0', lines:next.diff.hunks[1].lines,
   });
   assert.equal(previewComment(compared[2], [tool, structuredClone(next)]), null);
   assert.equal(link.dataset.reviewTarget, 'comment:f');
@@ -363,8 +363,8 @@ assert.deepEqual([oldLine.tabIndex, newLine.tabIndex], [0, -1]);
 oldLine.keydown({key:'ArrowDown', preventDefault() {}});
 assert.equal(document.activeElement, newLine);
 assert.deepEqual([oldLine.tabIndex, newLine.tabIndex], [-1, 0]);
-assert.deepEqual(previewComment(oldLine, [item]), {path:'a.py', anchor:'one:0:0:0', line:removed});
-assert.deepEqual(previewComment(newLine, [item]), {path:'a.py', anchor:'one:0:0:1', line:added});
+assert.deepEqual(previewComment(oldLine, [item]), {path:'a.py', anchor:'one:0:0:0', lines:[removed, added]});
+assert.deepEqual(previewComment(newLine, [item]), {path:'a.py', anchor:'one:0:0:1', lines:[added]});
 assert.equal(previewComment(newLine, [structuredClone(item)]), null, 'snapshot keys alone cannot select code');
 assert.equal(renderEditPreview(source).all('button').length, 0, 'an excerpt without a recorded edit stays read-only');
 const unchanged = {kind:'context', old_line:9, new_line:9, content:'same'};

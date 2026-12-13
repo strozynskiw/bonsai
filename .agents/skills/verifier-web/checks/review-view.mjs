@@ -92,7 +92,9 @@ assert.equal(view.openComments().length, 0);
 assert.equal(composeMessage(loadComments(1)), '');
 click('Comments & report');
 assert.equal(root.dataset.pane, 'side');
-root.all().find(node => node.classList.contains('comment-row') && node.contains(find('Continue editing'))).click();
+const commentRow = title => root.all().find(node => node.classList.contains('comment-row') &&
+  node.all().some(n => n.textContent === title));
+commentRow('Why?').click();
 assert.equal(document.activeElement.value, 'Why?');
 assert.equal(find('Ask')['aria-checked'], 'true');
 document.activeElement.press('Enter', { ctrlKey: true, isComposing: true });
@@ -151,6 +153,18 @@ assert.ok(find('Earlier diff · line 1'));
 assert.ok(find('current'));
 assert.ok(find('+ moved'));
 assert.equal(root.all().find(node => node instanceof HTMLTextAreaElement).value, 'Worktree draft');
+assert.equal(line('moved').value, '', 'the same worktree coordinates now point to different code');
+document.activeElement.input('Review the new version');
+assert.equal(view.current.drafts.size, 2);
+assert.ok(commentRow('Review the new version'), 'show the new draft while typing');
+commentRow('Worktree draft').click();
+assert.equal(document.activeElement.value, 'Worktree draft');
+document.activeElement.press('Enter', { ctrlKey: true });
+assert.deepEqual(view.openComments().map(c => [c.code, c.text]), [['current', 'Worktree draft']]);
+assert.equal(line('moved').value, 'Review the new version');
+document.activeElement.press('Escape');
+assert.equal(view.current.drafts.size, 0);
+click('Delete');
 // Sending from stored history resumes that agent, and only that agent.
 const { createSessionViews } = await import(`${dir}/session-views.js`);
 const session = { id: 8, items };
@@ -662,3 +676,42 @@ previews.at(-1)(preview('second'));
 await Promise.resolve();
 assert.ok(find('0 of 1 viewed'), 'worktree preview changed under the same key');
 console.log('File filtering, keyboard navigation and per-revision progress passed');
+
+// Reconnects can reuse an edit key, file and line counts. A changed second
+// line must still detach the original range and leave the first line usable.
+const revision = content => ({ kind: 'tool', key: 'same', diff: {
+  path: 'a', added_lines: 2, hunks: [{ lines: [
+    {kind:'added', new_line:1, content:'first'}, {kind:'added', new_line:2, content},
+  ] }],
+} });
+items.splice(0, items.length, revision('old'));
+open(16);
+line('first').input('Keep the old range');
+const last = byLabel('Last line');
+last.selectedIndex = 1;
+last.value = '2';
+last.dispatchEvent(new Event('change'));
+items[0] = revision('new');
+render();
+assert.ok(find('+ new') && !find('+ old'), 'refresh an unviewed file even when counts are unchanged');
+assert.ok(find('first\nold'));
+assert.equal(line('first').value, '');
+document.activeElement.input('Current code');
+const currentEditor = document.activeElement;
+items[0] = structuredClone(items[0]);
+render();
+assert.equal(root.contains(currentEditor), true, 'identical refreshes keep the editor');
+assert.equal(line('first').value, 'Current code');
+assert.equal(view.current.drafts.size, 2);
+items[0] = revision('old');
+render();
+assert.ok(find('+ old') && !find('+ new'));
+view.showComment(view.entries().find(entry => entry.end === 2));
+assert.equal(document.activeElement.value, 'Keep the old range');
+document.activeElement.press('Escape');
+assert.equal(line('first').value, 'Current code');
+items[0] = {kind:'tool', key:'same', diff:file('b', 'first')};
+view.selectFile('b');
+assert.equal(line('first').value, '', 'recycled anchors on another file cannot steal drafts');
+assert.equal(view.current.drafts.size, 2);
+console.log('Refreshed diffs and overlapping draft locations passed');

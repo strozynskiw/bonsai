@@ -27,23 +27,33 @@ export function diffRows(lines, split) {
   return rows;
 }
 
+// The same hunk coordinates can be reused after a refresh. Match the entire
+// excerpt on its original side both when rendering and when resuming a draft.
+function matchingRange(entry, lines) {
+  const line = lines[0];
+  if (!line || entry.line !== (line.new_line ?? line.old_line ?? null)) return;
+  const side = line.new_line == null ? 'old_line' : 'new_line';
+  if (entry.removed != null && entry.removed !== (side === 'old_line')) return;
+  const range = lines.filter(l => l[side] != null);
+  const length = (entry.end ?? entry.line) - entry.line + 1;
+  const excerpt = range.slice(0, length);
+  if (excerpt.length && excerpt.length === length && entry.code === excerpt.map(l => l.content).join('\n')) {
+    return { range, excerpt };
+  }
+}
+
 // Keep the anchor at the start and place the editor below the last line.
-// An updated preview must still match the whole excerpt on the same side.
 function anchorComments(lines, prefix, pending, drafts) {
   const selected = new Set();
   const after = new Map();
   for (const entry of pending) {
     if (!entry.anchor?.startsWith(prefix)) continue;
     const index = Number(entry.anchor.slice(prefix.length));
-    const line = lines[index];
-    if (!line || entry.line !== (line.new_line ?? line.old_line ?? null)) continue;
-    const side = line.new_line == null ? 'old_line' : 'new_line';
-    if (entry.removed != null && entry.removed !== (side === 'old_line')) continue;
-    const range = lines.slice(index).filter(l => l[side] != null);
-    const length = (entry.end ?? entry.line) - entry.line + 1;
-    const excerpt = range.slice(0, length);
-    if (!excerpt.length || excerpt.length !== length || entry.code !== excerpt.map(l => l.content).join('\n')) continue;
-    if (drafts.get(entry.anchor) === entry) {
+    if (!lines[index]) continue;
+    const match = matchingRange(entry, lines.slice(index));
+    if (!match) continue;
+    const { range, excerpt } = match;
+    if (drafts.has(entry)) {
       for (const l of excerpt) selected.add(l);
     }
     const last = excerpt.at(-1);
@@ -55,6 +65,10 @@ function anchorComments(lines, prefix, pending, drafts) {
 
 function locationOf(comment) {
   return comment.line + (comment.end > comment.line ? '-' + comment.end : '') + (comment.removed ? ' (old)' : '');
+}
+
+function commentTitle(comment) {
+  return comment.text.trim().split('\n', 1)[0] || 'Continue editing';
 }
 
 function reviewLocation(c) {
@@ -217,6 +231,7 @@ function sameRevision(previous, file) {
     const edit = file.edits[i];
     return key === edit.key && (diff === edit.diff ||
       (diff.added_lines === edit.diff.added_lines && diff.removed_lines === edit.diff.removed_lines &&
+       diff.status === edit.diff.status && diff.truncated === edit.diff.truncated &&
        JSON.stringify(diff.hunks) === JSON.stringify(edit.diff.hunks)));
   });
 }
@@ -341,7 +356,7 @@ export class ReviewView {
       this.sessionId = sessionId;
       if (!this.reviews.has(sessionId)) this.reviews.set(sessionId, {
         comments: this.index?.sessionId === sessionId ? this.index.comments : loadComments(sessionId),
-        drafts: new Map(), viewed: new Map(), busy: false, error: '',
+        drafts: new Set(), viewed: new Map(), busy: false, error: '',
       });
       this.current = this.reviews.get(sessionId);
       this.worktree = null;
@@ -416,7 +431,10 @@ export class ReviewView {
       inWorktree && [this.worktree?.preview?.merge, this.worktree?.preview?.omitted, this.worktree?.error, idle, this.landing],
     ]);
     // A snapshot can reuse keys and line counts with new line objects.
-    if (key === this.key && ![...this.exchanges].some(([id, exchange]) =>
+    const selected = files.get(this.path);
+    const unchanged = !selected || sameRevision(this.displayedEdits, selected);
+    this.displayedEdits = selected?.edits;
+    if (unchanged && key === this.key && ![...this.exchanges].some(([id, exchange]) =>
       exchange.edits?.some((edit, i) => previous?.get(id)?.edits?.[i]?.file !== edit.file))) return;
     this.key = key;
     const active = this.root.contains(document.activeElement) ? document.activeElement : null;
@@ -520,8 +538,7 @@ export class ReviewView {
   }
 
   openComments() {
-    return this.current.comments.filter(c => c.state === 'draft' && c.intent !== 'note' &&
-      this.current.drafts.get(c.anchor)?.id !== c.id);
+    return this.savedComments().filter(c => c.state === 'draft' && c.intent !== 'note');
   }
 
   rememberPosition() {
@@ -573,8 +590,8 @@ export class ReviewView {
     this.path = comment.path;
     this.explicitPath = true;
     this.pane = 'diff';
-    this.focusTarget = this.current.drafts.get(comment.anchor) === comment
-      ? 'composer:' + comment.anchor : 'comment:' + comment.id;
+    this.focusTarget = this.current.drafts.has(comment)
+      ? 'composer:' + comment.slot : 'comment:' + comment.id;
     this.invalidate();
     this.actions.rerender();
   }
@@ -832,7 +849,7 @@ export class ReviewView {
     // snippet visible instead of attributing the comment to an unrelated line.
     const pending = new Set(this.entries().filter(entry => entry.path === this.path));
     const appendEntry = (node, entry, lines = []) => {
-      node.append(this.current.drafts.get(entry.anchor) === entry ? this.composer(entry, lines) : this.thread(entry));
+      node.append(this.current.drafts.has(entry) ? this.composer(entry, lines) : this.thread(entry));
       pending.delete(entry);
     };
     const finish = () => {
@@ -923,7 +940,7 @@ export class ReviewView {
           if (split) block.append(pair);
           for (const index of indices) {
             const line = lines[index];
-            const row = this.lineRow(file.path, prefix + index, line, split);
+            const row = this.lineRow(file.path, prefix + index, lines, index, split);
             pair.append(row);
             if (selected.has(line)) row.dataset.marked = 'true';
             for (const { entry, range } of after.get(line) ?? []) appendEntry(block, entry, range);
@@ -936,21 +953,45 @@ export class ReviewView {
     return finish();
   }
 
-  entries() {
+  // Hide originals while editing, including from the batch-send action.
+  savedComments() {
     const { comments, drafts } = this.current;
-    return [...comments.filter(c => drafts.get(c.anchor)?.id !== c.id), ...drafts.values()];
+    const editing = new Set([...drafts].map(d => d.id));
+    return comments.filter(c => !editing.has(c.id));
   }
 
-  startComment(path, anchor, line) {
-    if (!this.current.drafts.has(anchor)) {
-      this.current.drafts.set(anchor, { anchor, path, line: line.new_line ?? line.old_line ?? null,
-        removed: line.kind === 'removed', code: line.content, text: '', intent: 'fix' });
+  entries() {
+    return [...this.savedComments(), ...this.current.drafts];
+  }
+
+  draftFor(comment) {
+    return [...this.current.drafts].find(d => d.path === comment.path && d.anchor === comment.anchor &&
+      d.line === comment.line && !!d.removed === !!comment.removed && d.code === comment.code);
+  }
+
+  // Focus and cancel each editor independently, even when two revisions
+  // occupy the same position. The slot is local and never sent or persisted.
+  focusDraft(draft) {
+    const drafts = this.current.drafts;
+    if (!drafts.has(draft)) {
+      const slots = new Set([...drafts].map(d => d.slot));
+      draft.slot = draft.anchor;
+      while (slots.has(draft.slot)) draft.slot += ':';
+      drafts.add(draft);
     }
-    this.focusTarget = `composer:${anchor}`;
+    this.focusTarget = 'composer:' + draft.slot;
     this.invalidate();
   }
 
-  lineRow(path, anchor, line, split) {
+  startComment(path, anchor, lines) {
+    const line = lines[0];
+    const existing = [...this.current.drafts].find(d => d.anchor === anchor && d.path === path && matchingRange(d, lines));
+    this.focusDraft(existing ?? { anchor, path, line: line.new_line ?? line.old_line ?? null,
+      removed: line.kind === 'removed', code: line.content, text: '', intent: 'fix' });
+  }
+
+  lineRow(path, anchor, lines, index, split) {
+    const line = lines[index];
     const row = el('button', `diff-row ${line.kind === 'context' ? 'unchanged' : line.kind}`);
     row.type = 'button';
     row.dataset.reviewFocus = `line:${anchor}`;
@@ -967,7 +1008,7 @@ export class ReviewView {
     }
     if (!split) row.append(el('span', 'code', sign + ' ' + line.content));
     row.addEventListener('click', () => {
-      this.startComment(path, anchor, line);
+      this.startComment(path, anchor, lines.slice(index));
       this.actions.rerender();
     });
     return row;
@@ -996,15 +1037,10 @@ export class ReviewView {
 
   startReply(comment) {
     const { path, anchor, line, end, removed, code } = comment;
-    const draft = this.current.drafts.get(anchor);
-    if (!draft) {
-      this.current.drafts.set(anchor, { path, anchor, line, end, removed, code,
-        replyTo: comment.id, text: '', intent: 'ask' });
-    } else if (draft.replyTo !== comment.id) {
-      this.existingDraft = draft;
-    }
-    this.focusTarget = 'composer:' + anchor;
-    this.invalidate();
+    const draft = this.draftFor(comment);
+    if (draft && draft.replyTo !== comment.id) this.existingDraft = draft;
+    this.focusDraft(draft ?? { path, anchor, line, end, removed, code,
+      replyTo: comment.id, text: '', intent: 'ask' });
   }
 
   thread(comment) {
@@ -1033,7 +1069,7 @@ export class ReviewView {
       if (exchange && this.actions.chat) {
         actions.append(this.textButton('View in chat', () => this.actions.chat(exchange.key, comment.id)));
       }
-      if (!comment.resolved && !this.current.drafts.has(comment.anchor)) {
+      if (!comment.resolved && !this.draftFor(comment)) {
         actions.append(this.textButton('Reply', () => {
           this.startReply(comment);
           this.actions.rerender();
@@ -1052,11 +1088,9 @@ export class ReviewView {
       actions.append(send);
     }
     if (comment.state !== 'sent' && !this.current.busy) {
-      if (!this.current.drafts.has(comment.anchor)) {
+      if (!this.draftFor(comment)) {
         actions.append(this.textButton('Edit', () => {
-          this.current.drafts.set(comment.anchor, { ...comment });
-          this.focusTarget = `composer:${comment.anchor}`;
-          this.invalidate();
+          this.focusDraft({ ...comment });
           this.actions.rerender();
         }));
       }
@@ -1080,7 +1114,7 @@ export class ReviewView {
     } else if (lines.length > 1) {
       const end = el('select');
       end.setAttribute('aria-label', 'Last line');
-      end.dataset.reviewFocus = 'end:' + draft.anchor;
+      end.dataset.reviewFocus = 'end:' + draft.slot;
       lines.forEach((_, i) => end.append(el('option', '', String(draft.line + i))));
       end.value = String(draft.end ?? draft.line);
       end.addEventListener('change', () => {
@@ -1100,10 +1134,12 @@ export class ReviewView {
     text.rows = 3;
     text.placeholder = 'What should change, or what do you want to know?';
     text.setAttribute('aria-label', 'Comment');
-    text.dataset.reviewFocus = `composer:${draft.anchor}`;
+    text.dataset.reviewFocus = `composer:${draft.slot}`;
     text.value = draft.text;
     const update = () => {
       draft.text = text.value;
+      const label = this.draftLabels?.get(draft);
+      if (label) label.textContent = commentTitle(draft);
       add.disabled = !draft.text.trim();
       now.disabled = add.disabled || draft.intent === 'note' || this.current.busy || this.locked || this.running;
     };
@@ -1115,7 +1151,7 @@ export class ReviewView {
     for (const intent of INTENTS) {
       const option = el('button', '', INTENT_LABEL[intent]);
       option.type = 'button';
-      option.dataset.reviewFocus = `intent:${draft.anchor}:${intent}`;
+      option.dataset.reviewFocus = `intent:${draft.slot}:${intent}`;
       option.setAttribute('role', 'radio');
       option.setAttribute('aria-checked', String(draft.intent === intent));
       option.addEventListener('click', () => {
@@ -1126,7 +1162,7 @@ export class ReviewView {
       intents.append(option);
     }
     const cancel = this.textButton('Cancel', () => {
-      this.current.drafts.delete(draft.anchor);
+      this.current.drafts.delete(draft);
       this.focusTarget = draft.replyTo ? 'comment:' + draft.replyTo : `line:${draft.anchor}`;
       this.invalidate();
       this.actions.rerender();
@@ -1171,7 +1207,7 @@ export class ReviewView {
     const review = this.current;
     if (draft.id) review.comments = review.comments.map(c => c.id === draft.id ? comment : c);
     else review.comments.push(comment);
-    review.drafts.delete(draft.anchor);
+    review.drafts.delete(draft);
     this.focusTarget = `comment:${comment.id}`;
     this.persist();
     if (sendNow && comment.state === 'draft') this.send([comment]);
@@ -1254,15 +1290,18 @@ export class ReviewView {
     const entries = this.entries();
     if (!entries.length) comments.append(el('p', 'meta', 'Click a line in the diff to comment on it.'));
     const list = el('ul', 'comment-list');
+    this.draftLabels = new Map();
     // Keep active work first. Resolved requests remain reachable for reopening.
     for (const comment of entries.sort((a, b) => Number(!!a.resolved) - Number(!!b.resolved))) {
-      const editing = this.current.drafts.get(comment.anchor) === comment;
+      const editing = this.current.drafts.has(comment);
       const li = el('li');
       const button = el('button', 'comment-row');
       button.type = 'button';
       const where = `${comment.path.split('/').pop()}${comment.line ? ':' + locationOf(comment) : ''} · ${comment.intent}`;
       const text = el('span', 'comment-text');
-      text.append(el('span', '', editing ? 'Continue editing' : comment.text.split('\n')[0]), el('span', 'where', where));
+      const title = el('span', '', commentTitle(comment));
+      if (editing) this.draftLabels.set(comment, title);
+      text.append(title, el('span', 'where', where));
       const state = this.commentState(comment);
       button.append(el('span', `dot ${state}`), text, el('span', 'state', editing ? 'unsaved' : this.stateLabel(comment, state)));
       if (this.selectedId === comment.id) button.setAttribute('aria-current', 'true');
