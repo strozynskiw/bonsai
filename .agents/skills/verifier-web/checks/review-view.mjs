@@ -885,6 +885,82 @@ console.log('Refreshed diffs and overlapping draft locations passed');
 }
 console.log('Live, reconnected and paged review anchors passed');
 
+// Opening an older result in chat must select both its own edit and its
+// evidence, even when a later run edits the same path or changes nothing.
+{
+  const { renderCompletion, reportVerification } = await import(`${dir}/view.js`);
+  const selected = { kind: 'completion', key: 'middle', report: {
+    status: 'completed', changed_files: [{path:'b'}, {path:'generated.txt'}],
+    verification: {status:'failed', checks:[{status:'failed', command:'test b'}]},
+    authorization: {decisions:2, allowed:1, denied:1, user_approved:1},
+    review: {status:'completed'}, caveats:['Check the generated file'],
+  }};
+  const latest = {kind:'completion', key:'end', report:{status:'completed',changed_files:[]}};
+  const before = {kind:'tool', key:'before', diff:file('b','before')};
+  const edit = {kind:'tool', key:'this-run', diff:file('b','changed')};
+  const after = {kind:'tool', key:'after', diff:file('b','after')};
+  const history = {id: 44, items: [before, {kind:'user',key:'start'}, edit, selected, after, latest]};
+  const draw = () => views.render(history, null, false);
+  const button = renderCompletion(selected, reportVerification(selected.report))
+    .all().find(n => n.textContent === 'Review changes');
+  state.session = history;
+  views.openReview(null, button);
+  assert.ok(find('Session changes'));
+  assert.ok(find('Selected run'));
+  assert.equal(document.activeElement, find('Edit 2 of 3'));
+  for (const label of ['2 files changed', 'generated.txt', 'Verification failed', 'test b',
+    'Permissions · 1 allowed · 1 denied · 1 by you', 'Self-review · completed', 'Check the generated file']) {
+    assert.ok(find(label), label);
+  }
+  assert.ok(!find('No edits recorded'));
+  const disclosures = () => root.all().filter(n => n.classList.contains('reply-checks'));
+  assert.equal(disclosures().length, 2);
+  for (const details of disclosures()) details.open = true;
+  click('Viewed');
+  assert.ok(disclosures().every(details => details.open), 'tracking progress keeps both report sections open');
+  history.items.unshift({kind:'user', key:'earlier'});
+  draw();
+  assert.ok(find('Selected run'), 'paging preserves the chosen run');
+  history.items = structuredClone(history.items);
+  draw();
+  assert.ok(find('Last finished run'), 'reused row keys cannot select a new report');
+  assert.ok(find('No edits recorded'));
+  assert.ok(!find('Verification failed'));
+  history.items = [selected, after, latest];
+  history.offset = 1;
+  views.openReview(null, button);
+  assert.ok(find('See Files for earlier messages.'));
+  assert.ok(!find('+ after'), 'the later edit must not impersonate the unloaded one');
+  history.offset = 0;
+  history.items.unshift(edit);
+  draw();
+  assert.equal(document.activeElement, find('Edit 1 of 2'));
+  for (const kind of ['user', 'retried', 'completion']) {
+    history.items = [before, {kind,key:'boundary'}, selected, after, latest];
+    views.openReview(null, button);
+    assert.ok(find('No diff for this run.'), kind);
+    assert.ok(find('generated.txt'));
+  }
+  views.openReview(null);
+  assert.ok(find('Last finished run'));
+  assert.ok(find('No edits recorded'));
+  let destination;
+  const isolated = new ReviewView(root, {
+    chat: key => { destination = key; },
+    preview: async () => ({files: [file('unrelated','first'), file('generated.txt','shell edit')]}),
+    rerender: () => isolated.render(history, 'Worktree', {worktree:{id:'w'}}),
+  });
+  isolated.open(history.id, null, null, selected);
+  isolated.actions.rerender();
+  await Promise.resolve();
+  assert.ok(find('Worktree changes'));
+  assert.equal(isolated.path, 'generated.txt', 'a run can change a file without emitting an inline diff');
+  click('View in chat');
+  assert.equal(destination, selected.key);
+  state.session = session;
+}
+console.log('Run-specific reports, edit links, and session-wide navigation passed');
+
 // The main checkout can change while a reviewer reads the comparison.
 {
   const fix = {...sentComment, id:'guard', batch:'guard', anchor:'worktree:a:0:0', resolved:false, accepted:false};

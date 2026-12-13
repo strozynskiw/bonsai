@@ -194,14 +194,16 @@ assert.match(earlier('failed').textContent, /Retry loading earlier/);
   assert.equal(context.files.all('button').length, 0);
 }
 const result = render({ kind: 'completion', report: { status: 'completed', changed_files: [] } });
-assert.deepEqual(labels(result.all('span')), ['No files changed', 'Not verified']);
+assert.deepEqual(labels(result.all('span')), ['No edits recorded', 'Not verified']);
 assert.equal(result.all('button').length, 0);
 const changed = render({ kind: 'completion', report: {
-  status: 'completed', changed_files: ['a'], caveats: ['Check manually'], verification: { status: 'failed' },
+  status: 'completed', changed_files: [{path:'a'}], caveats: ['Check manually'], verification: { status: 'failed' },
 } });
 assert.deepEqual(labels(changed.all('span')), ['1 file changed', 'Verification failed']);
 assert.deepEqual(labels(changed.all('li')), ['Check manually']);
 assert.deepEqual(labels(changed.all('button')), ['Review changes']);
+const { completionLinks } = await import(`${dir}/view.js`);
+assert.equal(completionLinks.get(changed.all('button')[0]).key, 'one');
 {
   const tool = {kind:'tool', key:'recorded', name:'bash', status:'failed', id:'check',
     args: JSON.stringify({command:'cargo test'}), content:{type:'command',exit_code:101,stderr:'assertion failed'}};
@@ -418,6 +420,21 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
 }
 const edit = render({kind:'tool', name:'write', status:'succeeded', diff:{path:'calc.py',hunks:[],additional_files:[{path:'other',hunks:[]}]}});
 assert.deepEqual(edit.all('button').map(b => b.dataset.reviewTarget), ['edit:one:0','edit:one:1']);
+{
+  const [extra] = edit.all('details');
+  const log = render({kind:'tool', name:'bash', status:'succeeded', output:'line\n'.repeat(26)});
+  const more = log.all('details').find(node => node.className === 'command-overflow');
+  for (const details of [extra, more]) {
+    assert.equal(details.childElementCount, 1);
+    for (const open of [true, false, true]) {
+      details.open = open;
+      details.toggle();
+      assert.equal(details.childElementCount, 2, 'reopening a preview never duplicates its contents');
+    }
+  }
+  assert.equal(more.firstChild.textContent, 'Show fewer lines');
+  assert.equal(extra.firstChild.textContent, 'Preview other');
+}
 
 const removed = {kind:'removed', old_line:8, content:'before'};
 const added = {kind:'added', new_line:8, content:'after'};

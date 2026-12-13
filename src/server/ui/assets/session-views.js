@@ -4,7 +4,7 @@ import { ReviewView, composeMessage } from './review.js';
 import { PlanView, planIsEmpty, planToMarkdown } from './plan.js';
 import { PlanLibraryView } from './plans.js';
 import { isRunning } from './store.js';
-import { el, previewComment, sessionTitle } from './view.js';
+import { completionLinks, el, previewComment, sessionTitle } from './view.js';
 
 export function createSessionViews({ state, dom, schedule, setConn, refreshSessions, goHome, chat, spawn, landWorktree, openWaiting }) {
   const { rewindBlocked, openRewind, select, ensureLive, flashHint } = chat;
@@ -55,7 +55,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
           .find(button => button.dataset.reviewTarget === 'comment:' + commentId);
         if (!link) {
           dom.conversation.focus({ preventScroll: true });
-          flashHint('Review request is outside the loaded chat.');
+          flashHint('Outside the loaded chat.');
           return;
         }
         if (!commentId) link.tabIndex = -1;
@@ -105,7 +105,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
     if (!state.session) return;
     reviewOrigin = { node: origin ?? document.activeElement, sessionId: state.session.id };
     const source = previewComment(origin, state.session.items);
-    review.open(state.session.id, path, origin?.dataset?.reviewTarget);
+    review.open(state.session.id, path, origin?.dataset?.reviewTarget, completionLinks.get(origin));
     if (source) review.startComment(source.path, source.anchor, source.lines);
     state.reviewing = true;
     state.planning = false;

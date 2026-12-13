@@ -7,9 +7,9 @@ import { entryKey } from './responses.js';
 export { el };
 
 const DIFF_PREVIEW_LINES = 8;
-const commandOutputLoaders = new WeakMap();
-const editPreviewLoaders = new WeakMap();
+const detailLoaders = new WeakMap();
 const previewLines = new WeakMap();
+export const completionLinks = new WeakMap();
 const inspectionViews = new WeakMap();
 
 /** A recorded start distinguishes calls whose provider id was reused. */
@@ -72,7 +72,7 @@ export function restoreToolDisclosures(items, cache, saved) {
     if (group && (row.groupOpen ?? (row.open || row.focus))) group.open = true;
     node.open = row.open;
     const output = node.querySelector('.command-overflow');
-    if (output && row.outputOpen) { output.open = true; commandOutputLoaders.get(output)?.(); }
+    if (output && row.outputOpen) { output.open = true; detailLoaders.get(output)?.(); }
     const target = row.focus === 'output' ? output?.querySelector(':scope > summary')
       : row.focus === 'group' ? (group ?? node).firstChild
       : row.focus === 'summary' ? node.querySelector(':scope > summary') : null;
@@ -201,13 +201,13 @@ export function renderTranscript(container, session, cache, inspect, images, req
           if (previousOutput && nextOutput) {
             nextOutput.open = previousOutput.open;
             // Restored output needs real geometry before the app follows it.
-            if (nextOutput.open) commandOutputLoaders.get(nextOutput)?.();
+            if (nextOutput.open) detailLoaders.get(nextOutput)?.();
           }
           for (const previous of entry.node.querySelectorAll('.edit-extra')) {
             const next = [...node.querySelectorAll('.edit-extra')].find(row => row.dataset.path === previous.dataset.path);
             if (next && previous.open) {
               next.open = true;
-              editPreviewLoaders.get(next)?.();
+              detailLoaders.get(next)?.();
             }
           }
           const editFocus = focused?.closest?.('[data-review-path], .edit-extra > summary');
@@ -413,7 +413,7 @@ function renderItem(item, inspect, images, request, items) {
     case 'tool':
       return renderTool(item, inspect);
     case 'completion':
-      return renderCompletion(item.report, items);
+      return renderCompletion(item, reportVerification(item.report, items));
     case 'error':
       return renderError(item);
     default:
@@ -496,16 +496,15 @@ function renderTool(item, inspect) {
   summary.append(name, subject,
     el('span', 'tool-state', `${TOOL_STATUS[item.status] ?? item.status}${duration ? ` · ${duration}` : ''}`));
   details.append(summary);
-  const content = item.content;
-  if (content?.type === 'command') {
+  const text = item.output || item.preview;
+  if (item.content?.type === 'command') {
     const { command, output, meta } = commandDetails(item);
     if (command) details.append(el('pre', 'command-line', `$ ${command}`));
     if (output) appendCommandOutput(details, output);
     details.append(el('div', 'command-meta', meta));
-  } else if (command && (item.output || item.preview)) {
-    appendCommandOutput(details, item.output || item.preview);
-  } else if (item.output || item.preview) {
-    details.append(el('pre', '', item.output || item.preview));
+  } else if (text) {
+    if (command) appendCommandOutput(details, text);
+    else details.append(el('pre', '', text));
   }
   return details;
 }
@@ -521,11 +520,7 @@ export function activityDetails(item) {
   }
   if (kind === 'wait') return { kind, title: 'Waiting', text: content.message ?? item.preview ?? '' };
   if (kind !== 'background_task' && kind !== 'subagent') return null;
-  let args = {};
-  try {
-    const parsed = JSON.parse(item.args ?? '{}');
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed;
-  } catch { /* Partial arguments are not authoritative. */ }
+  const args = toolArgs(item);
   const state = item.inspection?.state ?? 'unavailable';
   return { kind, title: kind === 'subagent' ? 'Agent' : 'Background task',
     subject: kind === 'subagent' ? String(args.agent ?? 'Delegated work') : String(args.command ?? 'Background command'),
@@ -630,55 +625,58 @@ export function commandOutputPreview(output, limit = 20) {
   return { preview: lines.slice(0, limit).join('\n'), remaining: lines.slice(limit).join('\n'), lines: lines.length };
 }
 
+// Search and disclosure restoration can request content before the first
+// toggle. Never duplicate the preview when the browser later fires it.
+function lazyDetails(style, label, render, expanded = label) {
+  const details = el('details', style);
+  const summary = el('summary', '', label);
+  details.append(summary);
+  const load = () => {
+    if (details.childElementCount === 1) details.append(render());
+    if (details.open) summary.textContent = expanded;
+  };
+  detailLoaders.set(details, load);
+  details.addEventListener('toggle', () => {
+    if (details.open) load();
+    else summary.textContent = label;
+  });
+  return details;
+}
+
 function appendCommandOutput(container, output) {
   const { preview, remaining, lines } = commandOutputPreview(output);
   container.append(el('pre', 'command-output', preview));
-  if (lines <= 20) return;
-  const more = el('details', 'command-overflow');
-  const summary = el('summary', '', `Show all ${lines} lines`);
-  more.append(summary);
-  let loaded = false;
-  const load = () => {
-    if (!loaded) {
-      more.append(el('pre', 'command-output', remaining));
-      loaded = true;
-    }
-    if (more.open) summary.textContent = 'Show fewer lines';
-  };
-  commandOutputLoaders.set(more, load);
-  more.addEventListener('toggle', () => {
-    if (more.open) load();
-    summary.textContent = more.open ? 'Show fewer lines' : `Show all ${lines} lines`;
-  });
-  container.append(more);
+  if (lines > 20) container.append(lazyDetails('command-overflow', `Show all ${lines} lines`,
+    () => el('pre', 'command-output', remaining), 'Show fewer lines'));
 }
 
 // Materialize retained text for search without expanding unrelated cards
 // or requesting server inspections. Only the selected match is revealed.
 export function prepareSearch(root, tools) {
-  for (const extra of root.querySelectorAll('.edit-extra')) editPreviewLoaders.get(extra)?.();
-  if (tools) for (const more of root.querySelectorAll('.command-overflow')) {
-    if (!more.querySelector('pre')) commandOutputLoaders.get(more)?.();
-  }
+  for (const extra of root.querySelectorAll('.edit-extra')) detailLoaders.get(extra)?.();
+  if (tools) for (const more of root.querySelectorAll('.command-overflow')) detailLoaders.get(more)?.();
+}
+
+// Incomplete tool arguments must not be presented as a recorded command.
+function toolArgs(item) {
+  try {
+    const args = JSON.parse(item.args ?? '{}');
+    if (args && typeof args === 'object' && !Array.isArray(args)) return args;
+  } catch { /* Arguments may still be streaming. */ }
+  return {};
 }
 
 /** `rendered` is model-visible output, never the command that was executed. */
 export function commandDetails(item) {
-  let command = '';
-  try {
-    const args = JSON.parse(item.args ?? '{}');
-    if (typeof args.command === 'string') command = args.command;
-  } catch { /* Partial or unavailable arguments must not be presented as a command. */ }
+  const { command } = toolArgs(item);
   const content = item.content ?? {};
-  const notes = [];
-  const duration = commandDuration(item.timing);
-  notes.push(duration ?? 'duration unavailable');
+  const notes = [commandDuration(item.timing) ?? 'duration unavailable'];
   if (content.timed_out) notes.push('timed out');
   if (content.truncation) notes.push('output truncated');
   return {
-    command,
+    command: typeof command === 'string' ? command : '',
     output: [content.stdout, content.stderr].filter(Boolean).join('\n'),
-    meta: `exit ${content.exit_code ?? '?'}${notes.length ? ` · ${notes.join(' · ')}` : ''}`,
+    meta: `exit ${content.exit_code ?? '?'} · ${notes.join(' · ')}`,
   };
 }
 
@@ -699,19 +697,14 @@ export function commandDuration(timing) {
 }
 
 function summarizeArgs(item) {
-  try {
-    const args = JSON.parse(item.args ?? '{}');
-    if ((item.name === 'grep' || item.name === 'glob') && typeof args.pattern === 'string') {
-      const scope = typeof args.path === 'string' && args.path && args.path !== '.' ? ` in ${args.path}` : '';
-      return `${JSON.stringify(args.pattern)}${scope}`;
-    }
-    const value = args.path ?? args.file_path ?? args.pattern ?? args.command ?? args.query ?? args.url;
-    if (typeof value === 'string' && Object.hasOwn(READ_ONLY, item.name)) return value;
-    if (typeof value === 'string') return value.length > 80 ? `${value.slice(0, 80)}…` : value;
-  } catch {
-    // Arguments are a raw JSON string and may be partial; fall through.
+  const args = toolArgs(item);
+  if ((item.name === 'grep' || item.name === 'glob') && typeof args.pattern === 'string') {
+    const scope = typeof args.path === 'string' && args.path && args.path !== '.' ? ` in ${args.path}` : '';
+    return `${JSON.stringify(args.pattern)}${scope}`;
   }
-  return '';
+  const value = args.path ?? args.file_path ?? args.pattern ?? args.command ?? args.query ?? args.url;
+  if (typeof value !== 'string') return '';
+  return value.length > 80 && !Object.hasOwn(READ_ONLY, item.name) ? `${value.slice(0, 80)}…` : value;
 }
 
 /** Files recorded by one mutation, in the tool's order. Paths stay inert text. */
@@ -800,14 +793,8 @@ function renderEdit(item) {
       continue;
     }
     const section = el('div', 'edit-file');
-    const details = el('details', 'edit-extra');
+    const details = lazyDetails('edit-extra', `Preview ${file.path}`, () => renderEditPreview(file, item.key, index));
     details.dataset.path = file.path;
-    details.append(el('summary', '', `Preview ${file.path}`));
-    const load = () => {
-      if (!details.querySelector('.edit-preview')) details.append(renderEditPreview(file, item.key, index));
-    };
-    editPreviewLoaders.set(details, load);
-    details.addEventListener('toggle', () => { if (details.open) load(); });
     section.append(editHead(file, item.key + ':' + index), details);
     card.append(section);
   }
@@ -939,24 +926,47 @@ function reviewResults(node, batch) {
   };
 }
 
-function renderCompletion(report, items) {
-  const node = el('div', 'item completion');
+export function renderCompletion(result, verification, review = false) {
+  const { report } = result;
+  const node = el('div', review ? 'report' : 'item completion');
   const status = report?.status ?? 'unknown';
   node.dataset.status = status;
   node.append(el('h3', '', status === 'completed' ? 'Run complete' : `Run ${status}`));
-  const files = report?.changed_files?.length ?? 0;
-  node.append(el('span', 'file-count', files ? `${files} file${files === 1 ? '' : 's'} changed` : 'No files changed'));
-  node.append(verificationPanel(reportVerification(report, items)));
+  const files = report?.changed_files?.length;
+  const count = files ? `${files} file${files === 1 ? '' : 's'} changed` : 'No edits recorded';
+  if (review && files) {
+    const paths = el('details', 'reply-checks');
+    paths.append(el('summary', '', count));
+    for (const file of report.changed_files) paths.append(el('div', 'mono', file.path));
+    node.append(paths);
+  } else node.append(el('span', 'file-count', count));
+  node.append(verificationPanel(verification));
   if (report?.caveats?.length) {
     const list = el('ul');
     for (const caveat of report.caveats) list.append(el('li', '', caveat));
     node.append(list);
   }
-  if (files) {
-    const review = el('button', 'link-button open-review', 'Review changes');
-    node.append(review);
+  if (review) {
+    if (report?.review) node.append(el('div', '', 'Self-review · ' + (report.review.status ?? 'recorded')));
+    const auth = report?.authorization;
+    if (auth?.decisions) node.append(el('div', '',
+      `Permissions · ${auth.allowed} allowed · ${auth.denied} denied${auth.user_approved ? ` · ${auth.user_approved} by you` : ''}`));
+  } else if (files) {
+    const button = el('button', 'link-button open-review', 'Review changes');
+    completionLinks.set(button, result);
+    node.append(button);
   }
   return node;
+}
+
+// A retry, new prompt or previous report ends the search even if the same
+// file or tool id occurs on the other side of that boundary.
+export function* reportTools(report, items) {
+  for (let i = items.findIndex(item => item.report === report) - 1; i >= 0; i--) {
+    const item = items[i];
+    if (['completion', 'user', 'retried'].includes(item.kind)) break;
+    if (item.kind === 'tool') yield item;
+  }
 }
 
 export function reportVerification(report, items = []) {
@@ -967,10 +977,8 @@ export function reportVerification(report, items = []) {
   // Provider call IDs can repeat. Never link to another turn or guess by command.
   const tools = new Map();
   if (checks.length) {
-    for (let i = items.findIndex(item => item.report === report) - 1; i >= 0; i--) {
-      const item = items[i];
-      if (['completion', 'user', 'retried'].includes(item.kind)) break;
-      if (item.kind === 'tool' && item.id) tools.set(item.id, tools.has(item.id) ? null : item);
+    for (const item of reportTools(report, items)) {
+      if (item.id) tools.set(item.id, tools.has(item.id) ? null : item);
     }
   }
   return { ...summary, reason: report?.verification_evidence?.reason?.replaceAll('_', ' '),
@@ -1346,15 +1354,12 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
  * @returns {{text: string, canMove: boolean}}
  */
 export function waitNotice(code) {
-  if (code === 'start_queued') return {text: 'Queued on the server. It starts when a slot is free. Manage this start from Mission control.', canMove: false};
-  if (code === 'slot_busy') {
-    return {
-      text: 'Read-only while another agent uses this checkout. Wait or continue in a worktree from its current state.',
-      canMove: true,
-    };
-  }
-  if (code === 'agents_busy') return { text: 'All agents busy. Read-only until one is free.', canMove: false };
-  return { text: 'Read-only. Session unavailable.', canMove: false };
+  const canMove = code === 'slot_busy';
+  const text = canMove ? 'Read-only while another agent uses this checkout. Wait or continue in a worktree.'
+    : code === 'start_queued' ? 'Queued until a slot opens. Manage in Mission control.'
+    : code === 'agents_busy' ? 'Read-only until an agent is free.'
+    : 'Read-only. Session unavailable.';
+  return { text, canMove };
 }
 
 export function formatCost(micros) {

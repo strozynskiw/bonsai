@@ -1,7 +1,7 @@
 // Review (ui-design/SPEC.md §5.3): the session's change set, inline comments
 // with an intent, and the completion report. Comments are drafts in this
 // browser until sent; sending turns them into one follow-up message.
-import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests, verificationPanel } from './view.js';
+import { acceptFix, compareEdits, completedReviewTurns, diffCounts, earlierButton, editAnchors, editFiles, el, renderCompletion, renderEditPreview, reportTools, reportVerification, uniqueReviewRequests, verificationPanel } from './view.js';
 import { renderMarkdown } from './markdown.js';
 import { button as actionButton, leaveGuard } from './dom.js';
 
@@ -135,7 +135,7 @@ export function composeMessage(comments, from = null) {
   if (!from && comments.every(c => c.scoped)) {
     const paths = [...new Set(comments.filter(c => c.intent === 'fix').map(c => c.path))];
     return 'Review fixes for ' + JSON.stringify(paths) + comments.map((c, i) =>
-      `\n\n${i + 1}. ${INTENT_LABEL[c.intent]} — ${questionFor(c).location}\n${c.text}\n${c.code}`).join('');
+      `\n\n${i + 1}. ${INTENT_LABEL[c.intent]} — ${reviewLocation(c)}\n${c.text}\n${c.code}`).join('');
   }
   const lines = [
     from
@@ -159,8 +159,7 @@ export function composeMessage(comments, from = null) {
 }
 
 function questionFor(c) {
-  const location = reviewLocation(c);
-  return { location, code: c.code, text: c.text };
+  return { location: reviewLocation(c), code: c.code, text: c.text };
 }
 
 // Match the author-facing transcript, not the model's untrusted-data frame.
@@ -323,6 +322,8 @@ export class ReviewView {
   #guard = leaveGuard();
   #unsaved = new Set();
   #position;
+  #selectedRun;
+  #report;
 
   /**
    * @param {HTMLElement} root
@@ -367,7 +368,7 @@ export class ReviewView {
     return this.index.requests;
   }
 
-  open(sessionId, path = null, target = null) {
+  open(sessionId, path = null, target = null, run = null) {
     if (this.sessionId !== sessionId) {
       this.sessionId = sessionId;
       this.current = this.#review(sessionId);
@@ -379,6 +380,7 @@ export class ReviewView {
     this.#position = null;
     this.explicitPath = !!path;
     this.focusTarget = target ?? 'heading';
+    this.#selectedRun = run;
     this.existingDraft = null;
     if (target?.startsWith('reply:')) {
       const comment = this.current.comments.find(c => c.id === target.slice(6) && c.path === path && c.state === 'sent');
@@ -430,14 +432,37 @@ export class ReviewView {
     this.activeRun = this.running ? session.runId : null;
     this.prompt = this.activeRun && !session.stopping ? session.pending?.[0] : null;
     this.progress = session.stopping ? 'stopping' : this.prompt ? 'waiting' : 'working';
-    this.path = selectReviewPath(files, this.path ?? this.current.path, this.explicitPath);
-    const report = [...session.items].reverse().find((item) => item.kind === 'completion')?.report ?? null;
-    const verification = reportVerification(report, session.items);
+    // Keep a selected completion through paging, never across replacement
+    // snapshots where the same row number can identify a different run.
+    if (this.#selectedRun && !session.items.includes(this.#selectedRun)) this.#selectedRun = null;
+    if (this.#selectedRun && !this.path) {
+      // Wait for earlier messages rather than opening another run's diff.
+      const changed = new Set(this.#selectedRun.report.changed_files.map(file => file.path));
+      if (inWorktree) this.path = this.paths.find(path => changed.has(path));
+      else {
+        for (const tool of reportTools(this.#selectedRun.report, session.items)) {
+          if (!tool.diff || !changed.has(tool.diff.path)) continue;
+          this.path = tool.diff.path;
+          this.focusTarget = 'edit:' + tool.key + ':0';
+          break;
+        }
+      }
+      this.explicitPath = !!this.path;
+    } else this.path = selectReviewPath(files, this.path ?? this.current.path, this.explicitPath);
+    const result = this.#selectedRun ?? session.items.findLast(item => item.kind === 'completion');
+    // Keep expanded paths and checks when files or comments change. Paging
+    // bumps the completion version if a check can gain a link to its output.
+    if (result !== this.#report?.result || result?.version !== this.#report?.version) {
+      this.#report = result && {
+        result, version: result.version,
+        node: renderCompletion(result, reportVerification(result.report, session.items), true),
+      };
+      this.key = '';
+    }
     this.idle = !!summary && !summary.working && !(summary.pending_interactions > 0) && !this.running;
     const key = JSON.stringify([
       title, this.split, this.wide?.matches, session.offset, session.paging,
       [...files.values()].map((f) => [f.path, f.edits.map((e) => e.key), f.added, f.removed]),
-      report, verification,
       this.current.comments,
       [...this.exchanges].map(([id, e]) => [id, e.key, e.reply, e.edits?.map(edit => edit.key), e.verification, e.outcome, e.resultKey, e.newer]),
       this.running, this.activeRun, this.progress, this.prompt?.kind, this.prompt?.request_id,
@@ -483,7 +508,7 @@ export class ReviewView {
       this.#header(title, inWorktree),
       this.#fileList(files, inWorktree, omitted, session),
       this.#diffPane(files, inWorktree, session.offset),
-      this.#side(report, verification, inWorktree ? landingState(this.worktree, { idle: this.idle, busy: this.landing }) : null),
+      this.#side(inWorktree ? landingState(this.worktree, { idle: this.idle, busy: this.landing }) : null),
     );
     this.#showPane(this.pane);
     [...this.root.children].forEach((node, i) => {
@@ -700,10 +725,10 @@ export class ReviewView {
     const labels = {
       working: 'in progress', empty: 'without a reply',
       replied: counts.replied === 1 ? 'with a reply' : 'with replies',
-      draft: counts.draft === 1 ? 'draft' : 'drafts', note: counts.note === 1 ? 'note' : 'notes',
     };
     for (const [state, count] of Object.entries(counts)) {
-      summary.push(count + ' ' + (labels[state] ?? state));
+      const plural = count > 1 && (state === 'draft' || state === 'note');
+      summary.push(count + ' ' + (labels[state] ?? state) + (plural ? 's' : ''));
     }
     const heading = el('h1', '', 'Review');
     heading.tabIndex = -1;
@@ -770,9 +795,9 @@ export class ReviewView {
   #fileList(files, inWorktree, omitted, session) {
     const nav = el('nav', 'review-files');
     nav.setAttribute('aria-label', 'Changed files');
-    nav.append(el('h2', 'label', inWorktree ? 'Worktree changes' : 'Changed files'));
+    nav.append(el('h2', 'label', inWorktree ? 'Worktree changes' : 'Session changes'));
     if (inWorktree && !this.worktree?.preview && !this.worktree?.error) nav.append(el('p', 'meta', 'Loading worktree changes…'));
-    else if (!files.size && !omitted.length) nav.append(el('p', 'meta', inWorktree ? 'No worktree changes.' : session.offset ? 'No changes in loaded messages.' : 'No files changed'));
+    else if (!files.size && !omitted.length) nav.append(el('p', 'meta', inWorktree ? 'No worktree changes.' : session.offset ? 'No changes in loaded messages.' : 'No diffs recorded.'));
     const viewed = path => this.current.positions.get(path)?.viewed;
     if (files.size) nav.append(el('div', 'meta review-progress', `${this.paths.filter(viewed).length} of ${files.size} viewed`));
     const earlier = session.offset ? earlierButton(session) : null;
@@ -904,7 +929,7 @@ export class ReviewView {
       const loading = inWorktree && !this.worktree?.preview && !this.worktree?.error;
       pane.append(el('div', 'empty', loading ? 'Loading worktree changes…'
         : this.path ? 'No text diff for this file.'
-        : offset && !inWorktree ? 'See Files for earlier messages.' : 'Nothing to review yet.'));
+        : offset && !inWorktree ? 'See Files for earlier messages.' : this.#selectedRun ? 'No diff for this run.' : 'Nothing to review yet.'));
       return finish();
     }
     const head = el('div', 'review-file-head');
@@ -1050,7 +1075,7 @@ export class ReviewView {
       const commentLine = this.actions.commentLine;
       const diff = renderEditPreview(last.file, last.itemKey, last.fileIndex, commentLine);
       diff.tabIndex = 0;
-      diff.setAttribute('aria-label', 'Last edit to this file in the reply');
+      diff.setAttribute('aria-label', 'Last edit in this reply');
       const location = reviewLocation(comment);
       const accept = !exchange.newer && acceptFix(location, exchange.edits, () => {
         if (!this.worktree) return this.#decide(comment, true);
@@ -1216,8 +1241,8 @@ export class ReviewView {
     row.append(intents, el('span', 'spacer'), cancel, add);
     if (draft.intent !== 'note') row.append(now);
     box.append(text, row);
-    if (this.running && draft.intent !== 'note') box.append(el('div', 'meta fine', 'Save a draft and send when the agent is idle.'));
-    else if (draft.intent === 'fix') box.append(el('div', 'meta fine', 'Send now allows edits to this file only.'));
+    if (this.running && draft.intent !== 'note') box.append(el('div', 'meta fine', 'Send when the agent is idle.'));
+    else if (draft.intent === 'fix') box.append(el('div', 'meta fine', 'Edits limited to this file.'));
     text.addEventListener('keydown', (e) => {
       if (e.isComposing) return;
       if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
@@ -1329,7 +1354,7 @@ export class ReviewView {
     return section;
   }
 
-  #side(report, verification, landing = null) {
+  #side(landing) {
     const aside = el('aside', 'review-side');
     if (landing) aside.append(this.#landingPanel(landing));
     const comments = el('section');
@@ -1355,34 +1380,15 @@ export class ReviewView {
       list.append(li);
     }
     comments.append(list);
-    const note = el('p', 'meta fine', 'Fix limits edits to marked files. Ask alone is read-only. Notes stay private. New agents use normal permissions.');
-    aside.append(comments, note, this.#reportPanel(report, verification), this.#historyButtons());
+    const note = el('p', 'meta fine', 'Fix edits marked files only. Ask alone is read-only. Notes stay private. New agents use normal permissions.');
+    const section = el('section');
+    section.append(el('h2', 'label', this.#selectedRun ? 'Selected run' : 'Last finished run'));
+    if (this.#report) {
+      const { result, node } = this.#report;
+      section.append(node, el('p', 'meta fine', 'Recorded by bonsai.'));
+      if (this.actions.chat) section.append(textButton('View in chat', () => this.actions.chat(result.key)));
+    } else section.append(el('p', 'meta', 'No finished runs.'));
+    aside.append(comments, note, section, this.#historyButtons());
     return aside;
-  }
-
-  #reportPanel(report, verification) {
-    const section = el('section', 'report');
-    section.append(el('h2', 'label', 'Completion report'));
-    if (!report) {
-      section.append(el('p', 'meta', 'No run has finished yet.'));
-      return section;
-    }
-    const list = el('ul', 'report-list');
-    const add = (label, value, tone = '') => {
-      const li = el('li');
-      li.append(el('span', 'k', label), el('span', `v ${tone}`, value));
-      list.append(li);
-    };
-    add('Run', report.status ?? 'unknown', report.status === 'completed' ? 'ok' : 'warn');
-    if (report.review) add('Self-review', report.review.status ?? 'recorded');
-    const auth = report.authorization;
-    if (auth?.decisions) {
-      add('Permissions', `${auth.allowed} allowed · ${auth.denied} denied${auth.user_approved ? ` · ${auth.user_approved} by you` : ''}`);
-    }
-    add('Changed files', String(report.changed_files?.length ?? 0));
-    section.append(list, verificationPanel(verification));
-    for (const caveat of report.caveats ?? []) section.append(el('p', 'caveat', caveat));
-    section.append(el('p', 'meta fine', 'Based on recorded agent activity.'));
-    return section;
   }
 }

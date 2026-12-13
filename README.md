@@ -372,7 +372,17 @@ windows may skip the warning.
 
 ### Reviewing changes
 
-Open **Review changes** in a completed run or **Open diff** on an edit.
+Choose **Review changes** below a chat reply to see that run’s report
+and jump to its last recorded edit. **Open diff** on an edit takes you
+directly to that change. The file list covers the whole session or the
+current isolated worktree.
+
+In **Selected run**, expand the file count to see the paths Bonsai
+recorded, including changes without a line-by-line diff. **View in chat**
+returns to that result. Opening Review from the run context or command
+palette shows the **Last finished run** instead. A reply can have no
+recorded edits even when earlier replies changed files.
+
 To comment directly from chat, select a line number in the edit preview.
 You can also Tab from **Open diff** to the line numbers, move with ↑ or ↓
 and press Enter. Review opens the editor on that line and restores any
@@ -402,8 +412,8 @@ diffs already cover the whole worktree, even when older chat is unloaded.
 Use **Filter files** to search the full path. **Enter** opens the first
 matching text diff and **Esc** clears the filter. Move between file previews
 with **J** (next), **K** (previous) or the arrows beside the file number.
-When you return from chat, **Review changes** reopens the last file you
-read in that session. Each file keeps its scroll position until its diff
+Opening **Review changes** from the run context reopens the last file
+you read in that session. Each file keeps its scroll position until its diff
 changes or you reload the window. Links to specific files and comments
 still take you directly there.
 
