@@ -105,7 +105,9 @@ jobs:
         sudo apt-get install -y build-essential pkg-config libxdo-dev libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf desktop-file-utils
     - name: Install Linux desktop test tools
       if: runner.os == 'Linux'
-      run: sudo apt-get install -y xvfb xauth x11-utils openbox xdotool procps dbus-daemon at-spi2-core libatk-adaptor python3-pyatspi
+      run: |
+        sudo apt-get install -y procps dbus-daemon at-spi2-core libatk-adaptor python3-pyatspi \
+          xvfb xauth x11-utils openbox xdotool sway mako-notifier python3-dbus
     - name: Cache the Tauri CLI
       id: tauri-cli
       uses: actions/cache@v6.1.0
@@ -151,6 +153,7 @@ jobs:
           test -x "$INSTALL_DIR/bonsai-desktop"
           desktop-file-validate "$XDG_DATA_HOME/applications/dev.bonsai.desktop.desktop"
           /usr/bin/python3 scripts/test_linux_desktop.py "$INSTALL_DIR/bonsai" "$INSTALL_DIR/bonsai-desktop"
+          /usr/bin/python3 scripts/test_linux_desktop.py --wayland "$INSTALL_DIR/bonsai" "$INSTALL_DIR/bonsai-desktop"
         fi
         echo "NAME=$name" >> "$GITHUB_ENV"
     - name: Upload

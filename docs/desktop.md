@@ -307,20 +307,24 @@ the same workspace trust and agent permissions as the TUI and browser UI.
 
 ### Test the Linux desktop
 
-The Linux preview job opens the installed app on a virtual X11 display,
-restores its window with Ctrl+Alt+B, and starts a chat from the command
-palette. It uses a temporary home and a local mock model. No API key or
-running desktop session is needed.
+The Linux preview job tests the installed app on two private displays.
+On X11 it restores the window with Ctrl+Alt+B and starts a chat from the
+command palette. On Wayland it runs Sway with XWayland disabled, checks
+the approval banner delivered to Mako, and clicks it with a virtual mouse.
+Both the notification and Ctrl+Shift+J must focus the pending request
+without answering it. Each test uses a temporary home, a private D-Bus
+session and a local mock model. No API key or running desktop is needed.
 
-To run the same check from the repository root on Debian or Ubuntu, install
+To run the same checks from the repository root on Debian or Ubuntu, install
 the Linux build prerequisites above and run these commands as a regular user.
 
 ```sh
-sudo apt-get install -y xvfb xauth x11-utils openbox xdotool procps dbus-daemon \
-  at-spi2-core libatk-adaptor python3-pyatspi
+sudo apt-get install -y procps dbus-daemon at-spi2-core libatk-adaptor python3-pyatspi \
+  xvfb xauth x11-utils openbox xdotool sway mako-notifier python3-dbus
 cargo build --locked
 cargo build --locked --manifest-path desktop/Cargo.toml
 /usr/bin/python3 scripts/test_linux_desktop.py target/debug/bonsai desktop/target/debug/bonsai-desktop
+/usr/bin/python3 scripts/test_linux_desktop.py --wayland target/debug/bonsai desktop/target/debug/bonsai-desktop
 ```
 
 ## Release setup

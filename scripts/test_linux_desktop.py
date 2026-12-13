@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise the native WebKitGTK chat with a private X display and mock model."""
+"""Exercise the native WebKitGTK chat on private X11 and Wayland displays."""
 
+import argparse
 from contextlib import contextmanager, suppress
 import os
 from pathlib import Path
@@ -40,19 +41,101 @@ def wait_for(description, check):
     raise TimeoutError(f"Waiting for {description}")
 
 
+@contextmanager
+def wayland_display(home):
+    import dbus
+
+    # Xvfb provides Sway with a virtual screen, keyboard and pointer.
+    # Bonsai gets only the Wayland socket, with XWayland disabled.
+    config = home / "sway.conf"
+    config.write_text("xwayland disable\noutput * mode 1536x960\nbindsym Alt+F4 kill\n")
+    with running("sway", "-c", config) as compositor:
+        def display():
+            if compositor.poll() is not None:
+                raise RuntimeError(f"Sway exited during startup ({compositor.returncode})")
+            return next((p.name for p in home.glob("wayland-*") if p.is_socket()), None)
+
+        os.environ["WAYLAND_DISPLAY"] = wait_for("Wayland display", display)
+        bus = dbus.SessionBus()
+        service = "org.freedesktop.Notifications"
+        with running("mako", "--default-timeout=0", "--anchor=top-right") as daemon:
+            def ready():
+                if daemon.poll() is not None:
+                    raise RuntimeError(f"Mako exited during startup ({daemon.returncode})")
+                # Calling makoctl too early can launch a second daemon via D-Bus.
+                return bus.name_has_owner(service)
+
+            wait_for("desktop notification service", ready)
+            yield dbus.Interface(bus.get_object(service, "/fr/emersion/Mako"), "fr.emersion.Mako")
+
+
+def xdo(*args):
+    return subprocess.check_output(["xdotool", *args], text=True, timeout=5).strip()
+
+
+def command(visible, name):
+    xdo("key", "ctrl+k")
+    visible("Search commands and sessions")
+    xdo("type", name)
+    xdo("key", "Return")
+
+
+def wayland_alert(visible, mock, project, mako):
+    def open_request():
+        visible("Allow once")
+        visible("Deny")
+        visible("Change notes.txt?", focused=True)
+        if (project / "notes.txt").exists():
+            raise RuntimeError("Opening the request approved the write")
+
+    if not visible("Alerts off").queryAction().doAction(0):
+        raise RuntimeError("Could not enable native notifications")
+    visible("Alerts on")
+    command(visible, "new agent")
+    visible("What should the agent work on?")
+    # Hold the reply until Settings is in front. A foreground approval
+    # intentionally generates no banner, even if a later poll sees it.
+    mock.send_signal(signal.SIGSTOP)
+    try:
+        xdo("type", "write notes.txt")
+        xdo("key", "ctrl+Return")
+        visible("Stop")
+        command(visible, "settings")
+        visible("Send test alert")
+    finally:
+        mock.send_signal(signal.SIGCONT)
+
+    message, = wait_for("Bonsai approval notification", mako.ListNotifications)
+    if (message["summary"] != "Bonsai" or message["body"] != "Session 1 needs your approval"
+            or message["actions"].get("default") != "Open"):
+        raise RuntimeError("Expected a private approval notification for session 1")
+    # Mako lists notifications before the compositor paints the banner.
+    # Move over the top-right banner and give it time to map before clicking.
+    xdo("mousemove", "1460", "34", "sleep", "0.5", "click", "1")
+    open_request()
+    command(visible, "settings")
+    visible("Send test alert")
+    xdo("key", "ctrl+shift+j")
+    open_request()
+    # Finish the mock turn before measuring the idle server's shutdown.
+    if not visible("Deny").queryAction().doAction(0):
+        raise RuntimeError("Could not decline the test write")
+    visible("Done.")
+    print("Wayland notification action and Ctrl+Shift+J focused the unanswered approval")
+
+
 def smoke():
     # Import only after starting the private accessibility bus.
     import pyatspi
     from gi.repository import GLib
 
-    def xdo(*args):
-        return subprocess.check_output(["xdotool", *args], text=True, timeout=5).strip()
-
     def root_property(name):
         return subprocess.check_output(["xprop", "-root", name], text=True).strip()
 
-    def visible(label):
+    def visible(label, focused=False):
         def matches(node):
+            if focused and not node.getState().contains(pyatspi.STATE_FOCUSED):
+                return False
             # WebKit exposes paragraph contents through Text, not the name.
             return node.name == label or (
                 node.getRole() == pyatspi.ROLE_PARAGRAPH
@@ -77,35 +160,42 @@ def smoke():
     project.mkdir()
     url = home / "mock-url"
     mock = ROOT / ".agents/skills/verifier-web/mock_model.py"
-    with running("openbox", "--sm-disable") as wm, running(sys.executable, mock, url):
-        def ready():
-            if wm.poll() is not None:
-                raise RuntimeError(f"Openbox exited during startup ({wm.returncode})")
-            return "window id #" in root_property("_NET_SUPPORTING_WM_CHECK")
+    wayland = os.environ["GDK_BACKEND"] == "wayland"
+    display = wayland_display(home) if wayland else running("openbox", "--sm-disable")
+    with display as wm, running(sys.executable, mock, url) as model:
+        if not wayland:
+            def ready():
+                if wm.poll() is not None:
+                    raise RuntimeError(f"Openbox exited during startup ({wm.returncode})")
+                return "window id #" in root_property("_NET_SUPPORTING_WM_CHECK")
 
-        wait_for("window manager", ready)
+            wait_for("window manager", ready)
         os.environ["OPENAI_COMPATIBLE_BASE_URL"] = wait_for(
             "mock model", lambda: url.exists() and url.read_text().strip())
         desktop = pyatspi.Registry.getDesktop(0)
-        with running(sys.argv[1], project, cwd=project) as app:
+        env = os.environ.copy()
+        if wayland:
+            env.pop("DISPLAY")
+        # Keep the local server's authentication details out of CI logs.
+        with (home / "app.log").open("w") as log, running(sys.argv[1], project, cwd=project, env=env, stderr=log) as app:
             visible("Start your first agent")
-            window = xdo("getactivewindow")
+            if wayland:
+                wayland_alert(visible, model, project, wm)
+            else:
+                window = xdo("getactivewindow")
 
-            def active():
-                return root_property("_NET_ACTIVE_WINDOW").endswith(" " + hex(int(window)))
+                def active():
+                    return root_property("_NET_ACTIVE_WINDOW").endswith(" " + hex(int(window)))
 
-            xdo("windowminimize", window)
-            wait_for("Bonsai to minimize", lambda: not active())
-            xdo("key", "ctrl+alt+b")
-            wait_for("Ctrl+Alt+B to restore Bonsai", active)
-            xdo("key", "ctrl+k")
-            visible("Search commands and sessions")
-            xdo("type", "new agent")
-            xdo("key", "Return")
-            visible("What should the agent work on?")
-            xdo("type", "hello desktop")
-            xdo("key", "ctrl+Return")
-            visible("Mock reply: hello desktop")
+                xdo("windowminimize", window)
+                wait_for("Bonsai to minimize", lambda: not active())
+                xdo("key", "ctrl+alt+b")
+                wait_for("Ctrl+Alt+B to restore Bonsai", active)
+                command(visible, "new agent")
+                visible("What should the agent work on?")
+                xdo("type", "hello desktop")
+                xdo("key", "ctrl+Return")
+                visible("Mock reply: hello desktop")
             server = subprocess.check_output(["pgrep", "-P", str(app.pid), "-x", "bonsai"])
             # The app must reap this exact server before exiting.
             fd = os.pidfd_open(int(server))
@@ -117,13 +207,16 @@ def smoke():
                     raise RuntimeError("The workspace server survived closing the window")
             finally:
                 os.close(fd)
-            print("Linux desktop shortcuts, chat and exit passed")
+            print(f"Linux {os.environ['GDK_BACKEND']} desktop smoke test passed")
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.exit(f"Usage: {sys.argv[0]} <bonsai> <bonsai-desktop>")
-    cli, app = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--wayland", action="store_true", help="Run the native Wayland alert check")
+    parser.add_argument("cli", type=Path)
+    parser.add_argument("app", type=Path)
+    args = parser.parse_args()
+    cli, app = (path.resolve(strict=True) for path in (args.cli, args.app))
     with tempfile.TemporaryDirectory() as home:
         env = {
             "HOME": home, "XDG_RUNTIME_DIR": home, "PATH": os.environ["PATH"],
@@ -134,6 +227,9 @@ def main():
             "BONSAI_PROVIDER": "openai-compatible", "OPENAI_COMPATIBLE_MODEL": "mock-model",
             "OPENAI_COMPATIBLE_API_KEY": "synthetic-verifier-key",
         }
+        if args.wayland:
+            env.update(GDK_BACKEND="wayland", XDG_SESSION_TYPE="wayland", WLR_BACKENDS="x11",
+                       WLR_RENDERER="pixman")
         # Keep Xvfb alive between the first xprop probe and Openbox connecting.
         subprocess.run([
             "xvfb-run", "-a", "-s", "-noreset -screen 0 1536x960x24", "dbus-run-session", "--",
