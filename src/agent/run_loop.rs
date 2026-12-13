@@ -125,6 +125,35 @@ struct ToolExecutionOutcome {
     reset_loop_guards: bool,
 }
 
+/// Why `execute_tool_calls` stops before running the remaining batches.
+enum BatchStop {
+    /// A queued user message takes priority; it is applied after the skip.
+    Steering(Vec<QueuedUserMessage>),
+    /// The run was cancelled.
+    Interrupted,
+    /// The goal this run serves was paused or replaced.
+    GoalInactive,
+    /// A tool put the agent into a nonterminal peer wait.
+    PeerWait,
+}
+
+impl BatchStop {
+    /// The outcome of a preflight `select!` that lost to cancellation or to a
+    /// queued message.
+    fn steering_or_interrupted(steering: Option<Vec<QueuedUserMessage>>) -> Self {
+        steering.map_or(Self::Interrupted, Self::Steering)
+    }
+
+    fn skip_reason(&self) -> &'static str {
+        match self {
+            Self::Steering(_) => "Tool skipped because a new queued user message took priority.",
+            Self::Interrupted => "Tool skipped because the run was interrupted.",
+            Self::GoalInactive => "Tool skipped because this goal run is no longer active.",
+            Self::PeerWait => "Tool skipped because the agent entered a nonterminal peer wait.",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ToolCallObservation {
     signature: String,
@@ -1010,7 +1039,6 @@ impl Agent {
         let frozen_registry =
             tool_registry.snapshot_for_batch(tool_calls.iter().map(|call| call.name.as_str()));
         let tool_registry = &frozen_registry;
-        let mut interrupted_mid_tools = false;
         let mut outcome = ToolExecutionOutcome::default();
         let (planned_batches, inspection_turn_index) =
             self.plan_tool_batches(tool_calls, tool_registry);
@@ -1036,16 +1064,16 @@ impl Agent {
             if let Some(lease) = self.goal_run_lease.as_ref()
                 && self.goal.snapshot_for_run(lease).await.is_none()
             {
-                self.skip_batch_and_rest(
+                self.stop_batches(
+                    BatchStop::GoalInactive,
                     batch,
                     &mut batches,
-                    "Tool skipped because this goal run is no longer active.",
                     sink,
                     &mut trusted_contexts,
                     &mut image_messages,
+                    &mut outcome,
                 )
                 .await?;
-                interrupted_mid_tools = true;
                 break;
             }
             self.refresh_scoped_steering_for_batch(
@@ -1066,17 +1094,16 @@ impl Agent {
                 // take priority over even the pre-mutation baseline capture.
                 let queued = queued_messages.next();
                 if !queued.is_empty() {
-                    self.skip_batch_and_rest(
+                    self.stop_batches(
+                        BatchStop::Steering(queued),
                         batch,
                         &mut batches,
-                        "Tool skipped because a new queued user message took priority.",
                         sink,
                         &mut trusted_contexts,
                         &mut image_messages,
+                        &mut outcome,
                     )
                     .await?;
-                    self.apply_queued_messages(queued, sink).await?;
-                    outcome.reset_loop_guards = true;
                     break;
                 }
                 let (baseline, steering) = tokio::select! {
@@ -1086,33 +1113,32 @@ impl Agent {
                     baseline = capture_review_baseline(&self.project_root) => (Some(baseline), None),
                 };
                 if let Some(steering) = steering {
-                    self.skip_batch_and_rest(
+                    self.stop_batches(
+                        BatchStop::Steering(steering),
                         batch,
                         &mut batches,
-                        "Tool skipped because a new queued user message took priority.",
                         sink,
                         &mut trusted_contexts,
                         &mut image_messages,
+                        &mut outcome,
                     )
                     .await?;
-                    self.apply_queued_messages(steering, sink).await?;
-                    outcome.reset_loop_guards = true;
                     break;
                 }
                 if let Some(baseline) = baseline {
                     self.self_review.set_deferred_baseline(baseline);
                 }
                 if cancellation_token.is_cancelled() {
-                    self.skip_batch_and_rest(
+                    self.stop_batches(
+                        BatchStop::Interrupted,
                         batch,
                         &mut batches,
-                        "Tool skipped because the run was interrupted.",
                         sink,
                         &mut trusted_contexts,
                         &mut image_messages,
+                        &mut outcome,
                     )
                     .await?;
-                    interrupted_mid_tools = true;
                     break;
                 }
             }
@@ -1132,29 +1158,16 @@ impl Agent {
             };
             if verification_rejections.is_none() {
                 self.release_verification_bindings(&eligible_calls);
-                let skipped_calls = batch
-                    .into_iter()
-                    .chain(batches.by_ref().flatten())
-                    .collect();
-                let message = if steering.is_some() {
-                    "Tool skipped because a new queued user message took priority."
-                } else {
-                    "Tool skipped because the run was interrupted."
-                };
-                self.drain_skipped_calls(
-                    skipped_calls,
-                    message,
+                self.stop_batches(
+                    BatchStop::steering_or_interrupted(steering),
+                    batch,
+                    &mut batches,
                     sink,
                     &mut trusted_contexts,
                     &mut image_messages,
+                    &mut outcome,
                 )
                 .await?;
-                if let Some(steering) = steering {
-                    self.apply_queued_messages(steering, sink).await?;
-                    outcome.reset_loop_guards = true;
-                } else {
-                    interrupted_mid_tools = true;
-                }
                 break;
             }
             tool_rejections
@@ -1220,29 +1233,16 @@ impl Agent {
             };
             let Some((diagnostic_baseline, bash_baseline, delegated_baseline)) = baselines else {
                 self.release_verification_bindings(&eligible_calls);
-                let skipped_calls = batch
-                    .into_iter()
-                    .chain(batches.by_ref().flatten())
-                    .collect();
-                let message = if steering.is_some() {
-                    "Tool skipped because a new queued user message took priority."
-                } else {
-                    "Tool skipped because the run was interrupted."
-                };
-                self.drain_skipped_calls(
-                    skipped_calls,
-                    message,
+                self.stop_batches(
+                    BatchStop::steering_or_interrupted(steering),
+                    batch,
+                    &mut batches,
                     sink,
                     &mut trusted_contexts,
                     &mut image_messages,
+                    &mut outcome,
                 )
                 .await?;
-                if let Some(steering) = steering {
-                    self.apply_queued_messages(steering, sink).await?;
-                    outcome.reset_loop_guards = true;
-                } else {
-                    interrupted_mid_tools = true;
-                }
                 break;
             };
             // A batch made only of delegations is child work, not a tool
@@ -1258,17 +1258,16 @@ impl Agent {
             // each completed batch.
             let queued = queued_messages.next();
             if !queued.is_empty() {
-                self.skip_batch_and_rest(
+                self.stop_batches(
+                    BatchStop::Steering(queued),
                     batch,
                     &mut batches,
-                    "Tool skipped because a new queued user message took priority.",
                     sink,
                     &mut trusted_contexts,
                     &mut image_messages,
+                    &mut outcome,
                 )
                 .await?;
-                self.apply_queued_messages(queued, sink).await?;
-                outcome.reset_loop_guards = true;
                 break;
             }
             // The goal may have been paused or replaced during asynchronous
@@ -1277,16 +1276,16 @@ impl Agent {
                 && self.goal.snapshot_for_run(lease).await.is_none()
             {
                 self.release_verification_bindings(&eligible_calls);
-                self.skip_batch_and_rest(
+                self.stop_batches(
+                    BatchStop::GoalInactive,
                     batch,
                     &mut batches,
-                    "Tool skipped because this goal run is no longer active.",
                     sink,
                     &mut trusted_contexts,
                     &mut image_messages,
+                    &mut outcome,
                 )
                 .await?;
-                interrupted_mid_tools = true;
                 break;
             }
             let batch_owner = batch
@@ -1315,7 +1314,7 @@ impl Agent {
                     .exact_session_billed_tokens()
                     .map(|used| limit.saturating_sub(used))
             });
-            let mut results = if interrupted_mid_tools {
+            let mut results = if outcome.interrupted_mid_tools {
                 interrupted_tool_results(batch)
             } else {
                 self.run_tool_batch(
@@ -1332,7 +1331,7 @@ impl Agent {
                         remaining_billed_tokens,
                         timing: self.timing.clone(),
                     },
-                    &mut interrupted_mid_tools,
+                    &mut outcome.interrupted_mid_tools,
                 )
                 .await
             };
@@ -1360,7 +1359,7 @@ impl Agent {
                 target: "bonsai::batching",
                 width = batch_width,
                 elapsed_ms = batch_started.elapsed().as_millis() as u64,
-                interrupted = interrupted_mid_tools,
+                interrupted = outcome.interrupted_mid_tools,
                 "executed tool-call batch",
             );
 
@@ -1482,38 +1481,32 @@ impl Agent {
                 .await;
             self.emit_context_updated(sink);
 
-            if let Some(reason) = batch_wait_reason {
-                outcome.wait_reason = Some(reason);
-                let skipped_calls = batches.by_ref().flatten().collect::<Vec<_>>();
-                self.drain_skipped_calls(
-                    skipped_calls,
-                    "Tool skipped because the agent entered a nonterminal peer wait.",
+            // Between batches: the current batch has run, so only the ones
+            // still queued behind it are skipped.
+            let stop = match batch_wait_reason {
+                Some(reason) => {
+                    outcome.wait_reason = Some(reason);
+                    Some(BatchStop::PeerWait)
+                }
+                None if batches.peek().is_some() => {
+                    let queued = queued_messages.next();
+                    (!queued.is_empty()).then_some(BatchStop::Steering(queued))
+                }
+                None => None,
+            };
+            if let Some(stop) = stop {
+                self.stop_batches(
+                    stop,
+                    Vec::new(),
+                    &mut batches,
                     sink,
                     &mut trusted_contexts,
                     &mut image_messages,
+                    &mut outcome,
                 )
                 .await?;
                 self.emit_context_updated(sink);
                 break;
-            }
-
-            if batches.peek().is_some() {
-                let queued = queued_messages.next();
-                if !queued.is_empty() {
-                    let skipped_calls = batches.by_ref().flatten().collect::<Vec<_>>();
-                    self.drain_skipped_calls(
-                        skipped_calls,
-                        "Tool skipped because a new queued user message took priority.",
-                        sink,
-                        &mut trusted_contexts,
-                        &mut image_messages,
-                    )
-                    .await?;
-                    self.apply_queued_messages(queued, sink).await?;
-                    outcome.reset_loop_guards = true;
-                    self.emit_context_updated(sink);
-                    break;
-                }
             }
         }
         // Deferred attachments land only once the turn's last tool message is
@@ -1536,7 +1529,6 @@ impl Agent {
         if deferred_images || deferred_contexts {
             self.emit_context_updated(sink);
         }
-        outcome.interrupted_mid_tools = interrupted_mid_tools;
         Ok(outcome)
     }
 
@@ -1675,26 +1667,40 @@ impl Agent {
         }
     }
 
-    /// Reports the current batch and every batch still queued behind it as
-    /// skipped, so each call gets a tool result and the history stays valid.
-    async fn skip_batch_and_rest(
+    /// Ends the batch loop early: reports `batch` and every batch still
+    /// queued behind it as skipped (so each call gets a tool result and the
+    /// history stays valid), then applies what the stop means for the turn.
+    #[allow(clippy::too_many_arguments)]
+    async fn stop_batches(
         &mut self,
+        stop: BatchStop,
         batch: Vec<ToolCall>,
         remaining: &mut impl Iterator<Item = Vec<ToolCall>>,
-        reason: &str,
         sink: &SharedSink,
         trusted_contexts: &mut Vec<String>,
         image_messages: &mut Vec<ChatCompletionRequestMessage>,
+        outcome: &mut ToolExecutionOutcome,
     ) -> Result<()> {
         let skipped_calls = batch.into_iter().chain(remaining.flatten()).collect();
         self.drain_skipped_calls(
             skipped_calls,
-            reason,
+            stop.skip_reason(),
             sink,
             trusted_contexts,
             image_messages,
         )
-        .await
+        .await?;
+        match stop {
+            BatchStop::Steering(queued) => {
+                self.apply_queued_messages(queued, sink).await?;
+                outcome.reset_loop_guards = true;
+            }
+            BatchStop::Interrupted | BatchStop::GoalInactive => {
+                outcome.interrupted_mid_tools = true;
+            }
+            BatchStop::PeerWait => {}
+        }
+        Ok(())
     }
 
     fn planning_research_action(
