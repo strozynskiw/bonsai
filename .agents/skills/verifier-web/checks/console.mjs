@@ -167,7 +167,7 @@ assert.equal(dismiss.disabled, false);
 
 function render(item) {
   const transcript = new Element('div');
-  renderTranscript(transcript, [{ ...item, key: 'one', version: 1 }], new Map());
+  renderTranscript(transcript, { items: [{ ...item, key: 'one', version: 1 }] }, new Map());
   return transcript.children[0];
 }
 const earlier = paging => render({ kind: 'earlier', paging, count: 15 });
@@ -195,7 +195,7 @@ assert.deepEqual(labels(changed.all('button')), ['Review changes']);
   const outcome = {kind:'completion',key:'result',report};
   const review = (...items) => {
     const root = new Element('div'), cache = new Map();
-    renderTranscript(root, [...items,outcome],cache);
+    renderTranscript(root, { items: [...items,outcome] },cache);
     return cache.get('result').node;
   };
   const node = review(tool);
@@ -231,7 +231,7 @@ const original = composeMessage(batch);
 const requestItem = { kind:'user', text: original, key:'request', version:0 };
 function reviewChat(items) {
   const transcript = new Element('div');
-  renderTranscript(transcript, items, new Map(), null, null, requests);
+  renderTranscript(transcript, { items }, new Map(), null, null, requests);
   return transcript;
 }
 const requestChat = reviewChat([requestItem]);
@@ -256,7 +256,8 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
   const decisions = [];
   const index = reviewRequests(batch, c => { c.resolved = !c.resolved; decisions.push(c.id); });
   const transcript = new Element('div'), cache = new Map();
-  const redraw = () => renderTranscript(transcript, [requestItem, tool, next, done], cache, null, null, index);
+  const session = { items: [requestItem, tool, next, done] };
+  const redraw = () => renderTranscript(transcript, session, cache, null, null, index);
   redraw();
   const result = cache.get('end').node;
   const [panel] = result.all('details');
@@ -308,7 +309,7 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
   assert.equal(resolve.textContent, 'Resolve');
   assert.deepEqual(decisions, []);
   resolve.click();
-  redraw();
+  assert.equal(redraw(), true, 'a local decision updates the open comparison without rebuilding the chat');
   assert.equal(resolve.textContent, 'Reopen');
   assert.equal(summary.textContent, 'Review · 1 open');
   assert.equal(reply.hidden, true);
@@ -329,15 +330,17 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
   const newer = () => panel.all('button').filter(b => b.dataset.reviewTarget === 'latest' && !b.hidden);
   assert.equal(newer().length, 0);
   const later = {...tool,key:'later'};
-  renderTranscript(transcript, [requestItem, tool, next, done, later], cache, null, null, index);
+  session.items.push(later);
+  assert.equal(redraw(), false);
   assert.deepEqual(newer().map(b => b.dataset.reviewPath), ['calc.py', 'calc.py']);
   assert.equal(panel.all('details')[1], compare);
   assert.equal(compare.open, true);
+  session.items = session.items.slice(0, -1);
   redraw();
   assert.equal(newer().length, 0, 'a refreshed transcript drops the newer-edit link');
   let removed = false;
   compare.remove = () => { removed = true; };
-  renderTranscript(transcript, [requestItem, done], cache, null, null, index);
+  renderTranscript(transcript, { items: [requestItem, done] }, cache, null, null, index);
   assert.ok(removed, 'a refreshed transcript cannot retain obsolete edits');
   assert.ok(labels(panel.all('span')).includes('No diff recorded'));
   assert.ok(!reviewChat([requestItem,done]).all('details').some(n => n.className === 'compare-edits'));

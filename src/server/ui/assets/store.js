@@ -27,6 +27,9 @@ export function emptySession(id) {
     status: '',
     /** @type {Map<string, {added: number, removed: number}>} */ files: new Map(),
     seq: 0,
+    // Text deltas only advance the last item's version. Changing an
+    // existing row in any other way invalidates the transcript as a whole.
+    historyVersion: 0,
     /** Text owned by this attempt; older pages never shift this boundary. */
     attemptItems: new Set(),
     // Index of the first durable transcript entry shown. Long sessions
@@ -90,7 +93,7 @@ export function prependTranscript(session, entries, offset) {
   const added = older.items.filter(item => !item.requestId || !session.followups.has(followupKey(item.runId, item.requestId)));
   // Only the turn spanning the page boundary can gain or lose an output link.
   const first = session.items.find(item => ['user', 'completion', 'retried'].includes(item.kind));
-  if (first?.report?.verification?.checks?.length) touch(first);
+  if (first?.report?.verification?.checks?.length) touch(session, first);
   session.items = added.concat(session.items);
   session.seq = older.seq;
   for (const [id, tool] of older.tools) if (!session.tools.has(id)) session.tools.set(id, tool);
@@ -118,7 +121,8 @@ function push(session, kind, data) {
   return item;
 }
 
-function touch(item) {
+function touch(session, item) {
+  session.historyVersion++;
   item.version += 1;
 }
 
@@ -220,7 +224,7 @@ function recordFollowup(session, message) {
         existing.images = message.images ?? [];
         if (message.state === 'queued') session.queuedFollowups.add(key);
         else session.queuedFollowups.delete(key);
-        touch(existing);
+        touch(session, existing);
       }
     }
     return;
@@ -243,7 +247,7 @@ function finishStreaming(session) {
   for (const item of session.open) {
     if (item.streaming) {
       item.streaming = false;
-      touch(item);
+      touch(session, item);
     }
   }
   session.open = [];
@@ -257,7 +261,7 @@ function settleTools(session) {
   for (const item of session.running) {
     if (item.status === 'running') {
       item.status = 'interrupted';
-      touch(item);
+      touch(session, item);
     }
   }
   session.running.clear();
@@ -276,21 +280,16 @@ export function applyEvent(session, ev) {
       finishStreaming(session);
       recordFollowup(session, ev.message);
       break;
-    case 'assistant_delta': {
-      const item = streaming(session, 'assistant');
+    case 'assistant_delta':
+    case 'reasoning_delta': {
+      const item = streaming(session, ev.kind === 'assistant_delta' ? 'assistant' : 'reasoning');
       item.text += ev.text;
-      touch(item);
+      item.version++;
       break;
     }
     case 'assistant_done':
       finishStreaming(session);
       break;
-    case 'reasoning_delta': {
-      const item = streaming(session, 'reasoning');
-      item.text += ev.text;
-      touch(item);
-      break;
-    }
     case 'attempt_started':
       finishStreaming(session);
       session.attemptItems.clear();
@@ -303,7 +302,7 @@ export function applyEvent(session, ev) {
       session.attemptItems.clear();
       if (visible) {
         const last = session.items.at(-1);
-        if (last?.kind === 'retried') { last.count += 1; touch(last); }
+        if (last?.kind === 'retried') { last.count += 1; touch(session, last); }
         else push(session, 'retried', {count:1});
       }
       break;
@@ -329,7 +328,7 @@ export function applyEvent(session, ev) {
       const output = ev.text.slice(0, OUTPUT_LIMIT);
       if (item && item.output !== output) {
         item.output = output;
-        touch(item);
+        touch(session, item);
       }
       break;
     }
@@ -347,7 +346,7 @@ export function applyEvent(session, ev) {
         item.diff = item.content.diff;
         recordFiles(session, item.diff);
       }
-      touch(item);
+      touch(session, item);
       break;
     }
     case 'inspection': {
@@ -355,7 +354,7 @@ export function applyEvent(session, ev) {
       const item = session.inspections.get(inspection?.id);
       if (item) {
         item.inspection = inspection;
-        touch(item);
+        touch(session, item);
       }
       break;
     }
@@ -414,7 +413,7 @@ export function applyEvent(session, ev) {
         session.status = '';
         for (const key of session.queuedFollowups) {
           const item = session.followups.get(key);
-          if (item?.queued === 'queued') { item.queued = 'unknown'; touch(item); }
+          if (item?.queued === 'queued') { item.queued = 'unknown'; touch(session, item); }
         }
         session.queuedFollowups.clear();
       }
@@ -424,7 +423,7 @@ export function applyEvent(session, ev) {
       const item = session.followups.get(key);
       const knownQueued = session.queuedFollowups.delete(key);
       if (item) {
-        if (item.queued !== ev.state) { item.queued = ev.state; touch(item); }
+        if (item.queued !== ev.state) { item.queued = ev.state; touch(session, item); }
       } else if (!knownQueued) {
         // Older servers omit follow-up identities on their user-message event.
         push(session, 'notice', { text: `Follow-up ${ev.state === 'delivered' ? 'delivered' : 'not delivered (run ended)'}` });
@@ -459,7 +458,7 @@ export function recordAnswer(session, requestId, text) {
   const existing = findAnswered(session, requestId);
   if (existing) {
     existing.text = text;
-    touch(existing);
+    touch(session, existing);
   } else {
     push(session, 'answered', { requestId, text });
   }

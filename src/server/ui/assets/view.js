@@ -132,30 +132,45 @@ export function completedReviewTurns(items, unique, onRequest, onIncomplete) {
   return turns;
 }
 
-/** Keeps the transcript container in sync with `items`, rebuilding only
- * items whose version changed. Returns true when it appended or replaced. */
-export function renderTranscript(container, items, cache, inspect, images, requests) {
-  if (!items.length) {
+// A snapshot, older page or discarded attempt replaces the items array.
+// Appends change the last cache entry. The reducer versions in-place changes.
+const transcriptFrames = new WeakMap();
+
+/** Returns true if only the tail needs checking for unread updates. */
+export function renderTranscript(container, session, cache, inspect, images, requests) {
+  const { items, historyVersion, pending, offset, paging } = session;
+  const tail = items.at(-1);
+  if (!tail && !offset) {
     if (!container.querySelector('.empty')) {
       container.replaceChildren(el('div', 'empty', 'No messages yet. Send one to start the run.'));
     }
     cache.clear();
     return false;
   }
+  const frame = transcriptFrames.get(items);
+  const last = cache.get(tail?.key);
+  if (last && last === frame?.last && frame.historyVersion === historyVersion &&
+      frame.pending === pending && frame.paging === paging && frame.requests === requests &&
+      (last.version === tail.version || updateItem(last.node, tail))) {
+    last.version = tail.version;
+    // Resolve and Reopen are local decisions, independent of server events.
+    for (const [item, turn] of frame.turns) cache.get(item.key).updateReview(turn);
+    return true;
+  }
   container.querySelector('.empty')?.remove();
   let focused = document.activeElement;
   const unique = uniqueReviewRequests(items, requests);
   const turns = completedReviewTurns(items, unique);
   const keep = new Set(items.map((item) => item.key));
-  items = groupReads(items);
-  for (const item of items) if (item.kind === 'reads') keep.add(item.key);
+  const rows = groupReads(items);
+  if (offset > 0) rows.unshift({ key: 'earlier', kind: 'earlier', version: `${offset}:${paging}`, count: offset, paging });
+  for (const row of rows) if (row.kind === 'reads' || row.kind === 'earlier') keep.add(row.key);
   for (const [key, entry] of cache) {
     if (!keep.has(key)) {
       entry.node.remove();
       cache.delete(key);
     }
   }
-  let changed = false;
   // Keep the actual calls cached even as a run grows, splits or joins older history.
   function place(item, parent, previous, latest, group = null) {
     let entry = cache.get(item.key);
@@ -200,7 +215,6 @@ export function renderTranscript(container, items, cache, inspect, images, reque
         if (turn) entry.updateReview = reviewResults(node, request);
         cache.set(item.key, entry);
       }
-      changed = true;
     }
     // Keep focus and the user's disclosure choice while local decisions change.
     if (turn) entry.updateReview(turn);
@@ -214,15 +228,12 @@ export function renderTranscript(container, items, cache, inspect, images, reque
     }
     if (item.kind === 'tool') entry.group = group;
     const expected = previous ? previous.nextSibling : parent.firstChild;
-    if (expected !== entry.node) {
-      parent.insertBefore(entry.node, expected);
-      changed = true;
-    }
+    if (expected !== entry.node) parent.insertBefore(entry.node, expected);
     return entry.node;
   }
   let previous = null;
-  const newestTurn = items.findLastIndex((item) => item.kind === 'user');
-  for (const [index, item] of items.entries()) {
+  const newestTurn = rows.findLastIndex((item) => item.kind === 'user');
+  for (const [index, item] of rows.entries()) {
     const updateList = item.kind === 'reads' && cache.get(item.key)?.version !== item.version;
     previous = place(item, container, previous, index >= newestTurn);
     if (updateList) {
@@ -234,7 +245,8 @@ export function renderTranscript(container, items, cache, inspect, images, reque
   if (focused && focused !== document.activeElement && focused.isConnected && document.activeElement === document.body) {
     focused.focus({preventScroll:true});
   }
-  return changed;
+  transcriptFrames.set(items, { last: cache.get(tail?.key), historyVersion, pending, paging, requests, turns });
+  return false;
 }
 
 /**

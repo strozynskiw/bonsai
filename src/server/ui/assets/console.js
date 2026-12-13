@@ -75,6 +75,7 @@ export function createConsole({
       state.cache.clear();
       state.resetTranscript = false;
     }
+    let tailOnly = false;
     if (queued && !s.items.length) {
       const key = JSON.stringify([queued.queue_id, queued.text, queued.goal]);
       if (key !== state.queuePreviewKey) {
@@ -87,10 +88,7 @@ export function createConsole({
       }
     } else if (s) {
       state.queuePreviewKey = '';
-      const earlier = s.offset > 0
-        ? [{ key: 'earlier', kind: 'earlier', version: `${s.offset}:${s.paging}`, count: s.offset, paging: s.paging }]
-        : [];
-      renderTranscript(dom.transcript, earlier.length ? [...earlier, ...s.items] : s.items, state.cache,
+      tailOnly = renderTranscript(dom.transcript, s, state.cache,
         (id) => state.api.inspection(s.id, id), (node, images) => transcriptImages.mount(node, s.id, images), requests);
       if (state.toolDisclosures) {
         const saved = state.toolDisclosures;
@@ -104,7 +102,7 @@ export function createConsole({
     }
     const pending = s?.pending ?? [];
     renderRecovery(s);
-    const unread = state.updates.observe(s?.items ?? [], pending, state.followTail);
+    const unread = state.updates.observe(s?.items ?? [], pending, state.followTail, tailOnly);
     dom.jumpLatest.hidden = !s || state.followTail;
     dom.jumpLatest.textContent = unread ? `${unread} new · Jump to latest ↓` : 'Jump to latest ↓';
     dom.jumpLatest.setAttribute('aria-label', unread

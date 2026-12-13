@@ -47,34 +47,31 @@ export class ConversationUpdates {
   #unread = new Set();
 
   reset(items = [], pending = []) {
-    this.#seen = conversationVersions(items, pending);
-    this.#unread.clear();
+    this.observe(items, pending, true);
   }
 
   /** Paging older history is not a new update. Preserve any unread live work. */
   remember(items) {
-    for (const item of items) this.#seen.set(`item:${item.key}`, item.version);
+    for (const item of items) this.#seen.set(item.key, item.report ?? item.version);
   }
 
-  observe(items, pending, following) {
-    const next = conversationVersions(items, pending);
+  observe(items, pending, following, tailOnly = false) {
+    const next = tailOnly ? this.#seen : new Map();
     if (following) this.#unread.clear();
-    else {
-      for (const [key, version] of next) {
-        if (!this.#seen.has(key) || this.#seen.get(key) !== version) this.#unread.add(key);
-      }
+    const track = (key, version) => {
+      if (!following && this.#seen.get(key) !== version) this.#unread.add(key);
+      next.set(key, version);
+    };
+    // Paging can reveal an output link on an unchanged completion report.
+    for (const item of tailOnly ? items.slice(-1) : items) track(item.key, item.report ?? item.version);
+    if (!tailOnly) {
+      for (const prompt of pending) track(`prompt:${prompt.request_id}`, 0);
+      // Discarded attempts and answered prompts must not leave phantom updates.
+      for (const key of this.#unread) if (!next.has(key)) this.#unread.delete(key);
     }
-    // Discarded attempts and answered prompts must not leave phantom updates.
-    for (const key of this.#unread) if (!next.has(key)) this.#unread.delete(key);
     this.#seen = next;
     return this.#unread.size;
   }
-}
-
-function conversationVersions(items, pending) {
-  const versions = new Map(items.map((item) => [`item:${item.key}`, item.version]));
-  for (const prompt of pending) versions.set(`prompt:${prompt.request_id}`, 0);
-  return versions;
 }
 
 /** Keep unsent chat content in memory. Only session IDs leave the composer. */

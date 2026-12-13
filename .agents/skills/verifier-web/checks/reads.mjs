@@ -9,6 +9,7 @@ class Element {
   children = [];
   dataset = {};
   classList = { toggle() {} };
+  setAttribute(name, value) { this[name] = value; }
   get firstChild() { return this.children[0] ?? null; }
   get nextSibling() {
     const siblings = this.parentElement.children;
@@ -33,7 +34,8 @@ class Element {
   replaceWith(node) { this.parentElement.insertBefore(node, this); this.remove(); }
   replaceChildren(...nodes) { for (const child of [...this.children]) child.remove(); this.append(...nodes); }
   querySelector(selector) {
-    return this.children.find(n => selector === '.' + n.className || selector === ':scope > ' + n.tag) ?? null;
+    return this.children.find(n => selector === '.' + n.className || selector === ':scope > ' + n.tag ||
+      selector === ':scope > .body' && n.className?.split(' ').includes('body')) ?? null;
   }
   querySelectorAll() { return []; }
 }
@@ -43,7 +45,7 @@ globalThis.document = {
   body: new Element('body'),
 };
 const cache = new Map(), transcript = document.body;
-const render = items => renderTranscript(transcript, items, cache);
+const render = items => renderTranscript(transcript, { items }, cache);
 const read = key => ({key, id:key, kind:'tool', name:'read', args:JSON.stringify({path:key}),
   status:'succeeded', version:1, timing:{started_at_ms:42}, output:'<script>inert</script>'});
 const first = read('a'), second = read('b');
@@ -112,3 +114,65 @@ render([first, second, interrupted, glob]);
 assert.equal(transcript.children.length, 3);
 assert.equal(document.activeElement, cache.get('c').node.firstChild);
 assert.equal(document.activeElement.children.at(-1).textContent, 'Interrupted · Untrusted');
+
+// Replay a long session through the reducer, renderer and unread counter.
+// Count history accesses, not milliseconds, so slower CI machines can run it.
+const { emptySession, applySnapshot, applyEvent, prependTranscript, recordAnswer } = await import(`${dir}/store.js`);
+const { ConversationUpdates } = await import(`${dir}/chat.js`);
+{
+  const page = applySnapshot(emptySession(1), {offset:2, transcript:[]});
+  const list = new Element('div');
+  renderTranscript(list, page, new Map());
+  assert.equal(list.firstChild.textContent, 'Show earlier messages (2 more)', 'a page without displayable rows still offers history');
+}
+const history = Array.from({length: 10_000}, (_, i) => ({ type:'user_message', data:{text:'message ' + i} }));
+const session = applySnapshot(emptySession(2), { transcript:history, offset:1, state:'running' });
+const rows = new Element('div');
+const entries = new Map(), updates = new ConversationUpdates();
+const paint = (following = false) => {
+  const tailOnly = renderTranscript(rows, session, entries);
+  return updates.observe(session.items, session.pending, following, tailOnly);
+};
+const delta = text => applyEvent(session, {kind:'reasoning_delta', text});
+const firstMessage = session.items[0];
+let visits = 0;
+Object.defineProperty(session.items, 0, {get() { visits++; return firstMessage; }});
+assert.equal(paint(true), 0);
+assert.equal(rows.firstChild.textContent, 'Show earlier messages (1 more)');
+delta('start');
+assert.equal(paint(), 1);
+const thought = rows.children.at(-1);
+thought.open = true;
+visits = 0;
+for (let i = 0; i < 50; i++) {
+  delta('.');
+  assert.equal(paint(), 1);
+}
+assert.equal(visits, 0, 'streaming must not walk earlier history');
+assert.equal(rows.children.at(-1), thought);
+assert.equal(thought.open, true);
+assert.equal(thought.children[1].textContent, 'start' + '.'.repeat(50));
+assert.equal(paint(true), 0);
+assert.equal(paint(), 0, 'leaving the live edge cannot count previously read text');
+applyEvent(session, {kind:'interaction',request:{request_id:4}});
+delta(' more');
+assert.equal(paint(), 2, 'a simultaneous approval is a separate update');
+recordAnswer(session, 4, 'Allowed');
+assert.equal(paint(), 2, 'the answer replaces the pending prompt');
+delta('again');
+assert.equal(paint(true), 0);
+recordAnswer(session, 4, 'Allowed once');
+delta('!');
+assert.equal(paint(), 2, 'a non-tail change in the same frame is visible');
+assert.equal(rows.children.at(-2).textContent, 'Allowed once');
+session.paging = 'loading';
+assert.equal(paint(), 2);
+assert.equal(rows.firstChild.textContent, 'Loading…');
+session.paging = '';
+updates.remember(prependTranscript(session, [{type:'user_message',data:{text:'first'}}], 0));
+assert.equal(paint(), 2);
+assert.equal(rows.firstChild.children[1].textContent, 'first');
+applyEvent(session, {kind:'attempt_discarded'});
+assert.equal(paint(), 2, 'discard both streams and count the retry once');
+assert.equal(rows.children.at(-1).textContent, 'Retried');
+assert.equal(rows.children.includes(thought), false);

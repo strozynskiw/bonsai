@@ -5,6 +5,7 @@ const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/
 const { emptySession, applySnapshot, prependTranscript, applyEvent } = await import(`${dir}/store.js`);
 
 const user = (text) => ({ type: 'user_message', data: { text } });
+const { ConversationUpdates } = await import(`${dir}/chat.js`);
 
 // Loading a command from a prior page must refresh its cached result card.
 {
@@ -15,11 +16,14 @@ const user = (text) => ({ type: 'user_message', data: { text } });
   const session = applySnapshot(emptySession(8), {state:'idle',offset:2,total:3,
     transcript:[{type:'completion_report', data:report}]});
   const completion = session.items[0], before = completion.version;
+  const updates = new ConversationUpdates();
+  updates.reset(session.items);
   assert.equal(reportVerification(report, session.items).checks[0].target, null);
-  prependTranscript(session, [user('test'), {type:'tool_activity',data:{
+  updates.remember(prependTranscript(session, [user('test'), {type:'tool_activity',data:{
     id:'call',name:'bash',arguments:'{"command":"cargo test"}',status:'succeeded',
     tool_result:{content:{type:'command',stdout:'passed',exit_code:0}},
-  }}], 0);
+  }}], 0));
+  assert.equal(updates.observe(session.items, [], false), 0, 'revealing a log is not a new message');
   assert.notEqual(completion.version, before);
   assert.equal(reportVerification(report, session.items).checks[0].target,session.items[1].key);
 }
@@ -44,7 +48,6 @@ assert.equal(new Set(tail.items.map((i) => i.key)).size, 5);
 assert.equal(applySnapshot(emptySession(8), { transcript: [user('only')] }).offset, 0);
 
 const { conversationHistory } = await import(`${dir}/console.js`);
-const { ConversationUpdates } = await import(`${dir}/chat.js`);
 let resized;
 globalThis.ResizeObserver = class {
   constructor(callback) { resized = callback; }
