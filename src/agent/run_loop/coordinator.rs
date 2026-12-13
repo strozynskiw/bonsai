@@ -462,8 +462,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
                     response.tool_calls,
                     "Tool skipped because a new queued user message took priority.",
                     &self.sink,
-                    &mut Vec::new(),
-                    &mut Vec::new(),
+                    &mut DeferredTurnMessages::default(),
                 )
                 .await?;
             self.agent.apply_queued_messages(queued, &self.sink).await?;

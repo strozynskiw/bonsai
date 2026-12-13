@@ -161,12 +161,21 @@ struct QueuedMessageState<'state, 'receiver> {
     cancelled_ids: &'state mut HashSet<u64>,
 }
 
+/// Messages a turn's tool results produce that must wait until the turn's last
+/// tool message is in history: anything between two tool results breaks the
+/// assistant `tool_calls` ↔ tool-message run every provider requires.
+#[derive(Debug, Default)]
+struct DeferredTurnMessages {
+    /// Harness-trusted context notes.
+    trusted: Vec<String>,
+    /// Image attachments, see [`Agent::apply_tool_result`].
+    images: Vec<ChatCompletionRequestMessage>,
+    /// Scoped steering files that came into scope during the turn.
+    scoped: Vec<String>,
+}
+
 struct ToolResultBatchContext<'state, 'group> {
-    trusted_contexts: &'state mut Vec<String>,
-    /// Image attachments produced by this batch's tool results, held back until
-    /// the turn's last tool message has been pushed — see
-    /// [`Agent::apply_tool_result`].
-    image_messages: &'state mut Vec<ChatCompletionRequestMessage>,
+    deferred: &'state mut DeferredTurnMessages,
     successful_rust_edits: &'state mut Vec<PathBuf>,
     launch_group_id: Option<&'group str>,
 }
@@ -709,8 +718,7 @@ impl Agent {
         skipped_calls: Vec<ToolCall>,
         reason: &str,
         sink: &SharedSink,
-        trusted_contexts: &mut Vec<String>,
-        image_messages: &mut Vec<ChatCompletionRequestMessage>,
+        deferred: &mut DeferredTurnMessages,
     ) -> Result<()> {
         for call in &skipped_calls {
             sink.tool_started(&call.id, &call.name, &call.arguments);
@@ -724,8 +732,7 @@ impl Agent {
                 status,
                 sink,
                 ToolResultBatchContext {
-                    trusted_contexts,
-                    image_messages,
+                    deferred,
                     successful_rust_edits: &mut skipped_rust_edits,
                     launch_group_id: None,
                 },
@@ -766,23 +773,9 @@ impl Agent {
         let (planned_batches, inspection_turn_index) =
             self.plan_tool_batches(tool_calls, tool_registry);
         let mut batches = planned_batches.into_iter().peekable();
-        let mut trusted_contexts = Vec::new();
-        let mut image_messages: Vec<ChatCompletionRequestMessage> = Vec::new();
-        let mut scoped_contexts = Vec::new();
+        let mut deferred = DeferredTurnMessages::default();
         let mut changed_scoped_steering = HashSet::new();
-        let launch_group_id = tool_calls
-            .iter()
-            .any(|tool_call| {
-                tool_registry.get(&tool_call.name).is_some_and(|tool| {
-                    tool.effect_policy() == crate::tool::ToolEffectPolicy::Delegated
-                })
-            })
-            .then(|| {
-                let id = format!("group-{}", self.next_subagent_launch_group_id);
-                self.next_subagent_launch_group_id =
-                    self.next_subagent_launch_group_id.saturating_add(1);
-                id
-            });
+        let launch_group_id = self.next_launch_group_id(tool_calls, tool_registry);
         while let Some(batch) = batches.next() {
             let baselines = match self
                 .preflight_batch(
@@ -790,7 +783,7 @@ impl Agent {
                     tool_registry,
                     &mut tool_rejections,
                     &mut changed_scoped_steering,
-                    &mut scoped_contexts,
+                    &mut deferred.scoped,
                     &mut queued_messages,
                     &cancellation_token,
                 )
@@ -798,102 +791,22 @@ impl Agent {
             {
                 Ok(baselines) => baselines,
                 Err(stop) => {
-                    self.stop_batches(
-                        stop,
-                        batch,
-                        &mut batches,
-                        sink,
-                        &mut trusted_contexts,
-                        &mut image_messages,
-                        &mut outcome,
-                    )
-                    .await?;
+                    self.stop_batches(stop, batch, &mut batches, sink, &mut deferred, &mut outcome)
+                        .await?;
                     break;
                 }
             };
-            // A batch made only of delegations is child work, not a tool
-            // process: the parent is waiting on agents that are themselves
-            // spending tokens, so the interval counts as active compute and is
-            // attributed to the child lane.
-            let delegated_only = !batch.is_empty()
-                && batch
-                    .iter()
-                    .all(|call| tools::is_delegation_call(tool_registry, call));
-            let batch_owner = batch
-                .iter()
-                .map(|tool_call| tool_call.name.as_str())
-                .collect::<Vec<_>>()
-                .join("+");
-            let batch_span = self.timing.begin(
-                if delegated_only {
-                    crate::timing::TimingCategory::ChildActive
-                } else {
-                    crate::timing::TimingCategory::ToolActive
-                },
-                if delegated_only {
-                    crate::timing::TimingLane::Child
-                } else {
-                    crate::timing::TimingLane::Parent
-                },
-                Some(&batch_owner),
-                None,
-            );
-            let batch_width = batch.len();
-            let batch_started = std::time::Instant::now();
-            let remaining_billed_tokens = self.budget.max_session_billed_tokens.and_then(|limit| {
-                self.usage
-                    .exact_session_billed_tokens()
-                    .map(|used| limit.saturating_sub(used))
-            });
-            let results = if outcome.interrupted_mid_tools {
-                interrupted_tool_results(batch)
-            } else {
-                self.run_tool_batch(
+            let results = self
+                .run_timed_batch(
                     batch,
-                    &ToolCallEnv {
-                        background_wakes: self.background_wakes.clone(),
-                        tool_registry: tool_registry.clone(),
-                        tool_rejections: tool_rejections.clone(),
-                        sink: sink.clone(),
-                        cancellation_token: cancellation_token.clone(),
-                        hooks: self.hooks.clone(),
-                        tool_origin: self.tool_origin.clone(),
-                        max_tool_duration: self.budget.max_tool_duration,
-                        remaining_billed_tokens,
-                        timing: self.timing.clone(),
-                    },
+                    tool_registry,
+                    &tool_rejections,
+                    sink,
+                    &cancellation_token,
+                    inspection_turn_index,
                     &mut outcome.interrupted_mid_tools,
                 )
-                .await
-            };
-
-            if let Some(diagnostics) = inspection_turn_index
-                .and_then(|index| self.usage.usage_turns.get_mut(index))
-                .and_then(|turn| turn.inspection_batch.as_mut())
-            {
-                diagnostics.actual_widths.push(
-                    results
-                        .iter()
-                        .filter(|(_, _, status)| {
-                            matches!(
-                                status,
-                                crate::output::ToolExecutionStatus::Succeeded
-                                    | crate::output::ToolExecutionStatus::Failed
-                                    | crate::output::ToolExecutionStatus::Started
-                            )
-                        })
-                        .count(),
-                );
-            }
-            self.timing.end(batch_span);
-            tracing::debug!(
-                target: "bonsai::batching",
-                width = batch_width,
-                elapsed_ms = batch_started.elapsed().as_millis() as u64,
-                interrupted = outcome.interrupted_mid_tools,
-                "executed tool-call batch",
-            );
-
+                .await;
             let batch_wait_reason = self
                 .apply_batch_results(
                     results,
@@ -901,8 +814,7 @@ impl Agent {
                     tool_registry,
                     &launch_group_id,
                     sink,
-                    &mut trusted_contexts,
-                    &mut image_messages,
+                    &mut deferred,
                     &mut outcome,
                 )
                 .await?;
@@ -926,8 +838,7 @@ impl Agent {
                     Vec::new(),
                     &mut batches,
                     sink,
-                    &mut trusted_contexts,
-                    &mut image_messages,
+                    &mut deferred,
                     &mut outcome,
                 )
                 .await?;
@@ -935,27 +846,148 @@ impl Agent {
                 break;
             }
         }
-        // Deferred attachments land only once the turn's last tool message is
-        // in history: an image message between two tool results breaks the
-        // assistant `tool_calls` ↔ tool-message run every provider requires.
-        // Trusted-context notes are deferred for the same reason.
-        let deferred_images = !image_messages.is_empty();
-        for message in image_messages {
+        self.flush_deferred_turn_messages(deferred, sink);
+        Ok(outcome)
+    }
+
+    /// A fresh launch-group id when the turn delegates to subagents, so the
+    /// children started together can be shown and awaited as one group.
+    fn next_launch_group_id(
+        &mut self,
+        tool_calls: &[ToolCall],
+        tool_registry: &ToolRegistry,
+    ) -> Option<String> {
+        let delegates = tool_calls.iter().any(|tool_call| {
+            tool_registry.get(&tool_call.name).is_some_and(|tool| {
+                tool.effect_policy() == crate::tool::ToolEffectPolicy::Delegated
+            })
+        });
+        delegates.then(|| {
+            let id = format!("group-{}", self.next_subagent_launch_group_id);
+            self.next_subagent_launch_group_id =
+                self.next_subagent_launch_group_id.saturating_add(1);
+            id
+        })
+    }
+
+    /// Run one preflighted batch inside its timing span and record the
+    /// batch's actual width for inspection diagnostics. Once the turn has been
+    /// interrupted, later batches are answered with interrupted results.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_timed_batch(
+        &mut self,
+        batch: Vec<ToolCall>,
+        tool_registry: &Arc<ToolRegistry>,
+        tool_rejections: &ToolRejections,
+        sink: &SharedSink,
+        cancellation_token: &CancellationToken,
+        inspection_turn_index: Option<usize>,
+        interrupted_mid_tools: &mut bool,
+    ) -> Vec<(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)> {
+        // A batch made only of delegations is child work, not a tool
+        // process: the parent is waiting on agents that are themselves
+        // spending tokens, so the interval counts as active compute and is
+        // attributed to the child lane.
+        let delegated_only = !batch.is_empty()
+            && batch
+                .iter()
+                .all(|call| tools::is_delegation_call(tool_registry, call));
+        let batch_owner = batch
+            .iter()
+            .map(|tool_call| tool_call.name.as_str())
+            .collect::<Vec<_>>()
+            .join("+");
+        let (category, lane) = if delegated_only {
+            (
+                crate::timing::TimingCategory::ChildActive,
+                crate::timing::TimingLane::Child,
+            )
+        } else {
+            (
+                crate::timing::TimingCategory::ToolActive,
+                crate::timing::TimingLane::Parent,
+            )
+        };
+        let batch_span = self.timing.begin(category, lane, Some(&batch_owner), None);
+        let batch_width = batch.len();
+        let batch_started = std::time::Instant::now();
+        let remaining_billed_tokens = self.budget.max_session_billed_tokens.and_then(|limit| {
+            self.usage
+                .exact_session_billed_tokens()
+                .map(|used| limit.saturating_sub(used))
+        });
+        let results = if *interrupted_mid_tools {
+            interrupted_tool_results(batch)
+        } else {
+            self.run_tool_batch(
+                batch,
+                &ToolCallEnv {
+                    background_wakes: self.background_wakes.clone(),
+                    tool_registry: tool_registry.clone(),
+                    tool_rejections: tool_rejections.clone(),
+                    sink: sink.clone(),
+                    cancellation_token: cancellation_token.clone(),
+                    hooks: self.hooks.clone(),
+                    tool_origin: self.tool_origin.clone(),
+                    max_tool_duration: self.budget.max_tool_duration,
+                    remaining_billed_tokens,
+                    timing: self.timing.clone(),
+                },
+                interrupted_mid_tools,
+            )
+            .await
+        };
+
+        if let Some(diagnostics) = inspection_turn_index
+            .and_then(|index| self.usage.usage_turns.get_mut(index))
+            .and_then(|turn| turn.inspection_batch.as_mut())
+        {
+            diagnostics.actual_widths.push(
+                results
+                    .iter()
+                    .filter(|(_, _, status)| {
+                        matches!(
+                            status,
+                            crate::output::ToolExecutionStatus::Succeeded
+                                | crate::output::ToolExecutionStatus::Failed
+                                | crate::output::ToolExecutionStatus::Started
+                        )
+                    })
+                    .count(),
+            );
+        }
+        self.timing.end(batch_span);
+        tracing::debug!(
+            target: "bonsai::batching",
+            width = batch_width,
+            elapsed_ms = batch_started.elapsed().as_millis() as u64,
+            interrupted = *interrupted_mid_tools,
+            "executed tool-call batch",
+        );
+        results
+    }
+
+    /// Push the turn's deferred attachments and context notes once its last
+    /// tool message is in history, then emit one context update if any landed.
+    fn flush_deferred_turn_messages(&mut self, deferred: DeferredTurnMessages, sink: &SharedSink) {
+        let DeferredTurnMessages {
+            trusted,
+            images,
+            scoped,
+        } = deferred;
+        let landed = !images.is_empty() || !trusted.is_empty() || !scoped.is_empty();
+        for message in images {
             self.push_message(message);
         }
-        let deferred_contexts = !trusted_contexts.is_empty() || !scoped_contexts.is_empty();
-        if deferred_contexts {
-            for content in trusted_contexts {
-                self.push_message(trusted_context_message(&content));
-            }
-            for content in scoped_contexts {
-                self.push_message(scoped_steering_message(&content));
-            }
+        for content in trusted {
+            self.push_message(trusted_context_message(&content));
         }
-        if deferred_images || deferred_contexts {
+        for content in scoped {
+            self.push_message(scoped_steering_message(&content));
+        }
+        if landed {
             self.emit_context_updated(sink);
         }
-        Ok(outcome)
     }
 
     /// Everything that must happen before a batch may run: the goal check,
@@ -1132,8 +1164,7 @@ impl Agent {
         tool_registry: &ToolRegistry,
         launch_group_id: &Option<String>,
         sink: &SharedSink,
-        trusted_contexts: &mut Vec<String>,
-        image_messages: &mut Vec<ChatCompletionRequestMessage>,
+        deferred: &mut DeferredTurnMessages,
         outcome: &mut ToolExecutionOutcome,
     ) -> Result<Option<WaitReason>> {
         // A write-capable delegated agent reports an unscoped capability.
@@ -1210,8 +1241,7 @@ impl Agent {
                 status,
                 sink,
                 ToolResultBatchContext {
-                    trusted_contexts,
-                    image_messages,
+                    deferred,
                     successful_rust_edits: &mut successful_rust_edits,
                     launch_group_id: launch_group_id.as_deref(),
                 },
@@ -1392,26 +1422,18 @@ impl Agent {
     /// Ends the batch loop early: reports `batch` and every batch still
     /// queued behind it as skipped (so each call gets a tool result and the
     /// history stays valid), then applies what the stop means for the turn.
-    #[allow(clippy::too_many_arguments)]
     async fn stop_batches(
         &mut self,
         stop: BatchStop,
         batch: Vec<ToolCall>,
         remaining: &mut impl Iterator<Item = Vec<ToolCall>>,
         sink: &SharedSink,
-        trusted_contexts: &mut Vec<String>,
-        image_messages: &mut Vec<ChatCompletionRequestMessage>,
+        deferred: &mut DeferredTurnMessages,
         outcome: &mut ToolExecutionOutcome,
     ) -> Result<()> {
         let skipped_calls = batch.into_iter().chain(remaining.flatten()).collect();
-        self.drain_skipped_calls(
-            skipped_calls,
-            stop.skip_reason(),
-            sink,
-            trusted_contexts,
-            image_messages,
-        )
-        .await?;
+        self.drain_skipped_calls(skipped_calls, stop.skip_reason(), sink, deferred)
+            .await?;
         match stop {
             BatchStop::Steering(queued) => {
                 self.apply_queued_messages(queued, sink).await?;

@@ -135,7 +135,7 @@ impl Agent {
             )
             && let ToolOutput::TrustedContext { content, .. } = &result
         {
-            batch.trusted_contexts.push(content.clone());
+            batch.deferred.trusted.push(content.clone());
             // Record a model-invoked skill load so the skills manager can mark it.
             if tool_call.name == "skill"
                 && let Ok(args) = serde_json::from_str::<serde_json::Value>(&tool_call.arguments)
@@ -372,7 +372,8 @@ impl Agent {
             // flush puts it after every tool result of the turn: without it two
             // images read in one batch are indistinguishable.
             batch
-                .image_messages
+                .deferred
+                .images
                 .push(image_user_message(&mime_type, &base64_data, &description));
         }
         Ok(())
