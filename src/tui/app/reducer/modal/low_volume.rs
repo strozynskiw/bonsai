@@ -3,7 +3,7 @@ use crate::tui::event::{
     SandboxAction, ThemePickerAction,
 };
 
-use super::super::super::{AppState, move_index};
+use super::super::super::{AppState, move_index, step_cursor};
 use super::{ActionResult, move_mode_cursor};
 
 pub(super) fn handle(app: &mut AppState, action: ModalAction) -> ActionResult {
@@ -13,13 +13,9 @@ pub(super) fn handle(app: &mut AppState, action: ModalAction) -> ActionResult {
                 rows,
                 cursor,
             })) = &mut app.modal
+                && step_cursor(cursor, delta, rows.len())
             {
-                let max = rows.len().saturating_sub(1);
-                let next = move_index(*cursor, delta, max);
-                if next != *cursor {
-                    *cursor = next;
-                    app.modal_ui.modal_scroll = 0;
-                }
+                app.modal_ui.modal_scroll = 0;
             }
         }
         ModalAction::McpServers(
@@ -59,8 +55,7 @@ pub(super) fn handle(app: &mut AppState, action: ModalAction) -> ActionResult {
                 ..
             })) = &mut app.modal
             {
-                let max = rows.len().saturating_sub(1);
-                *cursor = move_index(*cursor, delta, max);
+                step_cursor(cursor, delta, rows.len());
             }
         }
         ModalAction::BusyCommand(BusyCommandModalAction::Submit) => {

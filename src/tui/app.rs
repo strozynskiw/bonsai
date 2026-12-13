@@ -348,6 +348,16 @@ pub struct AppState {
     pub(crate) path_search: Option<crate::tui::path_search::PathSearch>,
 }
 
+/// Moves a list cursor by `delta` rows within a list of `len` rows (the
+/// `i16::MIN`/`i16::MAX` sentinels jump to the ends). Returns whether the
+/// cursor changed, so callers can reset scroll only on a real move.
+fn step_cursor(cursor: &mut usize, delta: i16, len: usize) -> bool {
+    let next = move_index(*cursor, delta, len.saturating_sub(1));
+    let moved = next != *cursor;
+    *cursor = next;
+    moved
+}
+
 fn move_index(current: usize, delta: i16, max: usize) -> usize {
     if delta == i16::MIN {
         0

@@ -1,6 +1,6 @@
 use crate::tui::event::{AppAction, ModalKind};
 
-use super::super::{AppState, ModelPickerPane, move_index};
+use super::super::{AppState, ModelPickerPane, move_index, step_cursor};
 use super::ActionResult;
 
 pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
@@ -128,8 +128,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 cursor,
             })) = &mut app.modal
             {
-                let max = crate::agent::ReviewScope::all().len().saturating_sub(1);
-                *cursor = move_index(*cursor, delta, max);
+                step_cursor(cursor, delta, crate::agent::ReviewScope::all().len());
             }
         }
         AppAction::ReviewScopePickerSubmit => {
@@ -336,8 +335,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 cursor,
             })) = &mut app.modal
             {
-                let max = sessions.len().saturating_sub(1);
-                *cursor = move_index(*cursor, delta, max);
+                step_cursor(cursor, delta, sessions.len());
             }
         }
         AppAction::SessionPickerSubmit | AppAction::SessionPickerDeleteSelected => {
@@ -525,8 +523,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 cursor,
             })) = &mut app.modal
             {
-                let max = rows.len().saturating_sub(1);
-                *cursor = move_index(*cursor, delta, max);
+                step_cursor(cursor, delta, rows.len());
             }
         }
         AppAction::ProviderManager(crate::tui::event::ProviderManagerAction::Move(delta)) => {
@@ -701,8 +698,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 cursor,
             })) = &mut app.modal
             {
-                let max = rows.len().saturating_sub(1);
-                *cursor = move_index(*cursor, delta, max);
+                step_cursor(cursor, delta, rows.len());
                 // Changing selection resets the detail pane to the top.
                 app.modal_ui.modal_scroll = 0;
             }

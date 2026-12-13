@@ -4,34 +4,40 @@ mod low_volume;
 mod mode_picker_seeding;
 use mode_picker_seeding::seed_mode_picker_rows;
 
-use super::super::{AppState, ModalReturn, ModelPickerPane, move_index};
+use super::super::{AppState, ModalReturn, ModelPickerPane, move_index, step_cursor};
 use super::ActionResult;
 
-/// Preserve a modal list's selection across a refresh: if the previously
-/// selected item id still exists keep the cursor on it, otherwise clamp the old
-/// cursor to the new bounds. The scroll reset stays at each call site because it
-/// differs per list (the peer list intentionally has none).
-fn reconcile_cursor<T, Id: PartialEq>(
-    items: &[T],
-    previous_cursor: usize,
-    previous_id: Option<Id>,
+/// Replace a modal list's rows while preserving its selection: if the
+/// previously selected id still exists the cursor follows it, otherwise the old
+/// cursor is clamped to the new bounds. Returns `true` when the selected row
+/// changed position or the list emptied; the scroll reset on that stays with
+/// the caller because it differs per list (the peer list intentionally has
+/// none).
+fn replace_keeping_selection<T, Id: PartialEq + Clone>(
+    items: &mut Vec<T>,
+    cursor: &mut usize,
+    fresh: Vec<T>,
     id_of: impl Fn(&T) -> &Id,
-) -> usize {
-    let max = items.len().saturating_sub(1);
-    previous_id
+) -> bool {
+    let previous_cursor = *cursor;
+    let previous_id = items.get(previous_cursor).map(|item| id_of(item).clone());
+    *items = fresh;
+    *cursor = previous_id
         .and_then(|id| items.iter().position(|item| *id_of(item) == id))
-        .unwrap_or_else(|| previous_cursor.min(max))
+        .unwrap_or_else(|| previous_cursor.min(items.len().saturating_sub(1)));
+    items.is_empty() || previous_cursor != *cursor
 }
 
 pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
     match action {
         AppAction::Modal(action) => return low_volume::handle(app, action),
         AppAction::OpenTaskList => {
+            // Reopening replaces whatever modal is up, so it can be taken.
             let (tasks, cursor) =
                 if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::TaskList {
                     tasks,
                     cursor,
-                })) = app.modal.clone()
+                })) = app.modal.take()
                 {
                     let max = tasks.len().saturating_sub(1);
                     (tasks, cursor.min(max))
@@ -49,15 +55,9 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 tasks: current_tasks,
                 cursor,
             })) = &mut app.modal
+                && replace_keeping_selection(current_tasks, cursor, tasks, |task| &task.id)
             {
-                let previous_id = current_tasks.get(*cursor).map(|task| task.id.clone());
-                let previous_cursor = *cursor;
-                *current_tasks = tasks;
-                *cursor =
-                    reconcile_cursor(current_tasks, previous_cursor, previous_id, |task| &task.id);
-                if current_tasks.is_empty() || previous_cursor != *cursor {
-                    app.modal_ui.modal_scroll = 0;
-                }
+                app.modal_ui.modal_scroll = 0;
             }
         }
         AppAction::TaskListMove(delta) => {
@@ -65,13 +65,9 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 tasks,
                 cursor,
             })) = &mut app.modal
+                && step_cursor(cursor, delta, tasks.len())
             {
-                let max = tasks.len().saturating_sub(1);
-                let next = move_index(*cursor, delta, max);
-                if next != *cursor {
-                    *cursor = next;
-                    app.modal_ui.modal_scroll = 0;
-                }
+                app.modal_ui.modal_scroll = 0;
             }
         }
         AppAction::TaskListDeleteSelected => {
@@ -104,11 +100,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             })) = &mut app.modal
             {
                 // Preserve the selected peer across refreshes by session id.
-                let previous_id = current_peers.get(*cursor).map(|peer| peer.id);
-                let previous_cursor = *cursor;
-                *current_peers = peers;
-                *cursor =
-                    reconcile_cursor(current_peers, previous_cursor, previous_id, |peer| &peer.id);
+                replace_keeping_selection(current_peers, cursor, peers, |peer| &peer.id);
             }
         }
         AppAction::PeerListMove(delta) => {
@@ -117,8 +109,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 cursor,
             })) = &mut app.modal
             {
-                let max = peers.len().saturating_sub(1);
-                *cursor = move_index(*cursor, delta, max);
+                step_cursor(cursor, delta, peers.len());
             }
         }
         AppAction::DoctorMove(delta) => {
@@ -127,8 +118,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 cursor,
             })) = &mut app.modal
             {
-                let max = report.checks.len().saturating_sub(1);
-                *cursor = move_index(*cursor, delta, max);
+                step_cursor(cursor, delta, report.checks.len());
             }
         }
         AppAction::OpenUsageDashboard { dashboard } => {
@@ -177,13 +167,9 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 cursor,
                 ..
             })) = &mut app.modal
+                && step_cursor(cursor, delta, sources.len())
             {
-                let max = sources.len().saturating_sub(1);
-                let next = move_index(*cursor, delta, max);
-                if next != *cursor {
-                    *cursor = next;
-                    app.modal_ui.modal_scroll = 0;
-                }
+                app.modal_ui.modal_scroll = 0;
             }
         }
         AppAction::RefreshClose => {
@@ -221,7 +207,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                     subtasks,
                     cursor,
                     pane,
-                })) = app.modal.clone()
+                })) = app.modal.take()
                 {
                     let max = subtasks.len().saturating_sub(1);
                     (subtasks, cursor.min(max), pane)
@@ -244,14 +230,9 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 cursor,
                 ..
             })) = &mut app.modal
+                && replace_keeping_selection(current, cursor, subtasks, |sub| &sub.id)
             {
-                let previous_id = current.get(*cursor).map(|sub| sub.id.clone());
-                let previous_cursor = *cursor;
-                *current = subtasks;
-                *cursor = reconcile_cursor(current, previous_cursor, previous_id, |sub| &sub.id);
-                if current.is_empty() || previous_cursor != *cursor {
-                    app.modal_ui.modal_scroll = 0;
-                }
+                app.modal_ui.modal_scroll = 0;
             }
         }
         AppAction::SubtaskListMove(delta) => {
@@ -262,10 +243,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             })) = &mut app.modal
             {
                 *pane = SubtaskListPane::List;
-                let max = subtasks.len().saturating_sub(1);
-                let next = move_index(*cursor, delta, max);
-                if next != *cursor {
-                    *cursor = next;
+                if step_cursor(cursor, delta, subtasks.len()) {
                     app.modal_ui.modal_scroll = 0;
                 }
             }
@@ -303,13 +281,9 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 report,
                 cursor,
             })) = &mut app.modal
+                && step_cursor(cursor, delta, report.episodes.len())
             {
-                let max = report.episodes.len().saturating_sub(1);
-                let next = move_index(*cursor, delta, max);
-                if next != *cursor {
-                    *cursor = next;
-                    app.modal_ui.modal_scroll = 0;
-                }
+                app.modal_ui.modal_scroll = 0;
             }
         }
         AppAction::OpenModal(mut kind) => {
@@ -514,13 +488,9 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 rows,
                 cursor,
             })) = &mut app.modal
+                && step_cursor(cursor, delta, rows.len())
             {
-                let max = rows.len().saturating_sub(1);
-                let next = move_index(*cursor, delta, max);
-                if next != *cursor {
-                    *cursor = next;
-                    app.modal_ui.modal_scroll = 0;
-                }
+                app.modal_ui.modal_scroll = 0;
             }
         }
         AppAction::MemoryManagerToggleEnabled
