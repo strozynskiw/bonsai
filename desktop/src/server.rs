@@ -1,4 +1,4 @@
-//! One `bonsai serve` child per open workspace window.
+//! One `bonsai serve` child per open project.
 //!
 //! The server prints `Experimental server {origin}; token {id} in {path}` on
 //! stderr once it listens; the token itself is read from that 0600 file and

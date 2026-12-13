@@ -32,15 +32,14 @@ alive() { [[ -f "$1" ]] && kill -0 "$(cat "$1")" 2>/dev/null; }
 stop_pid() {
   local file="$1"
   if alive "$file"; then
-    # The desktop app owns a child server. A signal to the GUI alone can
-    # leave that server holding the workspace lock during the next launch.
+    # Stop every project server in this isolated app before the GUI exits.
+    # Otherwise a restored project can retain its lock on the next launch.
     if [[ "$file" == */desktop.pid ]]; then
       local child
-      child="$(pgrep -P "$(cat "$file")" -x bonsai 2>/dev/null | head -1 || true)"
-      if [[ -n "$child" ]]; then
+      while IFS= read -r child; do
         printf '%s\n' "$child" > "${file%/*}/sidecar.pid"
         stop_pid "${file%/*}/sidecar.pid"
-      fi
+      done < <(pgrep -P "$(cat "$file")" -x bonsai 2>/dev/null || true)
     fi
     kill -INT "$(cat "$file")" 2>/dev/null || true
     for _ in $(seq 1 50); do alive "$file" || break; sleep 0.1; done
@@ -98,7 +97,8 @@ launch_server() {
 }
 
 trust_project() {
-  local root="$1" db="$root/bonsai/bonsai.db" path
+  local root="$1" path
+  local db="$root/bonsai/bonsai.db"
   path="$(cd "$root/project" && pwd -P)"
   command -v sqlite3 >/dev/null || die "sqlite3 is needed to trust the scratch project"
   sqlite3 "$db" <<SQL
@@ -165,7 +165,8 @@ cmd_start() {
   local binary="$REPO/target/$profile/bonsai"
   [[ -x "$binary" ]] || die "missing $binary"
 
-  local root="$RUNS/run-$(date +%Y%m%d-%H%M%S)"
+  local root
+  root="$RUNS/run-$(date +%Y%m%d-%H%M%S)"
   mkdir -p "$root"/{home,bonsai,tmp,shim}
   chmod 700 "$root" "$root/bonsai"
   root="$(cd "$root" && pwd -P)"
@@ -175,6 +176,8 @@ cmd_start() {
 
   # The browser opener is a shim: it records the sign-in link instead.
   for opener in open xdg-open; do
+    # The opener reads its own argument when the CLI invokes it.
+    # shellcheck disable=SC2016
     printf '#!/bin/sh\nprintf "%%s" "$1" > "%s/url"\n' "$root" > "$root/shim/$opener"
     chmod +x "$root/shim/$opener"
   done
@@ -254,7 +257,7 @@ cmd_api() {
   echo
 }
 
-# The desktop app runs its own `bonsai serve` per window, with the run's CLI
+# The desktop app runs its own `bonsai serve` per project, with the run's CLI
 # and environment, so it shares the run's sessions, mock model and project.
 cmd_desktop() {
   local root build=1

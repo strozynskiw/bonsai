@@ -100,7 +100,7 @@ fn status(count: u64) -> String {
 fn activate(app: &AppHandle, waiting: bool) {
     let target = app.state::<Shell>().open.lock().ok().and_then(|open| {
         open.iter()
-            .filter(|(_, w)| w.server.is_some() && (!waiting || w.waiting.1.is_some()))
+            .filter(|(_, w)| w.ready && (!waiting || w.waiting.1.is_some()))
             .max_by_key(|(_, w)| w.focused)
             .map(|(label, w)| (label.clone(), if waiting { w.waiting.1 } else { None }))
     });

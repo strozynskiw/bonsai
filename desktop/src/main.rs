@@ -1,21 +1,22 @@
-//! bonsai desktop: a native window per workspace around the built-in web UI.
+//! bonsai desktop: one window with a webview per workspace around the built-in web UI.
 //!
 //! The app owns no agent logic. For each opened folder it starts
 //! `bonsai serve` with the installed CLI ([`engine`]), reads the scoped token
-//! from the file the server names ([`server`]), and opens a window on the
+//! from the file the server names ([`server`]), and opens a view on the
 //! server's own origin with the token handed over by an origin-bound native
 //! initialization script. The page consumes and deletes
 //! `window.__BONSAI_SHELL_TOKEN__`, so the token never reaches a URL, storage
 //! or a paste dialog.
 //!
 //! Launch: `bonsai ui` (opens the current folder), the app icon (reopens the
-//! last folder or asks for one), or `bonsai-desktop [FOLDER]`. A second launch
+//! open projects or asks for a folder), or `bonsai-desktop [FOLDER]`. A second launch
 //! hands its folder to the running app instead of starting another one.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod attention;
 mod engine;
+mod projects;
 mod recent;
 mod server;
 mod tray;
@@ -30,7 +31,7 @@ use anyhow::{Context, Result};
 use tauri::menu::{Menu, MenuItem, Submenu};
 use tauri::window::Color;
 use tauri::{
-    AppHandle, Manager, RunEvent, Theme, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
+    AppHandle, Manager, RunEvent, Theme, WebviewUrl, webview::WebviewBuilder, window::WindowBuilder,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
@@ -38,15 +39,18 @@ use engine::Engine;
 use recent::Recent;
 use server::Server;
 
+const MAIN: &str = "bonsai";
 const OPEN_FOLDER: &str = "open-folder";
 const WORKSPACE_PREFIX: &str = "workspace-";
 
-/// Open workspaces by window label, plus the engine resolved once per run.
+/// Open workspaces by webview label, plus the engine resolved once per run.
 #[derive(Debug, Default)]
 struct Shell {
     engine: Mutex<Option<Engine>>,
     open: Mutex<HashMap<String, Workspace>>,
-    stopping: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    history: Mutex<Vec<projects::Saved>>,
+    revision: AtomicU64,
+    workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
     next: AtomicU64,
 }
 
@@ -54,9 +58,11 @@ struct Shell {
 struct Workspace {
     path: PathBuf,
     server: Option<Server>,
+    ready: bool,
     focused: u64,
     waiting: (u32, Option<u64>),
     alerts: attention::Preferences,
+    agents: Option<Vec<projects::Agent>>,
 }
 
 impl Shell {
@@ -81,23 +87,32 @@ impl Shell {
             .find_map(|(label, workspace)| (workspace.path == path).then(|| label.clone()))
     }
 
-    fn take_server(&self, label: &str) -> Option<Server> {
-        self.open.lock().ok()?.remove(label)?.server
+    fn changed(&self) {
+        self.revision.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn stopping(&self) -> std::sync::MutexGuard<'_, Vec<std::thread::JoinHandle<()>>> {
-        self.stopping
+    fn take_server(&self, label: &str) -> Option<Server> {
+        let removed = self.open.lock().ok()?.remove(label)?;
+        self.changed();
+        removed.server
+    }
+
+    fn workers(&self) -> std::sync::MutexGuard<'_, Vec<std::thread::JoinHandle<()>>> {
+        self.workers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    // Window destruction can immediately precede application exit. Keep the
-    // worker until it has interrupted and reaped its server, even on the last
-    // window. Other workspaces remain responsive during the grace period.
+    // Wait for starts as well as stops on quit. A server that finishes
+    // launching after shutdown has drained its slot must reap itself.
+    fn spawn(&self, job: impl FnOnce() + Send + 'static) {
+        let mut workers = self.workers();
+        workers.retain(|worker| !worker.is_finished());
+        workers.push(std::thread::spawn(job));
+    }
+
     fn stop(&self, server: Server) {
-        let mut stopping = self.stopping();
-        stopping.retain(|worker| !worker.is_finished());
-        stopping.push(std::thread::spawn(move || server.stop()));
+        self.spawn(move || server.stop());
     }
 
     fn shutdown(&self) {
@@ -111,7 +126,7 @@ impl Shell {
         for server in open {
             self.stop(server);
         }
-        let workers = std::mem::take(&mut *self.stopping());
+        let workers = std::mem::take(&mut *self.workers());
         for worker in workers {
             let _ = worker.join();
         }
@@ -128,18 +143,27 @@ fn workspace_arg(args: &[String], cwd: &Path) -> Option<PathBuf> {
 }
 
 /// A script that hands the token to the page only on the server's origin.
-fn initialization_script(origin: &str, token: &str, shortcut: bool) -> Result<String> {
+fn initialization_script(
+    origin: &str,
+    token: &str,
+    shortcut: bool,
+    resume: Option<u64>,
+) -> Result<String> {
     let origin = serde_json::to_string(origin)?;
     let token = serde_json::to_string(token)?;
+    let resume = serde_json::to_string(&resume)?;
+    let projects = include_str!("projects.js");
     Ok(format!(
         "if (window.location.origin === {origin}) {{
             window.__BONSAI_SHELL_TOKEN__ = {token};
             window.__BONSAI_DESKTOP__ = {{
+                resume: {resume},
                 shortcut: {shortcut},
                 promptTargets: true,
                 testAlert: true,
                 send: event => window.__TAURI_INTERNALS__.invoke('attention', {{event}})
             }};
+            {projects}
         }}"
     ))
 }
@@ -151,8 +175,19 @@ fn folder_name(path: &Path) -> String {
     )
 }
 
-/// Opens `path` in its own window, or focuses the window that has it.
+// Dialog and single-instance callbacks may arrive on worker threads.
+// Serialize discovery and registration with activation and window teardown.
+fn schedule_open(app: &AppHandle, path: PathBuf) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || open_workspace(&handle, &path));
+}
+
+/// Opens a project once, even if a second launch arrives during startup.
 fn open_workspace(app: &AppHandle, path: &Path) {
+    open_at(app, path, projects::Destination::Resume);
+}
+
+fn open_at(app: &AppHandle, path: &Path, destination: projects::Destination) {
     let path = match path.canonicalize() {
         Ok(path) if path.is_dir() => path,
         _ => {
@@ -161,16 +196,21 @@ fn open_workspace(app: &AppHandle, path: &Path) {
         }
     };
     let shell = app.state::<Shell>();
-    if let Some(label) = shell.label_for(&path)
-        && let Some(window) = app.get_webview_window(&label)
-    {
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+    if let Some(label) = shell.label_for(&path) {
+        projects::switch(app, &label, destination);
         return;
     }
+    let resume = match destination {
+        projects::Destination::Chat(id) => Some(id),
+        projects::Destination::Board => Some(0),
+        projects::Destination::Resume => app
+            .path()
+            .app_config_dir()
+            .ok()
+            .and_then(|dir| Recent::load(&dir).chats.get(&path).copied()),
+    };
     let n = shell.next.fetch_add(1, Ordering::Relaxed);
     let label = format!("{WORKSPACE_PREFIX}{n}");
-    let loading = format!("loading-{n}");
     let alerts = app
         .path()
         .app_config_dir()
@@ -183,64 +223,63 @@ fn open_workspace(app: &AppHandle, path: &Path) {
             Workspace {
                 path: path.clone(),
                 server: None,
+                ready: false,
                 focused: n,
                 waiting: (0, None),
                 alerts,
+                agents: None,
             },
         );
     }
-    let _ = chrome(WebviewWindowBuilder::new(
-        app,
-        &loading,
-        WebviewUrl::App("index.html".into()),
-    ))
-    .title(format!("bonsai — opening {}", folder_name(&path)))
-    .inner_size(380.0, 240.0)
-    .resizable(false)
-    .center()
-    .build();
-
+    shell.changed();
     let app = app.clone();
-    std::thread::spawn(move || {
-        let started = app
-            .state::<Shell>()
+    shell.spawn(move || {
+        let shell = app.state::<Shell>();
+        let started = shell
             .engine()
-            .and_then(|engine| Server::start(&engine.path, &path));
+            .and_then(|engine| Server::start(&engine.path, &path))
+            .and_then(|server| {
+                let origin = server.origin.clone();
+                let token = server.token.clone();
+                if let Ok(mut open) = shell.open.lock()
+                    && let Some(slot) = open.get_mut(&label)
+                {
+                    slot.server = Some(server);
+                    return Ok((origin, token));
+                }
+                server.stop();
+                anyhow::bail!("Project closed during launch");
+            });
         let opener = app.clone();
         let _ = app.run_on_main_thread(move || {
-            if let Some(window) = opener.get_webview_window(&loading) {
-                let _ = window.close();
-            }
             let shell = opener.state::<Shell>();
-            let result = started.and_then(|server| {
-                if let Err(error) = build_window(&opener, &label, &path, &server) {
-                    shell.stop(server);
-                    return Err(error);
-                }
-                let unclaimed = match shell.open.lock() {
-                    Ok(mut open) => match open.get_mut(&label) {
-                        Some(slot) => {
-                            slot.server = Some(server);
-                            None
-                        }
-                        None => Some(server),
-                    },
-                    Err(_) => Some(server),
-                };
-                if let Some(server) = unclaimed {
-                    shell.stop(server);
-                }
-                Ok(())
-            });
+            let result = started
+                .and_then(|(origin, token)| build_view(&opener, &label, &origin, &token, resume));
             match result {
                 Ok(()) => {
-                    if let Ok(dir) = opener.path().app_config_dir() {
-                        Recent::remember(&dir, &path);
+                    // Startup order is independent of the order in which the
+                    // servers finish. Never steal focus after a manual switch.
+                    let front = shell.open.lock().ok().and_then(|mut open| {
+                        open.get_mut(&label)?.ready = true;
+                        shell.changed();
+                        open.iter()
+                            .filter(|(_, w)| w.ready)
+                            .max_by_key(|(_, w)| w.focused)
+                            .map(|(key, _)| key.clone())
+                    });
+                    if front.as_deref() == Some(&label) {
+                        show_project(&opener, &label);
+                    } else if let Some(view) = opener.get_webview(&label) {
+                        let _ = view.hide();
                     }
+                    remember_open(&opener);
                 }
                 Err(error) => {
                     if let Some(server) = shell.take_server(&label) {
                         shell.stop(server);
+                    }
+                    if has_projects(&opener) {
+                        remember_open(&opener);
                     }
                     report(
                         &opener,
@@ -255,49 +294,125 @@ fn open_workspace(app: &AppHandle, path: &Path) {
 /// The UI's background, so windows never flash white while loading.
 const BACKGROUND: Color = Color(14, 17, 14, 255);
 
-/// Dark native chrome that blends into the UI: on macOS the title bar takes
-/// the window's own background instead of the system grey.
-fn chrome<'a, M: Manager<Wry>>(
-    builder: WebviewWindowBuilder<'a, Wry, M>,
-) -> WebviewWindowBuilder<'a, Wry, M> {
-    let builder = builder
+fn build_window(app: &AppHandle) -> Result<()> {
+    let builder = WindowBuilder::new(app, MAIN)
         .theme(Some(Theme::Dark))
-        .background_color(BACKGROUND);
+        .background_color(BACKGROUND)
+        .title("bonsai")
+        .inner_size(1360., 860.)
+        .min_inner_size(720., 480.);
     #[cfg(target_os = "macos")]
     let builder = builder.title_bar_style(tauri::TitleBarStyle::Transparent);
-    builder
-}
-
-fn build_window(app: &AppHandle, label: &str, path: &Path, server: &Server) -> Result<()> {
-    // No wildcard loopback permissions: each server has its own ephemeral
-    // port, unique window label and a single app command.
-    app.add_capability(
-        tauri::ipc::CapabilityBuilder::new(format!("attention-{label}"))
-            .local(false)
-            .window(label)
-            .remote(format!("{}/*", server.origin))
-            .permission("allow-attention"),
+    let window = builder.build()?;
+    window.add_child(
+        WebviewBuilder::new("loading", WebviewUrl::App("index.html".into())).auto_resize(),
+        tauri::LogicalPosition::new(0., 0.),
+        window.inner_size()?,
     )?;
-    let url = format!("{}/", server.origin).parse()?;
-    chrome(WebviewWindowBuilder::new(
-        app,
-        label,
-        WebviewUrl::External(url),
-    ))
-    .title(format!("bonsai — {}", folder_name(path)))
-    .inner_size(1360.0, 860.0)
-    .min_inner_size(720.0, 480.0)
-    .initialization_script(initialization_script(
-        &server.origin,
-        &server.token,
-        app.try_state::<tray::ShortcutRegistered>().is_some(),
-    )?)
-    .build()
-    .context("could not open the window")?;
     Ok(())
 }
 
-/// Shows an error; quits afterwards when no workspace window is left.
+fn build_view(
+    app: &AppHandle,
+    label: &str,
+    origin: &str,
+    token: &str,
+    resume: Option<u64>,
+) -> Result<()> {
+    let window = app.get_window(MAIN).context("window closed")?;
+    // Webviews share a window but never a capability or server token.
+    app.add_capability(
+        tauri::ipc::CapabilityBuilder::new(format!("project-{label}"))
+            .local(false)
+            .webview(label)
+            .remote(format!("{origin}/*"))
+            .permission("allow-attention")
+            .permission("allow-projects"),
+    )?;
+    let url = format!("{origin}/").parse()?;
+    let view = WebviewBuilder::new(label, WebviewUrl::External(url))
+        .auto_resize()
+        // Hidden projects still need to publish changes and native alerts.
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+        .background_color(BACKGROUND)
+        .initialization_script(initialization_script(
+            origin,
+            token,
+            app.try_state::<tray::ShortcutRegistered>().is_some(),
+            resume,
+        )?);
+    window.add_child(
+        view,
+        tauri::LogicalPosition::new(0., 0.),
+        window.inner_size()?,
+    )?;
+    if let Some(loading) = app.get_webview("loading") {
+        let _ = loading.close();
+    }
+    Ok(())
+}
+
+fn remember_open(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    let Ok(dir) = app.path().app_config_dir() else {
+        return;
+    };
+    let mut paths = {
+        let Ok(open) = shell.open.lock() else { return };
+        open.values()
+            .map(|w| (w.focused, w.path.clone()))
+            .collect::<Vec<_>>()
+    };
+    paths.sort_by_key(|(order, _)| std::cmp::Reverse(*order));
+    Recent::save_open(&dir, paths.into_iter().map(|(_, p)| p).collect());
+}
+
+fn activate(app: &AppHandle, label: &str) -> bool {
+    let shell = app.state::<Shell>();
+    {
+        let Ok(mut open) = shell.open.lock() else {
+            return false;
+        };
+        let Some(w) = open.get_mut(label) else {
+            return false;
+        };
+        w.focused = shell.next.fetch_add(1, Ordering::Relaxed);
+    }
+    remember_open(app);
+    show_project(app, label)
+}
+
+fn show_project(app: &AppHandle, label: &str) -> bool {
+    let Some(view) = app.get_webview(label) else {
+        return false;
+    };
+    let window = view.window();
+    let name = app
+        .state::<Shell>()
+        .open
+        .lock()
+        .ok()
+        .and_then(|open| open.get(label).map(|w| folder_name(&w.path)));
+    let Some(name) = name else { return false };
+    if view.show().is_err() {
+        return false;
+    }
+    for other in window.webviews() {
+        if other.label() != label {
+            let _ = other.hide();
+        }
+    }
+    let _ = window.set_title(&format!("bonsai — {name}"));
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    let _ = view.set_focus();
+    true
+}
+
+/// Quit after reporting an error if no projects are left.
 fn report(app: &AppHandle, message: &str) {
     eprintln!("bonsai-desktop: {message}");
     let handle = app.clone();
@@ -306,16 +421,17 @@ fn report(app: &AppHandle, message: &str) {
         .title("bonsai")
         .kind(MessageDialogKind::Error)
         .show(move |_| {
-            if !has_workspace_window(&handle) {
+            if !has_projects(&handle) {
                 handle.exit(1);
             }
         });
 }
 
-fn has_workspace_window(app: &AppHandle) -> bool {
-    app.webview_windows()
-        .keys()
-        .any(|label| label.starts_with(WORKSPACE_PREFIX) || label.starts_with("loading-"))
+fn has_projects(app: &AppHandle) -> bool {
+    app.state::<Shell>()
+        .open
+        .lock()
+        .is_ok_and(|open| !open.is_empty())
 }
 
 /// Asks for a folder; quitting when cancelled with nothing else open.
@@ -326,8 +442,8 @@ fn pick_folder(app: &AppHandle) {
         .set_title("Open a folder in bonsai")
         .pick_folder(
             move |folder| match folder.and_then(|folder| folder.into_path().ok()) {
-                Some(path) => open_workspace(&handle, &path),
-                None if !has_workspace_window(&handle) => handle.exit(0),
+                Some(path) => schedule_open(&handle, path),
+                None if !has_projects(&handle) => handle.exit(0),
                 None => {}
             },
         );
@@ -353,7 +469,7 @@ fn main() -> Result<()> {
         builder =
             builder.plugin(tauri_plugin_single_instance::init(
                 |app, args, cwd| match workspace_arg(&args, Path::new(&cwd)) {
-                    Some(path) => open_workspace(app, &path),
+                    Some(path) => schedule_open(app, path),
                     None => pick_folder(app),
                 },
             ));
@@ -365,7 +481,10 @@ fn main() -> Result<()> {
 
     let app = builder
         .manage(Shell::default())
-        .invoke_handler(tauri::generate_handler![attention::attention])
+        .invoke_handler(tauri::generate_handler![
+            attention::attention,
+            projects::projects
+        ])
         .menu(menu)
         .on_menu_event(|app, event| {
             if event.id() == OPEN_FOLDER {
@@ -374,37 +493,22 @@ fn main() -> Result<()> {
                 tray::menu_event(app, &event);
             }
         })
-        .on_window_event(|window, event| {
-            if !window.label().starts_with(WORKSPACE_PREFIX) {
-                return;
-            }
-            let shell = window.state::<Shell>();
-            if let WindowEvent::Focused(true) = event
-                && let Ok(mut open) = shell.open.lock()
-                && let Some(workspace) = open.get_mut(window.label())
-            {
-                workspace.focused = shell.next.fetch_add(1, Ordering::Relaxed);
-            }
-            if let WindowEvent::Destroyed = event {
-                if let Some(server) = shell.take_server(window.label()) {
-                    shell.stop(server);
-                }
-                tray::refresh(window.app_handle());
-            }
-        })
         .setup(|app| {
             let handle = app.handle().clone();
             tray::setup(&handle);
             let args: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().unwrap_or_default();
-            let last = handle
+            build_window(&handle)?;
+            let recent = handle
                 .path()
                 .app_config_dir()
                 .ok()
-                .and_then(|dir| Recent::load(&dir).last_existing().map(Path::to_owned));
-            match workspace_arg(&args, &cwd).or(last) {
-                Some(path) => open_workspace(&handle, &path),
-                None => pick_folder(&handle),
+                .map(|dir| Recent::load(&dir))
+                .unwrap_or_default();
+            let folders = recent.restore(workspace_arg(&args, &cwd));
+            projects::load_history(&handle, folders.is_empty());
+            for path in folders.iter().rev() {
+                open_workspace(&handle, path);
             }
             update::spawn_check(handle);
             Ok(())
@@ -441,7 +545,8 @@ mod tests {
 
     #[test]
     fn initialization_script_is_origin_bound_and_escaped() {
-        let script = initialization_script("http://127.0.0.1:1", "a\"b</script>", true).unwrap();
+        let script =
+            initialization_script("http://127.0.0.1:1", "a\"b</script>", true, None).unwrap();
         assert!(script.starts_with("if (window.location.origin === \"http://127.0.0.1:1\")"));
         assert!(script.contains(r#""a\"b</script>""#));
     }

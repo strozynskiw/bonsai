@@ -18,6 +18,8 @@ pub(crate) enum Command {
     /// `bonsai ui`: hand the workspace to the Tauri shell, which starts its
     /// own `bonsai serve`.
     Desktop,
+    /// Local desktop project index, never available over HTTP.
+    ProjectHistory,
 }
 
 /// What `bonsai serve` opens once it listens.
@@ -114,14 +116,17 @@ pub(crate) fn parse(args: &[String]) -> Result<Command> {
     config.validate()?;
     Ok(Command::Listen(config))
 }
-/// Parses `bonsai ui`: the desktop shell, which takes no options.
+/// Parse a desktop launch or a local project history query.
 ///
 /// # Errors
-/// Fails when any option is given; the shell starts its own loopback server.
+/// Fails for server options. The shell configures its own loopback server.
 pub(crate) fn parse_ui(args: &[String]) -> Result<Command> {
+    if args == ["--history-json"] {
+        return Ok(Command::ProjectHistory);
+    }
     ensure!(
         args.is_empty(),
-        "bonsai ui takes no options; the desktop shell starts its own loopback server (use bonsai web for serve options)"
+        "bonsai ui accepts only --history-json; the desktop shell starts its own loopback server (use bonsai web for serve options)"
     );
     Ok(Command::Desktop)
 }
@@ -262,8 +267,12 @@ mod tests {
     }
 
     #[test]
-    fn ui_opens_the_desktop_shell_and_takes_no_options() {
+    fn ui_opens_the_desktop_shell_or_lists_local_history() {
         assert_eq!(parse_ui(&[]).unwrap(), Command::Desktop);
+        assert_eq!(
+            parse_ui(&args(&["--history-json"])).unwrap(),
+            Command::ProjectHistory
+        );
         assert!(parse_ui(&args(&["--allow-remote"])).is_err());
     }
 }

@@ -4,7 +4,7 @@ import { loadBriefs, matchesSession } from './mission.js';
 import { stepSession } from './route.js';
 import { el, sessionMeta, sessionTitle } from './view.js';
 
-const RECENT = 3;
+const RECENT = (/** @type {any} */ (globalThis)).__BONSAI_DESKTOP__ ? 10 : 3;
 const COLLAPSED = 'bonsai.sidebar.collapsed';
 
 export class SessionSidebar {

@@ -9,7 +9,7 @@ bonsai has three front ends over one engine:
 | `bonsai ui` | The desktop app, on the current folder | The CLI **and** the desktop app |
 
 The engine is always the `bonsai` CLI. The web UI is embedded in the CLI and
-served by `bonsai serve`. The desktop app adds native windows around that same
+served by `bonsai serve`. The desktop app adds a native window around that same
 web UI and never carries a second engine, so the TUI, the browser and the app
 work on the same sessions, settings and history.
 
@@ -57,17 +57,46 @@ bonsai web       # browser on this folder; --no-open only prints the address
 bonsai           # terminal UI, as always
 ```
 
-- `bonsai ui` returns immediately. If the app is already running, the folder
-  opens in a new window of that app. Closing a window stops its server.
-- Opening the app from the Dock, Launchpad or an app menu reopens the last
-  folder, or asks for one. **Folder ▸ Open Folder…** (⌘O / Ctrl+O) opens more.
+- `bonsai ui` returns immediately. Run it in another repository or use
+  **Folder → Open Folder…** (⌘O / Ctrl+O) to add that folder to the same window.
+  Opening the same folder again switches to its existing view.
+- The desktop app restores open projects on launch and skips missing folders.
+  If no folder is selected, it tries the latest project in local history,
+  then asks you to choose a folder.
 - `bonsai web` signs the browser in with a one-time link: the code in the
   address is single-use, expires after two minutes and is removed from the
   address bar on load. Plain `bonsai serve` still prints the address and the
   token file for API clients.
 - `bonsai web` takes every `bonsai serve` option (`--bind`, TLS, allowed
-  hosts and origins). `bonsai ui` takes none: the app starts its own loopback
-  server per window.
+  hosts and origins). The desktop app starts one loopback server per open
+  project and manages those options itself.
+
+### Switch projects
+
+The sidebar lists agents under collapsible project names. Type a project
+name, agent title, model or session number into **Search projects and
+agents**. Click a session to open its chat. **Add folder…** adds a project
+even if it has no Bonsai history. Switching projects preserves drafts while
+their views remain open.
+
+Use **Mission Control** in the sidebar or press **G then M** to see the
+current project's board. The project picker beside **bonsai** switches
+between boards. **New agent**, **Needs you**, usage, queue controls, review
+and approvals always belong to the selected project.
+
+The app reads task titles and session metadata from the local CLI using
+`bonsai ui --history-json`. This read-only command lists local paths and
+session metadata without reading transcripts. It is unavailable over HTTP.
+Bonsai skips missing folders and starts servers for historical projects
+only when you open them. Each project keeps its own workspace trust and
+server credentials. Use the same source revision for the app and CLI.
+
+With multiple projects open, choose **Close this project…** in the picker
+to stop one server and remove the folder from automatic reopening. Its
+saved chats remain available. Closing the window stops all servers.
+Bonsai remembers the last chat in each open project and falls back to the
+most recently updated chat. An empty project opens Mission Control.
+Interrupted runs don't automatically resume.
 
 ### Notifications and shortcuts
 
@@ -115,7 +144,7 @@ In the palette, type a session number such as `#7` to jump to a session.
 Search for **Open inbox** to see waiting requests in the current workspace.
 You can also type `/inbox` at the start of a message when requests are waiting.
 
-The desktop tray counts sessions with pending requests across open windows.
+The desktop tray counts sessions with pending requests across open projects.
 **Needs you** counts individual requests in the current workspace.
 **Folder → Open Waiting Session** works even with alerts off or the tray
 hidden. When a request is waiting, the bracket keys also open the inbox

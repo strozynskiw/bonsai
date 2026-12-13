@@ -1,4 +1,4 @@
-//! Desktop attention is scoped to the window and origin of one running server.
+//! Desktop attention is scoped to the webview and origin of one running server.
 //! Only the session number and event kind appear in a notification. Optional
 //! prompt identifiers travel back to the same webview on click, never to the OS.
 
@@ -9,7 +9,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, Webview};
 
 use crate::Shell;
 
@@ -104,7 +104,7 @@ pub(crate) enum Event {
 
 #[tauri::command]
 pub(crate) async fn attention(
-    window: WebviewWindow,
+    window: Webview,
     event: Event,
 ) -> Result<Option<Preferences>, &'static str> {
     let app = window.app_handle();
@@ -181,7 +181,12 @@ pub(crate) async fn attention(
             let label = label.to_owned();
             tauri::async_runtime::spawn(async move {
                 match clicked(id, kind).await {
-                    Ok(true) => focus(&app, &label, Some(id), target.as_ref()),
+                    Ok(true) => {
+                        let handle = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            focus(&handle, &label, Some(id), target.as_ref())
+                        });
+                    }
                     Ok(false) => {}
                     Err(error) => eprintln!("bonsai-desktop: notification unavailable: {error}"),
                 }
@@ -197,14 +202,12 @@ pub(super) fn focus(
     session: Option<u64>,
     target: Option<&PromptTarget>,
 ) {
-    let Some(window) = app.get_webview_window(label) else {
+    let Some(window) = app.get_webview(label) else {
         return;
     };
-    #[cfg(target_os = "macos")]
-    let _ = app.show();
-    let _ = window.show();
-    let _ = window.unminimize();
-    let _ = window.set_focus();
+    if !crate::activate(app, label) {
+        return;
+    }
     if let Some(id) = session {
         // Serialize the entire target as data. The callback is installed on
         // the server origin by the same script as the one-use token.

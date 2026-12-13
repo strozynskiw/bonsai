@@ -10,24 +10,32 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 pub(crate) async fn run(command: Command) -> Result<()> {
     let root = std::env::current_dir()?.canonicalize()?;
-    if command == Command::Desktop {
-        return super::desktop::open(&root);
-    }
-    let storage = Storage::open().await?;
     match command {
+        Command::Desktop => super::desktop::open(&root),
+        Command::ProjectHistory => {
+            let paths = crate::storage::BonsaiPaths::discover()?;
+            let history = Storage::desktop_history(paths.db_path()).await?;
+            serde_json::to_writer(std::io::stdout().lock(), &history)?;
+            Ok(())
+        }
         Command::Mint {
             output,
             ttl,
             sessions,
             scopes,
         } => {
+            let storage = Storage::open().await?;
             let id = super::auth::mint(&storage, &root, &output, ttl, sessions, scopes).await?;
             println!("Token {id} saved to {}", output.display());
             Ok(())
         }
-        Command::Revoke { id } => storage.api_revoke(&root.to_string_lossy(), &id).await,
-        Command::Listen(config) => listen(&root, storage, config).await,
-        Command::Desktop => super::desktop::open(&root),
+        Command::Revoke { id } => {
+            Storage::open()
+                .await?
+                .api_revoke(&root.to_string_lossy(), &id)
+                .await
+        }
+        Command::Listen(config) => listen(&root, Storage::open().await?, config).await,
     }
 }
 

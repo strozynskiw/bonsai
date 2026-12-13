@@ -20,6 +20,9 @@ import { createLanding, createConfirmation } from './landing.js';
 import { createSpawn } from './spawn.js';
 
 export function createWorkspace({ state, dom, $ }) {
+  // Theme setup can schedule an immediate attention update when a restored
+  // project starts hidden, before the first animation frame.
+  const notifier = new Notifier({ open: openWaiting });
   const theme = new ThemeController(schedule);
   let focused = false;
   const panels = new ResponsivePanels({
@@ -62,8 +65,6 @@ export function createWorkspace({ state, dom, $ }) {
     chat.focusConsole(() => focusRequest(state.session, target));
   }
 
-  const notifier = new Notifier({ open: openWaiting });
-
   const settingsView = new SettingsView(dom.settings, {
     home: goHome,
     refresh: refreshSettings,
@@ -92,6 +93,7 @@ export function createWorkspace({ state, dom, $ }) {
     mac: MAC,
   });
 
+  const projects = notifier.native?.projects?.(goHome);
   const inbox = new InboxView(mission.inboxRoot, {
     answer: answerFromInbox,
     open: openWaiting,
@@ -215,6 +217,7 @@ export function createWorkspace({ state, dom, $ }) {
     updateAttention();
     renderNotifyToggle();
     syncUrl();
+    if (s) projects?.selected(s.id);
     views.render(s, summary, rewindBlocked);
   }
 
@@ -254,12 +257,14 @@ export function createWorkspace({ state, dom, $ }) {
       }
     } catch (error) {
       if (generation === state.sessionsGeneration) {
+        projects?.publish(null);
         state.inbox.failList();
         schedule();
       }
       throw error;
     }
     if (generation !== state.sessionsGeneration) return;
+    projects?.publish(all, queue);
     retainResponses(all);
     all.sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0) || b.id - a.id);
     retainAlerts(all, liveSession());

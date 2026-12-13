@@ -2,3 +2,8 @@
 identifier = "allow-attention"
 description = "Report waiting sessions and manage this workspace's native alerts."
 commands.allow = ["attention"]
+
+[[permission]]
+identifier = "allow-projects"
+description = "Share agent summaries and switch between projects opened in this desktop window."
+commands.allow = ["projects"]

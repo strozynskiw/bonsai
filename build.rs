@@ -59,6 +59,12 @@ fn main() -> Result<()> {
                 code
             }
             "text/css; charset=utf-8" => compact_stylesheet(&original),
+            // The static shell and icon contain no whitespace-sensitive text.
+            "text/html; charset=utf-8" | "image/svg+xml" => original
+                .lines()
+                .map(str::trim_start)
+                .collect::<Vec<_>>()
+                .join("\n"),
             _ => original,
         };
         sources.push((name.to_owned(), content_type, body));
@@ -115,12 +121,11 @@ fn main() -> Result<()> {
             write_changed(&target.join(name), body.as_bytes())?;
             continue;
         }
-        // Nine passes keep the UI within the embedded size budget while
-        // avoiding the cost of the default fifteen on every UI rebuild.
+        // Keep the linked UI within the embedded size budget.
         let mut compressed = Vec::new();
         zopfli::compress(
             zopfli::Options {
-                iteration_count: NonZeroU64::new(9)
+                iteration_count: NonZeroU64::new(35)
                     .context("Zopfli needs a positive pass count")?,
                 ..Default::default()
             },

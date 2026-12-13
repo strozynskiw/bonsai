@@ -12,6 +12,10 @@ const LIMIT: usize = 10;
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recent {
     pub workspaces: Vec<PathBuf>,
+    #[serde(default)]
+    pub open: Vec<PathBuf>,
+    #[serde(default)]
+    pub chats: std::collections::BTreeMap<PathBuf, u64>,
 }
 
 impl Recent {
@@ -23,14 +27,52 @@ impl Recent {
             .unwrap_or_default()
     }
 
-    /// Records `workspace` as the most recent and saves, best effort.
-    pub fn remember(dir: &Path, workspace: &Path) {
-        let mut recent = Self::load(dir);
-        recent.push(workspace);
-        if std::fs::create_dir_all(dir).is_ok()
-            && let Ok(bytes) = serde_json::to_vec_pretty(&recent)
+    /// Only deliberately opened projects are restored. Older installations
+    /// have a history but no open list, so recover just their last folder.
+    pub fn restore(&self, requested: Option<PathBuf>) -> Vec<PathBuf> {
+        let mut paths = self
+            .open
+            .iter()
+            .filter(|p| p.is_dir())
+            .cloned()
+            .collect::<Vec<_>>();
+        if let Some(path) = requested {
+            let path = path.canonicalize().unwrap_or(path);
+            paths.retain(|p| p != &path);
+            paths.insert(0, path);
+        } else if self.open.is_empty()
+            && let Some(path) = self.last_existing()
         {
-            let _ = std::fs::write(dir.join(FILE), bytes);
+            paths.push(path.to_owned());
+        }
+        paths
+    }
+
+    /// Save the open set in most recently focused order.
+    pub fn save_open(dir: &Path, paths: Vec<PathBuf>) {
+        let mut recent = Self::load(dir);
+        for path in paths.iter().rev() {
+            recent.push(path);
+        }
+        recent.open = paths;
+        recent.save(dir);
+    }
+
+    /// Persist only the selected chat id for this canonical folder.
+    pub fn remember_chat(dir: &Path, path: PathBuf, id: u64) {
+        let mut recent = Self::load(dir);
+        if recent.chats.insert(path, id) != Some(id) {
+            recent.save(dir);
+        }
+    }
+
+    fn save(&self, dir: &Path) {
+        let tmp = dir.join(format!("recent-{}.tmp", std::process::id()));
+        if std::fs::create_dir_all(dir).is_ok()
+            && let Ok(bytes) = serde_json::to_vec_pretty(self)
+            && std::fs::write(&tmp, bytes).is_ok()
+        {
+            let _ = std::fs::rename(tmp, dir.join(FILE));
         }
     }
 
@@ -73,9 +115,18 @@ mod tests {
     fn round_trips_through_disk_and_skips_missing_folders() {
         let dir = std::env::temp_dir().join(format!("bonsai-recent-{}", std::process::id()));
         let existing = std::env::temp_dir();
-        Recent::remember(&dir, &existing);
-        Recent::remember(&dir, Path::new("/definitely/missing/folder"));
+        Recent::save_open(&dir, vec![existing.clone()]);
+        Recent::save_open(
+            &dir,
+            vec![
+                PathBuf::from("/definitely/missing/folder"),
+                existing.clone(),
+            ],
+        );
+        Recent::remember_chat(&dir, existing.clone(), 42);
         let recent = Recent::load(&dir);
+        assert_eq!(recent.restore(None), vec![existing.clone()]);
+        assert_eq!(recent.chats.get(&existing), Some(&42));
         assert_eq!(recent.workspaces.len(), 2);
         assert_eq!(recent.last_existing(), Some(existing.as_path()));
         let _ = std::fs::remove_dir_all(dir);

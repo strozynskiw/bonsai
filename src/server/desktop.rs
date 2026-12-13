@@ -3,7 +3,7 @@
 //! The desktop app is a separate, separately updated product (see
 //! `docs/desktop.md`). This module only finds it and hands it the folder and
 //! this very CLI, the way `code .` hands a folder to the editor. The app is
-//! single-instance, so a running app opens the folder in a new window and the
+//! single-instance, so a running app switches to the requested folder and the
 //! launched copy exits.
 use anyhow::{Context, Result, bail, ensure};
 use std::{

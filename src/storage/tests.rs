@@ -7400,3 +7400,34 @@ async fn autonomy_and_sandbox_preferences_round_trip() {
         Some(true)
     );
 }
+
+#[tokio::test]
+async fn desktop_history_lists_task_titles_across_projects_without_creating_a_database() {
+    let fixture = TestStorage::new().await;
+    let storage = &fixture.storage;
+    let other = fixture.project_path().join("another project");
+    std::fs::create_dir(&other).unwrap();
+    let missing = other.join("absent.db");
+    assert!(Storage::desktop_history(&missing).await.unwrap().is_empty());
+    assert!(!missing.exists());
+    let first = fixture.start_session().await;
+    storage
+        .set_session_summary(first, "Review changes")
+        .await
+        .unwrap();
+    let second = storage
+        .start_session(&other, "anthropic", "mock", Default::default())
+        .await
+        .unwrap();
+    storage
+        .start_lifecycle_session(&other, "anthropic", "mock", Default::default())
+        .await
+        .unwrap();
+    let entries = Storage::desktop_history(storage.db_path()).await.unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["agent"]["id"], second.as_i64());
+    assert_eq!(entries[1]["agent"]["title"], "Review changes");
+    assert_ne!(entries[0]["project"], entries[1]["project"]);
+    assert_ne!(entries[0]["path"], entries[1]["path"]);
+    assert_eq!(entries[0]["agent"].as_object().unwrap().len(), 5);
+}

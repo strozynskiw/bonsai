@@ -15,6 +15,41 @@ enum SessionCreation {
 }
 
 impl Storage {
+    /// Read only the desktop project tree. No workspace locks, migrations,
+    /// transcript bodies, queued instructions or provider credentials.
+    pub(crate) async fn desktop_history(path: &Path) -> Result<Vec<Value>> {
+        use sqlx::Connection;
+        if !path.try_exists()? {
+            return Ok(Vec::new());
+        }
+        let options = SqliteConnectOptions::new().filename(path).read_only(true);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options).await?;
+        let rows = sqlx::query(
+            "SELECT p.id AS project, p.path, s.id, s.summary, s.updated_at_ms,
+                    s.model, s.busy AND s.status = ? AND COALESCE(s.last_heartbeat_ms,0) >= ? AS working
+             FROM projects p JOIN sessions s ON p.id = s.project_id
+             WHERE s.kind = 'task' ORDER BY s.updated_at_ms DESC, s.id DESC"
+        )
+        .bind(SessionStatus::Active.as_db_str())
+        .bind(now_ms().saturating_sub(super::peers::PEER_LIVENESS_THRESHOLD_MS))
+        .fetch_all(&mut connection).await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(json!({
+                    "project": row.try_get::<i64, _>("project")?,
+                    "path": row.try_get::<String, _>("path")?,
+                    "agent": {
+                        "id": row.try_get::<i64, _>("id")?,
+                        "title": row.try_get::<String, _>("summary")?,
+                        "model": row.try_get::<String, _>("model")?,
+                        "working": row.try_get::<bool, _>("working")?,
+                        "updated_at_ms": row.try_get::<i64, _>("updated_at_ms")?,
+                    }
+                }))
+            })
+            .collect()
+    }
+
     pub async fn ensure_project(&self, path: &Path) -> Result<i64> {
         let path = canonicalize_lossy(path);
         let path_text = path.to_string_lossy().to_string();

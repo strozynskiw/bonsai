@@ -1259,3 +1259,10 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .slash:has(.empty) .meta { display: none; }
 .slash .meta { border-top: 1px solid var(--hairline); padding: 8px 14px; }
 @media (pointer: coarse) { .slash .meta { display: none; } }
+
+/* Keep project navigation beside the desktop board at laptop widths. */
+@media (min-width: 1000px) {
+  .shell.home.desktop { grid-template-columns: 248px minmax(0, 1fr); }
+  .desktop.home .sidebar { display: block; }
+  .desktop.home .mission { grid-column: 2; }
+}

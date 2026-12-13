@@ -237,9 +237,8 @@ bonsai ui
 ```
 
 `bonsai ui` opens the current folder and returns control to the terminal.
-Closing a workspace window stops its server. You can also launch
-**Bonsai** from Applications on macOS or the application menu on Linux.
-Use **Folder → Open Folder…** to open another project.
+You can also launch **Bonsai** from Applications on macOS or the application
+menu on Linux. The desktop app remembers your open projects between launches.
 
 | Desktop app | Default location |
 | --- | --- |
@@ -288,6 +287,25 @@ The CLI embeds the UI assets. After editing them locally, rebuild from
 source to see your changes. See the [desktop guide](docs/desktop.md) for
 release packages and platform details.
 
+### Switch projects on desktop
+
+Bonsai opens your last chat and restores the projects you left open. The
+sidebar groups agents by project, including earlier chats from the CLI.
+Search by project or agent name, expand a folder, or select a chat to
+continue it in the same window. Switching keeps unsent drafts in place.
+
+- **Add folder…** opens another repository. You can also press **⌘O** on
+  Mac or **Ctrl+O** on Linux, or run `bonsai ui` in the other repository.
+- **Mission Control** in the sidebar opens the selected project's board.
+  Use the project picker beside **bonsai** to switch boards. A project
+  with no chats starts on its board so you can create the first agent.
+- **Close this project…** in the picker stops that project's server and
+  removes it from the next launch. Saved chats stay in the sidebar.
+  Quitting stops all open servers.
+
+The browser UI stays scoped to the folder where you ran `bonsai web`.
+See [how project history works](docs/desktop.md#switch-projects).
+
 ### Using Mission control
 
 1. In **Mission control**, describe a task under **New agent**.
@@ -301,7 +319,8 @@ release packages and platform details.
 
 Use **Filter agents** to find sessions by name, task or model, including
 older sessions. Press **Esc** to clear the filter. The inbox always shows
-requests from every agent and closes when the last request is resolved.
+requests from every agent in the selected project and closes when the last
+request is resolved.
 
 **Paused · blocked** includes failed and interrupted runs. On a phone,
 look under **Recent** for the same status. Finished worktrees stay visible
@@ -338,8 +357,8 @@ matches, Enter to open one, or Esc to clear the filter. Press **J** or
 **K** outside text fields to switch to the next or previous matching chat,
 including older sessions. **G then M** returns to Mission control.
 
-The sidebar keeps the three most recent chats and any open, running,
-queued or waiting sessions in view. Select **Show older** to see the rest.
+The sidebar keeps ten recent chats per project on desktop and three in the
+browser, plus open, running, queued or waiting sessions. Select **Show older** to see the rest.
 Click the workspace name to collapse the list. Searching reveals matching
 sessions even when the workspace is collapsed.
 
