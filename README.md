@@ -296,6 +296,10 @@ Open **Show sessions** or **Show run context** for a side panel, then
 press **Esc** to close it. Focus mode stays on when you switch chats in
 that window. Small screens already use this single-column layout.
 
+**Reply to resume** means you’re reading a saved chat. You can scroll,
+search and review edits without using an agent slot. Send a message to
+resume the session. If the checkout is busy, Bonsai explains your options.
+
 Scroll up to read earlier messages. Bonsai loads older pages as you approach
 the top. You can also use **Show earlier messages** or retry a failed page
 there. New replies wait below while you read. Select **Jump to latest**

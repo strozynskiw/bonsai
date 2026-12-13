@@ -38,6 +38,14 @@ assert.deepEqual(runSummary({ state: 'running', goal: { state: 'active' }, goalE
   todos: [{ status: 'completed' }, { status: 'in_progress' }], usage: { cost_micros: 410000 } }),
   { status: 'goal active 14:02', detail: 'todos 1/2 · $0.41' });
 assert.deepEqual(runSummary({ state: 'idle', usage: { cost_micros: null } }), { status: 'idle', detail: 'cost unknown' });
+const saved = { state: 'unloaded', usage: { cost_micros: 410000 } };
+assert.equal(runSummary(saved).status, 'Loading…');
+assert.deepEqual(runSummary(saved, { dormant: true }), { status: 'Reply to resume', detail: '$0.41' });
+assert.equal(runSummary(saved, { readOnly: true }).status, 'Read-only');
+for (const state of ['queued', 'held', 'starting']) {
+  assert.equal(runSummary(saved, { readOnly: true, dormant: true }, { state }).status, state);
+}
+assert.equal(runSummary({ ...saved, goal: { state: 'paused' } }, { dormant: true }).status, 'goal paused');
 assert.deepEqual(runSummary({ state: 'idle', goal: { state: 'blocked' }, usage: { cost_micros: -1 } }), { status: 'goal blocked', detail: 'cost unknown' });
 
 assert.deepEqual(runSummary({ state: 'idle', todos: [{ status: 'completed' }, { status: 'cancelled' }], usage: { cost_micros: 0 } }),

@@ -1377,8 +1377,11 @@ function formatDuration(ms) {
 }
 
 /** Shared progress line for focus mode and the phone header (SPEC §5.2, §5.5). */
-export function runSummary(session) {
-  const state = session.goal ? 'goal ' + session.goal.state : session.state;
+export function runSummary(session, { dormant, readOnly } = {}, queued = null) {
+  // Saved history is ready to read before the agent occupies a runtime slot.
+  const state = session.goal ? 'goal ' + session.goal.state
+    : session.state !== 'unloaded' ? session.state
+    : queued?.state ?? (readOnly ? 'Read-only' : dormant ? 'Reply to resume' : 'Loading…');
   const elapsed = session.goalElapsedMs != null ? ` ${formatDuration(session.goalElapsedMs)}` : '';
   const todos = session.todos ?? [];
   const done = todos.filter((todo) => todo.status === 'completed').length;

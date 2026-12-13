@@ -116,7 +116,7 @@ export function createConsole({
     const running = isRunning(s);
     dom.runSummary.hidden = !s || state.settings || state.library;
     if (!dom.runSummary.hidden) {
-      const { status, detail } = runSummary(s);
+      const { status, detail } = runSummary(s, state, queued);
       dom.runState.textContent = status;
       dom.runState.dataset.state = s.goal?.state ?? s.state;
       dom.runProgress.textContent = detail;
