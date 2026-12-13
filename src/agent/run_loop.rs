@@ -688,6 +688,22 @@ impl Agent {
         }
     }
 
+    /// Ends the model interval and classifies a failed provider call. A
+    /// provider-side failure may be retried on another provider, so only
+    /// [`ModelCallFailure::Other`] consumes this turn's drop-next-turn controls.
+    fn fail_model_call(
+        &mut self,
+        model_span: crate::timing::TimingSpan,
+        error: anyhow::Error,
+    ) -> ModelCallFailure {
+        self.timing.end(model_span);
+        let failure = ModelCallFailure::from_retry_error(error);
+        if matches!(failure, ModelCallFailure::Other(_)) {
+            self.clear_drop_next_turn_controls();
+        }
+        failure
+    }
+
     async fn call_model_on_current_provider(
         &mut self,
         tool_schema: &ToolSchemaPayload,
@@ -766,12 +782,7 @@ impl Agent {
                 if !attempts.is_empty() {
                     self.record_usage_details(None, false, None, 0, attempts, effective_reasoning);
                 }
-                self.timing.end(model_span);
-                let failure = ModelCallFailure::from_retry_error(err);
-                if matches!(failure, ModelCallFailure::Other(_)) {
-                    self.clear_drop_next_turn_controls();
-                }
-                return Err(failure);
+                return Err(self.fail_model_call(model_span, err));
             }
         };
         let mut response_attempts = first_call.attempts;
@@ -858,16 +869,12 @@ impl Agent {
                             .elapsed()
                             .saturating_sub(retry_count_duration);
                     }
-                    self.timing.end(model_span);
                     if is_compaction_cancelled(&error) {
+                        self.timing.end(model_span);
                         self.clear_drop_next_turn_controls();
                         return Ok(ModelCallOutcome::Interrupted);
                     }
-                    let failure = ModelCallFailure::from_retry_error(error);
-                    if matches!(failure, ModelCallFailure::Other(_)) {
-                        self.clear_drop_next_turn_controls();
-                    }
-                    return Err(failure);
+                    return Err(self.fail_model_call(model_span, error));
                 }
             };
             self.caches.last_prompt_estimate = Some(retry_estimate.clone());
@@ -924,12 +931,7 @@ impl Agent {
                         );
                         self.apply_last_usage_invocation_timing(retry_timing);
                     }
-                    self.timing.end(model_span);
-                    let failure = ModelCallFailure::from_retry_error(err);
-                    if matches!(failure, ModelCallFailure::Other(_)) {
-                        self.clear_drop_next_turn_controls();
-                    }
-                    return Err(failure);
+                    return Err(self.fail_model_call(model_span, err));
                 }
             };
             response_attempts = retry.attempts;
@@ -977,16 +979,6 @@ impl Agent {
         Ok(ModelCallOutcome::Response(response, response_id))
     }
 
-    /// Batch `tool_calls`, execute each batch (selecting against
-    /// `cancellation_token` so Esc/Ctrl+C lands mid-batch rather than only
-    /// between batches), and apply every result to the conversation.
-    ///
-    /// A long-running foreground tool (e.g. bash) must not pin the agent past
-    /// a cancel: dropping the in-flight futures aborts them (bash's
-    /// `kill_on_drop` terminates the shell). The assistant message already
-    /// references every tool-call id, so dropped and not-yet-started calls are
-    /// answered with a synthetic interrupted result to keep the next request
-    /// well-formed.
     /// Answer a set of not-yet-run tool calls with synthetic "skipped" results:
     /// announce each, then report + apply the skip so the transcript and model
     /// history stay consistent. Shared by the peer-wait and queued-message exit
@@ -1022,6 +1014,16 @@ impl Agent {
         Ok(())
     }
 
+    /// Batch `tool_calls`, execute each batch (selecting against
+    /// `cancellation_token` so Esc/Ctrl+C lands mid-batch rather than only
+    /// between batches), and apply every result to the conversation.
+    ///
+    /// A long-running foreground tool (e.g. bash) must not pin the agent past
+    /// a cancel: dropping the in-flight futures aborts them (bash's
+    /// `kill_on_drop` terminates the shell). The assistant message already
+    /// references every tool-call id, so dropped and not-yet-started calls are
+    /// answered with a synthetic interrupted result to keep the next request
+    /// well-formed.
     async fn execute_tool_calls(
         &mut self,
         tool_calls: &[ToolCall],
