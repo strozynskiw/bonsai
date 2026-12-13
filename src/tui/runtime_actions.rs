@@ -1098,9 +1098,7 @@ fn respond_to_prompt_decision(
         _ => return,
     };
 
-    app.modal = None;
-    app.pending_question_visibility = false;
-    app.focus = Focus::Input;
+    app.dismiss_modal();
     app.reduce(AppAction::ResetPermissionToolTimer {
         command,
         at: std::time::Instant::now(),
@@ -1162,9 +1160,7 @@ fn respond_to_sandbox_escalation(
         return;
     };
 
-    app.modal = None;
-    app.pending_question_visibility = false;
-    app.focus = Focus::Input;
+    app.dismiss_modal();
 
     // Audit banner — reuse the existing status-notice mechanism so an approval is
     // durably recorded in the transcript (denials are not the audit subject).
@@ -1210,8 +1206,7 @@ fn respond_to_question_submit(app: &mut AppState, interaction: Arc<InteractionSe
         return;
     };
 
-    app.modal = None;
-    app.focus = Focus::Input;
+    app.dismiss_modal();
     // Multi-select submits are faithful: an all-deselected submit delivers the
     // empty set instead of silently substituting the cursor row. Consumers
     // decide what empty means (the question tool reports "no selected
@@ -1245,8 +1240,7 @@ fn respond_to_question_cancel(app: &mut AppState, interaction: Arc<InteractionSe
         return;
     };
 
-    app.modal = None;
-    app.focus = Focus::Input;
+    app.dismiss_modal();
     spawn_panicked(async move {
         if let Err(err) = interaction
             .respond(request_id, InteractionOutcome::Question(None))
@@ -4303,6 +4297,27 @@ mod tests {
             .expect("requester task")
             .expect("decision must be delivered, not cancelled");
         (app, outcome)
+    }
+
+    /// Answering a prompt hands focus back to the pane that had it when the
+    /// prompt arrived, the same as dismissing it with Esc.
+    #[tokio::test]
+    async fn answering_a_prompt_returns_focus_to_the_calling_pane() {
+        let (service, _rx) = InteractionService::new();
+        let mut app = AppState::new("codex", "m".to_string(), ".".to_string(), None);
+        app.focus = Focus::Transcript;
+        app.open_modal(
+            ModalKind::Detail(crate::tui::event::DetailModal::SandboxEscalationPrompt {
+                request_id: 7,
+                command: "rm -rf target".to_string(),
+                origin: None,
+                kind: crate::interaction::SandboxEscalationKind::SandboxOnly,
+            }),
+            crate::tui::app::ModalReturn::Caller,
+        );
+        respond_to_sandbox_escalation(&mut app, Arc::new(service), EscalationDecision::Deny);
+        assert!(app.modal.is_none());
+        assert_eq!(app.focus, Focus::Transcript);
     }
 
     fn transcript_audit_banner(app: &AppState) -> Option<String> {

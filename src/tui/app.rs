@@ -594,6 +594,24 @@ impl AppState {
         self.focus = Focus::Modal;
     }
 
+    /// Closes the active modal and returns focus to the target recorded by
+    /// [`Self::open_modal`]. Clears the modal body caches but none of the
+    /// picker/form state `AppAction::CloseModal` resets, so runtime paths that
+    /// answer a prompt can close it without touching unrelated drafts.
+    pub(crate) fn dismiss_modal(&mut self) {
+        self.modal = None;
+        self.pending_question_visibility = false;
+        self.modal_ui.modal_scroll = 0;
+        self.modal_ui.modal_selection = None;
+        self.modal_ui.modal_body_lines.borrow_mut().clear();
+        self.modal_ui.modal_body_rect.set(None);
+        self.focus = self
+            .modal_ui
+            .modal_return_focus
+            .take()
+            .unwrap_or(Focus::Input);
+    }
+
     pub(crate) fn next_local_model_wizard_request_id(&mut self) -> u64 {
         let request_id = self.next_local_model_wizard_request_id;
         self.next_local_model_wizard_request_id =

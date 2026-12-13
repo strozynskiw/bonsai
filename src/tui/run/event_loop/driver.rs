@@ -525,8 +525,7 @@ impl TuiLoop {
         })) = self.app.modal.as_ref()
             && !self.interaction.is_pending(*request_id).await
         {
-            self.app.modal = None;
-            self.app.focus = Focus::Input;
+            self.app.dismiss_modal();
             push_command_message(
                 &mut self.app,
                 CommandOutputKind::Status,

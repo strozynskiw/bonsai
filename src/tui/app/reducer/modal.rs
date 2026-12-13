@@ -187,9 +187,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             }
         }
         AppAction::RefreshClose => {
-            app.modal = None;
-            app.modal_ui.modal_scroll = 0;
-            app.focus = Focus::Input;
+            app.dismiss_modal();
         }
         AppAction::RefreshSourceUpdate {
             generation,
@@ -442,11 +440,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             app.open_modal(kind, ModalReturn::Input);
         }
         AppAction::CloseModal => {
-            app.modal = None;
-            app.modal_ui.modal_selection = None;
-            app.modal_ui.modal_body_lines.borrow_mut().clear();
-            app.modal_ui.modal_body_rect.set(None);
-            app.pending_question_visibility = false;
+            app.dismiss_modal();
             // Drop any pending subtask model-override target: closing the picker
             // (Esc) must not leak into a later normal `/model` submit.
             app.modal_ui.pending_agent_model_override = None;
@@ -458,11 +452,6 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
             app.model_picker.provider_cursor = 0;
             app.model_picker.cursor = 0;
             app.model_picker.reasoning_cursor = 0;
-            app.focus = app
-                .modal_ui
-                .modal_return_focus
-                .take()
-                .unwrap_or(Focus::Input);
             // If the `/model` picker was open on behalf of the agent composer,
             // reopen the composer unchanged (cancel path). The submit path takes
             // this stash first, so it won't double-fire here.
