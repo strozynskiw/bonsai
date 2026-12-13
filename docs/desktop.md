@@ -313,7 +313,11 @@ They run on a private bus without displaying a banner on your desktop.
 
 The Linux preview job tests the installed app on two private displays.
 On X11 it restores the window with Ctrl+Alt+B and starts a chat from the
-command palette. On Wayland it runs Sway with XWayland disabled, checks
+command palette. It asks a read-only question about one line, requests a
+fix on another, and follows both links back to the diff. The original chat
+draft must survive both trips through Review.
+
+On Wayland it runs Sway with XWayland disabled, checks
 the approval banner delivered to Mako, and clicks it with a virtual mouse.
 Both the notification and Ctrl+Shift+J must focus the pending request
 without answering it. Each test uses a temporary home, a private D-Bus

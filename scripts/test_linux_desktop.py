@@ -80,6 +80,60 @@ def command(visible, name):
     xdo("key", "Return")
 
 
+def review_chat(visible, project):
+    import pyatspi
+
+    def click(label, role=None):
+        if not visible(label, role=role).queryAction().doAction(0):
+            raise RuntimeError(f"Could not activate {label}")
+
+    source = project / "calc.py"
+    original = "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n"
+    source.write_text(original)
+    command(visible, "new agent")
+    visible("What should the agent work on?")
+    xdo("type", "split showcase")
+    xdo("key", "ctrl+Return")
+    visible("Change calc.py?")
+    click("Allow once")
+    visible("Open the calc.py diff to compare the changes.")
+    edited = source.read_text()
+    if "return result" not in edited:
+        raise RuntimeError("The mock edit did not reach calc.py")
+
+    # Keep an unsent chat message through both trips to Review.
+    command(visible, "write a message")
+    visible("Message", focused=True)
+    xdo("type", "hello desktop")
+    click("Comment on calc.py, line 2")
+    visible("Comment", focused=True)
+    xdo("type", "why does this work?")
+    # The autonomy menu also has an Ask option.
+    click("Ask", pyatspi.ROLE_RADIO_BUTTON)
+    click("Ask read-only")
+    visible("Read-only review complete. The addition returns the sum of both inputs.")
+    if source.read_text() != edited:
+        raise RuntimeError("The read-only question changed calc.py")
+    click("Review Ask on calc.py:2 — why does this work?")
+    click("View in chat")
+
+    click("Comment on calc.py, line 3")
+    visible("Comment", focused=True)
+    xdo("type", "simplify return")
+    click("Send now")
+    visible("Change calc.py?")
+    click("Allow once")
+    visible("Updated calc.py to return the sum directly. Please review the second edit.")
+    if source.read_text() != original:
+        raise RuntimeError("The approved fix did not restore the direct return")
+    click("Review Fix on calc.py:3 — simplify return")
+    click("View in chat")
+    command(visible, "write a message")
+    visible("Message", focused=True)
+    xdo("key", "ctrl+Return")
+    visible("Mock reply: hello desktop")
+
+
 def wayland_alert(visible, mock, project, mako):
     def open_request():
         visible("Allow once")
@@ -137,8 +191,10 @@ def smoke():
     def root_property(name):
         return subprocess.check_output(["xprop", "-root", name], text=True).strip()
 
-    def visible(label, focused=False):
+    def visible(label, focused=False, role=None):
         def matches(node):
+            if role is not None and node.getRole() != role:
+                return False
             if focused and not node.getState().contains(pyatspi.STATE_FOCUSED):
                 return False
             # WebKit exposes paragraph contents through Text, not the name.
@@ -196,11 +252,7 @@ def smoke():
                 wait_for("Bonsai to minimize", lambda: not active())
                 xdo("key", "ctrl+alt+b")
                 wait_for("Ctrl+Alt+B to restore Bonsai", active)
-                command(visible, "new agent")
-                visible("What should the agent work on?")
-                xdo("type", "hello desktop")
-                xdo("key", "ctrl+Return")
-                visible("Mock reply: hello desktop")
+                review_chat(visible, project)
             server = subprocess.check_output(["pgrep", "-P", str(app.pid), "-x", "bonsai"])
             # The app must reap this exact server before exiting.
             fd = os.pidfd_open(int(server))
