@@ -731,10 +731,98 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         if has_other_tool && let Some(lease) = &self.agent.goal_run_lease {
             lease.invalidate_completion_claim();
         }
+        let tool_rejections = self.evaluate_tool_guards(&response, has_other_tool).await?;
+
+        self.agent
+            .push_model_response_message(build_assistant_message(&response)?, response_id);
+        self.agent.emit_context_updated(&self.sink);
+        self.agent.log_response(&response, false);
+
+        let tool_execution = self
+            .agent
+            .execute_tool_calls(
+                &response.tool_calls,
+                &self.tool_registry,
+                tool_rejections,
+                &self.sink,
+                self.cancellation_token.clone(),
+                QueuedMessageState {
+                    receiver: &mut self.queued_messages,
+                    pending: &mut self.pending_queued_messages,
+                    cancelled_ids: &mut self.cancelled_queued_message_ids,
+                },
+            )
+            .await?;
+        // A completion claim in a mixed batch cannot attest to work that may
+        // have run after it. Require a fresh standalone claim on a later turn.
+        if has_other_tool && let Some(lease) = &self.agent.goal_run_lease {
+            lease.invalidate_completion_claim();
+        }
+        let implementation_stall = self.observe_tool_execution(&response, &tool_execution)?;
+
+        if tool_execution.interrupted_mid_tools {
+            if self.detached_subagent_cancellation.is_cancelled() {
+                self.agent.cancel_running_subagents();
+            }
+            return Ok(TurnOutcome::Finished(AgentRunResult::Interrupted(
+                String::new(),
+            )));
+        }
+        if !tool_execution.detached_subagent_ids.is_empty() {
+            return Ok(TurnOutcome::Finished(AgentRunResult::Waiting(
+                WaitReason::Subagents(tool_execution.detached_subagent_ids),
+            )));
+        }
+        if let Some(reason) = tool_execution.wait_reason {
+            return Ok(TurnOutcome::Finished(AgentRunResult::Waiting(reason)));
+        }
+        if let Some(blocker) = self.agent.verification_blocker() {
+            bail!(blocker.to_string());
+        }
+
+        // Harness notes are appended after tool results so they remain the
+        // final model-visible message without invalidating the prompt prefix.
+        if let Some(transition) = implementation_stall.transition {
+            let turns = self
+                .state
+                .policies
+                .implementation_stall
+                .turns_without_progress;
+            tracing::warn!(
+                target: "bonsai::guard",
+                guard = "implementation_stall",
+                action = transition.phase.label(),
+                turns,
+                evidence = %transition.evidence,
+                "implementation stall guard transitioned"
+            );
+            self.agent.push_harness_note(&transition.note);
+            self.agent.emit_context_updated(&self.sink);
+            if transition.phase == ImplementationStallPhase::Stop {
+                let failure =
+                    CompletionGuardFailure::implementation_stall(turns, &transition.evidence);
+                return Ok(TurnOutcome::Finished(AgentRunResult::Incomplete {
+                    output: failure.detail.clone(),
+                    failure,
+                }));
+            }
+        }
+
+        Ok(TurnOutcome::Continue)
+    }
+
+    /// Run every pre-execution guard over the model's tool calls and collect
+    /// the per-call rejections and precomputed results `execute_tool_calls`
+    /// applies. Guards that resolve to a terminal action fail the turn.
+    async fn evaluate_tool_guards(
+        &mut self,
+        response: &StreamedResponse,
+        has_other_tool: bool,
+    ) -> Result<ToolRejections> {
         let policies = &mut self.state.policies;
         let session_title_action = policies.session_title.action_for(&response.tool_calls);
         let session_title_rejection =
-            resolve_guard(self.agent, "session_title", session_title_action, &response)?;
+            resolve_guard(self.agent, "session_title", session_title_action, response)?;
         let planning_research_action = self
             .agent
             .planning_research_action(&response.tool_calls, &mut policies.planning_research);
@@ -742,7 +830,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             self.agent,
             "planning_research",
             planning_research_action,
-            &response,
+            response,
         )?;
         // A hook, peer, or editor can change a file after request preflight
         // while the model is responding. Refresh before both delegated-overlap
@@ -756,7 +844,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             self.agent,
             "delegated_read",
             delegated_read_action,
-            &response,
+            response,
         )?;
         let read_target_versions = self.agent.read_target_versions(&response.tool_calls).await;
         let mut repeated_inspection_action = if self.agent.persona_planning_budget() {
@@ -787,35 +875,18 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             self.agent,
             "repeated_inspection",
             repeated_inspection_action,
-            &response,
+            response,
         )?;
         let read_storm_rejection =
-            resolve_guard(self.agent, "read_storm", read_storm_action, &response)?;
+            resolve_guard(self.agent, "read_storm", read_storm_action, response)?;
         let repeated_failure_action = policies.repeated_failure.action_for(&response.tool_calls);
         let repeated_failure_rejection = resolve_guard(
             self.agent,
             "repeated_failure",
             repeated_failure_action,
-            &response,
+            response,
         )?;
-        if response
-            .tool_calls
-            .iter()
-            .any(|call| batchable_single_call_tool(&call.name))
-        {
-            let (classification, dependency_reason) = inspection_declaration(&response.content);
-            if let Some(turn) = self.agent.usage.usage_turns.last_mut() {
-                turn.inspection_batch = Some(InspectionBatchDiagnostics {
-                    emitted_calls: response.tool_calls.len(),
-                    planned_widths: Vec::new(),
-                    actual_widths: Vec::new(),
-                    classification,
-                    dependency_reason,
-                    singleton_streak: 0,
-                    advisory_emitted: false,
-                });
-            }
-        }
+        self.record_inspection_declaration(response);
         let read_records = if response
             .tool_calls
             .iter()
@@ -848,45 +919,54 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             }
         }
 
-        self.agent
-            .push_model_response_message(build_assistant_message(&response)?, response_id);
-        self.agent.emit_context_updated(&self.sink);
-        self.agent.log_response(&response, false);
+        Ok(ToolRejections {
+            session_title: session_title_rejection.unwrap_or_default(),
+            scoped_steering: HashMap::new(),
+            precomputed_read,
+            precomputed_read_delta,
+            auto_background,
+            planning_research: planning_research_rejection,
+            delegated_read: delegated_read_rejection.unwrap_or_default(),
+            repeated_inspection: repeated_inspection_rejection,
+            read_storm: read_storm_rejection,
+            repeated_failure: repeated_failure_rejection.unwrap_or_default(),
+            bound_verification_calls: HashSet::new(),
+            finalization,
+        })
+    }
 
-        let tool_execution = self
-            .agent
-            .execute_tool_calls(
-                &response.tool_calls,
-                &self.tool_registry,
-                ToolRejections {
-                    session_title: session_title_rejection.unwrap_or_default(),
-                    scoped_steering: HashMap::new(),
-                    precomputed_read,
-                    precomputed_read_delta,
-                    auto_background,
-                    planning_research: planning_research_rejection,
-                    delegated_read: delegated_read_rejection.unwrap_or_default(),
-                    repeated_inspection: repeated_inspection_rejection,
-                    read_storm: read_storm_rejection,
-                    repeated_failure: repeated_failure_rejection.unwrap_or_default(),
-                    bound_verification_calls: HashSet::new(),
-                    finalization,
-                },
-                &self.sink,
-                self.cancellation_token.clone(),
-                QueuedMessageState {
-                    receiver: &mut self.queued_messages,
-                    pending: &mut self.pending_queued_messages,
-                    cancelled_ids: &mut self.cancelled_queued_message_ids,
-                },
-            )
-            .await?;
-        // A completion claim in a mixed batch cannot attest to work that may
-        // have run after it. Require a fresh standalone claim on a later turn.
-        if has_other_tool && let Some(lease) = &self.agent.goal_run_lease {
-            lease.invalidate_completion_claim();
+    /// Record the model's declared inspection batching for this turn's usage
+    /// diagnostics when it called a batchable single-call tool.
+    fn record_inspection_declaration(&mut self, response: &StreamedResponse) {
+        if !response
+            .tool_calls
+            .iter()
+            .any(|call| batchable_single_call_tool(&call.name))
+        {
+            return;
         }
-        self.state.policies.observe_tool_execution(&tool_execution);
+        let (classification, dependency_reason) = inspection_declaration(&response.content);
+        if let Some(turn) = self.agent.usage.usage_turns.last_mut() {
+            turn.inspection_batch = Some(InspectionBatchDiagnostics {
+                emitted_calls: response.tool_calls.len(),
+                planned_widths: Vec::new(),
+                actual_widths: Vec::new(),
+                classification,
+                dependency_reason,
+                singleton_streak: 0,
+                advisory_emitted: false,
+            });
+        }
+    }
+
+    /// Feed the executed batch to the loop policies and completion tracking,
+    /// and return the implementation-stall verdict for the turn.
+    fn observe_tool_execution(
+        &mut self,
+        response: &StreamedResponse,
+        tool_execution: &ToolExecutionOutcome,
+    ) -> Result<ImplementationStallDecision> {
+        self.state.policies.observe_tool_execution(tool_execution);
         self.refresh_tool_registry()?;
         if tool_execution.tool_observations.iter().any(|observation| {
             observation.tool_name != "goal_complete"
@@ -963,55 +1043,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
                 .turns_without_progress,
         );
 
-        if tool_execution.interrupted_mid_tools {
-            if self.detached_subagent_cancellation.is_cancelled() {
-                self.agent.cancel_running_subagents();
-            }
-            return Ok(TurnOutcome::Finished(AgentRunResult::Interrupted(
-                String::new(),
-            )));
-        }
-        if !tool_execution.detached_subagent_ids.is_empty() {
-            return Ok(TurnOutcome::Finished(AgentRunResult::Waiting(
-                WaitReason::Subagents(tool_execution.detached_subagent_ids),
-            )));
-        }
-        if let Some(reason) = tool_execution.wait_reason {
-            return Ok(TurnOutcome::Finished(AgentRunResult::Waiting(reason)));
-        }
-        if let Some(blocker) = self.agent.verification_blocker() {
-            bail!(blocker.to_string());
-        }
-
-        // Harness notes are appended after tool results so they remain the
-        // final model-visible message without invalidating the prompt prefix.
-        if let Some(transition) = implementation_stall.transition {
-            let turns = self
-                .state
-                .policies
-                .implementation_stall
-                .turns_without_progress;
-            tracing::warn!(
-                target: "bonsai::guard",
-                guard = "implementation_stall",
-                action = transition.phase.label(),
-                turns,
-                evidence = %transition.evidence,
-                "implementation stall guard transitioned"
-            );
-            self.agent.push_harness_note(&transition.note);
-            self.agent.emit_context_updated(&self.sink);
-            if transition.phase == ImplementationStallPhase::Stop {
-                let failure =
-                    CompletionGuardFailure::implementation_stall(turns, &transition.evidence);
-                return Ok(TurnOutcome::Finished(AgentRunResult::Incomplete {
-                    output: failure.detail.clone(),
-                    failure,
-                }));
-            }
-        }
-
-        Ok(TurnOutcome::Continue)
+        Ok(implementation_stall)
     }
 }
 
