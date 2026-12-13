@@ -412,6 +412,13 @@ for a batch with fixes. If the agent edits the same file again, use
 **Open diff** on the new edit to jump to that revision. Isolated worktrees
 show the combined changes against their starting point.
 
+After a completed review reply, expand **Review** below the run result
+in chat. Select a comment to jump to its original lines. **Diff recorded**
+means the agent produced a diff for that file during the reply. Check the
+lines yourself before choosing **Resolve**. You can **Reopen** a comment
+from the same list. Both actions update Review locally and leave the
+files untouched. Lists with more than three comments start collapsed.
+
 In Review, press **N** for the next unresolved request or **P** for the
 previous one, or use the arrows beside **unresolved**. Navigation wraps
 across files in comment order, skipping drafts, notes and resolved requests.

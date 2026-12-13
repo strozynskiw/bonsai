@@ -705,7 +705,21 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .file-link .path { min-width: 0; overflow-wrap: anywhere; }
 .files .review-link button, .link-button { border: 0; background: none; padding: 0; color: var(--link); cursor: pointer; font: var(--type-small) var(--sans); }
 .link-button:hover { text-decoration: underline; }
-.completion .open-review { margin-left: auto; }
+.completion > .open-review { margin-left: auto; }
+.review-results { order: 2; flex: 1 0 100%; min-width: 0; color: var(--text-2); font-size: var(--type-small); }
+.review-results summary { cursor: pointer; padding: 8px 0; }
+.review-results summary::marker { color: var(--accent); }
+.review-result {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px;
+  align-items: center; padding: 8px 0; border-top: 1px solid var(--hairline);
+}
+.review-result .open-review { display: grid; min-width: 0; gap: 3px; text-align: left; }
+.review-result .open-review span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.result-path { font-family: var(--mono); }
+.result-text { color: var(--text); }
+.review-result .meta { grid-column: 1; }
+.review-result[data-resolved="true"] .result-text { color: var(--muted); text-decoration: line-through; }
+.review-result .resolve-comment { grid-column: 2; grid-row: 1 / 3; min-height: 44px; }
 
 /* Review (SPEC §5.3) */
 .review { grid-column: 1 / -1; grid-row: 2; display: grid; grid-template-columns: clamp(180px, 16vw, 240px) minmax(0, 1fr) clamp(250px, 24vw, 340px); grid-template-rows: auto minmax(0, 1fr); min-height: 0; min-width: 0; }

@@ -82,6 +82,38 @@ export function uniqueReviewRequests(items, requests) {
   return unique;
 }
 
+// Only link an uninterrupted, completed exchange. Queued steering
+// messages can appear in another turn, and an edit is never acceptance.
+export function completedReviewTurns(items, unique, onRequest) {
+  const turns = new Map();
+  if (!unique.size) return turns;
+  let turn = null;
+  for (const item of items) {
+    if (item.kind === 'user') {
+      const batch = !item.images?.length && unique.get(item.text);
+      if (batch) onRequest?.(item, batch);
+      turn = batch && !item.queued && !item.requestId
+        ? { batch, edits: new Map(), reply: null } : null;
+    } else if (turn && item.kind === 'tool') {
+      turn.reply = null;
+      if (item.diff) editFiles(item.diff).forEach((file, i) => {
+        if (!turn.edits.has(file.path)) turn.edits.set(file.path, []);
+        turn.edits.get(file.path).push({ file, key: item.key + ':' + i });
+      });
+    } else if (turn && item.kind === 'assistant') {
+      turn.reply = item.streaming ? null : item.text?.length > 1200 ? item.text.slice(0, 1200) + '…' : item.text;
+    } else if (item.kind === 'error' || item.kind === 'retried') {
+      turn = null;
+    } else if (turn && item.kind === 'completion') {
+      if (item.report?.status === 'completed') {
+        turns.set(item, turn);
+      }
+      turn = null;
+    }
+  }
+  return turns;
+}
+
 /** Keeps the transcript container in sync with `items`, rebuilding only
  * items whose version changed. Returns true when it appended or replaced. */
 export function renderTranscript(container, items, cache, inspect, images, requests) {
@@ -95,6 +127,7 @@ export function renderTranscript(container, items, cache, inspect, images, reque
   container.querySelector('.empty')?.remove();
   let focused = document.activeElement;
   const unique = uniqueReviewRequests(items, requests);
+  const turns = completedReviewTurns(items, unique);
   const keep = new Set(items.map((item) => item.key));
   items = groupReads(items);
   for (const item of items) if (item.kind === 'reads') keep.add(item.key);
@@ -109,7 +142,8 @@ export function renderTranscript(container, items, cache, inspect, images, reque
   function place(item, parent, previous, latest, group = null) {
     let entry = cache.get(item.key);
     const oldGroup = entry?.group ?? null;
-    const request = item.kind === 'user' && !item.images?.length ? unique.get(item.text) : undefined;
+    const turn = turns.get(item);
+    const request = item.kind === 'user' && !item.images?.length ? unique.get(item.text) : turn?.batch;
     if (!entry || entry.version !== item.version || entry.request !== request) {
       if (entry && updateItem(entry.node, item)) {
         entry.version = item.version;
@@ -145,10 +179,13 @@ export function renderTranscript(container, items, cache, inspect, images, reque
           }
         }
         entry = { node, version: item.version, request };
+        if (turn) entry.updateReview = reviewResults(node, request);
         cache.set(item.key, entry);
       }
       changed = true;
     }
+    // Keep focus and the user's disclosure choice while local decisions change.
+    if (turn) entry.updateReview(turn);
     // The active turn must have real geometry before the app follows its end.
     // Only older turns may use the browser's off-screen size estimates.
     entry.node.classList.toggle('latest-turn', latest);
@@ -735,6 +772,50 @@ function counts(added, removed) {
   const node = el('span', 'mono');
   node.append(el('span', 'plus', `+${added ?? 0}`), ' ', el('span', 'minus', `−${removed ?? 0}`));
   return node;
+}
+
+function reviewResults(node, batch) {
+  const panel = el('details', 'review-results');
+  panel.open = batch.length <= 3;
+  const summary = el('summary');
+  panel.append(summary);
+  const updates = batch.map(c => {
+    const row = el('div', 'review-result');
+    const link = el('button', 'link-button open-review');
+    link.type = 'button';
+    link.dataset.reviewPath = c.path;
+    link.dataset.reviewTarget = 'comment:' + c.id;
+    link.title = c.text;
+    link.setAttribute('aria-label', `Review ${c.intent} on ${c.location} — ${c.text}`);
+    const evidence = el('span', 'meta');
+    link.append(el('span', 'result-path', `${c.intent} · ${c.location}`), el('span', 'result-text', c.text));
+    const toggle = el('button', 'link-button resolve-comment');
+    toggle.type = 'button';
+    toggle.title = 'Only changes your local review status. Files stay unchanged.';
+    row.append(link, evidence);
+    if (c.toggle) {
+      toggle.addEventListener('click', c.toggle);
+      row.append(toggle);
+    }
+    panel.append(row);
+    return turn => {
+      const state = c.intent === 'Fix' ? turn.edits.has(c.path) ? 'Diff recorded' : 'No diff recorded'
+        : !turn.reply ? 'No reply text' : batch.length > 1 ? 'Shared reply' : 'Reply';
+      const label = c.resolved ? 'Resolved' : state;
+      if (evidence.textContent === label) return;
+      row.dataset.resolved = String(c.resolved);
+      evidence.textContent = label;
+      toggle.textContent = c.resolved ? 'Reopen' : 'Resolve';
+      toggle.setAttribute('aria-label', `${toggle.textContent} ${c.intent} on ${c.location} — ${c.text}`);
+    };
+  });
+  node.append(panel);
+  return turn => {
+    const open = batch.filter(c => !c.resolved).length;
+    const label = open ? `Review · ${open} open` : 'Review · all resolved';
+    if (summary.textContent !== label) summary.textContent = label;
+    for (const update of updates) update(turn);
+  };
 }
 
 function renderCompletion(report) {

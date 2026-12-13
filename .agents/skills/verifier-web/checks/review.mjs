@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 // The assets under test; defaults to this repository's embedded UI.
 const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
 const { collectChanges, composeMessage, selectReviewPath, reviewExchanges, reviewRequests } = await import(`${dir}/review.js`);
+const { completedReviewTurns, uniqueReviewRequests } = await import(`${dir}/view.js`);
 
 const diff = (path, added) => ({ path, added_lines: added, removed_lines: 1, hunks: [] });
 const items = [
@@ -68,6 +69,11 @@ console.log('review checks passed');
   const report = { status:'completed', verification:{status:'passed', checks:[{status:'passed'}]}, verification_evidence:{freshness:'fresh'} };
   const end = {kind:'completion', report};
   const exchange = (...items) => reviewExchanges(items, index);
+  const history = [start, ...items, answer, end, {kind:'user', text:'next'}, {...end}];
+  const completed = completedReviewTurns(history, uniqueReviewRequests(history, index));
+  assert.equal(completed.size, 1);
+  assert.equal(completed.get(end).reply, answer.text);
+  assert.equal(completed.get(end).edits.get('a.py').length, 2);
   const full = exchange(start, ...items, answer, end, {kind:'user',text:'next'}, {kind:'assistant', text:'later'}, end);
   assert.deepEqual(full.get('fix').edits.map(e => e.key), ['t-1:0', 't-3:0']);
   assert.equal(full.get('fix').verification.label, 'Verified');

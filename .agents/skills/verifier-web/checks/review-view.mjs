@@ -194,6 +194,8 @@ assert.equal(composeMessage([sentComment]), 'Review fixes for ["a"]\n\n1. Fix â€
 assert.equal(request[0].location, 'a:1');
 assert.equal(request[0].id, sentComment.id);
 assert.equal(views.reviewRequests(9).size, 0);
+request[0].toggle();
+assert.ok(!loadComments(8)[0].resolved, 'an inactive chat cannot resolve a comment');
 views.openReview('a', {dataset:{reviewTarget:'comment:' + sentComment.id}});
 assert.equal(document.activeElement.dataset.reviewFocus, 'comment:' + sentComment.id);
 assert.ok(find('1 comment Â· 1 sent'));
@@ -253,8 +255,17 @@ assert.equal(document.activeElement.textContent, 'Edit 2 of 2');
 views.openReview('a', {dataset:{reviewTarget:'edit:missing:0'}});
 assert.equal(document.activeElement.textContent, 'Review');
 items.pop();
-const reopened = new ReviewView(new Element(), {});
-assert.deepEqual(reopened.requests(8).get(composeMessage([sentComment])), request);
+const reopened = new ReviewView(new Element(), {rerender() {}});
+const restored = reopened.requests(8).get(composeMessage([sentComment]));
+const data = ({toggle, ...fields}) => fields;
+assert.deepEqual(restored.map(data), request.map(data));
+// A reloaded chat can resolve before opening Review for the first time.
+restored[0].toggle();
+assert.equal(loadComments(8)[0].resolved, true);
+assert.equal(restored[0].resolved, true);
+restored[0].toggle();
+assert.equal(loadComments(8)[0].resolved, false);
+assert.deepEqual(sent, [8]);
 
 // An acknowledged send must not steal focus from a different review that
 // opened in the meantime, even when it happens to be the very same file.

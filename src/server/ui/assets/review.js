@@ -1,7 +1,7 @@
 // Review (ui-design/SPEC.md §5.3): the session's change set, inline comments
 // with an intent, and the completion report. Comments are drafts in this
 // browser until sent; sending turns them into one follow-up message.
-import { editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests } from './view.js';
+import { completedReviewTurns, editFiles, el, renderEditPreview, reportVerification, uniqueReviewRequests } from './view.js';
 import { renderMarkdown } from './markdown.js';
 
 /** @typedef {'ask'|'fix'|'note'} Intent */
@@ -133,7 +133,7 @@ function questionDisplay(questions) {
 // A presentation index only. Never infer delivery, authorship or run status
 // from transcript text. Require a complete locally sent batch, retain the
 // original message, and fall back to plain text for ambiguous matches.
-export function reviewRequests(comments) {
+export function reviewRequests(comments, toggle) {
   const batches = new Map(), requests = new Map();
   for (const c of comments) {
     if (!c?.batch || c.state !== 'sent' || !['ask','fix'].includes(c.intent) ||
@@ -149,53 +149,30 @@ export function reviewRequests(comments) {
       id: c.id, path: c.path, text: c.text, intent: INTENT_LABEL[c.intent],
       readOnly, scoped,
       location: c.line ? c.path + ':' + locationOf(c) : c.path,
+      get resolved() { return !!c.resolved; },
+      toggle: toggle && (() => toggle(c)),
     })));
   }
   return requests;
 }
 
-// Show transcript evidence, never an inferred "fixed" or "accepted" status.
-// Only an uninterrupted, completed exchange can supply an inline reply.
-// Queued steering messages may appear in a different turn from their answer.
 export function reviewExchanges(items, requests) {
-  const unique = uniqueReviewRequests(items, requests);
   const exchanges = new Map();
-  if (!unique.size) return exchanges;
-  let turn = null;
-  for (const item of items) {
-    if (item.kind === 'user') {
-      const batch = !item.images?.length && unique.get(item.text);
-      if (batch) {
-        for (const c of batch) exchanges.set(c.id, { key: item.key });
-      }
-      turn = batch && !item.queued && !item.requestId
-        ? { batch, edits: new Map(), reply: null } : null;
-    } else if (turn && item.kind === 'tool') {
-      turn.reply = null;
-      if (item.diff) editFiles(item.diff).forEach((file, i) => {
-        if (!turn.edits.has(file.path)) turn.edits.set(file.path, []);
-        turn.edits.get(file.path).push({ file, key: item.key + ':' + i });
+  const turns = completedReviewTurns(items, uniqueReviewRequests(items, requests), (item, batch) => {
+    for (const c of batch) exchanges.set(c.id, { key: item.key });
+  });
+  for (const [item, turn] of turns) {
+    const verification = {
+      ...reportVerification(item.report),
+      checks: (item.report.verification?.checks ?? []).map(({ name, command, status, exit_code }) => ({
+        command: command || name, result: exit_code == null ? status : `${status} · exit ${exit_code}`,
+      })),
+    };
+    for (const c of turn.batch) {
+      Object.assign(exchanges.get(c.id), {
+        shared: turn.batch.length > 1, reply: turn.reply, verification,
+        edits: c.intent === 'Fix' ? turn.edits.get(c.path) : undefined,
       });
-    } else if (turn && item.kind === 'assistant') {
-      turn.reply = item.streaming ? null : item.text?.length > 1200 ? item.text.slice(0, 1200) + '…' : item.text;
-    } else if (item.kind === 'error' || item.kind === 'retried') {
-      turn = null;
-    } else if (turn && item.kind === 'completion') {
-      if (item.report?.status === 'completed') {
-        const verification = {
-          ...reportVerification(item.report),
-          checks: (item.report.verification?.checks ?? []).map(({ name, command, status, exit_code }) => ({
-            command: command || name, result: exit_code == null ? status : `${status} · exit ${exit_code}`,
-          })),
-        };
-        for (const c of turn.batch) {
-          Object.assign(exchanges.get(c.id), {
-            shared: turn.batch.length > 1, reply: turn.reply, verification,
-            edits: c.intent === 'Fix' ? turn.edits.get(c.path) : undefined,
-          });
-        }
-      }
-      turn = null;
     }
   }
   return exchanges;
@@ -338,7 +315,12 @@ export class ReviewView {
     const comments = this.reviews.get(sessionId)?.comments;
     if (this.index?.sessionId !== sessionId || (comments && this.index.comments !== comments)) {
       const source = comments ?? loadComments(sessionId);
-      this.index = { sessionId, comments: source, requests: reviewRequests(source) };
+      const requests = reviewRequests(source, comment => {
+        // A chat card can outlive its session or a newer send.
+        if (this.index?.requests !== requests || comment.state !== 'sent') return;
+        this.toggleResolved(sessionId, source, comment);
+      });
+      this.index = { sessionId, comments: source, requests };
     }
     return this.index.requests;
   }
@@ -496,6 +478,13 @@ export class ReviewView {
   persist() {
     saveComments(this.sessionId, this.current.comments);
     this.invalidate();
+  }
+
+  toggleResolved(sessionId, comments, comment) {
+    comment.resolved = !comment.resolved;
+    saveComments(sessionId, comments);
+    this.invalidate();
+    this.actions.rerender();
   }
 
   openComments() {
@@ -987,10 +976,8 @@ export class ReviewView {
         }));
       }
       const toggle = this.textButton(comment.resolved ? 'Reopen' : 'Resolve', () => {
-        comment.resolved = !comment.resolved;
         this.focusTarget = 'comment:' + comment.id;
-        this.persist();
-        this.actions.rerender();
+        this.toggleResolved(this.sessionId, this.current.comments, comment);
       });
       toggle.title = 'Only changes the review status in this browser';
       actions.append(toggle);

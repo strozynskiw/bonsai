@@ -212,6 +212,49 @@ assert.equal(reviewChat([requestItem,{...requestItem,key:'second'}]).all('button
 assert.equal(reviewChat([{...requestItem,images:['image']}]).all('button').length, 0);
 assert.equal(reviewRequests([{...sentFix,state:'draft'}]).size, 0);
 assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMessage([sentFix])), null);
+{
+  const done = {kind:'completion',key:'end',report:{status:'completed'}};
+  const tool = {kind:'tool', key:'write',name:'write',status:'succeeded',diff:{path:'other',hunks:[],additional_files:[{path:'calc.py',hunks:[]}]}};
+  const decisions = [];
+  const index = reviewRequests(batch, c => { c.resolved = !c.resolved; decisions.push(c.id); });
+  const transcript = new Element('div'), cache = new Map();
+  const redraw = () => renderTranscript(transcript, [requestItem, tool, done], cache, null, null, index);
+  redraw();
+  const result = cache.get('end').node;
+  const [panel] = result.all('details');
+  assert.equal(panel.open, true);
+  assert.deepEqual(labels(panel.all('summary')), ['Review · 2 open']);
+  const [link, resolve, ask, second] = panel.all('button');
+  assert.equal(link.dataset.reviewTarget, 'comment:f');
+  assert.equal(ask.dataset.reviewTarget, 'comment:a');
+  assert.equal(link.dataset.reviewPath, 'calc.py');
+  assert.ok(labels(panel.all('span')).includes('Diff recorded'));
+  assert.ok(labels(panel.all('span')).includes('No reply text'));
+  assert.equal(resolve.textContent, 'Resolve');
+  assert.deepEqual(decisions, []);
+  resolve.click();
+  redraw();
+  assert.equal(resolve.textContent, 'Reopen');
+  assert.deepEqual(labels(panel.all('summary')), ['Review · 1 open']);
+  second.click();
+  panel.open = false;
+  redraw();
+  assert.equal(cache.get('end').node, result);
+  assert.equal(panel.open, false);
+  assert.deepEqual(labels(panel.all('summary')), ['Review · all resolved']);
+  resolve.click();
+  second.click();
+  redraw();
+  assert.deepEqual(decisions, ['f','a','f','a']);
+  assert.deepEqual(labels(panel.all('summary')), ['Review · 2 open']);
+  assert.ok(labels(reviewChat([requestItem,done]).all('span')).includes('No diff recorded'));
+  for (const history of [
+    [requestItem,{...done,report:{status:'failed'}}],
+    [requestItem,{...requestItem,key:'again'},done],
+    [{...requestItem,requestId:'queued'},done],
+    [requestItem,{kind:'user',text:'unrelated',key:'later'},done],
+  ]) assert.equal(reviewChat(history).all('details').some(node => node.className === 'review-results'), false);
+}
 const edit = render({kind:'tool', name:'write', status:'succeeded', diff:{path:'calc.py',hunks:[],additional_files:[{path:'other',hunks:[]}]}});
 assert.deepEqual(edit.all('button').map(b => b.dataset.reviewTarget), ['edit:one:0','edit:one:1']);
 
