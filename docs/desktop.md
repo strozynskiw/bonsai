@@ -305,6 +305,24 @@ optional process sandbox is not enabled. This is tracked in
 [wry#935](https://github.com/tauri-apps/wry/issues/935). The server enforces
 the same workspace trust and agent permissions as the TUI and browser UI.
 
+### Test the Linux desktop
+
+The Linux preview job opens the installed app on a virtual X11 display,
+restores its window with Ctrl+Alt+B, and starts a chat from the command
+palette. It uses a temporary home and a local mock model. No API key or
+running desktop session is needed.
+
+To run the same check from the repository root on Debian or Ubuntu, install
+the Linux build prerequisites above and run these commands as a regular user.
+
+```sh
+sudo apt-get install -y xvfb xauth x11-utils openbox xdotool procps dbus-daemon \
+  at-spi2-core libatk-adaptor python3-pyatspi
+cargo build --locked
+cargo build --locked --manifest-path desktop/Cargo.toml
+/usr/bin/python3 scripts/test_linux_desktop.py target/debug/bonsai desktop/target/debug/bonsai-desktop
+```
+
 ## Release setup
 
 Desktop bundles are built by the `desktop` job of `release.yml`, which stays
