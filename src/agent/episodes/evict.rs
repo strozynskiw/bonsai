@@ -46,6 +46,83 @@ fn pressure_batch_earns_rewrite(
             && before_tokens.saturating_sub(saved_tokens) < pressure_trigger_tokens)
 }
 
+/// One span's archived rows plus the restore sources its marker carries.
+#[derive(Debug, Default)]
+struct EpisodeSpanSnapshot {
+    archive: Vec<ArchivedEpisodeItem>,
+    sources: Vec<ChatCompletionRequestMessage>,
+    source_stable_ids: Vec<String>,
+    response_ids: Vec<Option<crate::provider::ResponseId>>,
+}
+
+/// Keep the evictions whose savings pay for the cache break they cause.
+/// Marker cost is approximated with the same char/4 heuristic the estimators
+/// bottom out in. Close-time candidates pay individually; pressure candidates
+/// pay as one batch because they produce one cache break. A small pressure
+/// batch is useful only when it gets the prompt below the pressure trigger by
+/// itself; otherwise GC can reclaim space without paying for an episode
+/// rewrite immediately before it.
+fn evictions_earning_rewrite(
+    mut evictions: Vec<EpisodeEviction>,
+    pass: EpisodeEvictionPass,
+    before_tokens: usize,
+    eager: bool,
+    pressure_trigger_tokens: usize,
+) -> Vec<EpisodeEviction> {
+    match pass {
+        EpisodeEvictionPass::CloseTime => {
+            evictions.retain(|eviction| {
+                eager
+                    || eviction.size_boundary
+                    || clears_episode_rewrite_guard(
+                        estimated_episode_savings(eviction),
+                        before_tokens,
+                    )
+            });
+            evictions
+        }
+        EpisodeEvictionPass::Pressure => {
+            let saved_tokens = evictions.iter().fold(0usize, |total, eviction| {
+                total.saturating_add(estimated_episode_savings(eviction))
+            });
+            if pressure_batch_earns_rewrite(saved_tokens, before_tokens, pressure_trigger_tokens) {
+                evictions
+            } else {
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// Composite old→new index mapping after each `[start ..= end]` span of a
+/// buffer of `original_len` rows is replaced by one marker row. Evicted
+/// indices have no mapping, so reindexing drops their controls and remaps
+/// everything that survived. Spans must not overlap.
+fn indices_after_span_replacement(
+    original_len: usize,
+    mut spans: Vec<(usize, usize)>,
+) -> HashMap<usize, usize> {
+    spans.sort_unstable();
+    let mut old_to_new = HashMap::new();
+    let mut span_cursor = 0usize;
+    let mut removed_rows = 0usize;
+    let mut inserted_markers = 0usize;
+    for old_index in 0..original_len {
+        while span_cursor < spans.len() && old_index > spans[span_cursor].1 {
+            removed_rows += spans[span_cursor].1 - spans[span_cursor].0 + 1;
+            inserted_markers += 1;
+            span_cursor += 1;
+        }
+        let inside_span = span_cursor < spans.len()
+            && old_index >= spans[span_cursor].0
+            && old_index <= spans[span_cursor].1;
+        if !inside_span {
+            old_to_new.insert(old_index, old_index - removed_rows + inserted_markers);
+        }
+    }
+    old_to_new
+}
+
 impl Agent {
     /// Evict eligible closed episodes. The close-time pass requires each
     /// episode to clear the rewrite-economics guard. The pressure pass batches
@@ -62,26 +139,7 @@ impl Agent {
         if self.episode_store.is_none() || self.smol_applies_to_active_persona() {
             return Ok(0);
         }
-        let candidates = {
-            let Some(ledger) = self.episode_ledger() else {
-                return Ok(0);
-            };
-            ledger
-                .episodes()
-                .iter()
-                .filter(|episode| {
-                    episode.status() == EpisodeStatus::Closed
-                        && matches!(
-                            episode.close_reason(),
-                            Some(EpisodeCloseReason::TitleChange)
-                                | Some(EpisodeCloseReason::TodoComplete)
-                                | Some(EpisodeCloseReason::SizePressure)
-                                | Some(EpisodeCloseReason::Manual)
-                        )
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        };
+        let candidates = self.evictable_closed_episodes();
         if candidates.is_empty() {
             return Ok(0);
         }
@@ -100,27 +158,11 @@ impl Agent {
         let before_tokens = before_estimate.input_tokens;
         let groups = compaction::message_groups(&self.messages);
         let pointer_targets = self.read_reuse_target_indices();
-        // The successor boundary to protect: the ACTIVE episode's start row
-        // must sit outside (after) any evicted span, or the current task's
-        // opening request would leave live context. Resolved with the ledger's
-        // provenance-aware anchors rather than the generic latest-user helper,
-        // which counts harness rows and is unsuitable here.
-        let active_start = {
-            let active = self.episode_ledger().and_then(|ledger| {
-                ledger
-                    .active()
-                    .map(|episode| episode.start_stable_id().to_string())
-            });
-            match active {
-                Some(start_id) => match self.message_ids.iter().position(|id| *id == start_id) {
-                    Some(index) => Some(index),
-                    // An active episode whose start no longer resolves: we
-                    // cannot prove the successor is outside any span, so no
-                    // eviction happens this pass.
-                    None => return Ok(0),
-                },
-                None => None,
-            }
+        let Ok(active_start) = self.active_episode_start_index() else {
+            // An active episode whose start no longer resolves: we cannot
+            // prove the successor is outside any span, so no eviction happens
+            // this pass.
+            return Ok(0);
         };
 
         let mut evictions = Vec::new();
@@ -155,36 +197,13 @@ impl Agent {
             return Ok(0);
         }
 
-        // Marker cost is approximated with the same char/4 heuristic the
-        // estimators bottom out in. Close-time candidates pay individually;
-        // pressure candidates pay as one batch because they produce one cache
-        // break. A small pressure batch is useful only when it gets the prompt
-        // below the pressure trigger by itself; otherwise GC can reclaim space
-        // without paying for an episode rewrite immediately before it.
-        match pass {
-            EpisodeEvictionPass::CloseTime => {
-                evictions.retain(|eviction| {
-                    self.eager_episode_eviction
-                        || eviction.size_boundary
-                        || clears_episode_rewrite_guard(
-                            estimated_episode_savings(eviction),
-                            before_tokens,
-                        )
-                });
-            }
-            EpisodeEvictionPass::Pressure => {
-                let saved_tokens = evictions.iter().fold(0usize, |total, eviction| {
-                    total.saturating_add(estimated_episode_savings(eviction))
-                });
-                if !pressure_batch_earns_rewrite(
-                    saved_tokens,
-                    before_tokens,
-                    self.context_gc_trigger_tokens(),
-                ) {
-                    return Ok(0);
-                }
-            }
-        }
+        let evictions = evictions_earning_rewrite(
+            evictions,
+            pass,
+            before_tokens,
+            self.eager_episode_eviction,
+            self.context_gc_trigger_tokens(),
+        );
         if evictions.is_empty() {
             return Ok(0);
         }
@@ -208,42 +227,10 @@ impl Agent {
         }
 
         // Collect archives + restore sources from the immutable view.
-        let mut archives = Vec::with_capacity(evictions.len());
-        let mut restore_sources = Vec::with_capacity(evictions.len());
-        let mut restore_source_stable_ids = Vec::with_capacity(evictions.len());
-        let mut restore_response_ids = Vec::with_capacity(evictions.len());
-        for eviction in &evictions {
-            let mut archive = Vec::new();
-            let mut sources = Vec::new();
-            let mut source_stable_ids = Vec::new();
-            let mut response_ids = Vec::new();
-            let span_rows = self.messages[eviction.start..=eviction.end]
-                .iter()
-                .zip(&message_ids[eviction.start..=eviction.end]);
-            for (offset, (message, stable_id)) in span_rows.enumerate() {
-                let (originals, stable_ids, original_response_ids) =
-                    self.original_source_snapshot_for_message(eviction.start + offset, message);
-                // The archive keeps REAL bytes: a GC-stubbed row archives its
-                // single original. A row whose sources fan out (nested prior
-                // compaction) archives the live row itself — its originals
-                // still ride the marker's restore source below.
-                let archived = match originals.as_slice() {
-                    [single] => single.clone(),
-                    _ => message.clone(),
-                };
-                archive.push(ArchivedEpisodeItem {
-                    stable_id: stable_id.clone(),
-                    message: archived,
-                });
-                sources.extend(originals);
-                source_stable_ids.extend(stable_ids);
-                response_ids.extend(original_response_ids);
-            }
-            archives.push(archive);
-            restore_sources.push(sources);
-            restore_source_stable_ids.push(source_stable_ids);
-            restore_response_ids.push(response_ids);
-        }
+        let mut snapshots = evictions
+            .iter()
+            .map(|eviction| self.episode_span_snapshot(eviction, &message_ids))
+            .collect::<Vec<_>>();
 
         // Allocate marker ids and atomically transition every ledger row before
         // the infallible context splices. A stale/invalid row aborts the whole
@@ -262,7 +249,7 @@ impl Agent {
                 evicted_at_ms: now,
                 evicted_tokens: estimated_episode_savings(eviction),
                 card_md: cards[index].clone(),
-                archive: std::mem::take(&mut archives[index]),
+                archive: std::mem::take(&mut snapshots[index].archive),
             })
             .collect::<Vec<_>>();
         let transitioned = self
@@ -292,45 +279,21 @@ impl Agent {
                 .splice(eviction.start..=eviction.end, [marker_ids[index].clone()]);
         }
 
-        // Composite old→new mapping across all removed spans; evicted indices
-        // have no mapping, so reindexing drops their controls and remaps
-        // everything that survived.
-        let mut spans: Vec<(usize, usize)> = evictions
+        let spans = evictions
             .iter()
             .map(|eviction| (eviction.start, eviction.end))
-            .collect();
-        spans.sort_unstable();
-        let mut old_to_new = HashMap::new();
-        let mut span_cursor = 0usize;
-        let mut removed_rows = 0usize;
-        let mut inserted_markers = 0usize;
-        for old_index in 0..original_len {
-            while span_cursor < spans.len() && old_index > spans[span_cursor].1 {
-                removed_rows += spans[span_cursor].1 - spans[span_cursor].0 + 1;
-                inserted_markers += 1;
-                span_cursor += 1;
-            }
-            let inside_span = span_cursor < spans.len()
-                && old_index >= spans[span_cursor].0
-                && old_index <= spans[span_cursor].1;
-            if !inside_span {
-                old_to_new.insert(old_index, old_index - removed_rows + inserted_markers);
-            }
-        }
+            .collect::<Vec<_>>();
+        let old_to_new = indices_after_span_replacement(original_len, spans);
         self.reindex_message_controls(&old_to_new);
         self.reindex_summary_sources(&old_to_new);
-        for (index, sources) in restore_sources.into_iter().enumerate() {
-            if !sources.is_empty() {
+        for (marker_id, snapshot) in marker_ids.iter().zip(snapshots) {
+            if !snapshot.sources.is_empty() {
                 self.summary_sources
-                    .insert(marker_ids[index].clone(), sources);
-                self.summary_source_stable_ids.insert(
-                    marker_ids[index].clone(),
-                    std::mem::take(&mut restore_source_stable_ids[index]),
-                );
-                self.native_source_response_bindings.insert(
-                    marker_ids[index].clone(),
-                    std::mem::take(&mut restore_response_ids[index]),
-                );
+                    .insert(marker_id.clone(), snapshot.sources);
+                self.summary_source_stable_ids
+                    .insert(marker_id.clone(), snapshot.source_stable_ids);
+                self.native_source_response_bindings
+                    .insert(marker_id.clone(), snapshot.response_ids);
             }
         }
 
@@ -356,6 +319,85 @@ impl Agent {
             before_tokens.saturating_sub(after_tokens),
         ));
         Ok(evictions.len())
+    }
+
+    /// Closed episodes whose close reason allows eviction.
+    fn evictable_closed_episodes(&self) -> Vec<crate::episode::Episode> {
+        let Some(ledger) = self.episode_ledger() else {
+            return Vec::new();
+        };
+        ledger
+            .episodes()
+            .iter()
+            .filter(|episode| {
+                episode.status() == EpisodeStatus::Closed
+                    && matches!(
+                        episode.close_reason(),
+                        Some(EpisodeCloseReason::TitleChange)
+                            | Some(EpisodeCloseReason::TodoComplete)
+                            | Some(EpisodeCloseReason::SizePressure)
+                            | Some(EpisodeCloseReason::Manual)
+                    )
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The live index of the ACTIVE episode's start row, the successor
+    /// boundary every evicted span must end before: otherwise the current
+    /// task's opening request would leave live context. Resolved with the
+    /// ledger's provenance-aware anchors rather than the generic latest-user
+    /// helper, which counts harness rows and is unsuitable here. `Ok(None)`
+    /// when no episode is active; `Err` when the active start no longer
+    /// resolves.
+    fn active_episode_start_index(&self) -> std::result::Result<Option<usize>, ()> {
+        let active = self.episode_ledger().and_then(|ledger| {
+            ledger
+                .active()
+                .map(|episode| episode.start_stable_id().to_string())
+        });
+        match active {
+            Some(start_id) => self
+                .message_ids
+                .iter()
+                .position(|id| *id == start_id)
+                .map(Some)
+                .ok_or(()),
+            None => Ok(None),
+        }
+    }
+
+    /// The archive and restore sources for one span, read from the immutable
+    /// pre-eviction view.
+    fn episode_span_snapshot(
+        &self,
+        eviction: &EpisodeEviction,
+        message_ids: &[String],
+    ) -> EpisodeSpanSnapshot {
+        let mut snapshot = EpisodeSpanSnapshot::default();
+        let span_rows = self.messages[eviction.start..=eviction.end]
+            .iter()
+            .zip(&message_ids[eviction.start..=eviction.end]);
+        for (offset, (message, stable_id)) in span_rows.enumerate() {
+            let (originals, stable_ids, original_response_ids) =
+                self.original_source_snapshot_for_message(eviction.start + offset, message);
+            // The archive keeps REAL bytes: a GC-stubbed row archives its
+            // single original. A row whose sources fan out (nested prior
+            // compaction) archives the live row itself — its originals still
+            // ride the marker's restore source.
+            let archived = match originals.as_slice() {
+                [single] => single.clone(),
+                _ => message.clone(),
+            };
+            snapshot.archive.push(ArchivedEpisodeItem {
+                stable_id: stable_id.clone(),
+                message: archived,
+            });
+            snapshot.sources.extend(originals);
+            snapshot.source_stable_ids.extend(stable_ids);
+            snapshot.response_ids.extend(original_response_ids);
+        }
+        snapshot
     }
 
     /// Resolve one closed episode's span against the live buffer, enforcing
@@ -512,6 +554,37 @@ mod tests {
             span_tokens: 0,
             size_boundary: false,
         }
+    }
+
+    #[test]
+    fn span_replacement_maps_survivors_past_each_marker() {
+        // Rows 0..10; spans [2..=4] and [7..=8] each collapse to one marker.
+        let map = indices_after_span_replacement(10, vec![(7, 8), (2, 4)]);
+        let expected = [(0, 0), (1, 1), (5, 3), (6, 4), (9, 6)];
+        assert_eq!(map.len(), expected.len());
+        for (old, new) in expected {
+            assert_eq!(map.get(&old), Some(&new), "row {old}");
+        }
+    }
+
+    #[test]
+    fn close_time_keeps_only_evictions_that_pay_for_themselves() {
+        let small = EpisodeEviction {
+            span_tokens: ESTIMATED_MARKER_TOKENS + 1,
+            ..eviction(1, "small")
+        };
+        let sized = EpisodeEviction {
+            size_boundary: true,
+            ..eviction(2, "size boundary")
+        };
+        let kept = evictions_earning_rewrite(
+            vec![small, sized],
+            EpisodeEvictionPass::CloseTime,
+            1_000_000,
+            false,
+            usize::MAX,
+        );
+        assert_eq!(kept.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![2]);
     }
 
     #[test]
