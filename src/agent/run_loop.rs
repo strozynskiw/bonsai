@@ -93,6 +93,18 @@ struct ToolExecutionOutcome {
     reset_loop_guards: bool,
 }
 
+/// Workspace and store state captured before a batch runs, compared with the
+/// state afterwards to attribute the batch's effects.
+struct BatchBaselines {
+    diagnostic: Option<crate::lsp::DiagnosticSnapshot>,
+    /// Snapshot for a foreground bash call (trusted workspaces only).
+    bash: Option<WorktreeSnapshot>,
+    /// Snapshot for a delegation (trusted workspaces only).
+    delegated: Option<WorktreeSnapshot>,
+    /// Todo list before a `todowrite`, to credit resolved items as progress.
+    todo: Option<Vec<TodoItem>>,
+}
+
 /// Why `execute_tool_calls` stops before running the remaining batches.
 enum BatchStop {
     /// A queued user message takes priority; it is applied after the skip.
@@ -932,7 +944,7 @@ impl Agent {
                     .exact_session_billed_tokens()
                     .map(|used| limit.saturating_sub(used))
             });
-            let mut results = if outcome.interrupted_mid_tools {
+            let results = if outcome.interrupted_mid_tools {
                 interrupted_tool_results(batch)
             } else {
                 self.run_tool_batch(
@@ -981,123 +993,23 @@ impl Agent {
                 "executed tool-call batch",
             );
 
-            // A write-capable delegated agent reports an unscoped capability.
-            // A shared-worktree snapshot can prove that a lone delegation was a
-            // no-op, but a non-empty delta cannot prove path ownership because
-            // peers/external processes may write during the same window. Keep
-            // such results unscoped rather than claiming task-owned paths.
-            if let Some(baseline) = delegated_baseline {
-                let observed_paths =
-                    capture_worktree_snapshot_including(&self.project_root, &baseline.paths())
-                        .await
-                        .map(|current| baseline.changed_paths(&current));
-                refine_delegated_workspace_effects(&mut results, observed_paths.as_deref());
-            }
-            let todo_resolution = match (&todo_baseline, &self.todo_store) {
-                (Some(before), Some(store)) => {
-                    let store = store.lock().await;
-                    todo_resolution_made_progress(before, store.todos())
-                }
-                _ => false,
-            };
-
-            // Apply every result in the batch, then emit a single context
-            // update. Emitting per result would rebuild the full report
-            // (re-tokenizing the whole history) once per tool, which is the
-            // hottest path in a turn on long conversations.
-            let mut successful_rust_edits = Vec::new();
-            let observation_start = outcome.tool_observations.len();
-            let batch_wait_reason = results.iter().find_map(|(_, result, status)| {
-                if status.is_success()
-                    && let ToolOutput::WaitStarted { reason, .. } = result
-                {
-                    Some(reason.clone())
-                } else {
-                    None
-                }
-            });
-            let detached_subagents = results
-                .iter()
-                .filter_map(|(tool_call, result, _)| match result {
-                    ToolOutput::SubagentStarted { subtask_id, .. } => {
-                        Some((subtask_id.as_str(), tool_call.id.as_str()))
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            if !detached_subagents.is_empty()
-                && let Some(runner) = &self.subagent_runner
-            {
-                for (subtask_id, tool_call_id) in detached_subagents {
-                    let _ = runner.subagents().attach_tool_call_in_group(
-                        subtask_id,
-                        tool_call_id,
-                        launch_group_id.clone(),
-                    );
-                }
-            }
-            for (tool_call, result, status) in results {
-                let mut observation = ToolCallObservation::new(&tool_call, status);
-                let effect_policy = tool_registry
-                    .get(&tool_call.name)
-                    .map(|tool| tool.effect_policy());
-                observation.observe_result(&result, effect_policy);
-                if todo_resolution && tool_call.name == "todowrite" && status.is_success() {
-                    observation.mark_progress("todo item resolved");
-                }
-                outcome.tool_observations.push(observation);
-                if let ToolOutput::SubagentStarted { subtask_id, .. } = &result {
-                    outcome.detached_subagent_ids.push(subtask_id.clone());
-                }
-                self.apply_tool_result(
-                    tool_call,
-                    result,
-                    status,
-                    sink,
-                    ToolResultBatchContext {
-                        trusted_contexts: &mut trusted_contexts,
-                        image_messages: &mut image_messages,
-                        successful_rust_edits: &mut successful_rust_edits,
-                        launch_group_id: launch_group_id.as_deref(),
+            let batch_wait_reason = self
+                .apply_batch_results(
+                    results,
+                    BatchBaselines {
+                        diagnostic: diagnostic_baseline,
+                        bash: bash_baseline,
+                        delegated: delegated_baseline,
+                        todo: todo_baseline,
                     },
+                    tool_registry,
+                    &launch_group_id,
+                    sink,
+                    &mut trusted_contexts,
+                    &mut image_messages,
+                    &mut outcome,
                 )
                 .await?;
-            }
-            let bash_changed_paths = if let Some(baseline) = bash_baseline {
-                match capture_worktree_snapshot_including(&self.project_root, &baseline.paths())
-                    .await
-                {
-                    Some(current) => baseline.changed_paths(&current),
-                    None => Vec::new(),
-                }
-            } else {
-                Vec::new()
-            };
-            if !bash_changed_paths.is_empty() {
-                sink.workspace_changed(
-                    &bash_changed_paths,
-                    "workspace changes observed after a successful bash command",
-                );
-                self.note_bash_window_verification_worthy_mutation(bash_changed_paths.clone());
-                let progress_reason = format!(
-                    "workspace changed after bash: {}",
-                    summarize_progress_paths(&bash_changed_paths)
-                );
-                for observation in &mut outcome.tool_observations[observation_start..] {
-                    if observation.tool_name == "bash" && observation.status.is_success() {
-                        observation.mark_progress(&progress_reason);
-                    }
-                }
-                successful_rust_edits.extend(
-                    bash_changed_paths
-                        .iter()
-                        .filter(|path| path_has_extension(path, "rs"))
-                        .map(|path| self.project_root.join(path)),
-                );
-            }
-            self.inject_new_lsp_diagnostics(diagnostic_baseline, &successful_rust_edits, sink)
-                .await;
-            self.emit_context_updated(sink);
 
             // Between batches: the current batch has run, so only the ones
             // still queued behind it are skipped.
@@ -1148,6 +1060,139 @@ impl Agent {
             self.emit_context_updated(sink);
         }
         Ok(outcome)
+    }
+
+    /// Attributes a finished batch's workspace effects, records an observation
+    /// per call and applies every result to the conversation, then emits one
+    /// context update. Returns the wait reason when a tool entered a peer wait.
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_batch_results(
+        &mut self,
+        mut results: Vec<(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)>,
+        baselines: BatchBaselines,
+        tool_registry: &ToolRegistry,
+        launch_group_id: &Option<String>,
+        sink: &SharedSink,
+        trusted_contexts: &mut Vec<String>,
+        image_messages: &mut Vec<ChatCompletionRequestMessage>,
+        outcome: &mut ToolExecutionOutcome,
+    ) -> Result<Option<WaitReason>> {
+        // A write-capable delegated agent reports an unscoped capability.
+        // A shared-worktree snapshot can prove that a lone delegation was a
+        // no-op, but a non-empty delta cannot prove path ownership because
+        // peers/external processes may write during the same window. Keep
+        // such results unscoped rather than claiming task-owned paths.
+        if let Some(baseline) = baselines.delegated {
+            let observed_paths =
+                capture_worktree_snapshot_including(&self.project_root, &baseline.paths())
+                    .await
+                    .map(|current| baseline.changed_paths(&current));
+            refine_delegated_workspace_effects(&mut results, observed_paths.as_deref());
+        }
+        let todo_resolution = match (&baselines.todo, &self.todo_store) {
+            (Some(before), Some(store)) => {
+                let store = store.lock().await;
+                todo_resolution_made_progress(before, store.todos())
+            }
+            _ => false,
+        };
+
+        // Apply every result in the batch, then emit a single context
+        // update. Emitting per result would rebuild the full report
+        // (re-tokenizing the whole history) once per tool, which is the
+        // hottest path in a turn on long conversations.
+        let mut successful_rust_edits = Vec::new();
+        let observation_start = outcome.tool_observations.len();
+        let batch_wait_reason = results.iter().find_map(|(_, result, status)| {
+            if status.is_success()
+                && let ToolOutput::WaitStarted { reason, .. } = result
+            {
+                Some(reason.clone())
+            } else {
+                None
+            }
+        });
+        let detached_subagents = results
+            .iter()
+            .filter_map(|(tool_call, result, _)| match result {
+                ToolOutput::SubagentStarted { subtask_id, .. } => {
+                    Some((subtask_id.as_str(), tool_call.id.as_str()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if !detached_subagents.is_empty()
+            && let Some(runner) = &self.subagent_runner
+        {
+            for (subtask_id, tool_call_id) in detached_subagents {
+                let _ = runner.subagents().attach_tool_call_in_group(
+                    subtask_id,
+                    tool_call_id,
+                    launch_group_id.clone(),
+                );
+            }
+        }
+        for (tool_call, result, status) in results {
+            let mut observation = ToolCallObservation::new(&tool_call, status);
+            let effect_policy = tool_registry
+                .get(&tool_call.name)
+                .map(|tool| tool.effect_policy());
+            observation.observe_result(&result, effect_policy);
+            if todo_resolution && tool_call.name == "todowrite" && status.is_success() {
+                observation.mark_progress("todo item resolved");
+            }
+            outcome.tool_observations.push(observation);
+            if let ToolOutput::SubagentStarted { subtask_id, .. } = &result {
+                outcome.detached_subagent_ids.push(subtask_id.clone());
+            }
+            self.apply_tool_result(
+                tool_call,
+                result,
+                status,
+                sink,
+                ToolResultBatchContext {
+                    trusted_contexts,
+                    image_messages,
+                    successful_rust_edits: &mut successful_rust_edits,
+                    launch_group_id: launch_group_id.as_deref(),
+                },
+            )
+            .await?;
+        }
+        let bash_changed_paths = if let Some(baseline) = baselines.bash {
+            match capture_worktree_snapshot_including(&self.project_root, &baseline.paths()).await {
+                Some(current) => baseline.changed_paths(&current),
+                None => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        if !bash_changed_paths.is_empty() {
+            sink.workspace_changed(
+                &bash_changed_paths,
+                "workspace changes observed after a successful bash command",
+            );
+            self.note_bash_window_verification_worthy_mutation(bash_changed_paths.clone());
+            let progress_reason = format!(
+                "workspace changed after bash: {}",
+                summarize_progress_paths(&bash_changed_paths)
+            );
+            for observation in &mut outcome.tool_observations[observation_start..] {
+                if observation.tool_name == "bash" && observation.status.is_success() {
+                    observation.mark_progress(&progress_reason);
+                }
+            }
+            successful_rust_edits.extend(
+                bash_changed_paths
+                    .iter()
+                    .filter(|path| path_has_extension(path, "rs"))
+                    .map(|path| self.project_root.join(path)),
+            );
+        }
+        self.inject_new_lsp_diagnostics(baselines.diagnostic, &successful_rust_edits, sink)
+            .await;
+        self.emit_context_updated(sink);
+        Ok(batch_wait_reason)
     }
 
     /// Groups a turn's tool calls into conflict-free batches and records the
