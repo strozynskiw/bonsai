@@ -84,7 +84,8 @@ fetch() {
 
 # The release workflow publishes with --prerelease, and GitHub's
 # /releases/latest endpoint skips prereleases entirely — it would 404 here.
-# Enumerate instead and take the newest non-draft entry.
+# Only published vX.Y.Z tags (including prereleases) carry a CLI manifest.
+# Desktop previews have their own tags and must not shadow CLI downloads.
 #
 # sed -E is deliberate: the BRE spelling of alternation (\|) is a GNU
 # extension that BSD/macOS sed silently fails to match.
@@ -102,11 +103,11 @@ resolve_version() {
       | sed -E -e 's/.*"tag_name": *"([^"]*)".*/TAG \1/' \
                -e 's/.*"draft": *(true|false).*/DRAFT \1/' \
       | awk '
-          /^TAG /   { tag = $2; have = 1; next }
+          /^TAG /   { tag = $2; have = tag ~ /^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$/; next }
           /^DRAFT / { if (have && $2 == "false") { print tag; exit } ; have = 0 }
         '
   )"
-  [ -n "$tag" ] || die "no published release found for $REPO"
+  [ -n "$tag" ] || die "no published CLI release found for $REPO"
   printf '%s' "$tag"
 }
 

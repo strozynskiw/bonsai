@@ -33,6 +33,31 @@ class DesktopInstallTests(unittest.TestCase):
         self.image.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$BONSAI_TEST_ARGS"\n')
         self.image.chmod(0o755)
 
+    def test_cli_installer_skips_desktop_previews_and_drafts(self):
+        # Stop at the first manifest request, before any installation.
+        tools = self.root / "tools"
+        tools.mkdir()
+        curl = tools / "curl"
+        curl.write_text("""#!/bin/sh
+case "$*" in
+    *releases?per_page=*)
+        while [ "$1" != -o ]; do shift; done
+        printf '%s' '[{"tag_name":"ui-preview-1","draft":false},
+                      {"tag_name":"v9.0.0","draft":true},
+                      {"tag_name":"v1.2.3-rc.1","draft":false},
+                      {"tag_name":"v1.2.2","draft":false}]' > "$2";;
+    *) echo "$*" >&2; exit 1;;
+esac
+""")
+        curl.chmod(0o755)
+        self.env.pop("BONSAI_VERSION", None)
+        self.env["PATH"] = str(tools) + os.pathsep + os.environ["PATH"]
+        result = subprocess.run(
+            ["sh", str(REPO / "install.sh")], env=self.env, capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("/releases/download/v1.2.3-rc.1/release-manifest.json", result.stderr)
+
     def install(self, function, source):
         subprocess.run(
             ["bash", "-c", 'source "$1/scripts/desktop.sh"; "$2" "$3"',
