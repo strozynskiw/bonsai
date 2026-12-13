@@ -48,9 +48,18 @@ fn prepare(transcript: &[TranscriptItem], options: ExportOptions) -> Vec<Cow<'_,
             options.reasoning == ReasoningInclusion::Include
                 || !matches!(item, TranscriptItem::ReasoningSummary { .. })
         })
-        .map(|item| match options.diagnostics {
-            DiagnosticsInclusion::Include => Cow::Borrowed(item),
-            DiagnosticsInclusion::Omit => crate::server::contract::without_error_diagnostics(item),
+        .map(|item| match item {
+            // Keep exports portable. The displayed review text already
+            // contains the question, location and selected code.
+            TranscriptItem::ReviewMessage { text, .. } => {
+                Cow::Owned(TranscriptItem::UserMessage { text: text.clone() })
+            }
+            _ => match options.diagnostics {
+                DiagnosticsInclusion::Include => Cow::Borrowed(item),
+                DiagnosticsInclusion::Omit => {
+                    crate::server::contract::without_error_diagnostics(item)
+                }
+            },
         })
         .collect()
 }
@@ -125,7 +134,9 @@ fn markdown(summary: &SessionSummary, items: &[Cow<'_, TranscriptItem>]) -> Stri
         }
         in_tools = tools;
         match item {
-            TranscriptItem::UserMessage { text } => section(&mut out, "You", text),
+            TranscriptItem::UserMessage { text } | TranscriptItem::ReviewMessage { text, .. } => {
+                section(&mut out, "You", text)
+            }
             TranscriptItem::UserImageMessage { text, images } => section(
                 &mut out,
                 "You",

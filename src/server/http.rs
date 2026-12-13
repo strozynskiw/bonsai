@@ -6,6 +6,7 @@ use super::{
     controller::Controller,
     pool::{AgentPool, Landing, PoolError},
 };
+use crate::protocol::{ReviewIntent, ReviewSource, SentReview};
 use crate::storage::{SessionId, SessionRunSelection, Storage};
 use axum::{
     Router,
@@ -594,6 +595,7 @@ struct ReviewQuestions {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReviewQuestion {
+    source: Option<ReviewSource>,
     location: String,
     code: String,
     text: String,
@@ -609,6 +611,7 @@ struct ReviewFixes {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReviewComment {
+    source: Option<ReviewSource>,
     path: String,
     range: String,
     intent: ReviewIntent,
@@ -616,11 +619,69 @@ struct ReviewComment {
     text: String,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum ReviewIntent {
-    Fix,
-    Ask,
+// Source references only annotate the transcript. Never use them for
+// prompt construction, file access or replay admission.
+fn review_sources(
+    entries: impl Iterator<Item = (Option<ReviewSource>, ReviewIntent, String, String, String)>,
+) -> Result<Vec<SentReview>> {
+    let invalid = Failure(StatusCode::BAD_REQUEST, "invalid_review_source");
+    let mut ids = std::collections::HashSet::new();
+    let mut comments = Vec::new();
+    let mut missing = false;
+    for (source, intent, location, text, code) in entries {
+        let Some(source) = source else {
+            missing = true;
+            continue;
+        };
+        let mut label = source.path.clone();
+        if let Some(line) = source.line {
+            label.push_str(&format!(":{line}"));
+            if let Some(end) = source.end
+                && end > line
+            {
+                label.push_str(&format!("-{end}"));
+            }
+            if source.removed {
+                label.push_str(" (old)");
+            }
+        }
+        if label != location
+            || source.path.trim().is_empty()
+            || source.anchor.is_empty()
+            || source.line == Some(0)
+            || source
+                .end
+                .is_some_and(|end| source.line.is_none_or(|line| end < line))
+            || source.removed && source.line.is_none()
+            || source
+                .reply_to
+                .as_ref()
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
+            || !uuid::Uuid::parse_str(&source.id).is_ok_and(|id| ids.insert(id))
+        {
+            return Err(invalid);
+        }
+        comments.push(SentReview {
+            source,
+            intent,
+            text,
+            code,
+        });
+    }
+    if missing && !comments.is_empty() {
+        return Err(invalid);
+    }
+    Ok(comments)
+}
+
+impl ReviewComment {
+    fn location(&self) -> String {
+        if self.range.is_empty() {
+            self.path.clone()
+        } else {
+            format!("{}:{}", self.path, self.range)
+        }
+    }
 }
 
 impl ReviewFixes {
@@ -638,6 +699,7 @@ impl ReviewFixes {
         if files.is_empty()
             || self.comments.iter().any(|c| {
                 c.path.trim().is_empty()
+                    || c.source.as_ref().is_some_and(|s| s.path != c.path)
                     || c.path.contains('\0')
                     || c.text.trim().is_empty()
                     || std::path::Path::new(&c.path)
@@ -658,11 +720,7 @@ impl ReviewFixes {
                 ReviewIntent::Fix => "Fix",
                 ReviewIntent::Ask => "Ask",
             };
-            let location = if c.range.is_empty() {
-                c.path.clone()
-            } else {
-                format!("{}:{}", c.path, c.range)
-            };
+            let location = c.location();
             write!(
                 display,
                 "\n\n{n}. {intent} — {location}\n{}\n{}",
@@ -2096,10 +2154,21 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
             Ok(response(result))
         }
         [_, _, "review", kind @ ("questions" | "fixes")] => {
-            let (request, audit, prompt, display, files) = if *kind == "fixes" {
+            let (request, audit, prompt, display, files, comments) = if *kind == "fixes" {
                 let input: ReviewFixes = body(req).await?;
                 let (prompt, display, files) = input.messages()?;
-                (input.request_id, "review_fixes", prompt, display, files)
+                let comments = review_sources(input.comments.into_iter().map(|c| {
+                    let location = c.location();
+                    (c.source, c.intent, location, c.text, c.code)
+                }))?;
+                (
+                    input.request_id,
+                    "review_fixes",
+                    prompt,
+                    display,
+                    files,
+                    comments,
+                )
             } else {
                 let input: ReviewQuestions = body(req).await?;
                 let (prompt, display) = input.messages()?;
@@ -2109,6 +2178,12 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                     prompt,
                     display,
                     Vec::new(),
+                    review_sources(
+                        input
+                            .questions
+                            .into_iter()
+                            .map(|q| (q.source, ReviewIntent::Ask, q.location, q.text, q.code)),
+                    )?,
                 )
             };
             request_id(&request)?;
@@ -2134,6 +2209,7 @@ async fn route(api: &Api, id: &Identity, req: Request) -> Result<Response> {
                     super::controller::MessageIntent::Review {
                         display: &display,
                         files: &files,
+                        comments: &comments,
                     },
                     Vec::new(),
                 )

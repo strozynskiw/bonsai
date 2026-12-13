@@ -320,12 +320,50 @@ pub struct ExecutionGroup {
     pub tools: Vec<ToolActivity>,
 }
 
+/// Original diff coordinates supplied by the review UI. Presentation only.
+/// A line selection never grants permission to access a path.
+#[derive(Debug, Clone, Serialize, Deserialize, Hash)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReviewSource {
+    pub id: String,
+    pub path: String,
+    pub anchor: String,
+    pub line: Option<u32>,
+    pub end: Option<u32>,
+    #[serde(default)]
+    pub removed: bool,
+    pub reply_to: Option<String>,
+}
+
+/// A question or requested change sent to this session. Private notes and
+/// local decisions have no wire representation.
+#[derive(Debug, Clone, Serialize, Deserialize, Hash)]
+pub struct SentReview {
+    pub source: ReviewSource,
+    pub intent: ReviewIntent,
+    pub text: String,
+    pub code: String,
+}
+
+/// A question contributes no edit authority to a mixed batch.
+#[derive(Debug, Clone, Copy, Hash, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewIntent {
+    Fix,
+    Ask,
+}
+
 /// Durable categories shared by storage, headless, and display projections.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum TranscriptItem {
     UserMessage {
         text: String,
+    },
+    ReviewMessage {
+        text: String,
+        run_id: String,
+        comments: Vec<crate::protocol::SentReview>,
     },
     UserImageMessage {
         text: String,

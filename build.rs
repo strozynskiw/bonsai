@@ -115,12 +115,12 @@ fn main() -> Result<()> {
             write_changed(&target.join(name), body.as_bytes())?;
             continue;
         }
-        // Three passes keep the UI within the embedded size budget while
+        // Nine passes keep the UI within the embedded size budget while
         // avoiding the cost of the default fifteen on every UI rebuild.
         let mut compressed = Vec::new();
         zopfli::compress(
             zopfli::Options {
-                iteration_count: NonZeroU64::new(3)
+                iteration_count: NonZeroU64::new(9)
                     .context("Zopfli needs a positive pass count")?,
                 ..Default::default()
             },

@@ -202,8 +202,8 @@ correlated to session/run/prompt and consumed once by the engine.
 | POST | `/sessions/{id}/resume` | `{request_id, isolation?}`; claims/loads only, in the checkout or a worktree (see Parallel agents); `isolation: "worktree"` puts a session that is not loaded and has no worktree into a new one, even when the checkout is free (and instead of waiting when it is busy); `isolation: "checkout"` never isolates a fresh session, so it waits (`slot_busy`) while another agent works in the checkout; without `isolation` the placement is automatic; 409 `slot_busy` while it must wait for the checkout, `agents_busy` while every slot works, `worktree_unavailable` when a worktree was asked for and cannot be made |
 | GET | `/sessions/{id}/worktree` | preview of landing, read-only (safe while the agent works): `{session_id, merge: {status, conflicts}, files, omitted}`; `files` are per-file diffs of the worktree (live, or its saved result) against its baseline, in the tool-diff format with secrets redacted; `omitted` lists `{path,added,removed,kind}` shown without content (binary, over 512 KiB, or past 200 files); `merge.status` is `clean` (the checkout still holds the baseline), `three_way`, `applied` (the checkout already holds the result) or `conflicts` with the conflicting paths, as a dry run against the checkout as it is now; 404 `no_worktree`, 409 `worktree_failed` |
 | GET | `/sessions/{id}/mentions?q=src` | File suggestions for chat. Requires workspace-wide `read` and `control` plus saved workspace trust. Returns `{files,partial}` as shown in [the fixture](server-contract.json). See [file suggestions](#file-suggestions) |
-| POST | `/sessions/{id}/review/questions` | Session `control` on an idle loaded session without an active goal. `{request_id,questions:[{location,code,text}]}` returns 202 `{run_id,state}`. Each location labels a historical excerpt. The server frames locations and code as untrusted data and restricts this reply to built-in inspection tools. Empty batches and blank locations or questions return 400 `invalid_review_question`. Busy sessions and conflicting retries return 409 `message_conflict`. |
-| POST | `/sessions/{id}/review/fixes` | Session `control` on an idle loaded coding session without an active goal. `{request_id,comments:[{intent,path,range,code,text}]}` returns 202 `{run_id,state}`. Include at least one `fix`. Only exact workspace paths with `fix` permit edits for this reply and its retries. An `ask` adds context without granting access to edit. Normal approvals apply. No shell or delegation. Use an empty range for file comments. Malformed batches return 400, conflicts return 409. |
+| POST | `/sessions/{id}/review/questions` | Session `control` on an idle loaded session without an active goal. `{request_id,questions:[{location,code,text,source?}]}` returns 202 `{run_id,state}`. Each location labels a historical excerpt. The server frames locations and code as untrusted data and restricts this reply to built-in inspection tools. Empty batches and blank locations or questions return 400 `invalid_review_question`. Busy sessions and conflicting retries return 409 `message_conflict`. |
+| POST | `/sessions/{id}/review/fixes` | Session `control` on an idle loaded coding session without an active goal. `{request_id,comments:[{intent,path,range,code,text,source?}]}` returns 202 `{run_id,state}`. Include at least one `fix`. Only exact workspace paths with `fix` permit edits for this reply and its retries. An `ask` adds context without granting access to edit. Normal approvals apply. No shell or delegation. Use an empty range for file comments. Malformed batches return 400, conflicts return 409. |
 | GET | `/sessions/{id}/export` | the whole transcript as a download (`content-disposition: attachment; filename="bonsai-session-{id}.md"`), read scope; `?format=markdown` (default: a `##` heading per turn, tool calls as list items with results cut to 40 lines and diffs to 80, the completion report with its check commands) or `?format=json` (`{session_id,title,provider_id,model,updated_at_ms,usage,transcript}` with every entry in the session-read shape; sample under `export` in `server-contract.json`); both formats are redacted and render through the same code as `bonsai export`; a loaded session exports its live transcript; 400 `invalid_format` |
 | POST | `/sessions/{id}/worktree` | `{request_id,action}` with `merge`, `keep` or `discard`; lands an idle session's worktree (`{message}`), unloading it first; 409 `session_busy`, `no_worktree`, `slot_busy` (a merge waits while an agent works in the checkout) or `worktree_failed` with Git's reason (a conflicting merge applies nothing) |
 | POST | `/sessions/{id}/messages` | `{request_id,text,images?,max_autonomy?,retry?:{after_run_id}}` → 202 + run_id, acceptance not completion. An optional canonical `max_autonomy` binds a queued first message to the user's chosen approval limit; 409 `autonomy_changed` if the live policy is higher. It never grants authority. `retry` admits only a new run after the displayed failure, never a follow-up (see Recovery below). Image input and limits are described below |
@@ -218,6 +218,21 @@ correlated to session/run/prompt and consumed once by the engine.
 | POST | `/sessions/{id}/interactions/{prompt_id}/responses` | `{request_id,run_id,answer}` |
 | GET | `/sessions/{id}/artifacts` | explicitly registered artifacts |
 | GET | `/sessions/{id}/artifacts/{artifact_id}` | attachment, octet-stream, nosniff |
+
+Both review endpoints accept an optional `source` on every entry in a batch.
+Supply all entries with `{id,path,anchor,line,end?,removed?,replyTo?}` or omit
+the field throughout. The comment ID and optional parent ID are UUIDs.
+The anchor identifies a recorded edit and the first line of the selection.
+Line numbers are one-based and inclusive. Use a null line for file comments.
+The path, old/new side and range must match the submitted location.
+Source fields are for display only and never enter the agent prompt or
+determine file permissions.
+
+With these references, the live `user_message` and saved transcript entry
+include a `review` array. Each entry contains the source fields, `intent`,
+`text`, `code`, `state` (sent), `runId`, `batch`, `readOnly` and `scoped`.
+Local decisions and notes stay in the client. A plain user message has no
+review metadata, even if its text resembles a review request.
 
 The session-list response includes `queue`, restricted to the sessions on that
 page. Entries contain `{id,queue_id,text,text_truncated,goal,mode,isolation,autonomy,queued_at_ms,
@@ -493,7 +508,7 @@ cannot drift apart.
 | `kind` | payload | behavior |
 | --- | --- | --- |
 | `reset` | `{resync_required: true}` | The cursor cannot continue the stream: reconnect without one and replace local state from the fresh snapshot. |
-| `user_message` | `{text,images?,run_id?,request_id?,delivery?}` | User content received by the agent. Optional images are session-owned references. Follow-ups include their identity and `delivery: delivered`; update their existing row instead of appending a copy. |
+| `user_message` | `{text,images?,run_id?,request_id?,delivery?,review?}` | User content received by the agent. Optional images are session-owned references. Follow-ups include their identity and `delivery: delivered`; update their existing row instead of appending a copy. |
 | `followup_message` | `{message:{run_id,request_id,text,images?,state}}` | Accepted follow-up display evidence. Upsert by the run and request IDs, never by text. State is `queued`, `delivered`, `interrupted`, or `unknown`. |
 | `message_delivery` | `{run_id, request_id, state}` | A queued follow-up was `delivered`, or `interrupted` because its run ended first. |
 | `assistant_delta` | `{text}` | Incremental assistant text. |

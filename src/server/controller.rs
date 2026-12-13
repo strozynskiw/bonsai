@@ -47,6 +47,7 @@ pub(crate) enum MessageIntent<'a> {
     Prompt,
     Review {
         display: &'a str,
+        comments: &'a [crate::protocol::SentReview],
         files: &'a [String],
     },
     RetryAfter(Option<&'a str>),
@@ -215,6 +216,7 @@ enum TurnInput {
     Prompt,
     Review {
         display: String,
+        comments: Vec<crate::protocol::SentReview>,
         files: HashSet<PathBuf>,
     },
     Images(Vec<crate::storage::SessionImage>),
@@ -838,7 +840,12 @@ impl Controller {
             return Err(super::images::UnsupportedModel.into());
         }
         let mut review = match intent {
-            MessageIntent::Review { display, files } => Some((
+            MessageIntent::Review {
+                display,
+                files,
+                comments,
+            } => Some((
+                comments.to_vec(),
                 display.to_owned(),
                 review_paths(&self.execution_root, files)?,
             )),
@@ -873,25 +880,33 @@ impl Controller {
             // After a restart only the transcript survives. A matching prefix
             // can only narrow a retry's tools, never grant new capabilities.
             if let Some(text) = transcript.iter().rev().find_map(|item| match item {
-                crate::protocol::TranscriptItem::UserMessage { text } => Some(text.as_str()),
+                crate::protocol::TranscriptItem::UserMessage { text }
+                | crate::protocol::TranscriptItem::ReviewMessage { text, .. } => {
+                    Some(text.as_str())
+                }
                 crate::protocol::TranscriptItem::UserImageMessage { .. } => Some(""),
                 _ => None,
             }) {
                 if text.starts_with(QUESTION_HEADER) {
-                    review = Some((format!("{QUESTION_HEADER}{prompt}"), HashSet::new()));
+                    review = Some((
+                        Vec::new(),
+                        format!("{QUESTION_HEADER}{prompt}"),
+                        HashSet::new(),
+                    ));
                 } else if let Some(rest) = text.strip_prefix(FIX_HEADER) {
                     // The first line is a JSON array, independent of any
                     // embedded newlines in filenames or historical code.
                     let (encoded, _) = rest.split_once('\n').context("Incomplete Fix scope")?;
                     let paths: Vec<String> = serde_json::from_str(encoded)?;
                     review = Some((
+                        Vec::new(),
                         format!("{FIX_HEADER}{encoded}\n\n{prompt}"),
                         review_paths(&self.execution_root, &paths)?,
                     ));
                 }
             }
         }
-        if let Some((display, files)) = review {
+        if let Some((comments, display, files)) = review {
             anyhow::ensure!(
                 images.is_empty(),
                 "Review replies do not accept attachments"
@@ -914,7 +929,11 @@ impl Controller {
                     id,
                     request,
                     prompt,
-                    TurnInput::Review { display, files },
+                    TurnInput::Review {
+                        display,
+                        files,
+                        comments,
+                    },
                 )
                 .await;
         }
@@ -1241,7 +1260,7 @@ impl Controller {
         id: SessionId,
         request: &str,
         prompt: &str,
-        input: TurnInput,
+        mut input: TurnInput,
     ) -> Result<crate::storage::ServerCommand> {
         anyhow::ensure!(
             loaded.control.lock().await.failure.is_none(),
@@ -1271,17 +1290,25 @@ impl Controller {
         control.run_id = Some(run.clone());
         control.state = "running".into();
         drop(control);
-        let checkpoint_position = if images.is_empty() {
-            loaded.sink.user_message(match &input {
-                TurnInput::PlanComment { display } | TurnInput::Review { display, .. } => display,
-                _ => prompt,
-            })
-        } else {
-            let references = images
-                .iter()
-                .map(|image| image.reference.clone())
-                .collect::<Vec<_>>();
-            loaded.sink.user_image_message(prompt, &references)
+        let checkpoint_position = match &mut input {
+            TurnInput::Review {
+                display, comments, ..
+            } if !comments.is_empty() => {
+                loaded
+                    .sink
+                    .review_message(display, &run, std::mem::take(comments))
+            }
+            TurnInput::PlanComment { display } | TurnInput::Review { display, .. } => {
+                loaded.sink.user_message(display)
+            }
+            TurnInput::Images(images) if !images.is_empty() => {
+                let references = images
+                    .iter()
+                    .map(|image| image.reference.clone())
+                    .collect::<Vec<_>>();
+                loaded.sink.user_image_message(prompt, &references)
+            }
+            _ => loaded.sink.user_message(prompt),
         };
         loaded.sink.publish(SessionEvent::Lifecycle {
             run_id: Some(run.clone()),
@@ -1709,6 +1736,7 @@ impl Controller {
                     item,
                     crate::protocol::TranscriptItem::CompletionReport(_)
                         | crate::protocol::TranscriptItem::UserMessage { .. }
+                        | crate::protocol::TranscriptItem::ReviewMessage { .. }
                 )
             })
             .and_then(|item| match item {

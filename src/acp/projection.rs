@@ -64,6 +64,7 @@ pub(crate) fn carrier(event: &SessionEvent) -> Carrier {
         // The client renders its own prompt; history replay uses
         // `user_message_chunk` from the durable transcript instead.
         SessionEvent::UserMessage(_)
+        | SessionEvent::ReviewMessage { .. }
         | SessionEvent::UserImageMessage { .. }
         | SessionEvent::FollowUpMessage(_)
         | SessionEvent::FollowUpDelivered(_) => Carrier::NotCarried,
@@ -239,9 +240,11 @@ pub(crate) fn replay(root: &Path, items: &[TranscriptItem]) -> Vec<SessionUpdate
                     text_block(&crate::protocol::image_message_text(text, images)),
                 )))
             }
-            TranscriptItem::UserMessage { text } => updates.push(SessionUpdate::UserMessageChunk(
-                ContentChunk::new(text_block(text)),
-            )),
+            TranscriptItem::UserMessage { text } | TranscriptItem::ReviewMessage { text, .. } => {
+                updates.push(SessionUpdate::UserMessageChunk(ContentChunk::new(
+                    text_block(text),
+                )))
+            }
             TranscriptItem::FollowUpMessage(message)
                 if message.state == crate::protocol::FollowUpState::Delivered =>
             {

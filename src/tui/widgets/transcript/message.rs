@@ -40,18 +40,20 @@ pub(super) fn render_transcript_item(
             options.selected,
             options.focused,
         ),
-        TranscriptItem::UserMessage { text } => render_block(
-            "❯ you",
-            text,
-            BlockStyle {
-                accent: theme::palette().user,
-                body_style: theme::block(theme::palette().user, theme::palette().user_block),
-                block_bg: theme::palette().user_block,
-            },
-            width,
-            options.selected,
-            options.focused,
-        ),
+        TranscriptItem::UserMessage { text } | TranscriptItem::ReviewMessage { text, .. } => {
+            render_block(
+                "❯ you",
+                text,
+                BlockStyle {
+                    accent: theme::palette().user,
+                    body_style: theme::block(theme::palette().user, theme::palette().user_block),
+                    block_bg: theme::palette().user_block,
+                },
+                width,
+                options.selected,
+                options.focused,
+            )
+        }
         TranscriptItem::QueuedUserMessage { text, delivery, .. } => {
             render_queued_user_message(text, *delivery, width, options.selected, options.focused)
         }
@@ -340,7 +342,9 @@ fn render_linear_transcript_item(
     options: TranscriptRenderOptions<'_>,
 ) -> Vec<Line<'static>> {
     match item {
-        TranscriptItem::UserMessage { text } => linear_block("You", text, width, options),
+        TranscriptItem::UserMessage { text } | TranscriptItem::ReviewMessage { text, .. } => {
+            linear_block("You", text, width, options)
+        }
         TranscriptItem::UserImageMessage { text, images } => linear_block(
             "You",
             &crate::protocol::image_message_text(text, images),

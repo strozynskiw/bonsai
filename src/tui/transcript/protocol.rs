@@ -74,6 +74,15 @@ impl From<&TranscriptItem> for p::TranscriptItem {
     fn from(item: &TranscriptItem) -> Self {
         match item {
             TranscriptItem::UserMessage { text } => Self::UserMessage { text: text.clone() },
+            TranscriptItem::ReviewMessage {
+                text,
+                run_id,
+                comments,
+            } => Self::ReviewMessage {
+                text: text.clone(),
+                run_id: run_id.clone(),
+                comments: comments.clone(),
+            },
             TranscriptItem::UserImageMessage { text, images } => Self::UserImageMessage {
                 text: text.clone(),
                 images: images.clone(),
@@ -136,6 +145,15 @@ impl From<p::TranscriptItem> for TranscriptItem {
     fn from(item: p::TranscriptItem) -> Self {
         match item {
             p::TranscriptItem::UserMessage { text } => Self::UserMessage { text },
+            p::TranscriptItem::ReviewMessage {
+                text,
+                run_id,
+                comments,
+            } => Self::ReviewMessage {
+                text,
+                run_id,
+                comments,
+            },
             p::TranscriptItem::UserImageMessage { text, images } => {
                 Self::UserImageMessage { text, images }
             }

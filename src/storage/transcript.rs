@@ -210,7 +210,25 @@ impl Storage {
                 continue;
             }
             items.push(match kind.as_str() {
-                "user" => TranscriptItem::UserMessage { text: body },
+                "user" => {
+                    // Older clients can still display the ordinary user block.
+                    // Bad optional navigation data must not hide a conversation.
+                    #[derive(serde::Deserialize)]
+                    struct Review {
+                        run_id: String,
+                        comments: Vec<crate::protocol::SentReview>,
+                    }
+                    match serde_json::from_str::<Review>(&metadata_json) {
+                        Ok(Review { run_id, comments }) if !comments.is_empty() => {
+                            TranscriptItem::ReviewMessage {
+                                text: body,
+                                run_id,
+                                comments,
+                            }
+                        }
+                        _ => TranscriptItem::UserMessage { text: body },
+                    }
+                }
                 "user_image" => TranscriptItem::UserImageMessage {
                     text: body,
                     images: serde_json::from_str(&metadata_json)
@@ -631,6 +649,10 @@ async fn insert_tool_call(
 fn transcript_block_record(item: &TranscriptItem) -> Result<TranscriptBlockRecord> {
     match item {
         TranscriptItem::UserMessage { text } => Ok(block("user", "", text, Some("user"))),
+        TranscriptItem::ReviewMessage { text, run_id, comments } => Ok(TranscriptBlockRecord {
+            metadata_json: json!({"run_id":run_id, "comments":comments}).to_string(),
+            ..block("user", "", text, Some("user"))
+        }),
         TranscriptItem::UserImageMessage { text, images } => Ok(TranscriptBlockRecord {
             kind: "user_image", title: String::new(), body: text.clone(), metadata_json: serde_json::to_string(images)?, message_role: Some("user"),
         }),

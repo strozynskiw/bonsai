@@ -257,6 +257,7 @@ impl<'a> SessionSnapshotWriter<'a> {
             matches!(
                 item,
                 TranscriptItem::UserMessage { .. }
+                    | TranscriptItem::ReviewMessage { .. }
                     | TranscriptItem::UserImageMessage { .. }
                     | TranscriptItem::ToolActivity(_)
                     | TranscriptItem::ExecutionGroup(_)
@@ -760,6 +761,16 @@ pub(crate) fn transcript_signature(transcript: &[TranscriptItem]) -> u64 {
                 "user_image".hash(&mut hasher);
                 text.hash(&mut hasher);
                 images.hash(&mut hasher);
+            }
+            TranscriptItem::ReviewMessage {
+                text,
+                run_id,
+                comments,
+            } => {
+                "review".hash(&mut hasher);
+                text.hash(&mut hasher);
+                run_id.hash(&mut hasher);
+                comments.hash(&mut hasher);
             }
             TranscriptItem::UserMessage { text } => {
                 "user".hash(&mut hasher);

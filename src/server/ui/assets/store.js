@@ -27,6 +27,7 @@ export function emptySession(id) {
     status: '',
     /** @type {Map<string, {added: number, removed: number}>} */ files: new Map(),
     seq: 0,
+    receipts: [],
     // Text deltas only advance the last item's version. Changing an
     // existing row in any other way invalidates the transcript as a whole.
     historyVersion: 0,
@@ -95,6 +96,7 @@ export function prependTranscript(session, entries, offset) {
   const first = session.items.find(item => ['user', 'completion', 'retried'].includes(item.kind));
   if (first?.report?.verification?.checks?.length) touch(session, first);
   session.items = added.concat(session.items);
+  session.receipts.push(...older.receipts);
   session.seq = older.seq;
   for (const [id, tool] of older.tools) if (!session.tools.has(id)) session.tools.set(id, tool);
   for (const [id, tool] of older.inspections) if (!session.inspections.has(id)) session.inspections.set(id, tool);
@@ -135,6 +137,7 @@ function fromTranscript(session, entry) {
   switch (entry.type) {
     case 'user_message':
     case 'user_image_message':
+      if (data.review) session.receipts.push(...data.review);
       push(session, 'user', { text: data.text, images: data.images ?? [] });
       break;
     case 'followup_message':
@@ -274,6 +277,7 @@ function settleTools(session) {
 export function applyEvent(session, ev) {
   switch (ev.kind) {
     case 'user_message':
+      if (ev.review) session.receipts.push(...ev.review);
       finishStreaming(session);
       if (typeof ev.run_id === 'string' && typeof ev.request_id === 'string') {
         recordFollowup(session, {run_id:ev.run_id,request_id:ev.request_id,text:ev.text,images:ev.images ?? [],state:ev.delivery ?? 'delivered'});

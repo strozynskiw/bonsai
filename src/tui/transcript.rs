@@ -84,6 +84,11 @@ pub enum TranscriptItem {
     UserMessage {
         text: String,
     },
+    ReviewMessage {
+        text: String,
+        run_id: String,
+        comments: Vec<crate::protocol::SentReview>,
+    },
     UserImageMessage {
         text: String,
         images: Vec<crate::protocol::ImageReference>,

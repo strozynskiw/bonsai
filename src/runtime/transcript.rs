@@ -34,6 +34,22 @@ impl TranscriptRecorder {
         });
     }
 
+    pub(crate) fn review_message(
+        &self,
+        text: &str,
+        run_id: &str,
+        comments: Vec<crate::protocol::SentReview>,
+    ) {
+        self.with_state(|state| {
+            state.flush_text_buffers();
+            state.items.push(TranscriptItem::ReviewMessage {
+                text: text.into(),
+                run_id: run_id.into(),
+                comments,
+            });
+        });
+    }
+
     pub(crate) fn user_image_message(
         &self,
         text: &str,

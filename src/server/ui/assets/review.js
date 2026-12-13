@@ -158,8 +158,13 @@ export function composeMessage(comments, from = null) {
   return lines.join('\n');
 }
 
+// Only send coordinates for the specific requests in this batch.
+function source({ id, path, anchor, line, end, removed, replyTo }) {
+  return { id, path, anchor, line, end, removed, replyTo };
+}
+
 function questionFor(c) {
-  return { location: reviewLocation(c), code: c.code, text: c.text };
+  return { location: reviewLocation(c), code: c.code, text: c.text, source: source(c) };
 }
 
 // Match the author-facing transcript, not the model's untrusted-data frame.
@@ -354,9 +359,15 @@ export class ReviewView {
     return this.reviews.get(sessionId);
   }
 
-  requests(sessionId, isolated = false) {
+  requests(sessionId, isolated = false, session) {
     if (sessionId == null) return;
-    const { comments } = this.#review(sessionId);
+    const review = this.#review(sessionId);
+    // Consume each page once. Keep local decisions and in-flight drafts.
+    if (session?.id === sessionId && session.receipts?.length) {
+      const known = new Set(review.comments.map(c => c.id));
+      review.comments = review.comments.concat(session.receipts.splice(0).filter(c => !known.has(c.id) && known.add(c.id)));
+    }
+    const { comments } = review;
     if (this.index?.comments !== comments || this.index.isolated !== isolated) {
       const requests = reviewRequests(comments, (comment, accept) => {
         // A chat card can outlive its session or a newer send.
@@ -1303,7 +1314,7 @@ export class ReviewView {
       } else {
         const receipt = await this.actions.send(sessionId, questions ? { questions } : {
           comments: comments.map(c => ({
-            path: c.path, range: c.line ? locationOf(c) : '', intent: c.intent, code: c.code, text: c.text,
+            path: c.path, range: c.line ? locationOf(c) : '', intent: c.intent, code: c.code, text: c.text, source: source(c),
           })),
         });
         sent(receipt);

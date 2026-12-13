@@ -131,7 +131,9 @@ impl Answer {
 pub(crate) fn event_kind(event: &SessionEvent) -> &'static str {
     match event {
         SessionEvent::ResyncRequired => "reset",
-        SessionEvent::UserMessage(_) | SessionEvent::UserImageMessage { .. } => "user_message",
+        SessionEvent::UserMessage(_)
+        | SessionEvent::ReviewMessage { .. }
+        | SessionEvent::UserImageMessage { .. } => "user_message",
         SessionEvent::FollowUpMessage(_) => "followup_message",
         SessionEvent::FollowUpDelivered(_) => "user_message",
         SessionEvent::MessageDelivery { .. } => "message_delivery",
@@ -162,6 +164,11 @@ pub(crate) fn event(event: &SessionEvent) -> Value {
     let mut payload = match event {
         SessionEvent::ResyncRequired => json!({"resync_required":true}),
         SessionEvent::UserMessage(text) => json!({"text":text}),
+        SessionEvent::ReviewMessage {
+            text,
+            run_id,
+            comments,
+        } => review_data(text, run_id, comments),
         SessionEvent::UserImageMessage { text, images } => json!({"text":text,"images":images}),
         SessionEvent::FollowUpMessage(message) => json!({"message":message}),
         SessionEvent::FollowUpDelivered(message) => {
@@ -231,6 +238,14 @@ pub(crate) fn snapshot(
 
 /// Inspection sections are fetched separately, keeping snapshots and SSE small.
 pub(crate) fn transcript_item(item: &crate::protocol::TranscriptItem) -> Value {
+    if let crate::protocol::TranscriptItem::ReviewMessage {
+        text,
+        run_id,
+        comments,
+    } = item
+    {
+        return json!({"type":"user_message","data":review_data(text, run_id, comments)});
+    }
     let mut value = serde_json::to_value(without_error_diagnostics(item)).unwrap_or(Value::Null);
     match item {
         crate::protocol::TranscriptItem::ToolActivity(activity) => {
@@ -253,6 +268,30 @@ pub(crate) fn transcript_item(item: &crate::protocol::TranscriptItem) -> Value {
         _ => {}
     }
     value
+}
+
+// Preserve the plain user message for older readers. Supply only the sent
+// selection, never local notes, unsent edits or acceptance decisions.
+fn review_data(text: &str, run_id: &str, comments: &[crate::protocol::SentReview]) -> Value {
+    let read_only = comments
+        .iter()
+        .all(|c| c.intent == crate::protocol::ReviewIntent::Ask);
+    let review: Vec<_> = comments
+        .iter()
+        .map(|c| {
+            let mut value = json!(c.source);
+            value["text"] = json!(c.text);
+            value["code"] = json!(c.code);
+            value["intent"] = json!(c.intent);
+            value["batch"] = json!(run_id);
+            value["runId"] = json!(run_id);
+            value["state"] = json!("sent");
+            value["readOnly"] = json!(read_only);
+            value["scoped"] = json!(!read_only);
+            value
+        })
+        .collect();
+    json!({"text": text, "review": review})
 }
 
 fn tool_result(result: &crate::protocol::ToolResult) -> Value {

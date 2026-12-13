@@ -12,6 +12,11 @@ use tokio::sync::broadcast;
 pub(crate) enum SessionEvent {
     ResyncRequired,
     UserMessage(String),
+    ReviewMessage {
+        text: String,
+        run_id: String,
+        comments: Vec<crate::protocol::SentReview>,
+    },
     UserImageMessage {
         text: String,
         images: Vec<crate::protocol::ImageReference>,
@@ -350,6 +355,22 @@ impl SessionSink {
         self.record_input(SessionEvent::UserMessage(text.into()), |r| {
             r.user_message(text)
         })
+    }
+
+    pub(crate) fn review_message(
+        &self,
+        text: &str,
+        run_id: &str,
+        comments: Vec<crate::protocol::SentReview>,
+    ) -> usize {
+        self.record_input(
+            SessionEvent::ReviewMessage {
+                text: text.into(),
+                run_id: run_id.into(),
+                comments: comments.clone(),
+            },
+            |r| r.review_message(text, run_id, comments),
+        )
     }
 
     fn record_input(&self, event: SessionEvent, record: impl FnOnce(&TranscriptRecorder)) -> usize {

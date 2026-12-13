@@ -395,6 +395,7 @@ fn accumulate_transcript_item_stats(item: &TranscriptItem, stats: &mut ShutdownA
                 .saturating_add(message.text.len());
         }
         TranscriptItem::UserMessage { text }
+        | TranscriptItem::ReviewMessage { text, .. }
         | TranscriptItem::UserImageMessage { text, .. }
         | TranscriptItem::QueuedUserMessage { text, .. }
         | TranscriptItem::AssistantMessage { text }

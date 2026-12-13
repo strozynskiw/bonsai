@@ -137,9 +137,9 @@ pub fn clean_transcript_item(item: &TranscriptItem) -> Cow<'_, str> {
             message.state.label(),
             crate::protocol::image_message_text(&message.text, &message.images)
         )),
-        TranscriptItem::UserMessage { text } | TranscriptItem::AssistantMessage { text } => {
-            Cow::Borrowed(text.as_str())
-        }
+        TranscriptItem::UserMessage { text }
+        | TranscriptItem::ReviewMessage { text, .. }
+        | TranscriptItem::AssistantMessage { text } => Cow::Borrowed(text.as_str()),
         TranscriptItem::QueuedUserMessage { text, delivery, .. } => {
             Cow::Owned(format!("{}: {text}", delivery.pending_label()))
         }
@@ -219,6 +219,7 @@ pub fn body_text_for(item: &TranscriptItem) -> Cow<'_, str> {
             crate::protocol::image_message_text(&message.text, &message.images),
         ),
         TranscriptItem::UserMessage { text }
+        | TranscriptItem::ReviewMessage { text, .. }
         | TranscriptItem::QueuedUserMessage { text, .. }
         | TranscriptItem::AssistantMessage { text }
         | TranscriptItem::ReasoningSummary { text }

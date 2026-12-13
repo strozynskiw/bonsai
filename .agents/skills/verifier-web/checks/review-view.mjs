@@ -54,6 +54,10 @@ const click = text => {
 };
 const file = (path, content) => ({ path, added_lines: 1, hunks: [{ lines: [{ kind: 'added', new_line: 1, content }] }] });
 const items = [{ kind: 'tool', key: 't', diff: { ...file('a', 'one'), additional_files: [file('b', 'two')] } }];
+function selection(session, text) {
+  const { id, path, anchor, line, end, removed, replyTo } = loadComments(session).find(c => c.text === text);
+  return { id, path, anchor, line, end, removed, replyTo };
+}
 const messages = [];
 const previews = [];
 let id, locked = false, finish;
@@ -127,7 +131,7 @@ render();
 const sending = view.send(view.openComments());
 await view.send(view.openComments());
 assert.equal(messages.length, 1);
-assert.deepEqual(messages[0], {questions:[{location:'a:1',code:'one',text:'Revised'}]});
+assert.deepEqual(messages[0], {questions:[{location:'a:1',code:'one',text:'Revised',source:selection(1,'Revised')}]});
 open(2);
 assert.equal(line('one').value, 'Other');
 finish();
@@ -171,7 +175,7 @@ const { createSessionViews } = await import(`${dir}/session-views.js`);
 const session = { id: 8, items };
 const sent = [];
 const state = { session, sessions: [], api: { fixReview: async (id, comments) => {
-  assert.deepEqual(comments, [{intent:'fix',path:'a',range:'1',code:'one',text:'Follow up'}]);
+  assert.deepEqual(comments, [{intent:'fix',path:'a',range:'1',code:'one',text:'Follow up',source:selection(8,'Follow up')}]);
   sent.push(id);
   return {run_id:'review-8'};
 } } };
@@ -480,7 +484,7 @@ for (let i = 0; i < 2; i++) {
   click('Ask separately');
   resume(true);
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(asked[i], {id:10, questions:[{location:'a:1',code:'one',text:'Why this value?'}]});
+  assert.deepEqual(asked[i], {id:10, questions:[{location:'a:1',code:'one',text:'Why this value?',source:selection(10,'Why this value?')}]});
   assert.deepEqual(loadComments(10).map(c => c.state), ['draft', i ? 'sent' : 'draft']);
 }
 assert.equal(state.reviewing, false);
@@ -503,8 +507,8 @@ click('Send 2 open comments');
 resume(true);
 await new Promise(resolve => setImmediate(resolve));
 assert.deepEqual(mixed, [
-  {intent:'fix',path:'a',range:'1',code:'one',text:'Change this'},
-  {intent:'ask',path:'a',range:'1',code:'one',text:'Explain this'},
+  {intent:'fix',path:'a',range:'1',code:'one',text:'Change this',source:selection(10,'Change this')},
+  {intent:'ask',path:'a',range:'1',code:'one',text:'Explain this',source:selection(10,'Explain this')},
 ]);
 assert.equal(views.reviewRequests(10).get('Review fixes for ["a"]\n\n1. Fix — a:1\nChange this\none\n\n2. Ask — a:1\nExplain this\none').length, 2);
 
@@ -1121,3 +1125,41 @@ console.log('Worktree conflict checks and recovery passed');
   assert.ok(loadComments(91)[0].resolved && canLeave());
 }
 console.log('Unsaved reviews, independent chat drafts and local save recovery passed');
+
+// A fresh origin has no local comments. The session snapshots, live events,
+// and older pages carry the same author-facing message and selection.
+{
+  const { applySnapshot, emptySession, applyEvent, prependTranscript } = await import(`${dir}/store.js`);
+  const comment = {
+    id: 'a0000000-0000-4000-8000-000000000001', path: 'a', anchor: 't:0:0:0', line: 1,
+    removed: false, code: 'one', text: 'Does this work?', state: 'sent', intent: 'ask',
+    runId: 'original', batch: 'original', readOnly: true, scoped: false,
+  };
+  const text = 'Read-only review questions\n\n1. a:1\nDoes this work?\none';
+  const data = { text, review: [comment] };
+  const entry = { type: 'user_message', data };
+  const replay = new ReviewView(new Element(), { rerender() {} });
+  const session = applySnapshot(emptySession(101), {transcript: [entry]});
+  const first = replay.requests(101, false, session).get(text);
+  assert.equal(first[0].id, comment.id);
+  assert.equal(first[0].location, 'a:1');
+  assert.equal(first[0].readOnly, true);
+  assert.deepEqual(loadComments(101), [], 'reading a review needs no local write');
+  replay.open(101, 'a', 'comment:' + comment.id);
+  replay.render({id: 101, items: [...items, ...session.items]}, 'Reloaded');
+  assert.equal(replay.current.comments.length, 1);
+  assert.equal(replay.current.comments[0].anchor, 't:0:0:0');
+  first[0].toggle(false);
+  const reopened = applySnapshot(emptySession(101), {transcript: [structuredClone(entry)]});
+  assert.equal(replay.requests(101, false, reopened).get(text)[0].resolved, true);
+  assert.equal(replay.current.comments.length, 1);
+  const earlier = emptySession(102);
+  prependTranscript(earlier, [structuredClone(entry)], 0);
+  assert.equal(replay.requests(102, false, earlier).get(text)[0].id, comment.id);
+  const live = emptySession(103);
+  applyEvent(live, {kind: 'user_message', ...structuredClone(data)});
+  assert.equal(replay.requests(103, false, live).get(text)[0].id, comment.id);
+  const plain = applySnapshot(emptySession(104), {transcript: [{type:'user_message',data:{text}}]});
+  assert.equal(replay.requests(104, false, plain).size, 0, 'matching prose is not a review receipt');
+}
+console.log('Sent review links survive fresh origins, paging and live delivery');

@@ -460,13 +460,19 @@ ask in a regular chat message afterward.
 
 **New coding agent** hands the review to a separate agent with normal
 permissions, without the file limits or read-only mode described above.
-Notes and unfinished edits stay local. Saved comments are tied to the
-current site, including its port. A server on a different port won’t
-show them. You can edit or delete a saved comment until you send it.
+You can edit or delete a saved comment until you send it. Private notes,
+drafts, and your acceptance or resolution decisions stay local to the
+current site, including its port.
+
+New **Ask** and **Fix** requests sent to the current agent travel with
+the saved chat. Reopen the session in another browser or after a restart
+to follow the links back to the original edits. In a long chat, load
+earlier messages to bring older edits into view. Requests sent before
+this update still need the original browser and port for their links.
 
 After you send a request to the current agent, chat opens at the latest
 message and keeps your unsent chat draft. Follow the reply there and
-answer any permission prompts. In that browser, select the file and line
+answer any permission prompts. Select the file and line
 beside **Ask** or **Fix** to revisit the comment. Expand **Questions and
 selected lines** for a read-only request or **Fixes and selected lines**
 for a batch with fixes. If the agent edits the same file again, use
