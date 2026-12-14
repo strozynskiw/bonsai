@@ -148,7 +148,44 @@ impl Agent {
             .collect::<HashMap<_, _>>();
         let mut restored = EpisodeLedger::default();
         restored.restore(episodes);
-        let mut reopen_at: Option<(String, String)> = None;
+        let (repaired_active, reopen_at) =
+            self.repair_stale_active_rows(&mut restored, &live_positions, now);
+        repair_unresolved_closed_spans(&mut restored, &live_positions, &repaired_active, now);
+
+        let evicted = restored
+            .episodes()
+            .iter()
+            .filter(|episode| episode.status() == EpisodeStatus::Evicted)
+            .collect::<Vec<_>>();
+        let valid_evicted = self.valid_evicted_seqs(&evicted, &live_positions);
+        let invalid_evicted = evicted
+            .into_iter()
+            .filter(|episode| !valid_evicted.contains(&episode.seq()))
+            .map(Episode::seq)
+            .collect::<Vec<_>>();
+        for seq in invalid_evicted {
+            restored.mark_episode_repaired(seq, now);
+        }
+        let Some(mut ledger) = self.episode_ledger() else {
+            return;
+        };
+        ledger.restore(restored.snapshot());
+        if let Some((start_id, goal)) = reopen_at {
+            ledger.open_episode(start_id, String::new(), goal, now);
+        }
+    }
+
+    /// Close every active row except the newest one whose start still
+    /// resolves. Returns the repaired seqs and, when the newest active row was
+    /// repaired, where a fresh episode should reopen (the last human message's
+    /// stable id and goal line).
+    fn repair_stale_active_rows(
+        &self,
+        restored: &mut EpisodeLedger,
+        live_positions: &HashMap<&str, usize>,
+        now: i64,
+    ) -> (HashSet<usize>, Option<(String, String)>) {
+        let mut reopen_at = None;
         let newest_active_seq = restored
             .episodes()
             .iter()
@@ -182,169 +219,33 @@ impl Agent {
                 });
             }
         }
+        (repaired_active, reopen_at)
+    }
 
-        // Closed title/manual spans must still resolve contiguously before they
-        // can ever become eviction candidates. Evicted rows must retain both
-        // their marker and its /ctx restore source. Any other crash skew is
-        // preserved as historical, recallable data but made non-evictable.
-        let mut closed_spans = Vec::new();
-        let invalid_closed = restored
-            .episodes()
-            .iter()
-            .filter_map(|episode| {
-                if episode.status() == EpisodeStatus::Closed
-                    && matches!(
-                        episode.close_reason(),
-                        Some(
-                            EpisodeCloseReason::TitleChange
-                                | EpisodeCloseReason::TodoComplete
-                                | EpisodeCloseReason::SizePressure
-                                | EpisodeCloseReason::Manual
-                        )
-                    )
-                    && !repaired_active.contains(&episode.seq())
-                {
-                    let live_span = live_positions
-                        .get(episode.start_stable_id())
-                        .copied()
-                        .zip(
-                            episode
-                                .end_stable_id()
-                                .and_then(|id| live_positions.get(id).copied()),
-                        )
-                        .filter(|(start, end)| start <= end);
-                    match live_span {
-                        Some((start, end)) => closed_spans.push((start, end, episode.seq())),
-                        None => return Some(episode.seq()),
-                    }
-                }
-                None
-            })
-            .collect::<Vec<_>>();
-        for seq in invalid_closed {
-            restored.mark_episode_repaired(seq, now);
-        }
-        for seq in overlapping_span_seqs(closed_spans) {
-            restored.mark_episode_repaired(seq, now);
-        }
-        let evicted = restored
-            .episodes()
-            .iter()
-            .filter(|episode| episode.status() == EpisodeStatus::Evicted)
-            .collect::<Vec<_>>();
-        let mut valid_evicted = HashSet::new();
-        let live_sources = self
-            .summary_sources
-            .iter()
-            .filter(|(source_id, _source)| live_positions.contains_key(source_id.as_str()))
-            .map(|(source_id, source)| (source_id.as_str(), source))
-            .collect::<HashMap<_, _>>();
-        let mut claimed_by_source = HashMap::<&str, HashSet<usize>>::new();
-
-        // Direct markers own the entire source row. Accept only byte-exact
-        // archive payloads; occurrence matching would restore an oversized span.
-        for episode in &evicted {
-            let Some(marker_id) = episode.marker_stable_id() else {
-                continue;
-            };
-            let Some(source) = live_sources.get(&marker_id) else {
-                continue;
-            };
-            let claimed = claimed_by_source.entry(marker_id).or_default();
-            if claimed.is_empty() && episode_archive_equals_source(source, episode) {
-                claimed.extend(0..source.len());
-                valid_evicted.insert(episode.seq());
-            }
-        }
-
-        // Nested markers require one metadata owner. A live direct source is
-        // also an owner, even if malformed, so it cannot be masked by another
-        // source claiming the same marker through sidecar metadata.
-        for episode in &evicted {
-            if valid_evicted.contains(&episode.seq()) {
-                continue;
-            }
-            let Some(marker_id) = episode.marker_stable_id() else {
-                continue;
-            };
-            let direct_owner_is_live = live_sources.contains_key(marker_id);
-            let metadata_owners = live_sources
-                .keys()
-                .filter(|source_id| {
-                    self.summary_source_stable_ids
-                        .get(**source_id)
-                        .is_some_and(|stable_ids| {
-                            stable_ids.iter().any(|stable_id| stable_id == marker_id)
-                        })
-                })
-                .copied()
-                .collect::<Vec<_>>();
-            if direct_owner_is_live || metadata_owners.len() != 1 {
-                continue;
-            }
-            let source_id = metadata_owners[0];
-            let source = live_sources[source_id];
-            if claim_episode_archive_occurrence(
-                source,
-                episode,
-                claimed_by_source.entry(source_id).or_default(),
-            ) {
-                valid_evicted.insert(episode.seq());
-            }
-        }
-
-        // Older rows have no sidecar metadata. Preserve them only when exactly
-        // one live metadata-free source contains an unclaimed archive occurrence.
-        for episode in &evicted {
-            if valid_evicted.contains(&episode.seq()) {
-                continue;
-            }
-            let Some(marker_id) = episode.marker_stable_id() else {
-                continue;
-            };
-            if live_sources.contains_key(marker_id) {
-                continue;
-            }
-            let candidates = live_sources
+    /// Seqs of evicted rows whose marker still resolves to a live summary
+    /// source carrying their archive. Each archive occurrence can back only
+    /// one row; direct markers claim first, then single metadata owners, then
+    /// legacy metadata-free sources.
+    fn valid_evicted_seqs<'a>(
+        &'a self,
+        evicted: &[&'a Episode],
+        live_positions: &HashMap<&str, usize>,
+    ) -> HashSet<usize> {
+        let mut claims = MarkerClaims {
+            live_sources: self
+                .summary_sources
                 .iter()
-                .filter(|(source_id, source)| {
-                    self.summary_source_stable_ids
-                        .get(**source_id)
-                        .is_none_or(Vec::is_empty)
-                        && episode_archive_occurrence_start(
-                            source,
-                            episode,
-                            claimed_by_source.get(*source_id).unwrap_or(&HashSet::new()),
-                        )
-                        .is_some()
-                })
-                .map(|(source_id, _source)| *source_id)
-                .collect::<Vec<_>>();
-            if let [source_id] = candidates.as_slice()
-                && claim_episode_archive_occurrence(
-                    live_sources[*source_id],
-                    episode,
-                    claimed_by_source.entry(source_id).or_default(),
-                )
-            {
-                valid_evicted.insert(episode.seq());
-            }
-        }
-        let invalid_evicted = evicted
-            .into_iter()
-            .filter(|episode| !valid_evicted.contains(&episode.seq()))
-            .map(Episode::seq)
-            .collect::<Vec<_>>();
-        for seq in invalid_evicted {
-            restored.mark_episode_repaired(seq, now);
-        }
-        let Some(mut ledger) = self.episode_ledger() else {
-            return;
+                .filter(|(source_id, _source)| live_positions.contains_key(source_id.as_str()))
+                .map(|(source_id, source)| (source_id.as_str(), source.as_slice()))
+                .collect(),
+            source_stable_ids: &self.summary_source_stable_ids,
+            claimed_by_source: HashMap::new(),
+            valid: HashSet::new(),
         };
-        ledger.restore(restored.snapshot());
-        if let Some((start_id, goal)) = reopen_at {
-            ledger.open_episode(start_id, String::new(), goal, now);
-        }
+        claims.claim_direct_markers(evicted);
+        claims.claim_metadata_markers(evicted);
+        claims.claim_legacy_markers(evicted);
+        claims.valid
     }
 
     /// Drop all episode state after `/clear` or `/new` rotates to a fresh
@@ -641,6 +542,168 @@ impl Agent {
             }
         }
         out
+    }
+}
+
+/// Closed title/manual spans must still resolve contiguously before they can
+/// ever become eviction candidates. Any other crash skew is preserved as
+/// historical, recallable data but made non-evictable.
+fn repair_unresolved_closed_spans(
+    restored: &mut EpisodeLedger,
+    live_positions: &HashMap<&str, usize>,
+    repaired_active: &HashSet<usize>,
+    now: i64,
+) {
+    let mut closed_spans = Vec::new();
+    let invalid_closed = restored
+        .episodes()
+        .iter()
+        .filter_map(|episode| {
+            if episode.status() == EpisodeStatus::Closed
+                && matches!(
+                    episode.close_reason(),
+                    Some(
+                        EpisodeCloseReason::TitleChange
+                            | EpisodeCloseReason::TodoComplete
+                            | EpisodeCloseReason::SizePressure
+                            | EpisodeCloseReason::Manual
+                    )
+                )
+                && !repaired_active.contains(&episode.seq())
+            {
+                let live_span = live_positions
+                    .get(episode.start_stable_id())
+                    .copied()
+                    .zip(
+                        episode
+                            .end_stable_id()
+                            .and_then(|id| live_positions.get(id).copied()),
+                    )
+                    .filter(|(start, end)| start <= end);
+                match live_span {
+                    Some((start, end)) => closed_spans.push((start, end, episode.seq())),
+                    None => return Some(episode.seq()),
+                }
+            }
+            None
+        })
+        .collect::<Vec<_>>();
+    for seq in invalid_closed {
+        restored.mark_episode_repaired(seq, now);
+    }
+    for seq in overlapping_span_seqs(closed_spans) {
+        restored.mark_episode_repaired(seq, now);
+    }
+}
+
+/// Live summary sources an evicted row's marker may resolve into, with the
+/// archive occurrences already claimed in each and the rows proven valid.
+struct MarkerClaims<'a> {
+    live_sources: HashMap<&'a str, &'a [ChatCompletionRequestMessage]>,
+    source_stable_ids: &'a HashMap<String, Vec<String>>,
+    claimed_by_source: HashMap<&'a str, HashSet<usize>>,
+    valid: HashSet<usize>,
+}
+
+impl<'a> MarkerClaims<'a> {
+    /// Direct markers own the entire source row. Accept only byte-exact
+    /// archive payloads; occurrence matching would restore an oversized span.
+    fn claim_direct_markers(&mut self, evicted: &[&'a Episode]) {
+        for episode in evicted {
+            let Some(marker_id) = episode.marker_stable_id() else {
+                continue;
+            };
+            let Some(source) = self.live_sources.get(&marker_id) else {
+                continue;
+            };
+            let claimed = self.claimed_by_source.entry(marker_id).or_default();
+            if claimed.is_empty() && episode_archive_equals_source(source, episode) {
+                claimed.extend(0..source.len());
+                self.valid.insert(episode.seq());
+            }
+        }
+    }
+
+    /// Nested markers require one metadata owner. A live direct source is
+    /// also an owner, even if malformed, so it cannot be masked by another
+    /// source claiming the same marker through sidecar metadata.
+    fn claim_metadata_markers(&mut self, evicted: &[&'a Episode]) {
+        for episode in evicted {
+            if self.valid.contains(&episode.seq()) {
+                continue;
+            }
+            let Some(marker_id) = episode.marker_stable_id() else {
+                continue;
+            };
+            let direct_owner_is_live = self.live_sources.contains_key(marker_id);
+            let metadata_owners = self
+                .live_sources
+                .keys()
+                .filter(|source_id| {
+                    self.source_stable_ids
+                        .get(**source_id)
+                        .is_some_and(|stable_ids| {
+                            stable_ids.iter().any(|stable_id| stable_id == marker_id)
+                        })
+                })
+                .copied()
+                .collect::<Vec<_>>();
+            if direct_owner_is_live || metadata_owners.len() != 1 {
+                continue;
+            }
+            let source_id = metadata_owners[0];
+            let source = self.live_sources[source_id];
+            if claim_episode_archive_occurrence(
+                source,
+                episode,
+                self.claimed_by_source.entry(source_id).or_default(),
+            ) {
+                self.valid.insert(episode.seq());
+            }
+        }
+    }
+
+    /// Older rows have no sidecar metadata. Preserve them only when exactly
+    /// one live metadata-free source contains an unclaimed archive occurrence.
+    fn claim_legacy_markers(&mut self, evicted: &[&'a Episode]) {
+        for episode in evicted {
+            if self.valid.contains(&episode.seq()) {
+                continue;
+            }
+            let Some(marker_id) = episode.marker_stable_id() else {
+                continue;
+            };
+            if self.live_sources.contains_key(marker_id) {
+                continue;
+            }
+            let candidates = self
+                .live_sources
+                .iter()
+                .filter(|(source_id, source)| {
+                    self.source_stable_ids
+                        .get(**source_id)
+                        .is_none_or(Vec::is_empty)
+                        && episode_archive_occurrence_start(
+                            source,
+                            episode,
+                            self.claimed_by_source
+                                .get(*source_id)
+                                .unwrap_or(&HashSet::new()),
+                        )
+                        .is_some()
+                })
+                .map(|(source_id, _source)| *source_id)
+                .collect::<Vec<_>>();
+            if let [source_id] = candidates.as_slice()
+                && claim_episode_archive_occurrence(
+                    self.live_sources[*source_id],
+                    episode,
+                    self.claimed_by_source.entry(source_id).or_default(),
+                )
+            {
+                self.valid.insert(episode.seq());
+            }
+        }
     }
 }
 
