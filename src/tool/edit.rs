@@ -461,16 +461,6 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
         let yolo_enabled = guard.yolo_enabled();
         let resolved_path = guard.resolve_path(&args.path)?;
 
-        // The two mutually-exclusive edit shapes, resolved once so the invariant
-        // is type-enforced rather than re-asserted with an `expect()` downstream:
-        // a multi-region `edits` array, or a single top-level old/new pair. Only
-        // holds shared refs into `args`, so it is `Copy`.
-        #[derive(Clone, Copy)]
-        enum EditMode<'a> {
-            Multi(&'a [EditRegion]),
-            Single { old: &'a str, new: &'a str },
-        }
-
         let mode = match args.edits.as_deref() {
             Some([]) => anyhow::bail!("edits must contain at least one region"),
             Some(regions) => EditMode::Multi(regions),
@@ -519,35 +509,13 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
 
         let old_content = guard.read_existing_content(canonical, &args.path).await?;
 
-        let new_content = match mode {
-            EditMode::Multi(regions) => {
-                let mut content = old_content.clone();
-                for (i, region) in regions.iter().enumerate() {
-                    if region.old_string.is_empty() {
-                        anyhow::bail!(
-                            "edits[{i}].old_string is empty. Empty old_string is only valid at the top level to create a new file, not inside the `edits` array."
-                        );
-                    }
-                    content = apply_region(
-                        &content,
-                        &args.path,
-                        &region.old_string,
-                        &region.new_string,
-                        region.replace_all,
-                        OnAmbiguous::from_yolo(yolo_enabled),
-                    )?;
-                }
-                content
-            }
-            EditMode::Single { old, new } => apply_region(
-                &old_content,
-                &args.path,
-                old,
-                new,
-                args.replace_all,
-                OnAmbiguous::from_yolo(yolo_enabled),
-            )?,
-        };
+        let new_content = apply_edit_mode(
+            &old_content,
+            &args.path,
+            mode,
+            args.replace_all,
+            OnAmbiguous::from_yolo(yolo_enabled),
+        )?;
 
         if old_content == new_content {
             return Ok(noop_mutation_output(&args.path));
@@ -602,6 +570,51 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
         // Show the post-edit state of the changed regions so the model can verify
         // the edit landed without spending a round-trip to re-read the file.
         Ok(with_post_edit_excerpt(output))
+    }
+}
+
+/// The two mutually-exclusive edit shapes, resolved once so the invariant is
+/// type-enforced rather than re-asserted with an `expect()` downstream: a
+/// multi-region `edits` array, or a single top-level old/new pair. Only holds
+/// shared refs into the arguments, so it is `Copy`.
+#[derive(Clone, Copy)]
+enum EditMode<'a> {
+    Multi(&'a [EditRegion]),
+    Single { old: &'a str, new: &'a str },
+}
+
+/// Apply every region of `mode` to `old_content` in order. `replace_all`
+/// applies to the single-edit form; each region carries its own.
+fn apply_edit_mode(
+    old_content: &str,
+    path: &str,
+    mode: EditMode<'_>,
+    replace_all: bool,
+    on_ambiguous: OnAmbiguous,
+) -> Result<String> {
+    match mode {
+        EditMode::Multi(regions) => {
+            let mut content = old_content.to_string();
+            for (i, region) in regions.iter().enumerate() {
+                if region.old_string.is_empty() {
+                    anyhow::bail!(
+                        "edits[{i}].old_string is empty. Empty old_string is only valid at the top level to create a new file, not inside the `edits` array."
+                    );
+                }
+                content = apply_region(
+                    &content,
+                    path,
+                    &region.old_string,
+                    &region.new_string,
+                    region.replace_all,
+                    on_ambiguous,
+                )?;
+            }
+            Ok(content)
+        }
+        EditMode::Single { old, new } => {
+            apply_region(old_content, path, old, new, replace_all, on_ambiguous)
+        }
     }
 }
 
