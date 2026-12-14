@@ -248,16 +248,7 @@ impl WebFetchTool {
                         self.limits.max_redirects
                     );
                 }
-                let location = response
-                    .headers()
-                    .get(reqwest::header::LOCATION)
-                    .and_then(|value| value.to_str().ok())
-                    .context("redirect response had no usable Location header")?;
-                // `join` resolves a relative Location against the current URL.
-                let next = current
-                    .join(location)
-                    .with_context(|| format!("invalid redirect target '{location}'"))?;
-                let next = validate_url(next)?;
+                let next = redirect_target(&response, &current)?;
                 redirected_from = Some(host);
                 current = next;
                 continue;
@@ -267,34 +258,16 @@ impl WebFetchTool {
                 anyhow::bail!("fetch failed: HTTP {} for {current}", status.as_u16());
             }
 
-            let content_type = response
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_string);
-
-            let (bytes, body_truncated) = self
-                .read_body(response, deadline, cancellation.as_ref())
+            let capped = self
+                .render_body(
+                    response,
+                    &current,
+                    deadline,
+                    cancellation.as_ref(),
+                    output_cap,
+                )
                 .await?;
-
-            let mut body = decode_and_convert(&bytes, content_type.as_deref(), &current).await?;
-            if body_truncated {
-                body.push_str(&super::output::truncation_note(&format!(
-                    "response exceeded the {} byte limit; showing the leading portion",
-                    self.limits.max_response_bytes
-                )));
-            }
-            let capped = cap_text(
-                body,
-                output_cap,
-                "Refetch with a larger max_chars to see more.",
-            );
-
-            let source = if redirects > 0 {
-                format!("{current} (redirected from {original})")
-            } else {
-                current.to_string()
-            };
+            let source = fetched_source(&current, &original, redirects);
             return Ok(ToolOutput::untrusted_context(source, &capped));
         }
     }
@@ -318,90 +291,22 @@ impl WebFetchTool {
         let plan = ActionPlan::new(action, url.as_str(), [ActionEffect::Network])
             .with_risk_tier(WEB_FETCH_TIER);
         let level = self.yolo_mode.level();
-        let permission = self.domain_permissions.check_one_detailed(host);
-        match authorization_verdict(permission, WEB_FETCH_TIER, level) {
-            AuthorizationVerdict::Deny => {
-                self.authorization_ledger
-                    .record(&plan, permission, level, "deny", "matching deny rule")
-                    .await;
-                anyhow::bail!("Fetching from '{host}' is blocked by a permission rule.")
-            }
-            AuthorizationVerdict::AutoApproved {
-                matched_allow_rule, ..
-            } => {
-                self.authorization_ledger
-                    .record(
-                        &plan,
-                        permission,
-                        level,
-                        "allow",
-                        if matched_allow_rule {
-                            "allow rule and autonomy ceiling"
-                        } else {
-                            "autonomy ceiling"
-                        },
-                    )
-                    .await;
-                return Ok(());
-            }
-            AuthorizationVerdict::NeedsPrompt => {}
-        }
-        if once_approved.contains(host) {
-            self.authorization_ledger
-                .record(
-                    &plan,
-                    permission,
-                    level,
-                    "allow",
-                    "user previously allowed once",
-                )
-                .await;
+        if self
+            .decide_without_prompt(&plan, host, level, once_approved)
+            .await?
+            .is_none()
+        {
             return Ok(());
         }
-
         let _gate = self.prompt_gate.lock().await;
         // Re-check under the gate: a concurrent fetch may have just added a rule,
         // or approved this same host once.
-        let permission = self.domain_permissions.check_one_detailed(host);
-        match authorization_verdict(permission, WEB_FETCH_TIER, level) {
-            AuthorizationVerdict::Deny => {
-                self.authorization_ledger
-                    .record(&plan, permission, level, "deny", "matching deny rule")
-                    .await;
-                anyhow::bail!("Fetching from '{host}' is blocked by a permission rule.")
-            }
-            AuthorizationVerdict::AutoApproved {
-                matched_allow_rule, ..
-            } => {
-                self.authorization_ledger
-                    .record(
-                        &plan,
-                        permission,
-                        level,
-                        "allow",
-                        if matched_allow_rule {
-                            "allow rule and autonomy ceiling"
-                        } else {
-                            "autonomy ceiling"
-                        },
-                    )
-                    .await;
-                return Ok(());
-            }
-            AuthorizationVerdict::NeedsPrompt => {}
-        }
-        if once_approved.contains(host) {
-            self.authorization_ledger
-                .record(
-                    &plan,
-                    permission,
-                    level,
-                    "allow",
-                    "user previously allowed once",
-                )
-                .await;
+        let Some(permission) = self
+            .decide_without_prompt(&plan, host, level, once_approved)
+            .await?
+        else {
             return Ok(());
-        }
+        };
         self.prompt_for_domain(
             DomainPromptRequest {
                 host,
@@ -416,6 +321,88 @@ impl WebFetchTool {
             once_approved,
         )
         .await
+    }
+
+    /// Settles a domain fetch from rules, autonomy, and this run's
+    /// allow-once set. `Ok(None)` means allowed, an error means denied, and
+    /// `Ok(Some(permission))` means the user must be asked.
+    async fn decide_without_prompt(
+        &self,
+        plan: &ActionPlan,
+        host: &str,
+        level: crate::tool::ApprovalLevel,
+        once_approved: &HashSet<String>,
+    ) -> Result<Option<PermissionMatch>> {
+        let permission = self.domain_permissions.check_one_detailed(host);
+        match authorization_verdict(permission, WEB_FETCH_TIER, level) {
+            AuthorizationVerdict::Deny => {
+                self.authorization_ledger
+                    .record(plan, permission, level, "deny", "matching deny rule")
+                    .await;
+                anyhow::bail!("Fetching from '{host}' is blocked by a permission rule.")
+            }
+            AuthorizationVerdict::AutoApproved {
+                matched_allow_rule, ..
+            } => {
+                self.authorization_ledger
+                    .record(
+                        plan,
+                        permission,
+                        level,
+                        "allow",
+                        if matched_allow_rule {
+                            "allow rule and autonomy ceiling"
+                        } else {
+                            "autonomy ceiling"
+                        },
+                    )
+                    .await;
+                return Ok(None);
+            }
+            AuthorizationVerdict::NeedsPrompt => {}
+        }
+        if once_approved.contains(host) {
+            self.authorization_ledger
+                .record(
+                    plan,
+                    permission,
+                    level,
+                    "allow",
+                    "user previously allowed once",
+                )
+                .await;
+            return Ok(None);
+        }
+        Ok(Some(permission))
+    }
+
+    /// Reads, decodes, and caps a successful response body for the model.
+    async fn render_body(
+        &self,
+        response: reqwest::Response,
+        url: &Url,
+        deadline: Instant,
+        cancellation: Option<&CancellationToken>,
+        output_cap: usize,
+    ) -> Result<String> {
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let (bytes, body_truncated) = self.read_body(response, deadline, cancellation).await?;
+        let mut body = decode_and_convert(&bytes, content_type.as_deref(), url).await?;
+        if body_truncated {
+            body.push_str(&super::output::truncation_note(&format!(
+                "response exceeded the {} byte limit; showing the leading portion",
+                self.limits.max_response_bytes
+            )));
+        }
+        Ok(cap_text(
+            body,
+            output_cap,
+            "Refetch with a larger max_chars to see more.",
+        ))
     }
 
     /// Authorize and construct a DNS-pinned client for another built-in web
@@ -989,9 +976,47 @@ fn html_to_markdown(html: &str) -> Result<String> {
         .context("failed to convert HTML to markdown")
 }
 
+/// Resolves a redirect's `Location` (relative or absolute) against the
+/// current URL and re-validates it against the SSRF rules.
+fn redirect_target(response: &reqwest::Response, current: &Url) -> Result<Url> {
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .context("redirect response had no usable Location header")?;
+    // `join` resolves a relative Location against the current URL.
+    let next = current
+        .join(location)
+        .with_context(|| format!("invalid redirect target '{location}'"))?;
+    validate_url(next)
+}
+
+/// Names where the content came from, noting the original URL after redirects.
+fn fetched_source(current: &Url, original: &Url, redirects: usize) -> String {
+    if redirects > 0 {
+        format!("{current} (redirected from {original})")
+    } else {
+        current.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fetched_source_notes_the_original_only_after_redirects() {
+        let original = Url::parse("https://a.example/x").unwrap();
+        let current = Url::parse("https://b.example/y").unwrap();
+        assert_eq!(
+            fetched_source(&original, &original, 0),
+            "https://a.example/x"
+        );
+        assert_eq!(
+            fetched_source(&current, &original, 1),
+            "https://b.example/y (redirected from https://a.example/x)"
+        );
+    }
     use crate::interaction::InteractionRequest;
     use crate::permissions::Permission;
     use tokio::sync::mpsc::UnboundedReceiver;
