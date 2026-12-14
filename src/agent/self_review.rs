@@ -449,32 +449,13 @@ impl Agent {
         );
         // Box the nested run: it builds an `Agent` whose own (disabled) self-review
         // would otherwise make this an infinitely-sized recursive async fn.
-        // The reviewer keeps the parent model unless the user pinned one with
-        // `/self-review model`, stored under the SelfReview settings id (never
-        // in the delegation catalog, so it is not delegatable). A cheaper or
-        // independent model here cuts the cost of a pass that fires on every
-        // completed coding task and reduces correlated self-critique blind
-        // spots. The fallback assignment is unused for this single-shot lane.
-        let model_override = self
-            .builtin_subagent_settings
-            .get(crate::subagent::BuiltinSubagentId::SelfReview)
-            .map(|settings| crate::tool::builtin_settings_model_chain(&settings))
-            .and_then(|chain| chain.primary);
         let run = Box::pin(runner.run_self_review(
             &tool_id,
             SELF_REVIEW_SUBAGENT_INSTRUCTIONS,
             &task,
             registry,
             cancellation_token.clone(),
-            crate::tool::SelfReviewRunOptions {
-                model_override,
-                effect_observer: Some(sink.clone()),
-                remaining_billed_tokens: self.budget.max_session_billed_tokens.and_then(|limit| {
-                    self.usage
-                        .exact_session_billed_tokens()
-                        .map(|used| limit.saturating_sub(used))
-                }),
-            },
+            self.self_review_run_options(sink),
         ));
         let (result, usage, mut usage_turns, delegated_read_evidence, child_status) = run.await;
         // Fold the reviewer's token usage into the parent's totals on every path
@@ -491,30 +472,17 @@ impl Agent {
             cancellation_token.is_cancelled(),
             result.is_ok(),
         );
+        let record = ReviewerRunRecord {
+            tool_id: &tool_id,
+            run_index,
+            started,
+            usage,
+            status: lifecycle_status,
+        };
         match result {
             Ok(critique) if lifecycle_status == SelfReviewRunStatus::Succeeded => {
-                let critique = bounded_self_review_result(&critique);
-                self.finish_self_review_run(
-                    run_index,
-                    started.elapsed(),
-                    usage,
-                    lifecycle_status,
-                    &critique,
-                );
-                // Show the reviewer's actual critique on the tool card — a generic
-                // "finished" placeholder left the modal's "subagent response" section
-                // empty of the one thing worth reading. The card renders agent results
-                // as markdown, so the raw critique displays as written.
-                sink.tool_finished(
-                    &tool_id,
-                    &critique,
-                    crate::output::ToolExecutionStatus::Succeeded,
-                );
-                await_output_delivery(sink, &tool_id).await;
-                self.self_review.begin_disposition_tracking(run_index);
-                self.push_harness_note(&format!(
-                    "A reviewer examined your changes against the request and reported:\n\n{critique}\n\nFix anything that is genuinely wrong, then confirm. If the review found nothing that needs changing, reply with a one-line confirmation and stop."
-                ));
+                self.deliver_self_review_critique(&critique, &record, sink)
+                    .await;
                 true
             }
             outcome => {
@@ -525,36 +493,7 @@ impl Agent {
                     ),
                     Err(err) => format!("{err:#}"),
                 };
-                let parent_interrupted = lifecycle_status == SelfReviewRunStatus::ParentInterrupted;
-                let payload = if parent_interrupted {
-                    "Reviewer subagent interrupted by parent cancellation.".to_string()
-                } else {
-                    bounded_self_review_result(&format!(
-                        "Reviewer subagent ended as {} ({detail}); injected in-conversation self-review fallback.",
-                        lifecycle_status.label()
-                    ))
-                };
-                self.finish_self_review_run(
-                    run_index,
-                    started.elapsed(),
-                    usage,
-                    lifecycle_status,
-                    &payload,
-                );
-                sink.tool_finished(
-                    &tool_id,
-                    &payload,
-                    if matches!(
-                        lifecycle_status,
-                        SelfReviewRunStatus::Cancelled | SelfReviewRunStatus::ParentInterrupted
-                    ) {
-                        crate::output::ToolExecutionStatus::Interrupted
-                    } else {
-                        crate::output::ToolExecutionStatus::Failed
-                    },
-                );
-                await_output_delivery(sink, &tool_id).await;
-                if parent_interrupted {
+                if !self.report_failed_reviewer(&detail, &record, sink).await {
                     return false;
                 }
                 tracing::warn!(
@@ -566,6 +505,107 @@ impl Agent {
                 self.fall_back_to_in_conversation_self_review(diff, request, attribution)
             }
         }
+    }
+
+    /// The reviewer keeps the parent model unless the user pinned one with
+    /// `/self-review model`, stored under the SelfReview settings id (never in
+    /// the delegation catalog, so it is not delegatable). A cheaper or
+    /// independent model here cuts the cost of a pass that fires on every
+    /// completed coding task and reduces correlated self-critique blind spots.
+    /// The fallback assignment is unused for this single-shot lane. The
+    /// reviewer may spend only what is left of the session's billed budget.
+    fn self_review_run_options(&self, sink: &SharedSink) -> crate::tool::SelfReviewRunOptions {
+        let model_override = self
+            .builtin_subagent_settings
+            .get(crate::subagent::BuiltinSubagentId::SelfReview)
+            .map(|settings| crate::tool::builtin_settings_model_chain(&settings))
+            .and_then(|chain| chain.primary);
+        crate::tool::SelfReviewRunOptions {
+            model_override,
+            effect_observer: Some(sink.clone()),
+            remaining_billed_tokens: self.budget.max_session_billed_tokens.and_then(|limit| {
+                self.usage
+                    .exact_session_billed_tokens()
+                    .map(|used| limit.saturating_sub(used))
+            }),
+        }
+    }
+
+    /// Record a successful review, show the critique on its tool card, and
+    /// hand it to the parent as a harness note for the fix turn.
+    async fn deliver_self_review_critique(
+        &mut self,
+        critique: &str,
+        record: &ReviewerRunRecord<'_>,
+        sink: &SharedSink,
+    ) {
+        let critique = bounded_self_review_result(critique);
+        let tool_id = record.tool_id;
+        let run_index = record.run_index;
+        self.finish_self_review_run(
+            run_index,
+            record.started.elapsed(),
+            record.usage,
+            record.status,
+            &critique,
+        );
+        // Show the reviewer's actual critique on the tool card — a generic
+        // "finished" placeholder left the modal's "subagent response" section
+        // empty of the one thing worth reading. The card renders agent results
+        // as markdown, so the raw critique displays as written.
+        sink.tool_finished(
+            tool_id,
+            &critique,
+            crate::output::ToolExecutionStatus::Succeeded,
+        );
+        await_output_delivery(sink, tool_id).await;
+        self.self_review.begin_disposition_tracking(run_index);
+        self.push_harness_note(&format!(
+                    "A reviewer examined your changes against the request and reported:\n\n{critique}\n\nFix anything that is genuinely wrong, then confirm. If the review found nothing that needs changing, reply with a one-line confirmation and stop."
+                ));
+    }
+
+    /// Record a reviewer that did not succeed and close its tool card. Returns
+    /// `false` when the parent itself was interrupted, so no fallback review
+    /// should be injected.
+    async fn report_failed_reviewer(
+        &mut self,
+        detail: &str,
+        record: &ReviewerRunRecord<'_>,
+        sink: &SharedSink,
+    ) -> bool {
+        let lifecycle_status = record.status;
+        let tool_id = record.tool_id;
+        let parent_interrupted = lifecycle_status == SelfReviewRunStatus::ParentInterrupted;
+        let payload = if parent_interrupted {
+            "Reviewer subagent interrupted by parent cancellation.".to_string()
+        } else {
+            bounded_self_review_result(&format!(
+                "Reviewer subagent ended as {} ({detail}); injected in-conversation self-review fallback.",
+                lifecycle_status.label()
+            ))
+        };
+        self.finish_self_review_run(
+            record.run_index,
+            record.started.elapsed(),
+            record.usage,
+            lifecycle_status,
+            &payload,
+        );
+        sink.tool_finished(
+            tool_id,
+            &payload,
+            if matches!(
+                lifecycle_status,
+                SelfReviewRunStatus::Cancelled | SelfReviewRunStatus::ParentInterrupted
+            ) {
+                crate::output::ToolExecutionStatus::Interrupted
+            } else {
+                crate::output::ToolExecutionStatus::Failed
+            },
+        );
+        await_output_delivery(sink, tool_id).await;
+        !parent_interrupted
     }
 
     fn begin_self_review_run(
@@ -783,6 +823,17 @@ fn is_no_change_confirmation(response: &str) -> bool {
     ]
     .iter()
     .any(|phrase| normalized.contains(phrase))
+}
+
+/// A reviewer subagent run that has returned: where its tool card and run
+/// record live, and how it ended.
+#[derive(Debug)]
+struct ReviewerRunRecord<'a> {
+    tool_id: &'a str,
+    run_index: usize,
+    started: std::time::Instant,
+    usage: UsageTotals,
+    status: SelfReviewRunStatus,
 }
 
 #[cfg(test)]
