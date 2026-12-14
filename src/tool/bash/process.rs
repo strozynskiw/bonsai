@@ -254,8 +254,6 @@ impl BashTool {
         context: Option<ToolExecutionContext>,
         cancellation: Option<CancellationToken>,
     ) -> Result<CommandResult> {
-        use tokio::io::AsyncReadExt;
-
         // Confine the child per the live sandbox policy (a no-op unless enabled;
         // an enforcement floor independent of the autonomy level). On macOS this
         // rewrites the program to `sandbox-exec`, which exec-replaces itself with
@@ -288,8 +286,12 @@ impl BashTool {
         }
         let pid = child.id();
         let mut process_group = crate::process_group::ProcessGroupGuard::new(pid);
-        let mut stdout_pipe = child.stdout.take().expect("stdout is piped");
-        let mut stderr_pipe = child.stderr.take().expect("stderr is piped");
+        let (Some(mut stdout_pipe), Some(mut stderr_pipe)) =
+            (child.stdout.take(), child.stderr.take())
+        else {
+            terminate_and_reap(&mut child, pid).await;
+            anyhow::bail!("Failed to capture command output pipes");
+        };
 
         let capture_cargo_output = command
             .split_whitespace()
@@ -303,45 +305,16 @@ impl BashTool {
         let mut stdout_bytes = 0usize;
         let mut stderr_bytes = 0usize;
 
-        // Stream both pipes concurrently (draining only one could fill the
-        // other's buffer and deadlock the child), capping memory while spooling
-        // any overflow to disk, then reap the child — all under the timeout.
+        // Stream both pipes, then reap the child — all under the timeout.
         let collect = async {
-            let mut stdout_buf = [0u8; 8192];
-            let mut stderr_buf = [0u8; 8192];
-            let mut stdout_carry: Vec<u8> = Vec::new();
-            let mut stderr_carry: Vec<u8> = Vec::new();
-            let mut stdout_open = true;
-            let mut stderr_open = true;
-            while stdout_open || stderr_open {
-                tokio::select! {
-                    result = stdout_pipe.read(&mut stdout_buf), if stdout_open => match result {
-                        Ok(0) | Err(_) => stdout_open = false,
-                        Ok(n) => {
-                            stdout_bytes = stdout_bytes.saturating_add(n);
-                            let text = decode_stream_chunk(&mut stdout_carry, &stdout_buf[..n]);
-                            accumulators.push(OutputStream::Stdout, &text).await?;
-                        }
-                    },
-                    result = stderr_pipe.read(&mut stderr_buf), if stderr_open => match result {
-                        Ok(0) | Err(_) => stderr_open = false,
-                        Ok(n) => {
-                            stderr_bytes = stderr_bytes.saturating_add(n);
-                            let text = decode_stream_chunk(&mut stderr_carry, &stderr_buf[..n]);
-                            accumulators.push(OutputStream::Stderr, &text).await?;
-                        }
-                    },
-                }
-            }
-            // Flush any incomplete trailing bytes left mid-character at EOF.
-            if !stdout_carry.is_empty() {
-                let text = String::from_utf8_lossy(&stdout_carry).into_owned();
-                accumulators.push(OutputStream::Stdout, &text).await?;
-            }
-            if !stderr_carry.is_empty() {
-                let text = String::from_utf8_lossy(&stderr_carry).into_owned();
-                accumulators.push(OutputStream::Stderr, &text).await?;
-            }
+            drain_output_pipes(
+                &mut stdout_pipe,
+                &mut stderr_pipe,
+                &mut accumulators,
+                &mut stdout_bytes,
+                &mut stderr_bytes,
+            )
+            .await?;
             accumulators.flush_live();
             let status = child.wait().await.context("Failed to wait on command")?;
             Ok::<ProcessExit, anyhow::Error>(process_exit(&status))
@@ -415,6 +388,57 @@ impl BashTool {
             cargo_output: collected.cargo_output,
         })
     }
+}
+
+/// Stream both pipes concurrently (draining only one could fill the other's
+/// buffer and deadlock the child), capping memory while spooling any overflow
+/// to disk. Byte counts live with the caller so a timeout that drops this
+/// future still reports what arrived.
+async fn drain_output_pipes(
+    stdout_pipe: &mut tokio::process::ChildStdout,
+    stderr_pipe: &mut tokio::process::ChildStderr,
+    accumulators: &mut OutputAccumulators,
+    stdout_bytes: &mut usize,
+    stderr_bytes: &mut usize,
+) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    let mut stdout_buf = [0u8; 8192];
+    let mut stderr_buf = [0u8; 8192];
+    let mut stdout_carry: Vec<u8> = Vec::new();
+    let mut stderr_carry: Vec<u8> = Vec::new();
+    let mut stdout_open = true;
+    let mut stderr_open = true;
+    while stdout_open || stderr_open {
+        tokio::select! {
+            result = stdout_pipe.read(&mut stdout_buf), if stdout_open => match result {
+                Ok(0) | Err(_) => stdout_open = false,
+                Ok(n) => {
+                    *stdout_bytes = stdout_bytes.saturating_add(n);
+                    let text = decode_stream_chunk(&mut stdout_carry, &stdout_buf[..n]);
+                    accumulators.push(OutputStream::Stdout, &text).await?;
+                }
+            },
+            result = stderr_pipe.read(&mut stderr_buf), if stderr_open => match result {
+                Ok(0) | Err(_) => stderr_open = false,
+                Ok(n) => {
+                    *stderr_bytes = stderr_bytes.saturating_add(n);
+                    let text = decode_stream_chunk(&mut stderr_carry, &stderr_buf[..n]);
+                    accumulators.push(OutputStream::Stderr, &text).await?;
+                }
+            },
+        }
+    }
+    // Flush any incomplete trailing bytes left mid-character at EOF.
+    if !stdout_carry.is_empty() {
+        let text = String::from_utf8_lossy(&stdout_carry).into_owned();
+        accumulators.push(OutputStream::Stdout, &text).await?;
+    }
+    if !stderr_carry.is_empty() {
+        let text = String::from_utf8_lossy(&stderr_carry).into_owned();
+        accumulators.push(OutputStream::Stderr, &text).await?;
+    }
+    Ok(())
 }
 
 /// Note prepended to a shared verification whose process group was taken down
