@@ -188,9 +188,9 @@ pub(in crate::commands) fn authorization_input_for_provider(
 ) -> crate::provider::AuthInput {
     match metadata.auth_requirement {
         AuthRequirement::CodexCache => crate::provider::AuthInput::FromCodexCache,
-        AuthRequirement::ApiKeyRequired | AuthRequirement::ApiKeyOptional => {
-            crate::provider::AuthInput::FromEnv
-        }
+        AuthRequirement::ApiKeyRequired
+        | AuthRequirement::EndpointApiKey
+        | AuthRequirement::ApiKeyOptional => crate::provider::AuthInput::FromEnv,
     }
 }
 

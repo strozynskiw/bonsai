@@ -121,6 +121,7 @@ impl PromptCachePolicy {
 pub(crate) enum ConnectionAuth {
     ApiKey,
     OptionalApiKey,
+    EndpointApiKey,
     CodexCache,
 }
 

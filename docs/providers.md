@@ -25,7 +25,7 @@ per-model TOML files — see [Models](models.md).
 | `moonshotai` | Moonshot AI API | openai-chat | api-key | `moonshotai/kimi-k2.7-code` | `MOONSHOT_API_KEY` / `MOONSHOT_MODEL` / `MOONSHOT_BASE_URL` |
 | `kimi-coding-plan` | Kimi Coding Plan | openai-chat | api-key | `kimi-coding-plan/kimi-for-coding` | `KIMI_CODING_PLAN_API_KEY` / `KIMI_CODING_PLAN_MODEL` / `KIMI_CODING_PLAN_BASE_URL` |
 | `mimo` | Xiaomi MiMo API | openai-chat | api-key | `mimo/mimo-v2.5-pro` | `MIMO_API_KEY` / `MIMO_MODEL` / `MIMO_BASE_URL` |
-| `mimo-coding-plan` | Xiaomi MiMo Coding Plan | openai-chat | optional-api-key | `mimo-coding-plan/mimo-v2.5-pro` | `MIMO_CODING_PLAN_API_KEY` / `MIMO_CODING_PLAN_MODEL` / `MIMO_CODING_PLAN_BASE_URL` |
+| `mimo-coding-plan` | Xiaomi MiMo Coding Plan | openai-chat | endpoint-api-key | `mimo-coding-plan/mimo-v2.5-pro` | `MIMO_CODING_PLAN_API_KEY` / `MIMO_CODING_PLAN_MODEL` / `MIMO_CODING_PLAN_BASE_URL` |
 | `openrouter` | OpenRouter | openai-chat | api-key | `openrouter/gpt-5.6-sol` | `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` / `OPENROUTER_BASE_URL` |
 | `openai` | OpenAI API | openai-chat | api-key | `openai/gpt-5.6-sol` | `OPENAI_API_KEY` / `OPENAI_MODEL` / `OPENAI_BASE_URL` |
 | `openai-compatible` | OpenAI Compatible | openai-chat | optional-api-key | — (discovered) | `OPENAI_COMPATIBLE_API_KEY` / `OPENAI_COMPATIBLE_MODEL` / `OPENAI_COMPATIBLE_BASE_URL` |
@@ -174,11 +174,14 @@ The ChatGPT-backend Responses API used by Codex subscriptions:
 
 ## Authentication
 
-`/authorize` (optionally `/authorize <provider-id>`) drives one of three
+`/authorize` (optionally `/authorize <provider-id>`) drives one of four
 flows, chosen by the connection's `auth` field:
 
 - **`api-key`** — prompts for the key, or takes it from the connection's env
   var (`AuthInput::FromEnv`).
+- **`endpoint-api-key`** — requires an API key and a service endpoint, as
+  used by Xiaomi MiMo Coding Plan. The default URL and model alone do
+  not authorize a connection.
 - **`optional-api-key`** — prompts for a base URL, optional key, and optional
   model id; used by the local/compatible connectors. bonsai probes the
   server's model list and auto-picks a sensible default model. Live discovery

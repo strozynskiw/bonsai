@@ -105,6 +105,11 @@ pub(crate) async fn authorize_endpoint(
     let label = endpoint_label(protocol);
     let base_url = normalize_base_url(protocol, base_url)?;
     let api_key = api_key.unwrap_or_default().trim().to_string();
+    if metadata.auth_requirement == crate::provider::AuthRequirement::EndpointApiKey
+        && api_key.is_empty()
+    {
+        anyhow::bail!("{} requires an API key", metadata.display_name);
+    }
     let model = match model.and_then(trimmed_non_empty) {
         Some(model) => model.to_string(),
         None => match fetch_models_for_metadata(metadata, &base_url, &api_key).await {

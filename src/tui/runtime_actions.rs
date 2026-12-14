@@ -1400,7 +1400,7 @@ async fn submit_api_key_prompt(app: &mut AppState, deps: RuntimeActionDeps<'_>) 
         crate::session::CredentialPersistence::Session
     );
     let auth_input = match factory.metadata().auth_requirement {
-        AuthRequirement::ApiKeyOptional => {
+        AuthRequirement::ApiKeyOptional | AuthRequirement::EndpointApiKey => {
             let base_url = app.provider_auth_form.provider_base_url_input.clone();
             if base_url.trim().is_empty() {
                 return;

@@ -420,12 +420,14 @@ pub const ANTHROPIC_PARAMETERS: &[ParameterPreview] = &[ParameterPreview::MaxTok
 pub enum AuthRequirement {
     ApiKeyRequired,
     ApiKeyOptional,
+    /// Both a dedicated endpoint and an API key are required.
+    EndpointApiKey,
     CodexCache,
 }
 
 impl AuthRequirement {
     pub const fn uses_endpoint_setup(self) -> bool {
-        matches!(self, Self::ApiKeyOptional)
+        matches!(self, Self::ApiKeyOptional | Self::EndpointApiKey)
     }
 
     pub const fn uses_codex_cache(self) -> bool {

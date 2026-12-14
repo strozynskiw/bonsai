@@ -262,7 +262,7 @@ display_name = "Xiaomi MiMo Coding Plan"
 # universal host, so this connection uses endpoint setup: /authorize prompts for
 # the dedicated base URL (or set MIMO_CODING_PLAN_BASE_URL) plus the tp- key.
 # openai-chat sends `Authorization: Bearer`, which MiMo accepts (verified live).
-auth = "optional-api-key"
+auth = "endpoint-api-key"
 transport = "openai-chat"
 default_base_url = "https://token-plan-ams.xiaomimimo.com/v1"
 api_key_env = "MIMO_CODING_PLAN_API_KEY"

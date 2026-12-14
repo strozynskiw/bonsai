@@ -108,6 +108,9 @@ pub(crate) fn is_authorized(metadata: &ProviderMetadata, session: &ProviderSessi
     match metadata.auth_requirement {
         AuthRequirement::ApiKeyRequired => api_key_is_authorized(session),
         AuthRequirement::ApiKeyOptional => openai_compatible_is_authorized(session),
+        AuthRequirement::EndpointApiKey => {
+            openai_compatible_is_authorized(session) && api_key_is_authorized(session)
+        }
         AuthRequirement::CodexCache => codex_cache_is_authorized(session),
     }
 }

@@ -125,8 +125,8 @@ impl ProviderFactory for CatalogProviderFactory {
             AuthRequirement::ApiKeyRequired => {
                 crate::provider::auth::authorize_api_key(&self.metadata, input)
             }
-            AuthRequirement::ApiKeyOptional => {
-                authorize_optional_api_key(&self.metadata, input).await
+            AuthRequirement::ApiKeyOptional | AuthRequirement::EndpointApiKey => {
+                authorize_endpoint_input(&self.metadata, input).await
             }
             AuthRequirement::CodexCache => CodexFactory.authorize(input).await,
         }
@@ -139,7 +139,7 @@ impl ProviderFactory for CatalogProviderFactory {
     fn clear_authorization(&self, session: &mut ProviderSession) {
         match self.metadata.auth_requirement {
             AuthRequirement::ApiKeyRequired => crate::provider::auth::clear_api_key(session),
-            AuthRequirement::ApiKeyOptional => {
+            AuthRequirement::ApiKeyOptional | AuthRequirement::EndpointApiKey => {
                 session.api_key.clear();
                 session.base_url.clear();
                 session.model.clear();
@@ -188,7 +188,7 @@ impl ProviderFactory for CatalogProviderFactory {
     }
 }
 
-async fn authorize_optional_api_key(
+async fn authorize_endpoint_input(
     metadata: &ProviderMetadata,
     input: AuthInput,
 ) -> anyhow::Result<AuthorizeOutcome> {
@@ -319,6 +319,7 @@ fn auth_requirement_for_connection_auth(auth: &ConnectionAuth) -> AuthRequiremen
     match auth {
         ConnectionAuth::ApiKey => AuthRequirement::ApiKeyRequired,
         ConnectionAuth::OptionalApiKey => AuthRequirement::ApiKeyOptional,
+        ConnectionAuth::EndpointApiKey => AuthRequirement::EndpointApiKey,
         ConnectionAuth::CodexCache => AuthRequirement::CodexCache,
     }
 }
@@ -756,7 +757,7 @@ mod tests {
                 "mimo/mimo-v2.5-pro",
             ),
             // mimo-coding-plan is asserted separately below — its account-
-            // dedicated base URL makes it an endpoint-setup (ApiKeyOptional)
+            // dedicated base URL makes it an endpoint-setup (EndpointApiKey)
             // connection, not ApiKeyRequired.
             ("zai", Protocol::OpenAiChat, "ZAI_API_KEY", "zai/glm-5.2"),
             (
@@ -798,8 +799,16 @@ mod tests {
             .expect("missing mimo-coding-plan");
         assert_eq!(
             plan.metadata().auth_requirement,
-            AuthRequirement::ApiKeyOptional
+            AuthRequirement::EndpointApiKey
         );
+        let mut session = ProviderSession::new(
+            String::new(),
+            plan.metadata().default_base_url.to_string(),
+            plan.metadata().default_model.to_string(),
+        );
+        assert!(!plan.is_authorized(&session));
+        session.api_key = "synthetic".into();
+        assert!(plan.is_authorized(&session));
         assert!(plan.metadata().auth_requirement.uses_endpoint_setup());
         assert_eq!(plan.metadata().protocol, Protocol::OpenAiChat);
     }

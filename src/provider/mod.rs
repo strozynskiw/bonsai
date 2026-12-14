@@ -1321,9 +1321,9 @@ pub(crate) fn provider_for(
                 target,
                 match metadata.auth_requirement {
                     AuthRequirement::ApiKeyOptional => opencode::ApiKeyPolicy::Optional,
-                    AuthRequirement::ApiKeyRequired | AuthRequirement::CodexCache => {
-                        opencode::ApiKeyPolicy::Required
-                    }
+                    AuthRequirement::ApiKeyRequired
+                    | AuthRequirement::EndpointApiKey
+                    | AuthRequirement::CodexCache => opencode::ApiKeyPolicy::Required,
                 },
                 metadata.capabilities,
             ))
@@ -1411,7 +1411,7 @@ pub trait ProviderFactory: Send + Sync {
     async fn authorize(&self, input: AuthInput) -> Result<AuthorizeOutcome> {
         match self.metadata().auth_requirement {
             AuthRequirement::ApiKeyRequired => auth::authorize_api_key(self.metadata(), input),
-            AuthRequirement::ApiKeyOptional => {
+            AuthRequirement::ApiKeyOptional | AuthRequirement::EndpointApiKey => {
                 anyhow::bail!(
                     "{} requires endpoint authorization setup",
                     self.metadata().display_name
