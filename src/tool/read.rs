@@ -1,5 +1,5 @@
 use std::fmt::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -223,12 +223,7 @@ impl Tool for ReadTool {
 
         if file_or_directory_kind(canonical_path) == FileOrDirectoryKind::Directory {
             if let Some(depth) = args.depth {
-                if depth == 0 {
-                    anyhow::bail!("depth must be greater than 0");
-                }
-                if depth > MAX_TREE_DEPTH {
-                    anyhow::bail!("depth must be {MAX_TREE_DEPTH} or less");
-                }
+                check_tree_depth(depth)?;
                 return self
                     .list_directory_tree(canonical_path, canonical_root, depth)
                     .await;
@@ -249,12 +244,7 @@ impl Tool for ReadTool {
             );
         }
 
-        if args.offset == 0 {
-            anyhow::bail!("offset must be 1-indexed (minimum value is 1)");
-        }
-        if args.limit == 0 {
-            anyhow::bail!("limit must be greater than 0");
-        }
+        check_line_window(args.offset, args.limit)?;
         let effective_limit = args.limit.min(MAX_READ_LINES);
 
         let metadata = fs::metadata(canonical_path)
@@ -276,18 +266,7 @@ impl Tool for ReadTool {
                 .await;
         }
 
-        let content = match fs::read_to_string(canonical_path).await {
-            Ok(content) => content,
-            Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
-                anyhow::bail!(
-                    "File is not valid UTF-8: {} (it appears to be binary or to use a non-UTF-8 text encoding).",
-                    args.path
-                );
-            }
-            Err(err) => {
-                return Err(err).with_context(|| format!("Failed to read file: {}", args.path));
-            }
-        };
+        let content = read_utf8_file(canonical_path, &args.path).await?;
 
         let lines: Vec<&str> = content.lines().collect();
         let total_lines = lines.len();
@@ -305,29 +284,11 @@ impl Tool for ReadTool {
         };
         let file_digest = digest_content(content.as_bytes());
 
-        let mut result = String::new();
-        let mut line_truncated = false;
-        for (i, line) in lines[start..end].iter().enumerate() {
-            let displayed_line = truncate_line(line, LARGE_LINE_CHARS);
-            if matches!(&displayed_line, std::borrow::Cow::Owned(_)) {
-                line_truncated = true;
-            }
-            let _ = writeln!(result, "{}: {}", start + i + 1, displayed_line);
-        }
-
-        if end < total_lines {
-            result.push_str(&format!(
-                "\n[File truncated. Total: {} lines. Showing lines {}-{}. Use offset={} to read more.]\n",
-                total_lines,
-                start + 1,
-                end,
-                end + 1
-            ));
-        }
-        let char_truncated = result.chars().count() > MAX_READ_CHARS;
-        if char_truncated {
-            result = output::cap_text(result, MAX_READ_CHARS, READ_OUTPUT_CAP_HINT);
-        }
+        let RenderedWindow {
+            text: result,
+            line_truncated,
+            char_truncated,
+        } = render_line_window(&lines, start, end);
         let visible_end_line = displayed_line_range(&result)
             .map(|(_start, end)| end)
             .or_else(|| (end > start).then_some(end));
@@ -376,6 +337,84 @@ impl Tool for ReadTool {
             text: result,
             evidence,
         })
+    }
+}
+
+fn check_tree_depth(depth: usize) -> Result<()> {
+    if depth == 0 {
+        anyhow::bail!("depth must be greater than 0");
+    }
+    if depth > MAX_TREE_DEPTH {
+        anyhow::bail!("depth must be {MAX_TREE_DEPTH} or less");
+    }
+    Ok(())
+}
+
+fn check_line_window(offset: usize, limit: usize) -> Result<()> {
+    if offset == 0 {
+        anyhow::bail!("offset must be 1-indexed (minimum value is 1)");
+    }
+    if limit == 0 {
+        anyhow::bail!("limit must be greater than 0");
+    }
+    Ok(())
+}
+
+/// Read a whole text file, naming non-UTF-8 content rather than surfacing a
+/// bare I/O error.
+async fn read_utf8_file(path: &Path, display_path: &str) -> Result<String> {
+    match fs::read_to_string(path).await {
+        Ok(content) => Ok(content),
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+            anyhow::bail!(
+                "File is not valid UTF-8: {display_path} (it appears to be binary or to use a non-UTF-8 text encoding)."
+            );
+        }
+        Err(err) => Err(err).with_context(|| format!("Failed to read file: {display_path}")),
+    }
+}
+
+/// The numbered lines `[start, end)` of a file, as shown to the model.
+#[derive(Debug, PartialEq, Eq)]
+struct RenderedWindow {
+    text: String,
+    /// Some line was shortened to [`LARGE_LINE_CHARS`].
+    line_truncated: bool,
+    /// The whole rendering was capped at [`MAX_READ_CHARS`].
+    char_truncated: bool,
+}
+
+/// Number the window's lines, add a continuation hint when the file goes on,
+/// and cap the result.
+fn render_line_window(lines: &[&str], start: usize, end: usize) -> RenderedWindow {
+    let total_lines = lines.len();
+    let mut text = String::new();
+    let mut line_truncated = false;
+    for (i, line) in lines[start..end].iter().enumerate() {
+        let displayed_line = truncate_line(line, LARGE_LINE_CHARS);
+        if matches!(&displayed_line, std::borrow::Cow::Owned(_)) {
+            line_truncated = true;
+        }
+        let _ = writeln!(text, "{}: {}", start + i + 1, displayed_line);
+    }
+
+    if end < total_lines {
+        text.push_str(&format!(
+            "\n[File truncated. Total: {} lines. Showing lines {}-{}. Use offset={} to read more.]\n",
+            total_lines,
+            start + 1,
+            end,
+            end + 1
+        ));
+    }
+    let char_truncated = text.chars().count() > MAX_READ_CHARS;
+    if char_truncated {
+        text = output::cap_text(text, MAX_READ_CHARS, READ_OUTPUT_CAP_HINT);
+    }
+    RenderedWindow {
+        text,
+        line_truncated,
+        char_truncated,
     }
 }
 
@@ -1964,5 +2003,28 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(restored, ToolOutput::Read { .. }));
+    }
+
+    #[test]
+    fn render_line_window_numbers_lines_and_hints_at_the_rest() {
+        let lines = ["alpha", "beta", "gamma"];
+        let whole = render_line_window(&lines, 0, 3);
+        assert_eq!(whole.text, "1: alpha\n2: beta\n3: gamma\n");
+        assert!(!whole.line_truncated && !whole.char_truncated);
+
+        let middle = render_line_window(&lines, 1, 2);
+        assert!(middle.text.starts_with("2: beta\n"));
+        assert!(
+            middle
+                .text
+                .contains("Showing lines 2-2. Use offset=3 to read more.")
+        );
+    }
+
+    #[test]
+    fn render_line_window_flags_shortened_lines() {
+        let long = "x".repeat(LARGE_LINE_CHARS + 10);
+        let lines = [long.as_str()];
+        assert!(render_line_window(&lines, 0, 1).line_truncated);
     }
 }
