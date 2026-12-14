@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-provider-setup"
+description = "Read and answer the pending provider prompt for this loading window."
+commands.allow = ["provider_setup"]

@@ -12,6 +12,7 @@ pub(crate) mod inspection;
 pub(crate) mod mentions;
 pub(crate) mod models;
 pub(crate) mod pool;
+mod provider_setup;
 pub(crate) mod queue;
 pub(crate) mod sink;
 mod startup;

@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
 };
 use wiremock::{
@@ -52,8 +52,13 @@ struct Server {
 }
 impl Server {
     async fn start(home: &Path, workspace: &Path, provider: &str) -> Result<Self> {
-        let mut child = command(home, workspace, provider)
-            .arg("serve")
+        Self::launch(command(home, workspace, provider).arg("serve"), &[]).await
+    }
+
+    async fn launch(cmd: &mut Command, replies: &[Value]) -> Result<Self> {
+        let mut replies = replies.iter();
+        let mut child = cmd
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()?;
@@ -61,7 +66,35 @@ impl Server {
         let mut lines = BufReader::new(stderr).lines();
         let (url, token) = tokio::time::timeout(Duration::from_secs(30), async {
             while let Some(line) = lines.next_line().await? {
+                anyhow::ensure!(
+                    !line.contains("synthetic-desktop-secret"),
+                    "key in diagnostics"
+                );
+                if let Some(prompt) = line.strip_prefix("Desktop provider setup ") {
+                    let prompt: Value = serde_json::from_str(prompt)?;
+                    let reply = replies.next().context("unexpected provider prompt")?;
+                    let providers = prompt["providers"].as_array().context("providers")?;
+                    for (id, method) in [
+                        ("deepseek", "key"),
+                        ("openai-compatible", "ready"),
+                        ("mimo-coding-plan", "endpoint_key"),
+                    ] {
+                        assert!(
+                            providers
+                                .iter()
+                                .any(|p| p["id"] == id && p["method"] == method)
+                        );
+                    }
+                    assert!(!line.contains("qualification-synthetic"));
+                    child
+                        .stdin
+                        .as_mut()
+                        .context("setup pipe")?
+                        .write_all(format!("{reply}\n").as_bytes())
+                        .await?;
+                }
                 if let Some(line) = line.strip_prefix("Experimental server ") {
+                    anyhow::ensure!(replies.next().is_none(), "skipped provider setup");
                     let (url, rest) = line.split_once("; token ").context("startup URL")?;
                     let (_, file) = rest.split_once(" in ").context("startup token path")?;
                     return Ok::<_, anyhow::Error>((
@@ -144,6 +177,72 @@ impl Server {
         Ok(())
     }
 }
+#[tokio::test]
+async fn desktop_provider_setup_reuses_global_authorization_across_folders() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let desktop = |root: &Path| {
+        let mut cmd = command(home.path(), root, "http://127.0.0.1:9");
+        cmd.args(["serve", "--desktop-setup"])
+            .env_remove("BONSAI_PROVIDER");
+        cmd
+    };
+
+    // Plain serve remains non-interactive and cannot accept credentials.
+    let plain = tokio::time::timeout(
+        Duration::from_secs(30),
+        command(home.path(), first.path(), "http://127.0.0.1:9")
+            .arg("serve")
+            .env("BONSAI_PROVIDER", "deepseek")
+            .stdin(Stdio::null())
+            .output(),
+    )
+    .await??;
+    assert!(!plain.status.success());
+    let diagnostics = String::from_utf8_lossy(&plain.stderr);
+    assert!(diagnostics.contains("not authorized"));
+    assert!(!diagnostics.contains("Desktop provider setup"));
+
+    let mut alternate = Server::launch(
+        desktop(first.path()).env("BONSAI_PROVIDER", "deepseek"),
+        &[json!({"id":"openai-compatible"})],
+    )
+    .await?;
+    assert_eq!(
+        alternate.get("/models").await?["default"]["provider_id"],
+        "openai-compatible"
+    );
+    alternate.stop().await?;
+
+    let mut connected = Server::launch(
+        &mut desktop(first.path()),
+        &[
+            json!({"id":"deepseek","key":"  "}),
+            json!({"id":"deepseek","key":"synthetic-desktop-secret"}),
+        ],
+    )
+    .await?;
+    assert_eq!(
+        connected.get("/models").await?["default"]["provider_id"],
+        "deepseek"
+    );
+    connected.stop().await?;
+
+    let mut reopened = Server::launch(&mut desktop(second.path()), &[]).await?;
+    let models = reopened.get("/models").await?;
+    assert_eq!(models["default"]["provider_id"], "deepseek");
+    assert!(!models.to_string().contains("synthetic-desktop-secret"));
+    assert!(
+        !models["groups"]
+            .as_array()
+            .context("missing model groups")?
+            .iter()
+            .any(|group| group["provider_id"] == "mimo-coding-plan")
+    );
+    reopened.stop().await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hard_restart_never_replays_pending_approval_or_accepted_run() -> Result<()> {
     let mock = MockServer::start().await;

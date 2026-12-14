@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+const SETUP_PREFIX: &str = "Desktop provider setup ";
+
 /// How long `bonsai serve` may take to prepare the runtime.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long the server may drain running sessions after SIGINT.
@@ -54,11 +56,32 @@ impl Server {
     /// Fails when the engine cannot start, does not announce itself in time,
     /// exits early (its last stderr line is reported), or predates the
     /// built-in web UI.
-    pub fn start(engine: &Path, workspace: &Path) -> Result<Self> {
+    pub fn start(
+        engine: &Path,
+        workspace: &Path,
+        mut prompt: impl FnMut(serde_json::Value) -> Result<serde_json::Value>,
+    ) -> Result<Self> {
+        // Shell and CLI update independently. Older CLIs reject the new
+        // flag at argument parsing (exit 2), before any workspace work.
+        for args in [&["serve", "--desktop-setup"][..], &["serve"]] {
+            if let Some(server) = Self::launch(engine, args, workspace, &mut prompt)? {
+                return Ok(server);
+            }
+        }
+        bail!("The installed bonsai CLI does not support serve. Update it and reopen this folder.")
+    }
+
+    fn launch(
+        engine: &Path,
+        args: &[&str],
+        workspace: &Path,
+        prompt: &mut impl FnMut(serde_json::Value) -> Result<serde_json::Value>,
+    ) -> Result<Option<Self>> {
         let mut child = Command::new(engine)
-            .arg("serve")
+            .args(args)
+            .env("BONSAI_DOTENV", "0")
             .current_dir(workspace)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
@@ -72,7 +95,9 @@ impl Server {
         std::thread::spawn(move || {
             let mut announced = false;
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                eprintln!("[bonsai] {line}");
+                if !line.starts_with(SETUP_PREFIX) {
+                    eprintln!("[bonsai] {line}");
+                }
                 if !announced && let Some(announcement) = parse_announcement(&line) {
                     announced = true;
                     let _ = events.send(Ok(announcement));
@@ -82,16 +107,37 @@ impl Server {
             }
         });
 
-        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        let mut deadline = Instant::now() + STARTUP_TIMEOUT;
         let mut last_line = String::new();
         let announcement = loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match ready.recv_timeout(left) {
                 Ok(Ok(announcement)) => break announcement,
-                Ok(Err(line)) => last_line = line,
+                Ok(Err(line)) => {
+                    let Some(payload) = line.strip_prefix(SETUP_PREFIX) else {
+                        last_line = line;
+                        continue;
+                    };
+                    let result = (|| -> Result<()> {
+                        let reply = prompt(serde_json::from_str(payload)?)?;
+                        let stdin = child.stdin.as_mut().context("missing setup pipe")?;
+                        writeln!(stdin, "{reply}")?;
+                        Ok(())
+                    })();
+                    if let Err(error) = result {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(error);
+                    }
+                    // Operator input isn't part of the server startup timeout.
+                    deadline = Instant::now() + STARTUP_TIMEOUT;
+                    last_line.clear();
+                }
                 Err(_) => {
                     let _ = child.kill();
-                    let _ = child.wait();
+                    if child.wait()?.code() == Some(2) {
+                        return Ok(None);
+                    }
                     if last_line.is_empty() {
                         bail!("bonsai serve did not start");
                     }
@@ -99,6 +145,7 @@ impl Server {
                 }
             }
         };
+        drop(child.stdin.take());
         let mut server = Self {
             child,
             origin: announcement.origin,
@@ -116,7 +163,7 @@ impl Server {
                 "This bonsai CLI predates the desktop app's web UI. Update it with `bonsai update` (or `brew upgrade bonsai`) and reopen the folder."
             );
         }
-        Ok(server)
+        Ok(Some(server))
     }
 
     /// Asks the server to drain and stop, then kills it after a grace period.

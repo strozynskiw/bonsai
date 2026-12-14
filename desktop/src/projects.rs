@@ -320,6 +320,7 @@ mod tests {
             path: path.into(),
             server: None,
             ready: true,
+            setup: None,
             focused: 0,
             waiting: (0, None),
             alerts: Default::default(),

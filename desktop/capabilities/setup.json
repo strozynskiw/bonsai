@@ -1,0 +1,6 @@
+{
+  "identifier": "provider-setup",
+  "description": "Answer the engine's provider prompt from the bundled setup page.",
+  "windows": ["setup-workspace-*"],
+  "permissions": ["allow-provider-setup", "core:window:allow-close"]
+}

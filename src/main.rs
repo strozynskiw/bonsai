@@ -85,10 +85,14 @@ const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 fn main() -> anyhow::Result<()> {
     startup::process_started();
-    if dotenv_enabled(std::env::var("BONSAI_DOTENV").ok().as_deref()) {
+    let args: Vec<String> = std::env::args().collect();
+    // A long-lived desktop shell must not inherit the first folder's
+    // .env (including its Bonsai home and provider URLs) for every window.
+    if args.get(1).is_none_or(|arg| arg != "ui")
+        && dotenv_enabled(std::env::var("BONSAI_DOTENV").ok().as_deref())
+    {
         let _ = dotenvy::dotenv();
     }
-    let args: Vec<String> = std::env::args().collect();
     let cli_mode = match cli::parse_cli_args(&args) {
         Ok(mode) => mode,
         Err(err) => {

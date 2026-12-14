@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <script defer src="setup.js"></script>
+  <title>bonsai</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="loading">
+    <img src="icon.svg" alt="" width="72" height="72">
+    <p class="title">Starting bonsai</p>
+    <div class="bar" role="progressbar" aria-label="Starting bonsai"><span></span></div>
+  </main>
+  <form id="setup" hidden>
+    <header>
+      <img src="icon.svg" alt="" width="40" height="40">
+      <div>
+        <p id="folder"></p>
+        <h1>Choose a provider</h1>
+      </div>
+    </header>
+    <p id="reason"></p>
+    <label>Provider<select id="provider" required></select></label>
+    <div id="endpointFields" hidden>
+      <label>Endpoint URL<input id="endpoint" type="url" placeholder="http://localhost:11434/v1" autocomplete="off"></label>
+      <label>Model ID<input id="model" autocomplete="off"></label>
+    </div>
+    <label id="keyField"><span id="keyLabel">API key</span>
+      <input id="key" type="password" maxlength="8192" autocomplete="off" spellcheck="false">
+    </label>
+    <p id="hint"></p>
+    <p id="error" role="alert"></p>
+    <footer><button type="button" id="cancel">Cancel</button><button id="submit" type="submit">Open folder</button></footer>
+  </form>
+</body>
+</html>

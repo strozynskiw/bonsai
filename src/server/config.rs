@@ -30,6 +30,8 @@ pub(crate) enum OpenUi {
     Nothing,
     /// `bonsai web`: open the default browser, already signed in.
     Browser,
+    /// Local shell only. Provider setup uses the child's private stdin pipe.
+    Desktop,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +94,12 @@ impl Config {
 }
 
 pub(crate) fn parse(args: &[String]) -> Result<Command> {
+    if args == ["--desktop-setup"] {
+        return Ok(Command::Listen(Config {
+            open: OpenUi::Desktop,
+            ..Config::default()
+        }));
+    }
     if args.first().is_some_and(|value| value == "token") {
         return parse_token(&args[1..]);
     }
@@ -139,6 +147,10 @@ pub(crate) fn parse_web(args: &[String]) -> Result<Command> {
     ensure!(
         args.first().is_none_or(|arg| arg != "token"),
         "Use bonsai serve token to manage tokens"
+    );
+    ensure!(
+        !args.iter().any(|arg| arg == "--desktop-setup"),
+        "Provider setup is reserved for the desktop app"
     );
     let no_open = args.iter().any(|arg| arg == "--no-open");
     let rest: Vec<String> = args
@@ -264,6 +276,17 @@ mod tests {
         };
         assert_eq!(quiet.open, OpenUi::Nothing);
         assert!(parse_web(&args(&["token", "revoke", "x"])).is_err());
+    }
+
+    #[test]
+    fn provider_setup_is_exclusive_to_the_local_desktop_child() {
+        let Command::Listen(config) = parse(&args(&["--desktop-setup"])).unwrap() else {
+            panic!("desktop must listen");
+        };
+        assert_eq!(config.open, OpenUi::Desktop);
+        assert!(config.bind.ip().is_loopback());
+        assert!(parse_web(&args(&["--desktop-setup"])).is_err());
+        assert!(parse(&args(&["--desktop-setup", "--allow-remote"])).is_err());
     }
 
     #[test]

@@ -19,6 +19,7 @@ mod engine;
 mod projects;
 mod recent;
 mod server;
+mod setup;
 mod tray;
 mod update;
 
@@ -59,6 +60,7 @@ struct Workspace {
     path: PathBuf,
     server: Option<Server>,
     ready: bool,
+    setup: Option<setup::Pending>,
     focused: u64,
     waiting: (u32, Option<u64>),
     alerts: attention::Preferences,
@@ -197,7 +199,12 @@ fn open_at(app: &AppHandle, path: &Path, destination: projects::Destination) {
     };
     let shell = app.state::<Shell>();
     if let Some(label) = shell.label_for(&path) {
-        projects::switch(app, &label, destination);
+        if let Some(window) = app.get_webview_window(&setup::window_label(&label)) {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        } else {
+            projects::switch(app, &label, destination);
+        }
         return;
     }
     let resume = match destination {
@@ -224,6 +231,7 @@ fn open_at(app: &AppHandle, path: &Path, destination: projects::Destination) {
                 path: path.clone(),
                 server: None,
                 ready: false,
+                setup: None,
                 focused: n,
                 waiting: (0, None),
                 alerts,
@@ -237,7 +245,11 @@ fn open_at(app: &AppHandle, path: &Path, destination: projects::Destination) {
         let shell = app.state::<Shell>();
         let started = shell
             .engine()
-            .and_then(|engine| Server::start(&engine.path, &path))
+            .and_then(|engine| {
+                Server::start(&engine.path, &path, |prompt| {
+                    setup::ask(&app, &label, prompt)
+                })
+            })
             .and_then(|server| {
                 let origin = server.origin.clone();
                 let token = server.token.clone();
@@ -253,6 +265,17 @@ fn open_at(app: &AppHandle, path: &Path, destination: projects::Destination) {
         let opener = app.clone();
         let _ = app.run_on_main_thread(move || {
             let shell = opener.state::<Shell>();
+            if let Some(window) = opener.get_webview_window(&setup::window_label(&label)) {
+                let _ = window.destroy();
+            }
+            if !shell
+                .open
+                .lock()
+                .is_ok_and(|open| open.contains_key(&label))
+            {
+                // The user closed the provider prompt during startup.
+                return;
+            }
             let result = started
                 .and_then(|(origin, token)| build_view(&opener, &label, &origin, &token, resume));
             match result {
@@ -483,7 +506,8 @@ fn main() -> Result<()> {
         .manage(Shell::default())
         .invoke_handler(tauri::generate_handler![
             attention::attention,
-            projects::projects
+            projects::projects,
+            setup::provider_setup
         ])
         .menu(menu)
         .on_menu_event(|app, event| {
@@ -491,6 +515,16 @@ fn main() -> Result<()> {
                 pick_folder(app);
             } else {
                 tray::menu_event(app, &event);
+            }
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                if window.label() == MAIN {
+                    // A provider dialog must never outlive the main window.
+                    window.app_handle().exit(0);
+                } else if let Some(label) = window.label().strip_prefix(setup::PREFIX) {
+                    setup::cancel(window.app_handle(), label);
+                }
             }
         })
         .setup(|app| {

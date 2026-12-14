@@ -98,6 +98,23 @@ Bonsai remembers the last chat in each open project and falls back to the
 most recently updated chat. An empty project opens Mission Control.
 Interrupted runs don't automatically resume.
 
+### Provider setup
+
+The desktop app checks your global Bonsai provider and model when opening
+each folder. If the key is available, the workspace opens directly. If it
+is missing, choose a connected provider for this project or connect a new
+one and make it your global default. Closing the setup window cancels opening
+the folder. Provider setup leaves workspace trust unchanged.
+
+The desktop app uses the same [credential storage](providers.md#credential-storage)
+preference as the terminal. Keys saved in a protected file or the OS keyring
+work across folders. Session-only keys expire when the project closes. A
+Dock launch may lack environment variables from your shell. The app does
+not load a new folder's `.env` into its server process.
+
+Provider setup runs in a local dialog before the server starts.
+Browser and API clients still require a provider configured on the host.
+
 ### Notifications and shortcuts
 
 Open **Settings → Notifications**, turn on **Desktop alerts**, and choose

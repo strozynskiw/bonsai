@@ -10,7 +10,7 @@
   "app": {
     "windows": [],
     "security": {
-      "csp": "default-src 'none'; style-src 'self'; img-src 'self'"
+      "csp": "default-src 'none'; script-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; img-src 'self'"
     }
   },
   "bundle": {

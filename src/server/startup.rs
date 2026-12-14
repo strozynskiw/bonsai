@@ -62,7 +62,7 @@ fn open_browser(url: &str) -> Result<()> {
 async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
     config.validate()?;
     let owner = workspace_owner(storage.home_dir(), root)?;
-    let (mut factory, selection) = prepare_runtime(root, &storage).await?;
+    let (mut factory, selection) = prepare_runtime_for(root, &storage, config.open).await?;
     factory.autonomy_scope = super::controller::AutonomyScope::PerSession;
     let autonomy = factory.autonomy.clone();
     let models = super::models::model_groups(&factory);
@@ -181,6 +181,14 @@ pub(crate) async fn prepare_runtime(
     root: &Path,
     storage: &Storage,
 ) -> Result<(SessionRuntime, SessionRunSelection)> {
+    prepare_runtime_for(root, storage, OpenUi::Nothing).await
+}
+
+async fn prepare_runtime_for(
+    root: &Path,
+    storage: &Storage,
+    ui: OpenUi,
+) -> Result<(SessionRuntime, SessionRunSelection)> {
     let mut startup = crate::startup::StartupTimer::new("server-prepare");
     let project = storage.ensure_project(root).await?;
     let trust = crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), project).await?;
@@ -202,11 +210,15 @@ pub(crate) async fn prepare_runtime(
     let mut session =
         crate::session::SessionStore::load_with_storage_and_catalog(storage, Some(&catalog))
             .await?;
-    crate::headless::select_provider(
-        &registry,
-        &mut session,
-        std::env::var("BONSAI_PROVIDER").ok().as_deref(),
-    )?;
+    let requested = std::env::var("BONSAI_PROVIDER").ok();
+    if let Err(error) =
+        crate::headless::select_provider(&registry, &mut session, requested.as_deref())
+    {
+        if ui != OpenUi::Desktop {
+            return Err(error.into());
+        }
+        super::provider_setup::connect(storage, &catalog, &registry, &mut session).await?;
+    }
     startup.record("provider_session");
     let selected = session.current_session();
     let selection = SessionRunSelection {
