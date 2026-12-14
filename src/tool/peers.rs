@@ -191,125 +191,8 @@ impl PeersTool {
                 let peers = self.bus.overview().await?;
                 self.render_peer_list(&peers)
             }
-            PeerAction::Send => {
-                let Some(body) = args
-                    .message
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|body| !body.is_empty())
-                else {
-                    bail!("message is required for peers action 'send'");
-                };
-                if body.chars().count() > PEER_MESSAGE_MAX_CHARS {
-                    bail!("message exceeds {PEER_MESSAGE_MAX_CHARS} characters; shorten it");
-                }
-                let to = args.session_id.map(SessionId::from_raw);
-                let recipients = match operation_key {
-                    Some(operation_key) => {
-                        self.bus.send_idempotent(to, body, operation_key).await?
-                    }
-                    None => self.bus.send(to, body).await?,
-                };
-                match recipients.as_slice() {
-                    [only] => format!("Message sent to session #{only}."),
-                    many => format!(
-                        "Message broadcast to {} live peer sessions ({}).",
-                        many.len(),
-                        many.iter()
-                            .map(|id| format!("#{id}"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                }
-            }
-            PeerAction::WakeWhenDone => {
-                let Some(target) = args.session_id.map(SessionId::from_raw) else {
-                    bail!("session_id is required for peers action 'wake_when_done'");
-                };
-                // Defense in depth: this surface's schema omits the action,
-                // but a model may still guess it.
-                if !self.can_park {
-                    return Ok(ToolOutput::Text(format!(
-                        "wake_when_done is not available in this non-interactive run (the \
-                         process cannot park a turn). Use peers send to leave session \
-                         #{target} a message, or simply finish — peers watching this \
-                         session are woken automatically when it exits."
-                    )));
-                }
-                let note = args.message.as_deref().map(str::trim).unwrap_or_default();
-                if note.chars().count() > PEER_MESSAGE_MAX_CHARS {
-                    bail!("message exceeds {PEER_MESSAGE_MAX_CHARS} characters; shorten it");
-                }
-
-                // A lost-result retry must report the durable outcome before
-                // today's live/idle snapshot can steer a brand-new wait away.
-                if let Some(operation_key) = operation_key
-                    && let Some(registration) = self
-                        .bus
-                        .replay_wake_when_done(target, note, operation_key)
-                        .await?
-                {
-                    let peers = self.bus.live_peers().await?;
-                    let snapshot = if let Some(peer) = peers.iter().find(|peer| peer.id == target) {
-                        self.peer_status_snapshot(peer).await
-                    } else {
-                        format!(
-                            "Peer status: session #{target} is no longer live; the previously committed wait remains authoritative."
-                        )
-                    };
-                    return self.wake_registration_output(target, note, registration, snapshot);
-                }
-
-                if self.bus.is_peer_wake_turn() {
-                    return Ok(ToolOutput::Text(format!(
-                        "This turn was explicitly woken by a peer message, so it cannot park \
-                         on wake_when_done again. Continue now using the new information. If \
-                         you still need a condition-specific notification, use peers send to \
-                         ask session #{target} to send you a message when that condition is \
-                         met, then finish this turn; its message will wake you."
-                    )));
-                }
-
-                if args.blocking_reason.is_none() {
-                    return Ok(ToolOutput::Text(format!(
-                        "wake_when_done requires blocking_reason: edit_conflict or \
-                         broken_shared_state. Merely seeing session #{target} edit the same \
-                         file is normal concurrency, not a blocker. Continue with a narrow \
-                         edit; if freshness rejects it, re-read the current file and reapply \
-                         only your hunk. Use peers send for useful coordination that does not \
-                         require parking."
-                    )));
-                }
-
-                // A brand-new wake fires only when the target's run ends. An
-                // idle peer may never run again, so subscribing to it would
-                // hang — and its changes are already settled anyway.
-                let peers = self.bus.live_peers().await?;
-                match peers.iter().find(|peer| peer.id == target) {
-                    None => bail!(
-                        "session #{target} is not a live peer in this project. Check the peer overview for current session ids."
-                    ),
-                    Some(peer) if !peer.working => {
-                        let snapshot = self.peer_status_snapshot(peer).await;
-                        format!(
-                            "Session #{target} is idle — its run already finished, so its changes are settled. \
-                             Re-read the affected files and continue now; there is nothing to wait for.\n\n{snapshot}"
-                        )
-                    }
-                    Some(peer) => {
-                        let registration = match operation_key {
-                            Some(operation_key) => {
-                                self.bus
-                                    .wake_when_done_idempotent(target, note, operation_key)
-                                    .await?
-                            }
-                            None => self.bus.wake_when_done(target, note).await?,
-                        };
-                        let snapshot = self.peer_status_snapshot(peer).await;
-                        return self.wake_registration_output(target, note, registration, snapshot);
-                    }
-                }
-            }
+            PeerAction::Send => self.send_message(&args, operation_key).await?,
+            PeerAction::WakeWhenDone => return self.wake_when_done(&args, operation_key).await,
             PeerAction::Claim => {
                 let claim = required_claim(args.claim.as_deref(), "claim")?;
                 self.bus.claim(claim).await?;
@@ -325,6 +208,140 @@ impl PeersTool {
             }
         };
         Ok(ToolOutput::Text(output))
+    }
+
+    /// Delivers a direct or broadcast peer message and reports who got it.
+    async fn send_message(&self, args: &PeersArgs, operation_key: Option<&str>) -> Result<String> {
+        let Some(body) = args
+            .message
+            .as_deref()
+            .map(str::trim)
+            .filter(|body| !body.is_empty())
+        else {
+            bail!("message is required for peers action 'send'");
+        };
+        check_message_length(body)?;
+        let to = args.session_id.map(SessionId::from_raw);
+        let recipients = match operation_key {
+            Some(operation_key) => self.bus.send_idempotent(to, body, operation_key).await?,
+            None => self.bus.send(to, body).await?,
+        };
+        Ok(delivery_summary(&recipients))
+    }
+
+    /// Parks this turn until a working peer's run ends, or explains why it
+    /// should not park (replayed wait, peer wake turn, idle peer, …).
+    async fn wake_when_done(
+        &self,
+        args: &PeersArgs,
+        operation_key: Option<&str>,
+    ) -> Result<ToolOutput> {
+        let Some(target) = args.session_id.map(SessionId::from_raw) else {
+            bail!("session_id is required for peers action 'wake_when_done'");
+        };
+        // Defense in depth: this surface's schema omits the action,
+        // but a model may still guess it.
+        if !self.can_park {
+            return Ok(ToolOutput::Text(format!(
+                "wake_when_done is not available in this non-interactive run (the \
+                 process cannot park a turn). Use peers send to leave session \
+                 #{target} a message, or simply finish — peers watching this \
+                 session are woken automatically when it exits."
+            )));
+        }
+        let note = args.message.as_deref().map(str::trim).unwrap_or_default();
+        check_message_length(note)?;
+
+        // A lost-result retry must report the durable outcome before
+        // today's live/idle snapshot can steer a brand-new wait away.
+        if let Some(operation_key) = operation_key
+            && let Some(registration) = self
+                .bus
+                .replay_wake_when_done(target, note, operation_key)
+                .await?
+        {
+            let peers = self.bus.live_peers().await?;
+            let snapshot = if let Some(peer) = peers.iter().find(|peer| peer.id == target) {
+                self.peer_status_snapshot(peer).await
+            } else {
+                format!(
+                    "Peer status: session #{target} is no longer live; the previously committed wait remains authoritative."
+                )
+            };
+            return self.wake_registration_output(target, note, registration, snapshot);
+        }
+
+        if self.bus.is_peer_wake_turn() {
+            return Ok(ToolOutput::Text(format!(
+                "This turn was explicitly woken by a peer message, so it cannot park \
+                 on wake_when_done again. Continue now using the new information. If \
+                 you still need a condition-specific notification, use peers send to \
+                 ask session #{target} to send you a message when that condition is \
+                 met, then finish this turn; its message will wake you."
+            )));
+        }
+
+        if args.blocking_reason.is_none() {
+            return Ok(ToolOutput::Text(format!(
+                "wake_when_done requires blocking_reason: edit_conflict or \
+                 broken_shared_state. Merely seeing session #{target} edit the same \
+                 file is normal concurrency, not a blocker. Continue with a narrow \
+                 edit; if freshness rejects it, re-read the current file and reapply \
+                 only your hunk. Use peers send for useful coordination that does not \
+                 require parking."
+            )));
+        }
+
+        // A brand-new wake fires only when the target's run ends. An
+        // idle peer may never run again, so subscribing to it would
+        // hang — and its changes are already settled anyway.
+        let peers = self.bus.live_peers().await?;
+        match peers.iter().find(|peer| peer.id == target) {
+            None => bail!(
+                "session #{target} is not a live peer in this project. Check the peer overview for current session ids."
+            ),
+            Some(peer) if !peer.working => {
+                let snapshot = self.peer_status_snapshot(peer).await;
+                Ok(ToolOutput::Text(format!(
+                    "Session #{target} is idle — its run already finished, so its changes are settled. \
+                     Re-read the affected files and continue now; there is nothing to wait for.\n\n{snapshot}"
+                )))
+            }
+            Some(peer) => {
+                let registration = match operation_key {
+                    Some(operation_key) => {
+                        self.bus
+                            .wake_when_done_idempotent(target, note, operation_key)
+                            .await?
+                    }
+                    None => self.bus.wake_when_done(target, note).await?,
+                };
+                let snapshot = self.peer_status_snapshot(peer).await;
+                self.wake_registration_output(target, note, registration, snapshot)
+            }
+        }
+    }
+}
+
+fn check_message_length(text: &str) -> Result<()> {
+    if text.chars().count() > PEER_MESSAGE_MAX_CHARS {
+        bail!("message exceeds {PEER_MESSAGE_MAX_CHARS} characters; shorten it");
+    }
+    Ok(())
+}
+
+/// Describes who received a sent message: one session or a broadcast list.
+fn delivery_summary(recipients: &[SessionId]) -> String {
+    match recipients {
+        [only] => format!("Message sent to session #{only}."),
+        many => format!(
+            "Message broadcast to {} live peer sessions ({}).",
+            many.len(),
+            many.iter()
+                .map(|id| format!("#{id}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 
@@ -490,6 +507,24 @@ impl PeersTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delivery_summary_names_one_recipient_or_lists_a_broadcast() {
+        assert_eq!(
+            delivery_summary(&[SessionId::from_raw(4)]),
+            "Message sent to session #4."
+        );
+        assert_eq!(
+            delivery_summary(&[SessionId::from_raw(2), SessionId::from_raw(7)]),
+            "Message broadcast to 2 live peer sessions (#2, #7)."
+        );
+    }
+
+    #[test]
+    fn check_message_length_rejects_only_oversized_messages() {
+        assert!(check_message_length(&"x".repeat(PEER_MESSAGE_MAX_CHARS)).is_ok());
+        assert!(check_message_length(&"x".repeat(PEER_MESSAGE_MAX_CHARS + 1)).is_err());
+    }
     use crate::storage::test_utils::TestStorage;
 
     async fn tool_with_peer() -> (TestStorage, PeersTool, SessionId) {
