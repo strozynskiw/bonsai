@@ -133,10 +133,7 @@ impl ModelCatalog {
                         .map(|target| (model_id, target))
                 })
                 .find_map(|(model_id, target)| {
-                    let remote_model = target
-                        .remote_model
-                        .as_deref()
-                        .unwrap_or_else(|| target.model.model());
+                    let remote_model = target.wire_model();
                     (remote_model == model.remote_model_id.as_ref()).then(|| model_id.clone())
                 });
             model.model_id = static_model_id.or_else(|| {

@@ -688,36 +688,13 @@ impl ModelCatalog {
                 .unwrap_or_default()
         };
         let shadow = TargetSpec {
-            connection: connection_id.clone(),
-            enabled: true,
-            model: canonical,
             display_name: live
                 .as_ref()
                 .and_then(|available| available.display_name.clone()),
             metadata_model: metadata_model_override,
-            remote_model: Some(remote_model),
-            aliases: Vec::new(),
-            recommended: false,
-            recommended_effort: None,
-            discouraged_efforts: Vec::new(),
-            is_default: false,
-            transport: None,
             prompt_cache_policy,
-            endpoint_path: None,
-            context_window: None,
-            output_limit: None,
-            token_counter: None,
-            max_tokens: None,
-            reasoning_codec: None,
-            reasoning_options: None,
             features,
-            pricing: None,
-            pricing_tiers: Vec::new(),
-            peak_pricing: None,
-            peak_pricing_tiers: Vec::new(),
-            roles: Vec::new(),
-            pinned: false,
-            pinned_fields: Vec::new(),
+            ..TargetSpec::discovered(connection_id.clone(), canonical, remote_model)
         };
         Some(resolve_target(
             connection,
@@ -773,13 +750,7 @@ impl ModelCatalog {
             .filter_map(|(target_connection_id, model_id)| {
                 self.targets
                     .get(&(target_connection_id.clone(), model_id.clone()))
-                    .map(|target| {
-                        target
-                            .remote_model
-                            .as_deref()
-                            .unwrap_or_else(|| target.model.model())
-                            .to_string()
-                    })
+                    .map(|target| target.wire_model().to_string())
             })
             .collect::<Vec<_>>();
         if target_models.is_empty() {
@@ -820,30 +791,39 @@ impl ModelCatalog {
 
             // Place price-band variants immediately after their base model so
             // a provider with several tiered models stays readable.
-            let mut variants = Vec::new();
-            for (target_connection_id, model_id) in &self.target_order {
-                if target_connection_id != connection_id || seen_model_ids.contains(model_id) {
-                    continue;
-                }
-                let Some(target) = self
-                    .targets
-                    .get(&(target_connection_id.clone(), model_id.clone()))
-                else {
-                    continue;
-                };
-                let remote_model = target
-                    .remote_model
-                    .as_deref()
-                    .unwrap_or_else(|| target.model.model());
-                if remote_model == available_remote {
-                    seen_model_ids.insert(model_id.clone());
-                    variants.push(model_id.to_string());
-                }
-            }
+            let variants =
+                self.price_band_variants(connection_id, available_remote, &mut seen_model_ids);
             selectors.push(selector);
             selectors.extend(variants);
         }
         selectors
+    }
+
+    /// Catalog targets on `connection_id` not yet listed that share the wire
+    /// model `available_remote`, in catalog order; each is marked seen.
+    fn price_band_variants(
+        &self,
+        connection_id: &ConnectionId,
+        available_remote: &str,
+        seen_model_ids: &mut HashSet<ModelId>,
+    ) -> Vec<String> {
+        let mut variants = Vec::new();
+        for (target_connection_id, model_id) in &self.target_order {
+            if target_connection_id != connection_id || seen_model_ids.contains(model_id) {
+                continue;
+            }
+            let Some(target) = self
+                .targets
+                .get(&(target_connection_id.clone(), model_id.clone()))
+            else {
+                continue;
+            };
+            if target.wire_model() == available_remote {
+                seen_model_ids.insert(model_id.clone());
+                variants.push(model_id.to_string());
+            }
+        }
+        variants
     }
 
     pub(crate) fn target_remote_models_for_connection(
@@ -860,13 +840,7 @@ impl ModelCatalog {
             .filter_map(|(target_connection_id, model_id)| {
                 self.targets
                     .get(&(target_connection_id.clone(), model_id.clone()))
-                    .map(|target| {
-                        target
-                            .remote_model
-                            .as_deref()
-                            .unwrap_or_else(|| target.model.model())
-                            .to_string()
-                    })
+                    .map(|target| target.wire_model().to_string())
             })
             .collect()
     }
@@ -1537,6 +1511,86 @@ fn live_reasoning_options(
     Some(reasoning_options_for_transport(&options, transport))
 }
 
+/// Features: a non-empty catalog list, then a non-empty provider list, then
+/// models.dev, per the target's pin.
+fn resolve_features(
+    target: &TargetSpec,
+    models_dev: Option<&ModelsDevModel>,
+    live: Option<&AvailableModel>,
+) -> (Option<Vec<ModelFeature>>, Option<ModelMetadataSource>) {
+    let live_features = live
+        .filter(|model| !model.features.is_empty())
+        .map(|model| model.features.clone());
+    let models_dev_features = models_dev.map(ModelsDevModel::features);
+    let catalog_features = (!target.features.is_empty()).then(|| target.features.clone());
+    choose_refreshed_metadata(
+        target.pins(ModelMetadataField::Features),
+        catalog_features,
+        live_features,
+        models_dev_features,
+    )
+}
+
+/// Reasoning options from each source, shaped for the resolved transport.
+fn resolve_reasoning_options(
+    target: &TargetSpec,
+    models_dev: Option<&ModelsDevModel>,
+    live: Option<&AvailableModel>,
+    transport: TransportProtocol,
+) -> (Option<Vec<ReasoningOption>>, Option<ModelMetadataSource>) {
+    let catalog_reasoning = target
+        .reasoning_options
+        .as_deref()
+        .map(|options| reasoning_options_for_transport(options, transport));
+    let live_reasoning = live.and_then(|model| live_reasoning_options(model, transport));
+    let models_dev_reasoning =
+        models_dev.map(|model| model.reasoning_options_for_transport(transport));
+    choose_refreshed_metadata(
+        target.pins(ModelMetadataField::Reasoning),
+        catalog_reasoning,
+        live_reasoning,
+        models_dev_reasoning,
+    )
+}
+
+/// A hand-pinned catalog price is a deliberate override. Otherwise a fresh
+/// provider-published billed price wins, then current models.dev metadata,
+/// with the bundled value retained only as the offline fallback. Catalog peak
+/// rates then wrap whichever schedule won, and make the catalog its source.
+fn resolve_pricing_schedule(
+    connection: &ConnectionSpec,
+    target: &TargetSpec,
+    models_dev: Option<&ModelsDevModel>,
+    live: Option<&AvailableModel>,
+) -> (Option<ModelPricingSchedule>, Option<ModelMetadataSource>) {
+    let catalog_pricing = target
+        .pricing
+        .map(|base| ModelPricingSchedule::new(base, target.pricing_tiers.clone()));
+    let live_pricing = live.and_then(|model| {
+        model
+            .pricing
+            .map(|base| ModelPricingSchedule::new(base, model.pricing_tiers.clone()))
+    });
+    let models_dev_pricing = models_dev.and_then(ModelsDevModel::pricing_schedule);
+    let (pricing_schedule, pricing_source) = choose_refreshed_metadata(
+        target.pins(ModelMetadataField::Pricing),
+        catalog_pricing,
+        live_pricing,
+        models_dev_pricing,
+    );
+    match (target.peak_pricing, pricing_schedule) {
+        (Some(peak_pricing), Some(schedule)) => (
+            Some(schedule.with_peak_pricing(
+                peak_pricing,
+                target.peak_pricing_tiers.clone(),
+                connection.peak_pricing_windows_utc.clone(),
+            )),
+            Some(ModelMetadataSource::Catalog),
+        ),
+        (_, schedule) => (schedule, pricing_source),
+    }
+}
+
 fn resolve_target(
     connection: &ConnectionSpec,
     target: &TargetSpec,
@@ -1574,31 +1628,10 @@ fn resolve_target(
         .map(ParameterPreview::MaxTokens)
         .into_iter()
         .collect::<Vec<_>>();
-    let live_features = live
-        .filter(|model| !model.features.is_empty())
-        .map(|model| model.features.clone());
-    let models_dev_features = models_dev.map(ModelsDevModel::features);
-    let catalog_features = (!target.features.is_empty()).then(|| target.features.clone());
-    let (features, features_source) = choose_refreshed_metadata(
-        target.pins(ModelMetadataField::Features),
-        catalog_features,
-        live_features,
-        models_dev_features,
-    );
+    let (features, features_source) = resolve_features(target, models_dev, live);
     let features = features.unwrap_or_default();
-    let catalog_reasoning = target
-        .reasoning_options
-        .as_deref()
-        .map(|options| reasoning_options_for_transport(options, transport));
-    let live_reasoning = live.and_then(|model| live_reasoning_options(model, transport));
-    let models_dev_reasoning =
-        models_dev.map(|model| model.reasoning_options_for_transport(transport));
-    let (reasoning_options, reasoning_source) = choose_refreshed_metadata(
-        target.pins(ModelMetadataField::Reasoning),
-        catalog_reasoning,
-        live_reasoning,
-        models_dev_reasoning,
-    );
+    let (reasoning_options, reasoning_source) =
+        resolve_reasoning_options(target, models_dev, live, transport);
     let reasoning_options = reasoning_options.unwrap_or_default();
 
     let (context_window, context_window_source) = choose_refreshed_metadata(
@@ -1607,31 +1640,8 @@ fn resolve_target(
         live.and_then(|model| model.context_window),
         models_dev.and_then(|model| model.context_window),
     );
-    let catalog_pricing = target
-        .pricing
-        .map(|base| ModelPricingSchedule::new(base, target.pricing_tiers.clone()));
-    let live_pricing = live.and_then(|model| {
-        model
-            .pricing
-            .map(|base| ModelPricingSchedule::new(base, model.pricing_tiers.clone()))
-    });
-    let models_dev_pricing = models_dev.and_then(ModelsDevModel::pricing_schedule);
-    let (mut pricing_schedule, mut pricing_source) = choose_refreshed_metadata(
-        target.pins(ModelMetadataField::Pricing),
-        catalog_pricing,
-        live_pricing,
-        models_dev_pricing,
-    );
-    if let Some(peak_pricing) = target.peak_pricing
-        && let Some(schedule) = pricing_schedule.take()
-    {
-        pricing_schedule = Some(schedule.with_peak_pricing(
-            peak_pricing,
-            target.peak_pricing_tiers.clone(),
-            connection.peak_pricing_windows_utc.clone(),
-        ));
-        pricing_source = Some(ModelMetadataSource::Catalog);
-    }
+    let (pricing_schedule, pricing_source) =
+        resolve_pricing_schedule(connection, target, models_dev, live);
     let pricing = pricing_schedule
         .as_ref()
         .map(|schedule| schedule.pricing_for_context_window(context_window));
@@ -1711,99 +1721,10 @@ fn validate_catalog(
                 id: connection.id.clone(),
             });
         }
-        if connection
-            .model_exclude_prefixes
-            .iter()
-            .any(|prefix| prefix.trim().is_empty())
-        {
-            return Err(CatalogError::InvalidConnection {
-                id: connection.id.clone(),
-                message: "model exclusion prefixes must not be empty".to_string(),
-            });
-        }
-        let mut origin_ids = HashSet::new();
-        let mut origin_urls = HashSet::new();
-        for origin in &connection.origins {
-            if origin.id.trim().is_empty()
-                || origin.display_name.trim().is_empty()
-                || origin.base_url.trim().is_empty()
-            {
-                return Err(CatalogError::InvalidConnection {
-                    id: connection.id.clone(),
-                    message: "origin id, display name, and base URL must not be empty".to_string(),
-                });
-            }
-            if !origin_ids.insert(origin.id.as_ref()) {
-                return Err(CatalogError::InvalidConnection {
-                    id: connection.id.clone(),
-                    message: format!("duplicate origin id `{}`", origin.id),
-                });
-            }
-            if !origin_urls.insert(origin.base_url.trim_end_matches('/')) {
-                return Err(CatalogError::InvalidConnection {
-                    id: connection.id.clone(),
-                    message: format!("duplicate origin base URL `{}`", origin.base_url),
-                });
-            }
-            let valid_url = reqwest::Url::parse(&origin.base_url)
-                .ok()
-                .is_some_and(|url| matches!(url.scheme(), "http" | "https"));
-            if !valid_url {
-                return Err(CatalogError::InvalidConnection {
-                    id: connection.id.clone(),
-                    message: format!(
-                        "origin `{}` has invalid HTTP base URL `{}`",
-                        origin.id, origin.base_url
-                    ),
-                });
-            }
-        }
-        if !connection.origins.is_empty()
-            && !connection.origins.iter().any(|origin| {
-                origin.base_url.trim_end_matches('/')
-                    == connection.default_base_url.trim_end_matches('/')
-            })
-        {
-            return Err(CatalogError::InvalidConnection {
-                id: connection.id.clone(),
-                message: "default_base_url must match one of the configured origins".to_string(),
-            });
-        }
-        if let Some(header) = &connection.prompt_cache_header {
-            if !connection.prompt_cache {
-                return Err(CatalogError::InvalidConnection {
-                    id: connection.id.clone(),
-                    message: "prompt_cache_header requires prompt_cache = true".to_string(),
-                });
-            }
-            if connection.transport != TransportProtocol::OpenAiChat {
-                return Err(CatalogError::InvalidConnection {
-                    id: connection.id.clone(),
-                    message: "prompt_cache_header is only valid on openai-chat".to_string(),
-                });
-            }
-            if reqwest::header::HeaderName::from_bytes(header.as_bytes()).is_err() {
-                return Err(CatalogError::InvalidConnection {
-                    id: connection.id.clone(),
-                    message: format!("invalid prompt_cache_header `{header}`"),
-                });
-            }
-        }
-        let mut peak_windows = HashSet::new();
-        for window in &connection.peak_pricing_windows_utc {
-            if !peak_windows.insert((window.start_minute(), window.end_minute())) {
-                return Err(CatalogError::InvalidConnection {
-                    id: connection.id.clone(),
-                    message: format!(
-                        "duplicate peak pricing window {:02}:{:02}-{:02}:{:02} UTC",
-                        window.start_minute() / 60,
-                        window.start_minute() % 60,
-                        window.end_minute() / 60,
-                        window.end_minute() % 60,
-                    ),
-                });
-            }
-        }
+        validate_connection(connection).map_err(|message| CatalogError::InvalidConnection {
+            id: connection.id.clone(),
+            message,
+        })?;
     }
 
     let mut target_keys = HashSet::new();
@@ -1824,79 +1745,21 @@ fn validate_catalog(
             });
         }
 
-        if !target.pricing_tiers.is_empty() {
-            if target.pricing.is_none() {
-                return Err(CatalogError::InvalidPricingTiers {
-                    connection_id: target.connection.clone(),
-                    model_id: target.model.clone(),
-                    message: "tiered rates require base pricing".to_string(),
-                });
-            }
-            let mut thresholds = HashSet::new();
-            for tier in &target.pricing_tiers {
-                if tier.minimum_input_tokens == 0 {
-                    return Err(CatalogError::InvalidPricingTiers {
-                        connection_id: target.connection.clone(),
-                        model_id: target.model.clone(),
-                        message: "thresholds must be greater than zero".to_string(),
-                    });
-                }
-                if !thresholds.insert(tier.minimum_input_tokens) {
-                    return Err(CatalogError::InvalidPricingTiers {
-                        connection_id: target.connection.clone(),
-                        model_id: target.model.clone(),
-                        message: format!("duplicate threshold {}", tier.minimum_input_tokens),
-                    });
-                }
-            }
-        }
-
-        if target.peak_pricing.is_some() {
-            if target.pricing.is_none() {
-                return Err(CatalogError::InvalidPeakPricing {
-                    connection_id: target.connection.clone(),
-                    model_id: target.model.clone(),
-                    message: "peak rates require standard pricing".to_string(),
-                });
-            }
-            let has_peak_windows = connections.iter().any(|connection| {
-                connection.id == target.connection
-                    && !connection.peak_pricing_windows_utc.is_empty()
-            });
-            if !has_peak_windows {
-                return Err(CatalogError::InvalidPeakPricing {
-                    connection_id: target.connection.clone(),
-                    model_id: target.model.clone(),
-                    message: "peak rates require connection peak_pricing_windows_utc".to_string(),
-                });
-            }
-        } else if !target.peak_pricing_tiers.is_empty() {
-            return Err(CatalogError::InvalidPeakPricing {
+        validate_pricing_tiers(target).map_err(|message| CatalogError::InvalidPricingTiers {
+            connection_id: target.connection.clone(),
+            model_id: target.model.clone(),
+            message,
+        })?;
+        let has_peak_windows = connections.iter().any(|connection| {
+            connection.id == target.connection && !connection.peak_pricing_windows_utc.is_empty()
+        });
+        validate_peak_pricing(target, has_peak_windows).map_err(|message| {
+            CatalogError::InvalidPeakPricing {
                 connection_id: target.connection.clone(),
                 model_id: target.model.clone(),
-                message: "peak pricing tiers require base peak pricing".to_string(),
-            });
-        }
-        let mut peak_thresholds = HashSet::new();
-        for tier in &target.peak_pricing_tiers {
-            if tier.minimum_input_tokens == 0 {
-                return Err(CatalogError::InvalidPeakPricing {
-                    connection_id: target.connection.clone(),
-                    model_id: target.model.clone(),
-                    message: "peak tier thresholds must be greater than zero".to_string(),
-                });
+                message,
             }
-            if !peak_thresholds.insert(tier.minimum_input_tokens) {
-                return Err(CatalogError::InvalidPeakPricing {
-                    connection_id: target.connection.clone(),
-                    model_id: target.model.clone(),
-                    message: format!(
-                        "duplicate peak tier threshold {}",
-                        tier.minimum_input_tokens
-                    ),
-                });
-            }
-        }
+        })?;
 
         if target.enabled
             && target.is_default
@@ -1911,6 +1774,130 @@ fn validate_catalog(
         }
     }
 
+    Ok(())
+}
+
+/// Check one connection on its own; the error is the message for
+/// [`CatalogError::InvalidConnection`].
+fn validate_connection(connection: &ConnectionSpec) -> Result<(), String> {
+    if connection
+        .model_exclude_prefixes
+        .iter()
+        .any(|prefix| prefix.trim().is_empty())
+    {
+        return Err("model exclusion prefixes must not be empty".to_string());
+    }
+    validate_origins(connection)?;
+    if let Some(header) = &connection.prompt_cache_header {
+        if !connection.prompt_cache {
+            return Err("prompt_cache_header requires prompt_cache = true".to_string());
+        }
+        if connection.transport != TransportProtocol::OpenAiChat {
+            return Err("prompt_cache_header is only valid on openai-chat".to_string());
+        }
+        if reqwest::header::HeaderName::from_bytes(header.as_bytes()).is_err() {
+            return Err(format!("invalid prompt_cache_header `{header}`"));
+        }
+    }
+    let mut peak_windows = HashSet::new();
+    for window in &connection.peak_pricing_windows_utc {
+        if !peak_windows.insert((window.start_minute(), window.end_minute())) {
+            return Err(format!(
+                "duplicate peak pricing window {:02}:{:02}-{:02}:{:02} UTC",
+                window.start_minute() / 60,
+                window.start_minute() % 60,
+                window.end_minute() / 60,
+                window.end_minute() % 60,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Origins need non-empty, unique ids and HTTP(S) base URLs, and when any
+/// are configured the default base URL must be one of them.
+fn validate_origins(connection: &ConnectionSpec) -> Result<(), String> {
+    let mut origin_ids = HashSet::new();
+    let mut origin_urls = HashSet::new();
+    for origin in &connection.origins {
+        if origin.id.trim().is_empty()
+            || origin.display_name.trim().is_empty()
+            || origin.base_url.trim().is_empty()
+        {
+            return Err("origin id, display name, and base URL must not be empty".to_string());
+        }
+        if !origin_ids.insert(origin.id.as_ref()) {
+            return Err(format!("duplicate origin id `{}`", origin.id));
+        }
+        if !origin_urls.insert(origin.base_url.trim_end_matches('/')) {
+            return Err(format!("duplicate origin base URL `{}`", origin.base_url));
+        }
+        let valid_url = reqwest::Url::parse(&origin.base_url)
+            .ok()
+            .is_some_and(|url| matches!(url.scheme(), "http" | "https"));
+        if !valid_url {
+            return Err(format!(
+                "origin `{}` has invalid HTTP base URL `{}`",
+                origin.id, origin.base_url
+            ));
+        }
+    }
+    if !connection.origins.is_empty()
+        && !connection.origins.iter().any(|origin| {
+            origin.base_url.trim_end_matches('/')
+                == connection.default_base_url.trim_end_matches('/')
+        })
+    {
+        return Err("default_base_url must match one of the configured origins".to_string());
+    }
+    Ok(())
+}
+
+/// Tiered rates sit on base pricing with unique, positive thresholds.
+fn validate_pricing_tiers(target: &TargetSpec) -> Result<(), String> {
+    if target.pricing_tiers.is_empty() {
+        return Ok(());
+    }
+    if target.pricing.is_none() {
+        return Err("tiered rates require base pricing".to_string());
+    }
+    let mut thresholds = HashSet::new();
+    for tier in &target.pricing_tiers {
+        if tier.minimum_input_tokens == 0 {
+            return Err("thresholds must be greater than zero".to_string());
+        }
+        if !thresholds.insert(tier.minimum_input_tokens) {
+            return Err(format!("duplicate threshold {}", tier.minimum_input_tokens));
+        }
+    }
+    Ok(())
+}
+
+/// Peak rates sit on standard pricing and need the connection's peak
+/// windows; peak tiers need base peak rates and unique, positive thresholds.
+fn validate_peak_pricing(target: &TargetSpec, has_peak_windows: bool) -> Result<(), String> {
+    if target.peak_pricing.is_some() {
+        if target.pricing.is_none() {
+            return Err("peak rates require standard pricing".to_string());
+        }
+        if !has_peak_windows {
+            return Err("peak rates require connection peak_pricing_windows_utc".to_string());
+        }
+    } else if !target.peak_pricing_tiers.is_empty() {
+        return Err("peak pricing tiers require base peak pricing".to_string());
+    }
+    let mut peak_thresholds = HashSet::new();
+    for tier in &target.peak_pricing_tiers {
+        if tier.minimum_input_tokens == 0 {
+            return Err("peak tier thresholds must be greater than zero".to_string());
+        }
+        if !peak_thresholds.insert(tier.minimum_input_tokens) {
+            return Err(format!(
+                "duplicate peak tier threshold {}",
+                tier.minimum_input_tokens
+            ));
+        }
+    }
     Ok(())
 }
 

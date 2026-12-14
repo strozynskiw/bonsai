@@ -682,6 +682,54 @@ impl TargetSpecPatch {
 }
 
 impl TargetSpec {
+    /// A bare, enabled target for a model discovered on `connection` that the
+    /// catalog does not list: every metadata field is left for resolution to
+    /// fill from the live listing or models.dev.
+    pub(crate) fn discovered(
+        connection: ConnectionId,
+        model: ModelId,
+        remote_model: Box<str>,
+    ) -> Self {
+        Self {
+            connection,
+            enabled: true,
+            model,
+            display_name: None,
+            metadata_model: None,
+            remote_model: Some(remote_model),
+            aliases: Vec::new(),
+            recommended: false,
+            recommended_effort: None,
+            discouraged_efforts: Vec::new(),
+            is_default: false,
+            transport: None,
+            prompt_cache_policy: None,
+            endpoint_path: None,
+            context_window: None,
+            output_limit: None,
+            token_counter: None,
+            max_tokens: None,
+            reasoning_codec: None,
+            reasoning_options: None,
+            features: Vec::new(),
+            pricing: None,
+            pricing_tiers: Vec::new(),
+            peak_pricing: None,
+            peak_pricing_tiers: Vec::new(),
+            roles: Vec::new(),
+            pinned: false,
+            pinned_fields: Vec::new(),
+        }
+    }
+
+    /// The model id sent on the wire: the explicit remote model, else the
+    /// catalog model name.
+    pub(crate) fn wire_model(&self) -> &str {
+        self.remote_model
+            .as_deref()
+            .unwrap_or_else(|| self.model.model())
+    }
+
     pub(crate) fn pins(&self, field: ModelMetadataField) -> bool {
         self.pinned || self.pinned_fields.contains(&field)
     }
