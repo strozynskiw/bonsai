@@ -317,101 +317,27 @@ impl GitTool {
         };
 
         let root = &self.project_root;
+        let argv = git_command_args(&args, scoped_path.as_deref())?;
+        let argv = argv.iter().map(String::as_str).collect::<Vec<_>>();
+        let raw = run_git(&argv, root, context).await?;
         let output = match args.op {
-            GitOp::Status => {
-                let raw = run_git(&["status", "--short", "--branch"], root, context).await?;
-                if raw.trim().is_empty() {
-                    "nothing to commit, working tree clean".to_string()
-                } else {
-                    raw
-                }
+            GitOp::Status if raw.trim().is_empty() => {
+                "nothing to commit, working tree clean".to_string()
             }
-
-            GitOp::Diff => {
-                let mut cmd = vec!["diff", "--no-ext-diff", "--no-textconv", "--stat"];
-                if !args.stat_only {
-                    cmd.push("-p");
-                }
-                if args.staged {
-                    cmd.push("--cached");
-                }
-                let target_str;
-                if let Some(ref t) = args.target {
-                    target_str = t.clone();
-                    cmd.push(&target_str);
-                }
-                if let Some(ref p) = scoped_path {
-                    cmd.push("--");
-                    cmd.push(p.as_str());
-                }
-                let raw = run_git(&cmd, root, context).await?;
-                if raw.trim().is_empty() {
-                    empty_diff_message(
-                        root,
-                        args.staged,
-                        scoped_path.as_deref(),
-                        args.target.is_some(),
-                        context,
-                    )
-                    .await
-                } else {
-                    raw
-                }
+            GitOp::Diff if raw.trim().is_empty() => {
+                empty_diff_message(
+                    root,
+                    args.staged,
+                    scoped_path.as_deref(),
+                    args.target.is_some(),
+                    context,
+                )
+                .await
             }
-
-            GitOp::Log => {
-                let limit = format!("-{}", args.limit);
-                let mut cmd = vec!["log", "--oneline", "--decorate", limit.as_str()];
-                let target_str;
-                if let Some(ref t) = args.target {
-                    target_str = t.clone();
-                    cmd.push(&target_str);
-                }
-                if let Some(ref p) = scoped_path {
-                    cmd.push("--");
-                    cmd.push(p.as_str());
-                }
-                let raw = run_git(&cmd, root, context).await?;
-                if raw.trim().is_empty() {
-                    "no commits".to_string()
-                } else {
-                    raw
-                }
-            }
-
-            GitOp::Blame => {
-                let p = scoped_path
-                    .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("blame requires a path"))?;
-                let mut cmd = vec!["blame", "--porcelain"];
-                let target_str;
-                if let Some(ref t) = args.target {
-                    target_str = t.clone();
-                    cmd.push(&target_str);
-                }
-                cmd.push("--");
-                cmd.push(p);
-                let raw = run_git(&cmd, root, context).await?;
-                // Porcelain blame is verbose; condense to author + line.
-                condense_blame(&raw)
-            }
-
-            GitOp::Show => {
-                let target = args.target.as_deref().unwrap_or("HEAD");
-                let mut cmd = vec![
-                    "show",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--stat",
-                    "-p",
-                    target,
-                ];
-                if let Some(ref p) = scoped_path {
-                    cmd.push("--");
-                    cmd.push(p.as_str());
-                }
-                run_git(&cmd, root, context).await?
-            }
+            GitOp::Log if raw.trim().is_empty() => "no commits".to_string(),
+            // Porcelain blame is verbose; condense to author + line.
+            GitOp::Blame => condense_blame(&raw),
+            GitOp::Status | GitOp::Diff | GitOp::Log | GitOp::Show => raw,
         };
 
         Ok(ToolOutput::Text(cap_text(
@@ -420,6 +346,63 @@ impl GitTool {
             "Use a narrower path or target to reduce output.",
         )))
     }
+}
+
+/// The git argv for one operation. Diff and show disable external diff
+/// drivers and textconv filters; a path always follows `--`.
+fn git_command_args(args: &GitArgs, scoped_path: Option<&str>) -> Result<Vec<String>> {
+    let mut cmd: Vec<String> = match args.op {
+        GitOp::Status => vec!["status".into(), "--short".into(), "--branch".into()],
+        GitOp::Diff => {
+            let mut cmd = vec![
+                "diff".into(),
+                "--no-ext-diff".into(),
+                "--no-textconv".into(),
+                "--stat".into(),
+            ];
+            if !args.stat_only {
+                cmd.push("-p".into());
+            }
+            if args.staged {
+                cmd.push("--cached".into());
+            }
+            cmd.extend(args.target.clone());
+            cmd
+        }
+        GitOp::Log => {
+            let mut cmd = vec![
+                "log".into(),
+                "--oneline".into(),
+                "--decorate".into(),
+                format!("-{}", args.limit),
+            ];
+            cmd.extend(args.target.clone());
+            cmd
+        }
+        GitOp::Blame => {
+            if scoped_path.is_none() {
+                anyhow::bail!("blame requires a path");
+            }
+            let mut cmd = vec!["blame".into(), "--porcelain".into()];
+            cmd.extend(args.target.clone());
+            cmd
+        }
+        GitOp::Show => vec![
+            "show".into(),
+            "--no-ext-diff".into(),
+            "--no-textconv".into(),
+            "--stat".into(),
+            "-p".into(),
+            args.target.as_deref().unwrap_or("HEAD").into(),
+        ],
+    };
+    if !matches!(args.op, GitOp::Status)
+        && let Some(path) = scoped_path
+    {
+        cmd.push("--".into());
+        cmd.push(path.into());
+    }
+    Ok(cmd)
 }
 
 /// Condense `git blame --porcelain` output to one line per source line:
@@ -866,6 +849,61 @@ mod tests {
         assert!(
             result.unwrap_err().to_string().contains("path"),
             "error should mention path"
+        );
+    }
+
+    fn git_args(value: serde_json::Value) -> GitArgs {
+        serde_json::from_value(value).expect("git args should parse")
+    }
+
+    #[test]
+    fn git_command_args_build_each_operation() {
+        let diff = git_args(serde_json::json!({"op": "diff", "staged": true, "target": "main"}));
+        assert_eq!(
+            git_command_args(&diff, Some("src/lib.rs")).unwrap(),
+            [
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--stat",
+                "-p",
+                "--cached",
+                "main",
+                "--",
+                "src/lib.rs"
+            ]
+        );
+        let log = git_args(serde_json::json!({"op": "log", "limit": 5}));
+        assert_eq!(
+            git_command_args(&log, None).unwrap(),
+            ["log", "--oneline", "--decorate", "-5"]
+        );
+        let show = git_args(serde_json::json!({"op": "show"}));
+        assert_eq!(
+            git_command_args(&show, None).unwrap(),
+            [
+                "show",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--stat",
+                "-p",
+                "HEAD"
+            ]
+        );
+        let status = git_args(serde_json::json!({"op": "status"}));
+        assert_eq!(
+            git_command_args(&status, Some("ignored")).unwrap(),
+            ["status", "--short", "--branch"]
+        );
+    }
+
+    #[test]
+    fn git_command_args_require_a_path_for_blame() {
+        let blame = git_args(serde_json::json!({"op": "blame"}));
+        assert!(git_command_args(&blame, None).is_err());
+        assert_eq!(
+            git_command_args(&blame, Some("a.rs")).unwrap(),
+            ["blame", "--porcelain", "--", "a.rs"]
         );
     }
 }
