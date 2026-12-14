@@ -1,12 +1,12 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 
 use crate::symbol::{
-    SYMBOL_EXTENSIONS, SYMBOL_KINDS, SYMBOL_LANGUAGES, Symbol, extractor_for, language_for_path,
-    parse_symbol_kind,
+    SYMBOL_EXTENSIONS, SYMBOL_KINDS, SYMBOL_LANGUAGES, Symbol, SymbolKind, extractor_for,
+    language_for_path, parse_symbol_kind,
 };
 use crate::tool::output::cap_text;
 use crate::tool::schema::{
@@ -147,123 +147,42 @@ impl Tool for SymbolSearchTool {
         };
 
         let single_file = search_path.canonical_path().is_file();
-        let single_file_language = single_file
-            .then(|| language_for_path(search_path.canonical_path()))
-            .flatten();
-        if single_file && single_file_language.is_none() {
-            let extension = search_path
-                .canonical_path()
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| format!(".{ext}"))
-                .unwrap_or_else(|| "without an extension".to_string());
-            return Ok(ToolOutput::Text(format!(
-                "symbol_search: unsupported file type {extension}; currently supports: {}\n\
-                 Use read to view the file directly.",
-                SYMBOL_EXTENSIONS
-                    .iter()
-                    .map(|extension| format!(".{extension}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )));
-        }
-        if let Some(file_language) = single_file_language
-            && args.language != "auto"
-            && args.language != file_language
+        if single_file
+            && let Some(message) =
+                single_file_language_mismatch(search_path.canonical_path(), &args.language)
         {
-            return Ok(ToolOutput::Text(format!(
-                "No symbols found: {} is a {file_language} file, but language={} was requested.",
-                search_path.canonical_path().display(),
-                args.language
-            )));
+            return Ok(ToolOutput::Text(message));
         }
 
         let glob_pattern = search::compile_glob(args.glob.as_deref(), None)?;
 
         let respect_gitignore = search::respect_gitignore("BONSAI_SYMBOL_RESPECT_GITIGNORE");
 
-        // Owned copies moved into the blocking closure so the walkdir + file
-        // read + tree-sitter extraction (the dominant CPU cost) runs off the
-        // async runtime thread.
+        // The walk, file reads and tree-sitter extraction (the dominant CPU
+        // cost) run off the async runtime thread.
         let walk_root = search_path.canonical_path().to_path_buf();
-        let display_base = search_path.canonical_root().to_path_buf();
-        let glob_base = search_path
-            .relative_base_for_file_or_directory()
-            .to_path_buf();
         let gitignore = if respect_gitignore {
             search::build_gitignore(search_path.canonical_root(), &walk_root)
         } else {
             None
         };
-        let query = args.query.clone();
-        let limit = args.limit;
-        let requested_language = args.language;
-
-        let (results, truncated): (Vec<SymbolMatch>, bool) =
-            tokio::task::spawn_blocking(move || -> Result<(Vec<SymbolMatch>, bool)> {
-                let mut results: Vec<SymbolMatch> = Vec::new();
-                let mut truncated = false;
-                'walk: for file in search::walk_project_files(
-                    &walk_root,
-                    &display_base,
-                    gitignore.as_ref(),
-                    respect_gitignore,
-                    &display_base,
-                ) {
-                    let relative_path = file.relative;
-                    let glob_path = file
-                        .absolute
-                        .strip_prefix(&glob_base)
-                        .unwrap_or(relative_path.as_path());
-                    if search::is_hidden_or_gitignored(
-                        &relative_path,
-                        gitignore.as_ref(),
-                        respect_gitignore,
-                    ) {
-                        continue;
-                    }
-                    if let Some(pattern) = &glob_pattern
-                        && !pattern.matches_path(glob_path)
-                    {
-                        continue;
-                    }
-
-                    let path = file.absolute.as_path();
-                    let Some(file_language) = language_for_path(path) else {
-                        continue;
-                    };
-                    if requested_language != "auto" && requested_language != file_language {
-                        continue;
-                    }
-                    let Some(extractor) = extractor_for(file_language) else {
-                        continue;
-                    };
-                    let source = std::fs::read_to_string(path)
-                        .with_context(|| format!("Failed to read file: {}", path.display()))?;
-                    for symbol in extractor.extract(path, &source)? {
-                        if let Some(kind) = kind_filter
-                            && symbol.kind != kind
-                        {
-                            continue;
-                        }
-                        if let Some(query) = query.as_deref()
-                            && !symbol.name.contains(query)
-                        {
-                            continue;
-                        }
-                        if results.len() >= limit {
-                            truncated = true;
-                            break 'walk;
-                        }
-                        results.push(SymbolMatch {
-                            relative_path: relative_path.clone(),
-                            symbol,
-                        });
-                    }
-                }
-                Ok((results, truncated))
-            })
-            .await??;
+        let walk = SymbolWalk {
+            walk_root,
+            display_base: search_path.canonical_root().to_path_buf(),
+            glob_base: search_path
+                .relative_base_for_file_or_directory()
+                .to_path_buf(),
+            gitignore,
+            respect_gitignore,
+            glob_pattern,
+            requested_language: args.language,
+            kind_filter,
+            query: args.query.clone(),
+            limit: args.limit,
+        };
+        let limit = walk.limit;
+        let (results, truncated) =
+            tokio::task::spawn_blocking(move || collect_symbols(&walk)).await??;
 
         if results.is_empty() {
             return Ok(ToolOutput::Text("No symbols found".to_string()));
@@ -279,6 +198,114 @@ impl Tool for SymbolSearchTool {
             "Use path, query, kind, glob, or limit to narrow symbol_search.",
         )))
     }
+}
+
+/// For a single-file search, the message explaining why it cannot match: an
+/// unsupported file type, or a language other than the one requested.
+fn single_file_language_mismatch(path: &Path, requested_language: &str) -> Option<String> {
+    let Some(file_language) = language_for_path(path) else {
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| format!(".{ext}"))
+            .unwrap_or_else(|| "without an extension".to_string());
+        return Some(format!(
+            "symbol_search: unsupported file type {extension}; currently supports: {}\n\
+             Use read to view the file directly.",
+            SYMBOL_EXTENSIONS
+                .iter()
+                .map(|extension| format!(".{extension}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    };
+    (requested_language != "auto" && requested_language != file_language).then(|| {
+        format!(
+            "No symbols found: {} is a {file_language} file, but language={requested_language} was requested.",
+            path.display(),
+        )
+    })
+}
+
+/// Everything the blocking symbol walk needs, owned so it can move off the
+/// async runtime.
+struct SymbolWalk {
+    walk_root: PathBuf,
+    display_base: PathBuf,
+    glob_base: PathBuf,
+    gitignore: Option<ignore::gitignore::Gitignore>,
+    respect_gitignore: bool,
+    glob_pattern: Option<glob::Pattern>,
+    requested_language: String,
+    kind_filter: Option<SymbolKind>,
+    query: Option<String>,
+    limit: usize,
+}
+
+/// Extract matching symbols from every walked file, stopping at the limit.
+/// Returns the matches and whether the limit cut the walk short.
+fn collect_symbols(walk: &SymbolWalk) -> Result<(Vec<SymbolMatch>, bool)> {
+    let mut results: Vec<SymbolMatch> = Vec::new();
+    let mut truncated = false;
+    'walk: for file in search::walk_project_files(
+        &walk.walk_root,
+        &walk.display_base,
+        walk.gitignore.as_ref(),
+        walk.respect_gitignore,
+        &walk.display_base,
+    ) {
+        let relative_path = file.relative;
+        let glob_path = file
+            .absolute
+            .strip_prefix(&walk.glob_base)
+            .unwrap_or(relative_path.as_path());
+        if search::is_hidden_or_gitignored(
+            &relative_path,
+            walk.gitignore.as_ref(),
+            walk.respect_gitignore,
+        ) {
+            continue;
+        }
+        if let Some(pattern) = &walk.glob_pattern
+            && !pattern.matches_path(glob_path)
+        {
+            continue;
+        }
+
+        let path = file.absolute.as_path();
+        let Some(file_language) = language_for_path(path) else {
+            continue;
+        };
+        if walk.requested_language != "auto" && walk.requested_language != file_language {
+            continue;
+        }
+        let Some(extractor) = extractor_for(file_language) else {
+            continue;
+        };
+        let source = std::fs::read_to_string(path)
+            .with_context(|| format!("Failed to read file: {}", path.display()))?;
+        for symbol in extractor.extract(path, &source)? {
+            if let Some(kind) = walk.kind_filter
+                && symbol.kind != kind
+            {
+                continue;
+            }
+            if let Some(query) = walk.query.as_deref()
+                && !symbol.name.contains(query)
+            {
+                continue;
+            }
+            if results.len() >= walk.limit {
+                truncated = true;
+                break 'walk;
+            }
+            results.push(SymbolMatch {
+                relative_path: relative_path.clone(),
+                symbol,
+            });
+        }
+    }
+    Ok((results, truncated))
 }
 
 fn format_matches(matches: &[SymbolMatch], single_file: bool) -> String {
