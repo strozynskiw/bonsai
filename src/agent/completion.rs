@@ -143,191 +143,28 @@ impl TaskCompletionContract {
                 action_directive(clause),
                 &["just answer", "only answer", "just reply", "only reply"],
             )
-        }) || contains_directive_clause(
-            &clauses,
-            &[
-                "without using any tools",
-                "without using tools",
-                "do not use tools",
-                "do not use any tools",
-                "don t use tools",
-                "don t use any tools",
-                "no tools",
-                "without any tools",
-                "without tools",
-                "without tool calls",
-                "nie używaj narzędzi",
-                "bez uzywania narzedzi",
-                "bez używania narzędzi",
-                "bez narzedzi",
-                "bez narzędzi",
-            ],
-        ) {
+        }) || contains_directive_clause(&clauses, NO_TOOLS_DIRECTIVES)
+        {
             return Self::informational();
         }
         let continuation = TaskPromptKind::classify(prompt).is_continuation();
-        let explicit_read_only = contains_directive_clause(
-            &clauses,
-            &[
-                "read only",
-                "no edits",
-                "no changes",
-                "create nothing",
-                "change nothing",
-                "do not modify",
-                "don t modify",
-                "do not change",
-                "don t change",
-                "do not edit",
-                "don t edit",
-                "do not fix",
-                "don t fix",
-                "without mutation",
-                "without modifying",
-                "without changing",
-                "without editing",
-                "do not run commands",
-                "don t run commands",
-                "nie zmieniaj",
-                "nie edytuj",
-            ],
-        );
-        let workspace_mutation = contains_directive_clause(
-            &clauses,
-            &[
-                "fix",
-                "implement",
-                "add",
-                "address",
-                "apply",
-                "update",
-                "change",
-                "modify",
-                "create",
-                "delete",
-                "remove",
-                "rename",
-                "resolve",
-                "refactor",
-                "write",
-                "edit",
-                "upgrade",
-                "bump",
-                "finish",
-                "finish topic",
-                "record",
-                "preserve",
-                "carry",
-                "napraw",
-                "zaimplementuj",
-                "dodaj",
-                "zaktualizuj",
-                "zmien",
-                "zmień",
-                "usun",
-                "usuń",
-                "przemianuj",
-                "zrefaktoryzuj",
-            ],
-        );
+        let explicit_read_only = contains_directive_clause(&clauses, READ_ONLY_DIRECTIVES);
+        let workspace_mutation = contains_directive_clause(&clauses, WORKSPACE_MUTATION_DIRECTIVES);
         let mutation = continuation
             || workspace_mutation
-            || contains_directive_clause(
-                &clauses,
-                &[
-                    "build",
-                    "close",
-                    "commit",
-                    "deploy",
-                    "merge",
-                    "move",
-                    "open",
-                    "publish",
-                    "push",
-                    "work on",
-                    "start working on",
-                    "continue working on",
-                    "pozamykaj",
-                    "przenies",
-                    "przenieś",
-                    "zmerguj",
-                    "zacznij",
-                    "zacznij pracowac nad",
-                    "zacznij pracować nad",
-                ],
-            );
-        let verification = contains_directive_clause(
-            &clauses,
-            &[
-                "run tests",
-                "run the tests",
-                "run checks",
-                "run cargo test",
-                "run cargo check",
-                "run cargo build",
-                "cargo test",
-                "cargo check",
-                "cargo build",
-                "test",
-                "verify",
-                "build",
-                "sprawdz testy",
-                "sprawdź testy",
-                "uruchom testy",
-            ],
-        );
-        let generic_action = contains_directive_clause(&clauses, &["run", "uruchom"]);
-        let monitoring = contains_directive_clause(
-            &clauses,
-            &[
-                "monitor",
-                "watch",
-                "wait",
-                "keep watching",
-                "follow",
-                "obserwuj",
-                "poczekaj",
-                "czekaj",
-            ],
-        );
-        let review =
-            contains_directive_clause(&clauses, &["audit", "review", "przejrzyj", "zrecenzuj"]);
-        let diagnosis = contains_directive_clause(
-            &clauses,
-            &[
-                "analyze",
-                "check",
-                "diagnose",
-                "inspect",
-                "investigate",
-                "research",
-                "trace",
-                "sprawdz",
-                "sprawdź",
-                "przeanalizuj",
-                "zbadaj",
-            ],
-        );
-        let inspection = contains_directive_clause(&clauses, &["read", "grep"]);
+            || contains_directive_clause(&clauses, OTHER_MUTATION_DIRECTIVES);
+        let verification = contains_directive_clause(&clauses, VERIFICATION_DIRECTIVES);
+        let generic_action = contains_directive_clause(&clauses, GENERIC_ACTION_DIRECTIVES);
+        let monitoring = contains_directive_clause(&clauses, MONITORING_DIRECTIVES);
+        let review = contains_directive_clause(&clauses, REVIEW_DIRECTIVES);
+        let diagnosis = contains_directive_clause(&clauses, DIAGNOSIS_DIRECTIVES);
+        let inspection = contains_directive_clause(&clauses, INSPECTION_DIRECTIVES);
 
         let explicit_broad_effect = mutation
             || verification
             || generic_action
             || monitoring
-            || contains_directive_clause(
-                &clauses,
-                &[
-                    "ask",
-                    "delegate",
-                    "fetch",
-                    "search the web",
-                    "browse",
-                    "download",
-                    "call",
-                    "finish it",
-                    "complete it",
-                ],
-            );
+            || contains_directive_clause(&clauses, BROAD_EFFECT_DIRECTIVES);
 
         let intent = if mutation {
             TaskIntent::Mutation
@@ -1657,6 +1494,178 @@ fn completion_prose(prompt: &str) -> Vec<String> {
     }
     prose.lines().map(normalized_words).collect()
 }
+
+/// Clauses that ask for an answer without any tool use.
+const NO_TOOLS_DIRECTIVES: &[&str] = &[
+    "without using any tools",
+    "without using tools",
+    "do not use tools",
+    "do not use any tools",
+    "don t use tools",
+    "don t use any tools",
+    "no tools",
+    "without any tools",
+    "without tools",
+    "without tool calls",
+    "nie używaj narzędzi",
+    "bez uzywania narzedzi",
+    "bez używania narzędzi",
+    "bez narzedzi",
+    "bez narzędzi",
+];
+
+/// Clauses that forbid changing the workspace or running commands.
+const READ_ONLY_DIRECTIVES: &[&str] = &[
+    "read only",
+    "no edits",
+    "no changes",
+    "create nothing",
+    "change nothing",
+    "do not modify",
+    "don t modify",
+    "do not change",
+    "don t change",
+    "do not edit",
+    "don t edit",
+    "do not fix",
+    "don t fix",
+    "without mutation",
+    "without modifying",
+    "without changing",
+    "without editing",
+    "do not run commands",
+    "don t run commands",
+    "nie zmieniaj",
+    "nie edytuj",
+];
+
+/// Verbs that ask for a change to workspace files.
+const WORKSPACE_MUTATION_DIRECTIVES: &[&str] = &[
+    "fix",
+    "implement",
+    "add",
+    "address",
+    "apply",
+    "update",
+    "change",
+    "modify",
+    "create",
+    "delete",
+    "remove",
+    "rename",
+    "resolve",
+    "refactor",
+    "write",
+    "edit",
+    "upgrade",
+    "bump",
+    "finish",
+    "finish topic",
+    "record",
+    "preserve",
+    "carry",
+    "napraw",
+    "zaimplementuj",
+    "dodaj",
+    "zaktualizuj",
+    "zmien",
+    "zmień",
+    "usun",
+    "usuń",
+    "przemianuj",
+    "zrefaktoryzuj",
+];
+
+/// Verbs that ask for an effect beyond workspace files: VCS, builds, deploys, starting work.
+const OTHER_MUTATION_DIRECTIVES: &[&str] = &[
+    "build",
+    "close",
+    "commit",
+    "deploy",
+    "merge",
+    "move",
+    "open",
+    "publish",
+    "push",
+    "work on",
+    "start working on",
+    "continue working on",
+    "pozamykaj",
+    "przenies",
+    "przenieś",
+    "zmerguj",
+    "zacznij",
+    "zacznij pracowac nad",
+    "zacznij pracować nad",
+];
+
+/// Clauses that ask for tests, checks or a build.
+const VERIFICATION_DIRECTIVES: &[&str] = &[
+    "run tests",
+    "run the tests",
+    "run checks",
+    "run cargo test",
+    "run cargo check",
+    "run cargo build",
+    "cargo test",
+    "cargo check",
+    "cargo build",
+    "test",
+    "verify",
+    "build",
+    "sprawdz testy",
+    "sprawdź testy",
+    "uruchom testy",
+];
+
+/// Verbs that ask the agent to keep watching or to wait.
+const MONITORING_DIRECTIVES: &[&str] = &[
+    "monitor",
+    "watch",
+    "wait",
+    "keep watching",
+    "follow",
+    "obserwuj",
+    "poczekaj",
+    "czekaj",
+];
+
+/// Verbs that ask for an investigation.
+const DIAGNOSIS_DIRECTIVES: &[&str] = &[
+    "analyze",
+    "check",
+    "diagnose",
+    "inspect",
+    "investigate",
+    "research",
+    "trace",
+    "sprawdz",
+    "sprawdź",
+    "przeanalizuj",
+    "zbadaj",
+];
+
+/// Other verbs whose effect reaches beyond a read-only answer.
+const BROAD_EFFECT_DIRECTIVES: &[&str] = &[
+    "ask",
+    "delegate",
+    "fetch",
+    "search the web",
+    "browse",
+    "download",
+    "call",
+    "finish it",
+    "complete it",
+];
+
+/// A bare request to run something.
+const GENERIC_ACTION_DIRECTIVES: &[&str] = &["run", "uruchom"];
+
+/// Verbs that ask for a review or an audit.
+const REVIEW_DIRECTIVES: &[&str] = &["audit", "review", "przejrzyj", "zrecenzuj"];
+
+/// Verbs that ask only to read.
+const INSPECTION_DIRECTIVES: &[&str] = &["read", "grep"];
 
 fn contains_directive_clause(clauses: &[String], commands: &[&str]) -> bool {
     clauses
