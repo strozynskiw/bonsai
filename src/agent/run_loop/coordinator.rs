@@ -139,6 +139,13 @@ enum TurnOutcome {
     Finished(AgentRunResult),
 }
 
+impl TurnOutcome {
+    /// The run ends as cancelled with no partial answer.
+    fn interrupted() -> Self {
+        Self::Finished(AgentRunResult::Interrupted(String::new()))
+    }
+}
+
 impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
     fn new(
         agent: &'agent mut Agent,
@@ -274,9 +281,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
 
     async fn advance_turn(&mut self) -> Result<TurnOutcome> {
         if !self.agent.refresh_goal_context().await? {
-            return Ok(TurnOutcome::Finished(AgentRunResult::Interrupted(
-                String::new(),
-            )));
+            return Ok(TurnOutcome::interrupted());
         }
         if self.agent.execution_lane.kind == ExecutionLaneKind::Parent
             && let Some(interaction) = self.agent.interaction.clone()
@@ -289,58 +294,16 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             if self.detached_subagent_cancellation.is_cancelled() {
                 self.agent.cancel_running_subagents();
             }
-            return Ok(TurnOutcome::Finished(AgentRunResult::Interrupted(
-                String::new(),
-            )));
+            return Ok(TurnOutcome::interrupted());
         }
 
         // Deliver already queued messages before potentially slow refresh work.
         self.accept_queued_steering().await?;
 
-        // Keep the volatile git state honest across round-trips: writes and
-        // concurrent edits land mid-run and must be visible on the next turn.
-        let volatile_changed = self.agent.refresh_volatile_project_state().await;
-        if volatile_changed {
-            self.agent.note_external_finalization_workspace_change();
-        }
-        let background_changed = self.agent.refresh_background_context(&self.sink).await;
-        if background_changed || volatile_changed {
-            if let Some(lease) = &self.agent.goal_run_lease {
-                lease.invalidate_completion_claim();
-            }
-            self.agent.emit_context_updated(&self.sink);
-            let reason = match (volatile_changed, background_changed) {
-                (true, true) => "workspace and background state changed",
-                (true, false) => "workspace state changed",
-                (false, true) => "background state changed",
-                (false, false) => "external state changed",
-            };
-            self.state
-                .policies
-                .reset_implementation_stall_for_external_progress(reason);
-        }
+        self.refresh_external_state().await;
         // Messages may have arrived while either refresh was awaiting work.
         self.accept_queued_steering().await?;
-
-        if !self.agent.budget.unlimited_turns
-            && let Some(note) = self
-                .state
-                .policies
-                .recovery
-                .next_note(self.state.turns_started, self.agent.budget.max_iterations)
-        {
-            self.agent.push_harness_note(&note);
-        } else if !self.agent.budget.unlimited_turns
-            && self.agent.mode == AgentMode::Coding
-            && self.agent.execution_lane.kind == ExecutionLaneKind::Parent
-            && let Some(note) = self.state.policies.recovery.delivery_note(
-                self.state.turns_started,
-                self.agent.budget.max_iterations,
-                self.agent.self_review.workspace_mutated(),
-            )
-        {
-            self.agent.push_harness_note(&note);
-        }
+        self.push_turn_budget_note();
         self.agent.caches.last_perf_report = None;
         let deferred_sink = DeferredAssistantSink::new(self.sink.clone());
         let model_sink: SharedSink = deferred_sink.clone();
@@ -355,9 +318,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             .await?
         {
             ModelCallOutcome::Interrupted => {
-                return Ok(TurnOutcome::Finished(AgentRunResult::Interrupted(
-                    String::new(),
-                )));
+                return Ok(TurnOutcome::interrupted());
             }
             ModelCallOutcome::Response(response, id) => (response, id),
         };
@@ -369,9 +330,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         {
             deferred_sink.discard();
             self.agent.log_response(&response, true);
-            return Ok(TurnOutcome::Finished(AgentRunResult::Interrupted(
-                String::new(),
-            )));
+            return Ok(TurnOutcome::interrupted());
         }
 
         // Providers use `Completed(Stop)` for an ordinary terminal response;
@@ -395,32 +354,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             response.finish_reason(),
             Some(crate::provider::FinishReason::Length)
         ) {
-            self.agent.log_response(&response, false);
-            deferred_sink.discard();
-            // A length terminal cannot establish completion or authorize a
-            // partially generated tool batch. Keep only the partial answer as
-            // context; the next generation must reissue any intended calls.
-            if !response.content.trim().is_empty() {
-                self.agent
-                    .push_message(incomplete_assistant_text_message(&response.content));
-            }
-            if self.state.policies.truncated_response_nudges >= EMPTY_RESPONSE_NUDGE_LIMIT {
-                self.agent.emit_context_updated(&self.sink);
-                bail!(
-                    "Model repeatedly truncated its response at the output limit; try a lower reasoning effort or a shorter response."
-                );
-            }
-            self.state.policies.truncated_response_nudges += 1;
-            self.agent.push_harness_note(
-                "Your previous generation was truncated at its output limit and did not complete the task. \
-                 No tool calls from that generation were executed. Continue the current task, \
-                 reissue any intended tool calls in full, and provide a complete concise self-contained final answer. \
-                 The partial answer was retained as context but was not delivered to the user.",
-            );
-            self.sink
-                .status("Model response was truncated; continuing the current task.");
-            self.agent.emit_context_updated(&self.sink);
-            return Ok(TurnOutcome::Continue);
+            return self.continue_after_truncation(&response, &deferred_sink);
         }
         self.state.policies.truncated_response_nudges = 0;
 
@@ -454,24 +388,120 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             &mut self.cancelled_queued_message_ids,
         );
         if !queued.is_empty() {
-            self.agent
-                .push_model_response_message(build_assistant_message(&response)?, response_id);
-            self.agent.log_response(&response, false);
-            self.agent
-                .drain_skipped_calls(
-                    response.tool_calls,
-                    "Tool skipped because a new queued user message took priority.",
-                    &self.sink,
-                    &mut DeferredTurnMessages::default(),
-                )
+            self.skip_calls_for_steering(response, response_id, queued)
                 .await?;
-            self.agent.apply_queued_messages(queued, &self.sink).await?;
-            self.state.policies.reset_for_user_steering();
-            self.agent.set_planning_advisory(None);
-            self.refresh_tool_registry()?;
             return Ok(TurnOutcome::Continue);
         }
         self.execute_tool_turn(response, response_id).await
+    }
+
+    /// Keep the volatile git state honest across round-trips: writes and
+    /// concurrent edits land mid-run and must be visible on the next turn. A
+    /// change counts as external progress for the stall guard and voids any
+    /// pending completion claim.
+    async fn refresh_external_state(&mut self) {
+        let volatile_changed = self.agent.refresh_volatile_project_state().await;
+        if volatile_changed {
+            self.agent.note_external_finalization_workspace_change();
+        }
+        let background_changed = self.agent.refresh_background_context(&self.sink).await;
+        if !(background_changed || volatile_changed) {
+            return;
+        }
+        if let Some(lease) = &self.agent.goal_run_lease {
+            lease.invalidate_completion_claim();
+        }
+        self.agent.emit_context_updated(&self.sink);
+        let reason = match (volatile_changed, background_changed) {
+            (true, true) => "workspace and background state changed",
+            (true, false) => "workspace state changed",
+            (false, true) => "background state changed",
+            (false, false) => "external state changed",
+        };
+        self.state
+            .policies
+            .reset_implementation_stall_for_external_progress(reason);
+    }
+
+    /// Warn the model as the turn budget runs low: the recovery note first,
+    /// else (for a coding parent) the note asking it to deliver what it has.
+    fn push_turn_budget_note(&mut self) {
+        if self.agent.budget.unlimited_turns {
+            return;
+        }
+        let turns = self.state.turns_started;
+        let max_turns = self.agent.budget.max_iterations;
+        let recovery = &mut self.state.policies.recovery;
+        let note = match recovery.next_note(turns, max_turns) {
+            Some(note) => Some(note),
+            None if self.agent.mode == AgentMode::Coding
+                && self.agent.execution_lane.kind == ExecutionLaneKind::Parent =>
+            {
+                recovery.delivery_note(turns, max_turns, self.agent.self_review.workspace_mutated())
+            }
+            None => None,
+        };
+        if let Some(note) = note {
+            self.agent.push_harness_note(&note);
+        }
+    }
+
+    /// A length terminal cannot establish completion or authorize a partially
+    /// generated tool batch. Keep only the partial answer as context and nudge
+    /// the model to continue, up to the nudge limit.
+    fn continue_after_truncation(
+        &mut self,
+        response: &StreamedResponse,
+        deferred_sink: &DeferredAssistantSink,
+    ) -> Result<TurnOutcome> {
+        self.agent.log_response(response, false);
+        deferred_sink.discard();
+        if !response.content.trim().is_empty() {
+            self.agent
+                .push_message(incomplete_assistant_text_message(&response.content));
+        }
+        if self.state.policies.truncated_response_nudges >= EMPTY_RESPONSE_NUDGE_LIMIT {
+            self.agent.emit_context_updated(&self.sink);
+            bail!(
+                "Model repeatedly truncated its response at the output limit; try a lower reasoning effort or a shorter response."
+            );
+        }
+        self.state.policies.truncated_response_nudges += 1;
+        self.agent.push_harness_note(
+            "Your previous generation was truncated at its output limit and did not complete the task. \
+             No tool calls from that generation were executed. Continue the current task, \
+             reissue any intended tool calls in full, and provide a complete concise self-contained final answer. \
+             The partial answer was retained as context but was not delivered to the user.",
+        );
+        self.sink
+            .status("Model response was truncated; continuing the current task.");
+        self.agent.emit_context_updated(&self.sink);
+        Ok(TurnOutcome::Continue)
+    }
+
+    /// Record the assistant turn but answer every planned call as skipped,
+    /// then apply the steering that arrived while the model was responding.
+    async fn skip_calls_for_steering(
+        &mut self,
+        response: StreamedResponse,
+        response_id: crate::provider::ResponseId,
+        queued: Vec<QueuedUserMessage>,
+    ) -> Result<()> {
+        self.agent
+            .push_model_response_message(build_assistant_message(&response)?, response_id);
+        self.agent.log_response(&response, false);
+        self.agent
+            .drain_skipped_calls(
+                response.tool_calls,
+                "Tool skipped because a new queued user message took priority.",
+                &self.sink,
+                &mut DeferredTurnMessages::default(),
+            )
+            .await?;
+        self.agent.apply_queued_messages(queued, &self.sink).await?;
+        self.state.policies.reset_for_user_steering();
+        self.agent.set_planning_advisory(None);
+        self.refresh_tool_registry()
     }
 
     async fn finish_or_continue_without_tools(
@@ -491,33 +521,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             && interaction.has_question_work().await
         {
             deferred_sink.discard();
-            self.sink
-                .status("Waiting for pending questions; /questions opens them.");
-            let results = tokio::select! {
-                results = interaction.wait_question_results(&self.cancellation_token) => results,
-                command = async {
-                    match self.queued_messages.as_mut() {
-                        Some(receiver) => receiver.recv().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    match command {
-                        Some(QueuedUserMessageCommand::Send(message)) => self.pending_queued_messages.push_back(message),
-                        Some(QueuedUserMessageCommand::Cancel(id)) => { self.cancelled_queued_message_ids.insert(id); },
-                        None => self.queued_messages = None,
-                    }
-                    Vec::new()
-                },
-            };
-            for result in results {
-                self.agent.push_harness_note(&result);
-            }
-            if self.cancellation_token.is_cancelled() {
-                return Ok(TurnOutcome::Finished(AgentRunResult::Interrupted(
-                    String::new(),
-                )));
-            }
-            return Ok(TurnOutcome::Continue);
+            return Ok(self.wait_for_pending_questions(&interaction).await);
         }
         self.agent.log_response(&response, false);
         self.agent.log_turn_line(
@@ -531,26 +535,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         self.agent.set_planning_advisory(None);
         if response.content.trim().is_empty() {
             deferred_sink.discard();
-            if self.state.policies.empty_response_nudges >= EMPTY_RESPONSE_NUDGE_LIMIT {
-                bail!(
-                    "Model produced {} consecutive empty turns (no tool calls, no answer text). \
-                     The provider may be truncating very long reasoning — try a lower reasoning \
-                     effort for this model, or re-run the task.",
-                    self.state.policies.empty_response_nudges + 1
-                );
-            }
-            self.state.policies.empty_response_nudges += 1;
-            tracing::warn!(
-                target: "bonsai::guard",
-                guard = "empty_response",
-                action = "nudge",
-                nudges = self.state.policies.empty_response_nudges,
-                "guard nudged model"
-            );
-            self.agent
-                .push_harness_note(&empty_response_nudge_message());
-            self.agent.emit_context_updated(&self.sink);
-            return Ok(TurnOutcome::Continue);
+            return self.nudge_empty_response();
         }
         if self.agent.refresh_background_context(&self.sink).await {
             self.state
@@ -566,66 +551,9 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             self.agent.emit_context_updated(&self.sink);
             return Ok(TurnOutcome::Continue);
         }
-        let permission_denied = self.agent.completion_has_permission_denial();
-        match self.agent.finalization_step() {
-            FinalizationStep::Review => {
-                let injected = !permission_denied
-                    && self
-                        .agent
-                        .maybe_self_review(&self.sink, self.cancellation_token.clone())
-                        .await;
-                self.agent.resolve_finalization_review(injected);
-                if injected {
-                    deferred_sink.discard();
-                    self.agent.emit_context_updated(&self.sink);
-                    return Ok(TurnOutcome::Continue);
-                }
-            }
-            FinalizationStep::FinishRepairs => {
-                self.agent.finalize_pending_self_review(&response.content);
-                self.agent.finish_finalization_review_repairs();
-            }
-            FinalizationStep::FinalGate
-            | FinalizationStep::FinishFinalGate
-            | FinalizationStep::Complete => {}
-        }
-        if self.cancellation_token.is_cancelled() {
+        if let Some(outcome) = self.advance_finalization(&response.content).await {
             deferred_sink.discard();
-            return Ok(TurnOutcome::Finished(AgentRunResult::Interrupted(
-                String::new(),
-            )));
-        }
-
-        if self.agent.finalization_step() == FinalizationStep::FinalGate {
-            let already_running = self.agent.verification_is_active();
-            let injected = already_running
-                || !permission_denied
-                    && self.agent.after_edit_verification_configured()
-                    && self
-                        .agent
-                        .maybe_verify_after_edit(&self.sink, self.cancellation_token.clone())
-                        .await;
-            self.agent.resolve_finalization_gate(injected);
-            if injected && !already_running {
-                deferred_sink.discard();
-                self.agent.emit_context_updated(&self.sink);
-                return Ok(TurnOutcome::Continue);
-            }
-        }
-
-        // A focused verification run is terminalized by the run wrapper, but
-        // the completion decision must see that final typed record before it
-        // can accept the candidate response. Terminalize it here with the same
-        // candidate result; the wrapper's later call is then a no-op.
-        let candidate_result = Ok(AgentRunResult::Completed(response.content.clone()));
-        if self.agent.finalization_step() == FinalizationStep::FinishFinalGate {
-            self.agent.finish_verification_run(&candidate_result).await;
-        }
-        if self.cancellation_token.is_cancelled() {
-            deferred_sink.discard();
-            return Ok(TurnOutcome::Finished(AgentRunResult::Interrupted(
-                String::new(),
-            )));
+            return Ok(outcome);
         }
 
         if self
@@ -643,6 +571,138 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         {
             return Ok(TurnOutcome::Continue);
         }
+        self.apply_completion_verdict(verdict, response, response_id, deferred_sink)
+    }
+
+    /// Wait for the user's answers to pending questions, or for steering to
+    /// arrive first, and feed any answers to the model as harness notes.
+    async fn wait_for_pending_questions(
+        &mut self,
+        interaction: &InteractionService,
+    ) -> TurnOutcome {
+        self.sink
+            .status("Waiting for pending questions; /questions opens them.");
+        let results = tokio::select! {
+            results = interaction.wait_question_results(&self.cancellation_token) => results,
+            command = async {
+                match self.queued_messages.as_mut() {
+                    Some(receiver) => receiver.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match command {
+                    Some(QueuedUserMessageCommand::Send(message)) => self.pending_queued_messages.push_back(message),
+                    Some(QueuedUserMessageCommand::Cancel(id)) => { self.cancelled_queued_message_ids.insert(id); },
+                    None => self.queued_messages = None,
+                }
+                Vec::new()
+            },
+        };
+        for result in results {
+            self.agent.push_harness_note(&result);
+        }
+        if self.cancellation_token.is_cancelled() {
+            TurnOutcome::interrupted()
+        } else {
+            TurnOutcome::Continue
+        }
+    }
+
+    /// An empty answer with no tool calls gets a bounded number of nudges
+    /// before the run fails.
+    fn nudge_empty_response(&mut self) -> Result<TurnOutcome> {
+        if self.state.policies.empty_response_nudges >= EMPTY_RESPONSE_NUDGE_LIMIT {
+            bail!(
+                "Model produced {} consecutive empty turns (no tool calls, no answer text). \
+                 The provider may be truncating very long reasoning — try a lower reasoning \
+                 effort for this model, or re-run the task.",
+                self.state.policies.empty_response_nudges + 1
+            );
+        }
+        self.state.policies.empty_response_nudges += 1;
+        tracing::warn!(
+            target: "bonsai::guard",
+            guard = "empty_response",
+            action = "nudge",
+            nudges = self.state.policies.empty_response_nudges,
+            "guard nudged model"
+        );
+        self.agent
+            .push_harness_note(&empty_response_nudge_message());
+        self.agent.emit_context_updated(&self.sink);
+        Ok(TurnOutcome::Continue)
+    }
+
+    /// Step the finalization pipeline (self-review, then the after-edit
+    /// verification gate) for a candidate final answer. `Some` means the
+    /// answer is held back: a review or verification turn was injected, or
+    /// the run was cancelled.
+    async fn advance_finalization(&mut self, candidate: &str) -> Option<TurnOutcome> {
+        let permission_denied = self.agent.completion_has_permission_denial();
+        match self.agent.finalization_step() {
+            FinalizationStep::Review => {
+                let injected = !permission_denied
+                    && self
+                        .agent
+                        .maybe_self_review(&self.sink, self.cancellation_token.clone())
+                        .await;
+                self.agent.resolve_finalization_review(injected);
+                if injected {
+                    self.agent.emit_context_updated(&self.sink);
+                    return Some(TurnOutcome::Continue);
+                }
+            }
+            FinalizationStep::FinishRepairs => {
+                self.agent.finalize_pending_self_review(candidate);
+                self.agent.finish_finalization_review_repairs();
+            }
+            FinalizationStep::FinalGate
+            | FinalizationStep::FinishFinalGate
+            | FinalizationStep::Complete => {}
+        }
+        if self.cancellation_token.is_cancelled() {
+            return Some(TurnOutcome::interrupted());
+        }
+
+        if self.agent.finalization_step() == FinalizationStep::FinalGate {
+            let already_running = self.agent.verification_is_active();
+            let injected = already_running
+                || !permission_denied
+                    && self.agent.after_edit_verification_configured()
+                    && self
+                        .agent
+                        .maybe_verify_after_edit(&self.sink, self.cancellation_token.clone())
+                        .await;
+            self.agent.resolve_finalization_gate(injected);
+            if injected && !already_running {
+                self.agent.emit_context_updated(&self.sink);
+                return Some(TurnOutcome::Continue);
+            }
+        }
+
+        // A focused verification run is terminalized by the run wrapper, but
+        // the completion decision must see that final typed record before it
+        // can accept the candidate response. Terminalize it here with the same
+        // candidate result; the wrapper's later call is then a no-op.
+        let candidate_result = Ok(AgentRunResult::Completed(candidate.to_string()));
+        if self.agent.finalization_step() == FinalizationStep::FinishFinalGate {
+            self.agent.finish_verification_run(&candidate_result).await;
+        }
+        if self.cancellation_token.is_cancelled() {
+            return Some(TurnOutcome::interrupted());
+        }
+        None
+    }
+
+    /// Accept the final answer, continue once with the guard's note, or end
+    /// the run as incomplete, per the completion-evidence verdict.
+    fn apply_completion_verdict(
+        &mut self,
+        verdict: CompletionGuardVerdict,
+        response: StreamedResponse,
+        response_id: crate::provider::ResponseId,
+        deferred_sink: &DeferredAssistantSink,
+    ) -> Result<TurnOutcome> {
         match verdict {
             CompletionGuardVerdict::Accept => {}
             CompletionGuardVerdict::Continue { note } => {
@@ -764,9 +824,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             if self.detached_subagent_cancellation.is_cancelled() {
                 self.agent.cancel_running_subagents();
             }
-            return Ok(TurnOutcome::Finished(AgentRunResult::Interrupted(
-                String::new(),
-            )));
+            return Ok(TurnOutcome::interrupted());
         }
         if !tool_execution.detached_subagent_ids.is_empty() {
             return Ok(TurnOutcome::Finished(AgentRunResult::Waiting(
