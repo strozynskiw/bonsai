@@ -906,6 +906,11 @@ async fn cached_inventory_connects_once_after_approval_and_rejects_schema_drift(
         let message: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
         let result = match message["method"].as_str().unwrap() {
             "initialize" => {
+                assert_eq!(
+                    message["params"]["protocolVersion"],
+                    "2025-11-25",
+                    "the handshake must advertise the classic protocol version"
+                );
                 initialize_count.fetch_add(1, Ordering::SeqCst);
                 serde_json::json!({"protocolVersion": message["params"]["protocolVersion"], "capabilities":{"tools":{}}, "serverInfo":{"name":"cached-fixture","version":"1"}})
             }

@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use rmcp::model::{CallToolRequestParams, CallToolResult, Tool as RmcpTool};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResult, ClientConfig, ProtocolVersion, Tool as RmcpTool,
+};
 use rmcp::service::NotificationContext;
 use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::auth::AuthClient;
@@ -52,6 +54,15 @@ impl CatalogEvents {
 #[derive(Default)]
 pub(super) struct McpClient(pub Arc<CatalogEvents>);
 impl ClientHandler for McpClient {
+    /// Pin the client handshake to the newest protocol version that still uses
+    /// `initialize` + `notifications/initialized`. `rmcp` defaults to
+    /// `2026-07-28`; servers such as GitHub's MCP endpoint negotiate that down
+    /// to `2025-11-25` but then reject the session id they issued, so the
+    /// handshake must advertise `2025-11-25` up front.
+    fn get_info(&self) -> ClientConfig {
+        ClientConfig::default().with_protocol_version(ProtocolVersion::V_2025_11_25)
+    }
+
     async fn on_tool_list_changed(&self, _: NotificationContext<RoleClient>) {
         self.0.changed();
     }
@@ -218,7 +229,7 @@ impl McpConnection {
         Ok(self.peer.get_prompt(params).await?)
     }
     pub(super) async fn listen(&self) -> Result<Option<rmcp::service::Subscription>> {
-        use rmcp::model::{ProtocolVersion, SubscriptionFilter};
+        use rmcp::model::SubscriptionFilter;
         if self
             .peer
             .peer_info()
@@ -410,6 +421,12 @@ mod tests {
             &["two words".to_string(), "'".to_string()],
         );
         assert_eq!(script, "'tool; echo pwned' 'two words' ''\"'\"''");
+    }
+
+    #[test]
+    fn client_handshake_pins_classic_protocol_version() {
+        let info = McpClient::default().get_info();
+        assert_eq!(info.protocol_version, ProtocolVersion::V_2025_11_25);
     }
 
     #[test]
