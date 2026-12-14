@@ -296,14 +296,11 @@ impl Agent {
 
         // An incomplete group (an interrupted multi-call batch still missing
         // tool results) defers the close rather than splitting wire state.
-        let call_count = assistant_tool_calls(&self.messages[group_start])
-            .map(|calls| calls.len())
-            .unwrap_or(0);
         let groups = compaction::message_groups(&self.messages);
         let group_complete = groups
             .iter()
             .find(|group| group.indices.first() == Some(&group_start))
-            .is_some_and(|group| group.indices.len() == call_count + 1);
+            .is_some_and(|group| tool_group_is_complete(&self.messages, group));
         if !group_complete {
             if let Some(mut ledger) = self.episode_ledger() {
                 ledger.set_pending_title_signal(signal);
@@ -346,23 +343,7 @@ impl Agent {
             .unwrap_or(1);
 
         if active.title().is_empty() {
-            // First titling never closes. If an untitled greeting preceded a
-            // later explicit new-topic request, move the episode anchor to that
-            // request so its goal and eventual archive describe the real task.
-            let reanchor = self
-                .last_human_user_index_before(group_start, start_index)
-                .and_then(|boundary| {
-                    let start_id = self.message_ids.get(boundary)?.clone();
-                    let (_role, text) = describe_message_full(&self.messages[boundary]);
-                    Some((start_id, episode_goal_line(&text)))
-                });
-            if let Some(mut ledger) = self.episode_ledger() {
-                if let Some((start_id, goal)) = reanchor {
-                    ledger.reanchor_active(start_id, signal.title, goal);
-                } else {
-                    ledger.rename_active(signal.title);
-                }
-            }
+            self.title_untitled_episode(group_start, start_index, signal.title);
             return;
         }
 
@@ -375,45 +356,7 @@ impl Agent {
             }
             return;
         };
-        // Size guard: the closing span must hold at least
-        // EPISODE_MIN_CLOSED_GROUPS completed groups, one of them a tool
-        // group. Too small → the title change renames the episode in place.
-        let span_groups = groups
-            .iter()
-            .filter(|group| {
-                group
-                    .indices
-                    .first()
-                    .is_some_and(|first| *first >= start_index)
-                    && group.indices.last().is_some_and(|last| *last < boundary)
-            })
-            .collect::<Vec<_>>();
-        let complete_span_groups = span_groups
-            .iter()
-            .filter(|group| {
-                let first = group.indices[0];
-                let calls = assistant_tool_calls(&self.messages[first])
-                    .map(|calls| calls.len())
-                    .unwrap_or(0);
-                calls == 0 || group.indices.len() == calls + 1
-            })
-            .count();
-        // "Tool group" means real work: a completed group whose assistant turn
-        // called something other than set_session_title. Without this, pure
-        // title churn (user msg + retitle group) would satisfy the size guard
-        // and shred the timeline into empty episodes.
-        let has_work_group = span_groups.iter().any(|group| {
-            let has_tool_result = group.indices.iter().any(|index| {
-                matches!(self.messages[*index], ChatCompletionRequestMessage::Tool(_))
-            });
-            has_tool_result
-                && assistant_tool_calls(&self.messages[group.indices[0]])
-                    .is_some_and(|calls| calls.iter().any(|call| call.name != "set_session_title"))
-        });
-        if boundary <= start_index
-            || complete_span_groups < EPISODE_MIN_CLOSED_GROUPS
-            || !has_work_group
-        {
+        if !span_earns_close(&self.messages, &groups, start_index, boundary) {
             if let Some(mut ledger) = self.episode_ledger() {
                 ledger.rename_active(signal.title);
             }
@@ -433,6 +376,26 @@ impl Agent {
             ledger.set_closed_files_touched(seq, files_touched);
         }
         self.open_episode_at_index(boundary, signal.title, now);
+    }
+
+    /// First titling never closes. If an untitled greeting preceded a later
+    /// explicit new-topic request, move the episode anchor to that request so
+    /// its goal and eventual archive describe the real task.
+    fn title_untitled_episode(&self, group_start: usize, start_index: usize, title: String) {
+        let reanchor = self
+            .last_human_user_index_before(group_start, start_index)
+            .and_then(|boundary| {
+                let start_id = self.message_ids.get(boundary)?.clone();
+                let (_role, text) = describe_message_full(&self.messages[boundary]);
+                Some((start_id, episode_goal_line(&text)))
+            });
+        if let Some(mut ledger) = self.episode_ledger() {
+            if let Some((start_id, goal)) = reanchor {
+                ledger.reanchor_active(start_id, title, goal);
+            } else {
+                ledger.rename_active(title);
+            }
+        }
     }
 
     /// The last human user message index strictly inside `(floor, ceiling)`.
@@ -479,4 +442,135 @@ fn message_group_is_complete(
         .map(|calls| calls.len())
         .unwrap_or(0);
     calls == 0 || group.indices.len() == calls.saturating_add(1)
+}
+
+/// A group is complete when an assistant turn with N tool calls is followed
+/// by all N results; a plain message group is always complete.
+fn tool_group_is_complete(
+    messages: &[ChatCompletionRequestMessage],
+    group: &compaction::types::MessageGroup,
+) -> bool {
+    let calls = assistant_tool_calls(&messages[group.indices[0]])
+        .map(|calls| calls.len())
+        .unwrap_or(0);
+    calls == 0 || group.indices.len() == calls + 1
+}
+
+/// Size guard for a title-change close of `[start_index, boundary)`: the
+/// span must hold at least [`EPISODE_MIN_CLOSED_GROUPS`] completed groups, one
+/// of them real work — a group whose assistant turn called something other
+/// than `set_session_title` and got a result. Without the work requirement,
+/// pure title churn (user message + retitle group) would satisfy the guard
+/// and shred the timeline into empty episodes. A span that fails is renamed
+/// in place instead of closed.
+fn span_earns_close(
+    messages: &[ChatCompletionRequestMessage],
+    groups: &[compaction::types::MessageGroup],
+    start_index: usize,
+    boundary: usize,
+) -> bool {
+    if boundary <= start_index {
+        return false;
+    }
+    let span_groups = groups
+        .iter()
+        .filter(|group| {
+            group
+                .indices
+                .first()
+                .is_some_and(|first| *first >= start_index)
+                && group.indices.last().is_some_and(|last| *last < boundary)
+        })
+        .collect::<Vec<_>>();
+    let complete_span_groups = span_groups
+        .iter()
+        .filter(|group| tool_group_is_complete(messages, group))
+        .count();
+    let has_work_group = span_groups.iter().any(|group| {
+        let has_tool_result = group
+            .indices
+            .iter()
+            .any(|index| matches!(messages[*index], ChatCompletionRequestMessage::Tool(_)));
+        has_tool_result
+            && assistant_tool_calls(&messages[group.indices[0]])
+                .is_some_and(|calls| calls.iter().any(|call| call.name != "set_session_title"))
+    });
+    complete_span_groups >= EPISODE_MIN_CLOSED_GROUPS && has_work_group
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_openai::types::chat::{
+        ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls,
+        ChatCompletionRequestAssistantMessageArgs, ChatCompletionRequestToolMessageArgs,
+        ChatCompletionRequestUserMessageArgs, FunctionCall,
+    };
+
+    fn user(text: &str) -> ChatCompletionRequestMessage {
+        ChatCompletionRequestMessage::User(
+            ChatCompletionRequestUserMessageArgs::default()
+                .content(text)
+                .build()
+                .expect("user message should build"),
+        )
+    }
+
+    fn call(id: &str, name: &str) -> ChatCompletionRequestMessage {
+        ChatCompletionRequestMessage::Assistant(
+            ChatCompletionRequestAssistantMessageArgs::default()
+                .tool_calls(vec![ChatCompletionMessageToolCalls::Function(
+                    ChatCompletionMessageToolCall {
+                        id: id.to_string(),
+                        function: FunctionCall {
+                            name: name.to_string(),
+                            arguments: "{}".to_string(),
+                        },
+                    },
+                )])
+                .build()
+                .expect("assistant message should build"),
+        )
+    }
+
+    fn result(id: &str) -> ChatCompletionRequestMessage {
+        ChatCompletionRequestMessage::Tool(
+            ChatCompletionRequestToolMessageArgs::default()
+                .tool_call_id(id)
+                .content("ok")
+                .build()
+                .expect("tool result should build"),
+        )
+    }
+
+    fn earns_close(messages: &[ChatCompletionRequestMessage], boundary: usize) -> bool {
+        let groups = compaction::message_groups(messages);
+        span_earns_close(messages, &groups, 1, boundary)
+    }
+
+    #[test]
+    fn span_earns_close_requires_enough_groups_including_real_work() {
+        // Index 0 is the system row, which `message_groups` never groups.
+        let work = [
+            user("system"),
+            user("fix it"),
+            call("a", "read"),
+            result("a"),
+            user("next"),
+        ];
+        assert!(earns_close(&work, 4));
+        // Title churn alone is not work.
+        let churn = [
+            user("system"),
+            user("fix it"),
+            call("a", "set_session_title"),
+            result("a"),
+            user("next"),
+        ];
+        assert!(!earns_close(&churn, 4));
+        // One group is below the minimum.
+        assert!(!earns_close(&work, 2));
+        // An empty or inverted span never closes.
+        assert!(!earns_close(&work, 0));
+    }
 }
