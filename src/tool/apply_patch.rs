@@ -17,11 +17,13 @@ use serde::Deserialize;
 use strsim::normalized_levenshtein;
 
 use crate::diff::{FileDiff, build_deleted_file_diff, build_file_diff};
+use crate::storage::WorkspaceLockGuard;
 use crate::tool::edit_recovery;
 use crate::tool::file_mutation::{
-    FileMutationAction, FileMutationContext, FileWriteRequest, ParentDirs, ResolvedMutationPath,
-    WriteContentContext, WritePrecondition, file_mutation_tool_ctors,
-    reject_replayed_elision_marker, remove_created_file, restore_file_content,
+    FileMutationAction, FileMutationContext, FileMutationGuard, FileWriteRequest, ParentDirs,
+    PreflightedFileWrite, ResolvedMutationPath, WriteContentContext, WritePrecondition,
+    file_mutation_tool_ctors, reject_replayed_elision_marker, remove_created_file,
+    restore_file_content,
 };
 use crate::tool::schema::{object, parse_args, string_property};
 use crate::tool::{
@@ -732,6 +734,115 @@ impl Planned {
     }
 }
 
+/// Commit one preflighted action and, once it succeeds, record its inverse
+/// so a later failure can roll the whole patch back.
+async fn commit_planned_action(
+    write_guard: &FileMutationGuard<'_>,
+    action: &Planned,
+    preflighted: &PreflightedFileWrite<'_>,
+    workspace_lock: Option<&WorkspaceLockGuard>,
+    rollbacks: &mut Vec<RollbackAction>,
+) -> Result<()> {
+    match action {
+        Planned::Write {
+            resolved,
+            content,
+            old_content,
+            parent_dirs,
+            label,
+            ..
+        } => {
+            let preexisting = resolved.canonical_path.is_some();
+            let request = FileWriteRequest::new(
+                &resolved.path,
+                content,
+                if resolved.canonical_path.is_some() {
+                    WritePrecondition::Exact(old_content.as_deref().unwrap_or_default())
+                } else {
+                    WritePrecondition::Absent
+                },
+                if *label == 'A' {
+                    WriteContentContext::CreateFile
+                } else {
+                    WriteContentContext::WriteFile
+                },
+                *parent_dirs,
+            )
+            .with_workspace_lock(workspace_lock)
+            .with_project_relative_path(resolved.project_relative_path.as_deref())
+            .with_read_tracking_path(resolved.canonical_path.as_deref());
+            let write = write_guard.commit_write_content(preflighted, request).await;
+            if write.is_ok() && preexisting {
+                if let Some(old_content) = old_content {
+                    rollbacks.push(RollbackAction::Restore {
+                        path: resolved.path.clone(),
+                        project_relative_path: resolved.project_relative_path.clone(),
+                        content: old_content.clone(),
+                    });
+                }
+            } else if write.is_ok() {
+                rollbacks.push(RollbackAction::RemoveCreated {
+                    path: resolved.path.clone(),
+                    project_relative_path: resolved.project_relative_path.clone(),
+                });
+            }
+            write
+        }
+        Planned::Remove {
+            canonical,
+            project_relative_path,
+            old_content,
+            ..
+        } => {
+            let delete = write_guard
+                .commit_delete_file(
+                    preflighted,
+                    workspace_lock,
+                    canonical,
+                    project_relative_path.as_deref(),
+                    WritePrecondition::Exact(old_content),
+                )
+                .await;
+            if delete.is_ok() {
+                rollbacks.push(RollbackAction::Restore {
+                    path: canonical.clone(),
+                    project_relative_path: project_relative_path.clone(),
+                    content: old_content.clone(),
+                });
+            }
+            delete
+        }
+        Planned::Unchanged => Ok(()),
+    }
+}
+
+/// The model-facing result: a diff card with per-file summary lines when any
+/// file changed, else just the summary.
+fn patch_output(structured_diff: Option<FileDiff>, summary_lines: &[String]) -> ToolOutput {
+    if let Some(diff) = structured_diff {
+        let stats = diff.stats();
+        let heading = if diff.file_count() == 1 {
+            format!("Patch applied: {}", diff.path)
+        } else {
+            "Success. Applied the patch:".to_string()
+        };
+        return ToolOutput::Edit {
+            summary: format!(
+                "{heading}\n{}\nFiles changed: {}\nLines added: {}, Lines removed: {}",
+                summary_lines.join("\n"),
+                diff.file_count(),
+                stats.added,
+                stats.removed,
+            ),
+            diff,
+        };
+    }
+    ToolOutput::Text(format!(
+        "Success. Applied the patch:\n{}",
+        summary_lines.join("\n")
+    ))
+}
+
 async fn rollback(project_root: &Path, actions: &mut Vec<RollbackAction>) {
     while let Some(action) = actions.pop() {
         let result = match action {
@@ -758,6 +869,217 @@ async fn rollback(project_root: &Path, actions: &mut Vec<RollbackAction>) {
             tracing::error!(%error, "apply_patch rollback step failed");
         }
     }
+}
+
+impl ApplyPatchTool {
+    /// Phase 1: validate every operation and build the full set of disk
+    /// actions in memory. No writes happen until all operations succeed.
+    async fn plan_patch(
+        &self,
+        ops: &[PatchOp],
+        allow_fuzzy_edit_fallback: bool,
+    ) -> Result<PatchPlan> {
+        let mut plan = PatchPlan::default();
+        for op in ops {
+            match op {
+                PatchOp::Add { path, content } => self.plan_add(&mut plan, path, content).await?,
+                PatchOp::Delete { path } => self.plan_delete(&mut plan, path).await?,
+                PatchOp::Update {
+                    path,
+                    move_to,
+                    hunks,
+                } => {
+                    self.plan_update(
+                        &mut plan,
+                        path,
+                        move_to.as_ref(),
+                        hunks,
+                        allow_fuzzy_edit_fallback,
+                    )
+                    .await?
+                }
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Create a file, or note that it already holds exactly this content.
+    async fn plan_add(&self, plan: &mut PatchPlan, path: &String, content: &String) -> Result<()> {
+        reject_replayed_elision_marker(content, path)?;
+        let guard = self.ctx.guard(FileMutationAction::Write);
+        let resolved = guard.resolve_path(path)?;
+        if let Some(canonical) = resolved.canonical_path.as_deref() {
+            guard.ensure_not_directory(canonical, path)?;
+            let existing = tokio::fs::read(canonical).await?;
+            if existing == content.as_bytes() {
+                plan.actions.push(Planned::Unchanged);
+                plan.summary
+                    .push(format!("= {path} (already contained this content)"));
+                return Ok(());
+            }
+            anyhow::bail!(
+                "apply_patch: '{path}' already exists with different content (BLAKE3: {}). \
+                 Read the file, then fill in the exact old and new lines in this patch:\n\
+                 *** Begin Patch\n*** Update File: {path}\n@@\n\
+                 -<existing line from read>\n+<replacement line>\n*** End Patch",
+                crate::tool::digest_content(&existing).to_hex()
+            );
+        }
+        let added = content.lines().count();
+        plan.summary.push(format!("A {path} (+{added})"));
+        let diff = build_file_diff(path.clone(), None, content);
+        plan.actions.push(Planned::Write {
+            resolved,
+            args_path: path.clone(),
+            content: content.clone(),
+            old_content: None,
+            parent_dirs: ParentDirs::Create,
+            label: 'A',
+            diff,
+        });
+        Ok(())
+    }
+
+    /// Delete a file the model has read.
+    async fn plan_delete(&self, plan: &mut PatchPlan, path: &String) -> Result<()> {
+        let guard = self.ctx.guard(FileMutationAction::Edit);
+        let resolved = guard.resolve_path(path)?;
+        let Some(canonical) = resolved.canonical_path else {
+            anyhow::bail!("apply_patch: cannot delete '{path}': file not found.");
+        };
+        // Reading first is required — it proves the model has seen
+        // what it is destroying (same rule as editing).
+        let old_content = guard.read_existing_content(&canonical, path).await?;
+        plan.summary.push(format!("D {path}"));
+        let diff = build_deleted_file_diff(path.clone(), &old_content);
+        plan.actions.push(Planned::Remove {
+            canonical,
+            project_relative_path: resolved.project_relative_path,
+            mutation_target: resolved.mutation_target,
+            args_path: path.clone(),
+            old_content,
+            diff,
+        });
+        Ok(())
+    }
+
+    /// Apply hunks to a read file, optionally moving it to a new path.
+    async fn plan_update(
+        &self,
+        plan: &mut PatchPlan,
+        path: &String,
+        move_to: Option<&String>,
+        hunks: &[Hunk],
+        allow_fuzzy_edit_fallback: bool,
+    ) -> Result<()> {
+        let guard = self.ctx.guard(FileMutationAction::Edit);
+        let resolved = guard.resolve_path(path)?;
+        let Some(canonical) = resolved.canonical_path.clone() else {
+            anyhow::bail!(
+                "apply_patch: cannot update '{path}': file not found. Use '*** Add \
+                 File: {path}' to create it."
+            );
+        };
+        let old_content = guard.read_existing_content(&canonical, path).await?;
+        let applied = apply_hunks(&old_content, hunks, path, allow_fuzzy_edit_fallback)?;
+        let new_content = applied.content;
+        if !applied.relaxed_matches.is_empty() {
+            plan.summary
+                .push(format!("~ {path} ({})", applied.relaxed_matches.join("; ")));
+        }
+
+        if let Some(dest) = move_to {
+            let write_guard = self.ctx.guard(FileMutationAction::Write);
+            let dest_resolved = write_guard.resolve_path(dest)?;
+            if dest_resolved.canonical_path.is_some() {
+                anyhow::bail!(
+                    "apply_patch: cannot move '{path}' to '{dest}': the destination \
+                     already exists."
+                );
+            }
+            plan.summary.push(format!("M {path} -> {dest}"));
+            let destination_diff = build_file_diff(dest.clone(), None, &new_content);
+            let source_diff = build_deleted_file_diff(path.clone(), &old_content);
+            plan.actions.push(Planned::Write {
+                resolved: dest_resolved,
+                args_path: dest.clone(),
+                content: new_content,
+                old_content: Some(old_content.clone()),
+                parent_dirs: ParentDirs::Create,
+                label: 'M',
+                diff: destination_diff,
+            });
+            plan.actions.push(Planned::Remove {
+                canonical,
+                project_relative_path: resolved.project_relative_path,
+                mutation_target: resolved.mutation_target,
+                args_path: path.clone(),
+                old_content,
+                diff: source_diff,
+            });
+        } else if new_content == old_content {
+            plan.actions.push(Planned::Unchanged);
+            plan.summary
+                .push(format!("= {path} (already contained this content)"));
+        } else {
+            let added = hunks
+                .iter()
+                .flat_map(|h| &h.lines)
+                .filter(|l| matches!(l, HunkLine::Add(_)))
+                .count();
+            let removed = hunks
+                .iter()
+                .flat_map(|h| &h.lines)
+                .filter(|l| matches!(l, HunkLine::Remove(_)))
+                .count();
+            plan.summary.push(format!("M {path} (+{added} -{removed})"));
+            let diff = build_file_diff(path.clone(), Some(&old_content), &new_content);
+            plan.actions.push(Planned::Write {
+                resolved,
+                args_path: path.clone(),
+                content: new_content,
+                old_content: Some(old_content),
+                parent_dirs: ParentDirs::Keep,
+                label: 'M',
+                diff,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The validated actions of a patch and the summary line each produced.
+#[derive(Default)]
+struct PatchPlan {
+    actions: Vec<Planned>,
+    summary: Vec<String>,
+}
+
+/// Truncating an existing file and deleting one are the destructive effects
+/// the permission plan must name.
+fn planned_effects(planned: &[Planned]) -> Vec<ActionEffect> {
+    let mut planned_effects = Vec::new();
+    for action in planned {
+        match action {
+            Planned::Write {
+                content,
+                old_content,
+                ..
+            } => {
+                if old_content
+                    .as_deref()
+                    .is_some_and(|old| !old.is_empty() && content.is_empty())
+                {
+                    planned_effects.push(ActionEffect::Truncate);
+                }
+            }
+            Planned::Remove { .. } => {
+                planned_effects.push(ActionEffect::Delete);
+            }
+            Planned::Unchanged => {}
+        }
+    }
+    planned_effects
 }
 
 #[async_trait]
@@ -811,168 +1133,12 @@ impl Tool for ApplyPatchTool {
         let patch_guard = self.ctx.guard(FileMutationAction::Write);
         let workspace_lock = patch_guard.acquire_write_lock().await?;
 
-        // Phase 1: validate everything and build the full set of disk actions
-        // in memory. No writes happen until all operations succeed.
-        let mut planned: Vec<Planned> = Vec::new();
-        let mut summary_lines: Vec<String> = Vec::new();
-        for op in &ops {
-            match op {
-                PatchOp::Add { path, content } => {
-                    reject_replayed_elision_marker(content, path)?;
-                    let guard = self.ctx.guard(FileMutationAction::Write);
-                    let resolved = guard.resolve_path(path)?;
-                    if let Some(canonical) = resolved.canonical_path.as_deref() {
-                        guard.ensure_not_directory(canonical, path)?;
-                        let existing = tokio::fs::read(canonical).await?;
-                        if existing == content.as_bytes() {
-                            planned.push(Planned::Unchanged);
-                            summary_lines
-                                .push(format!("= {path} (already contained this content)"));
-                            continue;
-                        }
-                        anyhow::bail!(
-                            "apply_patch: '{path}' already exists with different content (BLAKE3: {}). \
-                             Read the file, then fill in the exact old and new lines in this patch:\n\
-                             *** Begin Patch\n*** Update File: {path}\n@@\n\
-                             -<existing line from read>\n+<replacement line>\n*** End Patch",
-                            crate::tool::digest_content(&existing).to_hex()
-                        );
-                    }
-                    let added = content.lines().count();
-                    summary_lines.push(format!("A {path} (+{added})"));
-                    let diff = build_file_diff(path.clone(), None, content);
-                    planned.push(Planned::Write {
-                        resolved,
-                        args_path: path.clone(),
-                        content: content.clone(),
-                        old_content: None,
-                        parent_dirs: ParentDirs::Create,
-                        label: 'A',
-                        diff,
-                    });
-                }
-                PatchOp::Delete { path } => {
-                    let guard = self.ctx.guard(FileMutationAction::Edit);
-                    let resolved = guard.resolve_path(path)?;
-                    let Some(canonical) = resolved.canonical_path else {
-                        anyhow::bail!("apply_patch: cannot delete '{path}': file not found.");
-                    };
-                    // Reading first is required — it proves the model has seen
-                    // what it is destroying (same rule as editing).
-                    let old_content = guard.read_existing_content(&canonical, path).await?;
-                    summary_lines.push(format!("D {path}"));
-                    let diff = build_deleted_file_diff(path.clone(), &old_content);
-                    planned.push(Planned::Remove {
-                        canonical,
-                        project_relative_path: resolved.project_relative_path,
-                        mutation_target: resolved.mutation_target,
-                        args_path: path.clone(),
-                        old_content,
-                        diff,
-                    });
-                }
-                PatchOp::Update {
-                    path,
-                    move_to,
-                    hunks,
-                } => {
-                    let guard = self.ctx.guard(FileMutationAction::Edit);
-                    let resolved = guard.resolve_path(path)?;
-                    let Some(canonical) = resolved.canonical_path.clone() else {
-                        anyhow::bail!(
-                            "apply_patch: cannot update '{path}': file not found. Use '*** Add \
-                             File: {path}' to create it."
-                        );
-                    };
-                    let old_content = guard.read_existing_content(&canonical, path).await?;
-                    let applied =
-                        apply_hunks(&old_content, hunks, path, allow_fuzzy_edit_fallback)?;
-                    let new_content = applied.content;
-                    if !applied.relaxed_matches.is_empty() {
-                        summary_lines
-                            .push(format!("~ {path} ({})", applied.relaxed_matches.join("; ")));
-                    }
+        let PatchPlan {
+            actions: planned,
+            summary: summary_lines,
+        } = self.plan_patch(&ops, allow_fuzzy_edit_fallback).await?;
 
-                    if let Some(dest) = move_to {
-                        let write_guard = self.ctx.guard(FileMutationAction::Write);
-                        let dest_resolved = write_guard.resolve_path(dest)?;
-                        if dest_resolved.canonical_path.is_some() {
-                            anyhow::bail!(
-                                "apply_patch: cannot move '{path}' to '{dest}': the destination \
-                                 already exists."
-                            );
-                        }
-                        summary_lines.push(format!("M {path} -> {dest}"));
-                        let destination_diff = build_file_diff(dest.clone(), None, &new_content);
-                        let source_diff = build_deleted_file_diff(path.clone(), &old_content);
-                        planned.push(Planned::Write {
-                            resolved: dest_resolved,
-                            args_path: dest.clone(),
-                            content: new_content,
-                            old_content: Some(old_content.clone()),
-                            parent_dirs: ParentDirs::Create,
-                            label: 'M',
-                            diff: destination_diff,
-                        });
-                        planned.push(Planned::Remove {
-                            canonical,
-                            project_relative_path: resolved.project_relative_path,
-                            mutation_target: resolved.mutation_target,
-                            args_path: path.clone(),
-                            old_content,
-                            diff: source_diff,
-                        });
-                    } else if new_content == old_content {
-                        planned.push(Planned::Unchanged);
-                        summary_lines.push(format!("= {path} (already contained this content)"));
-                    } else {
-                        let added = hunks
-                            .iter()
-                            .flat_map(|h| &h.lines)
-                            .filter(|l| matches!(l, HunkLine::Add(_)))
-                            .count();
-                        let removed = hunks
-                            .iter()
-                            .flat_map(|h| &h.lines)
-                            .filter(|l| matches!(l, HunkLine::Remove(_)))
-                            .count();
-                        summary_lines.push(format!("M {path} (+{added} -{removed})"));
-                        let diff = build_file_diff(path.clone(), Some(&old_content), &new_content);
-                        planned.push(Planned::Write {
-                            resolved,
-                            args_path: path.clone(),
-                            content: new_content,
-                            old_content: Some(old_content),
-                            parent_dirs: ParentDirs::Keep,
-                            label: 'M',
-                            diff,
-                        });
-                    }
-                }
-            }
-        }
-
-        let mut planned_effects = Vec::new();
-        for action in &planned {
-            match action {
-                Planned::Write {
-                    content,
-                    old_content,
-                    ..
-                } => {
-                    if old_content
-                        .as_deref()
-                        .is_some_and(|old| !old.is_empty() && content.is_empty())
-                    {
-                        planned_effects.push(ActionEffect::Truncate);
-                    }
-                }
-                Planned::Remove { .. } => {
-                    planned_effects.push(ActionEffect::Delete);
-                }
-                Planned::Unchanged => {}
-            }
-        }
+        let planned_effects = planned_effects(&planned);
         if planned
             .iter()
             .any(|action| action.mutation_target().is_some())
@@ -1007,88 +1173,21 @@ impl Tool for ApplyPatchTool {
         let mut rollbacks = Vec::new();
         let mut preflighted_iter = preflighted.iter();
         for action in &planned {
-            let result = match action {
-                Planned::Write {
-                    resolved,
-                    args_path,
-                    content,
-                    old_content,
-                    parent_dirs,
-                    label,
-                    diff: _,
-                } => {
-                    let Some(preflighted) = preflighted_iter.next() else {
-                        rollback(self.ctx.project_root(), &mut rollbacks).await;
-                        anyhow::bail!("apply_patch lost preflight evidence for {args_path}");
-                    };
-                    let preexisting = resolved.canonical_path.is_some();
-                    let request = FileWriteRequest::new(
-                        &resolved.path,
-                        content,
-                        if resolved.canonical_path.is_some() {
-                            WritePrecondition::Exact(old_content.as_deref().unwrap_or_default())
-                        } else {
-                            WritePrecondition::Absent
-                        },
-                        if *label == 'A' {
-                            WriteContentContext::CreateFile
-                        } else {
-                            WriteContentContext::WriteFile
-                        },
-                        *parent_dirs,
-                    )
-                    .with_workspace_lock(workspace_lock.as_deref())
-                    .with_project_relative_path(resolved.project_relative_path.as_deref())
-                    .with_read_tracking_path(resolved.canonical_path.as_deref());
-                    let write = write_guard.commit_write_content(preflighted, request).await;
-                    if write.is_ok() && preexisting {
-                        if let Some(old_content) = old_content {
-                            rollbacks.push(RollbackAction::Restore {
-                                path: resolved.path.clone(),
-                                project_relative_path: resolved.project_relative_path.clone(),
-                                content: old_content.clone(),
-                            });
-                        }
-                    } else if write.is_ok() {
-                        rollbacks.push(RollbackAction::RemoveCreated {
-                            path: resolved.path.clone(),
-                            project_relative_path: resolved.project_relative_path.clone(),
-                        });
-                    }
-                    write
-                }
-                Planned::Remove {
-                    canonical,
-                    project_relative_path,
-                    mutation_target: _,
-                    args_path,
-                    old_content,
-                    diff: _,
-                } => {
-                    let Some(preflighted) = preflighted_iter.next() else {
-                        rollback(self.ctx.project_root(), &mut rollbacks).await;
-                        anyhow::bail!("apply_patch lost preflight evidence for {args_path}");
-                    };
-                    let delete = write_guard
-                        .commit_delete_file(
-                            preflighted,
-                            workspace_lock.as_deref(),
-                            canonical,
-                            project_relative_path.as_deref(),
-                            WritePrecondition::Exact(old_content),
-                        )
-                        .await;
-                    if delete.is_ok() {
-                        rollbacks.push(RollbackAction::Restore {
-                            path: canonical.clone(),
-                            project_relative_path: project_relative_path.clone(),
-                            content: old_content.clone(),
-                        });
-                    }
-                    delete
-                }
-                Planned::Unchanged => Ok(()),
+            let Some((args_path, _diff)) = action.hook_evidence() else {
+                continue;
             };
+            let Some(preflighted) = preflighted_iter.next() else {
+                rollback(self.ctx.project_root(), &mut rollbacks).await;
+                anyhow::bail!("apply_patch lost preflight evidence for {args_path}");
+            };
+            let result = commit_planned_action(
+                &write_guard,
+                action,
+                preflighted,
+                workspace_lock.as_deref(),
+                &mut rollbacks,
+            )
+            .await;
             if let Err(error) = result {
                 rollback(self.ctx.project_root(), &mut rollbacks).await;
                 return Err(error);
@@ -1110,28 +1209,7 @@ impl Tool for ApplyPatchTool {
             .notify_memory_changes(preflighted.iter().map(|evidence| evidence.args_path))
             .await;
 
-        if let Some(diff) = structured_diff {
-            let stats = diff.stats();
-            let heading = if diff.file_count() == 1 {
-                format!("Patch applied: {}", diff.path)
-            } else {
-                "Success. Applied the patch:".to_string()
-            };
-            return Ok(ToolOutput::Edit {
-                summary: format!(
-                    "{heading}\n{}\nFiles changed: {}\nLines added: {}, Lines removed: {}",
-                    summary_lines.join("\n"),
-                    diff.file_count(),
-                    stats.added,
-                    stats.removed,
-                ),
-                diff,
-            });
-        }
-        Ok(ToolOutput::Text(format!(
-            "Success. Applied the patch:\n{}",
-            summary_lines.join("\n")
-        )))
+        Ok(patch_output(structured_diff, &summary_lines))
     }
 }
 
