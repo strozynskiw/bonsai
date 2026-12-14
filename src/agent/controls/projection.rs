@@ -181,11 +181,115 @@ impl Agent {
         controls: &HashMap<String, ContextControlState>,
         tool_schema: Option<&ToolSchemaPayload>,
     ) -> ContextProjection {
-        let mut control_messages = Vec::with_capacity(messages.len().saturating_add(1));
-        let mut control_message_item_indices = Vec::with_capacity(messages.len().saturating_add(1));
-        let mut source_message_tokens = vec![0; messages.len()];
-        let mut items = Vec::with_capacity(messages.len());
+        let mut rows = self.project_control_rows(messages, message_ids, controls);
 
+        let mut estimate = tool_schema.map(|tool_schema| {
+            let (payload_tokens, estimate) = self
+                .prompt_estimator
+                .estimate_messages_for_report_with_tool_schema_tokens(
+                    &rows.control_messages,
+                    tool_schema.report_tool_schema_tokens(),
+                );
+            for (control_index, tokens) in payload_tokens.iter().copied().enumerate() {
+                rows.add_control_tokens(control_index, tokens);
+            }
+            estimate
+        });
+        if let Some(estimate) = estimate.as_ref()
+            && estimate.tool_schema_tokens > 0
+        {
+            rows.items.push(ContextProjectionItem {
+                id: "tool-schemas".to_string(),
+                source: ContextProjectionSource::ToolSchema,
+                source_index: messages.len(),
+                role: ContextRole::ToolSchema,
+                lifecycle: ContextProjectionLifecycle::Mandatory,
+                cache_class: ContextProjectionCacheClass::StablePrefix,
+                trust_class: ContextProjectionTrustClass::TrustedInstruction,
+                selection: ContextProjectionSelection::Selected,
+                transform: ContextProjectionTransform::None,
+                tokens: estimate.tool_schema_tokens,
+            });
+        }
+
+        let (wire_messages, wire_source_indices) = if self.smol_applies_to_active_persona() {
+            self.smol_outgoing_messages_with_sources(rows.control_messages.clone())
+        } else {
+            (
+                rows.control_messages.clone(),
+                (0..rows.control_messages.len()).map(Some).collect(),
+            )
+        };
+        let wire_request_context = crate::provider::ProviderRequestContext {
+            assistant_response_ids: Some(self.wire_assistant_response_ids(
+                &wire_messages,
+                &wire_source_indices,
+                &rows,
+                message_ids,
+            )),
+            response_id: None,
+        };
+        let mut estimate_error = None;
+        let mut estimate_fingerprint = None;
+        let mut native_message_budgets = HashMap::new();
+        if let Some(tool_schema) = tool_schema {
+            let counted = self.estimate_prepared_wire(
+                &wire_messages,
+                &wire_source_indices,
+                tool_schema,
+                &wire_request_context,
+                &mut rows,
+                &mut estimate_fingerprint,
+                &mut native_message_budgets,
+            );
+            estimate = Some(counted.unwrap_or_else(|error| {
+                estimate_error = Some(error.to_string());
+                let mut unavailable = PromptEstimate::heuristic(
+                    self.budget.context_budget_tokens,
+                    tool_schema.report_tool_schema_tokens(),
+                    TokenCounterKind::Heuristic,
+                );
+                unavailable.native_cost_unknown = true;
+                unavailable
+            }));
+        }
+        let ProjectionRows {
+            mut items,
+            control_messages,
+            source_message_tokens,
+            ..
+        } = rows;
+        if self.smol_applies_to_active_persona() {
+            mark_smol_transforms(&mut items, &control_messages, &wire_messages);
+        }
+
+        ContextProjection {
+            control_messages,
+            wire_messages,
+            wire_request_context,
+            source_message_tokens,
+            estimate,
+            estimate_error,
+            estimate_fingerprint,
+            native_message_budgets,
+            items,
+        }
+    }
+
+    /// One projection item per stored message (plus the live terminal tail),
+    /// and the control-selected messages that survive drops and stubbing.
+    fn project_control_rows(
+        &self,
+        messages: &[ChatCompletionRequestMessage],
+        message_ids: &[String],
+        controls: &HashMap<String, ContextControlState>,
+    ) -> ProjectionRows {
+        let mut rows = ProjectionRows {
+            items: Vec::with_capacity(messages.len()),
+            control_messages: Vec::with_capacity(messages.len().saturating_add(1)),
+            control_item_indices: Vec::with_capacity(messages.len().saturating_add(1)),
+            source_message_tokens: vec![0; messages.len()],
+        };
         for (index, message) in messages.iter().enumerate() {
             let message_id = message_ids
                 .get(index)
@@ -206,246 +310,232 @@ impl Agent {
                 Some(&message_id),
                 |state| state.drop_next_turn,
             );
-            let volatile_superseded = is_volatile_terminal_message(message);
-            let mut transform = ContextProjectionTransform::None;
-            let selected_message = if volatile_superseded {
-                transform = ContextProjectionTransform::VolatileReplaced;
-                None
+            let (selection, transform, selected_message) = if is_volatile_terminal_message(message)
+            {
+                (
+                    ContextProjectionSelection::VolatileSuperseded,
+                    ContextProjectionTransform::VolatileReplaced,
+                    None,
+                )
             } else if dropped {
-                None
+                (
+                    ContextProjectionSelection::UserDropped,
+                    ContextProjectionTransform::None,
+                    None,
+                )
             } else if let Some(stubbed) = self.stubbed_message_with_controls(message, controls) {
-                transform = ContextProjectionTransform::ControlStubbed;
-                Some(stubbed)
+                (
+                    ContextProjectionSelection::Selected,
+                    ContextProjectionTransform::ControlStubbed,
+                    Some(stubbed),
+                )
             } else {
-                Some(message.clone())
+                (
+                    ContextProjectionSelection::Selected,
+                    ContextProjectionTransform::None,
+                    Some(message.clone()),
+                )
             };
-            let selection = if volatile_superseded {
-                ContextProjectionSelection::VolatileSuperseded
-            } else if dropped {
-                ContextProjectionSelection::UserDropped
-            } else {
-                ContextProjectionSelection::Selected
-            };
-            let item_index = items.len();
-            if let Some(selected_message) = selected_message {
-                control_message_item_indices.push(item_index);
-                control_messages.push(selected_message);
-            }
-            items.push(ContextProjectionItem {
-                id: message_id,
-                source: ContextProjectionSource::Message(index),
-                source_index: index,
-                role,
-                lifecycle: projection_lifecycle(index, role, pinned),
-                cache_class: projection_cache_class(index, role),
-                trust_class: projection_trust_class(message, role),
-                selection,
-                transform,
-                tokens: 0,
-            });
+            rows.push(
+                ContextProjectionItem {
+                    id: message_id,
+                    source: ContextProjectionSource::Message(index),
+                    source_index: index,
+                    role,
+                    lifecycle: projection_lifecycle(index, role, pinned),
+                    cache_class: projection_cache_class(index, role),
+                    trust_class: projection_trust_class(message, role),
+                    selection,
+                    transform,
+                    tokens: 0,
+                },
+                selected_message,
+            );
         }
 
         if let Some(message) = self.volatile_terminal_context_message() {
             let (role, _text) = describe_message_full(&message);
-            let item_index = items.len();
-            control_message_item_indices.push(item_index);
-            control_messages.push(message);
-            items.push(ContextProjectionItem {
-                id: "terminal-live".to_string(),
-                source: ContextProjectionSource::VolatileTerminal,
-                source_index: messages.len(),
-                role,
-                lifecycle: ContextProjectionLifecycle::Recent,
-                cache_class: ContextProjectionCacheClass::VolatileTail,
-                trust_class: ContextProjectionTrustClass::UntrustedData,
-                selection: ContextProjectionSelection::Selected,
-                transform: ContextProjectionTransform::None,
-                tokens: 0,
-            });
+            rows.push(
+                ContextProjectionItem {
+                    id: "terminal-live".to_string(),
+                    source: ContextProjectionSource::VolatileTerminal,
+                    source_index: messages.len(),
+                    role,
+                    lifecycle: ContextProjectionLifecycle::Recent,
+                    cache_class: ContextProjectionCacheClass::VolatileTail,
+                    trust_class: ContextProjectionTrustClass::UntrustedData,
+                    selection: ContextProjectionSelection::Selected,
+                    transform: ContextProjectionTransform::None,
+                    tokens: 0,
+                },
+                Some(message),
+            );
         }
+        rows
+    }
 
-        let mut estimate = tool_schema.map(|tool_schema| {
-            let (payload_tokens, estimate) = self
-                .prompt_estimator
-                .estimate_messages_for_report_with_tool_schema_tokens(
-                    &control_messages,
-                    tool_schema.report_tool_schema_tokens(),
-                );
-            for (token_index, item_index) in
-                control_message_item_indices.iter().copied().enumerate()
-            {
-                let tokens = payload_tokens.get(token_index).copied().unwrap_or(0);
-                if let Some(item) = items.get_mut(item_index) {
-                    item.tokens = tokens;
-                    if let Some(source_index) = item.source.message_index()
-                        && let Some(source_tokens) = source_message_tokens.get_mut(source_index)
-                    {
-                        *source_tokens = tokens;
-                    }
-                }
-            }
-            estimate
-        });
-        if let Some(estimate) = estimate.as_ref()
-            && estimate.tool_schema_tokens > 0
-        {
-            items.push(ContextProjectionItem {
-                id: "tool-schemas".to_string(),
-                source: ContextProjectionSource::ToolSchema,
-                source_index: messages.len(),
-                role: ContextRole::ToolSchema,
-                lifecycle: ContextProjectionLifecycle::Mandatory,
-                cache_class: ContextProjectionCacheClass::StablePrefix,
-                trust_class: ContextProjectionTrustClass::TrustedInstruction,
-                selection: ContextProjectionSelection::Selected,
-                transform: ContextProjectionTransform::None,
-                tokens: estimate.tool_schema_tokens,
-            });
-        }
-
-        let (wire_messages, wire_source_indices) = if self.smol_applies_to_active_persona() {
-            self.smol_outgoing_messages_with_sources(control_messages.clone())
-        } else {
-            (
-                control_messages.clone(),
-                (0..control_messages.len()).map(Some).collect(),
-            )
-        };
-        let assistant_response_ids = wire_messages
+    /// The native response id to replay for each assistant row on the wire,
+    /// when that row is an untransformed stored message bound to one.
+    fn wire_assistant_response_ids(
+        &self,
+        wire_messages: &[ChatCompletionRequestMessage],
+        wire_source_indices: &[Option<usize>],
+        rows: &ProjectionRows,
+        message_ids: &[String],
+    ) -> Vec<Option<crate::provider::ResponseId>> {
+        wire_messages
             .iter()
             .zip(wire_source_indices.iter().copied())
-            .filter_map(|(message, source_index)| {
-                if !matches!(message, ChatCompletionRequestMessage::Assistant(_)) {
-                    return None;
-                }
-                let id = source_index
-                    .and_then(|index| control_message_item_indices.get(index))
-                    .and_then(|&index| items.get(index))
+            .filter(|(message, _)| matches!(message, ChatCompletionRequestMessage::Assistant(_)))
+            .map(|(_, source_index)| {
+                source_index
+                    .and_then(|index| rows.control_item_indices.get(index))
+                    .and_then(|&index| rows.items.get(index))
                     .filter(|item| item.transform == ContextProjectionTransform::None)
                     .and_then(|item| item.source.message_index())
                     .and_then(|index| message_ids.get(index))
                     .and_then(|id| self.native_response_bindings.get(id))
-                    .cloned();
-                Some(id)
+                    .cloned()
             })
-            .collect();
-        let wire_request_context = crate::provider::ProviderRequestContext {
-            assistant_response_ids: Some(assistant_response_ids),
-            response_id: None,
-        };
-        let mut estimate_error = None;
-        let mut estimate_fingerprint = None;
-        let mut native_message_budgets = HashMap::new();
-        if let Some(tool_schema) = tool_schema {
-            let options = self
-                .verification_reasoning_for_request()
-                .map(crate::provider::ProviderRequestOptions::with_reasoning)
-                .unwrap_or_default();
-            let prepared = self.provider.prepare_request_for_estimation(
-                &wire_messages,
-                tool_schema.tools(),
-                options,
-                &wire_request_context,
-            );
-            match prepared.and_then(|prepared| {
-                estimate_fingerprint = Some(prepared.estimate_fingerprint().map_err(|error| {
-                    crate::provider::ProviderFailure::configuration(format!(
-                        "Failed to identify prepared prompt: {error}"
-                    ))
-                })?);
-                let counted = self
-                    .prompt_estimator
-                    .estimate_prepared_for_report(
-                        &prepared,
-                        tool_schema.report_tool_schema_tokens(),
-                        self.budget.context_budget_tokens,
-                    )
-                    .map_err(|error| {
-                        crate::provider::ProviderFailure::configuration(format!("{error:#}"))
-                    })?;
-                let native_by_slot = prepared
-                    .native_budget
-                    .iter()
-                    .map(|native| (native.assistant_slot, native))
-                    .collect::<HashMap<_, _>>();
-                // SMOL can remove old assistant rows; use its source sidecar,
-                // rather than the ordinal of untransformed control rows.
-                let mut assistant_slot = 0usize;
-                for (message, source) in wire_messages.iter().zip(wire_source_indices) {
-                    if !matches!(message, ChatCompletionRequestMessage::Assistant(_)) {
-                        continue;
-                    }
-                    if let Some(native) = native_by_slot.get(&assistant_slot)
-                        && let Some(item_index) = source
-                            .and_then(|source| control_message_item_indices.get(source))
-                            .copied()
-                    {
-                        let allowance = if native.opaque {
-                            native
-                                .opaque_allowance_tokens
-                                .map(|tokens| {
-                                    usize::try_from(tokens)
-                                        .unwrap_or(self.budget.context_budget_tokens)
-                                        .min(self.budget.context_budget_tokens)
-                                })
-                                .unwrap_or(self.budget.context_budget_tokens)
-                        } else {
-                            0
-                        };
-                        let text_tokens = if native.reasoning_text.is_empty() {
-                            0
-                        } else {
-                            self.prompt_estimator
-                                .estimate_text_for_report(&native.reasoning_text)
-                        };
-                        let extra = text_tokens.saturating_add(allowance);
-                        items[item_index].tokens = items[item_index].tokens.saturating_add(extra);
-                        if let Some(index) = items[item_index].source.message_index() {
-                            source_message_tokens[index] =
-                                source_message_tokens[index].saturating_add(extra);
-                            native_message_budgets.insert(
-                                index,
-                                crate::context_view::NativeMessageBudget {
-                                    reasoning_tokens: text_tokens,
-                                    opaque_reserve_tokens: allowance,
-                                    opaque_cost_unknown: native.opaque
-                                        && native.opaque_allowance_tokens.is_none(),
-                                },
-                            );
-                        }
-                    }
-                    assistant_slot += 1;
-                }
-                Ok(counted)
-            }) {
-                Ok(counted) => estimate = Some(counted),
-                Err(error) => {
-                    estimate_error = Some(error.to_string());
-                    let mut unavailable = PromptEstimate::heuristic(
-                        self.budget.context_budget_tokens,
-                        tool_schema.report_tool_schema_tokens(),
-                        TokenCounterKind::Heuristic,
-                    );
-                    unavailable.native_cost_unknown = true;
-                    estimate = Some(unavailable);
-                }
+            .collect()
+    }
+
+    /// Count the provider-prepared wire request, and charge each replayed
+    /// assistant row its native reasoning text and opaque reserve. The
+    /// fingerprint is recorded as soon as the request is identified, even if
+    /// counting then fails.
+    #[allow(clippy::too_many_arguments)]
+    fn estimate_prepared_wire(
+        &self,
+        wire_messages: &[ChatCompletionRequestMessage],
+        wire_source_indices: &[Option<usize>],
+        tool_schema: &ToolSchemaPayload,
+        wire_request_context: &crate::provider::ProviderRequestContext,
+        rows: &mut ProjectionRows,
+        estimate_fingerprint: &mut Option<blake3::Hash>,
+        native_message_budgets: &mut HashMap<usize, crate::context_view::NativeMessageBudget>,
+    ) -> std::result::Result<PromptEstimate, crate::provider::ProviderFailure> {
+        let options = self
+            .verification_reasoning_for_request()
+            .map(crate::provider::ProviderRequestOptions::with_reasoning)
+            .unwrap_or_default();
+        let prepared = self.provider.prepare_request_for_estimation(
+            wire_messages,
+            tool_schema.tools(),
+            options,
+            wire_request_context,
+        )?;
+        *estimate_fingerprint = Some(prepared.estimate_fingerprint().map_err(|error| {
+            crate::provider::ProviderFailure::configuration(format!(
+                "Failed to identify prepared prompt: {error}"
+            ))
+        })?);
+        let counted = self
+            .prompt_estimator
+            .estimate_prepared_for_report(
+                &prepared,
+                tool_schema.report_tool_schema_tokens(),
+                self.budget.context_budget_tokens,
+            )
+            .map_err(|error| {
+                crate::provider::ProviderFailure::configuration(format!("{error:#}"))
+            })?;
+        let native_by_slot = prepared
+            .native_budget
+            .iter()
+            .map(|native| (native.assistant_slot, native))
+            .collect::<HashMap<_, _>>();
+        // SMOL can remove old assistant rows; use its source sidecar, rather
+        // than the ordinal of untransformed control rows.
+        let assistant_sources = wire_messages
+            .iter()
+            .zip(wire_source_indices.iter().copied())
+            .filter(|(message, _)| matches!(message, ChatCompletionRequestMessage::Assistant(_)))
+            .map(|(_, source)| source);
+        for (assistant_slot, source) in assistant_sources.enumerate() {
+            let (Some(native), Some(control_index)) = (native_by_slot.get(&assistant_slot), source)
+            else {
+                continue;
+            };
+            let budget = self.native_message_budget(native);
+            let extra = budget
+                .reasoning_tokens
+                .saturating_add(budget.opaque_reserve_tokens);
+            if let Some(source_index) = rows.add_control_tokens(control_index, extra) {
+                native_message_budgets.insert(source_index, budget);
             }
         }
-        if self.smol_applies_to_active_persona() {
-            mark_smol_transforms(&mut items, &control_messages, &wire_messages);
-        }
+        Ok(counted)
+    }
 
-        ContextProjection {
-            control_messages,
-            wire_messages,
-            wire_request_context,
-            source_message_tokens,
-            estimate,
-            estimate_error,
-            estimate_fingerprint,
-            native_message_budgets,
-            items,
+    /// The context a replayed assistant row's native reasoning costs: its
+    /// reasoning text, plus a capped reserve for opaque (encrypted) content.
+    fn native_message_budget(
+        &self,
+        native: &crate::provider::NativeBudgetAttribution,
+    ) -> crate::context_view::NativeMessageBudget {
+        let context_budget = self.budget.context_budget_tokens;
+        let opaque_reserve_tokens = if native.opaque {
+            native
+                .opaque_allowance_tokens
+                .map(|tokens| {
+                    usize::try_from(tokens)
+                        .unwrap_or(context_budget)
+                        .min(context_budget)
+                })
+                .unwrap_or(context_budget)
+        } else {
+            0
+        };
+        let reasoning_tokens = if native.reasoning_text.is_empty() {
+            0
+        } else {
+            self.prompt_estimator
+                .estimate_text_for_report(&native.reasoning_text)
+        };
+        crate::context_view::NativeMessageBudget {
+            reasoning_tokens,
+            opaque_reserve_tokens,
+            opaque_cost_unknown: native.opaque && native.opaque_allowance_tokens.is_none(),
         }
+    }
+}
+
+/// The projection items under construction, the control-selected messages,
+/// and the token totals charged back to each stored message.
+struct ProjectionRows {
+    items: Vec<ContextProjectionItem>,
+    control_messages: Vec<ChatCompletionRequestMessage>,
+    /// The item index of each control message.
+    control_item_indices: Vec<usize>,
+    source_message_tokens: Vec<usize>,
+}
+
+impl ProjectionRows {
+    fn push(
+        &mut self,
+        item: ContextProjectionItem,
+        selected: Option<ChatCompletionRequestMessage>,
+    ) {
+        if let Some(message) = selected {
+            self.control_item_indices.push(self.items.len());
+            self.control_messages.push(message);
+        }
+        self.items.push(item);
+    }
+
+    /// Charge `tokens` to the item behind control message `control_index` and
+    /// to its stored message, returning that message's index.
+    fn add_control_tokens(&mut self, control_index: usize, tokens: usize) -> Option<usize> {
+        let item = self
+            .control_item_indices
+            .get(control_index)
+            .and_then(|&index| self.items.get_mut(index))?;
+        item.tokens = item.tokens.saturating_add(tokens);
+        let source_index = item.source.message_index()?;
+        let source_tokens = self.source_message_tokens.get_mut(source_index)?;
+        *source_tokens = source_tokens.saturating_add(tokens);
+        Some(source_index)
     }
 }
 
