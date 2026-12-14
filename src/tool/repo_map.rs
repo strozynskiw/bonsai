@@ -48,6 +48,30 @@ struct FileOutline {
 }
 
 fn build_with_budget(root: &Path, char_budget: usize) -> String {
+    let (mut outlines, hit_scan_cap) = collect_outlines(root);
+    if outlines.is_empty() {
+        return String::new();
+    }
+
+    // Rank by score, ties broken by path so the order is total and stable.
+    outlines.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.relative.cmp(&b.relative))
+    });
+    let mut chosen = choose_within_budget(&outlines, char_budget);
+    let omitted = outlines.len() - chosen.len();
+
+    // Re-sort the chosen set by path so the map reads top-down and stays
+    // byte-stable regardless of ranking ties.
+    chosen.sort_by(|a, b| a.relative.cmp(&b.relative));
+    render_map(&chosen, omitted, hit_scan_cap)
+}
+
+/// Outlines every source file with significant symbols, scanning at most
+/// `MAX_FILES_SCANNED` files in path order. The flag reports whether the scan
+/// cap cut the walk short.
+fn collect_outlines(root: &Path) -> (Vec<FileOutline>, bool) {
     let respect_gitignore = search::respect_gitignore("BONSAI_REPO_MAP_RESPECT_GITIGNORE");
     let gitignore = if respect_gitignore {
         search::build_gitignore(root, root)
@@ -93,24 +117,16 @@ fn build_with_budget(root: &Path, char_budget: usize) -> String {
             symbols,
         });
     }
+    (outlines, hit_scan_cap)
+}
 
-    if outlines.is_empty() {
-        return String::new();
-    }
-
-    // Rank by score, ties broken by path so the order is total and stable.
-    outlines.sort_by(|a, b| {
-        b.score
-            .cmp(&a.score)
-            .then_with(|| a.relative.cmp(&b.relative))
-    });
-
-    // Greedily take the highest-ranked files until the budget is spent; every
-    // per-file block is bounded by PER_FILE_SYMBOL_CAP, so the first file always
-    // fits and the map is never empty when symbols exist.
+/// Greedily takes the highest-ranked files until the budget is spent; every
+/// per-file block is bounded by PER_FILE_SYMBOL_CAP, so the first file always
+/// fits and the map is never empty when symbols exist.
+fn choose_within_budget(ranked: &[FileOutline], char_budget: usize) -> Vec<&FileOutline> {
     let mut chosen: Vec<&FileOutline> = Vec::new();
     let mut used = 0usize;
-    for outline in &outlines {
+    for outline in ranked {
         let block_len = render_file(outline).len();
         if !chosen.is_empty() && used + block_len > char_budget {
             break;
@@ -118,12 +134,12 @@ fn build_with_budget(root: &Path, char_budget: usize) -> String {
         used += block_len;
         chosen.push(outline);
     }
-    let omitted = outlines.len() - chosen.len();
+    chosen
+}
 
-    // Re-sort the chosen set by path so the map reads top-down and stays
-    // byte-stable regardless of ranking ties.
-    chosen.sort_by(|a, b| a.relative.cmp(&b.relative));
-
+/// Renders the map heading, the chosen file blocks, and a note on what was
+/// left out.
+fn render_map(chosen: &[&FileOutline], omitted: usize, hit_scan_cap: bool) -> String {
     let mut out = String::new();
     out.push_str(HEADING);
     out.push('\n');
@@ -131,7 +147,7 @@ fn build_with_budget(root: &Path, char_budget: usize) -> String {
         "Key symbols per file (ranked, truncated to a token budget). \
          Use `grep` to locate a symbol and `read` for a file's full structure.\n\n",
     );
-    for outline in &chosen {
+    for outline in chosen {
         out.push_str(&render_file(outline));
     }
     if omitted > 0 || hit_scan_cap {
@@ -224,6 +240,33 @@ fn entrypoint_bonus(relative: &str) -> i64 {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    fn outline(relative: &str) -> FileOutline {
+        FileOutline {
+            relative: relative.to_string(),
+            score: 0,
+            symbols: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn choose_within_budget_always_keeps_the_first_file() {
+        let ranked = [outline("a.rs"), outline("b.rs"), outline("c.rs")];
+        let block = render_file(&ranked[0]).len();
+        assert_eq!(choose_within_budget(&ranked, 0).len(), 1);
+        assert_eq!(choose_within_budget(&ranked, block * 2).len(), 2);
+        assert_eq!(choose_within_budget(&ranked, usize::MAX).len(), 3);
+    }
+
+    #[test]
+    fn render_map_notes_omitted_files_and_the_scan_cap() {
+        let shown = outline("a.rs");
+        let map = render_map(&[&shown], 1, false);
+        assert!(map.ends_with("(+1 more file not shown — use glob/grep to explore.)"));
+        let capped = render_map(&[&shown], 2, true);
+        assert!(capped.contains(&format!("scan capped at {MAX_FILES_SCANNED} files; 2+")));
+        assert!(!render_map(&[&shown], 0, false).contains("not shown"));
+    }
 
     /// Minimal on-disk project fixture: `build_repo_map` only reads files, so a
     /// bare temp dir (no tokio runtime, no interaction service) is enough.
