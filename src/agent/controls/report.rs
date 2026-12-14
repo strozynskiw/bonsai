@@ -3,6 +3,7 @@
 //! and usage reconciliation.
 
 use super::*;
+use crate::agent::controls::projection::ContextProjection;
 
 impl Agent {
     /// Snapshot the context window for the `/ctx` view: one entry per message
@@ -115,17 +116,11 @@ impl Agent {
             )
         });
         let row_metadata = ContextTokenMetadata::from_estimate(&report_estimate);
-        let mut estimate = report_estimate.clone();
-        if mode == self.mode
+        let reuses_last_request = mode == self.mode
             && messages.len() == self.messages.len()
-            && pending_messages.is_empty()
-            && projection.estimate_error().is_none()
-            && projection.estimate_fingerprint().is_some()
-            && projection.estimate_fingerprint() == self.caches.last_prompt_estimate_fingerprint
-            && let Some(last_estimate) = &self.caches.last_prompt_estimate
-        {
-            estimate = last_estimate.clone();
-        }
+            && pending_messages.is_empty();
+        let estimate =
+            self.reported_prompt_estimate(&projection, &report_estimate, reuses_last_request);
         let pending_by_index = pending_messages
             .iter()
             .map(|message| (message.index, message))
@@ -136,33 +131,15 @@ impl Agent {
             .map(|(id, messages)| (id.clone(), messages.len()))
             .collect::<HashMap<_, _>>();
         let message_inclusions = projection.message_inclusions();
-        let mut entries = messages
-            .iter()
-            .zip(message_tokens.iter().copied())
-            .map(|(message, tokens)| {
-                let (role, text) = describe_message(message);
-                ContextEntry { role, tokens, text }
-            })
-            .collect::<Vec<_>>();
-        if let Some(message) = volatile_terminal_message.as_ref() {
-            let (role, text) = describe_message(message);
-            entries.push(ContextEntry {
-                role,
-                tokens: volatile_terminal_tokens,
-                text,
-            });
-        }
-        if estimate.tool_schema_tokens > 0 {
-            entries.push(ContextEntry {
-                role: ContextRole::ToolSchema,
-                tokens: estimate.tool_schema_tokens,
-                text: format!(
-                    "{} active tool definitions: {}",
-                    tool_schema.names().len(),
-                    tool_schema.names().join(", ")
-                ),
-            });
-        }
+        let entries = context_entries(
+            messages,
+            &message_tokens,
+            volatile_terminal_message
+                .as_ref()
+                .map(|message| (message, volatile_terminal_tokens)),
+            estimate.tool_schema_tokens,
+            &tool_schema,
+        );
         let mut ledger = context_ledger_for_messages(ContextLedgerBuildInput {
             messages,
             message_ids: &message_ids,
@@ -204,11 +181,6 @@ impl Agent {
                 ContextTokenMetadata::from_estimate(&report_estimate),
             ));
         }
-        let payload_preview = self
-            .caches
-            .last_perf_report
-            .as_ref()
-            .and_then(|report| report.prompt.request_preview.clone());
         let (cacheable_prefix_tokens, volatile_tail_tokens) = prompt_cache_token_totals(
             messages,
             &message_tokens,
@@ -219,6 +191,50 @@ impl Agent {
             estimate.tool_schema_tokens,
         );
         let volatile_tail_tokens = volatile_tail_tokens.saturating_add(volatile_terminal_tokens);
+        self.assemble_context_report(
+            entries,
+            ledger,
+            &estimate,
+            cacheable_prefix_tokens,
+            volatile_tail_tokens,
+        )
+    }
+
+    /// The `/ctx` estimate is the projection's own unless this report covers
+    /// exactly the last sent request, whose recorded estimate is then reused
+    /// so the view agrees with what the provider was told.
+    fn reported_prompt_estimate(
+        &self,
+        projection: &ContextProjection,
+        report_estimate: &PromptEstimate,
+        reuses_last_request: bool,
+    ) -> PromptEstimate {
+        if reuses_last_request
+            && projection.estimate_error().is_none()
+            && projection.estimate_fingerprint().is_some()
+            && projection.estimate_fingerprint() == self.caches.last_prompt_estimate_fingerprint
+            && let Some(last_estimate) = &self.caches.last_prompt_estimate
+        {
+            return last_estimate.clone();
+        }
+        report_estimate.clone()
+    }
+
+    /// Wrap the computed rows with the session's usage, cost and control
+    /// state.
+    fn assemble_context_report(
+        &self,
+        entries: Vec<ContextEntry>,
+        ledger: Vec<ContextNode>,
+        estimate: &PromptEstimate,
+        cacheable_prefix_tokens: usize,
+        volatile_tail_tokens: usize,
+    ) -> ContextReport {
+        let payload_preview = self
+            .caches
+            .last_perf_report
+            .as_ref()
+            .and_then(|report| report.prompt.request_preview.clone());
         ContextReport {
             budget_tokens: self.budget.context_budget_tokens,
             entries,
@@ -324,4 +340,39 @@ fn append_volatile_terminal_ledger_node(
             vec![node],
         ),
     );
+}
+
+/// One `/ctx` entry per projected message, then the volatile terminal frame
+/// and the tool-schema row when they carry tokens.
+fn context_entries(
+    messages: &[ChatCompletionRequestMessage],
+    message_tokens: &[usize],
+    volatile_terminal: Option<(&ChatCompletionRequestMessage, usize)>,
+    tool_schema_tokens: usize,
+    tool_schema: &ToolSchemaPayload,
+) -> Vec<ContextEntry> {
+    let mut entries = messages
+        .iter()
+        .zip(message_tokens.iter().copied())
+        .map(|(message, tokens)| {
+            let (role, text) = describe_message(message);
+            ContextEntry { role, tokens, text }
+        })
+        .collect::<Vec<_>>();
+    if let Some((message, tokens)) = volatile_terminal {
+        let (role, text) = describe_message(message);
+        entries.push(ContextEntry { role, tokens, text });
+    }
+    if tool_schema_tokens > 0 {
+        entries.push(ContextEntry {
+            role: ContextRole::ToolSchema,
+            tokens: tool_schema_tokens,
+            text: format!(
+                "{} active tool definitions: {}",
+                tool_schema.names().len(),
+                tool_schema.names().join(", ")
+            ),
+        });
+    }
+    entries
 }
