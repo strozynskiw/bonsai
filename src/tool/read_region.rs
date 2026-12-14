@@ -311,65 +311,22 @@ async fn read_file_region(
         .end_line
         .min(region.start_line.saturating_add(MAX_REGION_LINES - 1));
 
-    let mut text = String::new();
-    if let Some(symbol) = symbol {
-        let _ = writeln!(
-            text,
-            "[Symbol: {} {} lines {}-{}]",
-            symbol.kind.label(),
-            symbol.name,
-            symbol.line,
-            symbol.end_line
-        );
-    } else {
-        let _ = writeln!(
-            text,
-            "[Region: {display_path} lines {}-{}]",
-            region.start_line, region.end_line
-        );
-    }
-
-    let file = fs::File::open(canonical_path)
-        .await
-        .with_context(|| format!("Failed to read file: {display_path}"))?;
-    let mut reader = BufReader::new(file);
-    let mut line = String::new();
-    let mut line_no = 0usize;
-    let mut reached_eof = false;
-    let mut visible_end_line = None;
-    let mut line_truncated = false;
-    let mut digest_bytes = (region.start_line == 1).then(Vec::new);
-
-    while line_no < requested_end {
-        line.clear();
-        let bytes_read = read_region_line(&mut reader, &mut line, display_path).await?;
-        if bytes_read == 0 {
-            reached_eof = true;
-            break;
-        }
-        line_no = line_no.saturating_add(1);
-        push_digest_bytes(&mut digest_bytes, line.as_bytes());
-        if line_no < region.start_line {
-            continue;
-        }
-
-        let displayed = truncate_line(trim_line_ending(&line), LARGE_LINE_CHARS);
-        if matches!(&displayed, std::borrow::Cow::Owned(_)) {
-            line_truncated = true;
-        }
-        let _ = writeln!(text, "{}: {}", line_no, displayed);
-        visible_end_line = Some(line_no);
-    }
-
-    if !reached_eof && !requested_was_line_capped {
-        line.clear();
-        let bytes_read = read_region_line(&mut reader, &mut line, display_path).await?;
-        if bytes_read == 0 {
-            reached_eof = true;
-        } else {
-            digest_bytes = None;
-        }
-    }
+    let mut text = region_header(display_path, &region, symbol);
+    let RegionScan {
+        line_no,
+        reached_eof,
+        mut visible_end_line,
+        line_truncated,
+        digest_bytes,
+    } = scan_region(
+        canonical_path,
+        display_path,
+        &region,
+        requested_end,
+        requested_was_line_capped,
+        &mut text,
+    )
+    .await?;
 
     let total_lines = reached_eof.then_some(line_no);
     if region.start_line > line_no
@@ -448,6 +405,100 @@ async fn read_file_region(
     );
 
     Ok(ToolOutput::Read { text, evidence })
+}
+
+/// The first line of a region read: the symbol it shows, or the raw range.
+fn region_header(display_path: &str, region: &Region, symbol: Option<&Symbol>) -> String {
+    let mut text = String::new();
+    if let Some(symbol) = symbol {
+        let _ = writeln!(
+            text,
+            "[Symbol: {} {} lines {}-{}]",
+            symbol.kind.label(),
+            symbol.name,
+            symbol.line,
+            symbol.end_line
+        );
+    } else {
+        let _ = writeln!(
+            text,
+            "[Region: {display_path} lines {}-{}]",
+            region.start_line, region.end_line
+        );
+    }
+    text
+}
+
+/// What streaming a region found: how far the file was read, whether it hit
+/// EOF, the last line shown, whether any line was shortened, and (for reads
+/// from line 1 that reached EOF) the bytes to digest.
+struct RegionScan {
+    line_no: usize,
+    reached_eof: bool,
+    visible_end_line: Option<usize>,
+    line_truncated: bool,
+    digest_bytes: Option<Vec<u8>>,
+}
+
+/// Stream the file up to `requested_end`, appending the numbered lines of the
+/// region to `text`. When the range was not capped, peek one more line so EOF
+/// is known exactly.
+async fn scan_region(
+    canonical_path: &Path,
+    display_path: &str,
+    region: &Region,
+    requested_end: usize,
+    requested_was_line_capped: bool,
+    text: &mut String,
+) -> Result<RegionScan> {
+    let file = fs::File::open(canonical_path)
+        .await
+        .with_context(|| format!("Failed to read file: {display_path}"))?;
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    let mut line_no = 0usize;
+    let mut reached_eof = false;
+    let mut visible_end_line = None;
+    let mut line_truncated = false;
+    let mut digest_bytes = (region.start_line == 1).then(Vec::new);
+
+    while line_no < requested_end {
+        line.clear();
+        let bytes_read = read_region_line(&mut reader, &mut line, display_path).await?;
+        if bytes_read == 0 {
+            reached_eof = true;
+            break;
+        }
+        line_no = line_no.saturating_add(1);
+        push_digest_bytes(&mut digest_bytes, line.as_bytes());
+        if line_no < region.start_line {
+            continue;
+        }
+
+        let displayed = truncate_line(trim_line_ending(&line), LARGE_LINE_CHARS);
+        if matches!(&displayed, std::borrow::Cow::Owned(_)) {
+            line_truncated = true;
+        }
+        let _ = writeln!(text, "{}: {}", line_no, displayed);
+        visible_end_line = Some(line_no);
+    }
+
+    if !reached_eof && !requested_was_line_capped {
+        line.clear();
+        let bytes_read = read_region_line(&mut reader, &mut line, display_path).await?;
+        if bytes_read == 0 {
+            reached_eof = true;
+        } else {
+            digest_bytes = None;
+        }
+    }
+    Ok(RegionScan {
+        line_no,
+        reached_eof,
+        visible_end_line,
+        line_truncated,
+        digest_bytes,
+    })
 }
 
 async fn read_region_line(
