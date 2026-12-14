@@ -716,86 +716,7 @@ fn apply_region(
     }
     let occurrences = content.matches(old_string).count();
     if occurrences == 0 {
-        // Indentation/trailing-whitespace drifted but the block is structurally
-        // intact (same line count, each line trimmed-equal): auto-apply the
-        // UNIQUE match, re-anchored to the file's indentation, instead of
-        // bouncing the model through a re-read. This is the standard fuzzy-apply
-        // behavior; the unique-match gate means it never edits an unintended
-        // region, and it deliberately does
-        // NOT fire for the newline-collapsed one-line shorthand handled below
-        // (collapsing lines back would corrupt structure — that keeps its
-        // verbatim-text hint so the model retries with real newlines).
-        if let Some(applied) =
-            edit_recovery::line_trimmed_reindented_apply(content, old_string, new_string)
-        {
-            return Ok(applied);
-        }
-        // Whitespace-flattened old_string (newlines collapsed to spaces —
-        // the one-line shorthand form does this) still identifies its region
-        // unambiguously by token sequence. Hand back the verbatim on-disk text
-        // so the retry can match exactly, instead of a fuzzy guess.
-        let spans = edit_recovery::whitespace_insensitive_spans(content, old_string);
-        if let [(start, end)] = spans.as_slice() {
-            // Expand to whole lines so the echoed text carries the true leading
-            // indentation — it stays a literal substring of the file, so the
-            // model can use it as old_string verbatim.
-            let line_start = content[..*start].rfind('\n').map(|i| i + 1).unwrap_or(0);
-            let line_end = content[*end..]
-                .find('\n')
-                .map(|i| *end + i)
-                .unwrap_or(content.len());
-            let verbatim = &content[line_start..line_end];
-            let line = edit_recovery::line_of_byte(content, line_start);
-            let shown = match verbatim.char_indices().nth(2_400) {
-                Some((byte_idx, _)) => format!("{}…", &verbatim[..byte_idx]),
-                None => verbatim.to_string(),
-            };
-            anyhow::bail!(
-                "old_string not found in file '{args_path}' — but it matches the region at line \
-                 {line} once all whitespace is ignored. Your old_string has newlines/indentation \
-                 collapsed (the one-line \"OLD -> NEW\" shorthand does this). Retry with the exact \
-                 on-disk text as old_string, preserving every newline and space:\n\n{shown}"
-            );
-        }
-        if spans.len() > 1 {
-            let lines = spans
-                .iter()
-                .map(|(start, _)| edit_recovery::line_of_byte(content, *start).to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            anyhow::bail!(
-                "old_string not found in file '{args_path}' — ignoring whitespace it matches {} \
-                 regions (lines {lines}). Your old_string has newlines collapsed; retry with the \
-                 exact on-disk text of the one region you mean, preserving every newline and space.",
-                spans.len()
-            );
-        }
-        let mut msg = format!("old_string not found in file '{args_path}'.");
-        // Already-applied guard: no `old_string`, but the file already contains
-        // your `new_string` (or, for a deletion, the target text is simply
-        // gone) — the change looks already done. Say so plainly so the model
-        // continues instead of re-reading the file in circles to "re-check".
-        // This is common when a task overlaps existing uncommitted work
-        // (observed live: the target files were already edited by other in-flight
-        // work, so its edits missed and it looped re-reading rather than moving
-        // on). The read now returns real bytes, but the model still needs a
-        // clear "done, move on" signal to stop re-orienting.
-        if edit_appears_already_applied(content, old_string, new_string) {
-            msg.push_str(
-                "\nThe file already contains your new_string and not your old_string, so this change appears already applied. Treat it as done and move on to the next change — do not re-read the file to re-verify.",
-            );
-        } else {
-            match edit_recovery::nearest_match_hint(content, old_string) {
-                Some(hint) => {
-                    msg.push_str("\n\n");
-                    msg.push_str(&hint);
-                }
-                None => msg.push_str(
-                    "\nMake sure it matches exactly, including whitespace and line breaks.",
-                ),
-            }
-        }
-        anyhow::bail!("{msg}");
+        return recover_missing_old_string(content, args_path, old_string, new_string);
     }
 
     if !replace_all && occurrences > 1 && matches!(on_ambiguous, OnAmbiguous::Reject) {
@@ -818,6 +739,116 @@ fn apply_region(
             &content[index + old_string.len()..]
         ))
     }
+}
+
+/// Handles an `old_string` with no exact match: fuzzy-applies a uniquely
+/// re-indentable block, otherwise fails with the most useful retry hint.
+fn recover_missing_old_string(
+    content: &str,
+    args_path: &str,
+    old_string: &str,
+    new_string: &str,
+) -> Result<String> {
+    // Indentation/trailing-whitespace drifted but the block is structurally
+    // intact (same line count, each line trimmed-equal): auto-apply the
+    // UNIQUE match, re-anchored to the file's indentation, instead of
+    // bouncing the model through a re-read. This is the standard fuzzy-apply
+    // behavior; the unique-match gate means it never edits an unintended
+    // region, and it deliberately does
+    // NOT fire for the newline-collapsed one-line shorthand handled below
+    // (collapsing lines back would corrupt structure — that keeps its
+    // verbatim-text hint so the model retries with real newlines).
+    if let Some(applied) =
+        edit_recovery::line_trimmed_reindented_apply(content, old_string, new_string)
+    {
+        return Ok(applied);
+    }
+    // Whitespace-flattened old_string (newlines collapsed to spaces —
+    // the one-line shorthand form does this) still identifies its region
+    // unambiguously by token sequence. Hand back the verbatim on-disk text
+    // so the retry can match exactly, instead of a fuzzy guess.
+    let spans = edit_recovery::whitespace_insensitive_spans(content, old_string);
+    if let Some(message) = collapsed_whitespace_hint(content, args_path, &spans) {
+        anyhow::bail!("{message}");
+    }
+    anyhow::bail!(
+        "{}",
+        not_found_message(content, args_path, old_string, new_string)
+    );
+}
+
+/// When `old_string` only matches with whitespace ignored, the retry hint:
+/// the verbatim region for a unique match, or the candidate lines otherwise.
+fn collapsed_whitespace_hint(
+    content: &str,
+    args_path: &str,
+    spans: &[(usize, usize)],
+) -> Option<String> {
+    if let [(start, end)] = spans {
+        // Expand to whole lines so the echoed text carries the true leading
+        // indentation — it stays a literal substring of the file, so the
+        // model can use it as old_string verbatim.
+        let line_start = content[..*start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let line_end = content[*end..]
+            .find('\n')
+            .map(|i| *end + i)
+            .unwrap_or(content.len());
+        let verbatim = &content[line_start..line_end];
+        let line = edit_recovery::line_of_byte(content, line_start);
+        let shown = match verbatim.char_indices().nth(2_400) {
+            Some((byte_idx, _)) => format!("{}…", &verbatim[..byte_idx]),
+            None => verbatim.to_string(),
+        };
+        return Some(format!(
+            "old_string not found in file '{args_path}' — but it matches the region at line \
+             {line} once all whitespace is ignored. Your old_string has newlines/indentation \
+             collapsed (the one-line \"OLD -> NEW\" shorthand does this). Retry with the exact \
+             on-disk text as old_string, preserving every newline and space:\n\n{shown}"
+        ));
+    }
+    if spans.len() > 1 {
+        let lines = spans
+            .iter()
+            .map(|(start, _)| edit_recovery::line_of_byte(content, *start).to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Some(format!(
+            "old_string not found in file '{args_path}' — ignoring whitespace it matches {} \
+             regions (lines {lines}). Your old_string has newlines collapsed; retry with the \
+             exact on-disk text of the one region you mean, preserving every newline and space.",
+            spans.len()
+        ));
+    }
+    None
+}
+
+/// The plain not-found error, with an already-applied or nearest-match note.
+fn not_found_message(content: &str, args_path: &str, old_string: &str, new_string: &str) -> String {
+    let mut msg = format!("old_string not found in file '{args_path}'.");
+    // Already-applied guard: no `old_string`, but the file already contains
+    // your `new_string` (or, for a deletion, the target text is simply
+    // gone) — the change looks already done. Say so plainly so the model
+    // continues instead of re-reading the file in circles to "re-check".
+    // This is common when a task overlaps existing uncommitted work
+    // (observed live: the target files were already edited by other in-flight
+    // work, so its edits missed and it looped re-reading rather than moving
+    // on). The read now returns real bytes, but the model still needs a
+    // clear "done, move on" signal to stop re-orienting.
+    if edit_appears_already_applied(content, old_string, new_string) {
+        msg.push_str(
+            "\nThe file already contains your new_string and not your old_string, so this change appears already applied. Treat it as done and move on to the next change — do not re-read the file to re-verify.",
+        );
+    } else {
+        match edit_recovery::nearest_match_hint(content, old_string) {
+            Some(hint) => {
+                msg.push_str("\n\n");
+                msg.push_str(&hint);
+            }
+            None => msg
+                .push_str("\nMake sure it matches exactly, including whitespace and line breaks."),
+        }
+    }
+    msg
 }
 
 /// Heuristic for a no-op edit whose result is already present: `old_string` is
