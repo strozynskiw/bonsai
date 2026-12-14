@@ -310,107 +310,30 @@ impl Tool for GrepTool {
             .build(&args.pattern)
             .with_context(|| format!("Invalid regex pattern: {}", args.pattern))?;
 
-        // Owned copies moved into the blocking closure so the walkdir + grep
-        // search loop (CPU/IO-bound) runs off the async runtime thread. Each
-        // requested root carries its own walk base, relative-display base, and
-        // gitignore set.
-        let walk_roots: Vec<(
-            PathBuf,
-            PathBuf,
-            PathBuf,
-            Option<ignore::gitignore::Gitignore>,
-        )> = resolved_roots
-            .roots
-            .iter()
-            .map(|root| search::walk_context(root, respect_gitignore))
-            .collect();
-        let type_ = args.type_.clone();
-        let mode = args.mode;
-        let multiline = args.multiline;
-        let limit = args.limit;
-        let context_lines = args.context_lines.min(MAX_CONTEXT_LINES);
-
-        // `read_paths` collects the absolute path of every file whose content was
-        // returned, so content-mode matches can satisfy read-before-edit.
-        let (matches, truncated, read_paths): (Vec<String>, bool, Vec<PathBuf>) =
-            tokio::task::spawn_blocking(move || {
-                let mut searcher = SearcherBuilder::new()
-                    .line_number(true)
-                    .multi_line(multiline)
-                    .before_context(context_lines)
-                    .after_context(context_lines)
-                    .build();
-
-                let mut matches: Vec<String> = Vec::new();
-                let mut read_paths: Vec<PathBuf> = Vec::new();
-                let mut truncated = false;
-                'roots: for (walk_root, display_base, glob_base, gitignore) in &walk_roots {
-                    for file in search::walk_project_files(
-                        walk_root,
-                        display_base,
-                        gitignore.as_ref(),
-                        respect_gitignore,
-                        display_base,
-                    ) {
-                        let relative_path = file.relative;
-                        let glob_path = file
-                            .absolute
-                            .strip_prefix(glob_base)
-                            .unwrap_or(relative_path.as_path());
-                        if GrepTool::should_skip(
-                            &relative_path,
-                            glob_path,
-                            gitignore.as_ref(),
-                            respect_gitignore,
-                            &glob_pattern,
-                            &type_,
-                        ) {
-                            continue;
-                        }
-
-                        let mut file_result = String::new();
-                        let mut count = 0usize;
-                        let matched = searcher.search_path(
-                            &matcher,
-                            &file.absolute,
-                            GrepContentSink {
-                                mode,
-                                relative_path: &relative_path,
-                                out: &mut file_result,
-                                match_count: &mut count,
-                            },
-                        );
-
-                        if matched.is_err() {
-                            continue;
-                        }
-                        if count == 0 {
-                            continue;
-                        }
-                        if matches.len() >= limit {
-                            truncated = true;
-                            break 'roots;
-                        }
-
-                        match mode {
-                            GrepMode::Count => {
-                                matches.push(format!("{}:{}", relative_path.display(), count));
-                            }
-                            GrepMode::Content => {
-                                let trimmed_len = file_result.trim_end().len();
-                                file_result.truncate(trimmed_len);
-                                matches.push(file_result);
-                                read_paths.push(file.absolute);
-                            }
-                            GrepMode::FilesWithMatches => {
-                                matches.push(relative_path.display().to_string());
-                            }
-                        }
-                    }
-                }
-                (matches, truncated, read_paths)
-            })
-            .await?;
+        // The walk + grep loop is CPU/IO-bound, so it runs off the async
+        // runtime thread. Each requested root carries its own walk base,
+        // relative-display base, and gitignore set.
+        let search = GrepSearch {
+            walk_roots: resolved_roots
+                .roots
+                .iter()
+                .map(|root| search::walk_context(root, respect_gitignore))
+                .collect(),
+            respect_gitignore,
+            matcher,
+            glob_pattern,
+            type_: args.type_.clone(),
+            mode: args.mode,
+            multiline: args.multiline,
+            limit: args.limit,
+            context_lines: args.context_lines.min(MAX_CONTEXT_LINES),
+        };
+        let mode = search.mode;
+        let GrepHits {
+            matches,
+            truncated,
+            read_paths,
+        } = tokio::task::spawn_blocking(move || run_grep_search(&search)).await?;
 
         // Only content mode returns file contents, so only it can satisfy
         // read-before-edit; file-name/count modes return no content. Coverage is
@@ -453,6 +376,116 @@ impl Tool for GrepTool {
             ));
         }
         Ok(ToolOutput::Text(result))
+    }
+}
+
+/// Everything the blocking search loop needs, owned so it can move off the
+/// async runtime.
+struct GrepSearch {
+    walk_roots: Vec<(
+        PathBuf,
+        PathBuf,
+        PathBuf,
+        Option<ignore::gitignore::Gitignore>,
+    )>,
+    respect_gitignore: bool,
+    matcher: grep_regex::RegexMatcher,
+    glob_pattern: Option<glob::Pattern>,
+    type_: Option<String>,
+    mode: GrepMode,
+    multiline: bool,
+    limit: usize,
+    context_lines: usize,
+}
+
+/// One rendered entry per matching file, whether the limit cut the walk
+/// short, and (content mode) every file whose content was returned, so those
+/// matches can satisfy read-before-edit.
+struct GrepHits {
+    matches: Vec<String>,
+    truncated: bool,
+    read_paths: Vec<PathBuf>,
+}
+
+fn run_grep_search(search: &GrepSearch) -> GrepHits {
+    let mut searcher = SearcherBuilder::new()
+        .line_number(true)
+        .multi_line(search.multiline)
+        .before_context(search.context_lines)
+        .after_context(search.context_lines)
+        .build();
+
+    let mut matches: Vec<String> = Vec::new();
+    let mut read_paths: Vec<PathBuf> = Vec::new();
+    let mut truncated = false;
+    'roots: for (walk_root, display_base, glob_base, gitignore) in &search.walk_roots {
+        for file in search::walk_project_files(
+            walk_root,
+            display_base,
+            gitignore.as_ref(),
+            search.respect_gitignore,
+            display_base,
+        ) {
+            let relative_path = file.relative;
+            let glob_path = file
+                .absolute
+                .strip_prefix(glob_base)
+                .unwrap_or(relative_path.as_path());
+            if GrepTool::should_skip(
+                &relative_path,
+                glob_path,
+                gitignore.as_ref(),
+                search.respect_gitignore,
+                &search.glob_pattern,
+                &search.type_,
+            ) {
+                continue;
+            }
+
+            let mut file_result = String::new();
+            let mut count = 0usize;
+            let matched = searcher.search_path(
+                &search.matcher,
+                &file.absolute,
+                GrepContentSink {
+                    mode: search.mode,
+                    relative_path: &relative_path,
+                    out: &mut file_result,
+                    match_count: &mut count,
+                },
+            );
+
+            if matched.is_err() {
+                continue;
+            }
+            if count == 0 {
+                continue;
+            }
+            if matches.len() >= search.limit {
+                truncated = true;
+                break 'roots;
+            }
+
+            match search.mode {
+                GrepMode::Count => {
+                    matches.push(format!("{}:{}", relative_path.display(), count));
+                }
+                GrepMode::Content => {
+                    let trimmed_len = file_result.trim_end().len();
+                    file_result.truncate(trimmed_len);
+                    matches.push(file_result);
+                    read_paths.push(file.absolute);
+                }
+                GrepMode::FilesWithMatches => {
+                    matches.push(relative_path.display().to_string());
+                }
+            }
+        }
+    }
+    GrepHits {
+        matches,
+        truncated,
+        read_paths,
     }
 }
 
