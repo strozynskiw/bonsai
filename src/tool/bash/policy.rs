@@ -323,23 +323,35 @@ impl BashTool {
                 },
             )
             .await;
-        match outcome {
-            Ok(InteractionOutcome::Permission(PermissionDecision::AllowOnce)) => {
-                self.authorization_ledger
-                    .record(plan, permission, level, "allow", "user allowed once")
-                    .await;
-                Ok(())
-            }
-            Ok(InteractionOutcome::Permission(PermissionDecision::AllowMatching)) => {
+        let answer = PermissionAnswer::from_outcome(&outcome);
+        self.remember_permission_answer(cwd, command, analysis, answer)
+            .await;
+        let (decision, reason) = answer.ledger_entry();
+        self.authorization_ledger
+            .record(plan, permission, level, decision, reason)
+            .await;
+        match answer.refusal(command) {
+            Some(refusal) => Err(anyhow::anyhow!(refusal)),
+            None => Ok(()),
+        }
+    }
+
+    /// Persists the rule a session/project answer asks for. A failure to
+    /// remember is logged, never fatal: the answer for this run still stands.
+    async fn remember_permission_answer(
+        &self,
+        cwd: &Path,
+        command: &str,
+        analysis: &CommandAnalysis,
+        answer: PermissionAnswer,
+    ) {
+        match answer {
+            PermissionAnswer::Session => {
                 if let Err(error) = self.permissions.allow_command_for_session(cwd, command) {
                     tracing::warn!(%error, "command approved once but session approval could not be remembered");
                 }
-                self.authorization_ledger
-                    .record(plan, permission, level, "allow", "user allowed for session")
-                    .await;
-                Ok(())
             }
-            Ok(InteractionOutcome::Permission(PermissionDecision::AllowForProject)) => {
+            PermissionAnswer::Project => {
                 if let Err(err) = self
                     .permissions
                     .allow_command_for_project(cwd, command)
@@ -351,12 +363,8 @@ impl BashTool {
                         "failed to persist project permission rule"
                     );
                 }
-                self.authorization_ledger
-                    .record(plan, permission, level, "allow", "user allowed for project")
-                    .await;
-                Ok(())
             }
-            Ok(InteractionOutcome::Permission(PermissionDecision::DenyForProject)) => {
+            PermissionAnswer::DenyProject => {
                 if let Err(err) = self
                     .permissions
                     .deny_for_project(analysis.permission_command())
@@ -368,45 +376,8 @@ impl BashTool {
                         "failed to persist project deny rule"
                     );
                 }
-                self.authorization_ledger
-                    .record(plan, permission, level, "deny", "user denied for project")
-                    .await;
-                anyhow::bail!("Permission denied by user for command: {command}");
             }
-            Ok(InteractionOutcome::Permission(PermissionDecision::Deny)) => {
-                self.authorization_ledger
-                    .record(plan, permission, level, "deny", "user denied")
-                    .await;
-                anyhow::bail!("Permission denied by user for command: {command}");
-            }
-            Err(InteractionStatus::Noninteractive) => {
-                self.authorization_ledger
-                    .record(plan, permission, level, "deny", "prompt unavailable")
-                    .await;
-                anyhow::bail!(
-                    "Permission prompt unavailable in noninteractive mode for command: {command}. Use --autonomy <level>, BONSAI_AUTONOMY, or add a project allow rule in the TUI."
-                );
-            }
-            Err(_) => {
-                self.authorization_ledger
-                    .record(plan, permission, level, "deny", "prompt cancelled")
-                    .await;
-                anyhow::bail!("Permission denied by user for command: {command}");
-            }
-            Ok(_) => {
-                self.authorization_ledger
-                    .record(
-                        plan,
-                        permission,
-                        level,
-                        "deny",
-                        "unexpected prompt response",
-                    )
-                    .await;
-                anyhow::bail!(
-                    "Permission prompt received an unexpected response for command: {command}"
-                );
-            }
+            _ => {}
         }
     }
 
@@ -436,107 +407,26 @@ impl BashTool {
                 },
             )
             .await;
-        match outcome {
-            Ok(InteractionOutcome::SandboxEscalation(EscalationDecision::AllowOnce)) => {
-                self.authorization_ledger
-                    .record(
-                        command_plan,
-                        permission,
-                        level,
-                        "allow",
-                        "user allowed command and sandbox escape once",
-                    )
-                    .await;
-                self.authorization_ledger
-                    .record(
-                        &escape_plan,
-                        fallback_permission(),
-                        level,
-                        "allow",
-                        "user allowed command and sandbox escape once",
-                    )
-                    .await;
-                Ok(EscapeApproval::Once)
+        let answer = EscapeAnswer::from_outcome(&outcome);
+        let approval = answer.approval();
+        if approval == Some(EscapeApproval::Session) {
+            if let Err(error) = self.permissions.allow_command_for_session(cwd, command) {
+                tracing::warn!(%error, "command approved once but session approval could not be remembered");
             }
-            Ok(InteractionOutcome::SandboxEscalation(EscalationDecision::AllowForSession)) => {
-                if let Err(error) = self.permissions.allow_command_for_session(cwd, command) {
-                    tracing::warn!(%error, "command approved once but session approval could not be remembered");
-                }
-                self.escape_grants.grant(cwd, command);
+            self.escape_grants.grant(cwd, command);
+        }
+        let (decision, reason) = answer.ledger_entry();
+        self.authorization_ledger
+            .record(command_plan, permission, level, decision, reason)
+            .await;
+        match approval {
+            Some(approval) => {
                 self.authorization_ledger
-                    .record(
-                        command_plan,
-                        permission,
-                        level,
-                        "allow",
-                        "user allowed command and sandbox escape for session",
-                    )
+                    .record(&escape_plan, fallback_permission(), level, decision, reason)
                     .await;
-                self.authorization_ledger
-                    .record(
-                        &escape_plan,
-                        fallback_permission(),
-                        level,
-                        "allow",
-                        "user allowed command and sandbox escape for session",
-                    )
-                    .await;
-                Ok(EscapeApproval::Session)
+                Ok(approval)
             }
-            Ok(InteractionOutcome::SandboxEscalation(EscalationDecision::Deny)) => {
-                self.authorization_ledger
-                    .record(
-                        command_plan,
-                        permission,
-                        level,
-                        "deny",
-                        "user denied command and sandbox escape",
-                    )
-                    .await;
-                anyhow::bail!("Command and sandbox escape denied by user for command: {command}");
-            }
-            Err(InteractionStatus::Noninteractive) => {
-                self.authorization_ledger
-                    .record(
-                        command_plan,
-                        permission,
-                        level,
-                        "deny",
-                        "combined prompt unavailable",
-                    )
-                    .await;
-                anyhow::bail!(
-                    "Command and sandbox escape prompt unavailable in noninteractive mode for command: {command}"
-                );
-            }
-            Err(_) => {
-                self.authorization_ledger
-                    .record(
-                        command_plan,
-                        permission,
-                        level,
-                        "deny",
-                        "combined prompt cancelled",
-                    )
-                    .await;
-                anyhow::bail!(
-                    "Command and sandbox escape denied (prompt cancelled) for command: {command}"
-                );
-            }
-            Ok(_) => {
-                self.authorization_ledger
-                    .record(
-                        command_plan,
-                        permission,
-                        level,
-                        "deny",
-                        "unexpected combined prompt response",
-                    )
-                    .await;
-                anyhow::bail!(
-                    "Command and sandbox escape prompt received an unexpected response for command: {command}"
-                );
-            }
+            None => Err(anyhow::anyhow!(answer.refusal(command).unwrap_or_default())),
         }
     }
 
@@ -698,4 +588,194 @@ fn planning_action_plan(command: &str, planning: &PlanningCommand) -> ActionPlan
         }
     };
     ActionPlan::new("bash.planning", command, effects)
+}
+
+/// What the user's answer to a command permission prompt means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PermissionAnswer {
+    Once,
+    Session,
+    Project,
+    DenyProject,
+    Deny,
+    Unavailable,
+    Cancelled,
+    Unexpected,
+}
+
+impl PermissionAnswer {
+    fn from_outcome(outcome: &Result<InteractionOutcome, InteractionStatus>) -> Self {
+        match outcome {
+            Ok(InteractionOutcome::Permission(decision)) => match decision {
+                PermissionDecision::AllowOnce => Self::Once,
+                PermissionDecision::AllowMatching => Self::Session,
+                PermissionDecision::AllowForProject => Self::Project,
+                PermissionDecision::DenyForProject => Self::DenyProject,
+                PermissionDecision::Deny => Self::Deny,
+            },
+            Err(InteractionStatus::Noninteractive) => Self::Unavailable,
+            Err(InteractionStatus::Cancelled) => Self::Cancelled,
+            Ok(_) => Self::Unexpected,
+        }
+    }
+
+    /// The authorization-ledger decision and reason for this answer.
+    fn ledger_entry(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Once => ("allow", "user allowed once"),
+            Self::Session => ("allow", "user allowed for session"),
+            Self::Project => ("allow", "user allowed for project"),
+            Self::DenyProject => ("deny", "user denied for project"),
+            Self::Deny => ("deny", "user denied"),
+            Self::Unavailable => ("deny", "prompt unavailable"),
+            Self::Cancelled => ("deny", "prompt cancelled"),
+            Self::Unexpected => ("deny", "unexpected prompt response"),
+        }
+    }
+
+    /// The error shown to the model when the command may not run.
+    fn refusal(self, command: &str) -> Option<String> {
+        match self {
+            Self::Once | Self::Session | Self::Project => None,
+            Self::DenyProject | Self::Deny | Self::Cancelled => {
+                Some(format!("Permission denied by user for command: {command}"))
+            }
+            Self::Unavailable => Some(format!(
+                "Permission prompt unavailable in noninteractive mode for command: {command}. Use --autonomy <level>, BONSAI_AUTONOMY, or add a project allow rule in the TUI."
+            )),
+            Self::Unexpected => Some(format!(
+                "Permission prompt received an unexpected response for command: {command}"
+            )),
+        }
+    }
+}
+
+/// What the user's answer to a combined command + sandbox-escape prompt means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EscapeAnswer {
+    Once,
+    Session,
+    Deny,
+    Unavailable,
+    Cancelled,
+    Unexpected,
+}
+
+impl EscapeAnswer {
+    fn from_outcome(outcome: &Result<InteractionOutcome, InteractionStatus>) -> Self {
+        match outcome {
+            Ok(InteractionOutcome::SandboxEscalation(decision)) => match decision {
+                EscalationDecision::AllowOnce => Self::Once,
+                EscalationDecision::AllowForSession => Self::Session,
+                EscalationDecision::Deny => Self::Deny,
+            },
+            Err(InteractionStatus::Noninteractive) => Self::Unavailable,
+            Err(InteractionStatus::Cancelled) => Self::Cancelled,
+            Ok(_) => Self::Unexpected,
+        }
+    }
+
+    fn approval(self) -> Option<EscapeApproval> {
+        match self {
+            Self::Once => Some(EscapeApproval::Once),
+            Self::Session => Some(EscapeApproval::Session),
+            _ => None,
+        }
+    }
+
+    /// The authorization-ledger decision and reason for this answer.
+    fn ledger_entry(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Once => ("allow", "user allowed command and sandbox escape once"),
+            Self::Session => (
+                "allow",
+                "user allowed command and sandbox escape for session",
+            ),
+            Self::Deny => ("deny", "user denied command and sandbox escape"),
+            Self::Unavailable => ("deny", "combined prompt unavailable"),
+            Self::Cancelled => ("deny", "combined prompt cancelled"),
+            Self::Unexpected => ("deny", "unexpected combined prompt response"),
+        }
+    }
+
+    /// The error shown to the model when the command may not run.
+    fn refusal(self, command: &str) -> Option<String> {
+        match self {
+            Self::Once | Self::Session => None,
+            Self::Deny => Some(format!(
+                "Command and sandbox escape denied by user for command: {command}"
+            )),
+            Self::Unavailable => Some(format!(
+                "Command and sandbox escape prompt unavailable in noninteractive mode for command: {command}"
+            )),
+            Self::Cancelled => Some(format!(
+                "Command and sandbox escape denied (prompt cancelled) for command: {command}"
+            )),
+            Self::Unexpected => Some(format!(
+                "Command and sandbox escape prompt received an unexpected response for command: {command}"
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use super::*;
+
+    #[test]
+    fn permission_answers_allow_only_the_allow_decisions() {
+        let allowed = [
+            PermissionDecision::AllowOnce,
+            PermissionDecision::AllowMatching,
+            PermissionDecision::AllowForProject,
+        ];
+        for decision in allowed {
+            let answer =
+                PermissionAnswer::from_outcome(&Ok(InteractionOutcome::Permission(decision)));
+            assert_eq!(answer.ledger_entry().0, "allow");
+            assert!(answer.refusal("ls").is_none());
+        }
+        for outcome in [
+            Ok(InteractionOutcome::Permission(PermissionDecision::Deny)),
+            Ok(InteractionOutcome::Permission(
+                PermissionDecision::DenyForProject,
+            )),
+            Ok(InteractionOutcome::SandboxEscalation(
+                EscalationDecision::AllowOnce,
+            )),
+            Err(InteractionStatus::Noninteractive),
+            Err(InteractionStatus::Cancelled),
+        ] {
+            let answer = PermissionAnswer::from_outcome(&outcome);
+            assert_eq!(answer.ledger_entry().0, "deny");
+            assert!(answer.refusal("ls").is_some_and(|text| text.contains("ls")));
+        }
+    }
+
+    #[test]
+    fn escape_answers_grant_once_or_session_and_refuse_the_rest() {
+        let once = EscapeAnswer::from_outcome(&Ok(InteractionOutcome::SandboxEscalation(
+            EscalationDecision::AllowOnce,
+        )));
+        assert_eq!(once.approval(), Some(EscapeApproval::Once));
+        let session = EscapeAnswer::from_outcome(&Ok(InteractionOutcome::SandboxEscalation(
+            EscalationDecision::AllowForSession,
+        )));
+        assert_eq!(session.approval(), Some(EscapeApproval::Session));
+        for outcome in [
+            Ok(InteractionOutcome::SandboxEscalation(
+                EscalationDecision::Deny,
+            )),
+            Ok(InteractionOutcome::Permission(
+                PermissionDecision::AllowOnce,
+            )),
+            Err(InteractionStatus::Noninteractive),
+            Err(InteractionStatus::Cancelled),
+        ] {
+            let answer = EscapeAnswer::from_outcome(&outcome);
+            assert_eq!(answer.approval(), None);
+            assert_eq!(answer.ledger_entry().0, "deny");
+            assert!(answer.refusal("ls").is_some());
+        }
+    }
 }
