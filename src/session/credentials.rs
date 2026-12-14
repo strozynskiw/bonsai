@@ -214,7 +214,7 @@ impl super::SessionStore {
         let previous_source = self
             .providers
             .get(provider_id)
-            .map(|s| &s.credential_source);
+            .map(super::ProviderSession::stored_source);
         let mut sources = Vec::new();
         for source in previous_source
             .into_iter()
@@ -361,7 +361,7 @@ impl super::SessionStore {
                             );
                             if let Some(session) = self.providers.get_mut(&provider_id) {
                                 session.api_key.clear();
-                                session.credential_source = CredentialSource::None;
+                                session.set_credential_source(CredentialSource::None);
                             }
                         }
                         Err(error) => {
@@ -411,7 +411,7 @@ impl super::SessionStore {
                     // A process-only credential cannot survive a restart.
                     if let Some(session) = self.providers.get_mut(&provider_id) {
                         session.api_key.clear();
-                        session.credential_source = CredentialSource::None;
+                        session.set_credential_source(CredentialSource::None);
                     }
                 }
             }
@@ -427,7 +427,7 @@ impl super::SessionStore {
         requested_source: CredentialSource,
     ) -> CredentialSource {
         self.ensure_provider(provider_id);
-        let previous_source = self.providers[provider_id].credential_source.clone();
+        let previous_source = self.providers[provider_id].stored_source().clone();
         let resolved_source = if secret.trim().is_empty() {
             CredentialSource::None
         } else if matches!(
@@ -469,7 +469,7 @@ impl super::SessionStore {
 
         let session = self.session_mut(provider_id);
         session.api_key = secret;
-        session.credential_source = resolved_source.clone();
+        session.set_credential_source(resolved_source.clone());
         resolved_source
     }
 
@@ -484,7 +484,7 @@ impl super::SessionStore {
         let current_source = self
             .providers
             .get(provider_id)
-            .map(|session| session.credential_source.clone())
+            .map(|session| session.stored_source().clone())
             .unwrap_or(CredentialSource::None);
         let need_file = matches!(current_source, CredentialSource::File);
         let need_keyring = matches!(current_source, CredentialSource::Keyring);
@@ -519,7 +519,7 @@ impl super::SessionStore {
         }
         if let Some(session) = self.providers.get_mut(provider_id) {
             session.api_key.clear();
-            session.credential_source = CredentialSource::None;
+            session.set_credential_source(CredentialSource::None);
         }
         Ok(CredentialRemovalReport {
             file: file?,
@@ -530,6 +530,10 @@ impl super::SessionStore {
     pub(super) fn clear_runtime_secrets_for_persistence(&mut self) {
         for session in self.providers.values_mut() {
             session.api_key.clear();
+            if let Some((source, base_url)) = session.saved_connection.take() {
+                session.base_url = base_url;
+                session.credential_source = source;
+            }
         }
     }
 }

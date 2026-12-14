@@ -26,6 +26,10 @@ pub struct ProviderSession {
     pub api_key: String,
     #[serde(default)]
     pub credential_source: CredentialSource,
+    /// Keep a protected key paired with its own endpoint when a shell
+    /// temporarily supplies a different key and URL.
+    #[serde(skip)]
+    pub(crate) saved_connection: Option<(CredentialSource, String)>,
     #[serde(default)]
     pub base_url: String,
     #[serde(default)]
@@ -45,6 +49,17 @@ pub struct ProviderSession {
 }
 
 impl ProviderSession {
+    pub(crate) fn stored_source(&self) -> &CredentialSource {
+        self.saved_connection
+            .as_ref()
+            .map_or(&self.credential_source, |(source, _)| source)
+    }
+
+    pub(crate) fn set_credential_source(&mut self, source: CredentialSource) {
+        self.saved_connection = None;
+        self.credential_source = source;
+    }
+
     /// Whether a saved native-store reference could not be resolved this run.
     pub(crate) fn unavailable_keyring_credential(&self) -> bool {
         matches!(self.credential_source, CredentialSource::Keyring)
@@ -60,6 +75,7 @@ impl ProviderSession {
         Self {
             api_key,
             credential_source,
+            saved_connection: None,
             base_url,
             model,
             context_window: None,

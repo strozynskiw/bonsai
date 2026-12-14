@@ -221,7 +221,9 @@ where
     let mut staged_session_store = session_store.clone();
     staged_session_store.ensure_provider(id);
     if credential_backup.preserve_previous {
-        staged_session_store.session_mut(id).credential_source = CredentialSource::None;
+        staged_session_store
+            .session_mut(id)
+            .set_credential_source(CredentialSource::None);
     }
     staged_session_store
         .set_provider_credential(
@@ -345,7 +347,7 @@ pub(crate) async fn unauthorize_provider(
     factory.clear_authorization(staged_session_store.session_mut(id));
     let staged_session = staged_session_store.session_mut(id);
     staged_session.api_key.clear();
-    staged_session.credential_source = CredentialSource::None;
+    staged_session.set_credential_source(CredentialSource::None);
     staged_session.authorized_at = None;
     staged_session_store
         .save_allowing_auth_clear_async()

@@ -305,7 +305,7 @@ impl SessionStore {
     }
 
     fn save_to_with_auth_policy(&self, path: &Path, auth_policy: SaveAuthPolicy) -> Result<()> {
-        let mut store = self.clone();
+        let mut store = self.clone_for_persistence();
         if matches!(auth_policy, SaveAuthPolicy::PreserveExisting)
             && path.exists()
             && let Err(err) = store.preserve_existing_auth_from(path)

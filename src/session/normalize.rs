@@ -8,6 +8,22 @@ use crate::provider::ReasoningSelection;
 use super::*;
 
 impl ProviderSession {
+    fn override_api_key(&mut self, variable: &str, value: String) {
+        if value.trim().is_empty() {
+            return;
+        }
+        // A later settings save must not make a protected key depend on
+        // this shell (or this project's .env) for all future projects.
+        if matches!(
+            self.credential_source,
+            CredentialSource::File | CredentialSource::Keyring
+        ) {
+            self.saved_connection = Some((self.credential_source.clone(), self.base_url.clone()));
+        }
+        self.api_key = value;
+        self.credential_source = CredentialSource::Environment(variable.to_owned());
+    }
+
     fn normalize_reasoning(&mut self, metadata: &crate::provider::ProviderMetadata) {
         let mut normalized = HashMap::new();
         for (model, reasoning) in self.model_reasoning.drain() {
@@ -68,8 +84,7 @@ impl SessionStore {
                 && let Some(value) = value_for(var)
                 && !value.is_empty()
             {
-                session.api_key = value;
-                session.credential_source = CredentialSource::Environment(var.to_string());
+                session.override_api_key(var, value);
             }
             if let Some(var) = meta.env_var_model.as_deref()
                 && let Some(value) = value_for(var)
@@ -202,8 +217,7 @@ fn apply_connection_env_overrides(
         && let Some(value) = value_for(var)
         && !value.is_empty()
     {
-        session.api_key = value;
-        session.credential_source = CredentialSource::Environment(var.to_string());
+        session.override_api_key(var, value);
     }
     if let Some(var) = connection.model_env.as_deref()
         && let Some(value) = value_for(var)
@@ -274,6 +288,53 @@ mod tests {
         store.ensure_provider("anthropic");
         store.ensure_provider("minimax-coding-plan");
         store
+    }
+
+    #[test]
+    fn temporary_keys_do_not_displace_global_deepseek_credentials() {
+        let catalog = ModelCatalog::load_builtin().unwrap();
+        for source in [CredentialSource::File, CredentialSource::Keyring] {
+            let mut store = SessionStore::default();
+            store.normalize_sessions_with_catalog(Some(&catalog));
+            let provider = store.session_mut("deepseek");
+            provider.api_key = "saved".into();
+            provider.credential_source = source.clone();
+            for value in ["   ", "temporary", "another"] {
+                store.apply_provider_env_overrides_with_catalog(Some(&catalog), |var| match var {
+                    "DEEPSEEK_API_KEY" => Some(value.to_owned()),
+                    "DEEPSEEK_BASE_URL" if !value.trim().is_empty() => {
+                        Some("https://temporary.example".into())
+                    }
+                    _ => None,
+                });
+                let session = store.session("deepseek");
+                assert_eq!(
+                    session.api_key,
+                    if value.trim().is_empty() {
+                        "saved"
+                    } else {
+                        value
+                    }
+                );
+                let saved = store.clone_for_persistence();
+                assert_eq!(saved.session("deepseek").credential_source, source);
+                assert!(saved.session("deepseek").api_key.is_empty());
+                assert_eq!(
+                    saved.session("deepseek").base_url,
+                    "https://api.deepseek.com"
+                );
+            }
+            store
+                .session_mut("deepseek")
+                .set_credential_source(CredentialSource::None);
+            assert_eq!(
+                store
+                    .clone_for_persistence()
+                    .session("deepseek")
+                    .credential_source,
+                CredentialSource::None
+            );
+        }
     }
 
     #[test]

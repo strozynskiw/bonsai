@@ -251,6 +251,7 @@ impl Storage {
                 connection_id,
                 ProviderSession {
                     api_key: String::new(),
+                    saved_connection: None,
                     credential_source: crate::session::CredentialSource::from_db(
                         row.try_get::<String, _>("credential_source")?.as_str(),
                         row.try_get("credential_reference")?,
