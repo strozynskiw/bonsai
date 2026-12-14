@@ -188,28 +188,7 @@ fn parse_patch(input: &str) -> Result<Vec<PatchOp>> {
         }
         if let Some(path) = trimmed.strip_prefix(ADD_DIRECTIVE) {
             lines.next();
-            let mut content_lines: Vec<&str> = Vec::new();
-            while let Some(&body) = lines.peek() {
-                if body.trim_end().starts_with("*** ") {
-                    break;
-                }
-                lines.next();
-                if let Some(rest) = body.strip_prefix('+') {
-                    content_lines.push(rest);
-                } else if body.is_empty() {
-                    // Tolerate a bare empty line where `+` was dropped.
-                    content_lines.push("");
-                } else {
-                    anyhow::bail!(
-                        "apply_patch: line inside '*** Add File: {path}' must start with '+' \
-                         (got: {body:?}). Every content line of an added file carries a '+' prefix."
-                    );
-                }
-            }
-            let mut content = content_lines.join("\n");
-            if !content.is_empty() {
-                content.push('\n');
-            }
+            let content = parse_added_content(&mut lines, path)?;
             ops.push(PatchOp::Add {
                 path: path.trim().to_string(),
                 content,
@@ -228,46 +207,7 @@ fn parse_patch(input: &str) -> Result<Vec<PatchOp>> {
                 move_to = Some(dest.trim().to_string());
                 lines.next();
             }
-            let mut hunks: Vec<Hunk> = Vec::new();
-            let mut current = Hunk::default();
-            while let Some(&body) = lines.peek() {
-                let body_trimmed = body.trim_end();
-                if body_trimmed.trim() == EOF_MARKER {
-                    lines.next();
-                    continue;
-                }
-                if body_trimmed.starts_with("*** ") {
-                    break;
-                }
-                lines.next();
-                if let Some(locator) = body_trimmed.strip_prefix("@@") {
-                    if !current.lines.is_empty() {
-                        hunks.push(std::mem::take(&mut current));
-                    }
-                    let locator = locator.trim();
-                    current.locator = (!locator.is_empty()).then(|| locator.to_string());
-                } else if let Some(rest) = body.strip_prefix('+') {
-                    current.lines.push(HunkLine::Add(rest.to_string()));
-                } else if let Some(rest) = body.strip_prefix('-') {
-                    current.lines.push(HunkLine::Remove(rest.to_string()));
-                } else if let Some(rest) = body.strip_prefix(' ') {
-                    current.lines.push(HunkLine::Context(rest.to_string()));
-                } else {
-                    // Tolerate a context line whose leading space was dropped
-                    // (common in replayed/reformatted patches).
-                    current.lines.push(HunkLine::Context(body.to_string()));
-                }
-            }
-            if !current.lines.is_empty() {
-                hunks.push(current);
-            }
-            if hunks.is_empty() {
-                anyhow::bail!(
-                    "apply_patch: '*** Update File: {path}' has no hunks. Provide @@ hunks with \
-                     context (' '), removed ('-'), and added ('+') lines, or use '*** Add File:' \
-                     for a new file."
-                );
-            }
+            let hunks = parse_hunks(&mut lines, path)?;
             ops.push(PatchOp::Update {
                 path: path.trim().to_string(),
                 move_to,
@@ -290,6 +230,82 @@ fn parse_patch(input: &str) -> Result<Vec<PatchOp>> {
         );
     }
     Ok(ops)
+}
+
+type PatchLines<'a> = std::iter::Peekable<std::str::Lines<'a>>;
+
+/// Reads the `+`-prefixed body of an `*** Add File:` section up to the next
+/// directive; the result ends in a newline unless it is empty.
+fn parse_added_content(lines: &mut PatchLines<'_>, path: &str) -> Result<String> {
+    let mut content_lines: Vec<&str> = Vec::new();
+    while let Some(&body) = lines.peek() {
+        if body.trim_end().starts_with("*** ") {
+            break;
+        }
+        lines.next();
+        if let Some(rest) = body.strip_prefix('+') {
+            content_lines.push(rest);
+        } else if body.is_empty() {
+            // Tolerate a bare empty line where `+` was dropped.
+            content_lines.push("");
+        } else {
+            anyhow::bail!(
+                "apply_patch: line inside '*** Add File: {path}' must start with '+' \
+                 (got: {body:?}). Every content line of an added file carries a '+' prefix."
+            );
+        }
+    }
+    let mut content = content_lines.join("\n");
+    if !content.is_empty() {
+        content.push('\n');
+    }
+    Ok(content)
+}
+
+/// Reads the `@@` hunks of an `*** Update File:` section up to the next
+/// directive. A section without any hunk is an error.
+fn parse_hunks(lines: &mut PatchLines<'_>, path: &str) -> Result<Vec<Hunk>> {
+    let mut hunks: Vec<Hunk> = Vec::new();
+    let mut current = Hunk::default();
+    while let Some(&body) = lines.peek() {
+        let body_trimmed = body.trim_end();
+        if body_trimmed.trim() == EOF_MARKER {
+            lines.next();
+            continue;
+        }
+        if body_trimmed.starts_with("*** ") {
+            break;
+        }
+        lines.next();
+        if let Some(locator) = body_trimmed.strip_prefix("@@") {
+            if !current.lines.is_empty() {
+                hunks.push(std::mem::take(&mut current));
+            }
+            let locator = locator.trim();
+            current.locator = (!locator.is_empty()).then(|| locator.to_string());
+        } else if let Some(rest) = body.strip_prefix('+') {
+            current.lines.push(HunkLine::Add(rest.to_string()));
+        } else if let Some(rest) = body.strip_prefix('-') {
+            current.lines.push(HunkLine::Remove(rest.to_string()));
+        } else if let Some(rest) = body.strip_prefix(' ') {
+            current.lines.push(HunkLine::Context(rest.to_string()));
+        } else {
+            // Tolerate a context line whose leading space was dropped
+            // (common in replayed/reformatted patches).
+            current.lines.push(HunkLine::Context(body.to_string()));
+        }
+    }
+    if !current.lines.is_empty() {
+        hunks.push(current);
+    }
+    if hunks.is_empty() {
+        anyhow::bail!(
+            "apply_patch: '*** Update File: {path}' has no hunks. Provide @@ hunks with \
+             context (' '), removed ('-'), and added ('+') lines, or use '*** Add File:' \
+             for a new file."
+        );
+    }
+    Ok(hunks)
 }
 
 // ---------------------------------------------------------------------------
