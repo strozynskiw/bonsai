@@ -180,6 +180,112 @@ impl std::fmt::Debug for SelfReviewRunOptions {
     }
 }
 
+/// What one nested run hands back: its conclusion or error, the usage it
+/// spent, and the read evidence the parent may import.
+type SubagentRunOutput = (
+    Result<String>,
+    UsageTotals,
+    Vec<UsageTurn>,
+    Vec<DelegatedReadEvidence>,
+);
+
+/// End a run that failed before any model request. No usage was incurred, so
+/// report zero-but-priced usage and absorbing it stays a no-op.
+fn abort_before_model(
+    guard: &SubagentRunGuard,
+    status: SubagentStatus,
+    detail: Option<String>,
+    error: anyhow::Error,
+) -> SubagentRunOutput {
+    guard.finish_with_usage(status, detail, Some(zero_priced_usage()), Vec::new());
+    (Err(error), zero_priced_usage(), Vec::new(), Vec::new())
+}
+
+/// A finished nested run, ready to be recorded and turned into its result.
+struct RunSettlement<'a> {
+    guard: &'a SubagentRunGuard,
+    subagent: &'a Agent,
+    subtask_id: &'a str,
+    subagents: &'a Arc<SubagentRegistry>,
+    usage: UsageTotals,
+    usage_turns: &'a [UsageTurn],
+}
+
+impl RunSettlement<'_> {
+    fn finish(&self, status: SubagentStatus, detail: Option<String>) {
+        self.guard
+            .finish_with_usage(status, detail, Some(self.usage), self.usage_turns.to_vec());
+    }
+
+    /// Read evidence the child gathered for `conclusion`, also recorded for
+    /// `/subagents`.
+    fn delegated_evidence(&self, conclusion: &str) -> Vec<DelegatedReadEvidence> {
+        let evidence = self
+            .subagent
+            .delegated_read_evidence_manifest(self.subtask_id, conclusion);
+        self.subagents
+            .set_delegated_read_evidence(self.subtask_id, evidence.clone());
+        evidence
+    }
+
+    /// Settle a run that returned on its own.
+    fn settle_result(
+        &self,
+        label: &str,
+        run_result: AgentRunResult,
+    ) -> (Result<String>, Vec<DelegatedReadEvidence>) {
+        match run_result {
+            AgentRunResult::Completed(conclusion) => {
+                let evidence = self.delegated_evidence(&conclusion);
+                self.finish(SubagentStatus::Succeeded, Some(conclusion.clone()));
+                (Ok(conclusion), evidence)
+            }
+            AgentRunResult::Interrupted(partial) => {
+                let report = failure_with_partial(
+                    &format!("'{label}' subagent interrupted"),
+                    (!partial.trim().is_empty()).then_some(partial.as_str()),
+                );
+                self.finish(SubagentStatus::Cancelled, Some(report.clone()));
+                (Err(anyhow!(report)), Vec::new())
+            }
+            AgentRunResult::Incomplete { failure, .. } => {
+                self.finish(SubagentStatus::Failed, Some(failure.detail.clone()));
+                (
+                    Err(anyhow!(
+                        "'{label}' subagent did not complete: {}",
+                        failure.detail
+                    )),
+                    Vec::new(),
+                )
+            }
+            AgentRunResult::Waiting(reason) => {
+                self.finish(
+                    SubagentStatus::Failed,
+                    Some(format!("nested wait state: {reason:?}")),
+                );
+                (
+                    Err(anyhow!("nested agent entered wait state: {reason:?}")),
+                    Vec::new(),
+                )
+            }
+        }
+    }
+
+    /// Settle an errored or timed-out run, keeping whatever partial result
+    /// and read evidence it produced.
+    fn fail_with_partial(
+        &self,
+        status: SubagentStatus,
+        message: &str,
+        partial_result: Option<&str>,
+    ) -> (Result<String>, Vec<DelegatedReadEvidence>) {
+        let report = failure_with_partial(message, partial_result);
+        let evidence = self.delegated_evidence(partial_result.unwrap_or(""));
+        self.finish(status, Some(report.clone()));
+        (Err(anyhow!(report)), evidence)
+    }
+}
+
 impl SubagentRunner {
     #[cfg(test)]
     pub(crate) fn new(
@@ -435,12 +541,7 @@ impl SubagentRunner {
         track_active: bool,
         remaining_billed_tokens: Option<u64>,
         effect_observer: Option<SharedSink>,
-    ) -> (
-        Result<String>,
-        UsageTotals,
-        Vec<UsageTurn>,
-        Vec<DelegatedReadEvidence>,
-    ) {
+    ) -> SubagentRunOutput {
         // A child token lets this nested run be cancelled from the parent token,
         // while the drop guard covers hard parent aborts where the parent token
         // might otherwise never be flipped before the future is dropped.
@@ -479,13 +580,8 @@ impl SubagentRunner {
             match self.registry_for_run(granted, run_read_tracker.clone()) {
                 Ok(value) => value,
                 Err(err) => {
-                    guard.finish_with_usage(
-                        SubagentStatus::Failed,
-                        Some(format!("error: {err}")),
-                        Some(zero_priced_usage()),
-                        Vec::new(),
-                    );
-                    return (Err(err), zero_priced_usage(), Vec::new(), Vec::new());
+                    let detail = format!("error: {err}");
+                    return abort_before_model(&guard, SubagentStatus::Failed, Some(detail), err);
                 }
             };
 
@@ -493,50 +589,32 @@ impl SubagentRunner {
         let _permit = match tokio::select! {
             biased;
             _ = run_cancellation.cancelled() => {
-                guard.finish_with_usage(
+                return abort_before_model(
+                    &guard,
                     SubagentStatus::Cancelled,
                     None,
-                    Some(zero_priced_usage()),
-                    Vec::new(),
-                );
-                return (
-                    Err(anyhow!("'{}' subagent cancelled", spec.label)),
-                    zero_priced_usage(),
-                    Vec::new(),
-                    Vec::new(),
+                    anyhow!("'{}' subagent cancelled", spec.label),
                 );
             }
             permit = self.semaphore.acquire() => permit,
         } {
             Ok(permit) => permit,
             Err(_) => {
-                guard.finish_with_usage(
+                return abort_before_model(
+                    &guard,
                     SubagentStatus::Failed,
                     Some("error: subagent scheduler unavailable".to_string()),
-                    Some(zero_priced_usage()),
-                    Vec::new(),
-                );
-                return (
-                    Err(anyhow!("subagent scheduler unavailable")),
-                    zero_priced_usage(),
-                    Vec::new(),
-                    Vec::new(),
+                    anyhow!("subagent scheduler unavailable"),
                 );
             }
         };
 
         if run_cancellation.is_cancelled() {
-            guard.finish_with_usage(
+            return abort_before_model(
+                &guard,
                 SubagentStatus::Cancelled,
                 None,
-                Some(zero_priced_usage()),
-                Vec::new(),
-            );
-            return (
-                Err(anyhow!("'{}' subagent cancelled", spec.label)),
-                zero_priced_usage(),
-                Vec::new(),
-                Vec::new(),
+                anyhow!("'{}' subagent cancelled", spec.label),
             );
         }
 
@@ -544,17 +622,11 @@ impl SubagentRunner {
         let run_config = tokio::select! {
             biased;
             _ = run_cancellation.cancelled() => {
-                guard.finish_with_usage(
+                return abort_before_model(
+                    &guard,
                     SubagentStatus::Cancelled,
                     None,
-                    Some(zero_priced_usage()),
-                    Vec::new(),
-                );
-                return (
-                    Err(anyhow!("'{}' subagent cancelled", spec.label)),
-                    zero_priced_usage(),
-                    Vec::new(),
-                    Vec::new(),
+                    anyhow!("'{}' subagent cancelled", spec.label),
                 );
             }
             config = provider_config => config,
@@ -607,13 +679,8 @@ impl SubagentRunner {
         let mut subagent = match builder.build() {
             Ok(subagent) => subagent,
             Err(err) => {
-                guard.finish_with_usage(
-                    SubagentStatus::Failed,
-                    Some(format!("error: {err}")),
-                    Some(zero_priced_usage()),
-                    Vec::new(),
-                );
-                return (Err(err), zero_priced_usage(), Vec::new(), Vec::new());
+                let detail = format!("error: {err}");
+                return abort_before_model(&guard, SubagentStatus::Failed, Some(detail), err);
             }
         };
         subagent.set_prompt_estimator(prompt_estimator);
@@ -665,97 +732,30 @@ impl SubagentRunner {
             .snapshot(&subtask_id)
             .and_then(|snapshot| snapshot.partial_result());
 
+        let settlement = RunSettlement {
+            guard: &guard,
+            subagent: &subagent,
+            subtask_id: &subtask_id,
+            subagents: &self.subagents,
+            usage,
+            usage_turns: &usage_turns,
+        };
         let (result, delegated_read_evidence) = match outcome {
-            Ok(Ok(run_result)) => {
-                // A run cancelled via the token returns `Interrupted` with partial
-                // output; treat it as cancelled rather than a real conclusion.
-                if run_cancellation.is_cancelled() {
-                    guard.finish_with_usage(
-                        SubagentStatus::Cancelled,
-                        None,
-                        Some(usage),
-                        usage_turns.clone(),
-                    );
-                    (
-                        Err(anyhow!("'{}' subagent cancelled", spec.label)),
-                        Vec::new(),
-                    )
-                } else {
-                    match run_result {
-                        AgentRunResult::Completed(conclusion) => {
-                            let evidence =
-                                subagent.delegated_read_evidence_manifest(&subtask_id, &conclusion);
-                            self.subagents
-                                .set_delegated_read_evidence(&subtask_id, evidence.clone());
-                            guard.finish_with_usage(
-                                SubagentStatus::Succeeded,
-                                Some(conclusion.clone()),
-                                Some(usage),
-                                usage_turns.clone(),
-                            );
-                            (Ok(conclusion), evidence)
-                        }
-                        AgentRunResult::Interrupted(partial) => {
-                            let report = failure_with_partial(
-                                &format!("'{}' subagent interrupted", spec.label),
-                                (!partial.trim().is_empty()).then_some(partial.as_str()),
-                            );
-                            guard.finish_with_usage(
-                                SubagentStatus::Cancelled,
-                                Some(report.clone()),
-                                Some(usage),
-                                usage_turns.clone(),
-                            );
-                            (Err(anyhow!(report)), Vec::new())
-                        }
-                        AgentRunResult::Incomplete { failure, .. } => {
-                            guard.finish_with_usage(
-                                SubagentStatus::Failed,
-                                Some(failure.detail.clone()),
-                                Some(usage),
-                                usage_turns.clone(),
-                            );
-                            (
-                                Err(anyhow!(
-                                    "'{}' subagent did not complete: {}",
-                                    spec.label,
-                                    failure.detail
-                                )),
-                                Vec::new(),
-                            )
-                        }
-                        AgentRunResult::Waiting(reason) => {
-                            guard.finish_with_usage(
-                                SubagentStatus::Failed,
-                                Some(format!("nested wait state: {reason:?}")),
-                                Some(usage),
-                                usage_turns.clone(),
-                            );
-                            (
-                                Err(anyhow!("nested agent entered wait state: {reason:?}")),
-                                Vec::new(),
-                            )
-                        }
-                    }
-                }
+            // A run cancelled via the token returns `Interrupted` with partial
+            // output; treat it as cancelled rather than a real conclusion.
+            Ok(Ok(_)) if run_cancellation.is_cancelled() => {
+                settlement.finish(SubagentStatus::Cancelled, None);
+                (
+                    Err(anyhow!("'{}' subagent cancelled", spec.label)),
+                    Vec::new(),
+                )
             }
-            Ok(Err(err)) => {
-                let error_text = format!("{err:#}");
-                let report = failure_with_partial(&error_text, partial_result.as_deref());
-                let evidence = subagent.delegated_read_evidence_manifest(
-                    &subtask_id,
-                    partial_result.as_deref().unwrap_or(""),
-                );
-                self.subagents
-                    .set_delegated_read_evidence(&subtask_id, evidence.clone());
-                guard.finish_with_usage(
-                    SubagentStatus::Failed,
-                    Some(report.clone()),
-                    Some(usage),
-                    usage_turns.clone(),
-                );
-                (Err(anyhow!(report)), evidence)
-            }
+            Ok(Ok(run_result)) => settlement.settle_result(&spec.label, run_result),
+            Ok(Err(err)) => settlement.fail_with_partial(
+                SubagentStatus::Failed,
+                &format!("{err:#}"),
+                partial_result.as_deref(),
+            ),
             Err(_) => {
                 run_cancellation.cancel();
                 let timeout_message = format!(
@@ -767,20 +767,11 @@ impl SubagentRunner {
                         timeout.as_secs()
                     }
                 );
-                let report = failure_with_partial(&timeout_message, partial_result.as_deref());
-                let evidence = subagent.delegated_read_evidence_manifest(
-                    &subtask_id,
-                    partial_result.as_deref().unwrap_or(""),
-                );
-                self.subagents
-                    .set_delegated_read_evidence(&subtask_id, evidence.clone());
-                guard.finish_with_usage(
+                settlement.fail_with_partial(
                     SubagentStatus::TimedOut,
-                    Some(report.clone()),
-                    Some(usage),
-                    usage_turns.clone(),
-                );
-                (Err(anyhow!(report)), evidence)
+                    &timeout_message,
+                    partial_result.as_deref(),
+                )
             }
         };
         (result, usage, usage_turns, delegated_read_evidence)
