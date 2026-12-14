@@ -113,8 +113,9 @@ impl Tool for GlobTool {
 
         let respect_gitignore = search::respect_gitignore("BONSAI_GLOB_RESPECT_GITIGNORE");
 
-        let pattern = search::compile_glob(Some(&args.pattern), None)?
-            .expect("compile_glob returns Some when the pattern is Some");
+        let Some(pattern) = search::compile_glob(Some(&args.pattern), None)? else {
+            anyhow::bail!("glob pattern is required");
+        };
 
         // Owned copies moved into the blocking closure so the walkdir + metadata
         // work (CPU/IO-bound) runs off the async runtime thread.

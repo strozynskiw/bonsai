@@ -200,15 +200,12 @@ fn repair_object(
     const PATH_ALIASES: &[&str] = &["file_path", "file", "filename"];
     if properties.contains_key("path") {
         for alias in PATH_ALIASES {
-            let Some(value) = object.get(*alias) else {
-                continue;
-            };
-            if !value.is_string() {
+            if !object.get(*alias).is_some_and(Value::is_string) {
                 continue;
             }
-            let value = object
-                .remove(*alias)
-                .expect("alias key was just observed present");
+            let Some(value) = object.remove(*alias) else {
+                continue;
+            };
             if !object.contains_key("path") {
                 object.insert("path".to_string(), value);
             }
