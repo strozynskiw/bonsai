@@ -707,16 +707,7 @@ impl BashTool {
         let interactive = args.interactive.unwrap_or(false);
         let parallel = args.parallel.unwrap_or(false);
         let escape_sandbox = args.escape_sandbox.unwrap_or(false);
-        if interactive && (run_in_background || parallel || escape_sandbox) {
-            anyhow::bail!(
-                "interactive mode cannot be combined with parallel, run_in_background, or escape_sandbox"
-            );
-        }
-        if escape_sandbox && run_in_background {
-            anyhow::bail!(
-                "escape_sandbox is not supported for background tasks; run it in the foreground."
-            );
-        }
+        check_mode_combination(interactive, run_in_background, parallel, escape_sandbox)?;
         let timeout_secs = effective_timeout_secs(args.timeout, run_in_background || interactive);
         let cwd = self.resolve_workdir(args.workdir.as_deref()).await?;
         let requested_command = self
@@ -781,21 +772,7 @@ impl BashTool {
                 .await?
         };
 
-        let pre_outcome = self
-            .hooks
-            .fire(
-                crate::hooks::HookEvent::PreBash,
-                crate::hooks::HookContext {
-                    tool_name: Some("bash"),
-                    command: Some(&command),
-                    ..Default::default()
-                },
-            )
-            .await;
-        emit_hook_warnings(context.as_ref(), &pre_outcome.warnings);
-        if let crate::hooks::HookDecision::Block { reason } = pre_outcome.decision {
-            anyhow::bail!(reason);
-        }
+        self.run_pre_bash_hook(&command, context.as_ref()).await?;
 
         if !interactive
             && !run_in_background
@@ -829,18 +806,7 @@ impl BashTool {
             && let Some(key) = verification_cache_key.as_ref()
             && let Some(cached) = self.verification_cache.lock().await.get(key).cloned()
         {
-            return Ok(ToolOutput::Command {
-                rendered: format!(
-                    "[verification cache hit: workspace fingerprint unchanged]\nCurrent request: {}\nNo command ran for this request; the earlier execution result follows.\n\n{}",
-                    compact_summary_line(&requested_command),
-                    cached.rendered
-                ),
-                stdout: cached.stdout,
-                stderr: cached.stderr,
-                exit_code: cached.exit_code,
-                timed_out: cached.timed_out,
-                truncation: cached.truncation,
-            });
+            return Ok(cached_verification_output(&requested_command, cached));
         }
 
         // A command that needed both approvals already received them in the
@@ -855,75 +821,24 @@ impl BashTool {
             EscapeApproval::None
         };
 
-        let notify_spawn = || {
-            if let Some(context) = &context {
-                context.sink().command_spawned(context.tool_call_id());
-            }
-        };
         if interactive {
-            let terminal = self
-                .terminals
-                .start_observed(
-                    &self.shell,
-                    &command,
-                    &cwd,
-                    timeout_secs,
-                    context
-                        .as_ref()
-                        .map(|context| context.tool_call_id().to_string()),
-                    Some(&notify_spawn),
-                )
-                .await?;
-            let message = format!(
-                "Started interactive terminal {} (timeout {}s) in {}. Use the terminal tool to read, send bounded non-secret input, resize, interrupt, or stop it.",
-                terminal.id,
-                timeout_secs,
-                cwd.display()
-            );
-            return Ok(ToolOutput::BackgroundTaskStarted {
-                task_id: terminal.id,
-                message,
-            });
+            return self
+                .start_interactive_terminal(&command, &cwd, timeout_secs, context.as_ref())
+                .await;
         }
-
         if run_in_background {
-            let task = self
-                .background_tasks
-                .start_observed(
-                    &self.shell,
+            return self
+                .start_background_command(
                     &command,
                     &cwd,
                     timeout_secs,
-                    Some(&notify_spawn),
+                    verification_cache_key,
+                    context.as_ref(),
                 )
-                .await?;
-            if let Some(key) = verification_cache_key {
-                self.cache_background_verification(task.id.clone(), key, timeout_secs);
-            }
-            let message = format!(
-                "Started background task {} (timeout {}s) in {}",
-                task.id,
-                timeout_secs,
-                cwd.display()
-            );
-            return Ok(ToolOutput::BackgroundTaskStarted {
-                task_id: task.id,
-                message,
-            });
+                .await;
         }
 
-        let mut formatter_reads = Vec::new();
-        if command::may_format_files(&command) {
-            for path in self
-                .read_tracker
-                .paths_within(&self.canonical_project_root)
-                .await
-            {
-                if self.read_tracker.is_unchanged_since_read(&path).await {
-                    formatter_reads.push(path);
-                }
-            }
-        }
+        let formatter_reads = self.fresh_reads_a_formatter_may_touch(&command).await;
 
         // A recognized, single Cargo verification command may be coordinated
         // with other Bonsai processes; everything else keeps ordinary execution.
@@ -1012,37 +927,9 @@ impl BashTool {
             );
         }
 
-        let mut stale = Vec::new();
-        for path in formatter_reads {
-            if !self.read_tracker.is_unchanged_since_read(&path).await {
-                stale.push(
-                    path.strip_prefix(&self.canonical_project_root)
-                        .unwrap_or(&path)
-                        .display()
-                        .to_string(),
-                );
-            }
-        }
-        if !stale.is_empty() {
-            const MAX_LISTED: usize = 10;
-            let shown = stale
-                .iter()
-                .take(MAX_LISTED)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ");
-            let omitted = stale.len().saturating_sub(MAX_LISTED);
-            let extra = if omitted > 0 {
-                format!(" and {omitted} more")
-            } else {
-                String::new()
-            };
-            Self::push_paragraph(
-                &mut rendered,
-                &format!(
-                    "Read evidence is stale after formatting: {shown}{extra}. Re-read these files before editing them."
-                ),
-            );
+        let stale = self.reads_changed_since(formatter_reads).await;
+        if let Some(note) = stale_read_evidence_note(&stale) {
+            Self::push_paragraph(&mut rendered, &note);
         }
 
         self.mark_read_files(&cwd, &analysis, &stdout).await;
@@ -1058,75 +945,188 @@ impl BashTool {
         // rounds re-deriving "the cwd changed"). One line, only while the
         // tracked cwd is away from the project root.
         let persistent_cwd = self.cwd.lock().await.clone();
-        if persistent_cwd != self.canonical_project_root {
-            let shown = persistent_cwd
-                .strip_prefix(&self.canonical_project_root)
-                .map(|rel| format!("./{}", rel.display()))
-                .unwrap_or_else(|_| persistent_cwd.display().to_string());
-            Self::push_paragraph(
-                &mut rendered,
-                &format!(
-                    "[shell cwd is {shown} and persists across bash calls; pass workdir or `cd` to change it]"
-                ),
-            );
+        if let Some(note) = persistent_cwd_note(&persistent_cwd, &self.canonical_project_root) {
+            Self::push_paragraph(&mut rendered, &note);
         }
 
-        if !escape_sandbox
-            && matches!(exit_code, Some(0))
-            && !timed_out
-            && let Some(key) = verification_cache_key
-        {
-            // Associate a success only with the exact inputs it observed.
-            // Cargo.lock rewrites or concurrent editor changes conservatively
-            // invalidate this run instead of caching old evidence under the
-            // post-command workspace.
-            if workspace_fingerprint_async(&self.canonical_project_root).await
-                == key.workspace_fingerprint
-            {
-                self.verification_cache.lock().await.insert(
-                    key,
-                    CachedVerificationOutput {
-                        rendered: rendered.clone(),
-                        stdout: stdout.clone(),
-                        stderr: stderr.clone(),
-                        exit_code,
-                        timed_out,
-                        truncation: truncation.clone(),
-                    },
-                );
-            }
-        }
-
-        if planning_command
-            .as_ref()
-            .is_some_and(|command| command.permits_network())
-        {
-            let remote_output = if stderr.is_empty() {
-                stdout.as_str()
-            } else if stdout.is_empty() {
-                stderr.as_str()
-            } else {
-                &format!("stdout:\n{stdout}\n\nstderr:\n{stderr}")
-            };
-            return Ok(ToolOutput::untrusted_context_with_status(
-                "GitHub/GitLab CLI output",
-                remote_output,
-                if timed_out || !matches!(exit_code, Some(0)) {
-                    crate::tool::ToolExecutionStatus::Failed
-                } else {
-                    crate::tool::ToolExecutionStatus::Succeeded
-                },
-            ));
-        }
-
-        Ok(ToolOutput::Command {
+        let output = CachedVerificationOutput {
             rendered,
             stdout,
             stderr,
             exit_code,
             timed_out,
             truncation,
+        };
+        if !escape_sandbox
+            && matches!(exit_code, Some(0))
+            && !timed_out
+            && let Some(key) = verification_cache_key
+        {
+            self.remember_verification_success(key, &output).await;
+        }
+
+        if planning_command
+            .as_ref()
+            .is_some_and(|command| command.permits_network())
+        {
+            return Ok(remote_cli_output(&output));
+        }
+
+        Ok(ToolOutput::Command {
+            rendered: output.rendered,
+            stdout: output.stdout,
+            stderr: output.stderr,
+            exit_code: output.exit_code,
+            timed_out: output.timed_out,
+            truncation: output.truncation,
         })
+    }
+
+    /// Block the call when a pre-bash hook says so; surface hook warnings.
+    async fn run_pre_bash_hook(
+        &self,
+        command: &str,
+        context: Option<&ToolExecutionContext>,
+    ) -> Result<()> {
+        let pre_outcome = self
+            .hooks
+            .fire(
+                crate::hooks::HookEvent::PreBash,
+                crate::hooks::HookContext {
+                    tool_name: Some("bash"),
+                    command: Some(command),
+                    ..Default::default()
+                },
+            )
+            .await;
+        emit_hook_warnings(context, &pre_outcome.warnings);
+        if let crate::hooks::HookDecision::Block { reason } = pre_outcome.decision {
+            anyhow::bail!(reason);
+        }
+        Ok(())
+    }
+
+    /// Start `command` in an observed PTY the model drives with the terminal
+    /// tool.
+    async fn start_interactive_terminal(
+        &self,
+        command: &str,
+        cwd: &Path,
+        timeout_secs: u64,
+        context: Option<&ToolExecutionContext>,
+    ) -> Result<ToolOutput> {
+        let notify_spawn = || {
+            if let Some(context) = context {
+                context.sink().command_spawned(context.tool_call_id());
+            }
+        };
+        let terminal = self
+            .terminals
+            .start_observed(
+                &self.shell,
+                command,
+                cwd,
+                timeout_secs,
+                context.map(|context| context.tool_call_id().to_string()),
+                Some(&notify_spawn),
+            )
+            .await?;
+        let message = format!(
+            "Started interactive terminal {} (timeout {}s) in {}. Use the terminal tool to read, send bounded non-secret input, resize, interrupt, or stop it.",
+            terminal.id,
+            timeout_secs,
+            cwd.display()
+        );
+        Ok(ToolOutput::BackgroundTaskStarted {
+            task_id: terminal.id,
+            message,
+        })
+    }
+
+    /// Start `command` as a background task; a cacheable verification records
+    /// its result when the task finishes.
+    async fn start_background_command(
+        &self,
+        command: &str,
+        cwd: &Path,
+        timeout_secs: u64,
+        verification_cache_key: Option<VerificationCacheKey>,
+        context: Option<&ToolExecutionContext>,
+    ) -> Result<ToolOutput> {
+        let notify_spawn = || {
+            if let Some(context) = context {
+                context.sink().command_spawned(context.tool_call_id());
+            }
+        };
+        let task = self
+            .background_tasks
+            .start_observed(&self.shell, command, cwd, timeout_secs, Some(&notify_spawn))
+            .await?;
+        if let Some(key) = verification_cache_key {
+            self.cache_background_verification(task.id.clone(), key, timeout_secs);
+        }
+        let message = format!(
+            "Started background task {} (timeout {}s) in {}",
+            task.id,
+            timeout_secs,
+            cwd.display()
+        );
+        Ok(ToolOutput::BackgroundTaskStarted {
+            task_id: task.id,
+            message,
+        })
+    }
+
+    /// Project files read and still unchanged, when `command` may run a
+    /// formatter that rewrites them.
+    async fn fresh_reads_a_formatter_may_touch(&self, command: &str) -> Vec<PathBuf> {
+        let mut formatter_reads = Vec::new();
+        if command::may_format_files(command) {
+            for path in self
+                .read_tracker
+                .paths_within(&self.canonical_project_root)
+                .await
+            {
+                if self.read_tracker.is_unchanged_since_read(&path).await {
+                    formatter_reads.push(path);
+                }
+            }
+        }
+        formatter_reads
+    }
+
+    /// Project-relative display paths of `reads` changed since they were read.
+    async fn reads_changed_since(&self, reads: Vec<PathBuf>) -> Vec<String> {
+        let mut stale = Vec::new();
+        for path in reads {
+            if !self.read_tracker.is_unchanged_since_read(&path).await {
+                stale.push(
+                    path.strip_prefix(&self.canonical_project_root)
+                        .unwrap_or(&path)
+                        .display()
+                        .to_string(),
+                );
+            }
+        }
+        stale
+    }
+
+    /// Associate a success only with the exact inputs it observed. Cargo.lock
+    /// rewrites or concurrent editor changes conservatively invalidate this
+    /// run instead of caching old evidence under the post-command workspace.
+    async fn remember_verification_success(
+        &self,
+        key: VerificationCacheKey,
+        output: &CachedVerificationOutput,
+    ) {
+        if workspace_fingerprint_async(&self.canonical_project_root).await
+            == key.workspace_fingerprint
+        {
+            self.verification_cache
+                .lock()
+                .await
+                .insert(key, output.clone());
+        }
     }
 
     async fn run_post_bash_hooks(
@@ -1498,6 +1498,110 @@ fn effective_timeout_secs(timeout: Option<u64>, run_in_background: bool) -> u64 
         DEFAULT_TIMEOUT_SECS
     };
     timeout.unwrap_or(default).min(MAX_TIMEOUT_SECS)
+}
+
+/// Interactive runs own a PTY and cannot be parallel, backgrounded, or
+/// escape the sandbox; background runs cannot escape it either.
+fn check_mode_combination(
+    interactive: bool,
+    run_in_background: bool,
+    parallel: bool,
+    escape_sandbox: bool,
+) -> Result<()> {
+    if interactive && (run_in_background || parallel || escape_sandbox) {
+        anyhow::bail!(
+            "interactive mode cannot be combined with parallel, run_in_background, or escape_sandbox"
+        );
+    }
+    if escape_sandbox && run_in_background {
+        anyhow::bail!(
+            "escape_sandbox is not supported for background tasks; run it in the foreground."
+        );
+    }
+    Ok(())
+}
+
+/// Replay a cached verification result, labelled so the model knows no
+/// command ran for this request.
+fn cached_verification_output(
+    requested_command: &str,
+    cached: CachedVerificationOutput,
+) -> ToolOutput {
+    ToolOutput::Command {
+        rendered: format!(
+            "[verification cache hit: workspace fingerprint unchanged]\nCurrent request: {}\nNo command ran for this request; the earlier execution result follows.\n\n{}",
+            compact_summary_line(requested_command),
+            cached.rendered
+        ),
+        stdout: cached.stdout,
+        stderr: cached.stderr,
+        exit_code: cached.exit_code,
+        timed_out: cached.timed_out,
+        truncation: cached.truncation,
+    }
+}
+
+/// Tell the model which read evidence a formatter invalidated, listing at
+/// most ten paths.
+fn stale_read_evidence_note(stale: &[String]) -> Option<String> {
+    const MAX_LISTED: usize = 10;
+    if stale.is_empty() {
+        return None;
+    }
+    let shown = stale
+        .iter()
+        .take(MAX_LISTED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let omitted = stale.len().saturating_sub(MAX_LISTED);
+    let extra = if omitted > 0 {
+        format!(" and {omitted} more")
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "Read evidence is stale after formatting: {shown}{extra}. Re-read these files before editing them."
+    ))
+}
+
+/// Make persistent cwd drift visible while it lasts: `cd` persists across
+/// bash calls, and models that forget this misread the next failure as
+/// path/sandbox trouble. One line, only while the tracked cwd is away from
+/// the project root.
+fn persistent_cwd_note(persistent_cwd: &Path, project_root: &Path) -> Option<String> {
+    if persistent_cwd == project_root {
+        return None;
+    }
+    let shown = persistent_cwd
+        .strip_prefix(project_root)
+        .map(|rel| format!("./{}", rel.display()))
+        .unwrap_or_else(|_| persistent_cwd.display().to_string());
+    Some(format!(
+        "[shell cwd is {shown} and persists across bash calls; pass workdir or `cd` to change it]"
+    ))
+}
+
+/// Network-permitted planning commands (GitHub/GitLab CLIs) return remote
+/// content, which the model must treat as data.
+fn remote_cli_output(output: &CachedVerificationOutput) -> ToolOutput {
+    let (stdout, stderr) = (&output.stdout, &output.stderr);
+    let remote_output = if stderr.is_empty() {
+        stdout.as_str()
+    } else if stdout.is_empty() {
+        stderr.as_str()
+    } else {
+        &format!("stdout:\n{stdout}\n\nstderr:\n{stderr}")
+    };
+    ToolOutput::untrusted_context_with_status(
+        "GitHub/GitLab CLI output",
+        remote_output,
+        if output.timed_out || !matches!(output.exit_code, Some(0)) {
+            crate::tool::ToolExecutionStatus::Failed
+        } else {
+            crate::tool::ToolExecutionStatus::Succeeded
+        },
+    )
 }
 
 #[cfg(test)]
@@ -4775,5 +4879,37 @@ mod tests {
         }))
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn mode_combination_rejects_interactive_mixes_and_background_escape() {
+        assert!(check_mode_combination(false, false, false, false).is_ok());
+        assert!(check_mode_combination(false, false, true, true).is_ok());
+        assert!(check_mode_combination(true, false, false, false).is_ok());
+        assert!(check_mode_combination(true, true, false, false).is_err());
+        assert!(check_mode_combination(true, false, true, false).is_err());
+        assert!(check_mode_combination(true, false, false, true).is_err());
+        assert!(check_mode_combination(false, true, false, true).is_err());
+    }
+
+    #[test]
+    fn stale_read_evidence_note_caps_the_listed_paths() {
+        assert_eq!(stale_read_evidence_note(&[]), None);
+        let one = stale_read_evidence_note(&["src/a.rs".to_string()]).unwrap();
+        assert!(one.starts_with("Read evidence is stale after formatting: src/a.rs."));
+        let many = (0..12).map(|i| format!("f{i}.rs")).collect::<Vec<_>>();
+        let note = stale_read_evidence_note(&many).unwrap();
+        assert!(note.contains("f9.rs and 2 more."));
+        assert!(!note.contains("f10.rs"));
+    }
+
+    #[test]
+    fn persistent_cwd_note_shows_only_drift_from_the_project_root() {
+        let root = Path::new("/work/repo");
+        assert_eq!(persistent_cwd_note(root, root), None);
+        let inside = persistent_cwd_note(Path::new("/work/repo/src"), root).unwrap();
+        assert!(inside.starts_with("[shell cwd is ./src "));
+        let outside = persistent_cwd_note(Path::new("/tmp"), root).unwrap();
+        assert!(outside.starts_with("[shell cwd is /tmp "));
     }
 }
