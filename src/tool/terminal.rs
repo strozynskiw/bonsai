@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use crate::background_wake::TerminalWaitRegistration;
 use crate::terminal::{MAX_TERMINAL_DIMENSION, MAX_TERMINAL_INPUT_BYTES, MIN_TERMINAL_DIMENSION};
-use crate::terminal::{TerminalRegistry, format_terminal_list};
+use crate::terminal::{TerminalRegistry, TerminalSnapshot, format_terminal_list};
 use crate::tool::schema::{
     boolean_property, bounded_integer_property, object, parse_args, string_enum_property,
     string_property,
@@ -214,38 +214,9 @@ impl TerminalTool {
                     .snapshot(id)
                     .await
                     .with_context(|| format!("Unknown interactive terminal: {id}"))?;
-                let (output, _) = snapshot.model_output();
-                Ok(ToolOutput::untrusted_context(
-                    format!("terminal:{id}"),
-                    &output,
-                ))
+                Ok(terminal_output(id, &snapshot))
             }
-            TerminalAction::Send => {
-                let id = required_terminal_id(args.terminal_id.as_deref(), "send")?;
-                let input = args
-                    .input
-                    .as_deref()
-                    .with_context(|| "input is required for terminal action 'send'")?;
-                let append_enter = args.append_enter.unwrap_or(false);
-                validate_input(input, append_enter)?;
-                let byte_count = input.len().saturating_add(usize::from(append_enter));
-                let plan = ActionPlan::new(
-                    "terminal.send",
-                    format!("terminal send: {id} ({byte_count} bytes)"),
-                    [ActionEffect::CodeExecution],
-                )
-                .with_risk_tier(RiskTier::Medium);
-                self.action_policy.authorize(&plan).await?;
-                self.registry.send(id, input, append_enter).await?;
-                Ok(ToolOutput::Text(format!(
-                    "Sent {byte_count} bytes to {id}{}.",
-                    if append_enter {
-                        " and appended Enter"
-                    } else {
-                        ""
-                    }
-                )))
-            }
+            TerminalAction::Send => self.send_input(&args).await,
             TerminalAction::Resize => {
                 let id = required_terminal_id(args.terminal_id.as_deref(), "resize")?;
                 let rows = args
@@ -268,65 +239,92 @@ impl TerminalTool {
             TerminalAction::Stop => {
                 let id = required_terminal_id(args.terminal_id.as_deref(), "stop")?;
                 let snapshot = self.registry.stop(id).await?;
-                let (output, _) = snapshot.model_output();
-                Ok(ToolOutput::untrusted_context(
-                    format!("terminal:{id}"),
-                    &output,
-                ))
+                Ok(terminal_output(id, &snapshot))
             }
-            TerminalAction::Wait => {
-                let wait_seconds = normalize_wait_seconds(args.wait_seconds)?;
-                let id = required_terminal_id(args.terminal_id.as_deref(), "wait")?;
-                if !self.can_park {
-                    let snapshot = self
-                        .registry
-                        .wait_for_terminal(
-                            id,
-                            std::time::Duration::from_secs(wait_seconds.unwrap_or(1)),
-                        )
-                        .await?;
-                    let (output, _) = snapshot.model_output();
-                    return Ok(ToolOutput::untrusted_context(
-                        format!("terminal:{id}"),
-                        &output,
-                    ));
-                }
-                let coordinator = context
-                    .as_ref()
-                    .and_then(ToolExecutionContext::background_wakes)
-                    .or(self.background_wakes.as_ref())
-                    .context("Wakeable waits are unavailable on this surface")?;
-                let operation_key = context
-                    .as_ref()
-                    .map_or("terminal-wait", ToolExecutionContext::tool_call_id);
-                match coordinator
-                    .register_terminal_current(
-                        id,
-                        operation_key,
-                        args.observed_version,
-                        args.output_threshold,
-                        wait_seconds,
-                    )
-                    .await?
-                {
-                    TerminalWaitRegistration::Ready(snapshot) => {
-                        let (output, _) = snapshot.model_output();
-                        Ok(ToolOutput::untrusted_context(
-                            format!("terminal:{id}"),
-                            &output,
-                        ))
-                    }
-                    TerminalWaitRegistration::Parked(wait) => Ok(ToolOutput::WaitStarted {
-                        message: format!(
-                            "Waiting for {id} from semantic version {}.",
-                            wait.observed_version
-                        ),
-                        reason: crate::agent::WaitReason::BackgroundWork(wait),
-                    }),
-                }
-            }
+            TerminalAction::Wait => self.wait_for_output(&args, context.as_ref()).await,
         }
     }
+
+    /// Writes input to a terminal after the code-execution permission check.
+    async fn send_input(&self, args: &TerminalArgs) -> Result<ToolOutput> {
+        let id = required_terminal_id(args.terminal_id.as_deref(), "send")?;
+        let input = args
+            .input
+            .as_deref()
+            .with_context(|| "input is required for terminal action 'send'")?;
+        let append_enter = args.append_enter.unwrap_or(false);
+        validate_input(input, append_enter)?;
+        let byte_count = input.len().saturating_add(usize::from(append_enter));
+        let plan = ActionPlan::new(
+            "terminal.send",
+            format!("terminal send: {id} ({byte_count} bytes)"),
+            [ActionEffect::CodeExecution],
+        )
+        .with_risk_tier(RiskTier::Medium);
+        self.action_policy.authorize(&plan).await?;
+        self.registry.send(id, input, append_enter).await?;
+        Ok(ToolOutput::Text(sent_summary(id, byte_count, append_enter)))
+    }
+
+    /// Waits for new terminal output: a bounded blocking wait where turns
+    /// cannot park, otherwise a wakeable registration.
+    async fn wait_for_output(
+        &self,
+        args: &TerminalArgs,
+        context: Option<&ToolExecutionContext>,
+    ) -> Result<ToolOutput> {
+        let wait_seconds = normalize_wait_seconds(args.wait_seconds)?;
+        let id = required_terminal_id(args.terminal_id.as_deref(), "wait")?;
+        if !self.can_park {
+            let snapshot = self
+                .registry
+                .wait_for_terminal(
+                    id,
+                    std::time::Duration::from_secs(wait_seconds.unwrap_or(1)),
+                )
+                .await?;
+            return Ok(terminal_output(id, &snapshot));
+        }
+        let coordinator = context
+            .and_then(ToolExecutionContext::background_wakes)
+            .or(self.background_wakes.as_ref())
+            .context("Wakeable waits are unavailable on this surface")?;
+        let operation_key = context.map_or("terminal-wait", ToolExecutionContext::tool_call_id);
+        match coordinator
+            .register_terminal_current(
+                id,
+                operation_key,
+                args.observed_version,
+                args.output_threshold,
+                wait_seconds,
+            )
+            .await?
+        {
+            TerminalWaitRegistration::Ready(snapshot) => Ok(terminal_output(id, &snapshot)),
+            TerminalWaitRegistration::Parked(wait) => Ok(ToolOutput::WaitStarted {
+                message: format!(
+                    "Waiting for {id} from semantic version {}.",
+                    wait.observed_version
+                ),
+                reason: crate::agent::WaitReason::BackgroundWork(wait),
+            }),
+        }
+    }
+}
+
+/// Frames a terminal's screen and scrollback as untrusted model input.
+fn terminal_output(id: &str, snapshot: &TerminalSnapshot) -> ToolOutput {
+    let (output, _) = snapshot.model_output();
+    ToolOutput::untrusted_context(format!("terminal:{id}"), &output)
+}
+
+fn sent_summary(id: &str, byte_count: usize, append_enter: bool) -> String {
+    let enter = if append_enter {
+        " and appended Enter"
+    } else {
+        ""
+    };
+    format!("Sent {byte_count} bytes to {id}{enter}.")
 }
 
 fn normalize_wait_seconds(wait_seconds: Option<u64>) -> Result<Option<u64>> {
@@ -370,6 +368,15 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn sent_summary_mentions_enter_only_when_appended() {
+        assert_eq!(sent_summary("t1", 3, false), "Sent 3 bytes to t1.");
+        assert_eq!(
+            sent_summary("t1", 4, true),
+            "Sent 4 bytes to t1 and appended Enter."
+        );
+    }
 
     #[tokio::test]
     async fn empty_registry_lists_a_clear_state() {
