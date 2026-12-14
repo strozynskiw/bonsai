@@ -15,14 +15,18 @@ back, keep it as a branch, or discard it.
   A resumed isolated run (`bonsai -c <id> -p …`) reopens the newest
   unmerged recovery worktree of that session instead of starting a fresh one,
   so it continues on top of its own earlier changes.
-- **Interactive (TUI)** — the first session can use the source checkout.
-  A new parallel session opens a managed worktree. `--isolation worktree`
+- **Interactive (TUI)** — the session works in the source checkout, even
+  when another Bonsai session (TUI, `bonsai serve`, ACP) works there too.
+  Resuming a session that already has a worktree reopens it. `--isolation worktree`
   always creates one, `--isolation auto` follows the saved autonomy level,
   and `--isolation off` opts out. Reload an isolated session from the
   original project using `bonsai -c <id>`. Session history, permissions, and
   peer identity stay attached to that project.
-- **Web, server, and ACP** — a new session opens in a worktree while another
-  session holds the checkout. Resuming a session reuses its assigned checkout.
+- **Web and server** — within one `bonsai serve`, a new session opens in a
+  worktree while another of its sessions works in the checkout. Other Bonsai
+  processes are not coordinated with: they share the checkout.
+- **ACP** — sessions work in the checkout; resuming one that already has a
+  worktree reopens it.
 
 The snapshot includes tracked, staged, unstaged, and untracked non-ignored
 files, so the run starts from what you actually had, not from `HEAD`.

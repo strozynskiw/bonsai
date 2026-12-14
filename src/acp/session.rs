@@ -20,7 +20,7 @@ use agent_client_protocol::v1::schema::{McpServer, SessionId as AcpSessionId};
 use agent_client_protocol::{Error, ErrorCode};
 use tokio::sync::Mutex;
 
-use crate::recovery::{CheckoutLock, RecoveryMode, RecoveryWorkspace, try_checkout_lock};
+use crate::recovery::RecoveryWorkspace;
 use crate::resource::command::CommandRegistry;
 use crate::server::controller::{ClaimError, Controller};
 use crate::storage::{SessionId, SessionRunSelection, Storage};
@@ -58,7 +58,6 @@ pub(crate) struct Handle {
     pub(crate) commands: Arc<CommandRegistry>,
     pub(crate) mcp_hub: Option<Arc<crate::mcp::McpHub>>,
     pub(crate) lifecycle: tokio_util::sync::CancellationToken,
-    _checkout_lock: Option<Arc<std::fs::File>>,
     workspace: Option<Arc<Mutex<RecoveryWorkspace>>>,
 }
 
@@ -225,39 +224,6 @@ impl Sessions {
         let mut workspace = RecoveryWorkspace::reopen_for_session(self.storage.clone(), &root, id)
             .await
             .map_err(internal)?;
-        let checkout = if workspace.is_none() {
-            match try_checkout_lock(&self.storage, &root)
-                .await
-                .map_err(internal)?
-            {
-                CheckoutLock::Owned(guard) => Some(Arc::new(guard)),
-                CheckoutLock::Unmanaged => None,
-                CheckoutLock::Busy => {
-                    let fresh = self
-                        .storage
-                        .load_runtime_session_snapshot(id)
-                        .await
-                        .map_err(internal)?
-                        .is_some_and(|snapshot| snapshot.transcript.is_empty());
-                    if !fresh {
-                        return Err(invalid(
-                            "Another Bonsai session is using this checkout. Finish it before loading checkout history.",
-                        ));
-                    }
-                    workspace = RecoveryWorkspace::prepare(
-                        self.storage.clone(),
-                        &root,
-                        RecoveryMode::Worktree,
-                        autonomy_ceiling,
-                    )
-                    .await
-                    .map_err(internal)?;
-                    None
-                }
-            }
-        } else {
-            None
-        };
         let controller = Arc::new(if let Some(workspace) = &workspace {
             controller.in_worktree(workspace.execution_path())
         } else {
@@ -318,7 +284,6 @@ impl Sessions {
             autonomy,
             autonomy_ceiling,
             commands,
-            _checkout_lock: checkout,
             workspace: workspace.map(|workspace| Arc::new(Mutex::new(workspace))),
         };
         let mut loaded = self.loaded.lock().await;

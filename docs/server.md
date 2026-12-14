@@ -107,8 +107,9 @@ guards. Isolated forks remain tracked in UI backlog task 16.
 
 ## Parallel agents
 
-One server runs up to `--agents` sessions at once (default 3). Two agents never
-edit one checkout together:
+One server runs up to `--agents` sessions at once (default 3). Two of its
+agents never edit one checkout together (other Bonsai processes, such as a TUI
+in the same folder, are not coordinated with and share the checkout):
 
 - One loaded session at a time works in the checkout itself. When a session
   needs it and the one holding it is idle, that one is unloaded.

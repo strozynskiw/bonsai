@@ -518,31 +518,16 @@ async fn run_with_recovery(
     // init_headless_tracing; the persisted preference just opens the gate.
     crate::logging::set_support_log_enabled(storage.support_log_enabled().await.unwrap_or(false));
     let source_path = std::env::current_dir().context("Failed to determine current directory")?;
-    let mut mode = config.isolation;
-    let mut _checkout_lock = None;
+    let mode = config.isolation;
     let mut recovery = match reopen_resumed_recovery(&storage, &source_path, &config).await? {
         Some(workspace) => Some(workspace),
-        None => {
-            if mode != crate::recovery::RecoveryMode::Off && !mode.should_isolate(autonomy) {
-                match crate::recovery::try_checkout_lock(&storage, &source_path).await? {
-                    crate::recovery::CheckoutLock::Owned(guard) => _checkout_lock = Some(guard),
-                    crate::recovery::CheckoutLock::Unmanaged => {}
-                    crate::recovery::CheckoutLock::Busy if config.resume.is_none() => {
-                        mode = crate::recovery::RecoveryMode::Worktree;
-                    }
-                    crate::recovery::CheckoutLock::Busy => {
-                        return Err(anyhow::anyhow!("Another Bonsai session is using this checkout. Finish it before resuming checkout history.").into());
-                    }
-                }
-            }
-            RecoveryWorkspace::prepare(storage.clone(), &source_path, mode, autonomy).await?
-        }
+        None => RecoveryWorkspace::prepare(storage.clone(), &source_path, mode, autonomy).await?,
     };
     if let Some(workspace) = recovery.as_ref() {
         sink.status(&format!(
-            "Recovery {}: running in isolated worktree {}",
-            workspace.id(),
-            workspace.execution_path().display()
+            "Working in a separate copy of the project at {} (bonsai recovery inspect {})",
+            workspace.execution_path().display(),
+            workspace.id()
         ));
     }
     let project_root = recovery
@@ -573,8 +558,7 @@ async fn run_with_recovery(
             tracing::warn!(error = %finalize_err, "failed to finalize recovery point after run failure");
         } else {
             sink.status(&format!(
-                "Recovery {} ready. Inspect with: bonsai recovery inspect {}",
-                workspace.id(),
+                "This run worked in a separate copy. Review and apply its changes: bonsai recovery inspect {}",
                 workspace.id()
             ));
         }

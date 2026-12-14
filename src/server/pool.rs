@@ -1,8 +1,9 @@
 //! Parallel agents for `bonsai serve`: one [`Controller`] per loaded session,
 //! up to an operator-set limit.
 //!
-//! Two agents must never edit one checkout at once, so at most one loaded
-//! session runs in the workspace itself. When that one is working, a new
+//! Within one server, at most one loaded session runs in the workspace
+//! itself. Other Bonsai processes (a TUI, `bonsai -p`, an editor over ACP)
+//! are not coordinated with: they share the checkout freely. When that one is working, a new
 //! session (one that has never run) gets its own managed Git worktree: a
 //! recovery point snapshotting the checkout, uncommitted changes included.
 //! A session keeps its worktree across reloads until its work is merged,
@@ -112,7 +113,6 @@ struct Slot {
     controller: Arc<Controller>,
     /// `None`: the session runs in the workspace itself.
     workspace: Option<RecoveryWorkspace>,
-    _checkout_lock: Option<std::fs::File>,
     used: u64,
 }
 
@@ -380,25 +380,10 @@ impl AgentPool {
         if let Some(controller) = self.get(id) {
             return Ok(controller.resume(id, selection).await?);
         }
-        let mut placement = self.place(id, isolation).await?;
+        let placement = self.place(id, isolation).await?;
         if self.slots().len() >= self.limit && !self.evict_idle().await {
             return Err(PoolError::Full);
         }
-        let checkout_lock = if matches!(placement, Placement::Checkout) {
-            match crate::recovery::try_checkout_lock(&self.storage, &self.root).await? {
-                crate::recovery::CheckoutLock::Owned(guard) => Some(guard),
-                crate::recovery::CheckoutLock::Unmanaged => None,
-                crate::recovery::CheckoutLock::Busy
-                    if isolation == Isolation::Auto && self.is_fresh(id).await? =>
-                {
-                    placement = Placement::NewWorktree;
-                    None
-                }
-                crate::recovery::CheckoutLock::Busy => return Err(PoolError::CheckoutBusy),
-            }
-        } else {
-            None
-        };
         let workspace = match placement {
             Placement::Checkout => None,
             Placement::Existing(point) => {
@@ -432,7 +417,6 @@ impl AgentPool {
             Slot {
                 controller,
                 workspace,
-                _checkout_lock: checkout_lock,
                 used,
             },
         );

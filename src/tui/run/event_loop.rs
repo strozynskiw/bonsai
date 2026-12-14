@@ -2546,7 +2546,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
                 .await?;
         }
         app.reduce(AppAction::Agent(UiEvent::Status(format!(
-            "Recovery {recovery_id}: isolated worktree; finish with `bonsai recovery inspect {recovery_id}`."
+            "Working in a separate copy of the project. Your files change only when you apply it: `bonsai recovery inspect {recovery_id}`."
         ))));
     }
     tracing::info!(

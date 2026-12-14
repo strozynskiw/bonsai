@@ -22,7 +22,8 @@ static RECOVERY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 pub(crate) enum RecoveryMode {
     #[default]
     Auto,
-    /// Keep a lone interactive session in place and isolate parallel newcomers.
+    /// Work in the checkout, alongside any other Bonsai session there, but
+    /// reopen the worktree of a resumed session that already has one.
     Parallel,
     Off,
     Worktree,
@@ -44,38 +45,6 @@ impl RecoveryMode {
             Self::Parallel => false,
             Self::Off => false,
             Self::Worktree => true,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum CheckoutLock {
-    Owned(std::fs::File),
-    Busy,
-    Unmanaged,
-}
-
-/// Keep cross-surface sessions from claiming the same Git checkout.
-pub(crate) async fn try_checkout_lock(storage: &Storage, root: &Path) -> Result<CheckoutLock> {
-    let Ok(repo) = repository_root(root).await else {
-        return Ok(CheckoutLock::Unmanaged);
-    };
-    let digest = blake3::hash(repo.as_os_str().as_encoded_bytes());
-    let lock = storage
-        .home_dir()
-        .join(format!("checkout-{}.lock", &digest.to_hex()[..24]));
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(lock)
-        .context("Failed to open Git checkout lock")?;
-    match file.try_lock() {
-        Ok(()) => Ok(CheckoutLock::Owned(file)),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(CheckoutLock::Busy),
-        Err(std::fs::TryLockError::Error(error)) => {
-            Err(error).context("Failed to lock Git checkout")
         }
     }
 }
@@ -500,31 +469,11 @@ pub(crate) async fn run_tui(
     } else {
         None
     };
-    let mut effective_mode = mode;
-    let _checkout = if mode != RecoveryMode::Off
-        && !mode.should_isolate(autonomy)
-        && existing.is_none()
-    {
-        match try_checkout_lock(&storage, &source_path).await? {
-            CheckoutLock::Owned(guard) => Some(guard),
-            CheckoutLock::Unmanaged => None,
-            CheckoutLock::Busy if resume.is_none() => {
-                effective_mode = RecoveryMode::Worktree;
-                None
-            }
-            CheckoutLock::Busy => anyhow::bail!(
-                "Another Bonsai session is using this checkout. Finish it before resuming checkout history."
-            ),
-        }
-    } else {
-        None
-    };
     let mut recovery = match existing {
         Some(workspace) => Some(workspace),
         None => {
             let workspace =
-                RecoveryWorkspace::prepare(storage.clone(), &source_path, effective_mode, autonomy)
-                    .await?;
+                RecoveryWorkspace::prepare(storage.clone(), &source_path, mode, autonomy).await?;
             if let (Some(workspace), Some(id)) = (&workspace, target_session)
                 && let Some(snapshot) = storage.load_runtime_session_snapshot(id).await?
                 && snapshot.summary.project_path
@@ -545,9 +494,9 @@ pub(crate) async fn run_tui(
     });
     if let Some(workspace) = recovery.as_ref() {
         eprintln!(
-            "Recovery {}: interactive session isolated in {}",
-            workspace.id(),
-            workspace.execution_path().display()
+            "Working in a separate copy of the project at {}. Your files change only when you apply it: bonsai recovery inspect {}",
+            workspace.execution_path().display(),
+            workspace.id()
         );
     }
     let run_result = crate::bootstrap::run_tui(resume, context, accessibility).await;
@@ -559,8 +508,7 @@ pub(crate) async fn run_tui(
             tracing::warn!(error = %finalize_err, "failed to finalize interactive recovery point after TUI failure");
         } else {
             eprintln!(
-                "Recovery {} ready. Inspect with: bonsai recovery inspect {}",
-                workspace.id(),
+                "This session worked in a separate copy. Review and apply its changes: bonsai recovery inspect {}",
                 workspace.id()
             );
         }
@@ -1662,25 +1610,6 @@ mod tests {
             .await
             .expect("project should be trusted");
         (root, storage, repository)
-    }
-
-    #[tokio::test]
-    async fn one_checkout_owner_is_shared_across_absolute_and_nested_project_paths() {
-        let (_temp, storage, root) = recovery_fixture().await;
-        let nested = root.join("docs");
-        std::fs::create_dir(&nested).unwrap();
-        let CheckoutLock::Owned(owner) = try_checkout_lock(&storage, &root).await.unwrap() else {
-            panic!("the first process owns the checkout");
-        };
-        assert!(matches!(
-            try_checkout_lock(&storage, &nested).await.unwrap(),
-            CheckoutLock::Busy
-        ));
-        drop(owner);
-        assert!(matches!(
-            try_checkout_lock(&storage, &nested).await.unwrap(),
-            CheckoutLock::Owned(_)
-        ));
     }
 
     #[test]
