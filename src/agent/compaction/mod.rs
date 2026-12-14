@@ -122,6 +122,31 @@ impl CompactionReport {
 
 /// Repack telemetry recorded on a [`CompactionEvent`], computed as one unit so
 /// the event's parallel `Option` fields are all set together or not at all.
+fn compaction_event(
+    seq: usize,
+    before_tokens: usize,
+    after_tokens: usize,
+    counts: &CandidateReportCounts,
+    repack: Option<RepackTelemetry>,
+) -> CompactionEvent {
+    let repack = repack.as_ref();
+    CompactionEvent {
+        seq,
+        occurred_at_ms: crate::util::time::now_ms(),
+        before_tokens,
+        after_tokens,
+        messages_omitted: counts.messages_omitted,
+        tool_outputs_stubbed: counts.tool_outputs_stubbed,
+        summary_available: counts.summary_source_available,
+        repack_id: repack.map(|r| r.id.clone()),
+        repack_reason: repack.map(|r| r.reason.clone()),
+        prefix_hash_before: repack.map(|r| r.prefix_hash_before.clone()),
+        prefix_hash_after: repack.map(|r| r.prefix_hash_after.clone()),
+        cacheable_prefix_tokens_before: repack.map(|r| r.cacheable_prefix_tokens_before),
+        cacheable_prefix_tokens_after: repack.map(|r| r.cacheable_prefix_tokens_after),
+    }
+}
+
 struct RepackTelemetry {
     id: String,
     reason: String,
@@ -378,6 +403,7 @@ impl Agent {
             return Err(CompactionCancelled.into());
         }
         let tool_schema = self.active_tool_schema();
+        let cancellation = &request.cancellation_token;
         let before_messages = self.messages.len();
         let before_tokens = self
             .estimate_candidate_tokens(
@@ -385,7 +411,7 @@ impl Agent {
                 &self.message_ids,
                 &self.context_controls,
                 &tool_schema,
-                &request.cancellation_token,
+                cancellation,
             )
             .await?;
         let target_tokens = request
@@ -408,13 +434,7 @@ impl Agent {
             let candidate =
                 self.compaction_candidate(&draft, Some(&deterministic_summary), None)?;
             let after_tokens = self
-                .estimate_candidate_tokens(
-                    &candidate.messages,
-                    &candidate.message_ids,
-                    &candidate.controls,
-                    &tool_schema,
-                    &request.cancellation_token,
-                )
+                .estimate_compaction_candidate(&candidate, &tool_schema, cancellation)
                 .await?;
             return Ok(CompactionReport::from_candidate(
                 request.mode,
@@ -431,7 +451,7 @@ impl Agent {
             ));
         }
 
-        if request.cancellation_token.is_cancelled() {
+        if cancellation.is_cancelled() {
             return Err(CompactionCancelled.into());
         }
 
@@ -452,44 +472,14 @@ impl Agent {
             .min(estimated_compaction_summary_tokens(draft.omitted.len()))
             .min(self.output_reserve_tokens())
             .max(1);
-        let mut summary_source = CompactionSummarySource::None;
-        let summary_text = if draft.omitted.is_empty() {
-            None
-        } else {
-            match request.summary_policy {
-                CompactionSummaryPolicy::DeterministicOnly => {
-                    summary_source = CompactionSummarySource::Deterministic;
-                    Some(deterministic_summary.clone())
-                }
-                CompactionSummaryPolicy::ProviderOnly
-                | CompactionSummaryPolicy::ProviderThenDeterministic => {
-                    match self
-                        .provider_compaction_summary(
-                            &draft,
-                            summary_token_budget,
-                            request.cancellation_token.clone(),
-                        )
-                        .await
-                    {
-                        Ok(summary) => {
-                            summary_source = CompactionSummarySource::Provider;
-                            Some(summary)
-                        }
-                        Err(err)
-                            if request.summary_policy
-                                == CompactionSummaryPolicy::ProviderThenDeterministic
-                                && !request.cancellation_token.is_cancelled()
-                                && !is_compaction_cancelled(&err) =>
-                        {
-                            tracing::debug!(%err, "provider compaction summary failed; using deterministic fallback");
-                            summary_source = CompactionSummarySource::Deterministic;
-                            Some(deterministic_summary.clone())
-                        }
-                        Err(err) => return Err(err),
-                    }
-                }
-            }
-        };
+        let (summary_text, mut summary_source) = self
+            .choose_compaction_summary(
+                &draft,
+                &request,
+                summary_token_budget,
+                &deterministic_summary,
+            )
+            .await?;
 
         let summary_message_id = summary_text
             .as_ref()
@@ -500,14 +490,11 @@ impl Agent {
             summary_message_id.as_deref(),
         )?;
         let mut after_tokens = self
-            .estimate_candidate_tokens(
-                &candidate.messages,
-                &candidate.message_ids,
-                &candidate.controls,
-                &tool_schema,
-                &request.cancellation_token,
-            )
+            .estimate_compaction_candidate(&candidate, &tool_schema, cancellation)
             .await?;
+        // A provider summary that failed to shrink the prompt (or still
+        // overflows it) falls back to the deterministic one when that is
+        // smaller.
         if (after_tokens >= before_tokens || after_tokens > input_limit)
             && summary_source == CompactionSummarySource::Provider
             && request.summary_policy == CompactionSummaryPolicy::ProviderThenDeterministic
@@ -518,13 +505,7 @@ impl Agent {
                 summary_message_id.as_deref(),
             )?;
             let fallback_tokens = self
-                .estimate_candidate_tokens(
-                    &fallback.messages,
-                    &fallback.message_ids,
-                    &fallback.controls,
-                    &tool_schema,
-                    &request.cancellation_token,
-                )
+                .estimate_compaction_candidate(&fallback, &tool_schema, cancellation)
                 .await?;
             if fallback_tokens < after_tokens {
                 candidate = fallback;
@@ -532,7 +513,7 @@ impl Agent {
                 summary_source = CompactionSummarySource::Deterministic;
             }
         }
-        if request.cancellation_token.is_cancelled() {
+        if cancellation.is_cancelled() {
             return Err(CompactionCancelled.into());
         }
         if after_tokens >= before_tokens {
@@ -550,67 +531,22 @@ impl Agent {
             self.output_reserve_tokens(),
             self.budget.context_budget_tokens,
         );
-        // Captured before the fields below are moved out of `candidate`.
+        // Captured before the candidate is installed.
         let counts = candidate.report_counts();
         let after_messages = candidate.messages.len();
         let event_seq = crate::context_view::next_compaction_sequence(&self.compaction_events)
             .context("Compaction event sequence is exhausted")?;
-        let before_message_ids = self.message_ids_for_messages(self.messages.len());
-        // Compute repack telemetry as one all-or-nothing unit so the six event
-        // fields below can't be half-populated.
-        let repack = candidate.summary_repacked.then(|| RepackTelemetry {
-            id: format!("repack-{event_seq}"),
-            reason: request.mode.repack_reason_label().to_string(),
-            prefix_hash_before: self.context_payload_fingerprint_for_controls(
-                &self.messages,
-                &before_message_ids,
-                &self.context_controls,
-            ),
-            prefix_hash_after: self.context_payload_fingerprint_for_controls(
-                &candidate.messages,
-                &candidate.message_ids,
-                &candidate.controls,
-            ),
-            cacheable_prefix_tokens_before: self.cacheable_prefix_tokens_for_controls(
-                &self.messages,
-                &before_message_ids,
-                &self.context_controls,
-                &tool_schema,
-            ),
-            cacheable_prefix_tokens_after: self.cacheable_prefix_tokens_for_controls(
-                &candidate.messages,
-                &candidate.message_ids,
-                &candidate.controls,
-                &tool_schema,
-            ),
-        });
-        self.messages = candidate.messages;
-        self.message_ids = candidate.message_ids;
-        self.context_controls = candidate.controls;
-        self.summary_sources = candidate.summary_sources;
-        self.summary_source_stable_ids = candidate.summary_source_stable_ids;
-        self.native_source_response_bindings = candidate.native_source_response_bindings;
-        self.prune_native_response_bindings();
-        self.caches.last_prompt_estimate = None;
-        self.caches.last_sent_prompt_estimate = None;
-
-        self.compaction_events.push(CompactionEvent {
-            seq: event_seq,
-            occurred_at_ms: crate::util::time::now_ms(),
+        let repack = candidate
+            .summary_repacked
+            .then(|| self.repack_telemetry(&candidate, event_seq, request.mode, &tool_schema));
+        self.install_compaction_candidate(candidate);
+        self.compaction_events.push(compaction_event(
+            event_seq,
             before_tokens,
             after_tokens,
-            messages_omitted: counts.messages_omitted,
-            tool_outputs_stubbed: counts.tool_outputs_stubbed,
-            summary_available: counts.summary_source_available,
-            repack_id: repack.as_ref().map(|r| r.id.clone()),
-            repack_reason: repack.as_ref().map(|r| r.reason.clone()),
-            prefix_hash_before: repack.as_ref().map(|r| r.prefix_hash_before.clone()),
-            prefix_hash_after: repack.as_ref().map(|r| r.prefix_hash_after.clone()),
-            cacheable_prefix_tokens_before: repack
-                .as_ref()
-                .map(|r| r.cacheable_prefix_tokens_before),
-            cacheable_prefix_tokens_after: repack.as_ref().map(|r| r.cacheable_prefix_tokens_after),
-        });
+            &counts,
+            repack,
+        ));
         self.record_context_rewrite(request.mode.rewrite_kind(), before_tokens, after_tokens);
 
         Ok(CompactionReport::from_candidate(
@@ -626,6 +562,119 @@ impl Agent {
             },
             counts,
         ))
+    }
+
+    async fn estimate_compaction_candidate(
+        &self,
+        candidate: &CompactionCandidate,
+        tool_schema: &ToolSchemaPayload,
+        cancellation: &CancellationToken,
+    ) -> Result<usize> {
+        self.estimate_candidate_tokens(
+            &candidate.messages,
+            &candidate.message_ids,
+            &candidate.controls,
+            tool_schema,
+            cancellation,
+        )
+        .await
+    }
+
+    /// The summary that replaces the omitted rows, per the request's summary
+    /// policy: deterministic, provider-written, or provider with a
+    /// deterministic fallback when the provider call fails without being
+    /// cancelled.
+    async fn choose_compaction_summary(
+        &mut self,
+        draft: &CompactionDraft,
+        request: &CompactionRequest,
+        summary_token_budget: usize,
+        deterministic_summary: &str,
+    ) -> Result<(Option<String>, CompactionSummarySource)> {
+        if draft.omitted.is_empty() {
+            return Ok((None, CompactionSummarySource::None));
+        }
+        if request.summary_policy == CompactionSummaryPolicy::DeterministicOnly {
+            return Ok((
+                Some(deterministic_summary.to_string()),
+                CompactionSummarySource::Deterministic,
+            ));
+        }
+        match self
+            .provider_compaction_summary(
+                draft,
+                summary_token_budget,
+                request.cancellation_token.clone(),
+            )
+            .await
+        {
+            Ok(summary) => Ok((Some(summary), CompactionSummarySource::Provider)),
+            Err(err)
+                if request.summary_policy == CompactionSummaryPolicy::ProviderThenDeterministic
+                    && !request.cancellation_token.is_cancelled()
+                    && !is_compaction_cancelled(&err) =>
+            {
+                tracing::debug!(%err, "provider compaction summary failed; using deterministic fallback");
+                Ok((
+                    Some(deterministic_summary.to_string()),
+                    CompactionSummarySource::Deterministic,
+                ))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Prefix-cache telemetry for a compaction that repacked the summary,
+    /// computed as one unit so the event's repack fields are never
+    /// half-populated.
+    fn repack_telemetry(
+        &self,
+        candidate: &CompactionCandidate,
+        event_seq: usize,
+        mode: CompactionMode,
+        tool_schema: &ToolSchemaPayload,
+    ) -> RepackTelemetry {
+        let before_message_ids = self.message_ids_for_messages(self.messages.len());
+        RepackTelemetry {
+            id: format!("repack-{event_seq}"),
+            reason: mode.repack_reason_label().to_string(),
+            prefix_hash_before: self.context_payload_fingerprint_for_controls(
+                &self.messages,
+                &before_message_ids,
+                &self.context_controls,
+            ),
+            prefix_hash_after: self.context_payload_fingerprint_for_controls(
+                &candidate.messages,
+                &candidate.message_ids,
+                &candidate.controls,
+            ),
+            cacheable_prefix_tokens_before: self.cacheable_prefix_tokens_for_controls(
+                &self.messages,
+                &before_message_ids,
+                &self.context_controls,
+                tool_schema,
+            ),
+            cacheable_prefix_tokens_after: self.cacheable_prefix_tokens_for_controls(
+                &candidate.messages,
+                &candidate.message_ids,
+                &candidate.controls,
+                tool_schema,
+            ),
+        }
+    }
+
+    /// Replace the live context with a compaction candidate and drop every
+    /// cached estimate of the old one.
+    fn install_compaction_candidate(&mut self, candidate: CompactionCandidate) {
+        self.messages = candidate.messages;
+        self.message_ids = candidate.message_ids;
+        self.context_controls = candidate.controls;
+        self.summary_sources = candidate.summary_sources;
+        self.summary_source_stable_ids = candidate.summary_source_stable_ids;
+        self.native_source_response_bindings = candidate.native_source_response_bindings;
+        self.prune_native_response_bindings();
+        self.caches.last_prompt_estimate = None;
+        self.caches.last_sent_prompt_estimate = None;
     }
 
     pub(in crate::agent) fn default_compaction_target_tokens(&self) -> usize {
