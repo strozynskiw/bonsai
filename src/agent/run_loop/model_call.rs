@@ -106,6 +106,12 @@ struct ModelResponse {
     effective_reasoning: ReasoningSelection,
 }
 
+struct ModelCallContext<'a> {
+    tool_schema: &'a ToolSchemaPayload,
+    sink: &'a SharedSink,
+    cancellation_token: &'a CancellationToken,
+}
+
 impl Agent {
     /// Prepare and send one model request: preflight context estimation
     /// (which may trigger compaction), the retried provider call, and the
@@ -211,9 +217,47 @@ impl Agent {
             Err(err) => return Err(err.into()),
         };
         let preflight = preflight_capture.finish(preflight_started_at.elapsed());
+        let context = ModelCallContext {
+            tool_schema,
+            sink,
+            cancellation_token: &cancellation_token,
+        };
+        let (mut call, mut perf) = self
+            .first_model_invocation(&mut request_messages, preflight, &context)
+            .await?;
+        if let Some(lower_effort) = self.lower_effort_retry(&call, &request_messages)
+            && let Err(finished) = self
+                .retry_at_lower_effort(
+                    lower_effort,
+                    &mut call,
+                    &mut perf,
+                    &mut request_messages,
+                    context,
+                )
+                .await
+        {
+            return match finished {
+                RetryAbort::Interrupted => Ok(ModelCallOutcome::Interrupted),
+                RetryAbort::Failed(failure) => Err(failure),
+            };
+        }
+        self.finish_model_response(call, perf, tool_schema, &request_messages, sink)
+    }
+
+    async fn first_model_invocation(
+        &mut self,
+        request_messages: &mut PreparedModelRequest,
+        preflight: PreflightPerf,
+        context: &ModelCallContext<'_>,
+    ) -> std::result::Result<(ModelResponse, ModelRequestPerf), ModelCallFailure> {
+        let ModelCallContext {
+            tool_schema,
+            sink,
+            cancellation_token,
+        } = *context;
         let request_options = request_messages.options;
         sink.thinking("Calling model");
-        self.log_request(&request_messages, tool_schema.tools());
+        self.log_request(request_messages, tool_schema.tools());
         // Everything from here to the end of the response handling is model
         // work: retries inside the helper and the low-effort second stream
         // below both belong to this one interval.
@@ -226,7 +270,7 @@ impl Agent {
             None,
         );
         let (provider_sink, first_output) = PerfSink::shared(sink.clone());
-        let mut perf = ModelRequestPerf {
+        let perf = ModelRequestPerf {
             preflight,
             started_at: std::time::Instant::now(),
             first_output,
@@ -240,7 +284,7 @@ impl Agent {
             .unwrap_or_else(|| self.provider.reasoning());
         let first_call = match self
             .chat_stream_with_retry_context(
-                &request_messages,
+                request_messages,
                 tool_schema.tools(),
                 request_options,
                 &request_messages.context,
@@ -252,14 +296,14 @@ impl Agent {
             Ok(response) => response,
             Err(failure) => {
                 let (err, attempts) = failure.into_parts();
-                self.store_perf_report(&perf, attempts.clone(), tool_schema, &request_messages);
+                self.store_perf_report(&perf, attempts.clone(), tool_schema, request_messages);
                 if !attempts.is_empty() {
                     self.record_usage_details(None, false, None, 0, attempts, effective_reasoning);
                 }
                 return Err(self.fail_model_call(perf.span, err));
             }
         };
-        let mut call = ModelResponse {
+        let call = ModelResponse {
             // Performance covers the complete logical request, while usage
             // rows account for each provider invocation exactly once.
             all_attempts: first_call.attempts.clone(),
@@ -268,24 +312,17 @@ impl Agent {
             invocation_timing: None,
             effective_reasoning,
         };
-        if let Some(lower_effort) = self.lower_effort_retry(&call, &request_messages)
-            && let Err(finished) = self
-                .retry_at_lower_effort(
-                    lower_effort,
-                    &mut call,
-                    &mut perf,
-                    &mut request_messages,
-                    tool_schema,
-                    sink,
-                    &cancellation_token,
-                )
-                .await
-        {
-            return match finished {
-                RetryAbort::Interrupted => Ok(ModelCallOutcome::Interrupted),
-                RetryAbort::Failed(failure) => Err(failure),
-            };
-        }
+        Ok((call, perf))
+    }
+
+    fn finish_model_response(
+        &mut self,
+        call: ModelResponse,
+        perf: ModelRequestPerf,
+        tool_schema: &ToolSchemaPayload,
+        request_messages: &PreparedModelRequest,
+        sink: &SharedSink,
+    ) -> std::result::Result<ModelCallOutcome, ModelCallFailure> {
         let ModelResponse {
             stream:
                 RetriedStream {
@@ -305,7 +342,7 @@ impl Agent {
         .then_some(
             budget_exhaustion.unwrap_or(crate::run_budget::RunBudgetExhaustion::ProviderGeneration),
         );
-        self.store_perf_report(&perf, all_attempts, tool_schema, &request_messages);
+        self.store_perf_report(&perf, all_attempts, tool_schema, request_messages);
         self.clear_drop_next_turn_controls();
         self.timing.end(perf.span);
 
@@ -364,17 +401,19 @@ impl Agent {
     /// Streams the turn once more at `lower_effort`. On success `call` now
     /// describes the retry's response; on `Err` the model call is over and its
     /// span already closed.
-    #[allow(clippy::too_many_arguments)]
     async fn retry_at_lower_effort(
         &mut self,
         lower_effort: ReasoningSelection,
         call: &mut ModelResponse,
         perf: &mut ModelRequestPerf,
         request_messages: &mut PreparedModelRequest,
-        tool_schema: &ToolSchemaPayload,
-        sink: &SharedSink,
-        cancellation_token: &CancellationToken,
+        context: ModelCallContext<'_>,
     ) -> std::result::Result<(), RetryAbort> {
+        let ModelCallContext {
+            tool_schema,
+            sink,
+            cancellation_token,
+        } = context;
         self.store_perf_report(
             perf,
             call.all_attempts.clone(),
@@ -386,46 +425,14 @@ impl Agent {
             call.stream.attempts.clone(),
             call.effective_reasoning,
         );
-        let retry_admission = if let Some(exhaustion) = self.session_budget_exhaustion() {
-            Err(anyhow::Error::new(exhaustion))
-        } else {
-            let count_started_at = std::time::Instant::now();
-            let estimate = self
-                .estimate_prompt_for_request_options(
-                    request_messages,
-                    tool_schema.tools(),
-                    tool_schema.model_tool_schema_tokens(),
-                    crate::provider::ProviderRequestOptions::with_reasoning(lower_effort),
-                    cancellation_token,
-                )
-                .await;
-            perf.record_retry_count(count_started_at.elapsed());
-            estimate.and_then(|estimate| {
-                self.validate_prompt_estimate(&estimate)?;
-                Ok(estimate)
-            })
-        };
-        let retry_estimate = match retry_admission {
-            Ok(estimate) => estimate,
-            Err(error) => {
-                // The first invocation has already been accounted for.
-                // Counting/preparation never creates another usage row or
-                // replaces the original request's wire diagnostics.
-                if let Some(report) = self.caches.last_perf_report.as_mut() {
-                    report.preflight = perf.preflight.clone();
-                    report.provider.total_duration = perf.provider_duration();
-                }
-                if is_compaction_cancelled(&error) {
-                    self.timing.end(perf.span);
-                    self.clear_drop_next_turn_controls();
-                    return Err(RetryAbort::Interrupted);
-                }
-                return Err(RetryAbort::Failed(self.fail_model_call(perf.span, error)));
-            }
-        };
-        self.caches.last_prompt_estimate = Some(retry_estimate.clone());
-        self.caches.last_sent_prompt_estimate = Some(retry_estimate);
-        self.caches.last_prompt_estimate_fingerprint = request_messages.estimate_fingerprint;
+        self.admit_lower_effort_retry(
+            lower_effort,
+            perf,
+            request_messages,
+            tool_schema,
+            cancellation_token,
+        )
+        .await?;
         sink.status(&format!(
             "Generation reached its output budget; retrying this turn once at {lower_effort} effort."
         ));
@@ -472,6 +479,56 @@ impl Agent {
         call.stream = retry;
         call.response_id = response_id;
         call.effective_reasoning = lower_effort;
+        Ok(())
+    }
+    async fn admit_lower_effort_retry(
+        &mut self,
+        lower_effort: ReasoningSelection,
+        perf: &mut ModelRequestPerf,
+        request_messages: &mut PreparedModelRequest,
+        tool_schema: &ToolSchemaPayload,
+        cancellation_token: &CancellationToken,
+    ) -> std::result::Result<(), RetryAbort> {
+        let retry_admission = if let Some(exhaustion) = self.session_budget_exhaustion() {
+            Err(anyhow::Error::new(exhaustion))
+        } else {
+            let count_started_at = std::time::Instant::now();
+            let estimate = self
+                .estimate_prompt_for_request_options(
+                    request_messages,
+                    tool_schema.tools(),
+                    tool_schema.model_tool_schema_tokens(),
+                    crate::provider::ProviderRequestOptions::with_reasoning(lower_effort),
+                    cancellation_token,
+                )
+                .await;
+            perf.record_retry_count(count_started_at.elapsed());
+            estimate.and_then(|estimate| {
+                self.validate_prompt_estimate(&estimate)?;
+                Ok(estimate)
+            })
+        };
+        let retry_estimate = match retry_admission {
+            Ok(estimate) => estimate,
+            Err(error) => {
+                // The first invocation has already been accounted for.
+                // Counting/preparation never creates another usage row or
+                // replaces the original request's wire diagnostics.
+                if let Some(report) = self.caches.last_perf_report.as_mut() {
+                    report.preflight = perf.preflight.clone();
+                    report.provider.total_duration = perf.provider_duration();
+                }
+                if is_compaction_cancelled(&error) {
+                    self.timing.end(perf.span);
+                    self.clear_drop_next_turn_controls();
+                    return Err(RetryAbort::Interrupted);
+                }
+                return Err(RetryAbort::Failed(self.fail_model_call(perf.span, error)));
+            }
+        };
+        self.caches.last_prompt_estimate = Some(retry_estimate.clone());
+        self.caches.last_sent_prompt_estimate = Some(retry_estimate);
+        self.caches.last_prompt_estimate_fingerprint = request_messages.estimate_fingerprint;
         Ok(())
     }
 

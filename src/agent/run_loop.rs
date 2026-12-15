@@ -282,6 +282,14 @@ fn build_assistant_message(response: &StreamedResponse) -> Result<ChatCompletion
     ))
 }
 
+struct BatchContext<'a> {
+    tool_registry: &'a Arc<ToolRegistry>,
+    sink: &'a SharedSink,
+    cancellation_token: &'a CancellationToken,
+    inspection_turn_index: Option<usize>,
+    launch_group_id: &'a Option<String>,
+}
+
 impl Agent {
     /// Shared preamble of [`Self::run`] and [`Self::run_with_queue`]: arm the
     /// turn with the fresh user input before either hands off to the run loop.
@@ -374,30 +382,7 @@ impl Agent {
         cancellation: CancellationToken,
         sink: SharedSink,
     ) -> Result<AgentRunResult> {
-        // The general review persona also exposes findings and extensions.
-        // Never inherit deferred tools or grant tools absent from this session.
-        let mut inspectors = ToolRegistry::new();
-        inspectors.set_authorization_ledger(self.tool_registry.authorization_ledger().clone());
-        for name in [
-            "project_info",
-            "read",
-            "glob",
-            "grep",
-            "symbol_search",
-            "git",
-            "read_region",
-            "read_symbol",
-        ] {
-            if let Some(tool) = self.tool_registry.get(name)
-                && matches!(
-                    tool.effect_policy(),
-                    crate::tool::ToolEffectPolicy::ReadOnly
-                )
-                && !self.tool_registry.is_live_extension(name)
-            {
-                inspectors.register(tool);
-            }
-        }
+        let mut inspectors = self.review_inspectors();
         let (reply_mode, instructions, contract) = if files.is_empty() {
             (
                 AgentMode::Review,
@@ -452,6 +437,34 @@ impl Agent {
             "Review replies cannot wait for background work"
         );
         result
+    }
+
+    fn review_inspectors(&self) -> ToolRegistry {
+        // The general review persona also exposes findings and extensions.
+        // Never inherit deferred tools or grant tools absent from this session.
+        let mut inspectors = ToolRegistry::new();
+        inspectors.set_authorization_ledger(self.tool_registry.authorization_ledger().clone());
+        for name in [
+            "project_info",
+            "read",
+            "glob",
+            "grep",
+            "symbol_search",
+            "git",
+            "read_region",
+            "read_symbol",
+        ] {
+            if let Some(tool) = self.tool_registry.get(name)
+                && matches!(
+                    tool.effect_policy(),
+                    crate::tool::ToolEffectPolicy::ReadOnly
+                )
+                && !self.tool_registry.is_live_extension(name)
+            {
+                inspectors.register(tool);
+            }
+        }
+        inspectors
     }
 
     pub(crate) async fn run_input(
@@ -756,10 +769,10 @@ impl Agent {
         &mut self,
         tool_calls: &[ToolCall],
         tool_registry: &Arc<ToolRegistry>,
-        mut tool_rejections: ToolRejections,
+        tool_rejections: ToolRejections,
         sink: &SharedSink,
         cancellation_token: CancellationToken,
-        mut queued_messages: QueuedMessageState<'_, '_>,
+        queued_messages: QueuedMessageState<'_, '_>,
     ) -> Result<ToolExecutionOutcome> {
         if let Some(warning) = self.scoped_steering.take_broad_root_warning() {
             sink.status(warning);
@@ -769,23 +782,46 @@ impl Agent {
         let frozen_registry =
             tool_registry.snapshot_for_batch(tool_calls.iter().map(|call| call.name.as_str()));
         let tool_registry = &frozen_registry;
-        let mut outcome = ToolExecutionOutcome::default();
         let (planned_batches, inspection_turn_index) =
             self.plan_tool_batches(tool_calls, tool_registry);
+        let launch_group_id = self.next_launch_group_id(tool_calls, tool_registry);
+        let batch_context = BatchContext {
+            tool_registry,
+            sink,
+            cancellation_token: &cancellation_token,
+            inspection_turn_index,
+            launch_group_id: &launch_group_id,
+        };
+        self.execute_batches(
+            planned_batches,
+            tool_rejections,
+            queued_messages,
+            &batch_context,
+        )
+        .await
+    }
+
+    async fn execute_batches(
+        &mut self,
+        planned_batches: Vec<Vec<ToolCall>>,
+        mut tool_rejections: ToolRejections,
+        mut queued_messages: QueuedMessageState<'_, '_>,
+        batch_context: &BatchContext<'_>,
+    ) -> Result<ToolExecutionOutcome> {
+        let sink = batch_context.sink;
+        let mut outcome = ToolExecutionOutcome::default();
         let mut batches = planned_batches.into_iter().peekable();
         let mut deferred = DeferredTurnMessages::default();
         let mut changed_scoped_steering = HashSet::new();
-        let launch_group_id = self.next_launch_group_id(tool_calls, tool_registry);
         while let Some(batch) = batches.next() {
             let baselines = match self
                 .preflight_batch(
                     &batch,
-                    tool_registry,
                     &mut tool_rejections,
                     &mut changed_scoped_steering,
                     &mut deferred.scoped,
                     &mut queued_messages,
-                    &cancellation_token,
+                    batch_context,
                 )
                 .await
             {
@@ -799,39 +835,27 @@ impl Agent {
             let results = self
                 .run_timed_batch(
                     batch,
-                    tool_registry,
                     &tool_rejections,
-                    sink,
-                    &cancellation_token,
-                    inspection_turn_index,
                     &mut outcome.interrupted_mid_tools,
+                    batch_context,
                 )
                 .await;
             let batch_wait_reason = self
                 .apply_batch_results(
                     results,
                     baselines,
-                    tool_registry,
-                    &launch_group_id,
-                    sink,
                     &mut deferred,
                     &mut outcome,
+                    batch_context,
                 )
                 .await?;
 
-            // Between batches: the current batch has run, so only the ones
-            // still queued behind it are skipped.
-            let stop = match batch_wait_reason {
-                Some(reason) => {
-                    outcome.wait_reason = Some(reason);
-                    Some(BatchStop::PeerWait)
-                }
-                None if batches.peek().is_some() => {
-                    let queued = queued_messages.next();
-                    (!queued.is_empty()).then_some(BatchStop::Steering(queued))
-                }
-                None => None,
-            };
+            let stop = Self::stop_after_batch(
+                batch_wait_reason,
+                &mut outcome,
+                &mut batches,
+                &mut queued_messages,
+            );
             if let Some(stop) = stop {
                 self.stop_batches(
                     stop,
@@ -848,6 +872,27 @@ impl Agent {
         }
         self.flush_deferred_turn_messages(deferred, sink);
         Ok(outcome)
+    }
+
+    fn stop_after_batch(
+        batch_wait_reason: Option<WaitReason>,
+        outcome: &mut ToolExecutionOutcome,
+        batches: &mut std::iter::Peekable<impl Iterator<Item = Vec<ToolCall>>>,
+        queued_messages: &mut QueuedMessageState<'_, '_>,
+    ) -> Option<BatchStop> {
+        // Between batches: the current batch has run, so only the ones
+        // still queued behind it are skipped.
+        match batch_wait_reason {
+            Some(reason) => {
+                outcome.wait_reason = Some(reason);
+                Some(BatchStop::PeerWait)
+            }
+            None if batches.peek().is_some() => {
+                let queued = queued_messages.next();
+                (!queued.is_empty()).then_some(BatchStop::Steering(queued))
+            }
+            None => None,
+        }
     }
 
     /// A fresh launch-group id when the turn delegates to subagents, so the
@@ -873,41 +918,26 @@ impl Agent {
     /// Run one preflighted batch inside its timing span and record the
     /// batch's actual width for inspection diagnostics. Once the turn has been
     /// interrupted, later batches are answered with interrupted results.
-    #[allow(clippy::too_many_arguments)]
     async fn run_timed_batch(
         &mut self,
         batch: Vec<ToolCall>,
-        tool_registry: &Arc<ToolRegistry>,
         tool_rejections: &ToolRejections,
-        sink: &SharedSink,
-        cancellation_token: &CancellationToken,
-        inspection_turn_index: Option<usize>,
         interrupted_mid_tools: &mut bool,
+        batch_context: &BatchContext<'_>,
     ) -> Vec<(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)> {
-        // A batch made only of delegations is child work, not a tool
-        // process: the parent is waiting on agents that are themselves
-        // spending tokens, so the interval counts as active compute and is
-        // attributed to the child lane.
-        let delegated_only = !batch.is_empty()
-            && batch
-                .iter()
-                .all(|call| tools::is_delegation_call(tool_registry, call));
+        let BatchContext {
+            tool_registry,
+            sink,
+            cancellation_token,
+            inspection_turn_index,
+            ..
+        } = *batch_context;
+        let (category, lane) = Self::batch_timing(&batch, tool_registry);
         let batch_owner = batch
             .iter()
             .map(|tool_call| tool_call.name.as_str())
             .collect::<Vec<_>>()
             .join("+");
-        let (category, lane) = if delegated_only {
-            (
-                crate::timing::TimingCategory::ChildActive,
-                crate::timing::TimingLane::Child,
-            )
-        } else {
-            (
-                crate::timing::TimingCategory::ToolActive,
-                crate::timing::TimingLane::Parent,
-            )
-        };
         let batch_span = self.timing.begin(category, lane, Some(&batch_owner), None);
         let batch_width = batch.len();
         let batch_started = std::time::Instant::now();
@@ -938,6 +968,47 @@ impl Agent {
             .await
         };
 
+        self.record_batch_width(inspection_turn_index, &results);
+        self.timing.end(batch_span);
+        tracing::debug!(
+            target: "bonsai::batching",
+            width = batch_width,
+            elapsed_ms = batch_started.elapsed().as_millis() as u64,
+            interrupted = *interrupted_mid_tools,
+            "executed tool-call batch",
+        );
+        results
+    }
+    fn batch_timing(
+        batch: &[ToolCall],
+        tool_registry: &ToolRegistry,
+    ) -> (crate::timing::TimingCategory, crate::timing::TimingLane) {
+        // A batch made only of delegations is child work, not a tool
+        // process: the parent is waiting on agents that are themselves
+        // spending tokens, so the interval counts as active compute and is
+        // attributed to the child lane.
+        let delegated_only = !batch.is_empty()
+            && batch
+                .iter()
+                .all(|call| tools::is_delegation_call(tool_registry, call));
+        if delegated_only {
+            (
+                crate::timing::TimingCategory::ChildActive,
+                crate::timing::TimingLane::Child,
+            )
+        } else {
+            (
+                crate::timing::TimingCategory::ToolActive,
+                crate::timing::TimingLane::Parent,
+            )
+        }
+    }
+
+    fn record_batch_width(
+        &mut self,
+        inspection_turn_index: Option<usize>,
+        results: &[(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)],
+    ) {
         if let Some(diagnostics) = inspection_turn_index
             .and_then(|index| self.usage.usage_turns.get_mut(index))
             .and_then(|turn| turn.inspection_batch.as_mut())
@@ -956,15 +1027,6 @@ impl Agent {
                     .count(),
             );
         }
-        self.timing.end(batch_span);
-        tracing::debug!(
-            target: "bonsai::batching",
-            width = batch_width,
-            elapsed_ms = batch_started.elapsed().as_millis() as u64,
-            interrupted = *interrupted_mid_tools,
-            "executed tool-call batch",
-        );
-        results
     }
 
     /// Push the turn's deferred attachments and context notes once its last
@@ -995,17 +1057,20 @@ impl Agent {
     /// the effect baselines. Each await races cancellation and queued steering.
     /// `Err` means the batch must not run; verification bindings it took are
     /// already released.
-    #[allow(clippy::too_many_arguments)]
     async fn preflight_batch(
         &mut self,
         batch: &[ToolCall],
-        tool_registry: &ToolRegistry,
         tool_rejections: &mut ToolRejections,
         changed_scoped_steering: &mut HashSet<PathBuf>,
         scoped_contexts: &mut Vec<String>,
         queued_messages: &mut QueuedMessageState<'_, '_>,
-        cancellation_token: &CancellationToken,
+        batch_context: &BatchContext<'_>,
     ) -> std::result::Result<BatchBaselines, BatchStop> {
+        let BatchContext {
+            tool_registry,
+            cancellation_token,
+            ..
+        } = *batch_context;
         if let Some(lease) = self.goal_run_lease.as_ref()
             && self.goal.snapshot_for_run(lease).await.is_none()
         {
@@ -1025,28 +1090,69 @@ impl Agent {
                     && may_mutate_workspace_for_self_review(call, tool_registry)
             })
         {
-            // Steering that arrived while the previous batch finished must
-            // take priority over even the pre-mutation baseline capture.
-            let queued = queued_messages.next();
-            if !queued.is_empty() {
-                return Err(BatchStop::Steering(queued));
-            }
-            let (baseline, steering) = tokio::select! {
-                biased;
-                _ = cancellation_token.cancelled() => (None, None),
-                steering = queued_messages.wait_for_message() => (None, Some(steering)),
-                baseline = capture_review_baseline(&self.project_root) => (Some(baseline), None),
-            };
-            if let Some(steering) = steering {
-                return Err(BatchStop::Steering(steering));
-            }
-            if let Some(baseline) = baseline {
-                self.self_review.set_deferred_baseline(baseline);
-            }
-            if cancellation_token.is_cancelled() {
-                return Err(BatchStop::Interrupted);
-            }
+            self.capture_batch_review(queued_messages, cancellation_token)
+                .await?;
         }
+        let eligible_calls = self
+            .bind_batch_verification(batch, tool_rejections, queued_messages, cancellation_token)
+            .await?;
+        let baselines = self
+            .capture_batch_baselines(batch, &eligible_calls, queued_messages, batch_context)
+            .await?;
+        // Preflight above can await filesystem and tool work. Recheck the
+        // queue immediately before launching this batch as well as after
+        // each completed batch.
+        let queued = queued_messages.next();
+        if !queued.is_empty() {
+            return Err(BatchStop::Steering(queued));
+        }
+        // The goal may have been paused or replaced during asynchronous
+        // preflight, even if a resumed goal still has the same ID.
+        if let Some(lease) = self.goal_run_lease.as_ref()
+            && self.goal.snapshot_for_run(lease).await.is_none()
+        {
+            self.release_verification_bindings(&eligible_calls);
+            return Err(BatchStop::GoalInactive);
+        }
+        Ok(baselines)
+    }
+
+    async fn capture_batch_review(
+        &mut self,
+        queued_messages: &mut QueuedMessageState<'_, '_>,
+        cancellation_token: &CancellationToken,
+    ) -> std::result::Result<(), BatchStop> {
+        // Steering that arrived while the previous batch finished must
+        // take priority over even the pre-mutation baseline capture.
+        let queued = queued_messages.next();
+        if !queued.is_empty() {
+            return Err(BatchStop::Steering(queued));
+        }
+        let (baseline, steering) = tokio::select! {
+            biased;
+            _ = cancellation_token.cancelled() => (None, None),
+            steering = queued_messages.wait_for_message() => (None, Some(steering)),
+            baseline = capture_review_baseline(&self.project_root) => (Some(baseline), None),
+        };
+        if let Some(steering) = steering {
+            return Err(BatchStop::Steering(steering));
+        }
+        if let Some(baseline) = baseline {
+            self.self_review.set_deferred_baseline(baseline);
+        }
+        if cancellation_token.is_cancelled() {
+            return Err(BatchStop::Interrupted);
+        }
+        Ok(())
+    }
+
+    async fn bind_batch_verification(
+        &mut self,
+        batch: &[ToolCall],
+        tool_rejections: &mut ToolRejections,
+        queued_messages: &mut QueuedMessageState<'_, '_>,
+        cancellation_token: &CancellationToken,
+    ) -> std::result::Result<Vec<ToolCall>, BatchStop> {
         // Reject before any verification or workspace capture: those
         // captures can run Git and repository-configured filters even when
         // the tool itself never executes.
@@ -1083,6 +1189,21 @@ impl Agent {
                 })
                 .map(|call| call.id.clone()),
         );
+        Ok(eligible_calls)
+    }
+
+    async fn capture_batch_baselines(
+        &mut self,
+        batch: &[ToolCall],
+        eligible_calls: &[ToolCall],
+        queued_messages: &mut QueuedMessageState<'_, '_>,
+        batch_context: &BatchContext<'_>,
+    ) -> std::result::Result<BatchBaselines, BatchStop> {
+        let BatchContext {
+            tool_registry,
+            cancellation_token,
+            ..
+        } = *batch_context;
         let todo_baseline = if batch.iter().any(|tool_call| tool_call.name == "todowrite") {
             match &self.todo_store {
                 Some(store) => Some(store.lock().await.todos().to_vec()),
@@ -1101,8 +1222,7 @@ impl Agent {
             let diagnostic = if foreground_bash && self.lsp_hub.is_some() {
                 Some(crate::lsp::DiagnosticSnapshot::default())
             } else {
-                self.lsp_diagnostic_baseline_for_batch(&eligible_calls)
-                    .await
+                self.lsp_diagnostic_baseline_for_batch(eligible_calls).await
             };
             let bash = if foreground_bash && allow_git_snapshot {
                 capture_worktree_snapshot(&self.project_root).await
@@ -1127,24 +1247,9 @@ impl Agent {
             baselines = capture_baselines => (Some(baselines), None),
         };
         let Some((diagnostic, bash, delegated)) = baselines else {
-            self.release_verification_bindings(&eligible_calls);
+            self.release_verification_bindings(eligible_calls);
             return Err(BatchStop::steering_or_interrupted(steering));
         };
-        // Preflight above can await filesystem and tool work. Recheck the
-        // queue immediately before launching this batch as well as after
-        // each completed batch.
-        let queued = queued_messages.next();
-        if !queued.is_empty() {
-            return Err(BatchStop::Steering(queued));
-        }
-        // The goal may have been paused or replaced during asynchronous
-        // preflight, even if a resumed goal still has the same ID.
-        if let Some(lease) = self.goal_run_lease.as_ref()
-            && self.goal.snapshot_for_run(lease).await.is_none()
-        {
-            self.release_verification_bindings(&eligible_calls);
-            return Err(BatchStop::GoalInactive);
-        }
         Ok(BatchBaselines {
             diagnostic,
             bash,
@@ -1156,29 +1261,22 @@ impl Agent {
     /// Attributes a finished batch's workspace effects, records an observation
     /// per call and applies every result to the conversation, then emits one
     /// context update. Returns the wait reason when a tool entered a peer wait.
-    #[allow(clippy::too_many_arguments)]
     async fn apply_batch_results(
         &mut self,
         mut results: Vec<(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)>,
         baselines: BatchBaselines,
-        tool_registry: &ToolRegistry,
-        launch_group_id: &Option<String>,
-        sink: &SharedSink,
         deferred: &mut DeferredTurnMessages,
         outcome: &mut ToolExecutionOutcome,
+        batch_context: &BatchContext<'_>,
     ) -> Result<Option<WaitReason>> {
-        // A write-capable delegated agent reports an unscoped capability.
-        // A shared-worktree snapshot can prove that a lone delegation was a
-        // no-op, but a non-empty delta cannot prove path ownership because
-        // peers/external processes may write during the same window. Keep
-        // such results unscoped rather than claiming task-owned paths.
-        if let Some(baseline) = baselines.delegated {
-            let observed_paths =
-                capture_worktree_snapshot_including(&self.project_root, &baseline.paths())
-                    .await
-                    .map(|current| baseline.changed_paths(&current));
-            refine_delegated_workspace_effects(&mut results, observed_paths.as_deref());
-        }
+        let BatchContext {
+            tool_registry,
+            launch_group_id,
+            sink,
+            ..
+        } = *batch_context;
+        self.refine_batch_delegations(&mut results, baselines.delegated)
+            .await;
         let todo_resolution = match (&baselines.todo, &self.todo_store) {
             (Some(before), Some(store)) => {
                 let store = store.lock().await;
@@ -1202,26 +1300,7 @@ impl Agent {
                 None
             }
         });
-        let detached_subagents = results
-            .iter()
-            .filter_map(|(tool_call, result, _)| match result {
-                ToolOutput::SubagentStarted { subtask_id, .. } => {
-                    Some((subtask_id.as_str(), tool_call.id.as_str()))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        if !detached_subagents.is_empty()
-            && let Some(runner) = &self.subagent_runner
-        {
-            for (subtask_id, tool_call_id) in detached_subagents {
-                let _ = runner.subagents().attach_tool_call_in_group(
-                    subtask_id,
-                    tool_call_id,
-                    launch_group_id.clone(),
-                );
-            }
-        }
+        self.attach_detached_subagents(&results, launch_group_id.as_deref());
         for (tool_call, result, status) in results {
             let mut observation = ToolCallObservation::new(&tool_call, status);
             let effect_policy = tool_registry
@@ -1248,7 +1327,64 @@ impl Agent {
             )
             .await?;
         }
-        let bash_changed_paths = if let Some(baseline) = baselines.bash {
+        self.record_bash_changes(
+            baselines.bash,
+            sink,
+            &mut outcome.tool_observations[observation_start..],
+            &mut successful_rust_edits,
+        )
+        .await;
+        self.inject_new_lsp_diagnostics(baselines.diagnostic, &successful_rust_edits, sink)
+            .await;
+        self.emit_context_updated(sink);
+        Ok(batch_wait_reason)
+    }
+    async fn refine_batch_delegations(
+        &self,
+        results: &mut [(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)],
+        baseline: Option<WorktreeSnapshot>,
+    ) {
+        // A write-capable delegated agent reports an unscoped capability.
+        // A shared-worktree snapshot can prove that a lone delegation was a
+        // no-op, but a non-empty delta cannot prove path ownership because
+        // peers/external processes may write during the same window. Keep
+        // such results unscoped rather than claiming task-owned paths.
+        if let Some(baseline) = baseline {
+            let observed_paths =
+                capture_worktree_snapshot_including(&self.project_root, &baseline.paths())
+                    .await
+                    .map(|current| baseline.changed_paths(&current));
+            refine_delegated_workspace_effects(results, observed_paths.as_deref());
+        }
+    }
+
+    fn attach_detached_subagents(
+        &self,
+        results: &[(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)],
+        launch_group_id: Option<&str>,
+    ) {
+        let Some(runner) = &self.subagent_runner else {
+            return;
+        };
+        for (call, result, _) in results {
+            if let ToolOutput::SubagentStarted { subtask_id, .. } = result {
+                let _ = runner.subagents().attach_tool_call_in_group(
+                    subtask_id.as_str(),
+                    call.id.as_str(),
+                    launch_group_id.map(str::to_owned),
+                );
+            }
+        }
+    }
+
+    async fn record_bash_changes(
+        &mut self,
+        baseline: Option<WorktreeSnapshot>,
+        sink: &SharedSink,
+        observations: &mut [ToolCallObservation],
+        successful_rust_edits: &mut Vec<PathBuf>,
+    ) {
+        let bash_changed_paths = if let Some(baseline) = baseline {
             match capture_worktree_snapshot_including(&self.project_root, &baseline.paths()).await {
                 Some(current) => baseline.changed_paths(&current),
                 None => Vec::new(),
@@ -1266,7 +1402,7 @@ impl Agent {
                 "workspace changed after bash: {}",
                 summarize_progress_paths(&bash_changed_paths)
             );
-            for observation in &mut outcome.tool_observations[observation_start..] {
+            for observation in observations {
                 if observation.tool_name == "bash" && observation.status.is_success() {
                     observation.mark_progress(&progress_reason);
                 }
@@ -1278,10 +1414,6 @@ impl Agent {
                     .map(|path| self.project_root.join(path)),
             );
         }
-        self.inject_new_lsp_diagnostics(baselines.diagnostic, &successful_rust_edits, sink)
-            .await;
-        self.emit_context_updated(sink);
-        Ok(batch_wait_reason)
     }
 
     /// Groups a turn's tool calls into conflict-free batches and records the

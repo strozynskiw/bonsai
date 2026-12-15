@@ -63,8 +63,33 @@ pub(super) fn describe_message(message: &ChatCompletionRequestMessage) -> (Conte
 }
 
 pub(super) fn tool_context_detail(tool_call: &ToolCall, output: &ToolOutput) -> ToolContextDetail {
+    let result = tool_context_result(output);
+    ToolContextDetail {
+        call_id: tool_call.id.clone(),
+        name: tool_call.name.clone(),
+        arguments: compact_tool_arguments_for_context(&tool_call.name, &tool_call.arguments),
+        read_evidence: match output {
+            ToolOutput::Read { evidence, .. } | ToolOutput::ReadDelta { evidence, .. } => {
+                Some(evidence.clone())
+            }
+            _ => None,
+        },
+        result,
+        reuse_target_call_id: match output {
+            ToolOutput::ReadReuse {
+                target_call_ids, ..
+            }
+            | ToolOutput::ReadDelta {
+                target_call_ids, ..
+            } => target_call_ids.first().cloned(),
+            _ => None,
+        },
+    }
+}
+
+fn tool_context_result(output: &ToolOutput) -> ToolContextResult {
     let rendered_summary = output.rendered_summary().to_string();
-    let result = match output {
+    match output {
         ToolOutput::Command {
             rendered,
             stdout,
@@ -121,27 +146,6 @@ pub(super) fn tool_context_detail(tool_call: &ToolCall, output: &ToolOutput) -> 
                 mime_type: mime_type.clone(),
                 base64_bytes: base64_data.len(),
             },
-        },
-    };
-    ToolContextDetail {
-        call_id: tool_call.id.clone(),
-        name: tool_call.name.clone(),
-        arguments: compact_tool_arguments_for_context(&tool_call.name, &tool_call.arguments),
-        read_evidence: match output {
-            ToolOutput::Read { evidence, .. } | ToolOutput::ReadDelta { evidence, .. } => {
-                Some(evidence.clone())
-            }
-            _ => None,
-        },
-        result,
-        reuse_target_call_id: match output {
-            ToolOutput::ReadReuse {
-                target_call_ids, ..
-            }
-            | ToolOutput::ReadDelta {
-                target_call_ids, ..
-            } => target_call_ids.first().cloned(),
-            _ => None,
         },
     }
 }

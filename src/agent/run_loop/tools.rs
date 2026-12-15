@@ -28,6 +28,12 @@ pub(super) struct ToolCallEnv {
     pub(super) timing: crate::timing::SharedTimingLedger,
 }
 
+struct PreparedTool {
+    tool: Arc<dyn crate::tool::Tool>,
+    hook_name: String,
+    args: serde_json::Value,
+}
+
 impl Agent {
     /// Run one batch concurrently, selected against `cancellation_token` so a
     /// mid-batch cancel returns synthetic interrupted results instead of
@@ -92,148 +98,44 @@ impl Agent {
         tool_call: ToolCall,
         batch_is_parallel: bool,
     ) -> (ToolCall, ToolOutput, crate::output::ToolExecutionStatus) {
-        let ToolCallEnv {
-            background_wakes,
-            tool_registry,
-            tool_rejections,
-            sink,
-            cancellation_token,
-            hooks,
-            tool_origin,
-            max_tool_duration,
-            remaining_billed_tokens,
-            timing,
-        } = env;
-        sink.thinking(&format!("Running {}", tool_call.name));
-
-        // Set only once execution is actually attempted, so `PostToolUse`
-        // below fires solely for a call that reached the tool — never for a
-        // rejection, an unknown tool, an arg-parse failure, or a
-        // `PreToolUse` block, none of which the tool ever saw. Carries the
-        // hook-match name (an MCP tool's dotted display id, not its wire
-        // name — see `Tool::hook_match_name`) for both Pre/PostToolUse.
-        let mut executed_hook_name: Option<String> = None;
-
-        let (mut result, status) = 'call: {
-            // Loop/policy guards reject the model turn, not filesystem I/O.
-            // Resolve them before compact read reuse; otherwise an already
-            // covered read silently becomes another successful pointer and the
-            // model can keep spending turns past the storm boundary forever.
-            if let Some(message) = tool_rejections.message_for(&tool_call) {
-                break 'call (
-                    ToolOutput::Text(message),
-                    // Policy rejected the call before the tool ran. Keep that
-                    // distinct from a real execution failure: failed Bash
-                    // results arm repair mode and repeated-failure tracking,
-                    // while a guard redirect should only steer the next turn.
-                    crate::output::ToolExecutionStatus::Skipped,
-                );
-            }
-            if let Some(reuse) = tool_rejections.precomputed_read.get(&tool_call.id) {
-                break 'call (
-                    ToolOutput::ReadReuse {
-                        text: reuse.pointer.clone(),
-                        target_call_ids: reuse.target_call_ids.clone(),
-                        requested_chars: reuse.requested_chars,
-                    },
-                    crate::output::ToolExecutionStatus::Succeeded,
-                );
-            }
-            let Some(tool) = tool_registry.get(&tool_call.name) else {
-                break 'call (
-                    ToolOutput::Text(format!(
-                        "Error: {}",
-                        tool_registry.unknown_tool_message(&tool_call.name)
-                    )),
-                    crate::output::ToolExecutionStatus::Failed,
-                );
-            };
-            let effect_policy = tool.effect_policy();
-            tracing::trace!(
-                tool = %tool_call.name,
-                effect_policy = ?effect_policy,
-                "executing tool under declared effect contract"
-            );
-            let mut args =
-                match parse_tool_arguments(tool.as_ref(), &tool_call.name, &tool_call.arguments) {
-                    Ok(args) => args,
-                    Err(message) => {
-                        break 'call (
-                            ToolOutput::Text(message),
-                            crate::output::ToolExecutionStatus::Failed,
-                        );
-                    }
-                };
-            if let Some(delta) = tool_rejections.precomputed_read_delta.get(&tool_call.id) {
-                args = delta.arguments.clone();
-            }
-            if tool_rejections.auto_background.contains(&tool_call.id)
-                && let Some(object) = args.as_object_mut()
-            {
-                object.insert(
-                    "run_in_background".to_string(),
-                    serde_json::Value::Bool(true),
-                );
-            }
-            record_effect_authorization(&tool_registry, &tool_call.name, effect_policy).await;
-            let hook_name = tool.hook_match_name().to_string();
-            let args = match run_pre_tool_hook(
-                &hooks,
-                &sink,
-                &tool_call,
-                &hook_name,
-                args,
-                batch_is_parallel,
-                &tool_rejections,
-            )
-            .await
-            {
-                Ok(args) => args,
-                Err(stop) => break 'call stop.into_outcome(),
-            };
-
-            executed_hook_name = Some(hook_name);
-            let tool_cancellation = cancellation_token.child_token();
-            let mut context =
-                crate::tool::ToolExecutionContext::new(tool_call.id.clone(), sink.clone())
+        env.sink.thinking(&format!("Running {}", tool_call.name));
+        let (mut result, status) =
+            match Self::prepare_tool_execution(&env, &tool_call, batch_is_parallel).await {
+                Err(outcome) => *outcome,
+                Ok(PreparedTool {
+                    tool,
+                    hook_name,
+                    args,
+                }) => {
+                    let tool_cancellation = env.cancellation_token.child_token();
+                    let mut context = crate::tool::ToolExecutionContext::new(
+                        tool_call.id.clone(),
+                        env.sink.clone(),
+                    )
                     .with_cancellation_token(tool_cancellation.clone())
-                    .with_remaining_billed_tokens(remaining_billed_tokens)
-                    .with_timing(timing);
-            if let Some(background_wakes) = background_wakes {
-                context = context.with_background_wakes(background_wakes);
-            }
-            if let Some(origin) = tool_origin {
-                context = context.with_origin(origin);
-            }
-            #[cfg(unix)]
-            observe_rewind_effect(tool.as_ref(), &args);
-            let execution = tool.execute_with_context(args, context);
-            match within_runtime_budget(
-                execution,
-                max_tool_duration,
-                &tool_cancellation,
-                &tool_call.name,
-            )
-            .await
-            {
-                Err(stop) => stop.into_outcome(),
-                Ok(Ok(result)) => {
-                    let result =
-                        reshape_precomputed_result(result, &tool_call.id, &tool_rejections);
-                    let status = result.execution_status();
+                    .with_remaining_billed_tokens(env.remaining_billed_tokens)
+                    .with_timing(env.timing);
+                    if let Some(background_wakes) = env.background_wakes {
+                        context = context.with_background_wakes(background_wakes);
+                    }
+                    if let Some(origin) = env.tool_origin {
+                        context = context.with_origin(origin);
+                    }
+
+                    let (mut result, status) = Self::run_authorized_tool(
+                        tool,
+                        args,
+                        context,
+                        &tool_call,
+                        env.max_tool_duration,
+                        &tool_cancellation,
+                        &env.tool_rejections,
+                    )
+                    .await;
+                    run_post_tool_hook(&env.hooks, &env.sink, &hook_name, &mut result).await;
                     (result, status)
                 }
-                Ok(Err(e)) => (
-                    ToolOutput::Text(format!("Error: {e}")),
-                    crate::output::ToolExecutionStatus::Failed,
-                ),
-            }
-        };
-
-        if let Some(hook_name) = &executed_hook_name {
-            run_post_tool_hook(&hooks, &sink, hook_name, &mut result).await;
-        }
-
+            };
         // PostToolUse can append arbitrary hook context. This final boundary
         // normalizes both that context and the original tool result before any
         // sink, model context, or persisted snapshot can observe either: raw
@@ -241,9 +143,149 @@ impl Agent {
         // to consume, and masking must happen after those are gone (see
         // `ToolOutput::sanitize_for_context`).
         result.sanitize_for_context();
-        report_tool_completion(&sink, &tool_call, &result, status);
+        report_tool_completion(&env.sink, &tool_call, &result, status);
 
         (tool_call, result, status)
+    }
+
+    async fn prepare_tool_execution(
+        env: &ToolCallEnv,
+        tool_call: &ToolCall,
+        batch_is_parallel: bool,
+    ) -> std::result::Result<PreparedTool, Box<(ToolOutput, crate::output::ToolExecutionStatus)>>
+    {
+        let ToolCallEnv {
+            tool_registry,
+            tool_rejections,
+            sink,
+            hooks,
+            ..
+        } = env;
+        if let Some(outcome) = Self::precomputed_outcome(tool_call, tool_rejections) {
+            return Err(Box::new(outcome));
+        }
+        let Some(tool) = tool_registry.get(&tool_call.name) else {
+            return Err(Box::new((
+                ToolOutput::Text(format!(
+                    "Error: {}",
+                    tool_registry.unknown_tool_message(&tool_call.name)
+                )),
+                crate::output::ToolExecutionStatus::Failed,
+            )));
+        };
+        let effect_policy = tool.effect_policy();
+        tracing::trace!(
+            tool = %tool_call.name,
+            effect_policy = ?effect_policy,
+            "executing tool under declared effect contract"
+        );
+        let mut args =
+            match parse_tool_arguments(tool.as_ref(), &tool_call.name, &tool_call.arguments) {
+                Ok(args) => args,
+                Err(message) => {
+                    return Err(Box::new((
+                        ToolOutput::Text(message),
+                        crate::output::ToolExecutionStatus::Failed,
+                    )));
+                }
+            };
+        if let Some(delta) = tool_rejections.precomputed_read_delta.get(&tool_call.id) {
+            args = delta.arguments.clone();
+        }
+        if tool_rejections.auto_background.contains(&tool_call.id)
+            && let Some(object) = args.as_object_mut()
+        {
+            object.insert(
+                "run_in_background".to_string(),
+                serde_json::Value::Bool(true),
+            );
+        }
+        record_effect_authorization(tool_registry, &tool_call.name, effect_policy).await;
+        let hook_name = tool.hook_match_name().to_string();
+        let args = match run_pre_tool_hook(
+            hooks,
+            sink,
+            tool_call,
+            &hook_name,
+            args,
+            batch_is_parallel,
+            tool_rejections,
+        )
+        .await
+        {
+            Ok(args) => args,
+            Err(stop) => return Err(Box::new(stop.into_outcome())),
+        };
+
+        Ok(PreparedTool {
+            tool,
+            hook_name,
+            args,
+        })
+    }
+
+    fn precomputed_outcome(
+        tool_call: &ToolCall,
+        tool_rejections: &ToolRejections,
+    ) -> Option<(ToolOutput, crate::output::ToolExecutionStatus)> {
+        // Loop/policy guards reject the model turn, not filesystem I/O.
+        // Resolve them before compact read reuse; otherwise an already
+        // covered read silently becomes another successful pointer and the
+        // model can keep spending turns past the storm boundary forever.
+        if let Some(message) = tool_rejections.message_for(tool_call) {
+            return Some((
+                ToolOutput::Text(message),
+                // Policy rejected the call before the tool ran. Keep that
+                // distinct from a real execution failure: failed Bash
+                // results arm repair mode and repeated-failure tracking,
+                // while a guard redirect should only steer the next turn.
+                crate::output::ToolExecutionStatus::Skipped,
+            ));
+        }
+        if let Some(reuse) = tool_rejections.precomputed_read.get(&tool_call.id) {
+            return Some((
+                ToolOutput::ReadReuse {
+                    text: reuse.pointer.clone(),
+                    target_call_ids: reuse.target_call_ids.clone(),
+                    requested_chars: reuse.requested_chars,
+                },
+                crate::output::ToolExecutionStatus::Succeeded,
+            ));
+        }
+        None
+    }
+
+    async fn run_authorized_tool(
+        tool: Arc<dyn crate::tool::Tool>,
+        args: serde_json::Value,
+        context: crate::tool::ToolExecutionContext,
+        tool_call: &ToolCall,
+        max_tool_duration: Option<Duration>,
+        tool_cancellation: &CancellationToken,
+        tool_rejections: &ToolRejections,
+    ) -> (ToolOutput, crate::output::ToolExecutionStatus) {
+        #[cfg(unix)]
+        observe_rewind_effect(tool.as_ref(), &args);
+        let execution = tool.execute_with_context(args, context);
+        match within_runtime_budget(
+            execution,
+            max_tool_duration,
+            tool_cancellation,
+            &tool_call.name,
+        )
+        .await
+        {
+            Err(stop) => stop.into_outcome(),
+            Ok(Ok(result)) => {
+                let result = reshape_precomputed_result(result, &tool_call.id, tool_rejections);
+                let status = result.execution_status();
+                (result, status)
+            }
+            Ok(Err(e)) => (
+                ToolOutput::Text(format!("Error: {e}")),
+                crate::output::ToolExecutionStatus::Failed,
+            ),
+        }
     }
 }
 

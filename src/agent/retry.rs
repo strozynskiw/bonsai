@@ -85,6 +85,18 @@ impl Default for GenerationBudget {
     }
 }
 
+enum StreamAttempt {
+    Completed(StreamedResponse),
+    Failed(ProviderFailure),
+    Exhausted(crate::run_budget::RunBudgetExhaustion),
+}
+
+struct FailedStreamAttempt {
+    err: ProviderFailure,
+    output: AttemptOutput,
+    started_at: std::time::Instant,
+}
+
 /// Overrides shared by every attempt of a single logical provider request.
 struct RetryRequestPolicy<'a> {
     options: crate::provider::ProviderRequestOptions,
@@ -451,7 +463,6 @@ impl Agent {
         cancellation_token: CancellationToken,
         sink: SharedSink,
     ) -> std::result::Result<RetriedStream, ProviderRetryError> {
-        let mut attempt = 0;
         let mut attempts = Vec::new();
         if let Some(exhaustion) = self.session_budget_exhaustion() {
             return Err(ProviderRetryError::new(
@@ -460,12 +471,7 @@ impl Agent {
             ));
         }
         let base_budget = policy.generation_budget;
-        let mut session_output_remaining = self.budget.max_session_output_chars.map(|limit| {
-            (
-                limit,
-                limit.saturating_sub(self.usage.session_output_chars()),
-            )
-        });
+        let mut session_output_remaining = self.remaining_output_budget();
         loop {
             let (budget, output_exhaustion) =
                 output_budget_for_attempt(base_budget, session_output_remaining);
@@ -474,130 +480,213 @@ impl Agent {
             // dies after streaming, `discard` withdraws exactly what it
             // streamed and nothing from earlier calls.
             sink.attempt_started();
-            let attempt_sink = AttemptSink::new(sink.clone(), budget, attempt_cancellation.clone());
-            let provider_sink: SharedSink = attempt_sink.clone();
+            let attempt_sink = AttemptSink::new(sink.clone(), budget, attempt_cancellation);
+
             let started_at = std::time::Instant::now();
-            self.provider
-                .set_tool_call_identity_store(self.tool_call_identities.clone());
-            self.provider
-                .set_native_replay_store(self.native_replay.clone());
-            let provider_call = self.provider.chat_stream_with_context(
-                messages,
-                tools,
-                policy.options,
-                policy.context,
-                attempt_cancellation.clone(),
-                provider_sink,
-            );
-            // Optional inactivity deadline from the generation budget.
-            let response = with_idle_deadline(
-                provider_call,
-                budget.max_duration,
-                &attempt_sink,
-                &attempt_cancellation,
-            )
-            .await;
-            let Some(response) = response else {
-                return Ok(budget_exit(
-                    &attempt_sink,
-                    attempt,
-                    started_at,
-                    attempts,
-                    crate::run_budget::RunBudgetExhaustion::GenerationTime {
-                        limit_seconds: budget.max_duration.map_or(0, |d| d.as_secs()),
-                    },
-                ));
-            };
-            if attempt_sink.budget_exceeded() {
-                return Ok(budget_exit(
-                    &attempt_sink,
-                    attempt,
-                    started_at,
-                    attempts,
+            let response = self
+                .stream_attempt(
+                    messages,
+                    tools,
+                    &policy,
+                    budget,
                     output_exhaustion,
-                ));
-            }
+                    &attempt_sink,
+                )
+                .await;
             match response {
-                Ok(response) => {
-                    let output = attempt_sink.output();
-                    attempts.push(attempt_report(
-                        attempt + 1,
-                        started_at.elapsed(),
-                        &output,
-                        &response,
+                StreamAttempt::Exhausted(exhaustion) => {
+                    return Ok(budget_exit(
+                        &attempt_sink,
+                        attempts.len(),
+                        started_at,
+                        attempts,
+                        exhaustion,
                     ));
-                    return Ok(RetriedStream {
+                }
+                StreamAttempt::Completed(response) => {
+                    return Ok(Self::successful_stream(
                         response,
                         attempts,
-                        budget_exhaustion: None,
-                    });
+                        started_at,
+                        &attempt_sink,
+                    ));
                 }
-                Err(err) => {
-                    let output = attempt_sink.discard();
-                    // Compute the (owned) backoff while the borrow of `err` is
-                    // live, then fall through to retry; any non-retryable error
-                    // or exhausted budget returns `err` directly.
-                    let goal_retry = self.goal_retry_allowed(&err);
-                    let retry = match err.is_retryable() {
-                        true if attempt < MAX_PROVIDER_RETRIES || goal_retry => Some((
-                            self.retry_backoff.delay(&err, attempt),
-                            retry_status_label(&err),
-                        )),
-                        _ => None,
+                StreamAttempt::Failed(err) => {
+                    let failure = FailedStreamAttempt {
+                        err,
+                        output: attempt_sink.discard(),
+                        started_at,
                     };
-                    attempts.push(failed_attempt_report(
-                        attempt + 1,
-                        started_at.elapsed(),
-                        &output,
-                        Some(&err),
-                        retry.map(|(delay, _)| delay),
-                    ));
-                    if let Some((limit, remaining)) = session_output_remaining.as_mut() {
-                        *remaining = remaining.saturating_sub(
-                            output
-                                .assistant_chars
-                                .saturating_add(output.reasoning_chars),
-                        );
-                        if *remaining == 0 {
-                            return Ok(RetriedStream {
-                                response: generation_budget_response(),
-                                attempts,
-                                budget_exhaustion: Some(
-                                    crate::run_budget::RunBudgetExhaustion::SessionOutput {
-                                        limit_chars: *limit,
-                                        used_chars: *limit,
-                                    },
-                                ),
-                            });
-                        }
+                    if let Some(exit) = self
+                        .retry_failed_stream(
+                            failure,
+                            &mut attempts,
+                            &mut session_output_remaining,
+                            &sink,
+                            &cancellation_token,
+                        )
+                        .await?
+                    {
+                        return Ok(exit);
                     }
-                    let Some((delay, retry_label)) = retry else {
-                        // A different provider needs a fresh request projection,
-                        // estimator, and context admission. The model-call
-                        // boundary owns failover after metering this provider's
-                        // failed attempts; transport retries reuse this request.
-                        return Err(terminal_retry_error(err, attempt, attempts));
-                    };
-                    sink.transient_status(&retry_status_message(
-                        retry_label,
-                        delay,
-                        attempt,
-                        goal_retry && attempt >= MAX_PROVIDER_RETRIES,
-                    ));
-                    tokio::select! {
-                        _ = cancellation_token.cancelled() => {
-                            return Ok(RetriedStream {
-                                response: StreamedResponse::interrupted(),
-                                attempts,
-                                budget_exhaustion: None,
-                            });
-                        }
-                        _ = sleep(delay) => {}
-                    }
-                    attempt += 1;
                 }
             }
         }
+    }
+
+    fn remaining_output_budget(&self) -> Option<(usize, usize)> {
+        self.budget.max_session_output_chars.map(|limit| {
+            (
+                limit,
+                limit.saturating_sub(self.usage.session_output_chars()),
+            )
+        })
+    }
+
+    fn successful_stream(
+        response: StreamedResponse,
+        mut attempts: Vec<ProviderAttemptReport>,
+        started_at: std::time::Instant,
+        attempt_sink: &AttemptSink,
+    ) -> RetriedStream {
+        let output = attempt_sink.output();
+        attempts.push(attempt_report(
+            attempts.len() + 1,
+            started_at.elapsed(),
+            &output,
+            &response,
+        ));
+        RetriedStream {
+            response,
+            attempts,
+            budget_exhaustion: None,
+        }
+    }
+
+    async fn stream_attempt(
+        &mut self,
+        messages: &[ChatCompletionRequestMessage],
+        tools: &[async_openai::types::chat::ChatCompletionTool],
+        policy: &RetryRequestPolicy<'_>,
+        budget: GenerationBudget,
+        output_exhaustion: crate::run_budget::RunBudgetExhaustion,
+        attempt_sink: &Arc<AttemptSink>,
+    ) -> StreamAttempt {
+        let attempt_cancellation = &attempt_sink.cancellation;
+        self.provider
+            .set_tool_call_identity_store(self.tool_call_identities.clone());
+        self.provider
+            .set_native_replay_store(self.native_replay.clone());
+        let provider_call = self.provider.chat_stream_with_context(
+            messages,
+            tools,
+            policy.options,
+            policy.context,
+            attempt_cancellation.clone(),
+            attempt_sink.clone(),
+        );
+        // Optional inactivity deadline from the generation budget.
+        match with_idle_deadline(
+            provider_call,
+            budget.max_duration,
+            attempt_sink,
+            attempt_cancellation,
+        )
+        .await
+        {
+            None => {
+                StreamAttempt::Exhausted(crate::run_budget::RunBudgetExhaustion::GenerationTime {
+                    limit_seconds: budget.max_duration.map_or(0, |d| d.as_secs()),
+                })
+            }
+            Some(_) if attempt_sink.budget_exceeded() => {
+                StreamAttempt::Exhausted(output_exhaustion)
+            }
+            Some(Ok(response)) => StreamAttempt::Completed(response),
+            Some(Err(error)) => StreamAttempt::Failed(error),
+        }
+    }
+    async fn retry_failed_stream(
+        &self,
+        failure: FailedStreamAttempt,
+        attempts: &mut Vec<ProviderAttemptReport>,
+        session_output_remaining: &mut Option<(usize, usize)>,
+        sink: &SharedSink,
+        cancellation_token: &CancellationToken,
+    ) -> std::result::Result<Option<RetriedStream>, ProviderRetryError> {
+        let FailedStreamAttempt {
+            output,
+            err,
+            started_at,
+        } = failure;
+        let attempt = attempts.len();
+        // Compute the (owned) backoff while the borrow of `err` is
+        // live, then fall through to retry; any non-retryable error
+        // or exhausted budget returns `err` directly.
+        let goal_retry = self.goal_retry_allowed(&err);
+        let retry = match err.is_retryable() {
+            true if attempt < MAX_PROVIDER_RETRIES || goal_retry => Some((
+                self.retry_backoff.delay(&err, attempt),
+                retry_status_label(&err),
+            )),
+            _ => None,
+        };
+        attempts.push(failed_attempt_report(
+            attempt + 1,
+            started_at.elapsed(),
+            &output,
+            Some(&err),
+            retry.map(|(delay, _)| delay),
+        ));
+
+        if let Some(exhaustion) = Self::charge_failed_attempt(session_output_remaining, output) {
+            return Ok(Some(RetriedStream {
+                response: generation_budget_response(),
+                attempts: std::mem::take(attempts),
+                budget_exhaustion: Some(exhaustion),
+            }));
+        }
+        let Some((delay, retry_label)) = retry else {
+            // A different provider needs a fresh request projection,
+            // estimator, and context admission. The model-call
+            // boundary owns failover after metering this provider's
+            // failed attempts; transport retries reuse this request.
+            return Err(terminal_retry_error(err, attempt, std::mem::take(attempts)));
+        };
+        sink.transient_status(&retry_status_message(
+            retry_label,
+            delay,
+            attempt,
+            goal_retry && attempt >= MAX_PROVIDER_RETRIES,
+        ));
+        tokio::select! {
+            _ = cancellation_token.cancelled() => {
+                return Ok(Some(RetriedStream {
+                    response: StreamedResponse::interrupted(),
+                    attempts:std::mem::take(attempts),
+                    budget_exhaustion: None,
+                }));
+            }
+            _ = sleep(delay) => {}
+        }
+
+        Ok(None)
+    }
+
+    fn charge_failed_attempt(
+        remaining: &mut Option<(usize, usize)>,
+        output: AttemptOutput,
+    ) -> Option<crate::run_budget::RunBudgetExhaustion> {
+        let (limit, remaining) = remaining.as_mut()?;
+        *remaining = remaining.saturating_sub(
+            output
+                .assistant_chars
+                .saturating_add(output.reasoning_chars),
+        );
+        (*remaining == 0).then_some(crate::run_budget::RunBudgetExhaustion::SessionOutput {
+            limit_chars: *limit,
+            used_chars: *limit,
+        })
     }
 }
 

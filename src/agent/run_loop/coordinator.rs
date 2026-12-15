@@ -323,6 +323,16 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             ModelCallOutcome::Response(response, id) => (response, id),
         };
 
+        self.handle_model_response(response, response_id, deferred_sink)
+            .await
+    }
+
+    async fn handle_model_response(
+        &mut self,
+        response: StreamedResponse,
+        response_id: crate::provider::ResponseId,
+        deferred_sink: Arc<DeferredAssistantSink>,
+    ) -> Result<TurnOutcome> {
         // A paused and resumed objective keeps its ID but gets a new run
         // generation. Never execute a response from the previous generation.
         if let Some(lease) = self.agent.goal_run_lease.as_ref()
@@ -820,6 +830,14 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         }
         let implementation_stall = self.observe_tool_execution(&response, &tool_execution)?;
 
+        self.finish_tool_turn(tool_execution, implementation_stall)
+    }
+
+    fn finish_tool_turn(
+        &mut self,
+        tool_execution: ToolExecutionOutcome,
+        implementation_stall: ImplementationStallDecision,
+    ) -> Result<TurnOutcome> {
         if tool_execution.interrupted_mid_tools {
             if self.detached_subagent_cancellation.is_cancelled() {
                 self.agent.cancel_running_subagents();
@@ -877,73 +895,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         response: &StreamedResponse,
         has_other_tool: bool,
     ) -> Result<ToolRejections> {
-        let policies = &mut self.state.policies;
-        let session_title_action = policies.session_title.action_for(&response.tool_calls);
-        let session_title_rejection =
-            resolve_guard(self.agent, "session_title", session_title_action, response)?;
-        let planning_research_action = self
-            .agent
-            .planning_research_action(&response.tool_calls, &mut policies.planning_research);
-        let planning_research_rejection = resolve_guard(
-            self.agent,
-            "planning_research",
-            planning_research_action,
-            response,
-        )?;
-        // A hook, peer, or editor can change a file after request preflight
-        // while the model is responding. Refresh before both delegated-overlap
-        // admission and compact-reuse decisions so stale child evidence cannot
-        // reject a necessary parent read.
-        self.agent.refresh_read_evidence_freshness().await;
-        let delegated_read_action = self
-            .agent
-            .delegated_read_action(&response.tool_calls, &mut policies.delegated_read);
-        let delegated_read_rejection = resolve_guard(
-            self.agent,
-            "delegated_read",
-            delegated_read_action,
-            response,
-        )?;
-        let read_target_versions = self.agent.read_target_versions(&response.tool_calls).await;
-        let mut repeated_inspection_action = if self.agent.persona_planning_budget() {
-            None
-        } else {
-            policies
-                .repeated_inspection
-                .action_for_with_versions(&response.tool_calls, &read_target_versions)
-        };
-        let read_storm_action = if self.agent.persona_planning_budget() {
-            None
-        } else {
-            policies
-                .read_storm
-                .action_for_with_versions(&response.tool_calls, &read_target_versions)
-        };
-        // Both guards describe the same read-only behavior at different
-        // granularities. Prefer the path-specific storm verdict when both fire
-        // on one turn, and reset only its generic sibling. Resetting both lost
-        // the recovery strike and let a true loop alternate forever.
-        if read_storm_action.is_some() {
-            policies.repeated_inspection.reset();
-            repeated_inspection_action = None;
-        } else if repeated_inspection_action.is_some() {
-            policies.read_storm.reset();
-        }
-        let repeated_inspection_rejection = resolve_guard(
-            self.agent,
-            "repeated_inspection",
-            repeated_inspection_action,
-            response,
-        )?;
-        let read_storm_rejection =
-            resolve_guard(self.agent, "read_storm", read_storm_action, response)?;
-        let repeated_failure_action = policies.repeated_failure.action_for(&response.tool_calls);
-        let repeated_failure_rejection = resolve_guard(
-            self.agent,
-            "repeated_failure",
-            repeated_failure_action,
-            response,
-        )?;
+        let guards = self.resolve_turn_guards(response).await?;
         self.record_inspection_declaration(response);
         let read_records = if response
             .tool_calls
@@ -978,19 +930,104 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         }
 
         Ok(ToolRejections {
-            session_title: session_title_rejection.unwrap_or_default(),
-            scoped_steering: HashMap::new(),
             precomputed_read,
             precomputed_read_delta,
             auto_background,
+            finalization,
+            ..guards
+        })
+    }
+
+    async fn resolve_turn_guards(&mut self, response: &StreamedResponse) -> Result<ToolRejections> {
+        let policies = &mut self.state.policies;
+        let session_title_action = policies.session_title.action_for(&response.tool_calls);
+        let session_title_rejection =
+            resolve_guard(self.agent, "session_title", session_title_action, response)?;
+        let planning_research_action = self
+            .agent
+            .planning_research_action(&response.tool_calls, &mut policies.planning_research);
+        let planning_research_rejection = resolve_guard(
+            self.agent,
+            "planning_research",
+            planning_research_action,
+            response,
+        )?;
+        // A hook, peer, or editor can change a file after request preflight
+        // while the model is responding. Refresh before both delegated-overlap
+        // admission and compact-reuse decisions so stale child evidence cannot
+        // reject a necessary parent read.
+        self.agent.refresh_read_evidence_freshness().await;
+        let delegated_read_action = self
+            .agent
+            .delegated_read_action(&response.tool_calls, &mut policies.delegated_read);
+        let delegated_read_rejection = resolve_guard(
+            self.agent,
+            "delegated_read",
+            delegated_read_action,
+            response,
+        )?;
+        let (repeated_inspection_rejection, read_storm_rejection) =
+            self.resolve_read_guards(response).await?;
+        let policies = &mut self.state.policies;
+        let repeated_failure_action = policies.repeated_failure.action_for(&response.tool_calls);
+        let repeated_failure_rejection = resolve_guard(
+            self.agent,
+            "repeated_failure",
+            repeated_failure_action,
+            response,
+        )?;
+        Ok(ToolRejections {
+            session_title: session_title_rejection.unwrap_or_default(),
+
             planning_research: planning_research_rejection,
             delegated_read: delegated_read_rejection.unwrap_or_default(),
             repeated_inspection: repeated_inspection_rejection,
             read_storm: read_storm_rejection,
             repeated_failure: repeated_failure_rejection.unwrap_or_default(),
-            bound_verification_calls: HashSet::new(),
-            finalization,
+
+            ..ToolRejections::default()
         })
+    }
+
+    async fn resolve_read_guards(
+        &mut self,
+        response: &StreamedResponse,
+    ) -> Result<(Option<String>, Option<HashSet<String>>)> {
+        let policies = &mut self.state.policies;
+        let read_target_versions = self.agent.read_target_versions(&response.tool_calls).await;
+        let mut repeated_inspection_action = if self.agent.persona_planning_budget() {
+            None
+        } else {
+            policies
+                .repeated_inspection
+                .action_for_with_versions(&response.tool_calls, &read_target_versions)
+        };
+        let read_storm_action = if self.agent.persona_planning_budget() {
+            None
+        } else {
+            policies
+                .read_storm
+                .action_for_with_versions(&response.tool_calls, &read_target_versions)
+        };
+        // Both guards describe the same read-only behavior at different
+        // granularities. Prefer the path-specific storm verdict when both fire
+        // on one turn, and reset only its generic sibling. Resetting both lost
+        // the recovery strike and let a true loop alternate forever.
+        if read_storm_action.is_some() {
+            policies.repeated_inspection.reset();
+            repeated_inspection_action = None;
+        } else if repeated_inspection_action.is_some() {
+            policies.read_storm.reset();
+        }
+        let repeated_inspection_rejection = resolve_guard(
+            self.agent,
+            "repeated_inspection",
+            repeated_inspection_action,
+            response,
+        )?;
+        let read_storm_rejection =
+            resolve_guard(self.agent, "read_storm", read_storm_action, response)?;
+        Ok((repeated_inspection_rejection, read_storm_rejection))
     }
 
     /// Record the model's declared inspection batching for this turn's usage
@@ -1026,29 +1063,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
     ) -> Result<ImplementationStallDecision> {
         self.state.policies.observe_tool_execution(tool_execution);
         self.refresh_tool_registry()?;
-        if tool_execution.tool_observations.iter().any(|observation| {
-            observation.tool_name != "goal_complete"
-                && matches!(
-                    observation.status,
-                    crate::output::ToolExecutionStatus::Succeeded
-                        | crate::output::ToolExecutionStatus::Started
-                )
-        }) {
-            self.agent.note_completion_action();
-        }
-        if tool_execution.tool_observations.iter().any(|observation| {
-            observation.status == crate::output::ToolExecutionStatus::Succeeded
-                && observation.mutates_plan
-        }) {
-            self.agent.completion.plan_mutated = true;
-        }
-        if tool_execution
-            .tool_observations
-            .iter()
-            .any(|observation| observation.leaves_pending_work)
-        {
-            self.agent.note_completion_pending_work_started();
-        }
+        self.observe_completion_effects(tool_execution);
         if tool_execution.reset_loop_guards {
             self.agent.set_planning_advisory(None);
         }
@@ -1102,6 +1117,32 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         );
 
         Ok(implementation_stall)
+    }
+
+    fn observe_completion_effects(&mut self, tool_execution: &ToolExecutionOutcome) {
+        if tool_execution.tool_observations.iter().any(|observation| {
+            observation.tool_name != "goal_complete"
+                && matches!(
+                    observation.status,
+                    crate::output::ToolExecutionStatus::Succeeded
+                        | crate::output::ToolExecutionStatus::Started
+                )
+        }) {
+            self.agent.note_completion_action();
+        }
+        if tool_execution.tool_observations.iter().any(|observation| {
+            observation.status == crate::output::ToolExecutionStatus::Succeeded
+                && observation.mutates_plan
+        }) {
+            self.agent.completion.plan_mutated = true;
+        }
+        if tool_execution
+            .tool_observations
+            .iter()
+            .any(|observation| observation.leaves_pending_work)
+        {
+            self.agent.note_completion_pending_work_started();
+        }
     }
 }
 

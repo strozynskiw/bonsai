@@ -191,6 +191,15 @@ fn tool_call_accesses(
         };
     }
 
+    declared_accesses(name, &args, registry, project_root)
+}
+
+fn declared_accesses(
+    name: &str,
+    args: &serde_json::Value,
+    registry: &ToolRegistry,
+    project_root: &Path,
+) -> Vec<ToolAccess> {
     // Tool-declared policy decides how the call conflicts with others.
     // `Serialized` => GlobalWrite (conflicts with everything).
     // `AlwaysSafe` => Independent (no shared state).
@@ -202,12 +211,12 @@ fn tool_call_accesses(
         // A registered path-scoped tool with no inferable path keeps the
         // author-declared parallel default.
         Some(ParallelPolicy::PathScoped) => {
-            path_scoped_accesses(name, &args, project_root, ToolAccess::Independent)
+            path_scoped_accesses(name, args, project_root, ToolAccess::Independent)
         }
         // Not in the registry: the built-in read/write/etc. names still
         // path-scope (so unregistered-but-known calls behave), but a genuinely
         // unknown tool name serializes rather than running free.
-        None => path_scoped_accesses(name, &args, project_root, ToolAccess::GlobalWrite),
+        None => path_scoped_accesses(name, args, project_root, ToolAccess::GlobalWrite),
     }
 }
 

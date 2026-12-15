@@ -938,23 +938,7 @@ pub(super) fn semantic_evidence_for_result(
     result: &ToolOutput,
     effect_policy: Option<crate::tool::ToolEffectPolicy>,
 ) -> Option<SemanticEvidence> {
-    use crate::tool::ToolEffectPolicy;
-
-    let evidence_capable = matches!(
-        effect_policy,
-        Some(ToolEffectPolicy::ReadOnly | ToolEffectPolicy::Delegated)
-    ) || matches!(
-        tool_name,
-        "bash"
-            | "terminal"
-            | "tasks"
-            | "peers"
-            | "agent"
-            | "diagnostics"
-            | "webfetch"
-            | "websearch"
-            | "recall"
-    ) || tool_name.starts_with("mcp__");
+    let evidence_capable = can_supply_evidence(tool_name, effect_policy);
     if !evidence_capable {
         return None;
     }
@@ -1013,6 +997,29 @@ pub(super) fn semantic_evidence_for_result(
         fingerprint,
         description: semantic_evidence_description(tool_name),
     })
+}
+
+fn can_supply_evidence(
+    tool_name: &str,
+    effect_policy: Option<crate::tool::ToolEffectPolicy>,
+) -> bool {
+    use crate::tool::ToolEffectPolicy;
+
+    matches!(
+        effect_policy,
+        Some(ToolEffectPolicy::ReadOnly | ToolEffectPolicy::Delegated)
+    ) || matches!(
+        tool_name,
+        "bash"
+            | "terminal"
+            | "tasks"
+            | "peers"
+            | "agent"
+            | "diagnostics"
+            | "webfetch"
+            | "websearch"
+            | "recall"
+    ) || tool_name.starts_with("mcp__")
 }
 
 pub(super) fn semantic_text_fingerprint(tool_name: &str, text: &str) -> blake3::Hash {
@@ -1263,6 +1270,13 @@ impl ReadStormGuard {
             return None;
         }
 
+        self.reject_storm_targets(over_limit)
+    }
+
+    fn reject_storm_targets(
+        &mut self,
+        over_limit: Vec<(String, usize)>,
+    ) -> Option<ReadStormAction> {
         let mut stormed = HashSet::new();
         let mut stop_target = None;
         for (target, _) in over_limit {

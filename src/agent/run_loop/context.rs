@@ -221,6 +221,15 @@ impl Agent {
                 .extend(self.resolve_rust_mutation_paths(tool_call).await);
             self.rebaseline_read_evidence_for_mutation(tool_call).await;
         }
+        self.record_workspace_effect(tool_call, result, success);
+    }
+
+    fn record_workspace_effect(
+        &mut self,
+        tool_call: &ToolCall,
+        result: &ToolOutput,
+        success: bool,
+    ) {
         // Feed one typed post-execution effect into verification and review.
         // A resolved read-only delegation and a write-capable delegation with
         // no observed delta are both `NoMutation`; a lone delegated snapshot
@@ -275,40 +284,13 @@ impl Agent {
             ToolOutput::Read { .. } | ToolOutput::ReadDelta { .. }
         );
         let missing_path_reuse = matches!(&result, ToolOutput::MissingPathReuse { .. });
-        let partial_read_avoided = match &result {
-            ToolOutput::ReadDelta { avoided_chars, .. } => Some(*avoided_chars),
-            _ => None,
-        };
-        let precomputed_read = match &result {
-            ToolOutput::ReadReuse {
-                text,
-                target_call_ids,
-                requested_chars,
-            } => target_call_ids.first().map(|target_call_id| {
-                (
-                    ReadReuse {
-                        target_call_id: target_call_id.clone(),
-                        pointer: text.clone(),
-                    },
-                    *requested_chars,
-                )
-            }),
-            _ => None,
-        };
+
+        let precomputed_read = Self::precomputed_reuse(result);
         let structured_read_name = structured_file_read_tool(&tool_call.name);
         let repeated_fresh_reuse = success
             && (structured_read_name || tool_call.name == "bash")
             && self.read_follows_compact_reuse(tool_call);
-        let git_inspection = tool_call.name == "git"
-            && serde_json::from_str::<serde_json::Value>(&tool_call.arguments)
-                .ok()
-                .and_then(|value| {
-                    value
-                        .get("op")
-                        .and_then(|op| op.as_str())
-                        .map(str::to_string)
-                })
-                .is_some_and(|op| matches!(op.as_str(), "diff" | "show"));
+        let git_inspection = Self::is_git_inspection(tool_call);
         let admission = if missing_path_reuse {
             ReadAdmission::Execute(InspectionReason::MissingPathEvidence)
         } else if let Some((reuse, _requested_chars)) = &precomputed_read {
@@ -342,7 +324,7 @@ impl Agent {
                 admission,
                 ReadAdmission::Reuse(_) | ReadAdmission::Reject(_)
             );
-        let (model_content, mut admission_metadata) = self.apply_read_admission(
+        let (model_content, admission_metadata) = self.apply_read_admission(
             admission,
             tool_call,
             model_rendered_summary,
@@ -350,19 +332,63 @@ impl Agent {
             record_admission,
             sink,
         );
-        if let (Some(avoided_chars), Some(metadata)) =
-            (partial_read_avoided, admission_metadata.as_mut())
+        self.record_read_admission(tool_call, result, admission_metadata, missing_path_reuse);
+        model_content
+    }
+
+    fn is_git_inspection(tool_call: &ToolCall) -> bool {
+        tool_call.name == "git"
+            && serde_json::from_str::<serde_json::Value>(&tool_call.arguments)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("op")
+                        .and_then(|op| op.as_str())
+                        .map(str::to_string)
+                })
+                .is_some_and(|op| matches!(op.as_str(), "diff" | "show"))
+    }
+
+    fn precomputed_reuse(result: &ToolOutput) -> Option<(ReadReuse, usize)> {
+        match result {
+            ToolOutput::ReadReuse {
+                text,
+                target_call_ids,
+                requested_chars,
+            } => target_call_ids.first().map(|target_call_id| {
+                (
+                    ReadReuse {
+                        target_call_id: target_call_id.clone(),
+                        pointer: text.clone(),
+                    },
+                    *requested_chars,
+                )
+            }),
+            _ => None,
+        }
+    }
+
+    fn record_read_admission(
+        &mut self,
+        tool_call: &ToolCall,
+        result: &ToolOutput,
+        mut admission_metadata: Option<ReadAdmissionMetadata>,
+        missing_path_reuse: bool,
+    ) {
+        if let (
+            ToolOutput::ReadDelta {
+                avoided_chars,
+                target_call_ids,
+                ..
+            },
+            Some(metadata),
+        ) = (result, admission_metadata.as_mut())
         {
             metadata.outcome = InspectionOutcome::Reused;
             metadata.reason = InspectionReason::FreshVisibleCoverage;
-            metadata.requested_chars = metadata.returned_chars.saturating_add(avoided_chars);
-            metadata.avoided_chars = avoided_chars;
-            metadata.reuse_target_tool_call_id = match &result {
-                ToolOutput::ReadDelta {
-                    target_call_ids, ..
-                } => target_call_ids.first().cloned(),
-                _ => None,
-            };
+            metadata.requested_chars = metadata.returned_chars.saturating_add(*avoided_chars);
+            metadata.avoided_chars = *avoided_chars;
+            metadata.reuse_target_tool_call_id = target_call_ids.first().cloned();
         }
         if missing_path_reuse && let Some(metadata) = admission_metadata.as_mut() {
             metadata.outcome = InspectionOutcome::Reused;
@@ -376,8 +402,6 @@ impl Agent {
                 .inspection_events
                 .insert(tool_call.id.clone(), metadata);
         }
-
-        model_content
     }
 
     /// Collapse content the model already has live in context: an identical
