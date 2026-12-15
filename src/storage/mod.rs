@@ -108,7 +108,7 @@ pub use usage_stats::{
 };
 pub(crate) use verification_jobs::{
     VERIFICATION_JOB_LEASE_MS, VERIFICATION_JOB_RETENTION_MS, VerificationJobClaim,
-    VerificationJobPayload, VerificationJobRequest, VerificationJobState,
+    VerificationJobPayload, VerificationJobRequest, VerificationJobSnapshot, VerificationJobState,
 };
 pub(crate) use workspace_locks::WorkspaceLeaseFence;
 pub use workspace_locks::WorkspaceLockGuard;

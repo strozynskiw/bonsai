@@ -262,18 +262,7 @@ impl Storage {
 
         self.reap_abandoned_verification_jobs(&mut tx, now).await?;
 
-        // 1. An identical live attempt wins outright: no second execution.
-        if let Some(existing) = sqlx::query(
-            "SELECT id FROM verification_jobs \
-             WHERE job_key = ? AND state IN ('queued', 'running') \
-             ORDER BY id LIMIT 1",
-        )
-        .bind(&request.job_key)
-        .fetch_optional(&mut *tx)
-        .await
-        .context("Failed to look up a matching verification job")?
-        {
-            let job_id: i64 = existing.try_get("id")?;
+        if let Some((job_id, context)) = Self::matching_job(&mut tx, request, now).await? {
             subscription_upsert(
                 &mut tx,
                 job_id,
@@ -281,40 +270,9 @@ impl Storage {
                 VerificationSubscriberState::Following,
             )
             .await?;
-            tx.commit()
-                .await
-                .context("Failed to commit verification job join")?;
+            tx.commit().await.context(context)?;
             return Ok(VerificationJobClaim::Following(job_id));
         }
-
-        // 1b. An identical attempt that just completed is still exact: reuse it
-        // rather than paying for a second execution of the same check.
-        let reuse_cutoff = now.saturating_sub(request.reuse_window_ms);
-        if let Some(existing) = sqlx::query(
-            "SELECT id FROM verification_jobs \
-             WHERE job_key = ? AND state = 'completed' AND finished_at_ms >= ? \
-             ORDER BY id DESC LIMIT 1",
-        )
-        .bind(&request.job_key)
-        .bind(reuse_cutoff)
-        .fetch_optional(&mut *tx)
-        .await
-        .context("Failed to look up a reusable verification job")?
-        {
-            let job_id: i64 = existing.try_get("id")?;
-            subscription_upsert(
-                &mut tx,
-                job_id,
-                request,
-                VerificationSubscriberState::Following,
-            )
-            .await?;
-            tx.commit()
-                .await
-                .context("Failed to commit verification reuse")?;
-            return Ok(VerificationJobClaim::Following(job_id));
-        }
-
         // 2. A different attempt owns the lane: queue behind it.
         let lane_busy: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM verification_jobs \
@@ -350,6 +308,50 @@ impl Storage {
             .await
             .context("Failed to commit verification job queue entry")?;
         Ok(VerificationJobClaim::Queued { job_id, ahead })
+    }
+    async fn matching_job(
+        tx: &mut Transaction<'_, Sqlite>,
+        request: &VerificationJobRequest,
+        now: i64,
+    ) -> Result<Option<(i64, &'static str)>> {
+        // 1. An identical live attempt wins outright: no second execution.
+        if let Some(existing) = sqlx::query(
+            "SELECT id FROM verification_jobs \
+             WHERE job_key = ? AND state IN ('queued', 'running') \
+             ORDER BY id LIMIT 1",
+        )
+        .bind(&request.job_key)
+        .fetch_optional(&mut **tx)
+        .await
+        .context("Failed to look up a matching verification job")?
+        {
+            return Ok(Some((
+                existing.try_get("id")?,
+                "Failed to commit verification job join",
+            )));
+        }
+
+        // 1b. An identical attempt that just completed is still exact: reuse it
+        // rather than paying for a second execution of the same check.
+        let reuse_cutoff = now.saturating_sub(request.reuse_window_ms);
+        if let Some(existing) = sqlx::query(
+            "SELECT id FROM verification_jobs \
+             WHERE job_key = ? AND state = 'completed' AND finished_at_ms >= ? \
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(&request.job_key)
+        .bind(reuse_cutoff)
+        .fetch_optional(&mut **tx)
+        .await
+        .context("Failed to look up a reusable verification job")?
+        {
+            return Ok(Some((
+                existing.try_get("id")?,
+                "Failed to commit verification reuse",
+            )));
+        }
+
+        Ok(None)
     }
 
     /// Extend a producer lease. `None` means the lease is no longer held.

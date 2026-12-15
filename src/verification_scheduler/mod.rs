@@ -187,6 +187,12 @@ pub(crate) struct VerificationScheduler {
     swept: Arc<AtomicBool>,
 }
 
+struct AdmittedJob<'a> {
+    job_request: &'a VerificationJobRequest,
+    identity_digest: &'a str,
+    request: &'a VerificationRunRequest,
+}
+
 impl VerificationScheduler {
     pub(crate) fn new(storage: Storage, project_root: PathBuf) -> Self {
         Self {
@@ -256,26 +262,17 @@ impl VerificationScheduler {
             job_request.tool_call_id.clone(),
         );
 
+        let job = AdmittedJob {
+            job_request: &job_request,
+            identity_digest: &identity_digest,
+            request,
+        };
         match claim {
             VerificationJobClaim::Queued { .. } => {
                 unreachable!("the queued claim returned above")
             }
-            VerificationJobClaim::Started(id) => {
-                self.produce(
-                    id,
-                    &job_request,
-                    &identity_digest,
-                    request,
-                    sink,
-                    guard,
-                    producer,
-                )
-                .await
-            }
-            VerificationJobClaim::Following(id) => {
-                self.follow(id, &job_request, &identity_digest, request, guard)
-                    .await
-            }
+            VerificationJobClaim::Started(id) => self.produce(id, job, sink, guard, producer).await,
+            VerificationJobClaim::Following(id) => self.follow(id, job, guard).await,
         }
     }
 
@@ -360,14 +357,17 @@ impl VerificationScheduler {
     async fn follow<T>(
         &self,
         job_id: i64,
-        job_request: &VerificationJobRequest,
-        identity_digest: &str,
-        request: &VerificationRunRequest,
+        job: AdmittedJob<'_>,
         guard: SubscriptionGuard,
     ) -> Result<SharedVerification<T>>
     where
         T: SharedVerificationOutcome,
     {
+        let AdmittedJob {
+            request,
+            job_request,
+            ..
+        } = job;
         let deadline = Instant::now() + self.timing.wait_limit;
         loop {
             if guard.is_detached() {
@@ -387,51 +387,7 @@ impl VerificationScheduler {
                     tokio::time::sleep(self.timing.poll).await;
                 }
                 VerificationJobState::Completed => {
-                    let payload = SharedVerificationPayload {
-                        exit_code: snapshot.exit_code,
-                        timed_out: snapshot.timed_out,
-                        confined: snapshot.confined,
-                        body: snapshot.output_body.clone().unwrap_or_default(),
-                        truncated: snapshot.output_truncated,
-                    };
-                    // Recapture before reuse: a moved workspace invalidates the
-                    // shared evidence, so this session runs the check itself.
-                    if !self.identity_still_matches(request, identity_digest).await {
-                        self.storage
-                            .cancel_verification_subscription(
-                                job_id,
-                                request.session_id,
-                                &request.tool_call_id,
-                            )
-                            .await?;
-                        return Ok(SharedVerification::Declined);
-                    }
-                    self.record_shared_evidence(
-                        job_id,
-                        job_request,
-                        &request.tool_call_id,
-                        identity_digest,
-                    )
-                    .await?;
-                    self.storage
-                        .complete_verification_subscription(
-                            job_id,
-                            request.session_id,
-                            &request.tool_call_id,
-                            snapshot.queue_ms(),
-                            snapshot.compute_ms(),
-                        )
-                        .await?;
-                    guard.disarm();
-                    return Ok(SharedVerification::Reused {
-                        payload,
-                        provenance: SharedVerificationProvenance {
-                            job_key: job_request.job_key.clone(),
-                            state: SharedVerificationState::Reused,
-                            queue_ms: snapshot.queue_ms(),
-                            compute_ms: snapshot.compute_ms(),
-                        },
-                    });
+                    return self.reuse_completed(job_id, job, &guard, &snapshot).await;
                 }
                 // Neither a queued row (this build removed lane promotion, so it
                 // can never progress on its own) nor a terminal-without-result row
@@ -469,18 +425,62 @@ impl VerificationScheduler {
         Ok(SharedVerification::Declined)
     }
 
+    async fn reuse_completed<T>(
+        &self,
+        job_id: i64,
+        job: AdmittedJob<'_>,
+        guard: &SubscriptionGuard,
+        snapshot: &crate::storage::VerificationJobSnapshot,
+    ) -> Result<SharedVerification<T>> {
+        let AdmittedJob {
+            job_request,
+            identity_digest,
+            request,
+        } = job;
+        let payload = SharedVerificationPayload {
+            exit_code: snapshot.exit_code,
+            timed_out: snapshot.timed_out,
+            confined: snapshot.confined,
+            body: snapshot.output_body.clone().unwrap_or_default(),
+            truncated: snapshot.output_truncated,
+        };
+        // Recapture before reuse: a moved workspace invalidates the
+        // shared evidence, so this session runs the check itself.
+        if !self.identity_still_matches(request, identity_digest).await {
+            self.storage
+                .cancel_verification_subscription(job_id, request.session_id, &request.tool_call_id)
+                .await?;
+            return Ok(SharedVerification::Declined);
+        }
+        self.record_shared_evidence(job_id, job_request, &request.tool_call_id, identity_digest)
+            .await?;
+        self.storage
+            .complete_verification_subscription(
+                job_id,
+                request.session_id,
+                &request.tool_call_id,
+                snapshot.queue_ms(),
+                snapshot.compute_ms(),
+            )
+            .await?;
+        guard.disarm();
+        Ok(SharedVerification::Reused {
+            payload,
+            provenance: SharedVerificationProvenance {
+                job_key: job_request.job_key.clone(),
+                state: SharedVerificationState::Reused,
+                queue_ms: snapshot.queue_ms(),
+                compute_ms: snapshot.compute_ms(),
+            },
+        })
+    }
+
     /// Execute the attempt as its producer, publish one terminal result, and
     /// hold the lease for as long as any subscriber still needs it.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "private helper of one scheduler path; the arguments come from different owners and are never reused together"
-    )]
     async fn produce<T, F>(
         &self,
         job_id: i64,
-        job_request: &VerificationJobRequest,
-        identity_digest: &str,
-        request: &VerificationRunRequest,
+        job: AdmittedJob<'_>,
         sink: Option<&SharedSink>,
         guard: SubscriptionGuard,
         producer: F,
@@ -489,6 +489,58 @@ impl VerificationScheduler {
         T: SharedVerificationOutcome,
         F: std::future::Future<Output = Result<T>>,
     {
+        let request = job.request;
+        let (lease, started, outcome) = self.run_with_lease(job_id, request, producer).await;
+        match outcome {
+            Ok(_value) if lease.status() != LEASE_ACTIVE => {
+                self.interrupted_production(job_id, job, &guard, &lease, started)
+                    .await
+            }
+            Ok(value) => self.publish_production(job_id, job, &guard, value).await,
+            Err(error) => {
+                let unneeded = lease.status() == LEASE_UNNEEDED;
+                let state = if unneeded {
+                    VerificationJobState::Cancelled
+                } else {
+                    VerificationJobState::Interrupted
+                };
+                let reason = if unneeded {
+                    "every subscriber detached".to_string()
+                } else {
+                    format!("producer stopped: {error}")
+                };
+                report_status(
+                    sink,
+                    if unneeded {
+                        "verification cancelled: no subscriber still needs the result"
+                    } else {
+                        "verification attempt was interrupted"
+                    },
+                );
+                self.storage
+                    .close_verification_job(job_id, state, &reason)
+                    .await?;
+                self.storage
+                    .complete_verification_subscription(
+                        job_id,
+                        job.job_request.session_id,
+                        &request.tool_call_id,
+                        job_request_time_ms(job_id, &self.storage).await,
+                        i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
+                    )
+                    .await?;
+                guard.disarm();
+                Err(error)
+            }
+        }
+    }
+
+    async fn run_with_lease<T>(
+        &self,
+        job_id: i64,
+        request: &VerificationRunRequest,
+        producer: impl std::future::Future<Output = Result<T>>,
+    ) -> (Arc<ProducerLease>, Instant, Result<T>) {
         let lease = Arc::new(ProducerLease::new());
         let heartbeat = tokio::spawn(heartbeat_verification_lease(
             self.storage.clone(),
@@ -524,146 +576,144 @@ impl VerificationScheduler {
         }
         heartbeat.abort();
 
-        match outcome {
-            Ok(_value) if lease.status() != LEASE_ACTIVE => {
-                // The command runner observed the cancellation and returned a
-                // terminated result; it must never be published as evidence.
-                let unneeded = lease.status() == LEASE_UNNEEDED;
-                let reason = lease.cancellation_reason().to_string();
-                self.storage
-                    .close_verification_job(
-                        job_id,
-                        if unneeded {
-                            VerificationJobState::Cancelled
-                        } else {
-                            VerificationJobState::Interrupted
-                        },
-                        &reason,
-                    )
-                    .await?;
-                self.storage
-                    .complete_verification_subscription(
-                        job_id,
-                        request.session_id,
-                        &request.tool_call_id,
-                        job_request_time_ms(job_id, &self.storage).await,
-                        i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
-                    )
-                    .await?;
-                guard.disarm();
-                Ok(SharedVerification::Interrupted {
-                    job_key: job_request.job_key.clone(),
-                    reason,
-                })
-            }
-            Ok(value) => {
-                let payload = value.shared_payload();
-                let published = self
-                    .storage
-                    .publish_verification_job_result(
-                        job_id,
-                        request.session_id,
-                        &VerificationJobPayload {
-                            exit_code: payload.exit_code,
-                            timed_out: payload.timed_out,
-                            confined: payload.confined,
-                            body: bound_body(&payload.body),
-                            truncated: payload.truncated
-                                || payload.body.chars().count() > SHARED_BODY_MAX_CHARS,
-                        },
-                    )
-                    .await?;
-                if !published {
-                    // The lease lapsed inside the safety margin; the attempt is
-                    // not ours to complete any more.
-                    return Ok(SharedVerification::Interrupted {
-                        job_key: job_request.job_key.clone(),
-                        reason: "producer lease was lost before the result could be committed"
-                            .to_string(),
-                    });
-                }
-                // Re-check the workspace after execution, before delivery: the
-                // evidence is only authoritative for the identity it observed.
-                if !self.identity_still_matches(request, identity_digest).await {
-                    tracing::warn!(
-                        job_key = %job_request.job_key,
-                        "workspace inputs changed during the shared check"
-                    );
-                }
-                let finished = match self.storage.load_verification_job(job_id).await {
-                    Ok(Some(snapshot)) => snapshot,
-                    _ => {
-                        return Ok(SharedVerification::Interrupted {
-                            job_key: job_request.job_key.clone(),
-                            reason: "the shared attempt no longer exists".to_string(),
-                        });
-                    }
-                };
-                let queue_ms = finished.queue_ms();
-                let compute_ms = finished.compute_ms();
-                self.storage
-                    .complete_verification_subscription(
-                        job_id,
-                        request.session_id,
-                        &request.tool_call_id,
-                        queue_ms,
-                        compute_ms,
-                    )
-                    .await?;
-                self.record_shared_evidence(
-                    job_id,
-                    job_request,
-                    &request.tool_call_id,
-                    identity_digest,
-                )
-                .await?;
-                guard.disarm();
-                Ok(SharedVerification::Produced {
-                    value,
-                    provenance: SharedVerificationProvenance {
-                        job_key: job_request.job_key.clone(),
-                        state: SharedVerificationState::Produced,
-                        queue_ms,
-                        compute_ms,
-                    },
-                })
-            }
-            Err(error) => {
-                let unneeded = lease.status() == LEASE_UNNEEDED;
-                let state = if unneeded {
+        (lease, started, outcome)
+    }
+
+    async fn interrupted_production<T>(
+        &self,
+        job_id: i64,
+        job: AdmittedJob<'_>,
+        guard: &SubscriptionGuard,
+        lease: &ProducerLease,
+        started: Instant,
+    ) -> Result<SharedVerification<T>> {
+        let AdmittedJob {
+            request,
+            job_request,
+            ..
+        } = job;
+        // The command runner observed the cancellation and returned a
+        // terminated result; it must never be published as evidence.
+        let unneeded = lease.status() == LEASE_UNNEEDED;
+        let reason = lease.cancellation_reason().to_string();
+        self.storage
+            .close_verification_job(
+                job_id,
+                if unneeded {
                     VerificationJobState::Cancelled
                 } else {
                     VerificationJobState::Interrupted
-                };
-                let reason = if unneeded {
-                    "every subscriber detached".to_string()
-                } else {
-                    format!("producer stopped: {error}")
-                };
-                report_status(
-                    sink,
-                    if unneeded {
-                        "verification cancelled: no subscriber still needs the result"
-                    } else {
-                        "verification attempt was interrupted"
-                    },
-                );
-                self.storage
-                    .close_verification_job(job_id, state, &reason)
-                    .await?;
-                self.storage
-                    .complete_verification_subscription(
-                        job_id,
-                        job_request.session_id,
-                        &request.tool_call_id,
-                        job_request_time_ms(job_id, &self.storage).await,
-                        i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
-                    )
-                    .await?;
-                guard.disarm();
-                Err(error)
-            }
+                },
+                &reason,
+            )
+            .await?;
+        self.storage
+            .complete_verification_subscription(
+                job_id,
+                request.session_id,
+                &request.tool_call_id,
+                job_request_time_ms(job_id, &self.storage).await,
+                i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
+            )
+            .await?;
+        guard.disarm();
+        Ok(SharedVerification::Interrupted {
+            job_key: job_request.job_key.clone(),
+            reason,
+        })
+    }
+
+    async fn publish_production<T: SharedVerificationOutcome>(
+        &self,
+        job_id: i64,
+        job: AdmittedJob<'_>,
+        guard: &SubscriptionGuard,
+        value: T,
+    ) -> Result<SharedVerification<T>> {
+        let AdmittedJob {
+            request,
+            job_request,
+            ..
+        } = job;
+        let payload = value.shared_payload();
+        let published = self
+            .storage
+            .publish_verification_job_result(
+                job_id,
+                request.session_id,
+                &VerificationJobPayload {
+                    exit_code: payload.exit_code,
+                    timed_out: payload.timed_out,
+                    confined: payload.confined,
+                    body: bound_body(&payload.body),
+                    truncated: payload.truncated
+                        || payload.body.chars().count() > SHARED_BODY_MAX_CHARS,
+                },
+            )
+            .await?;
+        if !published {
+            // The lease lapsed inside the safety margin; the attempt is
+            // not ours to complete any more.
+            return Ok(SharedVerification::Interrupted {
+                job_key: job_request.job_key.clone(),
+                reason: "producer lease was lost before the result could be committed".to_string(),
+            });
         }
+        self.deliver_production(job_id, job, guard, value).await
+    }
+
+    async fn deliver_production<T>(
+        &self,
+        job_id: i64,
+        job: AdmittedJob<'_>,
+        guard: &SubscriptionGuard,
+        value: T,
+    ) -> Result<SharedVerification<T>> {
+        let AdmittedJob {
+            job_request,
+            identity_digest,
+            request,
+        } = job;
+        // Re-check the workspace after execution, before delivery: the
+        // evidence is only authoritative for the identity it observed.
+        if !self.identity_still_matches(request, identity_digest).await {
+            tracing::warn!(
+                job_key = %job_request.job_key,
+                "workspace inputs changed during the shared check"
+            );
+        }
+        let finished = match self.storage.load_verification_job(job_id).await {
+            Ok(Some(snapshot)) => snapshot,
+            _ => {
+                return Ok(SharedVerification::Interrupted {
+                    job_key: job_request.job_key.clone(),
+                    reason: "the shared attempt no longer exists".to_string(),
+                });
+            }
+        };
+        let queue_ms = finished.queue_ms();
+        let compute_ms = finished.compute_ms();
+        self.storage
+            .complete_verification_subscription(
+                job_id,
+                request.session_id,
+                &request.tool_call_id,
+                queue_ms,
+                compute_ms,
+            )
+            .await?;
+        self.record_shared_evidence(job_id, job_request, &request.tool_call_id, identity_digest)
+            .await?;
+        guard.disarm();
+        Ok(SharedVerification::Produced {
+            value,
+            provenance: SharedVerificationProvenance {
+                job_key: job_request.job_key.clone(),
+                state: SharedVerificationState::Produced,
+                queue_ms,
+                compute_ms,
+            },
+        })
     }
 
     /// Whether this session's own capture still matches the workspace the
