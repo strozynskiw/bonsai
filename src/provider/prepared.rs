@@ -91,48 +91,9 @@ impl PreparedProviderRequest {
         if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
             for message in messages {
                 if self.protocol == Some(Protocol::OpenAiChat) {
-                    if let Some(details) = message
-                        .get_mut("reasoning_details")
-                        .and_then(Value::as_array_mut)
-                    {
-                        for detail in details {
-                            if let Some(object) = detail.as_object_mut() {
-                                object.retain(|key, _| {
-                                    matches!(key.as_str(), "type" | "text" | "summary" | "format")
-                                });
-                            }
-                        }
-                    }
-                    if let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut)
-                    {
-                        for call in calls {
-                            if call.get("extra_content").is_some() {
-                                call["extra_content"] = Value::Null;
-                            }
-                        }
-                    }
+                    redact_chat_metadata(message);
                 }
-                if let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut) {
-                    for part in parts {
-                        match part["type"].as_str() {
-                            Some("thinking" | "reasoning") => {
-                                redact_fields(part, &["signature", "encrypted_content"])
-                            }
-                            Some("redacted_thinking") => redact_fields(part, &["data"]),
-                            Some("image") => {
-                                if let Some(source) = part.get_mut("source") {
-                                    redact_fields(source, &["data", "url"]);
-                                }
-                            }
-                            Some("image_url") => {
-                                if let Some(image) = part.get_mut("image_url") {
-                                    redact_fields(image, &["url"]);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
+                redact_message_parts(message);
             }
         }
         if let Some(items) = body.get_mut("input").and_then(Value::as_array_mut) {
@@ -150,6 +111,52 @@ impl PreparedProviderRequest {
             }
         }
         body
+    }
+}
+
+fn redact_chat_metadata(message: &mut Value) {
+    if let Some(details) = message
+        .get_mut("reasoning_details")
+        .and_then(Value::as_array_mut)
+    {
+        for detail in details {
+            if let Some(object) = detail.as_object_mut() {
+                object.retain(|key, _| {
+                    matches!(key.as_str(), "type" | "text" | "summary" | "format")
+                });
+            }
+        }
+    }
+    if let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) {
+        for call in calls {
+            if call.get("extra_content").is_some() {
+                call["extra_content"] = Value::Null;
+            }
+        }
+    }
+}
+
+fn redact_message_parts(message: &mut Value) {
+    if let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut) {
+        for part in parts {
+            match part["type"].as_str() {
+                Some("thinking" | "reasoning") => {
+                    redact_fields(part, &["signature", "encrypted_content"])
+                }
+                Some("redacted_thinking") => redact_fields(part, &["data"]),
+                Some("image") => {
+                    if let Some(source) = part.get_mut("source") {
+                        redact_fields(source, &["data", "url"]);
+                    }
+                }
+                Some("image_url") => {
+                    if let Some(image) = part.get_mut("image_url") {
+                        redact_fields(image, &["url"]);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 

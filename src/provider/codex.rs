@@ -280,13 +280,37 @@ impl CodexProvider {
         self.request_body_with_context(messages, tools, reasoning, &Default::default())
     }
 
-    fn request_body_with_context(
+    async fn response_stream_request(&self) -> reqwest::RequestBuilder {
+        let client_version = codex_client_version().await;
+
+        let mut builder = self
+            .authorized_request(self.http.post(self.responses_url()), client_version)
+            .header("Accept", "text/event-stream")
+            .header("Content-Type", "application/json")
+            // IMPORTANT CODEX CACHE/ROUTING CONTRACT: the official client
+            // sends one stable thread identity in all three headers on every
+            // Responses request. Keep these aligned with Bonsai's persisted
+            // conversation identity; omitting them leaves HTTP turns without
+            // the official client's sticky thread route.
+            .header("x-client-request-id", &self.routing_thread_id)
+            .header("session-id", &self.routing_thread_id)
+            .header("thread-id", &self.routing_thread_id);
+        if self.use_responses_lite {
+            // Deliberate, don't simplify: lite-flagged models (gpt-5.6-*) are
+            // routed by this internal header, not just the reshaped body —
+            // without it the backend's /responses rejects them with
+            // 404 "Model not found" even though /models lists them. Mirrors
+            // codex-rs client.rs X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER.
+            builder = builder.header("x-openai-internal-codex-responses-lite", "true");
+        }
+        builder
+    }
+
+    fn responses_input(
         &self,
         messages: &[ChatCompletionRequestMessage],
-        tools: &[ChatCompletionTool],
-        reasoning: ReasoningSelection,
         context: &crate::provider::ProviderRequestContext,
-    ) -> Result<Value> {
+    ) -> Result<(String, Vec<Value>)> {
         // Match the official Codex client for the ChatGPT backend: send one
         // stable `prompt_cache_key` and keep the reusable prefix byte-stable.
         // This backend rejects the public Responses API's
@@ -307,13 +331,23 @@ impl CodexProvider {
         // and pinned reuse to only the original ~14k prefix instead of letting
         // history grow; the official client sends no such item. Do not add
         // cache-control prose to the model input.
-        let (instructions, input) = messages_to_responses_input_with_context(
+        messages_to_responses_input_with_context(
             wire_messages.as_ref(),
             &self.native_replay,
             &self.native_replay_scope,
             context,
             self.persist_reasoning,
-        )?;
+        )
+    }
+
+    fn request_body_with_context(
+        &self,
+        messages: &[ChatCompletionRequestMessage],
+        tools: &[ChatCompletionTool],
+        reasoning: ReasoningSelection,
+        context: &crate::provider::ProviderRequestContext,
+    ) -> Result<Value> {
+        let (instructions, input) = self.responses_input(messages, context)?;
         let prompt_cache_key =
             crate::provider::lane_scoped_cache_key(&self.prompt_cache_key, &instructions);
         let include: Value = if self.persist_reasoning {
@@ -484,9 +518,11 @@ impl Provider for CodexProvider {
             count_auth_header: None,
         })
     }
+
     fn set_native_replay_store(&mut self, store: crate::provider::NativeReplayStore) {
         self.native_replay = store;
     }
+
     fn set_tool_call_identity_store(&mut self, store: crate::provider::ToolCallIdentityStore) {
         self.tool_call_identities = store;
     }
@@ -594,28 +630,7 @@ impl Provider for CodexProvider {
             |body| self.request_preview_from_body(body),
             &self.last_request_diagnostics,
         )?;
-        let client_version = codex_client_version().await;
-
-        let mut builder = self
-            .authorized_request(self.http.post(self.responses_url()), client_version)
-            .header("Accept", "text/event-stream")
-            .header("Content-Type", "application/json")
-            // IMPORTANT CODEX CACHE/ROUTING CONTRACT: the official client
-            // sends one stable thread identity in all three headers on every
-            // Responses request. Keep these aligned with Bonsai's persisted
-            // conversation identity; omitting them leaves HTTP turns without
-            // the official client's sticky thread route.
-            .header("x-client-request-id", &self.routing_thread_id)
-            .header("session-id", &self.routing_thread_id)
-            .header("thread-id", &self.routing_thread_id);
-        if self.use_responses_lite {
-            // Deliberate, don't simplify: lite-flagged models (gpt-5.6-*) are
-            // routed by this internal header, not just the reshaped body —
-            // without it the backend's /responses rejects them with
-            // 404 "Model not found" even though /models lists them. Mirrors
-            // codex-rs client.rs X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER.
-            builder = builder.header("x-openai-internal-codex-responses-lite", "true");
-        }
+        let builder = self.response_stream_request().await;
         let builder = builder.body(serialized_body);
         let Some(response) = streaming::send_json_stream(builder, &cancellation_token).await?
         else {
@@ -746,7 +761,6 @@ fn messages_to_responses_input_with_context(
         .iter();
     let mut instructions = Vec::new();
     let mut input = Vec::new();
-    let mut first_instruction = true;
 
     for message in messages {
         let value = serde_json::to_value(message).context("Failed to serialize message")?;
@@ -757,30 +771,7 @@ fn messages_to_responses_input_with_context(
 
         match role {
             "system" | "developer" => {
-                if let Some(text) = transform::content_to_text(value.get("content")) {
-                    if first_instruction {
-                        // IMPORTANT CACHE INVARIANT: the agent has already kept
-                        // volatile project state out of this stable instruction
-                        // block and emitted it as append-only named user input.
-                        // Do not split and re-append anything here: relocating a
-                        // snapshot destroys the previous latest-message cache
-                        // breakpoint on the following tool round-trip.
-                        instructions.push(text);
-                    } else {
-                        // A later system/developer message (skill load, compaction
-                        // summary, smol note). Concatenating these into
-                        // `instructions` would rewrite the cached prefix from ~3k
-                        // tokens on; emit them as an append-only developer input
-                        // item at their historical position so the prefix stays
-                        // byte-stable and the prompt cache stays warm.
-                        input.push(json!({
-                            "type": "message",
-                            "role": "developer",
-                            "content": [{"type": "input_text", "text": text}],
-                        }));
-                    }
-                    first_instruction = false;
-                }
+                append_instruction(&mut input, &mut instructions, &value);
             }
             "user" => {
                 input.push(json!({
@@ -804,31 +795,7 @@ fn messages_to_responses_input_with_context(
                     input.extend(items);
                     continue;
                 }
-                let tool_calls = value.get("tool_calls").and_then(Value::as_array);
-
-                if let Some(text) = transform::content_to_text(value.get("content"))
-                    && !text.is_empty()
-                {
-                    input.push(json!({
-                        "type": "message",
-                        "role": "assistant",
-                        "content": [{"type": "output_text", "text": text}],
-                    }));
-                }
-
-                if let Some(tool_calls) = tool_calls {
-                    for tool_call in tool_calls {
-                        let (call_id, name, arguments) = transform::tool_call_parts(tool_call);
-                        let arguments = normalize_tool_call_arguments_json(arguments);
-
-                        input.push(json!({
-                            "type": "function_call",
-                            "call_id": call_id,
-                            "name": name,
-                            "arguments": arguments,
-                        }));
-                    }
-                }
+                append_assistant_input(&mut input, &value);
             }
             "tool" => {
                 let call_id = value
@@ -847,6 +814,58 @@ fn messages_to_responses_input_with_context(
     }
 
     Ok((instructions.join("\n\n"), input))
+}
+fn append_assistant_input(input: &mut Vec<Value>, value: &Value) {
+    let tool_calls = value.get("tool_calls").and_then(Value::as_array);
+
+    if let Some(text) = transform::content_to_text(value.get("content"))
+        && !text.is_empty()
+    {
+        input.push(json!({
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": text}],
+        }));
+    }
+
+    if let Some(tool_calls) = tool_calls {
+        for tool_call in tool_calls {
+            let (call_id, name, arguments) = transform::tool_call_parts(tool_call);
+            let arguments = normalize_tool_call_arguments_json(arguments);
+
+            input.push(json!({
+                "type": "function_call",
+                "call_id": call_id,
+                "name": name,
+                "arguments": arguments,
+            }));
+        }
+    }
+}
+fn append_instruction(input: &mut Vec<Value>, instructions: &mut Vec<String>, value: &Value) {
+    if let Some(text) = transform::content_to_text(value.get("content")) {
+        if instructions.is_empty() {
+            // IMPORTANT CACHE INVARIANT: the agent has already kept
+            // volatile project state out of this stable instruction
+            // block and emitted it as append-only named user input.
+            // Do not split and re-append anything here: relocating a
+            // snapshot destroys the previous latest-message cache
+            // breakpoint on the following tool round-trip.
+            instructions.push(text);
+        } else {
+            // A later system/developer message (skill load, compaction
+            // summary, smol note). Concatenating these into
+            // `instructions` would rewrite the cached prefix from ~3k
+            // tokens on; emit them as an append-only developer input
+            // item at their historical position so the prefix stays
+            // byte-stable and the prompt cache stays warm.
+            input.push(json!({
+                "type": "message",
+                "role": "developer",
+                "content": [{"type": "input_text", "text": text}],
+            }));
+        }
+    }
 }
 
 fn content_to_input_items(content: Option<&Value>) -> Vec<Value> {
@@ -912,29 +931,49 @@ async fn parse_responses_stream(
     identities: &crate::provider::ToolCallIdentityStore,
     identity_scope: &str,
 ) -> crate::provider::ProviderResult<ParsedResponsesStream> {
-    let mut content = String::new();
-    let mut tool_call_arguments: HashMap<String, String> = HashMap::new();
-    let mut token_usage: Option<crate::provider::TokenUsage> = None;
-    let mut reported_output_tokens = None;
-    let mut completed_items: BTreeMap<usize, Value> = BTreeMap::new();
-    let mut open_items = BTreeSet::new();
-    let mut indexed_order = true;
-    let mut terminal_output: Option<Vec<Value>> = None;
-    // Whether any reasoning-summary text has streamed yet, so a new summary part
-    // renders as a fresh paragraph rather than a leading blank line.
-    let mut reasoning_started = false;
-    let mut reasoning_chars = 0usize;
-    let mut finish_reason: Option<crate::provider::FinishReason> = None;
-    let mut terminal_seen = false;
-    let mut protocol_completed = false;
-
-    // Codex sends bare `data:` frames (event name is unused); the JSON payload
-    // carries its own `type` discriminator.
+    let mut stream = ResponsesStream {
+        indexed_order: true,
+        ..Default::default()
+    };
     let interrupted = sse::drive_sse(response, cancellation_token.clone(), |_event, data| {
-        let Some(json) = sse::parse_frame(data)? else {
-            return Ok(());
-        };
+        if let Some(frame) = sse::parse_frame(data)? {
+            stream.handle_event(&frame, &sink)?;
+        }
+        Ok(())
+    })
+    .await?;
+    stream.finish(
+        interrupted,
+        &cancellation_token,
+        &sink,
+        identities,
+        identity_scope,
+    )
+}
 
+#[derive(Default)]
+struct ResponsesStream {
+    content: String,
+    tool_call_arguments: HashMap<String, String>,
+    token_usage: Option<crate::provider::TokenUsage>,
+    reported_output_tokens: Option<u64>,
+    completed_items: BTreeMap<usize, Value>,
+    open_items: BTreeSet<usize>,
+    indexed_order: bool,
+    terminal_output: Option<Vec<Value>>,
+    reasoning_started: bool,
+    reasoning_chars: usize,
+    finish_reason: Option<crate::provider::FinishReason>,
+    protocol_completed: bool,
+}
+
+impl ResponsesStream {
+    // Codex uses the JSON discriminator rather than the SSE event name.
+    fn handle_event(
+        &mut self,
+        json: &Value,
+        sink: &SharedSink,
+    ) -> crate::provider::ProviderResult<()> {
         match json.get("type").and_then(Value::as_str) {
             Some(event_type)
                 if event_type.contains("reasoning_summary") && event_type.ends_with(".delta") =>
@@ -942,8 +981,9 @@ async fn parse_responses_stream(
                 if let Some(delta) = json.get("delta").and_then(Value::as_str)
                     && !delta.is_empty()
                 {
-                    reasoning_started = true;
-                    reasoning_chars = reasoning_chars.saturating_add(delta.chars().count());
+                    self.reasoning_started = true;
+                    self.reasoning_chars =
+                        self.reasoning_chars.saturating_add(delta.chars().count());
                     sink.reasoning_delta(delta);
                 }
             }
@@ -953,160 +993,164 @@ async fn parse_responses_stream(
                 if event_type.contains("reasoning_summary_part")
                     && event_type.ends_with(".added") =>
             {
-                if reasoning_started {
+                if self.reasoning_started {
                     sink.reasoning_delta("\n\n");
                 }
             }
             Some("response.output_text.delta" | "response.refusal.delta") => {
                 if let Some(delta) = json.get("delta").and_then(Value::as_str) {
-                    content.push_str(delta);
+                    self.content.push_str(delta);
                     if !delta.is_empty() {
                         sink.assistant_delta(delta);
                     }
                 }
             }
-            Some("response.output_item.added") => {
-                let Some(index) = json.get("output_index").and_then(Value::as_u64) else {
-                    return Err(crate::provider::ProviderFailure::transport(
-                        "Codex added an output item without output_index",
-                    ));
-                };
-                open_items.insert(index as usize);
-            }
-            Some("response.function_call_arguments.delta") => {
-                if let (Some(item_id), Some(delta)) = (
-                    json.get("item_id").and_then(Value::as_str),
-                    json.get("delta").and_then(Value::as_str),
-                ) {
-                    tool_call_arguments
-                        .entry(item_id.to_string())
-                        .or_default()
-                        .push_str(delta);
-                }
-            }
-            Some("response.output_item.done") => {
-                if let Some(item) = json.get("item") {
-                    let index =
-                        if let Some(index) = json.get("output_index").and_then(Value::as_u64) {
-                            index as usize
-                        } else {
-                            indexed_order = false;
-                            completed_items
-                                .last_key_value()
-                                .map_or(0, |(index, _)| index.saturating_add(1))
-                        };
-                    open_items.remove(&index);
-                    if let Some(previous) = completed_items.insert(index, item.clone())
-                        && previous != *item
-                    {
-                        return Err(crate::provider::ProviderFailure::transport(
-                            "Codex repeated a completed output index with conflicting data",
-                        ));
-                    }
-                }
-            }
-            Some("response.completed") => {
-                if terminal_seen {
-                    return Err(crate::provider::ProviderFailure::transport(
-                        "Codex stream contains multiple terminal events",
-                    ));
-                }
-                terminal_seen = true;
-                protocol_completed = true;
-                finish_reason = Some(crate::provider::FinishReason::Stop);
-                terminal_output = json
-                    .pointer("/response/output")
-                    .and_then(Value::as_array)
-                    .cloned();
-                if let Some(u) = json.pointer("/response/usage") {
-                    token_usage = Some(usage::responses_usage_from_value(u));
-                    reported_output_tokens = u.get("output_tokens").and_then(Value::as_u64);
-                }
-            }
-            Some("response.incomplete") => {
-                if terminal_seen {
-                    return Err(crate::provider::ProviderFailure::transport(
-                        "Codex stream contains multiple terminal events",
-                    ));
-                }
-                terminal_seen = true;
-                let reason = json
-                    .pointer("/response/incomplete_details/reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("length");
-                finish_reason = Some(crate::provider::FinishReason::from_openai(reason));
-                if let Some(u) = json.pointer("/response/usage") {
-                    token_usage = Some(usage::responses_usage_from_value(u));
-                    reported_output_tokens = u.get("output_tokens").and_then(Value::as_u64);
-                }
-            }
+
+            Some("response.output_item.added") => self.open_item(json)?,
+            Some("response.function_call_arguments.delta") => self.append_arguments(json),
+            Some("response.output_item.done") => self.complete_item(json)?,
+            Some("response.completed") => self.completed(json)?,
+            Some("response.incomplete") => self.incomplete(json)?,
             Some("response.failed") => {
                 // Typed so transient overload/rate-limit failures are retried
                 // instead of failing the turn as a plain error.
                 return Err(sse::stream_error_from_object(
                     json.pointer("/response/error").unwrap_or(&Value::Null),
                     "Codex response failed",
-                    &json,
+                    json,
                 ));
             }
             _ => {}
         }
         Ok(())
-    })
-    .await?;
-
-    if !interrupted && !terminal_seen {
-        return Err(crate::provider::ProviderFailure::transport(
-            "Codex stream ended before response.completed/response.incomplete",
-        ));
     }
 
-    let ordered = terminal_output.is_some() || indexed_order || completed_items.len() <= 1;
-    if protocol_completed && !interrupted {
-        if let Some(output) = &terminal_output {
-            if open_items.iter().any(|index| *index >= output.len()) {
+    fn open_item(&mut self, json: &Value) -> crate::provider::ProviderResult<()> {
+        let Some(index) = json.get("output_index").and_then(Value::as_u64) else {
+            return Err(crate::provider::ProviderFailure::transport(
+                "Codex added an output item without output_index",
+            ));
+        };
+        self.open_items.insert(index as usize);
+
+        Ok(())
+    }
+
+    fn append_arguments(&mut self, json: &Value) {
+        if let (Some(item_id), Some(delta)) = (
+            json.get("item_id").and_then(Value::as_str),
+            json.get("delta").and_then(Value::as_str),
+        ) {
+            self.tool_call_arguments
+                .entry(item_id.to_string())
+                .or_default()
+                .push_str(delta);
+        }
+    }
+
+    fn complete_item(&mut self, json: &Value) -> crate::provider::ProviderResult<()> {
+        if let Some(item) = json.get("item") {
+            let index = if let Some(index) = json.get("output_index").and_then(Value::as_u64) {
+                index as usize
+            } else {
+                self.indexed_order = false;
+                self.completed_items
+                    .last_key_value()
+                    .map_or(0, |(index, _)| index.saturating_add(1))
+            };
+            self.open_items.remove(&index);
+            if let Some(previous) = self.completed_items.insert(index, item.clone())
+                && previous != *item
+            {
                 return Err(crate::provider::ProviderFailure::transport(
-                    "Codex terminal output omitted an unfinished output item",
-                ));
-            }
-        } else {
-            if !open_items.is_empty() {
-                return Err(crate::provider::ProviderFailure::transport(
-                    "Codex completed with unfinished output items",
-                ));
-            }
-            if indexed_order && completed_items.keys().copied().ne(0..completed_items.len()) {
-                return Err(crate::provider::ProviderFailure::transport(
-                    "Codex completed output indexes contain missing slots",
+                    "Codex repeated a completed output index with conflicting data",
                 ));
             }
         }
+
+        Ok(())
     }
-    let mut output = complete_responses_output(completed_items, terminal_output)?;
-    let mut tool_calls = Vec::new();
-    let mut call_slots = Vec::new();
-    for (slot, item) in output.iter_mut().enumerate() {
-        if protocol_completed
-            && !interrupted
-            && item
-                .get("status")
-                .and_then(Value::as_str)
-                .is_some_and(|status| status != "completed")
-        {
+
+    fn record_terminal(
+        &mut self,
+        json: &Value,
+        reason: crate::provider::FinishReason,
+    ) -> crate::provider::ProviderResult<()> {
+        if self.finish_reason.is_some() {
             return Err(crate::provider::ProviderFailure::transport(
-                "Codex completed with an unfinished output item",
+                "Codex stream contains multiple terminal events",
             ));
         }
-        if let Some(call) = tool_calls::responses_tool_call_from_item(item, &tool_call_arguments) {
-            item["arguments"] = Value::String(call.arguments.clone());
-            item["call_id"] = Value::String(call.id.clone());
-            call_slots.push(slot);
-            tool_calls.push(call);
+        self.finish_reason = Some(reason);
+        if let Some(usage) = json.pointer("/response/usage") {
+            self.token_usage = Some(usage::responses_usage_from_value(usage));
+            self.reported_output_tokens = usage.get("output_tokens").and_then(Value::as_u64);
         }
+        Ok(())
     }
-    if protocol_completed && !interrupted {
+
+    fn completed(&mut self, json: &Value) -> crate::provider::ProviderResult<()> {
+        self.record_terminal(json, crate::provider::FinishReason::Stop)?;
+        self.protocol_completed = true;
+        self.terminal_output = json
+            .pointer("/response/output")
+            .and_then(Value::as_array)
+            .cloned();
+        Ok(())
+    }
+
+    fn incomplete(&mut self, json: &Value) -> crate::provider::ProviderResult<()> {
+        let reason = json
+            .pointer("/response/incomplete_details/reason")
+            .and_then(Value::as_str)
+            .unwrap_or("length");
+        self.record_terminal(json, crate::provider::FinishReason::from_openai(reason))
+    }
+
+    fn validate_end(&self, interrupted: bool) -> crate::provider::ProviderResult<()> {
+        if !interrupted && self.finish_reason.is_none() {
+            return Err(crate::provider::ProviderFailure::transport(
+                "Codex stream ended before response.completed/response.incomplete",
+            ));
+        }
+
+        if self.protocol_completed && !interrupted {
+            if let Some(output) = &self.terminal_output {
+                if self.open_items.iter().any(|index| *index >= output.len()) {
+                    return Err(crate::provider::ProviderFailure::transport(
+                        "Codex terminal output omitted an unfinished output item",
+                    ));
+                }
+            } else {
+                if !self.open_items.is_empty() {
+                    return Err(crate::provider::ProviderFailure::transport(
+                        "Codex completed with unfinished output items",
+                    ));
+                }
+                if self.indexed_order
+                    && self
+                        .completed_items
+                        .keys()
+                        .copied()
+                        .ne(0..self.completed_items.len())
+                {
+                    return Err(crate::provider::ProviderFailure::transport(
+                        "Codex completed output indexes contain missing slots",
+                    ));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn reconcile_text(
+        &mut self,
+        output: &[Value],
+        sink: &SharedSink,
+    ) -> crate::provider::ProviderResult<()> {
         let mut completed_text = String::new();
-        for item in &output {
+        for item in output {
             if item["type"] == "message"
                 && item["role"] == "assistant"
                 && let Some(parts) = item.get("content").and_then(Value::as_array)
@@ -1126,7 +1170,7 @@ async fn parse_responses_stream(
             }
         }
         if !completed_text.is_empty() {
-            let Some(suffix) = completed_text.strip_prefix(&content) else {
+            let Some(suffix) = completed_text.strip_prefix(&self.content) else {
                 return Err(crate::provider::ProviderFailure::transport(
                     "Codex completed output contradicts streamed assistant text",
                 ));
@@ -1134,51 +1178,109 @@ async fn parse_responses_stream(
             if !suffix.is_empty() {
                 sink.assistant_delta(suffix);
             }
-            content = completed_text;
+            self.content = completed_text;
+        }
+
+        Ok(())
+    }
+
+    fn terminal(&mut self, interrupted: bool, has_tools: bool) -> crate::provider::StreamTerminal {
+        if matches!(
+            self.finish_reason,
+            Some(crate::provider::FinishReason::Stop)
+        ) && has_tools
+        {
+            self.finish_reason = Some(crate::provider::FinishReason::ToolCalls);
+        }
+
+        if interrupted {
+            crate::provider::StreamTerminal::Interrupted
+        } else if !self.protocol_completed {
+            crate::provider::StreamTerminal::Incomplete(
+                self.finish_reason
+                    .take()
+                    .unwrap_or(crate::provider::FinishReason::Length),
+            )
+        } else {
+            crate::provider::StreamTerminal::Completed(
+                self.finish_reason
+                    .take()
+                    .unwrap_or(crate::provider::FinishReason::Stop),
+            )
         }
     }
-    let _ = streaming::finish_text_stream(None, &mut content, &sink);
-    let interrupted = interrupted || cancellation_token.is_cancelled();
 
-    if matches!(finish_reason, Some(crate::provider::FinishReason::Stop)) && !tool_calls.is_empty()
-    {
-        finish_reason = Some(crate::provider::FinishReason::ToolCalls);
+    fn finish(
+        mut self,
+        interrupted: bool,
+        cancellation_token: &CancellationToken,
+        sink: &SharedSink,
+        identities: &crate::provider::ToolCallIdentityStore,
+        identity_scope: &str,
+    ) -> crate::provider::ProviderResult<ParsedResponsesStream> {
+        self.validate_end(interrupted)?;
+        let ordered =
+            self.terminal_output.is_some() || self.indexed_order || self.completed_items.len() <= 1;
+        let mut output = complete_responses_output(
+            std::mem::take(&mut self.completed_items),
+            self.terminal_output.take(),
+        )?;
+        let mut tool_calls = Vec::new();
+        let mut call_slots = Vec::new();
+        for (slot, item) in output.iter_mut().enumerate() {
+            if self.protocol_completed
+                && !interrupted
+                && item
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|status| status != "completed")
+            {
+                return Err(crate::provider::ProviderFailure::transport(
+                    "Codex completed with an unfinished output item",
+                ));
+            }
+            if let Some(call) =
+                tool_calls::responses_tool_call_from_item(item, &self.tool_call_arguments)
+            {
+                item["arguments"] = Value::String(call.arguments.clone());
+                item["call_id"] = Value::String(call.id.clone());
+                call_slots.push(slot);
+                tool_calls.push(call);
+            }
+        }
+
+        if self.protocol_completed && !interrupted {
+            self.reconcile_text(&output, sink)?;
+        }
+        let _ = streaming::finish_text_stream(None, &mut self.content, sink);
+        let interrupted = interrupted || cancellation_token.is_cancelled();
+
+        let terminal = self.terminal(interrupted, !tool_calls.is_empty());
+        identities.assign_calls(identity_scope, &mut tool_calls);
+        for (slot, call) in call_slots.into_iter().zip(&tool_calls) {
+            output[slot]["call_id"] = Value::String(call.id.clone());
+        }
+        let supported = output.iter().all(codex_replay_item_supported);
+        let replay_items =
+            (self.protocol_completed && !interrupted && ordered && supported && !output.is_empty())
+                .then_some(output);
+        let replay_error = (self.protocol_completed && !interrupted && (!ordered || !supported))
+            .then(|| {
+                "Codex native output lacks a reconstructable supported item sequence".to_string()
+            });
+        Ok(ParsedResponsesStream {
+            response: StreamedResponse {
+                content: self.content,
+                tool_calls,
+                terminal,
+                usage: self.token_usage,
+                reasoning_chars: self.reasoning_chars,
+            },
+            replay_items,
+            replay_error,
+            reported_output_tokens: self.reported_output_tokens,
+        })
     }
-
-    let terminal = if interrupted {
-        crate::provider::StreamTerminal::Interrupted
-    } else if !protocol_completed {
-        crate::provider::StreamTerminal::Incomplete(
-            finish_reason.unwrap_or(crate::provider::FinishReason::Length),
-        )
-    } else {
-        crate::provider::StreamTerminal::Completed(
-            finish_reason.unwrap_or(crate::provider::FinishReason::Stop),
-        )
-    };
-
-    identities.assign_calls(identity_scope, &mut tool_calls);
-    for (slot, call) in call_slots.into_iter().zip(&tool_calls) {
-        output[slot]["call_id"] = Value::String(call.id.clone());
-    }
-    let supported = output.iter().all(codex_replay_item_supported);
-    let replay_items =
-        (protocol_completed && !interrupted && ordered && supported && !output.is_empty())
-            .then_some(output);
-    let replay_error = (protocol_completed && !interrupted && (!ordered || !supported))
-        .then(|| "Codex native output lacks a reconstructable supported item sequence".to_string());
-    Ok(ParsedResponsesStream {
-        response: StreamedResponse {
-            content,
-            tool_calls,
-            terminal,
-            usage: token_usage,
-            reasoning_chars,
-        },
-        replay_items,
-        replay_error,
-        reported_output_tokens,
-    })
 }
 
 fn models_from_response(value: &Value) -> Vec<AvailableModel> {

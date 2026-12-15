@@ -167,6 +167,167 @@ pub struct OpenAiCompatibleProvider {
 }
 
 impl OpenAiCompatibleProvider {
+    fn chat_request(
+        &self,
+        serialized_body: Vec<u8>,
+    ) -> crate::provider::ProviderResult<reqwest::RequestBuilder> {
+        let mut builder = self
+            .http
+            .post(self.chat_completions_url())
+            .header("Content-Type", "application/json")
+            .body(serialized_body);
+        if !self.api_key.trim().is_empty() {
+            builder = builder.header("Authorization", format!("Bearer {}", self.api_key));
+        }
+        // OpenCode Go requires a stable conversation identifier for routing and
+        // prompt-cache affinity. The persisted cache key remains stable across
+        // provider rebuilds and session resumes, unlike a per-request UUID.
+        if self.provider_id == OPENCODE_METADATA.id.as_ref() {
+            builder = builder.header("x-opencode-session", &self.prompt_cache_key);
+        }
+        if let Some(header) = &self.prompt_cache_header {
+            let header =
+                reqwest::header::HeaderName::from_bytes(header.as_bytes()).map_err(|error| {
+                    crate::provider::ProviderFailure::transport(format!(
+                        "invalid prompt-cache header `{header}`: {error}"
+                    ))
+                })?;
+            builder = builder.header(header, &self.prompt_cache_key);
+        }
+        Ok(builder)
+    }
+
+    fn capture_calls(
+        &self,
+        tool_call_accumulator: tool_calls::ChatToolCallAccumulator,
+        replay: &mut crate::provider::ChatNativeReplay,
+    ) -> Vec<crate::provider::ToolCall> {
+        let accumulated_tool_calls = tool_call_accumulator.into_tool_calls_with_extra_content();
+
+        accumulated_tool_calls
+            .into_iter()
+            .map(|mut tool_call| {
+                self.tool_call_identities.assign_calls(
+                    &self.tool_call_scope,
+                    std::slice::from_mut(&mut tool_call.call),
+                );
+                if let Some(extra_content) = tool_call.extra_content {
+                    replay.tool_functions.insert(
+                        tool_call.call.id.clone(),
+                        crate::provider::NativeToolFunction {
+                            name: tool_call.call.name.clone(),
+                            arguments: tool_call.call.arguments.clone(),
+                        },
+                    );
+                    replay
+                        .tool_extra_content
+                        .insert(tool_call.call.id.clone(), extra_content);
+                }
+                tool_call.call
+            })
+            .collect()
+    }
+
+    fn finish_chat(
+        &self,
+        mut state: ChatStreamState,
+        interrupted: bool,
+        sink: &SharedSink,
+        context: &crate::provider::ProviderRequestContext,
+        output_ceiling_tokens: Option<u64>,
+    ) -> crate::provider::ProviderResult<StreamedResponse> {
+        self.validate_chat_terminal(&state, interrupted)?;
+        let reasoning_tail =
+            streaming::finish_text_stream(Some(&mut state.splitter), &mut state.content, sink);
+        state.reasoning_chars = state
+            .reasoning_chars
+            .saturating_add(reasoning_tail.chars().count());
+        state.reasoning_for_replay.push_str(&reasoning_tail);
+        let mut payload = crate::provider::ChatNativeReplay::default();
+        let tool_calls = self.capture_calls(state.tool_call_accumulator, &mut payload);
+        let finish_reason = state.finish_reason;
+        if let Some(response_id) = &context.response_id
+            && !interrupted
+            && !matches!(
+                finish_reason,
+                Some(
+                    crate::provider::FinishReason::Length
+                        | crate::provider::FinishReason::GenerationBudget
+                )
+            )
+        {
+            if self.echoes_reasoning_content
+                && (state.saw_native_reasoning_text || !state.reasoning_for_replay.is_empty())
+            {
+                payload.reasoning_content = Some(state.reasoning_for_replay);
+            }
+            if self.reasoning_codec == ReasoningCodec::MistralChatCompletions
+                && state.saw_mistral_structured_content
+            {
+                payload.content_parts = Some(state.mistral_content_parts);
+            }
+            if self.reasoning_codec == ReasoningCodec::OpenRouter
+                && state.saw_openrouter_reasoning_details
+            {
+                payload.reasoning_details = Some(state.openrouter_reasoning_details);
+            }
+            payload.legacy_reasoning = state.openrouter_legacy_reasoning;
+            if payload != crate::provider::ChatNativeReplay::default() {
+                payload.budget_evidence = Some(crate::provider::NativeBudgetEvidence {
+                    output_tokens: state.reported_output_tokens,
+                    output_ceiling_tokens,
+                });
+                self.native_replay
+                    .insert(crate::provider::NativeReplayRecord {
+                        response_id: response_id.clone(),
+                        provider_scope: self.native_replay_scope.clone(),
+                        payload: crate::provider::NativeReplayPayload::OpenAiChat(payload),
+                    })?;
+            }
+        }
+        let terminal = chat_terminal(interrupted, finish_reason, !tool_calls.is_empty());
+        Ok(StreamedResponse {
+            content: state.content,
+            tool_calls,
+            terminal,
+            usage: state.token_usage,
+            reasoning_chars: state.reasoning_chars,
+        })
+    }
+
+    fn validate_chat_terminal(
+        &self,
+        state: &ChatStreamState,
+        interrupted: bool,
+    ) -> crate::provider::ProviderResult<()> {
+        // A non-cancelled stream that never delivered a finish_reason broke
+        // mid-response (connection drop at a frame boundary). Surface it as a
+        // retryable transport error instead of returning the partial as a clean
+        // success — an empty partial would otherwise end the whole agent run as
+        // "completed" with nothing.
+        //
+        // `usage_frame_is_stream_terminal` backends are the sole exception, and
+        // it is a per-backend opt-in rather than a global weakening: OpenCode
+        // Zen's OpenAI- and Anthropic-upstream adapters (every gpt-5.x,
+        // claude-opus-4-8) stream a complete answer and then close without ever
+        // sending a finish_reason or `[DONE]` — their last frames are
+        // `{"choices":[],"usage":{…}}` and a cost frame. Requiring finish_reason
+        // there rejected complete turns. Everywhere else a missing finish_reason
+        // still fails, and even on those backends a genuinely truncated stream
+        // fails, because usage only arrives once the upstream finished
+        // generating.
+        let terminal_seen = state.finish_reason.is_some()
+            || (self.usage_frame_is_stream_terminal && state.token_usage.is_some());
+        if !interrupted && !terminal_seen {
+            return Err(crate::provider::ProviderFailure::transport(
+                "OpenAI-compatible stream ended before a terminal finish_reason",
+            ));
+        }
+
+        Ok(())
+    }
+}
+impl OpenAiCompatibleProvider {
     #[cfg(test)]
     pub(crate) fn with_test_http_client(mut self) -> Self {
         self.http = reqwest::Client::new();
@@ -517,12 +678,37 @@ impl PortableChatPreparation {
             .context("Failed to build chat completion request")?;
 
         let mut body = serde_json::to_value(&request)?;
-        normalize_request_tool_call_arguments(&mut body);
+        self.project_replay(&mut body, context)?;
+        // Ask for a final usage chunk; servers that don't support it ignore it.
+        body["stream_options"] = serde_json::json!({ "include_usage": true });
+        self.apply_cache_policy(&mut body, request_messages.as_ref());
+        if let Some(output_limit) = self.output_limit {
+            let field = if self.reasoning_codec == ReasoningCodec::OpenAiChatCompletions {
+                "max_completion_tokens"
+            } else {
+                "max_tokens"
+            };
+            body[field] = serde_json::json!(output_limit);
+        }
+        self.reasoning_codec
+            .apply_chat_completions_fields(&mut body, reasoning);
+        if self.reasoning_codec == ReasoningCodec::OpenAiChatCompletions && !tools.is_empty() {
+            body["parallel_tool_calls"] = serde_json::json!(true);
+        }
+        Ok(body)
+    }
+
+    fn project_replay(
+        &self,
+        body: &mut Value,
+        context: &crate::provider::ProviderRequestContext,
+    ) -> Result<()> {
+        normalize_request_tool_call_arguments(body);
         self.native_replay
-            .project_chat_request(&self.native_replay_scope, context, &mut body)?;
+            .project_chat_request(&self.native_replay_scope, context, body)?;
         if self.echoes_reasoning_content {
             ensure_native_reasoning_content(
-                &mut body,
+                body,
                 self.reasoning_codec,
                 self.model.to_ascii_lowercase().contains("deepseek"),
             );
@@ -531,12 +717,18 @@ impl PortableChatPreparation {
         // correlators only after attaching its opaque metadata.
         let identity_ids = self
             .tool_call_identities
-            .project_request(&self.tool_call_scope, &mut body);
-        dedupe_request_tool_call_ids(&mut body);
+            .project_request(&self.tool_call_scope, body);
+        dedupe_request_tool_call_ids(body);
         self.tool_call_identities
-            .project_reuse_references(&mut body, &identity_ids);
-        // Ask for a final usage chunk; servers that don't support it ignore it.
-        body["stream_options"] = serde_json::json!({ "include_usage": true });
+            .project_reuse_references(body, &identity_ids);
+        Ok(())
+    }
+
+    fn apply_cache_policy(
+        &self,
+        body: &mut Value,
+        request_messages: &[ChatCompletionRequestMessage],
+    ) {
         // IMPORTANT CACHE INVARIANT: pin the warm prefix to one backend across
         // turns. Do not remove or derive this key from mutable project state.
         // The transport policy emits a byte-stable first system message, so
@@ -568,20 +760,6 @@ impl PortableChatPreparation {
             body["cache_control"] = serde_json::json!({ "type": "ephemeral" });
             body["session_id"] = serde_json::json!(&self.prompt_cache_key);
         }
-        if let Some(output_limit) = self.output_limit {
-            let field = if self.reasoning_codec == ReasoningCodec::OpenAiChatCompletions {
-                "max_completion_tokens"
-            } else {
-                "max_tokens"
-            };
-            body[field] = serde_json::json!(output_limit);
-        }
-        self.reasoning_codec
-            .apply_chat_completions_fields(&mut body, reasoning);
-        if self.reasoning_codec == ReasoningCodec::OpenAiChatCompletions && !tools.is_empty() {
-            body["parallel_tool_calls"] = serde_json::json!(true);
-        }
-        Ok(body)
     }
 }
 
@@ -748,41 +926,7 @@ fn ensure_mimo_reasoning_content(body: &mut Value, reasoning_by_call_id: &HashMa
 /// prefix caching. Deliberate mixed-model seam — do not "simplify" by
 /// trusting wire ids to be unique.
 fn dedupe_request_tool_call_ids(body: &mut Value) {
-    fn has_opaque_replay(message: &Value, call: &Value) -> bool {
-        call.get("extra_content")
-            .is_some_and(|value| !value.is_null())
-            || message
-                .get("reasoning_details")
-                .and_then(Value::as_array)
-                .is_some_and(|parts| !parts.is_empty())
-            || message
-                .get("content")
-                .and_then(Value::as_array)
-                .is_some_and(|parts| {
-                    parts.iter().any(|part| {
-                        matches!(
-                            part.get("type").and_then(Value::as_str),
-                            Some("thinking" | "reasoning")
-                        )
-                    })
-                })
-    }
-    let mut original_ids = HashSet::new();
-    let mut protected_ids = HashSet::new();
-    if let Some(messages) = body.get("messages").and_then(Value::as_array) {
-        for message in messages {
-            if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
-                for call in calls {
-                    if let Some(id) = call.get("id").and_then(Value::as_str) {
-                        original_ids.insert(id.to_string());
-                        if has_opaque_replay(message, call) {
-                            protected_ids.insert(id.to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let (original_ids, protected_ids) = reserved_call_ids(body);
     let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
         return;
     };
@@ -817,26 +961,13 @@ fn dedupe_request_tool_call_ids(body: &mut Value) {
                         continue;
                     };
                     let id = id.to_string();
-                    let unique = if protected_calls[index] {
-                        // Signed/opaque replay must keep the exact received ID.
-                        // Internal UUID identities already distinguish these calls.
-                        seen.insert(id.clone());
-                        id.clone()
-                    } else if !protected_ids.contains(&id) && seen.insert(id.clone()) {
-                        id.clone()
-                    } else {
-                        let mut suffix = 2usize;
-                        loop {
-                            // `-dup2` over `#2`: strict gateways are pickier
-                            // about id charsets than about length.
-                            let candidate = format!("{id}-dup{suffix}");
-                            if !original_ids.contains(&candidate) && seen.insert(candidate.clone())
-                            {
-                                break candidate;
-                            }
-                            suffix += 1;
-                        }
-                    };
+                    let unique = wire_call_id(
+                        &id,
+                        protected_calls[index],
+                        &original_ids,
+                        &protected_ids,
+                        &mut seen,
+                    );
                     if unique != id {
                         tool_call["id"] = Value::String(unique.clone());
                     }
@@ -857,6 +988,71 @@ fn dedupe_request_tool_call_ids(body: &mut Value) {
             }
             _ => {}
         }
+    }
+}
+
+fn has_opaque_replay(message: &Value, call: &Value) -> bool {
+    call.get("extra_content")
+        .is_some_and(|value| !value.is_null())
+        || message
+            .get("reasoning_details")
+            .and_then(Value::as_array)
+            .is_some_and(|parts| !parts.is_empty())
+        || message
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|parts| {
+                parts.iter().any(|part| {
+                    matches!(
+                        part.get("type").and_then(Value::as_str),
+                        Some("thinking" | "reasoning")
+                    )
+                })
+            })
+}
+
+fn reserved_call_ids(body: &Value) -> (HashSet<String>, HashSet<String>) {
+    let mut original_ids = HashSet::new();
+    let mut protected_ids = HashSet::new();
+    if let Some(messages) = body.get("messages").and_then(Value::as_array) {
+        for message in messages {
+            if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+                for call in calls {
+                    if let Some(id) = call.get("id").and_then(Value::as_str) {
+                        original_ids.insert(id.to_string());
+                        if has_opaque_replay(message, call) {
+                            protected_ids.insert(id.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (original_ids, protected_ids)
+}
+fn wire_call_id(
+    id: &str,
+    protected: bool,
+    original_ids: &HashSet<String>,
+    protected_ids: &HashSet<String>,
+    seen: &mut HashSet<String>,
+) -> String {
+    // Opaque replay must retain the exact ID even on a collision.
+    if protected {
+        seen.insert(id.to_owned());
+        return id.to_owned();
+    }
+    if !protected_ids.contains(id) && seen.insert(id.to_owned()) {
+        return id.to_owned();
+    }
+    let mut suffix = 2usize;
+    loop {
+        // Strict gateways reject punctuation such as # in call IDs.
+        let candidate = format!("{id}-dup{suffix}");
+        if !original_ids.contains(&candidate) && seen.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
     }
 }
 
@@ -930,7 +1126,69 @@ struct ChatStreamState {
     splitter: ThinkTagSplitter,
 }
 
+fn chat_terminal(
+    interrupted: bool,
+    finish_reason: Option<crate::provider::FinishReason>,
+    has_calls: bool,
+) -> crate::provider::StreamTerminal {
+    if interrupted {
+        crate::provider::StreamTerminal::Interrupted
+    } else {
+        // A backend that ends on a usage frame alone leaves the
+        // finish reason to be inferred. Infer it from what the stream
+        // actually produced rather than defaulting to `Stop`, so a turn that
+        // streamed tool calls is not recorded as a plain text stop.
+        crate::provider::StreamTerminal::from_finish_reason(finish_reason.unwrap_or(
+            if !has_calls {
+                crate::provider::FinishReason::Stop
+            } else {
+                crate::provider::FinishReason::ToolCalls
+            },
+        ))
+    }
+}
+
 impl ChatStreamState {
+    fn apply_frame(
+        &mut self,
+        json: &Value,
+        codec: ReasoningCodec,
+        sink: &SharedSink,
+    ) -> crate::provider::ProviderResult<()> {
+        // An OpenAI-compatible stream can deliver an error as a data frame
+        // (e.g. a mid-stream rate-limit/overload). It matches neither the
+        // usage nor the choices branch below, so without this it is silently
+        // dropped and the turn completes as an empty success. Type it so
+        // transient classes are retried instead of swallowed. Guard on a
+        // non-empty object/string so a benign `error: false`/`""`/`{}` on a
+        // normal chunk doesn't fail the turn.
+        if let Some(error) = json.get("error").filter(|error| {
+            error.as_object().is_some_and(|object| !object.is_empty())
+                || error.as_str().is_some_and(|text| !text.is_empty())
+        }) {
+            return Err(sse::stream_error_from_object(
+                error,
+                "OpenAI-compatible stream error",
+                error,
+            ));
+        }
+
+        // The final chunk (with include_usage) carries totals and no choices.
+        if let Some(u) = json.get("usage").filter(|u| !u.is_null()) {
+            self.token_usage = Some(usage::chat_completions_usage_from_value(u));
+            if let Some(tokens) = u.get("completion_tokens").and_then(Value::as_u64) {
+                self.reported_output_tokens = Some(tokens);
+            }
+        }
+
+        if let Some(choices) = json["choices"].as_array() {
+            for choice in choices {
+                self.apply_choice(codec, choice, sink);
+            }
+        }
+        Ok(())
+    }
+
     fn new(codec: ReasoningCodec) -> Self {
         // Legacy compatible servers may put a leading <think> block in text.
         // Known native codecs keep all text literal from the start, including
@@ -975,6 +1233,23 @@ impl ChatStreamState {
             self.finish_reason = Some(crate::provider::FinishReason::from_openai(reason));
         }
         let delta = &choice["delta"];
+        self.select_reasoning_channel(delta, sink);
+        let details = codec == ReasoningCodec::OpenRouter && self.openrouter_details(delta, sink);
+        if codec == ReasoningCodec::MistralChatCompletions
+            && let Some(parts) = delta["content"].as_array()
+        {
+            self.mistral_parts(parts, sink);
+        }
+        self.apply_text(codec, delta, sink);
+        self.apply_reasoning(codec, delta, details, sink);
+        if let Some(tool_calls) = delta["tool_calls"].as_array() {
+            for tc in tool_calls {
+                self.tool_call_accumulator.push_delta(tc);
+            }
+        }
+    }
+
+    fn select_reasoning_channel(&mut self, delta: &Value, sink: &SharedSink) {
         // Check the native shape before parsing text in this same
         // frame. Empty strings/arrays still identify a separate
         // channel; null placeholders do not. Flush a held opening
@@ -994,64 +1269,66 @@ impl ChatStreamState {
                 sink.assistant_delta(&literal.visible);
             }
         }
-        let has_openrouter_reasoning_details = codec == ReasoningCodec::OpenRouter
-            && delta["reasoning_details"]
-                .as_array()
-                .is_some_and(|reasoning_details| {
-                    self.saw_openrouter_reasoning_details = true;
-                    for detail in reasoning_details {
-                        if let Some(text) = detail
-                            .get("text")
-                            .or_else(|| detail.get("summary"))
-                            .and_then(Value::as_str)
-                            .filter(|text| !text.is_empty())
-                        {
-                            self.reasoning_chars =
-                                self.reasoning_chars.saturating_add(text.chars().count());
-                            sink.reasoning_delta(text);
-                        }
-                        // Preserve each object as returned.
-                        // Concatenating chunk arrays in order
-                        // is OpenRouter's reconstruction rule.
-                        self.openrouter_reasoning_details.push(detail.clone());
-                    }
-                    !reasoning_details.is_empty()
-                });
+    }
 
-        if codec == ReasoningCodec::MistralChatCompletions
-            && let Some(parts) = delta["content"].as_array()
-        {
-            self.saw_mistral_structured_content = true;
-            for part in parts {
-                match part.get("type").and_then(Value::as_str) {
-                    Some("thinking") => {
-                        if let Some(thinking) = part.get("thinking").and_then(Value::as_array) {
-                            let text = mistral_thinking_text(thinking);
-                            if !text.is_empty() {
-                                self.reasoning_chars =
-                                    self.reasoning_chars.saturating_add(text.chars().count());
-                                sink.reasoning_delta(&text);
-                            }
-                        } else if let Some(text) = part.get("thinking").and_then(Value::as_str) {
-                            self.reasoning_chars =
-                                self.reasoning_chars.saturating_add(text.chars().count());
-                            sink.reasoning_delta(text);
-                        }
+    fn openrouter_details(&mut self, delta: &Value, sink: &SharedSink) -> bool {
+        delta["reasoning_details"]
+            .as_array()
+            .is_some_and(|reasoning_details| {
+                self.saw_openrouter_reasoning_details = true;
+                for detail in reasoning_details {
+                    if let Some(text) = detail
+                        .get("text")
+                        .or_else(|| detail.get("summary"))
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.is_empty())
+                    {
+                        self.reasoning_chars =
+                            self.reasoning_chars.saturating_add(text.chars().count());
+                        sink.reasoning_delta(text);
                     }
-                    Some("text") => {
-                        if let Some(text) = part.get("text").and_then(Value::as_str) {
-                            self.content.push_str(text);
-                            sink.assistant_delta(text);
-                        }
-                    }
-                    _ => {}
+                    // Preserve each object as returned.
+                    // Concatenating chunk arrays in order
+                    // is OpenRouter's reconstruction rule.
+                    self.openrouter_reasoning_details.push(detail.clone());
                 }
-                // Preserve the provider's entire chunk, including
-                // opaque `p`/signature fields, in wire order.
-                self.mistral_content_parts.push(part.clone());
-            }
-        }
+                !reasoning_details.is_empty()
+            })
+    }
 
+    fn mistral_parts(&mut self, parts: &[Value], sink: &SharedSink) {
+        self.saw_mistral_structured_content = true;
+        for part in parts {
+            match part.get("type").and_then(Value::as_str) {
+                Some("thinking") => {
+                    if let Some(thinking) = part.get("thinking").and_then(Value::as_array) {
+                        let text = mistral_thinking_text(thinking);
+                        if !text.is_empty() {
+                            self.reasoning_chars =
+                                self.reasoning_chars.saturating_add(text.chars().count());
+                            sink.reasoning_delta(&text);
+                        }
+                    } else if let Some(text) = part.get("thinking").and_then(Value::as_str) {
+                        self.reasoning_chars =
+                            self.reasoning_chars.saturating_add(text.chars().count());
+                        sink.reasoning_delta(text);
+                    }
+                }
+                Some("text") => {
+                    if let Some(text) = part.get("text").and_then(Value::as_str) {
+                        self.content.push_str(text);
+                        sink.assistant_delta(text);
+                    }
+                }
+                _ => {}
+            }
+            // Preserve the provider's entire chunk, including
+            // opaque `p`/signature fields, in wire order.
+            self.mistral_content_parts.push(part.clone());
+        }
+    }
+
+    fn apply_text(&mut self, codec: ReasoningCodec, delta: &Value, sink: &SharedSink) {
         if let Some(text) = delta["content"].as_str() {
             let split = self.splitter.push(text);
             if !split.visible.is_empty() {
@@ -1069,7 +1346,15 @@ impl ChatStreamState {
                 sink.reasoning_delta(&split.reasoning);
             }
         }
+    }
 
+    fn apply_reasoning(
+        &mut self,
+        codec: ReasoningCodec,
+        delta: &Value,
+        has_openrouter_reasoning_details: bool,
+        sink: &SharedSink,
+    ) {
         // Native replay is independent of display selection. A
         // summary and full trace can arrive in the same frame.
         if let Some(text) = delta["reasoning_content"]
@@ -1105,12 +1390,6 @@ impl ChatStreamState {
             self.reasoning_chars = self.reasoning_chars.saturating_add(text.chars().count());
             sink.reasoning_delta(text);
         }
-
-        if let Some(tool_calls) = delta["tool_calls"].as_array() {
-            for tc in tool_calls {
-                self.tool_call_accumulator.push_delta(tc);
-            }
-        }
     }
 }
 
@@ -1119,6 +1398,7 @@ impl Provider for OpenAiCompatibleProvider {
     fn eval_stream_preparation(&self) -> Result<Option<PortableChatPreparation>> {
         self.eval_preparation().map(Some)
     }
+
     fn prepare_request_for_estimation(
         &self,
         messages: &[ChatCompletionRequestMessage],
@@ -1145,6 +1425,7 @@ impl Provider for OpenAiCompatibleProvider {
             count_auth_header: None,
         })
     }
+
     fn set_tool_call_identity_store(&mut self, store: crate::provider::ToolCallIdentityStore) {
         self.tool_call_identities = store;
     }
@@ -1268,29 +1549,7 @@ impl Provider for OpenAiCompatibleProvider {
             &self.last_request_diagnostics,
         )?;
 
-        let mut builder = self
-            .http
-            .post(self.chat_completions_url())
-            .header("Content-Type", "application/json")
-            .body(serialized_body);
-        if !self.api_key.trim().is_empty() {
-            builder = builder.header("Authorization", format!("Bearer {}", self.api_key));
-        }
-        // OpenCode Go requires a stable conversation identifier for routing and
-        // prompt-cache affinity. The persisted cache key remains stable across
-        // provider rebuilds and session resumes, unlike a per-request UUID.
-        if self.provider_id == OPENCODE_METADATA.id.as_ref() {
-            builder = builder.header("x-opencode-session", &self.prompt_cache_key);
-        }
-        if let Some(header) = &self.prompt_cache_header {
-            let header =
-                reqwest::header::HeaderName::from_bytes(header.as_bytes()).map_err(|error| {
-                    crate::provider::ProviderFailure::transport(format!(
-                        "invalid prompt-cache header `{header}`: {error}"
-                    ))
-                })?;
-            builder = builder.header(header, &self.prompt_cache_key);
-        }
+        let builder = self.chat_request(serialized_body)?;
         let Some(response) = streaming::send_json_stream(builder, &cancellation_token).await?
         else {
             return Ok(StreamedResponse::interrupted());
@@ -1304,172 +1563,10 @@ impl Provider for OpenAiCompatibleProvider {
                 return Ok(());
             };
 
-            // An OpenAI-compatible stream can deliver an error as a data frame
-            // (e.g. a mid-stream rate-limit/overload). It matches neither the
-            // usage nor the choices branch below, so without this it is silently
-            // dropped and the turn completes as an empty success. Type it so
-            // transient classes are retried instead of swallowed. Guard on a
-            // non-empty object/string so a benign `error: false`/`""`/`{}` on a
-            // normal chunk doesn't fail the turn.
-            if let Some(error) = json.get("error").filter(|error| {
-                error.as_object().is_some_and(|object| !object.is_empty())
-                    || error.as_str().is_some_and(|text| !text.is_empty())
-            }) {
-                return Err(sse::stream_error_from_object(
-                    error,
-                    "OpenAI-compatible stream error",
-                    error,
-                ));
-            }
-
-            // The final chunk (with include_usage) carries totals and no choices.
-            if let Some(u) = json.get("usage").filter(|u| !u.is_null()) {
-                state.token_usage = Some(usage::chat_completions_usage_from_value(u));
-                if let Some(tokens) = u.get("completion_tokens").and_then(Value::as_u64) {
-                    state.reported_output_tokens = Some(tokens);
-                }
-            }
-
-            if let Some(choices) = json["choices"].as_array() {
-                for choice in choices {
-                    state.apply_choice(self.reasoning_codec, choice, &sink);
-                }
-            }
-            Ok(())
+            state.apply_frame(&json, self.reasoning_codec, &sink)
         })
         .await?;
-        let ChatStreamState {
-            mut content,
-            tool_call_accumulator,
-            token_usage,
-            reported_output_tokens,
-            finish_reason,
-            mut reasoning_chars,
-            mut reasoning_for_replay,
-            saw_native_reasoning_text,
-            mistral_content_parts,
-            saw_mistral_structured_content,
-            openrouter_reasoning_details,
-            saw_openrouter_reasoning_details,
-            openrouter_legacy_reasoning,
-            mut splitter,
-        } = state;
-
-        // A non-cancelled stream that never delivered a finish_reason broke
-        // mid-response (connection drop at a frame boundary). Surface it as a
-        // retryable transport error instead of returning the partial as a clean
-        // success — an empty partial would otherwise end the whole agent run as
-        // "completed" with nothing.
-        //
-        // `usage_frame_is_stream_terminal` backends are the sole exception, and
-        // it is a per-backend opt-in rather than a global weakening: OpenCode
-        // Zen's OpenAI- and Anthropic-upstream adapters (every gpt-5.x,
-        // claude-opus-4-8) stream a complete answer and then close without ever
-        // sending a finish_reason or `[DONE]` — their last frames are
-        // `{"choices":[],"usage":{…}}` and a cost frame. Requiring finish_reason
-        // there rejected complete turns. Everywhere else a missing finish_reason
-        // still fails, and even on those backends a genuinely truncated stream
-        // fails, because usage only arrives once the upstream finished
-        // generating.
-        let terminal_seen = finish_reason.is_some()
-            || (self.usage_frame_is_stream_terminal && token_usage.is_some());
-        if !interrupted && !terminal_seen {
-            return Err(crate::provider::ProviderFailure::transport(
-                "OpenAI-compatible stream ended before a terminal finish_reason",
-            ));
-        }
-
-        // Flush any text held back at a possible `<think>` boundary, then signal
-        // end-of-message.
-        let reasoning_tail =
-            streaming::finish_text_stream(Some(&mut splitter), &mut content, &sink);
-        reasoning_chars = reasoning_chars.saturating_add(reasoning_tail.chars().count());
-        reasoning_for_replay.push_str(&reasoning_tail);
-
-        let accumulated_tool_calls = tool_call_accumulator.into_tool_calls_with_extra_content();
-        let mut captured_extra_content = Vec::new();
-        let mut captured_tool_functions = std::collections::BTreeMap::new();
-        let tool_calls = accumulated_tool_calls
-            .into_iter()
-            .map(|mut tool_call| {
-                self.tool_call_identities.assign_calls(
-                    &self.tool_call_scope,
-                    std::slice::from_mut(&mut tool_call.call),
-                );
-                if let Some(extra_content) = tool_call.extra_content {
-                    captured_tool_functions.insert(
-                        tool_call.call.id.clone(),
-                        crate::provider::NativeToolFunction {
-                            name: tool_call.call.name.clone(),
-                            arguments: tool_call.call.arguments.clone(),
-                        },
-                    );
-                    captured_extra_content.push((tool_call.call.id.clone(), extra_content));
-                }
-                tool_call.call
-            })
-            .collect::<Vec<_>>();
-        if let Some(response_id) = &context.response_id
-            && !interrupted
-            && !matches!(
-                finish_reason,
-                Some(
-                    crate::provider::FinishReason::Length
-                        | crate::provider::FinishReason::GenerationBudget
-                )
-            )
-        {
-            let mut payload = crate::provider::ChatNativeReplay {
-                budget_evidence: None,
-                reasoning_content: (self.echoes_reasoning_content
-                    && (saw_native_reasoning_text || !reasoning_for_replay.is_empty()))
-                .then(|| std::mem::take(&mut reasoning_for_replay)),
-                content_parts: (self.reasoning_codec == ReasoningCodec::MistralChatCompletions
-                    && saw_mistral_structured_content)
-                    .then_some(mistral_content_parts),
-                reasoning_details: (self.reasoning_codec == ReasoningCodec::OpenRouter
-                    && saw_openrouter_reasoning_details)
-                    .then_some(openrouter_reasoning_details),
-                legacy_reasoning: openrouter_legacy_reasoning,
-                tool_extra_content: captured_extra_content.into_iter().collect(),
-                tool_functions: captured_tool_functions,
-            };
-            if payload != crate::provider::ChatNativeReplay::default() {
-                payload.budget_evidence = Some(crate::provider::NativeBudgetEvidence {
-                    output_tokens: reported_output_tokens,
-                    output_ceiling_tokens,
-                });
-                self.native_replay
-                    .insert(crate::provider::NativeReplayRecord {
-                        response_id: response_id.clone(),
-                        provider_scope: self.native_replay_scope.clone(),
-                        payload: crate::provider::NativeReplayPayload::OpenAiChat(payload),
-                    })?;
-            }
-        }
-        let terminal = if interrupted {
-            crate::provider::StreamTerminal::Interrupted
-        } else {
-            // A backend that ends on a usage frame alone (see above) leaves the
-            // finish reason to be inferred. Infer it from what the stream
-            // actually produced rather than defaulting to `Stop`, so a turn that
-            // streamed tool calls is not recorded as a plain text stop.
-            crate::provider::StreamTerminal::from_finish_reason(finish_reason.unwrap_or(
-                if tool_calls.is_empty() {
-                    crate::provider::FinishReason::Stop
-                } else {
-                    crate::provider::FinishReason::ToolCalls
-                },
-            ))
-        };
-
-        Ok(StreamedResponse {
-            content,
-            tool_calls,
-            terminal,
-            usage: token_usage,
-            reasoning_chars,
-        })
+        self.finish_chat(state, interrupted, &sink, context, output_ceiling_tokens)
     }
 }
 

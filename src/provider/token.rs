@@ -652,97 +652,55 @@ impl PromptEstimator {
         tools: &[ChatCompletionTool],
         tool_schema_tokens: usize,
     ) -> PromptEstimate {
-        match self.kind {
-            TokenCounterKind::Tiktoken | TokenCounterKind::Qwen3 => {
-                let kind = self.kind;
-                estimate_with_local_tokenizer(
-                    kind,
-                    &self.model,
-                    messages,
-                    tools,
-                    tool_schema_tokens,
-                )
-                .unwrap_or_else(|err| {
-                    tracing::debug!(
-                        model = %self.model,
-                        counter = kind.label(),
-                        error = %format!("{err:#}"),
-                        "local tokenizer estimate failed; falling back to heuristic token count"
-                    );
-                    heuristic_estimate_with_tool_schema_tokens(
-                        messages,
-                        tool_schema_tokens,
-                        TokenCounterKind::Heuristic,
-                    )
-                })
-            }
-            TokenCounterKind::AnthropicCountTokens => {
-                if let Some(client) = &self.anthropic {
-                    match client.count_tokens(messages, tools).await {
-                        Ok(tokens) => PromptEstimate {
-                            input_tokens: tokens,
-                            source: TokenCounterKind::AnthropicCountTokens,
-                            confidence: EstimateConfidence::High,
-                            tool_schema_tokens,
-                            native_opaque_reserve_tokens: 0,
-                            native_cost_unknown: false,
-                        },
-                        Err(err) => {
-                            tracing::debug!(
-                                error = %format!("{err:#}"),
-                                "Anthropic count_tokens failed; falling back to heuristic token count"
-                            );
-                            heuristic_estimate_with_tool_schema_tokens(
-                                messages,
-                                tool_schema_tokens,
-                                TokenCounterKind::Heuristic,
-                            )
-                        }
-                    }
-                } else {
-                    heuristic_estimate_with_tool_schema_tokens(
-                        messages,
-                        tool_schema_tokens,
-                        TokenCounterKind::Heuristic,
-                    )
-                }
-            }
-            TokenCounterKind::ZaiTokenizer => {
-                if let Some(client) = &self.zai {
-                    match client.count_tokens(messages, tools).await {
-                        Ok(tokens) => PromptEstimate {
-                            input_tokens: tokens,
-                            source: TokenCounterKind::ZaiTokenizer,
-                            confidence: EstimateConfidence::High,
-                            tool_schema_tokens,
-                            native_opaque_reserve_tokens: 0,
-                            native_cost_unknown: false,
-                        },
-                        Err(err) => {
-                            tracing::debug!(
-                                error = %format!("{err:#}"),
-                                "Z.AI tokenizer failed; falling back to heuristic token count"
-                            );
-                            heuristic_estimate_with_tool_schema_tokens(
-                                messages,
-                                tool_schema_tokens,
-                                TokenCounterKind::Heuristic,
-                            )
-                        }
-                    }
-                } else {
-                    heuristic_estimate_with_tool_schema_tokens(
-                        messages,
-                        tool_schema_tokens,
-                        TokenCounterKind::Heuristic,
-                    )
-                }
-            }
-            TokenCounterKind::Heuristic => heuristic_estimate_with_tool_schema_tokens(
+        let fallback = || {
+            heuristic_estimate_with_tool_schema_tokens(
                 messages,
                 tool_schema_tokens,
                 TokenCounterKind::Heuristic,
-            ),
+            )
+        };
+        let remote = match self.kind {
+            TokenCounterKind::Tiktoken | TokenCounterKind::Qwen3 => {
+                return estimate_with_local_tokenizer(self.kind,&self.model,messages,tools,tool_schema_tokens)
+                .unwrap_or_else(|err| {
+                    tracing::debug!(model = %self.model, counter = self.kind.label(),error = %format!("{err:#}"),
+                        "local tokenizer estimate failed; falling back to heuristic token count");
+                    fallback()
+                });
+            }
+            TokenCounterKind::AnthropicCountTokens => {
+                let Some(client) = &self.anthropic else {
+                    return fallback();
+                };
+                client.count_tokens(messages, tools).await
+            }
+            TokenCounterKind::ZaiTokenizer => {
+                let Some(client) = &self.zai else {
+                    return fallback();
+                };
+                client.count_tokens(messages, tools).await
+            }
+            TokenCounterKind::Heuristic => return fallback(),
+        };
+        match remote {
+            Ok(input_tokens) => PromptEstimate {
+                input_tokens,
+                source: self.kind,
+                confidence: EstimateConfidence::High,
+                tool_schema_tokens,
+                native_opaque_reserve_tokens: 0,
+                native_cost_unknown: false,
+            },
+            Err(err) => {
+                let message = match self.kind {
+                    TokenCounterKind::AnthropicCountTokens => {
+                        "Anthropic count_tokens failed; falling back to heuristic token count"
+                    }
+                    _ => "Z.AI tokenizer failed; falling back to heuristic token count",
+                };
+                tracing::debug!(error = %format!("{err:#}"),"{message}");
+                fallback()
+            }
         }
     }
 
@@ -811,6 +769,7 @@ impl ZaiTokenizerClient {
             .and_then(|tokens| usize::try_from(tokens).ok())
             .context("Z.AI tokenizer response missing usage.prompt_tokens")
     }
+
     fn new(session: &ProviderSession, metadata: &ProviderMetadata, model: &str) -> Self {
         let base_url = if session.base_url.trim().is_empty() {
             metadata.default_base_url.as_ref()
@@ -892,6 +851,7 @@ impl AnthropicCountTokensClient {
             .and_then(|tokens| usize::try_from(tokens).ok())
             .context("count_tokens response missing input_tokens")
     }
+
     fn new(session: &ProviderSession, metadata: &ProviderMetadata) -> Self {
         Self::build(
             session,

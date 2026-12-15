@@ -597,6 +597,21 @@ impl AnthropicCompatibleProvider {
         self.request_body_with_context(messages, tools, reasoning, &Default::default())
     }
 
+    fn message_stream_request(&self) -> reqwest::RequestBuilder {
+        let mut builder = self
+            .http
+            .post(self.messages_endpoint())
+            .header("anthropic-version", ANTHROPIC_API_VERSION)
+            .header("content-type", "application/json");
+        // Only attach the auth header when a key is set; keyless local endpoints
+        // (the `anthropic-compatible` optional-key case) reject an empty
+        // `x-api-key`. Mirrors `discovery::fetch_generic_models`.
+        if !self.api_key.trim().is_empty() {
+            builder = builder.header(self.api_key_header_name(), self.api_key.trim());
+        }
+        builder
+    }
+
     fn request_body_with_context(
         &self,
         messages: &[ChatCompletionRequestMessage],
@@ -647,6 +662,35 @@ impl AnthropicCompatibleProvider {
                 mark_last_message_cacheable(&mut anthropic_messages);
             }
         }
+        let (thinking, max_tokens, output_config) =
+            self.request_thinking(reasoning, pinned_settings)?;
+        let mut body = json!({
+            "model": self.model,
+            "system": system_field(&system, self.supports_prompt_cache),
+            "messages": anthropic_messages,
+            "tools": tools,
+            "max_tokens": max_tokens,
+            "stream": true,
+        });
+        if let Some(thinking) = thinking {
+            body["thinking"] = thinking;
+        }
+        if let Some(output_config) = output_config {
+            body["output_config"] = output_config;
+        }
+        let identity_ids = self
+            .tool_call_identities
+            .project_request(&self.tool_call_scope, &mut body);
+        self.tool_call_identities
+            .project_reuse_references(&mut body, &identity_ids);
+        Ok(body)
+    }
+
+    fn request_thinking(
+        &self,
+        reasoning: ReasoningSelection,
+        pinned_settings: Option<crate::provider::AnthropicReplaySettings>,
+    ) -> Result<(Option<Value>, u32, Option<Value>)> {
         let (mut thinking, mut max_tokens) = self.thinking_payload_and_max_tokens_for(reasoning);
         let mut output_config = matches!(
             self.reasoning_codec,
@@ -676,26 +720,7 @@ impl AnthropicCompatibleProvider {
                 }
             }
         }
-        let mut body = json!({
-            "model": self.model,
-            "system": system_field(&system, self.supports_prompt_cache),
-            "messages": anthropic_messages,
-            "tools": tools,
-            "max_tokens": max_tokens,
-            "stream": true,
-        });
-        if let Some(thinking) = thinking {
-            body["thinking"] = thinking;
-        }
-        if let Some(output_config) = output_config {
-            body["output_config"] = output_config;
-        }
-        let identity_ids = self
-            .tool_call_identities
-            .project_request(&self.tool_call_scope, &mut body);
-        self.tool_call_identities
-            .project_reuse_references(&mut body, &identity_ids);
-        Ok(body)
+        Ok((thinking, max_tokens, output_config))
     }
 
     fn tool_turn_settings(
@@ -917,6 +942,7 @@ impl Provider for AnthropicCompatibleProvider {
             count_auth_header: Some(self.api_key_header.clone()),
         })
     }
+
     fn set_native_replay_store(&mut self, store: crate::provider::NativeReplayStore) {
         self.native_replay = store;
     }
@@ -1050,17 +1076,7 @@ impl Provider for AnthropicCompatibleProvider {
             &self.last_request_diagnostics,
         )?;
 
-        let mut builder = self
-            .http
-            .post(self.messages_endpoint())
-            .header("anthropic-version", ANTHROPIC_API_VERSION)
-            .header("content-type", "application/json");
-        // Only attach the auth header when a key is set; keyless local endpoints
-        // (the `anthropic-compatible` optional-key case) reject an empty
-        // `x-api-key`. Mirrors `discovery::fetch_generic_models`.
-        if !self.api_key.trim().is_empty() {
-            builder = builder.header(self.api_key_header_name(), self.api_key.trim());
-        }
+        let builder = self.message_stream_request();
         let builder = builder.body(serialized_body);
         let Some(response) = streaming::send_json_stream(builder, &cancellation_token).await?
         else {
@@ -1178,48 +1194,57 @@ fn transform_messages_with_replay(
                     push_anthropic_message(&mut out, "assistant", content_blocks);
                     continue;
                 }
-                let mut blocks: Vec<Value> = Vec::new();
-                let tool_calls = value.get("tool_calls").and_then(Value::as_array);
-                if let Some(text) = transform::content_to_text(value.get("content"))
-                    && !text.is_empty()
-                {
-                    blocks.push(json!({"type": "text", "text": text}));
-                }
-                if let Some(tool_calls) = tool_calls {
-                    for tool_call in tool_calls {
-                        let (id, name, arguments) = transform::tool_call_parts(tool_call);
-                        let input = tool_call_arguments_value(arguments);
-                        blocks.push(json!({
-                            "type": "tool_use",
-                            "id": id,
-                            "name": name,
-                            "input": input,
-                        }));
-                    }
-                }
+                let blocks = assistant_blocks(&value);
                 push_anthropic_message(&mut out, "assistant", blocks);
             }
             "tool" => {
-                let call_id = value
-                    .get("tool_call_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let output = transform::content_to_text(value.get("content")).unwrap_or_default();
-                push_anthropic_message(
-                    &mut out,
-                    "user",
-                    vec![json!({
-                        "type": "tool_result",
-                        "tool_use_id": call_id,
-                        "content": output,
-                    })],
-                );
+                append_tool_result(&mut out, &value);
             }
             _ => {}
         }
     }
 
     Ok((system_parts.join("\n\n"), out))
+}
+
+fn append_tool_result(out: &mut Vec<Value>, value: &Value) {
+    let call_id = value
+        .get("tool_call_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let output = transform::content_to_text(value.get("content")).unwrap_or_default();
+    push_anthropic_message(
+        out,
+        "user",
+        vec![json!({
+            "type": "tool_result",
+            "tool_use_id": call_id,
+            "content": output,
+        })],
+    );
+}
+
+fn assistant_blocks(value: &Value) -> Vec<Value> {
+    let mut blocks: Vec<Value> = Vec::new();
+    let tool_calls = value.get("tool_calls").and_then(Value::as_array);
+    if let Some(text) = transform::content_to_text(value.get("content"))
+        && !text.is_empty()
+    {
+        blocks.push(json!({"type": "text", "text": text}));
+    }
+    if let Some(tool_calls) = tool_calls {
+        for tool_call in tool_calls {
+            let (id, name, arguments) = transform::tool_call_parts(tool_call);
+            let input = tool_call_arguments_value(arguments);
+            blocks.push(json!({
+                "type": "tool_use",
+                "id": id,
+                "name": name,
+                "input": input,
+            }));
+        }
+    }
+    blocks
 }
 
 /// Anthropic requires alternating role turns. A parallel tool batch is stored
@@ -1378,17 +1403,6 @@ async fn parse_anthropic_stream(
         ));
     }
 
-    // A complete native turn includes its text/tool boundaries, not just the
-    // thinking blocks. Keep opaque fields and block order exactly as received.
-    let has_native_thinking = blocks.values().any(|state| {
-        matches!(
-            state
-                .native_block
-                .as_ref()
-                .and_then(|block| block["type"].as_str()),
-            Some("thinking" | "redacted_thinking")
-        )
-    });
     if finish_reason.is_none() && terminal_seen {
         finish_reason = Some(if tool_calls.is_empty() {
             crate::provider::FinishReason::Stop
@@ -1405,6 +1419,37 @@ async fn parse_anthropic_stream(
         )
     };
 
+    let has_native_thinking = validate_native_blocks(&blocks, &terminal)?;
+    identities.assign_calls(identity_scope, &mut tool_calls);
+    let replay_blocks = native_replay_blocks(blocks, has_native_thinking, &tool_calls);
+    let reported_output_tokens = usage.completed_output_tokens();
+    Ok(ParsedAnthropicStream {
+        response: StreamedResponse {
+            content,
+            tool_calls,
+            terminal,
+            usage: usage.into_usage(),
+            reasoning_chars,
+        },
+        replay_blocks,
+        reported_output_tokens,
+    })
+}
+fn validate_native_blocks(
+    blocks: &BTreeMap<usize, BlockState>,
+    terminal: &crate::provider::StreamTerminal,
+) -> crate::provider::ProviderResult<bool> {
+    // A complete native turn includes its text/tool boundaries, not just the
+    // thinking blocks. Keep opaque fields and block order exactly as received.
+    let has_native_thinking = blocks.values().any(|state| {
+        matches!(
+            state
+                .native_block
+                .as_ref()
+                .and_then(|block| block["type"].as_str()),
+            Some("thinking" | "redacted_thinking")
+        )
+    });
     if has_native_thinking && matches!(terminal, crate::provider::StreamTerminal::Completed(_)) {
         if !blocks.values().all(|state| state.emitted) {
             return Err(crate::provider::ProviderFailure::transport(
@@ -1418,34 +1463,26 @@ async fn parse_anthropic_stream(
             return Err(crate::provider::ProviderFailure::configuration(error));
         }
     }
-    identities.assign_calls(identity_scope, &mut tool_calls);
-    let replay_blocks =
-        (has_native_thinking && blocks.values().all(|state| state.emitted)).then(|| {
-            blocks
-                .into_values()
-                .filter_map(|state| {
-                    let mut block = state.native_block?;
-                    if let Some(index) = state.tool_call_index
-                        && let Some(call) = tool_calls.get(index)
-                    {
-                        block["id"] = Value::String(call.id.clone());
-                    }
-                    Some(block)
-                })
-                .collect()
-        });
-
-    let reported_output_tokens = usage.completed_output_tokens();
-    Ok(ParsedAnthropicStream {
-        response: StreamedResponse {
-            content,
-            tool_calls,
-            terminal,
-            usage: usage.into_usage(),
-            reasoning_chars,
-        },
-        replay_blocks,
-        reported_output_tokens,
+    Ok(has_native_thinking)
+}
+fn native_replay_blocks(
+    blocks: BTreeMap<usize, BlockState>,
+    has_native_thinking: bool,
+    tool_calls: &[ToolCall],
+) -> Option<Vec<Value>> {
+    (has_native_thinking && blocks.values().all(|state| state.emitted)).then(|| {
+        blocks
+            .into_values()
+            .filter_map(|state| {
+                let mut block = state.native_block?;
+                if let Some(index) = state.tool_call_index
+                    && let Some(call) = tool_calls.get(index)
+                {
+                    block["id"] = Value::String(call.id.clone());
+                }
+                Some(block)
+            })
+            .collect()
     })
 }
 
@@ -1468,152 +1505,16 @@ impl AnthropicStreamState {
         event: &str,
         data: &str,
         sink: &SharedSink,
-        mut splitter: Option<&mut ThinkTagSplitter>,
+        splitter: Option<&mut ThinkTagSplitter>,
     ) -> crate::provider::ProviderResult<()> {
         let Some(payload) = sse::parse_frame(data)? else {
             return Ok(());
         };
 
         match event {
-            "content_block_start" => {
-                let index = payload.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let block = payload.get("content_block").unwrap_or(&Value::Null);
-                let entry = self.blocks.entry(index).or_default();
-                entry.native_block = Some(block.clone());
-                if matches!(
-                    block.get("type").and_then(Value::as_str),
-                    Some("thinking" | "redacted_thinking")
-                ) && let Some(splitter) = splitter.as_deref_mut()
-                {
-                    let literal = splitter.use_native_reasoning_channel();
-                    if !literal.visible.is_empty() {
-                        self.content.push_str(&literal.visible);
-                        sink.assistant_delta(&literal.visible);
-                    }
-                }
-                if block.get("type").and_then(Value::as_str) == Some("thinking")
-                    && let Some(text) = block.get("thinking").and_then(Value::as_str)
-                    && !text.is_empty()
-                {
-                    self.reasoning_chars =
-                        self.reasoning_chars.saturating_add(text.chars().count());
-                    sink.reasoning_delta(text);
-                }
-                if block.get("type").and_then(Value::as_str) == Some("text")
-                    && let Some(text) = block.get("text").and_then(Value::as_str)
-                {
-                    emit_anthropic_text(
-                        text,
-                        splitter,
-                        &mut self.content,
-                        &mut self.reasoning_chars,
-                        sink,
-                    );
-                }
-                if let (Some(id), Some(name)) = (
-                    block.get("id").and_then(Value::as_str),
-                    block.get("name").and_then(Value::as_str),
-                ) && block.get("type").and_then(Value::as_str) == Some("tool_use")
-                {
-                    entry.tool_id = Some(id.to_string());
-                    entry.tool_name = Some(name.to_string());
-                }
-            }
-            "content_block_delta" => {
-                let index = payload.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let delta = payload.get("delta").unwrap_or(&Value::Null);
-                let delta_type = delta
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                match delta_type {
-                    "text_delta" => {
-                        if let Some(text) = delta.get("text").and_then(Value::as_str) {
-                            self.blocks
-                                .entry(index)
-                                .or_default()
-                                .append_native_text("text", "text", text);
-                            emit_anthropic_text(
-                                text,
-                                splitter,
-                                &mut self.content,
-                                &mut self.reasoning_chars,
-                                sink,
-                            );
-                        }
-                    }
-                    "thinking_delta" => {
-                        if let Some(splitter) = splitter {
-                            let literal = splitter.use_native_reasoning_channel();
-                            if !literal.visible.is_empty() {
-                                self.content.push_str(&literal.visible);
-                                sink.assistant_delta(&literal.visible);
-                            }
-                        }
-                        if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
-                            self.blocks
-                                .entry(index)
-                                .or_default()
-                                .append_native_text("thinking", "thinking", text);
-                            if !text.is_empty() {
-                                self.reasoning_chars =
-                                    self.reasoning_chars.saturating_add(text.chars().count());
-                                sink.reasoning_delta(text);
-                            }
-                        }
-                    }
-                    "signature_delta" => {
-                        if let Some(signature) = delta.get("signature").and_then(Value::as_str)
-                            && let Some(entry) = self.blocks.get_mut(&index)
-                        {
-                            entry.append_native_text("thinking", "signature", signature);
-                        }
-                    }
-                    "input_json_delta" => {
-                        if let Some(partial) = delta.get("partial_json").and_then(Value::as_str)
-                            && let Some(entry) = self.blocks.get_mut(&index)
-                        {
-                            entry.tool_input.push_str(partial);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            "content_block_stop" => {
-                let index = payload.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                if let Some(entry) = self.blocks.get_mut(&index)
-                    && !entry.emitted
-                {
-                    entry.emitted = true;
-                    if let (Some(id), Some(name)) = (entry.tool_id.take(), entry.tool_name.take()) {
-                        if let Some(block) = &mut entry.native_block {
-                            if !entry.tool_input.is_empty() {
-                                match serde_json::from_str::<Value>(&entry.tool_input) {
-                                    Ok(input) => block["input"] = input,
-                                    Err(error) => {
-                                        entry.reconstruction_error = Some(format!(
-                                            "Anthropic native tool `{name}` cannot replay its input unchanged: raw arguments {:?}; parse error: {error}",
-                                            entry.tool_input,
-                                        ))
-                                    }
-                                }
-                            } else if let Some(input) = block.get("input") {
-                                entry.tool_input = serde_json::to_string(input).map_err(|error| {
-                                crate::provider::ProviderFailure::transport(format!(
-                                    "Anthropic tool `{name}` input serialization failed: {error}"
-                                ))
-                            })?;
-                            }
-                        }
-                        entry.tool_call_index = Some(self.tool_calls.len());
-                        self.tool_calls.push(ToolCall {
-                            id,
-                            name,
-                            arguments: std::mem::take(&mut entry.tool_input),
-                        });
-                    }
-                }
-            }
+            "content_block_start" => self.block_start(&payload, sink, splitter),
+            "content_block_delta" => self.block_delta(&payload, sink, splitter),
+            "content_block_stop" => self.block_stop(&payload)?,
             "message_start" => {
                 if let Some(u) = payload.pointer("/message/usage") {
                     self.usage.apply_event_usage(u);
@@ -1650,6 +1551,158 @@ impl AnthropicStreamState {
             _ => {}
         }
 
+        Ok(())
+    }
+
+    fn block_start(
+        &mut self,
+        payload: &Value,
+        sink: &SharedSink,
+        mut splitter: Option<&mut ThinkTagSplitter>,
+    ) {
+        let index = payload.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let block = payload.get("content_block").unwrap_or(&Value::Null);
+        let entry = self.blocks.entry(index).or_default();
+        entry.native_block = Some(block.clone());
+        if matches!(
+            block.get("type").and_then(Value::as_str),
+            Some("thinking" | "redacted_thinking")
+        ) && let Some(splitter) = splitter.as_deref_mut()
+        {
+            let literal = splitter.use_native_reasoning_channel();
+            if !literal.visible.is_empty() {
+                self.content.push_str(&literal.visible);
+                sink.assistant_delta(&literal.visible);
+            }
+        }
+        if block.get("type").and_then(Value::as_str) == Some("thinking")
+            && let Some(text) = block.get("thinking").and_then(Value::as_str)
+            && !text.is_empty()
+        {
+            self.reasoning_chars = self.reasoning_chars.saturating_add(text.chars().count());
+            sink.reasoning_delta(text);
+        }
+        if block.get("type").and_then(Value::as_str) == Some("text")
+            && let Some(text) = block.get("text").and_then(Value::as_str)
+        {
+            emit_anthropic_text(
+                text,
+                splitter,
+                &mut self.content,
+                &mut self.reasoning_chars,
+                sink,
+            );
+        }
+        if let (Some(id), Some(name)) = (
+            block.get("id").and_then(Value::as_str),
+            block.get("name").and_then(Value::as_str),
+        ) && block.get("type").and_then(Value::as_str) == Some("tool_use")
+        {
+            entry.tool_id = Some(id.to_string());
+            entry.tool_name = Some(name.to_string());
+        }
+    }
+
+    fn block_delta(
+        &mut self,
+        payload: &Value,
+        sink: &SharedSink,
+        splitter: Option<&mut ThinkTagSplitter>,
+    ) {
+        let index = payload.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let delta = payload.get("delta").unwrap_or(&Value::Null);
+        let delta_type = delta
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match delta_type {
+            "text_delta" => {
+                if let Some(text) = delta.get("text").and_then(Value::as_str) {
+                    self.blocks
+                        .entry(index)
+                        .or_default()
+                        .append_native_text("text", "text", text);
+                    emit_anthropic_text(
+                        text,
+                        splitter,
+                        &mut self.content,
+                        &mut self.reasoning_chars,
+                        sink,
+                    );
+                }
+            }
+            "thinking_delta" => {
+                if let Some(splitter) = splitter {
+                    let literal = splitter.use_native_reasoning_channel();
+                    if !literal.visible.is_empty() {
+                        self.content.push_str(&literal.visible);
+                        sink.assistant_delta(&literal.visible);
+                    }
+                }
+                if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
+                    self.blocks
+                        .entry(index)
+                        .or_default()
+                        .append_native_text("thinking", "thinking", text);
+                    if !text.is_empty() {
+                        self.reasoning_chars =
+                            self.reasoning_chars.saturating_add(text.chars().count());
+                        sink.reasoning_delta(text);
+                    }
+                }
+            }
+            "signature_delta" => {
+                if let Some(signature) = delta.get("signature").and_then(Value::as_str)
+                    && let Some(entry) = self.blocks.get_mut(&index)
+                {
+                    entry.append_native_text("thinking", "signature", signature);
+                }
+            }
+            "input_json_delta" => {
+                if let Some(partial) = delta.get("partial_json").and_then(Value::as_str)
+                    && let Some(entry) = self.blocks.get_mut(&index)
+                {
+                    entry.tool_input.push_str(partial);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn block_stop(&mut self, payload: &Value) -> crate::provider::ProviderResult<()> {
+        let index = payload.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        if let Some(entry) = self.blocks.get_mut(&index)
+            && !entry.emitted
+        {
+            entry.emitted = true;
+            if let (Some(id), Some(name)) = (entry.tool_id.take(), entry.tool_name.take()) {
+                if let Some(block) = &mut entry.native_block {
+                    if !entry.tool_input.is_empty() {
+                        match serde_json::from_str::<Value>(&entry.tool_input) {
+                            Ok(input) => block["input"] = input,
+                            Err(error) => {
+                                entry.reconstruction_error = Some(format!(
+                                    "Anthropic native tool `{name}` cannot replay its input unchanged: raw arguments {:?}; parse error: {error}",
+                                    entry.tool_input,
+                                ))
+                            }
+                        }
+                    } else if let Some(input) = block.get("input") {
+                        entry.tool_input = serde_json::to_string(input).map_err(|error| {
+                            crate::provider::ProviderFailure::transport(format!(
+                                "Anthropic tool `{name}` input serialization failed: {error}"
+                            ))
+                        })?;
+                    }
+                }
+                entry.tool_call_index = Some(self.tool_calls.len());
+                self.tool_calls.push(ToolCall {
+                    id,
+                    name,
+                    arguments: std::mem::take(&mut entry.tool_input),
+                });
+            }
+        }
         Ok(())
     }
 }

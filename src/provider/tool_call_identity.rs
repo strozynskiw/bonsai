@@ -26,6 +26,25 @@ pub(crate) struct RequestToolCallIds {
 }
 
 impl RequestToolCallIds {
+    /// Include turn order when multiple calls share the same wire ID.
+    fn wire_labels(&self) -> Vec<std::borrow::Cow<'_, str>> {
+        let mut counts = HashMap::new();
+        for wire in &self.calls {
+            *counts.entry(wire.as_str()).or_insert(0usize) += 1;
+        }
+        self.calls
+            .iter()
+            .enumerate()
+            .map(|(index, wire)| {
+                if counts[wire.as_str()] > 1 {
+                    std::borrow::Cow::Owned(format!("{wire} (earlier tool call #{})", index + 1))
+                } else {
+                    std::borrow::Cow::Borrowed(wire.as_str())
+                }
+            })
+            .collect::<Vec<_>>()
+    }
+
     fn capture(body: &Value) -> Self {
         let mut ids = Self::default();
         if let Some(messages) = body.get("messages").and_then(Value::as_array) {
@@ -211,22 +230,7 @@ impl ToolCallIdentityStore {
     /// are not rewritten; only outputs explicitly marked by the agent qualify.
     pub(crate) fn project_reuse_references(&self, body: &mut Value, ids: &RequestToolCallIds) {
         let wire_ids = RequestToolCallIds::capture(body);
-        let mut counts = HashMap::new();
-        for wire in &wire_ids.calls {
-            *counts.entry(wire.as_str()).or_insert(0usize) += 1;
-        }
-        let labels = wire_ids
-            .calls
-            .iter()
-            .enumerate()
-            .map(|(index, wire)| {
-                if counts[wire.as_str()] > 1 {
-                    std::borrow::Cow::Owned(format!("{wire} (earlier tool call #{})", index + 1))
-                } else {
-                    std::borrow::Cow::Borrowed(wire.as_str())
-                }
-            })
-            .collect::<Vec<_>>();
+        let labels = wire_ids.wire_labels();
         let projected = ids
             .calls
             .iter()
