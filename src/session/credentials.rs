@@ -284,140 +284,122 @@ impl super::SessionStore {
     /// the OS credential store when possible. Returns whether plaintext was
     /// observed and therefore requires an immediate database scrub.
     pub(super) async fn resolve_persisted_credentials(&mut self) -> bool {
-        let provider_ids = self.providers.keys().cloned().collect::<Vec<_>>();
         let mut migrated_plaintext = false;
-
-        for provider_id in provider_ids {
-            let legacy_plaintext = self.providers.get(&provider_id).is_some_and(|session| {
-                matches!(session.credential_source, CredentialSource::None)
-                    && !session.api_key.trim().is_empty()
-            });
-            if legacy_plaintext {
+        for (provider_id, session) in &mut self.providers {
+            if matches!(session.credential_source, CredentialSource::None)
+                && !session.api_key.trim().is_empty()
+            {
                 migrated_plaintext = true;
-                let is_codex_cache = crate::provider::metadata_for(provider_id.as_str())
-                    .is_some_and(|metadata| metadata.auth_requirement.uses_codex_cache());
-                if is_codex_cache {
-                    if let Some(session) = self.providers.get_mut(&provider_id) {
-                        session.credential_source = CredentialSource::CodexCache;
-                    }
-                } else {
-                    let secret = self.providers[&provider_id].api_key.clone();
-                    match self
-                        .credential_store
-                        .set(&CredentialSource::File, provider_id.as_str(), &secret)
-                        .await
-                    {
-                        Ok(()) => {
-                            if let Some(session) = self.providers.get_mut(&provider_id) {
-                                session.credential_source = CredentialSource::File;
-                            }
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                provider = %provider_id,
-                                %error,
-                                "legacy plaintext credential is session-only because protected file storage is unavailable; reauthorize to persist it"
-                            );
-                            if let Some(session) = self.providers.get_mut(&provider_id) {
-                                session.credential_source = CredentialSource::Session;
-                            }
-                        }
-                    }
-                }
+                session.credential_source = Self::migrate_legacy_secret(
+                    &self.credential_store,
+                    provider_id.as_str(),
+                    &session.api_key,
+                )
+                .await;
             }
+            Self::resolve_credential(&self.credential_store, provider_id.as_str(), session).await;
+        }
+        migrated_plaintext
+    }
+    async fn migrate_legacy_secret(
+        store: &CredentialStore,
+        provider_id: &str,
+        secret: &str,
+    ) -> CredentialSource {
+        if crate::provider::metadata_for(provider_id)
+            .is_some_and(|metadata| metadata.auth_requirement.uses_codex_cache())
+        {
+            return CredentialSource::CodexCache;
+        }
+        match store
+            .set(&CredentialSource::File, provider_id, secret)
+            .await
+        {
+            Ok(()) => CredentialSource::File,
+            Err(error) => {
+                tracing::warn!(provider=%provider_id,%error,"legacy plaintext credential is session-only because protected file storage is unavailable; reauthorize to persist it");
+                CredentialSource::Session
+            }
+        }
+    }
+    async fn resolve_credential(
+        store: &CredentialStore,
+        provider_id: &str,
+        session: &mut super::ProviderSession,
+    ) {
+        let source = session.credential_source.clone();
+        match source {
+            CredentialSource::None => {
+                session.api_key.clear();
+            }
+            CredentialSource::Environment(variable) => {
+                let secret = std::env::var(&variable)
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_default();
 
-            let source = self.providers[&provider_id].credential_source.clone();
-            match source {
-                CredentialSource::None => {
-                    if let Some(session) = self.providers.get_mut(&provider_id) {
-                        session.api_key.clear();
-                    }
-                }
-                CredentialSource::Environment(variable) => {
-                    let secret = std::env::var(&variable)
-                        .ok()
-                        .filter(|value| !value.trim().is_empty())
-                        .unwrap_or_default();
-                    if let Some(session) = self.providers.get_mut(&provider_id) {
+                session.api_key = secret;
+            }
+            CredentialSource::File | CredentialSource::Keyring => {
+                match store.get(&source, provider_id).await {
+                    Ok(Some(secret)) => {
                         session.api_key = secret;
                     }
-                }
-                CredentialSource::File | CredentialSource::Keyring => {
-                    match self
-                        .credential_store
-                        .get(&source, provider_id.as_str())
-                        .await
-                    {
-                        Ok(Some(secret)) => {
-                            if let Some(session) = self.providers.get_mut(&provider_id) {
-                                session.api_key = secret;
-                            }
-                        }
-                        Ok(None) => {
-                            tracing::warn!(
-                                provider = %provider_id,
-                                source = source.label(),
-                                "credential reference has no matching stored secret; reauthorize the provider"
-                            );
-                            if let Some(session) = self.providers.get_mut(&provider_id) {
-                                session.api_key.clear();
-                                session.set_credential_source(CredentialSource::None);
-                            }
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                provider = %provider_id,
-                                %error,
-                                source = source.label(),
-                                "failed to resolve stored credential; provider remains unauthorized"
-                            );
-                            if let Some(session) = self.providers.get_mut(&provider_id) {
-                                session.api_key.clear();
-                            }
-                        }
-                    }
-                }
-                CredentialSource::CodexCache => {
-                    match crate::provider::codex_cached_authorization().await {
-                        Ok(Some(authorization)) => {
-                            if let Some(session) = self.providers.get_mut(&provider_id) {
-                                session.api_key = authorization.api_key;
-                                session.account_id = authorization.account_id;
-                                session.is_fedramp_account = authorization.is_fedramp;
-                            }
-                        }
-                        Ok(None) => {
-                            tracing::warn!(
-                                provider = %provider_id,
-                                "Codex auth-cache reference could not be resolved; run `codex login`"
-                            );
-                            if let Some(session) = self.providers.get_mut(&provider_id) {
-                                session.api_key.clear();
-                            }
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                provider = %provider_id,
-                                %error,
-                                "failed to refresh Codex auth-cache reference"
-                            );
-                            if let Some(session) = self.providers.get_mut(&provider_id) {
-                                session.api_key.clear();
-                            }
-                        }
-                    }
-                }
-                CredentialSource::Session => {
-                    // A process-only credential cannot survive a restart.
-                    if let Some(session) = self.providers.get_mut(&provider_id) {
+                    Ok(None) => {
+                        tracing::warn!(
+                            provider = %provider_id,
+                            source = source.label(),
+                            "credential reference has no matching stored secret; reauthorize the provider"
+                        );
+
                         session.api_key.clear();
                         session.set_credential_source(CredentialSource::None);
                     }
+                    Err(error) => {
+                        tracing::warn!(
+                            provider = %provider_id,
+                            %error,
+                            source = source.label(),
+                            "failed to resolve stored credential; provider remains unauthorized"
+                        );
+
+                        session.api_key.clear();
+                    }
                 }
             }
-        }
+            CredentialSource::CodexCache => {
+                match crate::provider::codex_cached_authorization().await {
+                    Ok(Some(authorization)) => {
+                        session.api_key = authorization.api_key;
+                        session.account_id = authorization.account_id;
+                        session.is_fedramp_account = authorization.is_fedramp;
+                    }
+                    Ok(None) => {
+                        tracing::warn!(
+                            provider = %provider_id,
+                            "Codex auth-cache reference could not be resolved; run `codex login`"
+                        );
 
-        migrated_plaintext
+                        session.api_key.clear();
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            provider = %provider_id,
+                            %error,
+                            "failed to refresh Codex auth-cache reference"
+                        );
+
+                        session.api_key.clear();
+                    }
+                }
+            }
+            CredentialSource::Session => {
+                // A process-only credential cannot survive a restart.
+
+                session.api_key.clear();
+                session.set_credential_source(CredentialSource::None);
+            }
+        }
     }
 
     pub(crate) async fn set_provider_credential(

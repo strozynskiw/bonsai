@@ -1603,16 +1603,8 @@ fn resolve_target(
         .remote_model
         .clone()
         .unwrap_or_else(|| target.model.model().into());
-    let (mut output_limit, mut output_limit_source) = choose_refreshed_metadata(
-        target.pins(ModelMetadataField::OutputLimit),
-        target.output_limit,
-        live.and_then(|model| model.output_limit),
-        models_dev.and_then(|model| model.output_limit),
-    );
-    if output_limit.is_none() {
-        output_limit = target.max_tokens;
-        output_limit_source = target.max_tokens.map(|_| ModelMetadataSource::Catalog);
-    }
+    let metadata = target_metadata(connection, target, models_dev, live);
+    let output_limit = metadata.output_limit;
     let transport = target.transport.unwrap_or(connection.transport);
     let prompt_cache_policy = target
         .prompt_cache_policy
@@ -1628,6 +1620,92 @@ fn resolve_target(
         .map(ParameterPreview::MaxTokens)
         .into_iter()
         .collect::<Vec<_>>();
+    let catalog_drift = models_dev
+        .map(|model| models_dev_drift_lines(target, model))
+        .unwrap_or_default();
+
+    ResolvedModel {
+        connection_id: connection.id.clone(),
+        model_id: target.model.clone(),
+        remote_model_id,
+        default_base_url: connection.default_base_url.clone(),
+        display_name: metadata
+            .display_name
+            .unwrap_or_else(|| target.model.model().into()),
+        transport,
+        prompt_cache_header: connection.prompt_cache_header.clone(),
+        prompt_cache_policy,
+        reasoning_codec,
+        endpoint_path: target
+            .endpoint_path
+            .clone()
+            .or_else(|| connection.default_endpoint_path.clone()),
+        context_window: metadata.context_window,
+        output_limit,
+        token_counter: target
+            .token_counter
+            .or_else(|| live.and_then(|model| model.token_counter))
+            .or(connection.default_token_counter),
+        // A hand-pinned catalog price is a deliberate override. Otherwise a
+        // fresh provider-published billed price wins, then current models.dev
+        // metadata, with the bundled value retained only as the offline
+        // fallback. This makes `/refresh` update prices without sacrificing a
+        // usable catalog when every remote source is unavailable.
+        pricing: metadata.pricing,
+        pricing_schedule: metadata.pricing_schedule,
+        reasoning_options: metadata.reasoning_options,
+        parameter_preview,
+        features: metadata.features,
+        recommended: target.recommended,
+        recommended_effort: recommended_effort(target, live),
+        discouraged_efforts: target.discouraged_efforts.clone(),
+        roles: target.roles.clone(),
+        source,
+        unverified,
+        metadata_sources: metadata.sources,
+        catalog_drift,
+    }
+}
+fn recommended_effort(
+    target: &TargetSpec,
+    live: Option<&AvailableModel>,
+) -> Option<ReasoningSelection> {
+    if target.pins(ModelMetadataField::Reasoning) {
+        target
+            .recommended_effort
+            .or_else(|| live.and_then(|model| model.recommended_reasoning))
+    } else {
+        live.and_then(|model| model.recommended_reasoning)
+            .or(target.recommended_effort)
+    }
+}
+struct TargetMetadata {
+    display_name: Option<Box<str>>,
+    context_window: Option<u32>,
+    output_limit: Option<u32>,
+    pricing: Option<ModelPricing>,
+    pricing_schedule: Option<ModelPricingSchedule>,
+    reasoning_options: Vec<ReasoningOption>,
+    features: Vec<ModelFeature>,
+    sources: ResolvedModelMetadataSources,
+}
+fn target_metadata(
+    connection: &ConnectionSpec,
+    target: &TargetSpec,
+    models_dev: Option<&ModelsDevModel>,
+    live: Option<&AvailableModel>,
+) -> TargetMetadata {
+    let transport = target.transport.unwrap_or(connection.transport);
+    let (mut output_limit, mut output_limit_source) = choose_refreshed_metadata(
+        target.pins(ModelMetadataField::OutputLimit),
+        target.output_limit,
+        live.and_then(|model| model.output_limit),
+        models_dev.and_then(|model| model.output_limit),
+    );
+    if output_limit.is_none() {
+        output_limit = target.max_tokens;
+        output_limit_source = target.max_tokens.map(|_| ModelMetadataSource::Catalog);
+    }
     let (features, features_source) = resolve_features(target, models_dev, live);
     let features = features.unwrap_or_default();
     let (reasoning_options, reasoning_source) =
@@ -1651,54 +1729,15 @@ fn resolve_target(
         live.and_then(|model| model.display_name.clone()),
         models_dev.map(|model| model.display_name.clone()),
     );
-    let catalog_drift = models_dev
-        .map(|model| models_dev_drift_lines(target, model))
-        .unwrap_or_default();
-
-    ResolvedModel {
-        connection_id: connection.id.clone(),
-        model_id: target.model.clone(),
-        remote_model_id,
-        default_base_url: connection.default_base_url.clone(),
-        display_name: display_name.unwrap_or_else(|| target.model.model().into()),
-        transport,
-        prompt_cache_header: connection.prompt_cache_header.clone(),
-        prompt_cache_policy,
-        reasoning_codec,
-        endpoint_path: target
-            .endpoint_path
-            .clone()
-            .or_else(|| connection.default_endpoint_path.clone()),
+    TargetMetadata {
+        display_name,
         context_window,
         output_limit,
-        token_counter: target
-            .token_counter
-            .or_else(|| live.and_then(|model| model.token_counter))
-            .or(connection.default_token_counter),
-        // A hand-pinned catalog price is a deliberate override. Otherwise a
-        // fresh provider-published billed price wins, then current models.dev
-        // metadata, with the bundled value retained only as the offline
-        // fallback. This makes `/refresh` update prices without sacrificing a
-        // usable catalog when every remote source is unavailable.
         pricing,
         pricing_schedule,
         reasoning_options,
-        parameter_preview,
         features,
-        recommended: target.recommended,
-        recommended_effort: if target.pins(ModelMetadataField::Reasoning) {
-            target
-                .recommended_effort
-                .or_else(|| live.and_then(|model| model.recommended_reasoning))
-        } else {
-            live.and_then(|model| model.recommended_reasoning)
-                .or(target.recommended_effort)
-        },
-        discouraged_efforts: target.discouraged_efforts.clone(),
-        roles: target.roles.clone(),
-        source,
-        unverified,
-        metadata_sources: ResolvedModelMetadataSources {
+        sources: ResolvedModelMetadataSources {
             display_name: display_name_source,
             context_window: context_window_source,
             output_limit: output_limit_source,
@@ -1706,7 +1745,6 @@ fn resolve_target(
             features: features_source,
             reasoning: reasoning_source,
         },
-        catalog_drift,
     }
 }
 

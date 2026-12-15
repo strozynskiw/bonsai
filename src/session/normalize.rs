@@ -42,13 +42,14 @@ impl ProviderSession {
 }
 
 impl SessionStore {
-    fn ensure_provider_for_connection(&mut self, provider_id: &str, connection: &ConnectionSpec) {
-        if !self.providers.contains_key(provider_id) {
-            self.providers.insert(
-                ConnectionId::fallback(provider_id),
-                default_session_for_connection(connection),
-            );
-        }
+    fn ensure_provider_for_connection(
+        &mut self,
+        provider_id: &str,
+        connection: &ConnectionSpec,
+    ) -> &mut ProviderSession {
+        self.providers
+            .entry(ConnectionId::fallback(provider_id))
+            .or_insert_with(|| default_session_for_connection(connection))
     }
 
     pub(super) fn apply_env_overrides_with_catalog(&mut self, catalog: Option<&ModelCatalog>) {
@@ -68,8 +69,7 @@ impl SessionStore {
         if let Some(catalog) = catalog {
             for connection in catalog.connections() {
                 let provider_id = connection.id.as_str();
-                self.ensure_provider_for_connection(provider_id, connection);
-                let session = self.providers.get_mut(provider_id).unwrap();
+                let session = self.ensure_provider_for_connection(provider_id, connection);
                 apply_connection_env_overrides(session, connection, &mut value_for);
             }
             return;
@@ -78,8 +78,7 @@ impl SessionStore {
         // Driven by provider metadata: each provider declares its env-var names,
         // so adding a provider needs no edit here. Codex carries no API-key var.
         for meta in crate::provider::all_metadata() {
-            self.ensure_provider(&meta.id);
-            let session = self.providers.get_mut(meta.id.as_ref()).unwrap();
+            let session = self.ensure_provider(&meta.id);
             if let Some(var) = meta.env_var_api_key.as_deref()
                 && let Some(value) = value_for(var)
                 && !value.is_empty()
@@ -131,9 +130,9 @@ impl SessionStore {
                     session.model = default_model.to_string();
                 }
                 normalize_reasoning_for_connection(session, catalog, &connection_id);
-            } else if let Some((default_base_url, default_model)) = defaults_for(id.as_str()) {
-                let metadata = crate::provider::metadata_for(id.as_str())
-                    .expect("defaults_for returned metadata-backed provider");
+            } else if let Some(metadata) = crate::provider::metadata_for(id.as_str()) {
+                let default_base_url = metadata.default_base_url.as_ref();
+                let default_model = metadata.default_model.as_ref();
                 if session.base_url.trim().is_empty() {
                     session.base_url = default_base_url.to_string();
                 } else {

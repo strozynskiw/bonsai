@@ -2354,16 +2354,16 @@ mod tests {
                 TEST_B_METADATA.default_model.to_string(),
             ),
         );
-        SessionStore::from_persistent_parts(
-            "provider-a".to_string(),
-            None,
-            None,
+        SessionStore::from_persistent_parts(crate::session::PersistedSession {
+            current_provider: "provider-a".to_string(),
+            active_connection_id: None,
+            active_model_id: None,
             providers,
-            Default::default(),
-            Default::default(),
-            String::new(),
-            Default::default(),
-        )
+            model_roles: Default::default(),
+            model_shortcuts: Default::default(),
+            theme: String::new(),
+            mode_models: Default::default(),
+        })
     }
 
     fn scenario_factory(

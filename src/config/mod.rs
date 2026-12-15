@@ -322,7 +322,7 @@ fn parse_config_file(
     }
 
     // Legacy collision: `~/.bonsai/config.toml` was historically
-    // api_key/model/base_url (`src/session/persistence.rs`). A file with
+    // api_key/model/base_url (`src/session/provider_store.rs`). A file with
     // those keys and no `schema_version` predates this schema entirely —
     // treat the layer as empty rather than mis-parsing it; session auth
     // import is a separate path and keeps working unchanged.

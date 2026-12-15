@@ -164,7 +164,7 @@ async fn authorize_provider_with_input_as_current_with_saver<S>(
     input: AuthInput,
     session_store: &mut SessionStore,
     catalog: Option<&ModelCatalog>,
-    mut save: S,
+    save: S,
 ) -> anyhow::Result<ProviderAuthMutationOutcome>
 where
     S: SessionStoreSaver,
@@ -186,7 +186,53 @@ where
         AuthInput::OpenAiCompatible { context_window, .. } => Some(*context_window),
         _ => None,
     };
-    let requested_credential_source = match &input {
+    let requested_credential_source = credential_source_for(&input, factory.as_ref());
+    let outcome = factory.authorize(input).await?;
+    let mut mutation = commit_authorization(
+        factory.as_ref(),
+        session_store,
+        outcome,
+        requested_credential_source,
+        endpoint_context_window_override,
+        save,
+    )
+    .await?;
+    let session = session_store.session(id);
+    tracing::info!(
+        provider = %id,
+        session_file = %session_file,
+        has_api_key = !session.api_key.trim().is_empty(),
+        has_account_id = !session.account_id.trim().is_empty(),
+        current_model = %session.model,
+        "saved provider authorization before model catalog refresh"
+    );
+
+    if let (Some(catalog), Some(connection_id)) = (catalog, live_cache_connection_id) {
+        refresh_authorized_models(
+            factory.as_ref(),
+            session,
+            catalog,
+            &connection_id,
+            &mut mutation,
+        )
+        .await;
+    }
+
+    let model = &session.model;
+    tracing::info!(
+        provider = %id,
+        model = %model,
+        session_file = %session_file,
+        provider_state = %session_store.provider_state_summary(),
+        "authorized provider"
+    );
+    Ok(mutation)
+}
+fn credential_source_for(
+    input: &AuthInput,
+    factory: &dyn crate::provider::ProviderFactory,
+) -> CredentialSource {
+    match input {
         AuthInput::FromEnv => factory
             .metadata()
             .env_var_api_key
@@ -199,8 +245,17 @@ where
             credential_persistence: persistence,
             ..
         } => persistence.source(),
-    };
-    let outcome = factory.authorize(input).await?;
+    }
+}
+async fn commit_authorization(
+    factory: &dyn crate::provider::ProviderFactory,
+    session_store: &mut SessionStore,
+    outcome: crate::provider::AuthorizeOutcome,
+    requested_credential_source: CredentialSource,
+    endpoint_context_window_override: Option<Option<u32>>,
+    mut save: impl SessionStoreSaver,
+) -> anyhow::Result<ProviderAuthMutationOutcome> {
+    let id = factory.metadata().id.as_ref();
     let requested_credential_source = if outcome.api_key.trim().is_empty() {
         CredentialSource::None
     } else {
@@ -261,16 +316,6 @@ where
         return Err(save_error);
     }
     *session_store = staged_session_store;
-    let session = session_store.session(id);
-    tracing::info!(
-        provider = %id,
-        session_file = %session_file,
-        has_api_key = !session.api_key.trim().is_empty(),
-        has_account_id = !session.account_id.trim().is_empty(),
-        current_model = %session.model,
-        "saved provider authorization before model catalog refresh"
-    );
-
     let mut mutation =
         ProviderAuthMutationOutcome::committed(ProviderAuthorizationState::Authorized);
     mutation.warnings.extend(
@@ -278,52 +323,49 @@ where
             .into_iter()
             .map(|detail| ProviderAuthMutationWarning::CredentialStorageFallback { detail }),
     );
-    if let (Some(catalog), Some(connection_id)) = (catalog, live_cache_connection_id) {
-        let model_session = session_store.session(id).clone();
-        match factory.list_available_models(&model_session).await {
-            Ok(availability) if !availability.models.is_empty() => {
-                let availability = availability
-                    .with_fallback_context_window(session_store.session(id).context_window);
-                if let Err(err) = catalog.write_live_availability(&connection_id, availability) {
-                    tracing::warn!(
-                        provider = %id,
-                        error = %err,
-                        "failed to persist provider model availability after authorization; using catalog fallback"
-                    );
-                    mutation
-                        .warnings
-                        .push(ProviderAuthMutationWarning::LiveModelCache {
-                            operation: "refreshed",
-                            detail: format!("{err:#}"),
-                        });
-                }
+    Ok(mutation)
+}
+async fn refresh_authorized_models(
+    factory: &dyn crate::provider::ProviderFactory,
+    model_session: &crate::session::ProviderSession,
+    catalog: &ModelCatalog,
+    connection_id: &ConnectionId,
+    mutation: &mut ProviderAuthMutationOutcome,
+) {
+    let id = factory.metadata().id.as_ref();
+    match factory.list_available_models(model_session).await {
+        Ok(availability) if !availability.models.is_empty() => {
+            let availability =
+                availability.with_fallback_context_window(model_session.context_window);
+            if let Err(err) = catalog.write_live_availability(connection_id, availability) {
+                tracing::warn!(
+                    provider = %id,
+                    error = %err,
+                    "failed to persist provider model availability after authorization; using catalog fallback"
+                );
+                mutation
+                    .warnings
+                    .push(ProviderAuthMutationWarning::LiveModelCache {
+                        operation: "refreshed",
+                        detail: format!("{err:#}"),
+                    });
             }
-            outcome => {
-                if let Err(err) = &outcome {
-                    tracing::warn!(
-                        provider = %id,
-                        error = %err,
-                        "failed to refresh provider model availability after authorization; using catalog fallback"
-                    );
-                } else {
-                    tracing::warn!(
-                        provider = %id,
-                        "provider model availability refresh after authorization returned no models; using catalog fallback"
-                    );
-                }
+        }
+        outcome => {
+            if let Err(err) = &outcome {
+                tracing::warn!(
+                    provider = %id,
+                    error = %err,
+                    "failed to refresh provider model availability after authorization; using catalog fallback"
+                );
+            } else {
+                tracing::warn!(
+                    provider = %id,
+                    "provider model availability refresh after authorization returned no models; using catalog fallback"
+                );
             }
         }
     }
-
-    let model = session_store.session(id).model.clone();
-    tracing::info!(
-        provider = %id,
-        model = %model,
-        session_file = %session_file,
-        provider_state = %session_store.provider_state_summary(),
-        "authorized provider"
-    );
-    Ok(mutation)
 }
 
 pub(crate) async fn unauthorize_provider(

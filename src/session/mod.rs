@@ -11,7 +11,8 @@ use crate::provider::ReasoningSelection;
 
 mod credentials;
 mod normalize;
-mod persistence;
+mod provider_store;
+pub(crate) use provider_store::PersistedSession;
 
 pub(crate) use credentials::CredentialStore;
 pub use credentials::{CredentialPersistence, CredentialSource};
@@ -389,11 +390,11 @@ impl SessionStore {
             .join(";")
     }
 
-    pub fn ensure_provider(&mut self, id: &str) {
-        if !self.providers.contains_key(id) {
-            self.providers
-                .insert(ConnectionId::fallback(id), default_session_for(id));
-        }
+    /// Returns the existing provider session, or inserts its default state.
+    pub fn ensure_provider(&mut self, id: &str) -> &mut ProviderSession {
+        self.providers
+            .entry(ConnectionId::fallback(id))
+            .or_insert_with(|| default_session_for(id))
     }
 
     fn sync_active_target_from_current_session(&mut self) {

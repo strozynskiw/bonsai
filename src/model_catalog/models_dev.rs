@@ -816,37 +816,19 @@ pub(crate) fn parse_models_dev_catalog(
             continue;
         };
         for (model_key, raw_value) in models {
-            let raw_model: RawModelsDevModel = match serde_json::from_value(raw_value.clone()) {
-                Ok(raw_model) => raw_model,
-                Err(err) => {
-                    skipped += 1;
-                    tracing::debug!(
-                        provider = %provider_id,
-                        model = %model_key,
-                        error = %err,
-                        "skipping malformed Models.dev model row"
-                    );
-                    continue;
-                }
-            };
-            match raw_model.into_model(source_name, &provider_id) {
-                Ok(model) => {
-                    if matches!(
-                        (model.context_window, model.output_limit),
-                        (Some(context), Some(output)) if output > context
-                    ) {
-                        inverted_limit_count = inverted_limit_count.saturating_add(1);
-                        if inverted_limit_examples.len() < 3 {
-                            inverted_limit_examples.push(model.id.to_string());
-                        }
+            if let Some(model) = parse_model_row(source_name, &provider_id, model_key, raw_value)? {
+                if matches!(
+                    (model.context_window, model.output_limit),
+                    (Some(context), Some(output)) if output > context
+                ) {
+                    inverted_limit_count = inverted_limit_count.saturating_add(1);
+                    if inverted_limit_examples.len() < 3 {
+                        inverted_limit_examples.push(model.id.to_string());
                     }
-                    parsed.push((provider_id.clone(), model));
                 }
-                Err(err @ CatalogError::InvalidModelsDevModelId { .. }) => {
-                    skipped += 1;
-                    tracing::debug!(error = %err, "skipping invalid Models.dev model row");
-                }
-                Err(err) => return Err(err),
+                parsed.push((provider_id.clone(), model));
+            } else {
+                skipped += 1;
             }
         }
     }
@@ -881,6 +863,33 @@ pub(crate) fn parse_models_dev_catalog(
         );
     }
     Ok(catalog)
+}
+fn parse_model_row(
+    source_name: &str,
+    provider_id: &str,
+    model_key: &str,
+    raw_value: &serde_json::Value,
+) -> Result<Option<ModelsDevModel>, CatalogError> {
+    let raw_model: RawModelsDevModel = match serde_json::from_value(raw_value.clone()) {
+        Ok(raw_model) => raw_model,
+        Err(err) => {
+            tracing::debug!(
+                provider = %provider_id,
+                model = %model_key,
+                error = %err,
+                "skipping malformed Models.dev model row"
+            );
+            return Ok(None);
+        }
+    };
+    match raw_model.into_model(source_name, provider_id) {
+        Ok(model) => Ok(Some(model)),
+        Err(err @ CatalogError::InvalidModelsDevModelId { .. }) => {
+            tracing::debug!(error = %err, "skipping invalid Models.dev model row");
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn models_dev_model_id(

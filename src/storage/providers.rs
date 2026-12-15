@@ -214,6 +214,23 @@ impl Storage {
         let mode_models = parse_mode_models(self.preference("mode_models_json").await?)?;
         let theme = self.preference("theme").await?.unwrap_or_default();
 
+        let providers = self.load_provider_sessions().await?;
+        Ok(Some(SessionStore::from_persistent_parts(
+            crate::session::PersistedSession {
+                current_provider,
+                active_connection_id,
+                active_model_id,
+                providers,
+                model_roles: Default::default(),
+                model_shortcuts,
+                theme,
+                mode_models,
+            },
+        )))
+    }
+    async fn load_provider_sessions(
+        &self,
+    ) -> Result<HashMap<crate::model_catalog::ConnectionId, ProviderSession>> {
         let rows = sqlx::query(
             r#"
             SELECT
@@ -270,16 +287,7 @@ impl Storage {
             );
         }
 
-        Ok(Some(SessionStore::from_persistent_parts(
-            current_provider,
-            active_connection_id,
-            active_model_id,
-            providers,
-            Default::default(),
-            model_shortcuts,
-            theme,
-            mode_models,
-        )))
+        Ok(providers)
     }
 
     pub async fn save_session_store_with_auth_policy(
@@ -324,15 +332,40 @@ impl Storage {
         upsert_preference(&mut tx, "theme", &store.theme).await?;
 
         for (provider_id, session) in &store.providers {
-            let reasoning_json = serde_json::to_string(&session.reasoning)
-                .context("Failed to serialize provider reasoning")?;
-            let model_reasoning_json = serde_json::to_string(&session.model_reasoning)
-                .context("Failed to serialize provider model reasoning")?;
-            let authorized_at_ms = session.authorized_at.and_then(system_time_to_ms);
-            let context_window = session.context_window.map(i64::from);
+            Self::save_provider_session(&mut tx, provider_id.as_str(), session).await?;
+        }
 
-            sqlx::query(
-                r#"
+        if matches!(auth_policy, SaveAuthPolicy::AllowClear) {
+            Self::remove_absent_providers(&mut tx, &store).await?;
+        }
+
+        tx.commit()
+            .await
+            .context("Failed to commit session store save")?;
+
+        tracing::info!(
+            db_path = %self.db_path().display(),
+            current_provider = %store.current_provider,
+            providers = store.providers.len(),
+            provider_state = %store.provider_state_summary(),
+            "session store saved to SQLite"
+        );
+        Ok(())
+    }
+    async fn save_provider_session(
+        tx: &mut Transaction<'_, Sqlite>,
+        provider_id: &str,
+        session: &ProviderSession,
+    ) -> Result<()> {
+        let reasoning_json = serde_json::to_string(&session.reasoning)
+            .context("Failed to serialize provider reasoning")?;
+        let model_reasoning_json = serde_json::to_string(&session.model_reasoning)
+            .context("Failed to serialize provider model reasoning")?;
+        let authorized_at_ms = session.authorized_at.and_then(system_time_to_ms);
+        let context_window = session.context_window.map(i64::from);
+
+        sqlx::query(
+            r#"
                 INSERT INTO provider_settings (
                   provider_id, base_url, model, reasoning_json, model_reasoning_json,
                   account_id, is_fedramp_account, authorized_at_ms, context_window
@@ -348,26 +381,26 @@ impl Storage {
                   authorized_at_ms = excluded.authorized_at_ms,
                   context_window = excluded.context_window
                 "#,
-            )
-            .bind(provider_id.as_str())
-            .bind(&session.base_url)
-            .bind(&session.model)
-            .bind(reasoning_json)
-            .bind(model_reasoning_json)
-            .bind(&session.account_id)
-            .bind(if session.is_fedramp_account {
-                1_i64
-            } else {
-                0_i64
-            })
-            .bind(authorized_at_ms)
-            .bind(context_window)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("Failed to save provider settings for {provider_id}"))?;
+        )
+        .bind(provider_id)
+        .bind(&session.base_url)
+        .bind(&session.model)
+        .bind(reasoning_json)
+        .bind(model_reasoning_json)
+        .bind(&session.account_id)
+        .bind(if session.is_fedramp_account {
+            1_i64
+        } else {
+            0_i64
+        })
+        .bind(authorized_at_ms)
+        .bind(context_window)
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("Failed to save provider settings for {provider_id}"))?;
 
-            sqlx::query(
-                r#"
+        sqlx::query(
+            r#"
                 INSERT INTO provider_credentials (
                   provider_id, source, reference
                 )
@@ -376,65 +409,55 @@ impl Storage {
                   source = excluded.source,
                   reference = excluded.reference
                 "#,
-            )
-            .bind(provider_id.as_str())
-            .bind(session.credential_source.as_db_str())
-            .bind(session.credential_source.reference())
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("Failed to save provider credentials for {provider_id}"))?;
-        }
-
-        if matches!(auth_policy, SaveAuthPolicy::AllowClear) {
-            // PreserveExisting is intentionally additive: it may be saving a
-            // catalog-normalized view that omitted an unavailable provider.
-            // Explicit auth-clearing/removal saves, however, make the supplied
-            // store authoritative and must delete rows that disappeared from
-            // it in this same transaction.
-            let persisted_provider_ids: Vec<String> = sqlx::query_scalar(
-                r#"
+        )
+        .bind(provider_id)
+        .bind(session.credential_source.as_db_str())
+        .bind(session.credential_source.reference())
+        .execute(&mut **tx)
+        .await
+        .with_context(|| format!("Failed to save provider credentials for {provider_id}"))?;
+        Ok(())
+    }
+    async fn remove_absent_providers(
+        tx: &mut Transaction<'_, Sqlite>,
+        store: &SessionStore,
+    ) -> Result<()> {
+        // PreserveExisting is intentionally additive: it may be saving a
+        // catalog-normalized view that omitted an unavailable provider.
+        // Explicit auth-clearing/removal saves, however, make the supplied
+        // store authoritative and must delete rows that disappeared from
+        // it in this same transaction.
+        let persisted_provider_ids: Vec<String> = sqlx::query_scalar(
+            r#"
                 SELECT provider_id FROM provider_settings
                 UNION
                 SELECT provider_id FROM provider_credentials
                 "#,
-            )
-            .fetch_all(&mut *tx)
-            .await
-            .context("Failed to list persisted providers before authoritative save")?;
-            for provider_id in persisted_provider_ids {
-                if store.providers.contains_key(provider_id.as_str()) {
-                    continue;
-                }
-                // provider_credentials cascades from provider_settings, but an
-                // explicit delete keeps this robust to legacy/orphaned rows.
-                sqlx::query("DELETE FROM provider_credentials WHERE provider_id = ?")
-                    .bind(&provider_id)
-                    .execute(&mut *tx)
-                    .await
-                    .with_context(|| {
-                        format!("Failed to delete removed provider credential {provider_id}")
-                    })?;
-                sqlx::query("DELETE FROM provider_settings WHERE provider_id = ?")
-                    .bind(&provider_id)
-                    .execute(&mut *tx)
-                    .await
-                    .with_context(|| {
-                        format!("Failed to delete removed provider settings {provider_id}")
-                    })?;
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .context("Failed to list persisted providers before authoritative save")?;
+        for provider_id in persisted_provider_ids {
+            if store.providers.contains_key(provider_id.as_str()) {
+                continue;
             }
+            // provider_credentials cascades from provider_settings, but an
+            // explicit delete keeps this robust to legacy/orphaned rows.
+            sqlx::query("DELETE FROM provider_credentials WHERE provider_id = ?")
+                .bind(&provider_id)
+                .execute(&mut **tx)
+                .await
+                .with_context(|| {
+                    format!("Failed to delete removed provider credential {provider_id}")
+                })?;
+            sqlx::query("DELETE FROM provider_settings WHERE provider_id = ?")
+                .bind(&provider_id)
+                .execute(&mut **tx)
+                .await
+                .with_context(|| {
+                    format!("Failed to delete removed provider settings {provider_id}")
+                })?;
         }
-
-        tx.commit()
-            .await
-            .context("Failed to commit session store save")?;
-
-        tracing::info!(
-            db_path = %self.db_path().display(),
-            current_provider = %store.current_provider,
-            providers = store.providers.len(),
-            provider_state = %store.provider_state_summary(),
-            "session store saved to SQLite"
-        );
         Ok(())
     }
 

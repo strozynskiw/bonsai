@@ -16,6 +16,7 @@ use crate::session::ProviderSession;
 
 pub struct ProviderRegistry {
     factories: Vec<Arc<dyn ProviderFactory>>,
+    default: Arc<dyn ProviderFactory>,
 }
 
 impl fmt::Debug for ProviderRegistry {
@@ -28,7 +29,16 @@ impl fmt::Debug for ProviderRegistry {
 
 impl ProviderRegistry {
     pub fn new(factories: Vec<Arc<dyn ProviderFactory>>) -> Self {
-        Self { factories }
+        let default = factories
+            .iter()
+            .find(|factory| {
+                factory
+                    .metadata()
+                    .is_known_id(crate::session::DEFAULT_PROVIDER_ID)
+            })
+            .cloned()
+            .unwrap_or_else(|| Arc::new(OpenCodeFactory));
+        Self { factories, default }
     }
 
     pub fn default_registry() -> Self {
@@ -68,6 +78,12 @@ impl ProviderRegistry {
             })
             .collect();
         Self::new(factories)
+    }
+
+    /// The registered default, or the built-in default when a custom registry omits it.
+    /// Construction guarantees this factory exists, including for an empty registry.
+    pub(crate) fn default_factory(&self) -> &dyn ProviderFactory {
+        self.default.as_ref()
     }
 
     pub fn all(&self) -> &[Arc<dyn ProviderFactory>] {
@@ -327,6 +343,16 @@ fn auth_requirement_for_connection_auth(auth: &ConnectionAuth) -> AuthRequiremen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registered_default_factory_is_preserved() {
+        let catalog = ModelCatalog::load_builtin().unwrap();
+        let registry = ProviderRegistry::from_catalog(&catalog);
+        let registered = registry
+            .lookup(crate::session::DEFAULT_PROVIDER_ID)
+            .unwrap();
+        assert!(std::ptr::eq(registered, registry.default_factory()));
+    }
 
     #[test]
     fn default_registry_contains_all_builtins() {

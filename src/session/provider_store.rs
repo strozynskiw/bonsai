@@ -76,6 +76,25 @@ impl ProviderSession {
     }
 }
 
+/// Durable provider and model selections before migration and secret resolution.
+#[derive(Debug)]
+pub(crate) struct PersistedSession {
+    pub(crate) current_provider: String,
+    pub(crate) active_connection_id: Option<ConnectionId>,
+    pub(crate) active_model_id: Option<ModelId>,
+    pub(crate) providers: HashMap<ConnectionId, ProviderSession>,
+    pub(crate) model_roles: std::collections::BTreeMap<
+        crate::model_role::LegacyModelRole,
+        crate::model_role::ModelShortcutBinding,
+    >,
+    pub(crate) model_shortcuts: std::collections::BTreeMap<
+        crate::model_role::ModelShortcutKey,
+        crate::model_role::ModelShortcutBinding,
+    >,
+    pub(crate) theme: String,
+    pub(crate) mode_models: std::collections::BTreeMap<String, String>,
+}
+
 impl SessionStore {
     #[cfg(test)]
     pub async fn load_with_storage(storage: &crate::storage::Storage) -> Result<Self> {
@@ -371,27 +390,17 @@ impl SessionStore {
         store
     }
 
-    /// Mirrors the persisted column set one-to-one, hence the argument count.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "constructor that maps one-to-one onto the persisted fields; a parameter struct would only restate them"
-    )]
-    pub(crate) fn from_persistent_parts(
-        current_provider: String,
-        active_connection_id: Option<ConnectionId>,
-        active_model_id: Option<ModelId>,
-        providers: HashMap<ConnectionId, ProviderSession>,
-        model_roles: std::collections::BTreeMap<
-            crate::model_role::LegacyModelRole,
-            crate::model_role::ModelShortcutBinding,
-        >,
-        model_shortcuts: std::collections::BTreeMap<
-            crate::model_role::ModelShortcutKey,
-            crate::model_role::ModelShortcutBinding,
-        >,
-        theme: String,
-        mode_models: std::collections::BTreeMap<String, String>,
-    ) -> Self {
+    pub(crate) fn from_persistent_parts(parts: PersistedSession) -> Self {
+        let PersistedSession {
+            current_provider,
+            active_connection_id,
+            active_model_id,
+            providers,
+            model_roles,
+            model_shortcuts,
+            theme,
+            mode_models,
+        } = parts;
         let mut store = Self {
             current_provider,
             active_connection_id,
@@ -900,16 +909,16 @@ mod tests {
         let catalog = custom_openai_catalog();
         let mut providers = HashMap::new();
         providers.insert("local-openai".parse().unwrap(), ProviderSession::default());
-        let store = SessionStore::from_persistent_parts(
-            "local-openai".to_string(),
-            None,
-            None,
+        let store = SessionStore::from_persistent_parts(crate::session::PersistedSession {
+            current_provider: "local-openai".to_string(),
+            active_connection_id: None,
+            active_model_id: None,
             providers,
-            Default::default(),
-            Default::default(),
-            String::new(),
-            Default::default(),
-        );
+            model_roles: Default::default(),
+            model_shortcuts: Default::default(),
+            theme: String::new(),
+            mode_models: Default::default(),
+        });
         storage
             .save_session_store_with_auth_policy(&store, SaveAuthPolicy::PreserveExisting)
             .await

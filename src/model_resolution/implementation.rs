@@ -51,11 +51,9 @@ pub(crate) fn build_provider(
     catalog: Option<&ModelCatalog>,
 ) -> Box<dyn Provider> {
     let id = session_store.current_kind_id();
-    let factory = registry.get(id).unwrap_or_else(|| {
-        registry
-            .get(crate::session::DEFAULT_PROVIDER_ID)
-            .expect("default provider must exist")
-    });
+    let factory = registry
+        .lookup(id)
+        .unwrap_or_else(|| registry.default_factory());
     let session = session_store.session(id);
     let target = run_target_for_current_model_with_catalog(registry, session_store, catalog);
     factory.build_target(session, &target)
@@ -71,11 +69,9 @@ fn build_capped_provider(
     catalog: Option<&ModelCatalog>,
 ) -> Box<dyn Provider> {
     let id = session_store.current_kind_id();
-    let factory = registry.get(id).unwrap_or_else(|| {
-        registry
-            .get(crate::session::DEFAULT_PROVIDER_ID)
-            .expect("default provider must exist")
-    });
+    let factory = registry
+        .lookup(id)
+        .unwrap_or_else(|| registry.default_factory());
     let session = session_store.session(id);
     let target = run_target_for_current_model_with_catalog_and_reasoning_cap(
         registry,
@@ -203,61 +199,61 @@ pub(crate) fn subagent_provider_factory(
                     frontmatter
                 };
                 let session_store = session_store.lock().await;
-                let resolved_primary = persisted.primary.as_ref().and_then(|assignment| {
-                    try_run_config_for_override(
-                        &registry,
-                        &session_store,
-                        catalog.as_deref(),
-                        assignment,
-                    )
-                });
-                let resolved_backup = persisted.backup.as_ref().and_then(|assignment| {
-                    try_run_config_for_override(
-                        &registry,
-                        &session_store,
-                        catalog.as_deref(),
-                        assignment,
-                    )
-                });
-                // An unavailable persisted primary promotes the backup before
-                // inheritance.
-                let inherited_parent = resolved_primary.is_none() && resolved_backup.is_none();
-                let (primary, backup) = match (resolved_primary, resolved_backup) {
-                    (Some(primary), backup) => (primary, backup),
-                    (None, Some(backup)) => (backup, None),
-                    (None, None) => (
-                        parent_run_config(
-                            &registry,
-                            &session_store,
-                            catalog.as_deref(),
-                            persisted.primary.is_none() && is_internal_lane(&agent),
-                        ),
-                        None,
-                    ),
-                };
-                // Runtime failover bottoms out at the parent's current model: if a
-                // subagent's assigned primary AND backup both fail mid-run, it
-                // inherits the parent instead of dying. Skipped when the chain
-                // already resolved to the inherited parent above, so the terminal
-                // model is never chained to a duplicate of itself.
-                let backup = if inherited_parent {
-                    backup
-                } else {
-                    let parent = parent_run_config(
-                        &registry,
-                        &session_store,
-                        catalog.as_deref(),
-                        is_internal_lane(&agent),
-                    );
-                    Some(match backup {
-                        Some(existing) => existing.with_backup(Some(parent)),
-                        None => parent,
-                    })
-                };
-                primary.with_backup(backup)
+                resolve_subagent_chain(
+                    &registry,
+                    &session_store,
+                    catalog.as_deref(),
+                    &agent,
+                    &persisted,
+                )
             })
         },
     )
+}
+fn resolve_subagent_chain(
+    registry: &ProviderRegistry,
+    session_store: &SessionStore,
+    catalog: Option<&ModelCatalog>,
+    agent: &str,
+    persisted: &crate::subagent::SubagentModelChain,
+) -> SubagentProviderConfig {
+    let resolved_primary = persisted.primary.as_ref().and_then(|assignment| {
+        try_run_config_for_override(registry, session_store, catalog, assignment)
+    });
+    let resolved_backup = persisted.backup.as_ref().and_then(|assignment| {
+        try_run_config_for_override(registry, session_store, catalog, assignment)
+    });
+    // An unavailable persisted primary promotes the backup before
+    // inheritance.
+    let inherited_parent = resolved_primary.is_none() && resolved_backup.is_none();
+    let (primary, backup) = match (resolved_primary, resolved_backup) {
+        (Some(primary), backup) => (primary, backup),
+        (None, Some(backup)) => (backup, None),
+        (None, None) => (
+            parent_run_config(
+                registry,
+                session_store,
+                catalog,
+                persisted.primary.is_none() && is_internal_lane(agent),
+            ),
+            None,
+        ),
+    };
+    // Runtime failover bottoms out at the parent's current model: if a
+    // subagent's assigned primary AND backup both fail mid-run, it
+    // inherits the parent instead of dying. Skipped when the chain
+    // already resolved to the inherited parent above, so the terminal
+    // model is never chained to a duplicate of itself.
+    let backup = if inherited_parent {
+        backup
+    } else {
+        let parent = parent_run_config(registry, session_store, catalog, is_internal_lane(agent));
+        Some(match backup {
+            Some(existing) => existing.with_backup(Some(parent)),
+            None => parent,
+        })
+    };
+    primary.with_backup(backup)
 }
 
 /// Build the provider + context budget + estimator for a subagent run.
@@ -409,18 +405,18 @@ fn run_config_for_selected_model(
         .or_else(|| {
             resolved_model_for_provider_model(catalog, selection.provider_id, selection.model)
         });
-    if let Some(resolved) = resolved {
-        let reasoning = normalize_reasoning_for_provider_model(
-            catalog,
-            selection.provider_id,
-            selection.model,
-            metadata,
-            selection.reasoning,
-        );
-        session.reasoning = reasoning;
-        session
-            .model_reasoning
-            .insert(selection.model.to_string(), reasoning);
+    let reasoning = normalize_reasoning_for_provider_model(
+        catalog,
+        selection.provider_id,
+        selection.model,
+        metadata,
+        selection.reasoning,
+    );
+    session.reasoning = reasoning;
+    session
+        .model_reasoning
+        .insert(selection.model.to_string(), reasoning);
+    let (provider, context_budget_tokens, prompt_estimator) = if let Some(resolved) = resolved {
         let base_url = runtime_base_url(
             session.base_url.as_str(),
             &metadata.default_base_url,
@@ -440,37 +436,24 @@ fn run_config_for_selected_model(
             .or(session.context_window)
             .unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS) as usize;
         let prompt_estimator = PromptEstimator::from_resolved_model(metadata, &session, &resolved);
-        return Some(
-            SubagentProviderConfig::new(
-                provider,
-                context_budget_tokens,
-                prompt_estimator,
-                crate::subagent::provider_model_label(selection.provider_id, selection.model),
-            )
-            .with_active_model_identity(selection.provider_id, selection.model),
+        (provider, context_budget_tokens, prompt_estimator)
+    } else {
+        let mut target = crate::provider::fallback_run_target(metadata, &session);
+        apply_live_run_target_metadata(
+            catalog,
+            selection.provider_id,
+            selection.model,
+            &mut target,
         );
-    }
-
-    let reasoning = normalize_reasoning_for_provider_model(
-        catalog,
-        selection.provider_id,
-        selection.model,
-        metadata,
-        selection.reasoning,
-    );
-    session.reasoning = reasoning;
-    session
-        .model_reasoning
-        .insert(selection.model.to_string(), reasoning);
-    let mut target = crate::provider::fallback_run_target(metadata, &session);
-    apply_live_run_target_metadata(catalog, selection.provider_id, selection.model, &mut target);
-    let provider = factory.build_target(&session, &target);
-    let context_budget_tokens =
-        fallback_context_window_for_provider_model(catalog, selection.provider_id, &session)
-            .or(session.context_window)
-            .or(metadata.context_window)
-            .unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS) as usize;
-    let prompt_estimator = PromptEstimator::from_metadata(metadata, &session);
+        let provider = factory.build_target(&session, &target);
+        let context_budget_tokens =
+            fallback_context_window_for_provider_model(catalog, selection.provider_id, &session)
+                .or(session.context_window)
+                .or(metadata.context_window)
+                .unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS) as usize;
+        let prompt_estimator = PromptEstimator::from_metadata(metadata, &session);
+        (provider, context_budget_tokens, prompt_estimator)
+    };
     Some(
         SubagentProviderConfig::new(
             provider,
@@ -588,8 +571,7 @@ fn current_model_resolution<'a>(
     let provider_id = session_store.current_kind_id();
     let factory = registry
         .lookup(provider_id)
-        .or_else(|| registry.lookup(crate::session::DEFAULT_PROVIDER_ID))
-        .expect("default provider must exist");
+        .unwrap_or_else(|| registry.default_factory());
     let session = session_store.session(provider_id);
     let resolved = resolved_active_model_for_current_provider(catalog, provider_id, session_store)
         .or_else(|| resolved_model_for_provider_model(catalog, provider_id, &session.model));
@@ -801,6 +783,20 @@ fn resolved_active_model_for_current_provider(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn omitted_default_factory_does_not_panic_during_model_resolution() {
+        let registry = crate::provider::ProviderRegistry::new(Vec::new());
+        let mut store = crate::session::SessionStore::default();
+        store.ensure_provider(crate::session::DEFAULT_PROVIDER_ID);
+        let _provider = super::build_provider(&registry, &store, None);
+        let _internal = super::build_capped_provider(&registry, &store, None);
+        let resolution = super::current_model_resolution(&registry, &store, None);
+        assert_eq!(
+            resolution.metadata.id.as_ref(),
+            crate::session::DEFAULT_PROVIDER_ID
+        );
+    }
+
     use std::sync::Arc;
 
     use tokio::sync::Mutex;
@@ -1301,13 +1297,13 @@ mod tests {
             ),
         );
         let shortcut_key = crate::model_role::ModelShortcutKey::new('f').unwrap();
-        let mut store = SessionStore::from_persistent_parts(
-            "local-openai".to_string(),
-            Some(connection_id.clone()),
-            Some(qwen_model_id.clone()),
+        let mut store = SessionStore::from_persistent_parts(crate::session::PersistedSession {
+            current_provider: "local-openai".to_string(),
+            active_connection_id: Some(connection_id.clone()),
+            active_model_id: Some(qwen_model_id.clone()),
             providers,
-            Default::default(),
-            std::collections::BTreeMap::from([(
+            model_roles: Default::default(),
+            model_shortcuts: std::collections::BTreeMap::from([(
                 shortcut_key,
                 crate::model_role::ModelShortcutBinding {
                     provider_id: "local-openai".parse().unwrap(),
@@ -1317,9 +1313,9 @@ mod tests {
                     reasoning: crate::provider::ReasoningSelection::Default,
                 },
             )]),
-            String::new(),
-            Default::default(),
-        );
+            theme: String::new(),
+            mode_models: Default::default(),
+        });
 
         // No override -> the parent's current model + budget.
         let base = run_config_for(&registry, &store, Some(&catalog), None, false);
@@ -1636,16 +1632,16 @@ mod tests {
                 "local/qwen3-coder".to_string(),
             ),
         );
-        let store = SessionStore::from_persistent_parts(
-            "local-openai".to_string(),
-            Some(connection_id),
-            Some(model_id),
+        let store = SessionStore::from_persistent_parts(crate::session::PersistedSession {
+            current_provider: "local-openai".to_string(),
+            active_connection_id: Some(connection_id),
+            active_model_id: Some(model_id),
             providers,
-            Default::default(),
-            Default::default(),
-            String::new(),
-            Default::default(),
-        );
+            model_roles: Default::default(),
+            model_shortcuts: Default::default(),
+            theme: String::new(),
+            mode_models: Default::default(),
+        });
 
         let provider = build_provider(&registry, &store, Some(&catalog));
         let preview = provider.preview_request(&[], &[]).unwrap();
@@ -1712,16 +1708,16 @@ mod tests {
                 "local/qwen3-coder".to_string(),
             ),
         );
-        let store = SessionStore::from_persistent_parts(
-            "local-openai".to_string(),
-            Some(connection_id),
-            Some(model_id),
+        let store = SessionStore::from_persistent_parts(crate::session::PersistedSession {
+            current_provider: "local-openai".to_string(),
+            active_connection_id: Some(connection_id),
+            active_model_id: Some(model_id),
             providers,
-            Default::default(),
-            Default::default(),
-            String::new(),
-            Default::default(),
-        );
+            model_roles: Default::default(),
+            model_shortcuts: Default::default(),
+            theme: String::new(),
+            mode_models: Default::default(),
+        });
         let factory = subagent_provider_factory(
             registry,
             Arc::new(Mutex::new(store)),
