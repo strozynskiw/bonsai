@@ -25,6 +25,140 @@ use super::HeadlessStatus;
 use crate::recovery::{ChangeKind, ChangedFile, RecoveryWorkspace};
 use crate::tool::write_scope::WriteScope;
 
+/// Attempts and verification evidence belonging to one admitted task.
+#[derive(Debug)]
+pub(super) struct ManagedAttempts {
+    pub(super) result: anyhow::Result<crate::agent::AgentRunResult>,
+    pub(super) checks: ManagedChecks,
+    pub(super) retries: usize,
+}
+
+impl super::HeadlessRun {
+    pub(super) async fn run_attempts(
+        &mut self,
+        admission: &mut super::RunAdmission,
+    ) -> ManagedAttempts {
+        let baseline = if self.prepared.write_scope.is_some() {
+            scope_baseline(&self.prepared.project_root).await
+        } else {
+            HashSet::new()
+        };
+        let mut result = self.initial_attempt(admission).await;
+        let mut checks = ManagedChecks::default();
+        let mut retries = 0;
+        if self.config.managed.needs_checks() {
+            while let Some(output) = checkable_output(&result) {
+                if self.config.managed.blocker_exit && split_blocker(output).1.is_some() {
+                    break;
+                }
+                checks = run_checks(
+                    &self.prepared.project_root,
+                    &self.config.managed.verify,
+                    self.prepared.write_scope.as_ref(),
+                    &baseline,
+                    self.config.max_tool_duration,
+                    &admission.cancellation,
+                )
+                .await;
+                if checks.passed()
+                    || retries >= self.config.managed.verify_retries
+                    || admission.cancellation.is_cancelled()
+                {
+                    break;
+                }
+                retries += 1;
+                let prompt = checks.retry_prompt(retries, self.config.managed.verify_retries);
+                result = crate::runtime::execution::ExecutionRequest::new(
+                    crate::runtime::execution::ExecutionInput::Prompt(
+                        crate::agent::UserInput::from_text(prompt),
+                    ),
+                )
+                .execute(
+                    &mut self.prepared.runtime.agent,
+                    crate::runtime::execution::ExecutionContext::new(
+                        admission.cancellation.clone().into(),
+                        self.sink.clone(),
+                    ),
+                )
+                .await;
+            }
+        }
+        ManagedAttempts {
+            result,
+            checks,
+            retries,
+        }
+    }
+
+    async fn initial_attempt(
+        &mut self,
+        admission: &mut super::RunAdmission,
+    ) -> anyhow::Result<crate::agent::AgentRunResult> {
+        use crate::runtime::execution::{ExecutionContext, ExecutionInput, ExecutionRequest};
+        if let Some(exhaustion) = admission.lease.start().timeout.preflight() {
+            return Err(anyhow::Error::new(exhaustion));
+        }
+        let input = match admission.verification.take() {
+            Some(workflow) => ExecutionInput::Verification(workflow),
+            None => {
+                let mut input = crate::agent::UserInput::from_text(&self.prepared.prompt);
+                input.checkpoint_position = Some(self.prepared.transcript_prefix.len());
+                ExecutionInput::Prompt(input)
+            }
+        };
+        ExecutionRequest::new(input)
+            .execute(
+                &mut self.prepared.runtime.agent,
+                ExecutionContext::new(admission.cancellation.clone().into(), self.sink.clone()),
+            )
+            .await
+    }
+}
+
+fn checkable_output(result: &anyhow::Result<crate::agent::AgentRunResult>) -> Option<&str> {
+    use crate::agent::{AgentRunResult, CompletionFailureOutcome};
+    match result {
+        Ok(AgentRunResult::Completed(output)) => Some(output),
+        Ok(AgentRunResult::Incomplete { output, failure })
+            if failure.outcome == CompletionFailureOutcome::Unverified =>
+        {
+            Some(output)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn final_outcome(
+    status: HeadlessStatus,
+    options: &ManagedRunOptions,
+    checks: &ManagedChecks,
+    retries: usize,
+    output: &str,
+) -> (HeadlessStatus, Option<ManagedOutcome>) {
+    if !options.is_active() {
+        return (status, None);
+    }
+    let (body, blocker) = if options.blocker_exit {
+        split_blocker(output)
+    } else {
+        (output.to_owned(), None)
+    };
+    let adjusted = adjust_status(status, options, checks, blocker.as_deref());
+    let (brief_status, exit_code) = brief_status(adjusted, options, blocker.as_deref());
+    (
+        adjusted,
+        Some(ManagedOutcome {
+            status: brief_status,
+            exit_code,
+            summary: compact_summary(&body, options.summary_cap()),
+            blocker,
+            verification: checks.verification.clone(),
+            verify_retries_used: retries,
+            scope_violations: checks.scope_violations.clone(),
+        }),
+    )
+}
+
 /// Exit code for a run that stopped on a caller decision (`--blocker-exit`).
 pub(crate) const BLOCKER_EXIT_CODE: i32 = 4;
 /// Summary cap applied by `--report brief` when `--summary-max-chars` is unset.

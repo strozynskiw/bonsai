@@ -473,7 +473,7 @@ impl Agent {
         cancellation_token: CancellationToken,
         sink: SharedSink,
     ) -> Result<AgentRunResult> {
-        self.run_current_context_inner(cancellation_token.into(), sink, None, Some(&input))
+        self.run_dispatch(cancellation_token.into(), sink, None, Some(&input))
             .await
     }
 
@@ -496,33 +496,7 @@ impl Agent {
         sink: SharedSink,
         mut queued_messages: mpsc::UnboundedReceiver<QueuedUserMessageCommand>,
     ) -> Result<AgentRunResult> {
-        self.run_current_context_inner(cancellation, sink, Some(&mut queued_messages), Some(&input))
-            .await
-    }
-
-    pub(crate) async fn run_with_borrowed_queue(
-        &mut self,
-        input: UserInput,
-        cancellation: CancellationToken,
-        sink: SharedSink,
-        queued_messages: &mut mpsc::UnboundedReceiver<QueuedUserMessageCommand>,
-    ) -> Result<AgentRunResult> {
-        self.run_current_context_inner(
-            cancellation.into(),
-            sink,
-            Some(queued_messages),
-            Some(&input),
-        )
-        .await
-    }
-
-    pub(crate) async fn continue_with_borrowed_queue(
-        &mut self,
-        cancellation: CancellationToken,
-        sink: SharedSink,
-        queued_messages: &mut mpsc::UnboundedReceiver<QueuedUserMessageCommand>,
-    ) -> Result<AgentRunResult> {
-        self.run_current_context_inner(cancellation.into(), sink, Some(queued_messages), None)
+        self.run_dispatch(cancellation, sink, Some(&mut queued_messages), Some(&input))
             .await
     }
 
@@ -531,21 +505,15 @@ impl Agent {
         cancellation_token: CancellationToken,
         sink: SharedSink,
     ) -> Result<AgentRunResult> {
-        self.run_current_context_inner(cancellation_token.into(), sink, None, None)
+        self.run_dispatch(cancellation_token.into(), sink, None, None)
             .await
     }
 
-    pub(crate) async fn run_current_context_with_queue_control(
-        &mut self,
-        cancellation: RunCancellation,
-        sink: SharedSink,
-        mut queued_messages: mpsc::UnboundedReceiver<QueuedUserMessageCommand>,
-    ) -> Result<AgentRunResult> {
-        self.run_current_context_inner(cancellation, sink, Some(&mut queued_messages), None)
-            .await
-    }
-
-    async fn run_current_context_inner(
+    /// Execute normalized input with the caller's cancellation lanes and queue.
+    ///
+    /// # Errors
+    /// Returns prompt-admission, provider, tool-loop and completion errors.
+    pub(crate) async fn run_dispatch(
         &mut self,
         cancellation: RunCancellation,
         sink: SharedSink,

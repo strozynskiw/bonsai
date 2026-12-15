@@ -373,7 +373,8 @@ pub(crate) fn select_runtime_timeout(
     selected
 }
 
-/// Select a budget-backed deadline for the TUI foreground task controller.
+/// Budget-only projection used by the policy arithmetic regression tests.
+#[cfg(test)]
 pub(crate) fn select_budget_timeout(
     max_run_duration: Option<Duration>,
     max_session_active_duration: Option<Duration>,

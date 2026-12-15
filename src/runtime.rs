@@ -19,6 +19,8 @@ use crate::storage::{SessionId, Storage};
 use crate::todo::{SharedTodoStore, TodoStore};
 use crate::tool::{ProjectInfoRuntime, ReadTracker, SharedActiveSessionId};
 
+pub(crate) mod execution;
+pub(crate) mod run_session;
 pub(crate) mod session;
 pub(crate) mod transcript;
 
@@ -150,6 +152,7 @@ pub(crate) struct RuntimeBuildRequest {
 /// Shared services and configured Agent consumed by a thin surface adapter.
 pub(crate) struct RuntimeCore {
     pub(crate) agent: Agent,
+    pub(crate) run_session: run_session::RunSession,
     pub(crate) storage: Storage,
     pub(crate) session_store: Arc<Mutex<SessionStore>>,
     pub(crate) registry: Arc<ProviderRegistry>,
@@ -170,6 +173,30 @@ pub(crate) struct RuntimeCore {
     pub(crate) run_budget: RunBudget,
     /// Custom slash commands, loaded within the workspace trust boundary.
     pub(crate) commands: crate::resource::command::SharedCommandRegistry,
+}
+
+/// Whether all registered shell/terminal processes settled within their grace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProcessDrain {
+    Finished,
+    Pending,
+}
+
+impl RuntimeCore {
+    /// Stop process registries in the same order before releasing session ownership.
+    pub(crate) async fn stop_processes(&self, grace: std::time::Duration) -> ProcessDrain {
+        let background = self.background_tasks.stop_all_running(grace).await;
+        let terminals = self.terminals.stop_all_running(grace).await;
+        if background.iter().all(|task| task.status.is_finished())
+            && terminals
+                .iter()
+                .all(|terminal| terminal.status.is_finished())
+        {
+            ProcessDrain::Finished
+        } else {
+            ProcessDrain::Pending
+        }
+    }
 }
 
 /// Builds the surface-neutral runtime services and applies the explicit surface
@@ -547,8 +574,10 @@ impl RuntimeBuilder {
         fire_session_start_hooks(&mut agent, &hooks).await;
         startup.record("session_start_hooks");
 
+        let run_session = run_session::RunSession::new(storage.clone(), subagents.clone());
         Ok(RuntimeCore {
             agent,
+            run_session,
             storage,
             session_store,
             registry,

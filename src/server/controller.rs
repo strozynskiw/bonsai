@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -11,9 +11,13 @@ use tokio_util::sync::CancellationToken;
 use super::sink::{SessionEvent, SessionSink};
 use crate::completion_report::CompletionStatus;
 use crate::interaction::{InteractionOutcome, InteractionRequest, InteractionService};
-use crate::output::{OutputSink, SharedSink};
+use crate::output::OutputSink;
+use crate::runtime::run_session::RunKeepAlive;
 use crate::runtime::{RuntimeBuildRequest, RuntimeBuilder, RuntimeCore, SurfaceKind};
 use crate::storage::{SessionId, SessionRunSelection, Storage};
+
+mod turn;
+use turn::{ServerTurn, execute_turn};
 
 #[cfg(unix)]
 mod rewind;
@@ -53,6 +57,11 @@ pub(crate) enum MessageIntent<'a> {
     RetryAfter(Option<&'a str>),
 }
 
+struct ReviewReply {
+    comments: Vec<crate::protocol::SentReview>,
+    display: String,
+    files: HashSet<PathBuf>,
+}
 pub(super) const QUESTION_HEADER: &str = "Read-only review questions\n\n";
 pub(super) const FIX_HEADER: &str = "Review fixes for ";
 
@@ -388,6 +397,7 @@ impl Drop for Loaded {
                     }
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
+                core.run_session.wait_for_cleanup().await;
                 let _ = storage.finish_session_run(id).await;
                 let _ = storage
                     .finish_active_session_at_disconnect(
@@ -536,9 +546,72 @@ impl Controller {
             .await?
             .context("Session disappeared after claim")?;
         let sink = SessionSink::new(snapshot.transcript.clone());
-        let (interaction, mut receiver) = InteractionService::new();
+        let (interaction, receiver) = InteractionService::new();
         let interaction = Arc::new(interaction);
-        let control = Arc::new(Mutex::new(ControlSnapshot {
+        let control = Self::idle_control(id);
+        let (boot_tx, prompts) = Self::spawn_prompts(&control, &sink, &interaction, receiver);
+        let active = Arc::new(Mutex::new(Some(id)));
+        self.storage
+            .register_peer_execution_root(id, &self.execution_root)
+            .await?;
+        let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ownership_cancel = CancellationToken::new();
+        let heartbeat = self.spawn_heartbeat(id, &control, &ownership_cancel, &busy);
+        let services = Arc::new(SessionServices {
+            _owner: owner,
+            heartbeat,
+            prompts,
+            domain: std::sync::Mutex::new(None),
+        });
+        let mut core = self
+            .factory
+            .build(
+                id,
+                interaction.clone(),
+                active.clone(),
+                &self.execution_root,
+            )
+            .await?;
+        self.restore_core(id, &mut core, &snapshot, &control, &sink)
+            .await?;
+        let goal = core.agent.goal.clone();
+        let _ = boot_tx.send(()).await;
+        crate::storage::activate_session_heartbeat(&self.storage, &active, id).await?;
+        anyhow::ensure!(
+            !ownership_cancel.is_cancelled(),
+            "Session heartbeat lost during initialization"
+        );
+        let inspections = Self::watch_domain(&core, &sink, &services);
+        let todo_store = core.todo_store.clone();
+        let plan_store = core.plan_store.clone();
+        let run_budget = core.run_budget;
+        let autonomy = core.agent.yolo_mode();
+        let goal_clock = Arc::new(std::sync::Mutex::new(None));
+        Ok(Loaded {
+            id,
+            core: Arc::new(Mutex::new(core)),
+            autonomy,
+            sink,
+            inspections,
+            interaction,
+            control,
+            cancellation: ownership_cancel.child_token(),
+            ownership: ownership_cancel,
+            services,
+            todo_store,
+            plan_store,
+            goal,
+            goal_clock,
+            run_budget,
+            worker: None,
+            followups: None,
+            busy,
+            storage: self.storage.clone(),
+            released: false,
+        })
+    }
+    fn idle_control(id: SessionId) -> Arc<Mutex<ControlSnapshot>> {
+        Arc::new(Mutex::new(ControlSnapshot {
             session_id: id,
             run_id: None,
             last_finished: None,
@@ -547,7 +620,14 @@ impl Controller {
             failure: None,
             mode: SessionMode::Coding,
             supports_images: false,
-        }));
+        }))
+    }
+    fn spawn_prompts(
+        control: &Arc<Mutex<ControlSnapshot>>,
+        sink: &Arc<SessionSink>,
+        interaction: &Arc<InteractionService>,
+        mut receiver: mpsc::UnboundedReceiver<InteractionRequest>,
+    ) -> (mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
         // Install the receiver before runtime construction: hooks can ask trust
         // questions while building. Unattended bootstrap must fail closed.
         let (boot_tx, mut boot_rx) = mpsc::channel(1);
@@ -577,13 +657,16 @@ impl Controller {
                 }
             }
         });
-        let active = Arc::new(Mutex::new(Some(id)));
-        self.storage
-            .register_peer_execution_root(id, &self.execution_root)
-            .await?;
-        let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let ownership_cancel = CancellationToken::new();
-        let heartbeat = tokio::spawn({
+        (boot_tx, prompts)
+    }
+    fn spawn_heartbeat(
+        &self,
+        id: SessionId,
+        control: &Arc<Mutex<ControlSnapshot>>,
+        ownership_cancel: &CancellationToken,
+        busy: &crate::storage::SharedBusyFlag,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn({
             let storage = self.storage.clone();
             let control = control.clone();
             let cancel = ownership_cancel.clone();
@@ -610,29 +693,23 @@ impl Controller {
                     }
                 }
             }
-        });
-        let services = Arc::new(SessionServices {
-            _owner: owner,
-            heartbeat,
-            prompts,
-            domain: std::sync::Mutex::new(None),
-        });
-        let mut core = self
-            .factory
-            .build(
-                id,
-                interaction.clone(),
-                active.clone(),
-                &self.execution_root,
-            )
-            .await?;
+        })
+    }
+    async fn restore_core(
+        &self,
+        id: SessionId,
+        core: &mut RuntimeCore,
+        snapshot: &crate::storage::SessionSnapshot,
+        control: &Mutex<ControlSnapshot>,
+        sink: &Arc<SessionSink>,
+    ) -> Result<()> {
         crate::runtime::session::restore(
             &mut core.agent,
             &self.storage,
             id,
             &core.todo_store,
             &core.plan_store,
-            Some(&snapshot),
+            Some(snapshot),
         )
         .await?;
         control.lock().await.supports_images = crate::model_resolution::model_supports_vision(
@@ -654,20 +731,22 @@ impl Controller {
         // pauses an interrupted active goal; it never starts autonomous work.
         core.agent.goal.bind(self.storage.clone(), id).await?;
         core.agent.defer_goal_finalization = true;
-        let goal = core.agent.goal.clone();
-        goal.set_change_listener({
-            let sink = sink.clone();
-            Arc::new(move |record| sink.goal_updated(record))
-        })
-        .await;
+        core.agent
+            .goal
+            .set_change_listener({
+                let sink = sink.clone();
+                Arc::new(move |record| sink.goal_updated(record))
+            })
+            .await;
         sink.context_updated(core.agent.context_report());
-        let _ = boot_tx.send(()).await;
-        crate::storage::activate_session_heartbeat(&self.storage, &active, id).await?;
-        anyhow::ensure!(
-            !ownership_cancel.is_cancelled(),
-            "Session heartbeat lost during initialization"
-        );
-        let inspections = super::inspection::InspectionSources::new(&core);
+        Ok(())
+    }
+    fn watch_domain(
+        core: &RuntimeCore,
+        sink: &Arc<SessionSink>,
+        services: &SessionServices,
+    ) -> super::inspection::InspectionSources {
+        let inspections = super::inspection::InspectionSources::new(core);
         let domain = AbortTask(tokio::spawn({
             let plan = core.plan_store.clone();
             let todos = core.todo_store.clone();
@@ -694,33 +773,7 @@ impl Controller {
             .domain
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(domain);
-        let todo_store = core.todo_store.clone();
-        let plan_store = core.plan_store.clone();
-        let run_budget = core.run_budget;
-        let autonomy = core.agent.yolo_mode();
-        let goal_clock = Arc::new(std::sync::Mutex::new(None));
-        Ok(Loaded {
-            id,
-            core: Arc::new(Mutex::new(core)),
-            autonomy,
-            sink,
-            inspections,
-            interaction,
-            control,
-            cancellation: ownership_cancel.child_token(),
-            ownership: ownership_cancel,
-            services,
-            todo_store,
-            plan_store,
-            goal,
-            goal_clock,
-            run_budget,
-            worker: None,
-            followups: None,
-            busy,
-            storage: self.storage.clone(),
-            released: false,
-        })
+        inspections
     }
 
     /// The live knob is available while the worker holds its runtime lock.
@@ -839,170 +892,34 @@ impl Controller {
         if !images.is_empty() && !loaded.control.lock().await.supports_images {
             return Err(super::images::UnsupportedModel.into());
         }
-        let mut review = match intent {
+        let review = match intent {
+            MessageIntent::Prompt => None,
             MessageIntent::Review {
                 display,
                 files,
                 comments,
-            } => Some((
-                comments.to_vec(),
-                display.to_owned(),
-                review_paths(&self.execution_root, files)?,
-            )),
-            _ => None,
+            } => Some(ReviewReply {
+                comments: comments.to_vec(),
+                display: display.to_owned(),
+                files: review_paths(&self.execution_root, files)?,
+            }),
+            MessageIntent::RetryAfter(after) => self.retry_review(loaded, after, prompt).await?,
         };
-        if let MessageIntent::RetryAfter(after_run) = intent {
-            let control = loaded.control.lock().await;
-            anyhow::ensure!(
-                control.run_id.as_deref() == after_run,
-                "The failed run changed"
-            );
-            anyhow::ensure!(
-                loaded
-                    .worker
-                    .as_ref()
-                    .is_none_or(|worker| worker.is_finished()),
-                "Session is busy"
-            );
-            anyhow::ensure!(control.failure.is_none(), "Session requires local recovery");
-            let transcript = loaded.sink.transcript();
-            let failed = transcript
-                .iter()
-                .rev()
-                .find_map(|item| match item {
-                    crate::protocol::TranscriptItem::CompletionReport(report) => {
-                        Some(report.status == crate::completion_report::CompletionStatus::Failed)
-                    }
-                    _ => None,
-                })
-                .unwrap_or(false);
-            anyhow::ensure!(failed, "The latest run did not fail");
-            // After a restart only the transcript survives. A matching prefix
-            // can only narrow a retry's tools, never grant new capabilities.
-            if let Some(text) = transcript.iter().rev().find_map(|item| match item {
-                crate::protocol::TranscriptItem::UserMessage { text }
-                | crate::protocol::TranscriptItem::ReviewMessage { text, .. } => {
-                    Some(text.as_str())
-                }
-                crate::protocol::TranscriptItem::UserImageMessage { .. } => Some(""),
-                _ => None,
-            }) {
-                if text.starts_with(QUESTION_HEADER) {
-                    review = Some((
-                        Vec::new(),
-                        format!("{QUESTION_HEADER}{prompt}"),
-                        HashSet::new(),
-                    ));
-                } else if let Some(rest) = text.strip_prefix(FIX_HEADER) {
-                    // The first line is a JSON array, independent of any
-                    // embedded newlines in filenames or historical code.
-                    let (encoded, _) = rest.split_once('\n').context("Incomplete Fix scope")?;
-                    let paths: Vec<String> = serde_json::from_str(encoded)?;
-                    review = Some((
-                        Vec::new(),
-                        format!("{FIX_HEADER}{encoded}\n\n{prompt}"),
-                        review_paths(&self.execution_root, &paths)?,
-                    ));
-                }
-            }
-        }
-        if let Some((comments, display, files)) = review {
+        if let Some(review) = review {
             anyhow::ensure!(
                 images.is_empty(),
                 "Review replies do not accept attachments"
             );
-            anyhow::ensure!(
-                files.is_empty() || loaded.control.lock().await.mode == SessionMode::Coding,
-                "Fix requests require the coding agent"
-            );
-            anyhow::ensure!(
-                loaded
-                    .worker
-                    .as_ref()
-                    .is_none_or(|worker| worker.is_finished())
-                    && loaded.goal.active_run_lease().await.is_none(),
-                "Review replies need an idle session"
-            );
-            return self
-                .spawn_run(
-                    loaded,
-                    id,
-                    request,
-                    prompt,
-                    TurnInput::Review {
-                        display,
-                        files,
-                        comments,
-                    },
-                )
-                .await;
+            return self.admit_review(loaded, request, prompt, review).await;
         }
         if loaded
             .worker
             .as_ref()
             .is_some_and(|worker| !worker.is_finished())
         {
-            let active = loaded.goal.snapshot().await;
-            let queue = loaded.followups.as_mut().context("Session is busy")?;
-            anyhow::ensure!(
-                !loaded.cancellation.is_cancelled()
-                    && active.as_ref().is_some_and(
-                        |g| g.state == crate::goal::GoalState::Active && g.id == queue.goal_id
-                    ),
-                "Session is busy"
-            );
-            anyhow::ensure!(queue.next_id < 64, "Goal follow-up queue is full");
-            if loaded.sink.queued_image_bytes()
-                + references.iter().map(|image| image.byte_len).sum::<usize>()
-                > super::images::MAX_QUEUED_IMAGE_BYTES
-            {
-                return Err(super::images::QueueFull.into());
-            }
-            let message_id = queue.next_id;
-            queue.next_id += 1;
-            self.storage
-                .admit_server_followup_with_images(
-                    id, request, prompt, &queue.run, message_id, &images,
-                )
-                .await?;
-            let registered =
-                loaded
-                    .sink
-                    .register_followup(&queue.run, message_id, request, prompt, &references);
-            let sent = registered
-                && queue
-                    .sender
-                    .send(crate::agent::QueuedUserMessageCommand::Send(
-                        crate::agent::QueuedUserMessage {
-                            id: message_id,
-                            display_text: prompt.into(),
-                            transcript_text: prompt.into(),
-                            input: super::images::user_input(prompt, &images),
-                        },
-                    ))
-                    .is_ok();
-            if sent {
-                queue.wake.notify_one();
-            } else {
-                self.storage
-                    .interrupt_server_command(id, request, &queue.run)
-                    .await?;
-                self.storage
-                    .record_followup_delivery(
-                        id,
-                        request,
-                        &queue.run,
-                        crate::protocol::FollowUpState::Interrupted,
-                    )
-                    .await?;
-                loaded
-                    .sink
-                    .reject_followup(&queue.run, request, prompt, &references);
-            }
-            return Ok(crate::storage::ServerCommand {
-                run_id: queue.run.clone(),
-                state: if sent { "accepted" } else { "interrupted" }.into(),
-            });
+            return self
+                .admit_followup(loaded, request, prompt, &images, &references)
+                .await;
         }
         self.spawn_run(
             loaded,
@@ -1016,6 +933,172 @@ impl Controller {
             },
         )
         .await
+    }
+    async fn retry_review(
+        &self,
+        loaded: &Loaded,
+        after_run: Option<&str>,
+        prompt: &str,
+    ) -> Result<Option<ReviewReply>> {
+        let control = loaded.control.lock().await;
+        anyhow::ensure!(
+            control.run_id.as_deref() == after_run,
+            "The failed run changed"
+        );
+        anyhow::ensure!(
+            loaded
+                .worker
+                .as_ref()
+                .is_none_or(|worker| worker.is_finished()),
+            "Session is busy"
+        );
+        anyhow::ensure!(control.failure.is_none(), "Session requires local recovery");
+        let transcript = loaded.sink.transcript();
+        let failed = transcript
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                crate::protocol::TranscriptItem::CompletionReport(report) => {
+                    Some(report.status == crate::completion_report::CompletionStatus::Failed)
+                }
+                _ => None,
+            })
+            .unwrap_or(false);
+        anyhow::ensure!(failed, "The latest run did not fail");
+        // After a restart only the transcript survives. A matching prefix
+        // can only narrow a retry's tools, never grant new capabilities.
+        if let Some(text) = transcript.iter().rev().find_map(|item| match item {
+            crate::protocol::TranscriptItem::UserMessage { text }
+            | crate::protocol::TranscriptItem::ReviewMessage { text, .. } => Some(text.as_str()),
+            crate::protocol::TranscriptItem::UserImageMessage { .. } => Some(""),
+            _ => None,
+        }) {
+            if text.starts_with(QUESTION_HEADER) {
+                return Ok(Some(ReviewReply {
+                    comments: Vec::new(),
+                    display: format!("{QUESTION_HEADER}{prompt}"),
+                    files: HashSet::new(),
+                }));
+            } else if let Some(rest) = text.strip_prefix(FIX_HEADER) {
+                // The first line is a JSON array, independent of any
+                // embedded newlines in filenames or historical code.
+                let (encoded, _) = rest.split_once('\n').context("Incomplete Fix scope")?;
+                let paths: Vec<String> = serde_json::from_str(encoded)?;
+                return Ok(Some(ReviewReply {
+                    comments: Vec::new(),
+                    display: format!("{FIX_HEADER}{encoded}\n\n{prompt}"),
+                    files: review_paths(&self.execution_root, &paths)?,
+                }));
+            }
+        }
+        Ok(None)
+    }
+    async fn admit_review(
+        &self,
+        loaded: &mut Loaded,
+        request: &str,
+        prompt: &str,
+        review: ReviewReply,
+    ) -> Result<crate::storage::ServerCommand> {
+        let id = loaded.id;
+        let ReviewReply {
+            comments,
+            display,
+            files,
+        } = review;
+        anyhow::ensure!(
+            files.is_empty() || loaded.control.lock().await.mode == SessionMode::Coding,
+            "Fix requests require the coding agent"
+        );
+        anyhow::ensure!(
+            loaded
+                .worker
+                .as_ref()
+                .is_none_or(|worker| worker.is_finished())
+                && loaded.goal.active_run_lease().await.is_none(),
+            "Review replies need an idle session"
+        );
+        self.spawn_run(
+            loaded,
+            id,
+            request,
+            prompt,
+            TurnInput::Review {
+                display,
+                files,
+                comments,
+            },
+        )
+        .await
+    }
+
+    async fn admit_followup(
+        &self,
+        loaded: &mut Loaded,
+        request: &str,
+        prompt: &str,
+        images: &[crate::storage::SessionImage],
+        references: &[crate::protocol::ImageReference],
+    ) -> Result<crate::storage::ServerCommand> {
+        let id = loaded.id;
+        let active = loaded.goal.snapshot().await;
+        let queue = loaded.followups.as_mut().context("Session is busy")?;
+        anyhow::ensure!(
+            !loaded.cancellation.is_cancelled()
+                && active.as_ref().is_some_and(
+                    |g| g.state == crate::goal::GoalState::Active && g.id == queue.goal_id
+                ),
+            "Session is busy"
+        );
+        anyhow::ensure!(queue.next_id < 64, "Goal follow-up queue is full");
+        if loaded.sink.queued_image_bytes()
+            + references.iter().map(|image| image.byte_len).sum::<usize>()
+            > super::images::MAX_QUEUED_IMAGE_BYTES
+        {
+            return Err(super::images::QueueFull.into());
+        }
+        let message_id = queue.next_id;
+        queue.next_id += 1;
+        self.storage
+            .admit_server_followup_with_images(id, request, prompt, &queue.run, message_id, images)
+            .await?;
+        let registered = loaded
+            .sink
+            .register_followup(&queue.run, message_id, request, prompt, references);
+        let sent = registered
+            && queue
+                .sender
+                .send(crate::agent::QueuedUserMessageCommand::Send(
+                    crate::agent::QueuedUserMessage {
+                        id: message_id,
+                        display_text: prompt.into(),
+                        transcript_text: prompt.into(),
+                        input: super::images::user_input(prompt, images),
+                    },
+                ))
+                .is_ok();
+        if sent {
+            queue.wake.notify_one();
+        } else {
+            self.storage
+                .interrupt_server_command(id, request, &queue.run)
+                .await?;
+            self.storage
+                .record_followup_delivery(
+                    id,
+                    request,
+                    &queue.run,
+                    crate::protocol::FollowUpState::Interrupted,
+                )
+                .await?;
+            loaded
+                .sink
+                .reject_followup(&queue.run, request, prompt, references);
+        }
+        Ok(crate::storage::ServerCommand {
+            run_id: queue.run.clone(),
+            state: if sent { "accepted" } else { "interrupted" }.into(),
+        })
     }
 
     /// Validate a selected plan range and send its author's comment to the
@@ -1290,26 +1373,7 @@ impl Controller {
         control.run_id = Some(run.clone());
         control.state = "running".into();
         drop(control);
-        let checkpoint_position = match &mut input {
-            TurnInput::Review {
-                display, comments, ..
-            } if !comments.is_empty() => {
-                loaded
-                    .sink
-                    .review_message(display, &run, std::mem::take(comments))
-            }
-            TurnInput::PlanComment { display } | TurnInput::Review { display, .. } => {
-                loaded.sink.user_message(display)
-            }
-            TurnInput::Images(images) if !images.is_empty() => {
-                let references = images
-                    .iter()
-                    .map(|image| image.reference.clone())
-                    .collect::<Vec<_>>();
-                loaded.sink.user_image_message(prompt, &references)
-            }
-            _ => loaded.sink.user_message(prompt),
-        };
+        let checkpoint_position = Self::record_input(&loaded.sink, &run, prompt, &mut input);
         loaded.sink.publish(SessionEvent::Lifecycle {
             run_id: Some(run.clone()),
             state: "running".into(),
@@ -1350,6 +1414,26 @@ impl Controller {
             run_id: run,
             state: "accepted".into(),
         })
+    }
+    fn record_input(sink: &SessionSink, run: &str, prompt: &str, input: &mut TurnInput) -> usize {
+        match input {
+            TurnInput::Review {
+                display, comments, ..
+            } if !comments.is_empty() => {
+                sink.review_message(display, run, std::mem::take(comments))
+            }
+            TurnInput::PlanComment { display } | TurnInput::Review { display, .. } => {
+                sink.user_message(display)
+            }
+            TurnInput::Images(images) if !images.is_empty() => {
+                let references = images
+                    .iter()
+                    .map(|image| image.reference.clone())
+                    .collect::<Vec<_>>();
+                sink.user_image_message(prompt, &references)
+            }
+            _ => sink.user_message(prompt),
+        }
     }
 
     /// Share MCP metadata with the ACP command menu, without a second runtime.
@@ -1701,6 +1785,14 @@ impl Controller {
                     .all(|terminal| terminal.status.is_finished()),
             "Session children did not drain"
         );
+        core.run_session.wait_for_cleanup().await;
+        self.settle_disconnect(loaded, &core).await;
+        drop(core);
+        loaded.released = true;
+        state.loaded = None;
+        Ok(())
+    }
+    async fn settle_disconnect(&self, loaded: &Loaded, core: &RuntimeCore) {
         // Teardown bookkeeping is best effort. The worker is joined and every
         // child is stopped, so no execution can continue, while a storage
         // hiccup here would otherwise keep the slot and the claim and make the
@@ -1759,10 +1851,6 @@ impl Controller {
                 "interrupted status was not recorded while draining"
             );
         }
-        drop(core);
-        loaded.released = true;
-        state.loaded = None;
-        Ok(())
     }
 }
 
@@ -1888,7 +1976,7 @@ async fn execute(job: TurnJob) {
         goal_clock,
         cancel,
         busy,
-        services: _services,
+        services,
     } = job;
     let mut core = core.lock().await;
     let result = execute_turn(
@@ -1906,6 +1994,7 @@ async fn execute(job: TurnJob) {
             queued_messages: &mut queued_messages,
             wake: &wake,
             inspections: &inspections,
+            keep_alive: RunKeepAlive::new(services.clone()),
         },
         &goal_clock,
         cancel.clone(),
@@ -1916,55 +2005,72 @@ async fn execute(job: TurnJob) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     if result.is_err() {
         queued_messages.close();
-        let (delivered, pending) = sink.close_followups(&run);
-        for request in delivered.iter().chain(pending.iter()) {
-            if let Err(error) = storage.interrupt_server_command(id, request, &run).await {
-                tracing::warn!(%error, "failed to interrupt follow-up");
-            }
-        }
-        for (requests, delivery) in [
-            (&delivered, crate::protocol::FollowUpState::Delivered),
-            (&pending, crate::protocol::FollowUpState::Interrupted),
-        ] {
-            for request in requests {
-                if let Err(error) = storage
-                    .record_followup_delivery(id, request, &run, delivery)
-                    .await
-                {
-                    tracing::warn!(%error, "failed to record follow-up delivery");
-                }
-            }
-        }
-        for request_id in pending {
-            sink.publish_followup_interruption(&run, &request_id);
-        }
+        interrupt_turn_followups(&storage, &sink, id, &run).await;
         cancel.cancel();
-        core.agent.cancel_running_subagents();
-        let _ = core
-            .background_tasks
-            .stop_all_running(Duration::from_secs(5))
-            .await;
-        let _ = core
-            .terminals
-            .stop_all_running(Duration::from_secs(5))
-            .await;
-        let _ = storage.finish_session_run(id).await;
-        sink.settle_running_tools();
-        if let Some(goal) = &initial_goal
-            && let Err(error) = core
-                .agent
-                .goal
-                .transition_for_run(
-                    goal,
-                    crate::goal::GoalState::Blocked,
-                    Some("Server execution or persistence failed."),
-                )
-                .await
-        {
-            tracing::warn!(%error, "failed to reconcile goal after server failure");
-        }
+        reconcile_failed_turn(&mut core, &storage, id, &sink, initial_goal.as_ref()).await;
     }
     busy.store(false, std::sync::atomic::Ordering::Release);
+    finish_turn_state(&control, &sink, run, result).await;
+}
+
+async fn interrupt_turn_followups(storage: &Storage, sink: &SessionSink, id: SessionId, run: &str) {
+    let (delivered, pending) = sink.close_followups(run);
+    for request in delivered.iter().chain(pending.iter()) {
+        if let Err(error) = storage.interrupt_server_command(id, request, run).await {
+            tracing::warn!(%error, "failed to interrupt follow-up");
+        }
+    }
+    for (requests, delivery) in [
+        (&delivered, crate::protocol::FollowUpState::Delivered),
+        (&pending, crate::protocol::FollowUpState::Interrupted),
+    ] {
+        for request in requests {
+            if let Err(error) = storage
+                .record_followup_delivery(id, request, run, delivery)
+                .await
+            {
+                tracing::warn!(%error, "failed to record follow-up delivery");
+            }
+        }
+    }
+    for request_id in pending {
+        sink.publish_followup_interruption(run, &request_id);
+    }
+}
+
+async fn reconcile_failed_turn(
+    core: &mut RuntimeCore,
+    storage: &Storage,
+    id: SessionId,
+    sink: &SessionSink,
+    goal: Option<&crate::goal::GoalRunLease>,
+) {
+    core.agent.cancel_running_subagents();
+    let _ = core.stop_processes(Duration::from_secs(5)).await;
+    core.run_session.wait_for_cleanup().await;
+    let _ = storage.finish_session_run(id).await;
+    sink.settle_running_tools();
+    if let Some(goal) = goal
+        && let Err(error) = core
+            .agent
+            .goal
+            .transition_for_run(
+                goal,
+                crate::goal::GoalState::Blocked,
+                Some("Server execution or persistence failed."),
+            )
+            .await
+    {
+        tracing::warn!(%error, "failed to reconcile goal after server failure");
+    }
+}
+
+async fn finish_turn_state(
+    control: &Mutex<ControlSnapshot>,
+    sink: &SessionSink,
+    run: String,
+    result: Result<CompletionStatus>,
+) {
     let mut state = control.lock().await;
     state.pending.clear();
     let status = match result {
@@ -1988,449 +2094,4 @@ async fn execute(job: TurnJob) {
         run_id: Some(run),
         state: state.state.clone(),
     });
-}
-
-struct ServerTurn<'a> {
-    run: &'a str,
-    prompt: &'a str,
-    input: TurnInput,
-    checkpoint_position: usize,
-    request: &'a str,
-    goal: Option<&'a crate::goal::GoalRunLease>,
-    queued_messages: &'a mut mpsc::UnboundedReceiver<crate::agent::QueuedUserMessageCommand>,
-    wake: &'a tokio::sync::Notify,
-    inspections: &'a super::inspection::InspectionSources,
-}
-
-async fn execute_turn(
-    core: &mut RuntimeCore,
-    sink: &Arc<SessionSink>,
-    storage: &Storage,
-    id: SessionId,
-    turn: ServerTurn<'_>,
-    goal_clock: &SharedGoalClock,
-    cancel: CancellationToken,
-) -> Result<CompletionStatus> {
-    use crate::agent::{AgentRunResult, WaitReason};
-    use crate::output::OutputSink;
-    use crate::storage::{TaskOutcome, TaskTerminalReason, TaskTerminalReasonCode};
-    let ServerTurn {
-        run,
-        prompt,
-        input,
-        checkpoint_position,
-        request,
-        goal,
-        queued_messages,
-        wake,
-        inspections,
-    } = turn;
-    let task = match goal {
-        Some(goal) => {
-            storage
-                .start_task_run_with_goal_id(id, None, &goal.record.id, &goal.record.objective)
-                .await?
-        }
-        None => {
-            // Task history requires a label. Keep image-only model input empty;
-            // this display label is never injected as a user instruction.
-            let label = if prompt.trim().is_empty() && matches!(input, TurnInput::Images(_)) {
-                "Image message"
-            } else {
-                prompt
-            };
-            storage.start_task_run(id, None, label).await?
-        }
-    };
-    let active_ms = storage.begin_session_run(id).await?;
-    let session_policy = crate::timing::TimingPolicy::from_env();
-    // A server turn enforces the session budget against what the session already
-    // spent, exactly like the TUI and headless surfaces: restore the durable
-    // counters before the run records its own.
-    let restored_compute_ms = storage
-        .session_active_compute_ms(id)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "failed to load session compute time for a server turn");
-            0
-        });
-    core.agent
-        .restore_session_time(restored_compute_ms, active_ms);
-    let selected = crate::run_budget::select_runtime_timeout(
-        None,
-        core.run_budget.max_run_duration(),
-        core.run_budget.max_session_active_duration(),
-        active_ms,
-        session_policy,
-    );
-    let budget_hit = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let _timer = selected.map(|(duration, _)| {
-        AbortTask(tokio::spawn({
-            let cancel = cancel.clone();
-            let hit = budget_hit.clone();
-            async move {
-                tokio::time::sleep(duration).await;
-                hit.store(true, std::sync::atomic::Ordering::Release);
-                cancel.cancel();
-            }
-        }))
-    });
-    let verification_before = core.agent.verification_runs().len();
-    let review_before = core.agent.self_review_runs().len();
-    let authorization_before = storage
-        .recent_authorization_decisions(id, 1)
-        .await?
-        .first()
-        .map(|decision| decision.id)
-        .unwrap_or(0);
-    sink.begin_completion_run();
-    core.agent.begin_timing_run();
-    if goal.is_some() {
-        *goal_clock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(LiveGoalRun {
-            task_id: task.id,
-            started_at: std::time::Instant::now(),
-        });
-    }
-    let shared_sink: SharedSink = sink.clone();
-    // Subscribe before execution so a fast background completion cannot race registration.
-    let mut wakes = core.background_wakes.subscribe();
-    let mut result = if cancel.is_cancelled() {
-        Ok(AgentRunResult::Interrupted(String::new()))
-    } else if selected.is_some_and(|(duration, _)| duration.is_zero()) {
-        Err(anyhow::Error::new(
-            selected
-                .and_then(|(_, reason)| reason)
-                .context("Missing budget reason")?,
-        ))
-    } else {
-        match input {
-            TurnInput::Review { files, .. } => {
-                let mut input = crate::agent::UserInput::from_text(prompt);
-                input.checkpoint_position = Some(checkpoint_position);
-                Box::pin(core.agent.run_review_reply(
-                    input,
-                    files,
-                    cancel.clone(),
-                    shared_sink.clone(),
-                ))
-                .await
-            }
-            TurnInput::PlanComment { .. } => {
-                let mut input = crate::agent::UserInput::from_text(prompt);
-                input.checkpoint_position = Some(checkpoint_position);
-                input.completion_contract =
-                    Some(crate::agent::TaskCompletionContract::plan_action());
-                core.agent
-                    .run_with_borrowed_queue(
-                        input,
-                        cancel.clone(),
-                        shared_sink.clone(),
-                        queued_messages,
-                    )
-                    .await
-            }
-            TurnInput::Prompt => {
-                let mut input = crate::agent::UserInput::from_text(prompt);
-                input.checkpoint_position = Some(checkpoint_position);
-                core.agent
-                    .run_with_borrowed_queue(
-                        input,
-                        cancel.clone(),
-                        shared_sink.clone(),
-                        queued_messages,
-                    )
-                    .await
-            }
-            TurnInput::Images(images) => {
-                let mut input = super::images::user_input(prompt, &images);
-                input.checkpoint_position = Some(checkpoint_position);
-                drop(images);
-                core.agent
-                    .run_with_borrowed_queue(
-                        input,
-                        cancel.clone(),
-                        shared_sink.clone(),
-                        queued_messages,
-                    )
-                    .await
-            }
-            TurnInput::Plan { plan, phase } => {
-                if let Some(saved) = storage
-                    .session_summary(id)
-                    .await?
-                    .and_then(|session| session.source_plan_id)
-                {
-                    storage.mark_plan_started(saved, id).await?;
-                }
-                // The operator's run budget applies, unlike the TUI's
-                // larger plan-run turn limit.
-                let seeded = core
-                    .agent
-                    .implement_plan_from_with_context(
-                        &plan,
-                        phase,
-                        crate::agent::PlanContextMode::Clean,
-                    )
-                    .await;
-                sink.context_updated(core.agent.context_report());
-                if seeded {
-                    core.agent
-                        .continue_with_borrowed_queue(
-                            cancel.clone(),
-                            shared_sink.clone(),
-                            queued_messages,
-                        )
-                        .await
-                } else {
-                    Ok(AgentRunResult::Completed(String::new()))
-                }
-            }
-        }
-    };
-    while let Ok(AgentRunResult::Waiting(wait)) = &result {
-        let waiting = wait.clone();
-        let ready: Result<()> = loop {
-            tokio::select! {
-                () = cancel.cancelled() => { break Ok(()); }
-                () = wake.notified() => { if sink.has_pending_followups(run) { break Ok(()); } }
-                ready = async {
-                    match waiting.clone() {
-                        WaitReason::BackgroundWork(wait) => loop {
-                            let wake = wakes.recv().await.context("Background wake stream lost; explicit recovery required")?;
-                            if wake.wait == wait {
-                                core.agent.push_background_work_wake(&wake);
-                                break;
-                            }
-                        },
-                        WaitReason::Subagents(_) => { while core.subagents.has_active_detached() && !core.subagents.agent_wake_ready() {
-                            core.subagents.wait_for_any_detached(Duration::from_millis(100)).await;
-                        } },
-                        WaitReason::Peer(wait) => {
-                            while !core.peer_bus.recheck_wake_subscription(wait).await? && core.peer_bus.pending_inbox_count().await? == 0 {
-                                tokio::time::sleep(Duration::from_millis(100)).await;
-                            }
-                        },
-                        WaitReason::StartNewPlan => bail!("Planning surface handoff requires explicit user action"),
-                    }
-                    Ok(())
-                } => break ready,
-            }
-        };
-        if cancel.is_cancelled() {
-            break;
-        }
-        if let Err(error) = ready {
-            result = Err(error);
-            break;
-        }
-        if !core.agent.goal.automatic_work_allowed().await {
-            break;
-        }
-        result = core
-            .agent
-            .continue_with_borrowed_queue(cancel.clone(), shared_sink.clone(), queued_messages)
-            .await;
-    }
-    queued_messages.close();
-    let (mut delivered, pending) = sink.close_followups(run);
-    delivered.push(request.to_owned());
-    // Retain slot until the actual futures and processes have settled.
-    core.agent.cancel_running_subagents();
-    let background = core
-        .background_tasks
-        .stop_all_running(Duration::from_secs(5))
-        .await;
-    let terminals = core
-        .terminals
-        .stop_all_running(Duration::from_secs(5))
-        .await;
-    let drain = tokio::time::timeout(Duration::from_secs(5), async {
-        while core.agent.has_active_subagent_runs() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    anyhow::ensure!(
-        drain.is_ok()
-            && background.iter().all(|b| b.status.is_finished())
-            && terminals.iter().all(|t| t.status.is_finished()),
-        "Children did not drain; session retains ownership"
-    );
-    inspections.refresh(sink).await;
-    sink.settle_running_tools();
-    let active_ms = storage.finish_session_run(id).await?;
-    let exhaustion = if budget_hit.load(std::sync::atomic::Ordering::Acquire) {
-        selected.and_then(|(_, reason)| reason)
-    } else {
-        result
-            .as_ref()
-            .err()
-            .and_then(|e| e.downcast_ref::<crate::run_budget::RunBudgetExhaustion>())
-            .copied()
-    };
-    let status = if exhaustion.is_some() {
-        crate::completion_report::CompletionStatus::BudgetExhausted
-    } else if cancel.is_cancelled() || matches!(&result, Ok(AgentRunResult::Interrupted(_))) {
-        crate::completion_report::CompletionStatus::Interrupted
-    } else {
-        match &result {
-            Ok(AgentRunResult::Completed(_)) => {
-                crate::completion_report::CompletionStatus::Completed
-            }
-            Ok(AgentRunResult::Incomplete { failure, .. }) => match failure.outcome {
-                crate::agent::CompletionFailureOutcome::Unverified => {
-                    crate::completion_report::CompletionStatus::Unverified
-                }
-                crate::agent::CompletionFailureOutcome::Blocked => {
-                    crate::completion_report::CompletionStatus::Blocked
-                }
-                crate::agent::CompletionFailureOutcome::Failed => {
-                    crate::completion_report::CompletionStatus::Failed
-                }
-                crate::agent::CompletionFailureOutcome::Cancelled => {
-                    crate::completion_report::CompletionStatus::Interrupted
-                }
-            },
-            Ok(AgentRunResult::Waiting(_)) => crate::completion_report::CompletionStatus::Blocked,
-            _ => crate::completion_report::CompletionStatus::Failed,
-        }
-    };
-    {
-        let plan = core.plan_store.lock().await;
-        let todos = core.todo_store.lock().await;
-        sink.domain_updated(&plan, todos.todos());
-    }
-    let evidence = sink.completion_evidence();
-    let verification = core
-        .agent
-        .verification_runs()
-        .get(verification_before..)
-        .and_then(|runs| runs.last())
-        .cloned();
-    let review = core
-        .agent
-        .self_review_runs()
-        .get(review_before..)
-        .and_then(|runs| runs.last())
-        .cloned();
-    let status = crate::completion_report::classify_completion_status(
-        status,
-        &evidence,
-        verification.as_ref(),
-    );
-    let decisions = storage
-        .recent_authorization_decisions(id, 500)
-        .await?
-        .into_iter()
-        .filter(|decision| decision.id > authorization_before)
-        .collect::<Vec<_>>();
-    let report = crate::completion_report::CompletionReport::from_evidence(
-        status,
-        evidence,
-        crate::completion_report::CompletionSessionEvidence {
-            completion_guard: core.agent.completion_guard_trace(),
-            verification,
-            review,
-            authorization_decisions: &decisions,
-            usage: core.agent.usage_totals(),
-            session_budget: core
-                .agent
-                .session_budget_usage()
-                .with_session_wall_ms(active_ms),
-            budget_exhaustion: exhaustion,
-        },
-    );
-    if report.status == crate::completion_report::CompletionStatus::Failed
-        && let Err(error) = &result
-    {
-        tracing::warn!(error = %crate::redact::redact(&format!("{error:#}")), "server execution failed");
-        sink.error(super::contract::EXECUTION_FAILED_MESSAGE);
-    }
-    let mut transcript = sink.transcript();
-    transcript.push(crate::protocol::TranscriptItem::CompletionReport(Box::new(
-        report.clone(),
-    )));
-    crate::runtime::session::persist(
-        storage,
-        id,
-        &core.agent,
-        &core.todo_store,
-        &core.plan_store,
-        &transcript,
-    )
-    .await?;
-    let outcome = match status {
-        crate::completion_report::CompletionStatus::Completed => TaskOutcome::Succeeded,
-        crate::completion_report::CompletionStatus::Interrupted => TaskOutcome::Cancelled,
-        crate::completion_report::CompletionStatus::Blocked
-        | crate::completion_report::CompletionStatus::BudgetExhausted => TaskOutcome::Blocked,
-        _ => TaskOutcome::Failed,
-    };
-    let reason = outcome.requires_reason().then(|| {
-        TaskTerminalReason::new(
-            if exhaustion.is_some() {
-                TaskTerminalReasonCode::BudgetExhausted
-            } else if outcome == TaskOutcome::Cancelled {
-                TaskTerminalReasonCode::UserCancelled
-            } else {
-                TaskTerminalReasonCode::ExecutionFailure
-            },
-            result
-                .as_ref()
-                .err()
-                .map(|e| e.to_string())
-                .as_deref()
-                .unwrap_or("Task did not satisfy its completion contract"),
-        )
-    });
-    let timing = core.agent.take_timing_checkpoint();
-    if !timing.is_empty()
-        && let Err(error) = storage.checkpoint_task_run_timing(task.id, &timing).await
-    {
-        tracing::warn!(task_run_id = %task.id, error = %format!("{error:#}"), "failed to persist task timing");
-    }
-    storage
-        .finish_task_run(task.id, outcome, reason.as_ref())
-        .await?;
-    storage
-        .mark_session_termination(id, report.status.session_status(), exhaustion)
-        .await?;
-    storage.finish_server_commands(id, run, &delivered).await?;
-    for request_id in pending {
-        sink.publish_followup_interruption(run, &request_id);
-    }
-    sink.forget_followups(run);
-    storage
-        .api_audit(
-            None,
-            Some(id.as_i64()),
-            Some(run),
-            run,
-            "completion",
-            match outcome {
-                TaskOutcome::Succeeded => "succeeded",
-                TaskOutcome::Cancelled => "cancelled",
-                TaskOutcome::Blocked => "blocked",
-                _ => "failed",
-            },
-        )
-        .await?;
-    super::artifacts::Artifacts::new(storage.home_dir())?
-        .publish_completion(storage, id.as_i64(), run, &report)
-        .await?;
-    if let Some(goal) = goal {
-        let (state, reason) = crate::goal::terminal_from_completion_guarded(
-            status,
-            exhaustion,
-            report.completion_guard.as_ref(),
-        );
-        core.agent
-            .goal
-            .transition_for_run(goal, state, reason.as_deref())
-            .await?;
-    }
-    sink.completion(&report);
-    Ok(report.status)
 }

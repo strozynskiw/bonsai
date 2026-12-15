@@ -22,8 +22,14 @@ use crate::model_catalog::ModelCatalog;
 use crate::output::SharedSink;
 use crate::plan::PlanDoc;
 use crate::provider::ProviderRegistry;
+use crate::runtime::execution::{
+    ContextUpdate, ExecutionContext, ExecutionInput, ExecutionRequest,
+};
+use crate::runtime::run_session::{
+    RunLease, RunLimits, RunRequest, RunSession, TaskConclusion, TaskRequest as TaskRunIntent,
+};
 use crate::session::{CredentialPersistence, SessionStore};
-use crate::session_activity::{SessionActivity, SessionActivityGate};
+use crate::session_activity::SessionActivity;
 use crate::storage::{
     SessionId, Storage, TaskOutcome, TaskRunId, TaskTerminalReason, TaskTerminalReasonCode,
 };
@@ -48,16 +54,17 @@ enum ReviewWorkflow {
     Security,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TaskRunIntent {
-    ExplicitGoal { id: String, objective: String },
-    Start(String),
-    ContinueLatestOrStart(String),
-    ContinueActive,
-    RetryLatest,
-}
-
 mod agent_run;
+
+struct TuiExecution {
+    agent: Arc<tokio::sync::Mutex<Agent>>,
+    sink: SharedSink,
+    persona: crate::agent::ActivePersona,
+    queued_messages: Vec<QueuedUserMessage>,
+    intent: TaskRunIntent,
+    request: ExecutionRequest,
+    context_update: ContextUpdate,
+}
 
 struct ActiveTask {
     started_at: Instant,
@@ -85,22 +92,11 @@ struct SessionRuntimeBudget {
     /// runtime budget is installed so enforcement and the deadline selection
     /// cannot disagree, and so a test can pin either policy.
     timing_policy: crate::timing::TimingPolicy,
-    activity: SessionActivityGate,
+    activity: RunSession,
     subagents: Arc<SubagentRegistry>,
 }
 
-/// Session timing claimed and restored for one run.
-///
-/// Three clocks travel together because the ledger alone cannot answer any of
-/// them: the durable wall union (consumed by the `wall_clock` policy), the
-/// durable compute counter (consumed by the default policy), and the session row
-/// they belong to.
-#[derive(Debug, Clone, Copy)]
-struct SessionTiming {
-    session_id: SessionId,
-    active_run_ms: u64,
-    active_compute_ms: u64,
-}
+type SessionTiming = RunLease;
 
 /// The clock the cumulative session active-time budget consumes.
 ///
@@ -304,14 +300,26 @@ impl TaskController {
         max_active_duration: Option<Duration>,
         subagents: Arc<SubagentRegistry>,
     ) {
+        let activity = self
+            .session_runtime_budget
+            .as_ref()
+            .map(|runtime| runtime.activity.clone())
+            .unwrap_or_else(|| RunSession::new(storage.clone(), subagents.clone()));
         self.session_runtime_budget = Some(SessionRuntimeBudget {
-            activity: SessionActivityGate::new(storage.clone()),
+            activity,
             storage,
             active_session_id,
             max_active_duration,
             timing_policy: session_timing_policy(),
             subagents,
         });
+    }
+
+    /// Bind the task adapter to its engine runtime's persistent activity owner.
+    pub(crate) fn set_run_session(&mut self, session: RunSession) {
+        if let Some(runtime) = &mut self.session_runtime_budget {
+            runtime.activity = session;
+        }
     }
 
     /// Pin the clock the session active-time budget consumes.
@@ -343,11 +351,7 @@ impl TaskController {
         let Some(runtime) = &self.session_runtime_budget else {
             return Ok(None);
         };
-        runtime
-            .activity
-            .reconcile(runtime.subagents.has_running())
-            .await
-            .map(Some)
+        runtime.activity.reconcile().await.map(Some)
     }
 
     pub(crate) async fn session_activity_is_active(&self) -> bool {
@@ -358,21 +362,13 @@ impl TaskController {
     }
 
     pub(crate) fn session_active_budget_exhausted(&self, active_run_ms: u64) -> bool {
-        // Only the wall-clock opt-in charges the durable wall union. Under the
-        // default policy the agent enforces the session budget on compute at
-        // turn boundaries, because no wall timer can exclude a prompt wait.
-        if !matches!(
-            self.session_time_policy(),
-            crate::timing::TimingPolicy::WallClock
-        ) {
+        let Some(runtime) = &self.session_runtime_budget else {
             return false;
-        }
-        self.session_runtime_budget
-            .as_ref()
-            .and_then(|runtime| runtime.max_active_duration)
-            .is_some_and(|limit| {
-                active_run_ms >= u64::try_from(limit.as_millis()).unwrap_or(u64::MAX)
-            })
+        };
+        RunLimits::new(None, runtime.max_active_duration)
+            .with_policy(self.session_time_policy())
+            .session_wall_exhaustion(active_run_ms)
+            .is_some()
     }
 
     pub fn runtime_sender(&self) -> mpsc::UnboundedSender<RuntimeEvent> {
@@ -446,6 +442,39 @@ impl TaskController {
         Ok(())
     }
 
+    fn spawn_execution(&mut self, execution: TuiExecution) -> Result<(), UiError> {
+        let TuiExecution {
+            agent,
+            sink,
+            persona,
+            queued_messages,
+            intent,
+            request,
+            context_update,
+        } = execution;
+        let completion = CompletionRunContext {
+            agent: agent.clone(),
+            sink: sink.clone(),
+        };
+        self.spawn_agent_task(
+            persona,
+            queued_messages,
+            intent,
+            Some(completion),
+            move |cancellation, mut queue| async move {
+                let mut agent = agent.lock().await;
+                request
+                    .execute(
+                        &mut agent,
+                        ExecutionContext::new(cancellation, sink)
+                            .with_queue(&mut queue)
+                            .with_context_update(context_update),
+                    )
+                    .await
+            },
+        )
+    }
+
     pub fn start_agent_run(
         &mut self,
         agent: Arc<tokio::sync::Mutex<Agent>>,
@@ -463,27 +492,19 @@ impl TaskController {
         completion_contract: crate::agent::TaskCompletionContract,
         sink: SharedSink,
     ) -> Result<(), UiError> {
-        let completion = CompletionRunContext {
-            agent: agent.clone(),
-            sink: sink.clone(),
-        };
         let task_goal = prompt.clone();
-        self.spawn_agent_task(
-            crate::agent::ActivePersona::Builtin(AgentMode::Coding),
-            Vec::new(),
-            TaskRunIntent::Start(task_goal),
-            Some(completion),
-            move |run_token, queue_receiver| async move {
-                let mut guard = agent.lock().await;
-                guard
-                    .begin_focused_coding_run(&prompt, completion_contract)
-                    .await;
-                sink.context_updated(guard.context_report());
-                guard
-                    .run_current_context_with_queue_control(run_token, sink, queue_receiver)
-                    .await
-            },
-        )
+        self.spawn_execution(TuiExecution {
+            context_update: ContextUpdate::Emit,
+            agent,
+            sink,
+            persona: crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+            queued_messages: Vec::new(),
+            intent: TaskRunIntent::Start(task_goal),
+            request: ExecutionRequest::new(ExecutionInput::FocusedCoding {
+                prompt,
+                contract: completion_contract,
+            }),
+        })
     }
 
     pub fn start_verification_run(
@@ -492,27 +513,16 @@ impl TaskController {
         workflow: crate::verification::VerificationWorkflow,
         sink: SharedSink,
     ) -> Result<(), UiError> {
-        let completion = CompletionRunContext {
-            agent: agent.clone(),
-            sink: sink.clone(),
-        };
         let task_goal = workflow.prompt.clone();
-        self.spawn_agent_task(
-            crate::agent::ActivePersona::Builtin(AgentMode::Coding),
-            Vec::new(),
-            TaskRunIntent::Start(task_goal),
-            Some(completion),
-            move |run_token, queue_receiver| async move {
-                let mut guard = agent.lock().await;
-                guard
-                    .begin_verification_run(workflow.kind, &workflow.checks, &workflow.prompt)
-                    .await;
-                sink.context_updated(guard.context_report());
-                guard
-                    .run_current_context_with_queue_control(run_token, sink, queue_receiver)
-                    .await
-            },
-        )
+        self.spawn_execution(TuiExecution {
+            context_update: ContextUpdate::Emit,
+            agent,
+            sink,
+            persona: crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+            queued_messages: Vec::new(),
+            intent: TaskRunIntent::Start(task_goal),
+            request: ExecutionRequest::new(ExecutionInput::Verification(workflow)),
+        })
     }
 
     /// Continue the latest human turn from the existing context without
@@ -523,26 +533,16 @@ impl TaskController {
         sink: SharedSink,
         persona: crate::agent::ActivePersona,
     ) -> Result<(), UiError> {
-        let persona_for_task = persona.clone();
-        let completion = CompletionRunContext {
-            agent: agent.clone(),
-            sink: sink.clone(),
-        };
-        self.spawn_agent_task(
+        let request = ExecutionRequest::new(ExecutionInput::Retry).with_persona(persona.clone());
+        self.spawn_execution(TuiExecution {
+            context_update: ContextUpdate::Emit,
+            agent,
+            sink,
             persona,
-            Vec::new(),
-            TaskRunIntent::RetryLatest,
-            Some(completion),
-            move |run_token, queue_receiver| async move {
-                let mut guard = agent.lock().await;
-                guard.set_persona(persona_for_task);
-                guard.begin_retry_last_turn().await?;
-                sink.context_updated(guard.context_report());
-                guard
-                    .run_current_context_with_queue_control(run_token, sink, queue_receiver)
-                    .await
-            },
-        )
+            queued_messages: Vec::new(),
+            intent: TaskRunIntent::RetryLatest,
+            request,
+        })
     }
 
     pub fn start_agent_run_with_queued(
@@ -567,25 +567,16 @@ impl TaskController {
         sink: SharedSink,
         persona: crate::agent::ActivePersona,
     ) -> Result<(), UiError> {
-        let persona_for_task = persona.clone();
-        let completion = CompletionRunContext {
-            agent: agent.clone(),
-            sink: sink.clone(),
-        };
-        self.spawn_agent_task(
+        let request = ExecutionRequest::new(ExecutionInput::Continue).with_persona(persona.clone());
+        self.spawn_execution(TuiExecution {
+            context_update: ContextUpdate::Emit,
+            agent,
+            sink,
             persona,
-            Vec::new(),
-            TaskRunIntent::RetryLatest,
-            Some(completion),
-            move |run_token, queue_receiver| async move {
-                let mut guard = agent.lock().await;
-                guard.set_persona(persona_for_task);
-                sink.context_updated(guard.context_report());
-                guard
-                    .run_current_context_with_queue_control(run_token, sink, queue_receiver)
-                    .await
-            },
-        )
+            queued_messages: Vec::new(),
+            intent: TaskRunIntent::RetryLatest,
+            request,
+        })
     }
 
     fn start_agent_run_inner(
@@ -596,35 +587,27 @@ impl TaskController {
         persona: crate::agent::ActivePersona,
         queued_messages: Vec<QueuedUserMessage>,
     ) -> Result<(), UiError> {
-        let persona_for_task = persona.clone();
-        let completion = CompletionRunContext {
-            agent: agent.clone(),
-            sink: sink.clone(),
-        };
         let task_goal = if input.text.trim().is_empty() {
             "Image-based user request".to_string()
         } else {
             input.text.clone()
         };
-        let task_run_intent = if TaskPromptKind::classify(&input.text).is_continuation() {
+        let intent = if TaskPromptKind::classify(&input.text).is_continuation() {
             TaskRunIntent::ContinueLatestOrStart(task_goal)
         } else {
             TaskRunIntent::Start(task_goal)
         };
-        self.spawn_agent_task(
+        let request =
+            ExecutionRequest::new(ExecutionInput::Prompt(input)).with_persona(persona.clone());
+        self.spawn_execution(TuiExecution {
+            context_update: ContextUpdate::Emit,
+            agent,
+            sink,
             persona,
             queued_messages,
-            task_run_intent,
-            Some(completion),
-            move |run_token, queue_receiver| async move {
-                let mut guard = agent.lock().await;
-                guard.set_persona(persona_for_task);
-                sink.context_updated(guard.context_report());
-                guard
-                    .run_with_queue_control(input, run_token, sink, queue_receiver)
-                    .await
-            },
-        )
+            intent,
+            request,
+        })
     }
 
     /// Start an "implement plan" run: pre-seeds the agent with the plan's
@@ -656,10 +639,6 @@ impl TaskController {
         phase: Option<usize>,
         context_mode: crate::agent::PlanContextMode,
     ) -> Result<(), UiError> {
-        let completion = CompletionRunContext {
-            agent: agent.clone(),
-            sink: sink.clone(),
-        };
         let task_goal = if plan.title.trim().is_empty() {
             "Implement plan".to_string()
         } else if let Some(phase) = phase {
@@ -667,29 +646,21 @@ impl TaskController {
         } else {
             format!("Implement plan: {}", plan.title)
         };
-        self.spawn_agent_task(
-            crate::agent::ActivePersona::Builtin(AgentMode::Coding),
-            Vec::new(),
-            TaskRunIntent::Start(task_goal),
-            Some(completion),
-            move |run_token, queue_receiver| async move {
-                let mut guard = agent.lock().await;
-                // Give plan-implementation runs a larger budget — phases may
-                // need more turns than a typical conversation.
-                guard.set_run_max_turns(PLAN_PHASE_MAX_TURNS);
-                let has_plan = guard
-                    .implement_plan_from_with_context(&plan, phase, context_mode)
-                    .await;
-                sink.context_updated(guard.context_report());
-                if has_plan {
-                    guard
-                        .run_current_context_with_queue_control(run_token, sink, queue_receiver)
-                        .await
-                } else {
-                    Ok(AgentRunResult::Completed(String::new()))
-                }
-            },
-        )
+        self.spawn_execution(TuiExecution {
+            context_update: ContextUpdate::Emit,
+            agent,
+            sink,
+            persona: crate::agent::ActivePersona::Builtin(AgentMode::Coding),
+            queued_messages: Vec::new(),
+            intent: TaskRunIntent::Start(task_goal),
+            // Plan phases retain the TUI's larger turn allowance.
+            request: ExecutionRequest::new(ExecutionInput::Plan {
+                plan: Box::new(plan),
+                phase,
+                context: context_mode,
+            })
+            .with_max_turns(PLAN_PHASE_MAX_TURNS),
+        })
     }
 
     /// Begin a "review pending changes" run. Mirrors plan implementation: seeds
@@ -760,25 +731,18 @@ impl TaskController {
             .await
             .map_err(|err| UiError::new("Review setup failed", format!("{err:#}")))?;
 
-        let completion = CompletionRunContext {
-            agent: agent.clone(),
-            sink: sink.clone(),
-        };
-        self.spawn_agent_task(
-            crate::agent::ActivePersona::Builtin(AgentMode::Review),
-            Vec::new(),
-            TaskRunIntent::Start(match workflow {
+        self.spawn_execution(TuiExecution {
+            context_update: ContextUpdate::Quiet,
+            agent,
+            sink,
+            persona: crate::agent::ActivePersona::Builtin(AgentMode::Review),
+            queued_messages: Vec::new(),
+            intent: TaskRunIntent::Start(match workflow {
                 ReviewWorkflow::General => "Review pending changes".to_string(),
                 ReviewWorkflow::Security => "Security-review pending changes".to_string(),
             }),
-            Some(completion),
-            move |run_token, queue_receiver| async move {
-                let mut guard = agent.lock().await;
-                guard
-                    .run_current_context_with_queue_control(run_token, sink, queue_receiver)
-                    .await
-            },
-        )?;
+            request: ExecutionRequest::new(ExecutionInput::Continue),
+        })?;
         Ok(true)
     }
 
@@ -788,24 +752,17 @@ impl TaskController {
         sink: SharedSink,
         mode: AgentMode,
     ) -> Result<(), UiError> {
-        let completion = CompletionRunContext {
-            agent: agent.clone(),
-            sink: sink.clone(),
-        };
-        self.spawn_agent_task(
-            crate::agent::ActivePersona::Builtin(mode),
-            Vec::new(),
-            TaskRunIntent::ContinueActive,
-            Some(completion),
-            move |run_token, queue_receiver| async move {
-                let mut guard = agent.lock().await;
-                guard.set_mode(mode);
-                sink.context_updated(guard.context_report());
-                guard
-                    .run_current_context_with_queue_control(run_token, sink, queue_receiver)
-                    .await
-            },
-        )
+        let persona = crate::agent::ActivePersona::Builtin(mode);
+        let request = ExecutionRequest::new(ExecutionInput::Continue).with_persona(persona.clone());
+        self.spawn_execution(TuiExecution {
+            context_update: ContextUpdate::Emit,
+            agent,
+            sink,
+            persona,
+            queued_messages: Vec::new(),
+            intent: TaskRunIntent::ContinueActive,
+            request,
+        })
     }
 
     pub fn start_command(
@@ -1198,8 +1155,14 @@ impl TaskController {
                 )
                 .await;
                 if let Err(persist_err) = runtime
-                    .storage
-                    .finish_task_run(task_run_id, TaskOutcome::Failed, Some(&reason))
+                    .activity
+                    .settle(
+                        task_run_id,
+                        TaskConclusion {
+                            outcome: TaskOutcome::Failed,
+                            reason: Some(reason),
+                        },
+                    )
                     .await
                 {
                     tracing::warn!(
@@ -1254,42 +1217,7 @@ async fn begin_task_run(
     let (Some(runtime), Some(session_id)) = (runtime, session_id) else {
         return Ok(None);
     };
-    match intent {
-        TaskRunIntent::ExplicitGoal { id, objective } => runtime
-            .storage
-            .start_task_run_with_goal_id(session_id, None, &id, &objective)
-            .await
-            .map(|task| Some(task.id)),
-        TaskRunIntent::Start(goal) => runtime
-            .storage
-            .start_task_run(session_id, None, &goal)
-            .await
-            .map(|task| Some(task.id)),
-        TaskRunIntent::ContinueLatestOrStart(fallback_goal) => {
-            match runtime
-                .storage
-                .retry_latest_substantive_task_run(session_id)
-                .await?
-            {
-                Some(task) => Ok(Some(task.id)),
-                None => runtime
-                    .storage
-                    .start_task_run(session_id, None, &fallback_goal)
-                    .await
-                    .map(|task| Some(task.id)),
-            }
-        }
-        TaskRunIntent::ContinueActive => runtime
-            .storage
-            .active_task_run(session_id)
-            .await
-            .map(|task| task.map(|task| task.id)),
-        TaskRunIntent::RetryLatest => runtime
-            .storage
-            .retry_latest_task_run(session_id)
-            .await
-            .map(|task| task.map(|task| task.id)),
-    }
+    runtime.activity.start_task(session_id, intent).await
 }
 
 async fn attach_task_episode(
@@ -1392,34 +1320,26 @@ async fn persist_timing_checkpoint(
     task_run_id: TaskRunId,
     checkpoint: &crate::timing::TimingCheckpoint,
 ) {
-    if checkpoint.is_empty() {
-        return;
-    }
-    if let Err(error) = runtime
-        .storage
-        .checkpoint_task_run_timing(task_run_id, checkpoint)
-        .await
-    {
-        tracing::warn!(
-            task_run_id = %task_run_id,
-            error = %format!("{error:#}"),
-            "failed to persist task timing"
-        );
-    }
+    runtime.activity.checkpoint(task_run_id, checkpoint).await;
 }
 
 async fn finish_task_run(
     runtime: Option<&SessionRuntimeBudget>,
     task_run_id: Option<TaskRunId>,
+    completion: Option<&CompletionRunContext>,
     outcome: TaskOutcome,
     reason: Option<TaskTerminalReason>,
 ) -> anyhow::Result<()> {
     let (Some(runtime), Some(task_run_id)) = (runtime, task_run_id) else {
         return Ok(());
     };
+    let checkpoint = match completion {
+        Some(context) => Some(context.agent.lock().await.take_timing_checkpoint()),
+        None => None,
+    };
     runtime
-        .storage
-        .finish_task_run(task_run_id, outcome, reason.as_ref())
+        .activity
+        .complete(task_run_id, checkpoint, TaskConclusion { outcome, reason })
         .await?;
     Ok(())
 }
@@ -1444,13 +1364,21 @@ async fn block_goal_after_failure(
 async fn finish_task_after_persistence_failure(
     runtime: Option<&SessionRuntimeBudget>,
     task_run_id: Option<TaskRunId>,
+    completion: Option<&CompletionRunContext>,
     error: &anyhow::Error,
 ) {
     let reason = TaskTerminalReason::new(
         TaskTerminalReasonCode::ExecutionFailure,
         &format!("Session persistence failed: {error:#}"),
     );
-    if let Err(err) = finish_task_run(runtime, task_run_id, TaskOutcome::Failed, Some(reason)).await
+    if let Err(err) = finish_task_run(
+        runtime,
+        task_run_id,
+        completion,
+        TaskOutcome::Failed,
+        Some(reason),
+    )
+    .await
     {
         tracing::warn!(error = %format!("{err:#}"), "failed to persist task outcome after persistence error");
     }
@@ -1473,91 +1401,99 @@ fn apply_completion_report_status(
 async fn finish_task_for_outcome(
     runtime: Option<&SessionRuntimeBudget>,
     task_run_id: Option<TaskRunId>,
+    completion: Option<&CompletionRunContext>,
     outcome: &crate::tui::event::AgentRunOutcome,
     report: Option<&CompletionReport>,
 ) -> anyhow::Result<()> {
-    let terminal = match outcome {
-        crate::tui::event::AgentRunOutcome::Completed => (TaskOutcome::Succeeded, None),
-        crate::tui::event::AgentRunOutcome::Incomplete(failure) => {
-            let (outcome, code) = match failure.outcome {
-                crate::agent::CompletionFailureOutcome::Unverified => (
-                    TaskOutcome::Blocked,
-                    TaskTerminalReasonCode::VerificationFailure,
-                ),
-                crate::agent::CompletionFailureOutcome::Blocked => (
-                    TaskOutcome::Blocked,
-                    if failure.gaps.iter().any(|gap| {
-                        matches!(
-                            gap,
-                            crate::agent::CompletionGap::VerificationMissing
-                                | crate::agent::CompletionGap::VerificationStale
-                                | crate::agent::CompletionGap::VerificationBlocked(_)
-                        )
-                    }) {
-                        TaskTerminalReasonCode::VerificationFailure
-                    } else {
-                        TaskTerminalReasonCode::ExecutionFailure
-                    },
-                ),
-                crate::agent::CompletionFailureOutcome::Failed => (
-                    TaskOutcome::Failed,
-                    TaskTerminalReasonCode::ExecutionFailure,
-                ),
-                crate::agent::CompletionFailureOutcome::Cancelled => (
-                    TaskOutcome::Cancelled,
-                    TaskTerminalReasonCode::UserCancelled,
-                ),
-            };
-            (
-                outcome,
-                Some(TaskTerminalReason::new(code, failure.compact_detail())),
+    match tui_task_conclusion(outcome, report) {
+        Some(terminal) => {
+            finish_task_run(
+                runtime,
+                task_run_id,
+                completion,
+                terminal.outcome,
+                terminal.reason,
             )
+            .await
         }
-        crate::tui::event::AgentRunOutcome::Failed => {
-            let verification_status = report
-                .and_then(|report| report.verification.as_ref())
-                .map(|verification| verification.status);
-            let detail = report
-                .map(|report| report.caveats.join(" "))
-                .unwrap_or_else(|| "The agent run ended with unresolved failures.".to_string());
-            let code = if matches!(
-                verification_status,
-                Some(
-                    crate::verification::VerificationRunStatus::Failed
-                        | crate::verification::VerificationRunStatus::Blocked
-                )
-            ) {
-                TaskTerminalReasonCode::VerificationFailure
-            } else {
-                TaskTerminalReasonCode::ExecutionFailure
-            };
-            (
-                if verification_status == Some(crate::verification::VerificationRunStatus::Blocked)
-                {
-                    TaskOutcome::Blocked
-                } else {
-                    TaskOutcome::Failed
-                },
-                Some(TaskTerminalReason::new(code, &detail)),
-            )
+        None => {
+            persist_task_timing(runtime, completion, task_run_id).await;
+            Ok(())
         }
-        crate::tui::event::AgentRunOutcome::Interrupted => (
+    }
+}
+
+fn tui_task_conclusion(
+    outcome: &crate::tui::event::AgentRunOutcome,
+    report: Option<&CompletionReport>,
+) -> Option<TaskConclusion> {
+    use crate::tui::event::AgentRunOutcome;
+    let (outcome, reason) = match outcome {
+        AgentRunOutcome::Completed => (TaskOutcome::Succeeded, None),
+        AgentRunOutcome::Incomplete(failure) => return Some(incomplete_task_conclusion(failure)),
+        AgentRunOutcome::Failed => {
+            return Some(TaskConclusion::failed(
+                report
+                    .and_then(|report| report.verification.as_ref())
+                    .map(|verification| verification.status),
+                &report
+                    .map(|report| report.caveats.join(" "))
+                    .unwrap_or_else(|| "The agent run ended with unresolved failures.".to_string()),
+            ));
+        }
+        AgentRunOutcome::Interrupted => (
             TaskOutcome::Cancelled,
             Some(TaskTerminalReason::new(
                 TaskTerminalReasonCode::UserCancelled,
                 "The user interrupted the active task.",
             )),
         ),
-        crate::tui::event::AgentRunOutcome::BudgetExhausted(exhaustion) => (
+        AgentRunOutcome::BudgetExhausted(exhaustion) => (
             TaskOutcome::Blocked,
             Some(TaskTerminalReason::new(
                 TaskTerminalReasonCode::BudgetExhausted,
                 &exhaustion.to_string(),
             )),
         ),
-        crate::tui::event::AgentRunOutcome::Waiting(_) => return Ok(()),
+        AgentRunOutcome::Waiting(_) => return None,
     };
-    finish_task_run(runtime, task_run_id, terminal.0, terminal.1).await
+    Some(TaskConclusion { outcome, reason })
+}
+
+fn incomplete_task_conclusion(failure: &crate::agent::CompletionGuardFailure) -> TaskConclusion {
+    let (outcome, code) = match failure.outcome {
+        crate::agent::CompletionFailureOutcome::Unverified => (
+            TaskOutcome::Blocked,
+            TaskTerminalReasonCode::VerificationFailure,
+        ),
+        crate::agent::CompletionFailureOutcome::Blocked => (
+            TaskOutcome::Blocked,
+            if failure.gaps.iter().any(|gap| {
+                matches!(
+                    gap,
+                    crate::agent::CompletionGap::VerificationMissing
+                        | crate::agent::CompletionGap::VerificationStale
+                        | crate::agent::CompletionGap::VerificationBlocked(_)
+                )
+            }) {
+                TaskTerminalReasonCode::VerificationFailure
+            } else {
+                TaskTerminalReasonCode::ExecutionFailure
+            },
+        ),
+        crate::agent::CompletionFailureOutcome::Failed => (
+            TaskOutcome::Failed,
+            TaskTerminalReasonCode::ExecutionFailure,
+        ),
+        crate::agent::CompletionFailureOutcome::Cancelled => (
+            TaskOutcome::Cancelled,
+            TaskTerminalReasonCode::UserCancelled,
+        ),
+    };
+    TaskConclusion {
+        outcome,
+        reason: Some(TaskTerminalReason::new(code, failure.compact_detail())),
+    }
 }
 
 async fn capture_completion_baseline(
@@ -1686,6 +1622,8 @@ fn run_local_last<T: Clone>(records: &[T], baseline: usize) -> Option<T> {
 
 async fn begin_session_timing(
     runtime: Option<&SessionRuntimeBudget>,
+    max_run_duration: Option<Duration>,
+    cancellation: RunCancellation,
 ) -> anyhow::Result<Option<SessionTiming>> {
     let Some(runtime) = runtime else {
         return Ok(None);
@@ -1694,57 +1632,24 @@ async fn begin_session_timing(
     let Some(session_id) = session_id else {
         anyhow::bail!("No active session is available for run timing");
     };
-    // A previous process may have died with intervals still open. Close them
-    // here — once, before this run records its own — so a resumed run accounts
-    // for its elapsed time instead of inheriting an open interval it cannot
-    // measure.
-    if let Err(error) = runtime
-        .storage
-        .reconcile_open_task_run_timings(session_id)
+    runtime
+        .activity
+        .begin(RunRequest {
+            session_id,
+            limits: RunLimits::new(max_run_duration, runtime.max_active_duration)
+                .with_policy(runtime.timing_policy),
+            cancellation,
+            keep_alive: None,
+        })
         .await
-    {
-        tracing::warn!(
-            session_id = %session_id,
-            error = %format!("{error:#}"),
-            "failed to reconcile abandoned task timing"
-        );
-    }
-    let active_run_ms = runtime.activity.begin_main(session_id).await?.active_run_ms;
-    // Read the durable compute counter here, where storage and the session id
-    // are already in scope: it is the base the active-compute budget enforces
-    // against, and it covers every earlier segment of this session.
-    let active_compute_ms = runtime
-        .storage
-        .session_active_compute_ms(session_id)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(
-                session_id = %session_id,
-                error = %format!("{error:#}"),
-                "failed to load session compute time; enforcing from this run on"
-            );
-            0
-        });
-    Ok(Some(SessionTiming {
-        session_id,
-        active_run_ms,
-        active_compute_ms,
-    }))
+        .map(Some)
 }
 
-async fn finish_session_timing(
-    runtime: Option<&SessionRuntimeBudget>,
-    session_id: Option<SessionId>,
-) -> anyhow::Result<u64> {
-    let (Some(runtime), Some(session_id)) = (runtime, session_id) else {
-        return Ok(0);
-    };
-    let activity = runtime
-        .activity
-        .finish_main(runtime.subagents.has_running())
-        .await?;
-    let _ = session_id;
-    Ok(activity.active_run_ms)
+async fn finish_session_timing(lease: Option<&mut RunLease>) -> anyhow::Result<u64> {
+    match lease {
+        Some(lease) => Ok(lease.finish_main().await?.active_run_ms),
+        None => Ok(0),
+    }
 }
 
 pub(in crate::tui) fn memory_command_modal(
@@ -2127,7 +2032,7 @@ mod tests {
             active_session_id: Arc::new(tokio::sync::Mutex::new(Some(session_id))),
             max_active_duration: None,
             timing_policy: crate::timing::TimingPolicy::ActiveCompute,
-            activity: SessionActivityGate::new(fixture.storage.clone()),
+            activity: RunSession::new(fixture.storage.clone(), Arc::new(SubagentRegistry::new())),
             subagents: Arc::new(SubagentRegistry::new()),
         };
 

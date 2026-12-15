@@ -2313,6 +2313,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
     let mut startup = crate::startup::StartupTimer::new("tui-surface");
     let TuiRuntime {
         mut agent,
+        run_session,
         session_store,
         registry,
         todo_store,
@@ -2579,6 +2580,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         run_budget.max_session_active_duration(),
         subagents.clone(),
     );
+    tasks.set_run_session(run_session);
     // The controller writes timing to storage; the run's ledger lives on this
     // agent. Sharing it is what lets a panicked run still hand over the
     // intervals it opened before the task row goes terminal.

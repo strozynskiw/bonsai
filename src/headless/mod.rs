@@ -1,6 +1,6 @@
 use std::io::{self, IsTerminal, Read};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -8,20 +8,22 @@ use thiserror::Error;
 use tokio::sync::{Mutex, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{Agent, AgentRunResult};
-use crate::interaction::InteractionService;
-use crate::output::{OutputSink, SharedSink};
+use crate::agent::Agent;
+use crate::output::OutputSink;
 use crate::plan::PlanDoc;
 use crate::provider::ProviderRegistry;
 use crate::recovery::{RecoveryMode, RecoveryWorkspace};
+use crate::runtime::run_session::{RunLimits, RunTimeout, RunWatch, TaskConclusion};
 use crate::session::{DEFAULT_PROVIDER_ID, SessionStore};
 use crate::storage::{RecoveryId, SessionId, SessionStatus, Storage};
-use crate::task_intent::TaskPromptKind;
 use crate::todo::TodoStore;
 use crate::tool::ApprovalLevel;
-use crate::tool::SharedActiveSessionId;
 
+mod admission;
+mod execution;
 mod managed;
+mod report;
+mod setup;
 mod sink;
 use crate::runtime::transcript::TranscriptRecorder;
 pub(crate) use managed::{ManagedRunOptions, ReportMode};
@@ -237,39 +239,12 @@ fn timing_summary(timing: &crate::storage::TaskRunTiming) -> String {
     )
 }
 
-/// Persist the run's typed timing before its task row becomes terminal.
-///
-/// A write failure is logged, never fatal: the task outcome is the primary
-/// evidence and the runtime breakdown is diagnostic.
-async fn persist_task_timing(
-    storage: &Storage,
-    agent: &Agent,
-    task_run_id: crate::storage::TaskRunId,
-) {
-    let checkpoint = agent.take_timing_checkpoint();
-    if checkpoint.is_empty() {
-        return;
-    }
-    if let Err(error) = storage
-        .checkpoint_task_run_timing(task_run_id, &checkpoint)
-        .await
-    {
-        tracing::warn!(
-            task_run_id = %task_run_id,
-            error = %format!("{error:#}"),
-            "failed to persist task timing"
-        );
-    }
-}
-
-async fn finish_headless_task(
-    storage: &Storage,
-    task_run_id: crate::storage::TaskRunId,
+fn headless_task_conclusion(
     status: HeadlessStatus,
     budget_exhaustion: Option<crate::run_budget::RunBudgetExhaustion>,
     report: &crate::completion_report::CompletionReport,
     terminal_detail: Option<&str>,
-) -> Result<crate::storage::TaskRun> {
+) -> TaskConclusion {
     use crate::storage::{TaskOutcome, TaskTerminalReason, TaskTerminalReasonCode};
     let report_detail = report.caveats.join(" ");
     let completion_detail = terminal_detail.unwrap_or(&report_detail);
@@ -291,30 +266,13 @@ async fn finish_headless_task(
             )),
         ),
         HeadlessStatus::Failed => {
-            let verification_status = report
-                .verification
-                .as_ref()
-                .map(|verification| verification.status);
-            let code = if matches!(
-                verification_status,
-                Some(
-                    crate::verification::VerificationRunStatus::Failed
-                        | crate::verification::VerificationRunStatus::Blocked
-                )
-            ) {
-                TaskTerminalReasonCode::VerificationFailure
-            } else {
-                TaskTerminalReasonCode::ExecutionFailure
-            };
-            (
-                if verification_status == Some(crate::verification::VerificationRunStatus::Blocked)
-                {
-                    TaskOutcome::Blocked
-                } else {
-                    TaskOutcome::Failed
-                },
-                Some(TaskTerminalReason::new(code, completion_detail)),
-            )
+            return TaskConclusion::failed(
+                report
+                    .verification
+                    .as_ref()
+                    .map(|verification| verification.status),
+                completion_detail,
+            );
         }
         HeadlessStatus::BudgetExhausted | HeadlessStatus::TimedOut => (
             TaskOutcome::Blocked,
@@ -341,9 +299,7 @@ async fn finish_headless_task(
             )),
         ),
     };
-    storage
-        .finish_task_run(task_run_id, outcome, reason.as_ref())
-        .await
+    TaskConclusion { outcome, reason }
 }
 
 #[derive(Debug, Error)]
@@ -611,11 +567,13 @@ async fn run_inner(
     run_inner_with_provider_runtime(
         config,
         sink,
-        storage,
-        autonomy,
-        project_root,
-        session_project_root,
-        recovery_id,
+        HeadlessRunEnvironment {
+            storage,
+            autonomy,
+            project_root,
+            session_project_root,
+            recovery_id,
+        },
         None,
     )
     .await
@@ -628,886 +586,65 @@ struct HeadlessProviderRuntime {
     retry_backoff: crate::agent::RetryBackoff,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "private entry point whose arguments are independent, already-resolved run inputs (config, sink, storage, roots, recovery); a bundle would be built and unpacked at one call site"
-)]
-async fn run_inner_with_provider_runtime(
-    config: HeadlessConfig,
-    sink: Arc<HeadlessSink>,
+#[derive(Debug)]
+struct HeadlessRunEnvironment {
     storage: Storage,
     autonomy: ApprovalLevel,
     project_root: std::path::PathBuf,
     session_project_root: std::path::PathBuf,
     recovery_id: Option<RecoveryId>,
+}
+
+struct HeadlessRun {
+    config: HeadlessConfig,
+    sink: Arc<HeadlessSink>,
+    prepared: setup::PreparedRun,
+}
+
+#[derive(Debug)]
+struct RunAdmission {
+    task_run_id: crate::storage::TaskRunId,
+    verification: Option<crate::verification::VerificationWorkflow>,
+    evidence_baseline: HeadlessEvidenceBaseline,
+    lease: crate::runtime::run_session::RunLease,
+    cancellation: CancellationToken,
+    limits: RunLimits,
+}
+
+struct ExecutedRun {
+    attempts: managed::ManagedAttempts,
+    cancel_reason: Option<CancelReason>,
+    tail: crate::runtime::run_session::DetachedTail,
+}
+
+struct ClassifiedRun {
+    status: HeadlessStatus,
+    output: String,
+    budget_exhaustion: Option<crate::run_budget::RunBudgetExhaustion>,
+    completion_failure: Option<crate::agent::CompletionGuardFailure>,
+}
+
+struct RunDelivery {
+    classified: ClassifiedRun,
+    checks: managed::ManagedChecks,
+    retries: usize,
+    tail: crate::runtime::run_session::DetachedTail,
+}
+
+async fn run_inner_with_provider_runtime(
+    config: HeadlessConfig,
+    sink: Arc<HeadlessSink>,
+    environment: HeadlessRunEnvironment,
     provider_runtime: Option<HeadlessProviderRuntime>,
 ) -> Result<HeadlessRunOutcome, HeadlessError> {
-    let prompt = if config.prompt_budget {
-        String::new()
-    } else {
-        resolve_prompt(&config.prompt).await?
-    };
-    let write_scope = if config.managed.scope.is_empty() {
-        None
-    } else {
-        let scope = crate::tool::write_scope::WriteScope::new(&project_root, &config.managed.scope)
-            .map_err(anyhow::Error::from)?;
-        if !crate::tool::write_scope::install(scope.clone()) {
-            tracing::warn!("write scope already installed for this process; keeping the first");
-        }
-        Some(scope)
-    };
-    let system_prompt_suffix = match (
-        config.append_system_prompt.clone(),
-        config.managed.system_prompt_contract(),
-    ) {
-        (Some(appended), Some(contract)) => Some(format!("{appended}\n\n{contract}")),
-        (appended, contract) => appended.or(contract),
-    };
-    let mut run_budget = storage.run_budget().await?;
-    if config.unlimited_time {
-        run_budget.max_run_seconds = None;
+    let prepared = setup::prepare(&config, environment, provider_runtime).await?;
+    HeadlessRun {
+        config,
+        sink,
+        prepared,
     }
-    if config.unlimited_turns {
-        run_budget.max_turns = None;
-    } else if let Some(max_turns) = config.max_turns {
-        run_budget.max_turns = Some(max_turns);
-    }
-    if let Some(max_duration) = config.max_generation_duration {
-        run_budget.max_generation_seconds = Some(max_duration.as_secs());
-    }
-    if let Some(max_streamed_chars) = config.max_streamed_chars {
-        run_budget.max_output_chars = Some(max_streamed_chars);
-    }
-    if let Some(max_duration) = config.max_tool_duration {
-        run_budget.max_tool_seconds = Some(max_duration.as_secs());
-    }
-    let project_id = storage.ensure_project(&session_project_root).await?;
-    // Headless cannot answer a trust prompt, so project catalog/config files
-    // stay inert until an interactive session has trusted this workspace.
-    let workspace_trust =
-        crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), project_id).await?;
-    let workspace_trusted = matches!(
-        workspace_trust.state(),
-        crate::workspace_trust::WorkspaceTrust::Trusted
-    );
-    // `bonsai -p "/<name> args"` runs a custom command: the prompt becomes the
-    // command's expanded body. Project commands load only in a trusted
-    // workspace, like every other project-authored instruction.
-    let prompt =
-        match crate::resource::command::CommandRegistry::load(&project_root, workspace_trusted)
-            .resolve(&prompt)
-        {
-            Ok(Some(expansion)) => {
-                tracing::debug!(command = %expansion.name, "expanded custom command");
-                expansion.prompt
-            }
-            Ok(None) => prompt,
-            Err(err) => return Err(HeadlessError::Runtime(anyhow::anyhow!("{err}"))),
-        };
-    let provider_runtime = match provider_runtime {
-        Some(runtime) => runtime,
-        None => {
-            let model_catalog = Arc::new(
-                match crate::model_catalog::load_catalog_from_home_and_project_with_refresh(
-                    storage.home_dir(),
-                    workspace_trusted.then_some(project_root.as_path()),
-                )
-                .await
-                {
-                    Ok(catalog) => catalog,
-                    Err(err) => {
-                        tracing::warn!(
-                            home = %storage.home_dir().display(),
-                            error = %err,
-                            "failed to load user model catalog for headless run; falling back to built-in catalog"
-                        );
-                        crate::model_catalog::ModelCatalog::load_builtin()
-                            .map_err(anyhow::Error::from)?
-                    }
-                },
-            );
-            let registry = Arc::new(ProviderRegistry::from_catalog(&model_catalog));
-            let session_store =
-                SessionStore::load_with_storage_and_catalog(&storage, Some(&model_catalog)).await?;
-            HeadlessProviderRuntime {
-                model_catalog,
-                registry,
-                session_store,
-                retry_backoff: crate::agent::RetryBackoff::Exponential,
-            }
-        }
-    };
-    let HeadlessProviderRuntime {
-        model_catalog,
-        registry,
-        mut session_store,
-        retry_backoff,
-    } = provider_runtime;
-    let resume_snapshot = match config.resume {
-        Some(target) => {
-            Some(resolve_resume_snapshot(&storage, &session_project_root, target).await?)
-        }
-        None => None,
-    };
-    let mut transcript_prefix = Vec::new();
-    let (selection, current_session_id) = if let Some(snapshot) = resume_snapshot.as_ref() {
-        let mut selection =
-            select_resumed_provider(&registry, &mut session_store, &model_catalog, snapshot)?;
-        if let Some(model) = config.model.as_deref() {
-            selection.model = apply_model_override(
-                &mut session_store,
-                &selection.provider,
-                &model_catalog,
-                model,
-            );
-        }
-        if let Some(reasoning) = config.reasoning {
-            apply_reasoning_override(
-                &registry,
-                &mut session_store,
-                &model_catalog,
-                &selection,
-                reasoning,
-            )?;
-        }
-        let installed_reasoning = session_store.session(&selection.provider).reasoning;
-        let durable_selection = crate::storage::SessionRunSelection::new(
-            &selection.provider,
-            &selection.model,
-            installed_reasoning,
-        );
-        crate::runtime::session::claim(
-            &storage,
-            &session_project_root,
-            snapshot.summary.id,
-            &durable_selection,
-        )
-        .await?;
-        tracing::info!(
-            target: "bonsai::session",
-            session_id = %snapshot.summary.id,
-            stored_provider = %snapshot.summary.provider_id,
-            stored_model = %snapshot.summary.model,
-            stored_reasoning = %snapshot.summary.reasoning.label(),
-            installed_provider = %selection.provider,
-            installed_model = %selection.model,
-            installed_reasoning = %installed_reasoning.label(),
-            "installed persisted session model for headless resume"
-        );
-        transcript_prefix = snapshot.transcript.clone();
-        (selection, snapshot.summary.id)
-    } else {
-        let mut selection = select_provider(
-            &registry,
-            &mut session_store,
-            std::env::var("BONSAI_PROVIDER").ok().as_deref(),
-        )?;
-        if let Some(model) = config.model.as_deref() {
-            selection.model = apply_model_override(
-                &mut session_store,
-                &selection.provider,
-                &model_catalog,
-                model,
-            );
-        }
-        if let Some(reasoning) = config.reasoning {
-            apply_reasoning_override(
-                &registry,
-                &mut session_store,
-                &model_catalog,
-                &selection,
-                reasoning,
-            )?;
-        }
-        let selected_session = session_store.session(&selection.provider).clone();
-        let session_id = storage
-            .start_session(
-                &session_project_root,
-                &selection.provider,
-                &selection.model,
-                selected_session.reasoning,
-            )
-            .await?;
-        if let Some(title) = crate::session_persist::derive_session_title(&prompt)
-            && let Err(err) = storage.set_session_summary(session_id, &title).await
-        {
-            tracing::warn!(
-                session_id = %session_id,
-                error = %err,
-                "failed to seed headless session title"
-            );
-        }
-        // Correlates this process's log file (keyed by pid + start-millis) with
-        // the DB session id, so `bonsai.db` forensics and log tailing meet.
-        tracing::info!(
-            target: "bonsai::session",
-            session_id = %session_id,
-            "session attached to this process log"
-        );
-        (selection, session_id)
-    };
-    if let Some(recovery_id) = recovery_id.as_ref() {
-        storage
-            .attach_recovery_session(recovery_id, current_session_id)
-            .await?;
-        storage
-            .record_session_heartbeat(current_session_id, false)
-            .await?;
-    }
-    let interaction = Arc::new(InteractionService::noninteractive());
-    let active_session_id: SharedActiveSessionId = Arc::new(Mutex::new(None));
-    storage
-        .register_peer_execution_root(current_session_id, &project_root)
-        .await?;
-    crate::storage::activate_session_heartbeat(&storage, &active_session_id, current_session_id)
-        .await?;
-    // Liveness heartbeat: a headless run can work for minutes; peers in the
-    // same project root should see it as live rather than a crash leftover.
-    // A headless run is working for its whole life (one prompt, then exit), so
-    // the busy flag is pinned on.
-    let busy_flag: crate::storage::SharedBusyFlag =
-        Arc::new(std::sync::atomic::AtomicBool::new(true));
-    crate::storage::spawn_heartbeat_writer(storage.clone(), active_session_id.clone(), busy_flag);
-    let yolo_mode = crate::yolo::YoloMode::with_level(autonomy);
-    let session_store = Arc::new(Mutex::new(session_store));
-    let runtime = crate::runtime::RuntimeBuilder::new(crate::runtime::RuntimeBuildRequest {
-        surface: crate::runtime::SurfaceKind::Headless,
-        storage,
-        project_root: project_root.clone(),
-        session_project_root: session_project_root.clone(),
-        model_catalog,
-        registry,
-        session_store,
-        run_budget,
-        interaction,
-        active_session_id,
-        yolo_mode,
-        current_session_id: Some(current_session_id),
-        system_prompt_suffix: system_prompt_suffix.clone(),
-        workspace_trust,
-    })
-    .build()
-    .await?;
-    let crate::runtime::RuntimeCore {
-        mut agent,
-        storage,
-        todo_store,
-        plan_store,
-        background_tasks,
-        terminals,
-        peer_bus,
-        hooks,
-        run_budget,
-        subagents,
-        ..
-    } = runtime;
-    if config.prompt_budget {
-        let budget = agent.prompt_budget();
-        let json = serde_json::to_string_pretty(&budget).map_err(anyhow::Error::from)?;
-        println!("{json}");
-        return Ok(HeadlessRunOutcome {
-            exit_code: 0,
-            session_id: current_session_id,
-        });
-    }
-    agent.set_retry_backoff(retry_backoff);
-    if config.unlimited_turns {
-        agent.disable_run_turn_limit();
-    }
-    crate::runtime::session::restore(
-        &mut agent,
-        &storage,
-        current_session_id,
-        &todo_store,
-        &plan_store,
-        resume_snapshot.as_ref(),
-    )
-    .await?;
-    if resume_snapshot.is_some() && system_prompt_suffix.is_some() {
-        agent.refresh_system_context_message();
-    }
-
-    let task_run = if TaskPromptKind::classify(&prompt).is_continuation() {
-        match storage
-            .retry_latest_substantive_task_run(current_session_id)
-            .await?
-        {
-            Some(task) => task,
-            None => {
-                storage
-                    .start_task_run(current_session_id, None, &prompt)
-                    .await?
-            }
-        }
-    } else {
-        storage
-            .start_task_run(current_session_id, None, &prompt)
-            .await?
-    };
-    let verification = match crate::verification::resolve_slash_command(
-        &prompt,
-        &project_root,
-        &agent.config().verification,
-    ) {
-        Ok(verification) => verification,
-        Err(message) => {
-            let reason = crate::storage::TaskTerminalReason::new(
-                crate::storage::TaskTerminalReasonCode::VerificationFailure,
-                &message,
-            );
-            let task_result = storage
-                .finish_task_run(
-                    task_run.id,
-                    crate::storage::TaskOutcome::Failed,
-                    Some(&reason),
-                )
-                .await;
-            fire_session_end_hooks(&hooks, current_session_id).await;
-            fire_headless_wake_subscriptions(&peer_bus).await;
-            mark_headless_session_status(&storage, current_session_id, SessionStatus::Failed, None)
-                .await;
-            if let Err(task_error) = task_result {
-                return Err(HeadlessError::Runtime(anyhow::anyhow!(
-                    "{message}; task outcome persistence also failed: {task_error:#}"
-                )));
-            }
-            return Err(HeadlessError::Runtime(anyhow::anyhow!(message)));
-        }
-    };
-    let evidence_baseline =
-        HeadlessEvidenceBaseline::capture(&agent, &storage, current_session_id).await;
-
-    let activity = crate::session_activity::SessionActivityGate::new(storage.clone());
-    let active_run_ms_before = match activity.begin_main(current_session_id).await {
-        Ok(activity) => activity.active_run_ms,
-        Err(error) => {
-            let reason = crate::storage::TaskTerminalReason::new(
-                crate::storage::TaskTerminalReasonCode::ExecutionFailure,
-                &format!("Failed to start session activity: {error:#}"),
-            );
-            let task_result = storage
-                .finish_task_run(
-                    task_run.id,
-                    crate::storage::TaskOutcome::Failed,
-                    Some(&reason),
-                )
-                .await;
-            fire_session_end_hooks(&hooks, current_session_id).await;
-            fire_headless_wake_subscriptions(&peer_bus).await;
-            mark_headless_session_status(&storage, current_session_id, SessionStatus::Failed, None)
-                .await;
-            if let Err(task_error) = task_result {
-                return Err(HeadlessError::Runtime(anyhow::anyhow!(
-                    "failed to start session activity: {error:#}; task outcome persistence also failed: {task_error:#}"
-                )));
-            }
-            return Err(HeadlessError::Runtime(error));
-        }
-    };
-    let (terminal_event_stop, terminal_event_task) =
-        spawn_terminal_event_forwarder(terminals.subscribe(), sink.clone());
-    let session_timing_policy = crate::timing::TimingPolicy::from_env();
-    let selected_timeout = crate::run_budget::select_runtime_timeout(
-        config.timeout,
-        run_budget.max_run_duration(),
-        run_budget.max_session_active_duration(),
-        active_run_ms_before,
-        session_timing_policy,
-    );
-    let run_timeout = selected_timeout.map(|(duration, _)| duration);
-    let run_timeout_exhaustion = selected_timeout.and_then(|(_, exhaustion)| exhaustion);
-    let preflight_exhaustion = selected_timeout
-        .filter(|(duration, _)| duration.is_zero())
-        .and_then(|(_, exhaustion)| exhaustion);
-    let shared_sink: SharedSink = sink.clone();
-    let cancellation_token = CancellationToken::new();
-    let (cancellation_task, cancel_reason) = spawn_cancellation_watchers(
-        cancellation_token.clone(),
-        run_timeout,
-        run_timeout_exhaustion,
-    );
-
-    sink.begin_completion_run();
-    sink.user_message(&prompt);
-    // The session budget enforces what this session already spent: the ledger
-    // only knows the active run, so the durable counters are restored here.
-    let restored_compute_ms = storage
-        .session_active_compute_ms(current_session_id)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(
-                session_id = %current_session_id,
-                error = %format!("{error:#}"),
-                "failed to load session compute time; enforcing from this run on"
-            );
-            0
-        });
-    agent.restore_session_time(restored_compute_ms, active_run_ms_before);
-    // The run clock starts at the run, not at agent construction: one agent
-    // serves every task run of the session.
-    agent.begin_timing_run();
-    // A previous process may have died mid-interval. Its intervals are closed
-    // here, once, before this run starts recording its own.
-    if let Err(error) = storage
-        .reconcile_open_task_run_timings(current_session_id)
-        .await
-    {
-        tracing::warn!(
-            session_id = %current_session_id,
-            error = %format!("{error:#}"),
-            "failed to reconcile abandoned task timing"
-        );
-    }
-    let scope_baseline = if write_scope.is_some() {
-        managed::scope_baseline(&project_root).await
-    } else {
-        std::collections::HashSet::new()
-    };
-    let mut run_result = if let Some(exhaustion) = preflight_exhaustion {
-        Err(anyhow::Error::new(exhaustion))
-    } else if let Some(workflow) = verification {
-        agent
-            .begin_verification_run(workflow.kind, &workflow.checks, &workflow.prompt)
-            .await;
-        agent
-            .run_current_context(cancellation_token.clone(), shared_sink.clone())
-            .await
-    } else {
-        let mut input = crate::agent::UserInput::from_text(&prompt);
-        input.checkpoint_position = Some(transcript_prefix.len());
-        agent
-            .run_input(input, cancellation_token.clone(), shared_sink.clone())
-            .await
-    };
-    let mut managed_checks = managed::ManagedChecks::default();
-    let mut verify_retries_used = 0;
-    if config.managed.needs_checks() {
-        loop {
-            let finished_output = match &run_result {
-                Ok(AgentRunResult::Completed(output)) => Some(output.as_str()),
-                Ok(AgentRunResult::Incomplete { output, failure })
-                    if matches!(
-                        failure.outcome,
-                        crate::agent::CompletionFailureOutcome::Unverified
-                    ) =>
-                {
-                    Some(output.as_str())
-                }
-                _ => None,
-            };
-            let Some(finished_output) = finished_output else {
-                break;
-            };
-            if config.managed.blocker_exit && managed::split_blocker(finished_output).1.is_some() {
-                break;
-            }
-            managed_checks = managed::run_checks(
-                &project_root,
-                &config.managed.verify,
-                write_scope.as_ref(),
-                &scope_baseline,
-                config.max_tool_duration,
-                &cancellation_token,
-            )
-            .await;
-            if managed_checks.passed()
-                || verify_retries_used >= config.managed.verify_retries
-                || cancellation_token.is_cancelled()
-            {
-                break;
-            }
-            verify_retries_used += 1;
-            let retry_prompt =
-                managed_checks.retry_prompt(verify_retries_used, config.managed.verify_retries);
-            run_result = agent
-                .run(
-                    &retry_prompt,
-                    cancellation_token.clone(),
-                    shared_sink.clone(),
-                )
-                .await;
-        }
-    }
-    cancellation_task.abort();
-    let mut active_run_ms = activity
-        .finish_main(subagents.has_running())
-        .await?
-        .active_run_ms;
-    let mut detached_budget_exhaustion = None;
-    // Headless runs do not detach their subagents: any foreground delegation is
-    // awaited by `Agent::run`, and a background request cannot enter the
-    // no-wake registry. Keep the activity ownership shared with TUI, while
-    // avoiding a detached-only waiter for a foreground record.
-    while subagents.has_active_detached() {
-        // A session compute budget is enforced by the agent at turn boundaries;
-        // the detached-tail loop can only observe the wall union, so it only
-        // charges that union under the wall-clock opt-in.
-        let wall_limit = run_budget.max_session_active_duration().filter(|_| {
-            matches!(
-                session_timing_policy,
-                crate::timing::TimingPolicy::WallClock
-            )
-        });
-        let Some(limit) = wall_limit else {
-            let _ = subagents
-                .wait_for_any_detached(std::time::Duration::from_secs(1))
-                .await;
-            active_run_ms = activity
-                .reconcile(subagents.has_running())
-                .await?
-                .active_run_ms;
-            continue;
-        };
-        let limit_ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
-        if active_run_ms >= limit_ms {
-            agent.cancel_running_subagents();
-            let limit_seconds = limit.as_secs().max(1);
-            detached_budget_exhaustion =
-                Some(crate::run_budget::RunBudgetExhaustion::SessionTime {
-                    limit_seconds,
-                    used_seconds: active_run_ms.div_ceil(1_000),
-                    clock: crate::run_budget::SessionTimeClock::of(session_timing_policy),
-                });
-            let _ = subagents
-                .wait_for_any_detached(BACKGROUND_TASK_SHUTDOWN_TIMEOUT)
-                .await;
-            break;
-        }
-        let remaining = std::time::Duration::from_millis(limit_ms - active_run_ms);
-        let _ = subagents.wait_for_any_detached(remaining).await;
-        active_run_ms = activity
-            .reconcile(subagents.has_running())
-            .await?
-            .active_run_ms;
-    }
-    // Cancellation terminalizes the registry synchronously, but retain this
-    // final reconciliation to close the durable segment exactly once.
-    active_run_ms = activity.reconcile(false).await?.active_run_ms;
-    let _ = background_tasks
-        .stop_all_running(BACKGROUND_TASK_SHUTDOWN_TIMEOUT)
-        .await;
-    let _ = terminals
-        .stop_all_running(BACKGROUND_TASK_SHUTDOWN_TIMEOUT)
-        .await;
-    let _ = terminal_event_stop.send(());
-    let _ = terminal_event_task.await;
-    if let Some(episode_seq) = agent.active_episode_seq()
-        && let Err(error) = storage
-            .attach_task_run_episode(task_run.id, episode_seq)
-            .await
-    {
-        tracing::warn!(
-            session_id = %current_session_id,
-            task_run_id = %task_run.id,
-            error = %format!("{error:#}"),
-            "failed to attach headless task episode"
-        );
-    }
-
-    let (run_status, output, mut budget_exhaustion, completion_failure) = match run_result {
-        Ok(AgentRunResult::Completed(output)) => (HeadlessStatus::Completed, output, None, None),
-        Ok(AgentRunResult::Incomplete { output, failure }) => (
-            match failure.outcome {
-                crate::agent::CompletionFailureOutcome::Unverified => HeadlessStatus::Unverified,
-                crate::agent::CompletionFailureOutcome::Blocked => HeadlessStatus::Blocked,
-                crate::agent::CompletionFailureOutcome::Failed => HeadlessStatus::Failed,
-                crate::agent::CompletionFailureOutcome::Cancelled => HeadlessStatus::Interrupted,
-            },
-            output,
-            None,
-            Some(failure),
-        ),
-        Ok(AgentRunResult::Interrupted(output)) => match cancel_reason
-            .get()
-            .copied()
-            .unwrap_or(CancelReason::Interrupted)
-        {
-            CancelReason::BudgetExhausted(reason) => {
-                (HeadlessStatus::BudgetExhausted, output, Some(reason), None)
-            }
-            reason => (reason.status(), output, None, None),
-        },
-        Ok(AgentRunResult::Waiting(reason)) => {
-            let failure = format!("headless agent entered nonterminal wait state: {reason:?}");
-            let terminal_reason = crate::storage::TaskTerminalReason::new(
-                crate::storage::TaskTerminalReasonCode::ExecutionFailure,
-                &failure,
-            );
-            persist_task_timing(&storage, &agent, task_run.id).await;
-            let task_persistence_result = storage
-                .finish_task_run(
-                    task_run.id,
-                    crate::storage::TaskOutcome::Failed,
-                    Some(&terminal_reason),
-                )
-                .await;
-            let persistence_result = persist_headless_snapshots(
-                &storage,
-                current_session_id,
-                &agent,
-                &sink,
-                &todo_store,
-                &plan_store,
-                &transcript_prefix,
-            )
-            .await;
-            fire_session_end_hooks(&hooks, current_session_id).await;
-            fire_headless_wake_subscriptions(&peer_bus).await;
-            mark_headless_session_status(&storage, current_session_id, SessionStatus::Failed, None)
-                .await;
-            if let Err(persistence_error) = persistence_result {
-                return Err(HeadlessError::Runtime(anyhow::anyhow!(
-                    "{failure}; session persistence also failed: {persistence_error:#}"
-                )));
-            }
-            if let Err(task_error) = task_persistence_result {
-                return Err(HeadlessError::Runtime(anyhow::anyhow!(
-                    "{failure}; task outcome persistence also failed: {task_error:#}"
-                )));
-            }
-            return Err(HeadlessError::Runtime(anyhow::anyhow!(failure)));
-        }
-        Err(err) => {
-            if let Some(reason) = err
-                .downcast_ref::<crate::run_budget::RunBudgetExhaustion>()
-                .copied()
-            {
-                (
-                    HeadlessStatus::BudgetExhausted,
-                    String::new(),
-                    Some(reason),
-                    None,
-                )
-            } else {
-                let agent_failure = crate::provider::agent_failure_detail(&err);
-                let reason_code = if err
-                    .downcast_ref::<crate::provider::ProviderFailure>()
-                    .is_some()
-                {
-                    crate::storage::TaskTerminalReasonCode::ProviderFailure
-                } else {
-                    crate::storage::TaskTerminalReasonCode::ExecutionFailure
-                };
-                let terminal_reason =
-                    crate::storage::TaskTerminalReason::new(reason_code, &agent_failure);
-                persist_task_timing(&storage, &agent, task_run.id).await;
-                let task_persistence_result = storage
-                    .finish_task_run(
-                        task_run.id,
-                        crate::storage::TaskOutcome::Failed,
-                        Some(&terminal_reason),
-                    )
-                    .await;
-                let persistence_result = persist_headless_snapshots(
-                    &storage,
-                    current_session_id,
-                    &agent,
-                    &sink,
-                    &todo_store,
-                    &plan_store,
-                    &transcript_prefix,
-                )
-                .await;
-                fire_session_end_hooks(&hooks, current_session_id).await;
-                fire_headless_wake_subscriptions(&peer_bus).await;
-                mark_headless_session_status(
-                    &storage,
-                    current_session_id,
-                    SessionStatus::Failed,
-                    None,
-                )
-                .await;
-                if let Err(persistence_error) = persistence_result {
-                    return Err(HeadlessError::Runtime(anyhow::anyhow!(
-                        "agent failed: {agent_failure}; session persistence also failed: {persistence_error:#}"
-                    )));
-                }
-                if let Err(task_error) = task_persistence_result {
-                    return Err(HeadlessError::Runtime(anyhow::anyhow!(
-                        "agent failed: {agent_failure}; task outcome persistence also failed: {task_error:#}"
-                    )));
-                }
-                return Err(HeadlessError::Runtime(anyhow::anyhow!(agent_failure)));
-            }
-        }
-    };
-    if let Some(exhaustion) = detached_budget_exhaustion {
-        budget_exhaustion = Some(exhaustion);
-    }
-    if let Some(reason) = budget_exhaustion {
-        sink.status(&format!(
-            "Budget exhausted: {reason}. Partial work and session state were preserved."
-        ));
-    }
-    agent
-        .revalidate_verification_for_delivery(evidence_baseline.verification_runs)
-        .await;
-    let usage_totals = agent.usage_totals();
-    let verification = run_local_last(
-        agent.verification_runs(),
-        evidence_baseline.verification_runs,
-    );
-    let review = run_local_last(agent.self_review_runs(), evidence_baseline.self_review_runs);
-    let completion_evidence = sink.completion_evidence();
-    let status = classify_headless_status(run_status, &completion_evidence, verification.as_ref());
-    let managed_outcome = config.managed.is_active().then(|| {
-        let (body, blocker) = if config.managed.blocker_exit {
-            managed::split_blocker(&output)
-        } else {
-            (output.clone(), None)
-        };
-        let adjusted =
-            managed::adjust_status(status, &config.managed, &managed_checks, blocker.as_deref());
-        let (brief_status, exit_code) =
-            managed::brief_status(adjusted, &config.managed, blocker.as_deref());
-        (
-            adjusted,
-            managed::ManagedOutcome {
-                status: brief_status,
-                exit_code,
-                summary: managed::compact_summary(&body, config.managed.summary_cap()),
-                blocker,
-                verification: managed_checks.verification.clone(),
-                verify_retries_used,
-                scope_violations: managed_checks.scope_violations.clone(),
-            },
-        )
-    });
-    let (status, managed_outcome) = match managed_outcome {
-        Some((adjusted, outcome)) => (adjusted, Some(outcome)),
-        None => (status, None),
-    };
-    let managed_failure_detail = managed_checks.failure_detail();
-    let authorization_decisions =
-        if let Some(baseline_id) = evidence_baseline.authorization_decision_id {
-            match storage
-                .recent_authorization_decisions(current_session_id, 500)
-                .await
-            {
-                Ok(decisions) => decisions
-                    .into_iter()
-                    .filter(|record| record.id > baseline_id)
-                    .collect(),
-                Err(err) => {
-                    tracing::warn!(
-                        session_id = %current_session_id,
-                        error = %format!("{err:#}"),
-                        "failed to load authorization evidence for completion report"
-                    );
-                    Vec::new()
-                }
-            }
-        } else {
-            Vec::new()
-        };
-    let completion_report = crate::completion_report::CompletionReport::from_evidence(
-        status.completion_status(),
-        completion_evidence,
-        crate::completion_report::CompletionSessionEvidence {
-            completion_guard: agent.completion_guard_trace(),
-            verification: verification.clone(),
-            review,
-            authorization_decisions: &authorization_decisions,
-            usage: usage_totals,
-            session_budget: agent
-                .session_budget_usage()
-                .with_session_wall_ms(active_run_ms),
-            budget_exhaustion,
-        },
-    );
-    persist_task_timing(&storage, &agent, task_run.id).await;
-    let finished_task = finish_headless_task(
-        &storage,
-        task_run.id,
-        status,
-        budget_exhaustion,
-        &completion_report,
-        managed_failure_detail.as_deref().or(completion_failure
-            .as_ref()
-            .map(crate::agent::CompletionGuardFailure::compact_detail)),
-    )
-    .await?;
-    let task_outcome = finished_task.outcome.ok_or_else(|| {
-        HeadlessError::Runtime(anyhow::anyhow!(
-            "headless task {} remained active after terminalization",
-            finished_task.id
-        ))
-    })?;
-    let run_timing = match storage.task_run_timing(finished_task.id).await {
-        Ok(timing) => timing,
-        Err(error) => {
-            tracing::warn!(
-                task_run_id = %finished_task.id,
-                error = %format!("{error:#}"),
-                "failed to load headless task timing"
-            );
-            None
-        }
-    };
-    if let Some(timing) = run_timing.as_ref() {
-        sink.status(&timing_summary(timing));
-    }
-    let mut final_output = HeadlessFinalOutput {
-        status,
-        session_lifecycle: status.storage_status().as_db_str().to_string(),
-        task_outcome,
-        task_terminal_reason: finished_task.terminal_reason,
-        output,
-        provider: selection.provider,
-        model: selection.model,
-        session_id: current_session_id.as_i64(),
-        usage: HeadlessUsage::from_totals(usage_totals),
-        persistence_duration_ms: 0,
-        budget_exhaustion,
-        verification,
-        completion_report,
-        timing: run_timing.as_ref().map(HeadlessTiming::from),
-        managed: managed_outcome,
-    };
-    sink.record_completion_report(&final_output.completion_report);
-    let persistence_started_at = Instant::now();
-    if let Err(error) = persist_headless_snapshots(
-        &storage,
-        current_session_id,
-        &agent,
-        &sink,
-        &todo_store,
-        &plan_store,
-        &transcript_prefix,
-    )
+    .run()
     .await
-    {
-        fire_session_end_hooks(&hooks, current_session_id).await;
-        fire_headless_wake_subscriptions(&peer_bus).await;
-        mark_headless_session_status(
-            &storage,
-            current_session_id,
-            SessionStatus::Failed,
-            budget_exhaustion,
-        )
-        .await;
-        return Err(HeadlessError::Runtime(error));
-    }
-    final_output.persistence_duration_ms =
-        u64::try_from(persistence_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let mut outcome = HeadlessRunOutcome::from_status(status, current_session_id);
-    if let Some(managed) = final_output.managed.as_ref() {
-        outcome = outcome.with_exit_code(managed.exit_code);
-    }
-    let storage_status = status.storage_status();
-    fire_session_end_hooks(&hooks, current_session_id).await;
-    fire_headless_wake_subscriptions(&peer_bus).await;
-    mark_headless_session_status(
-        &storage,
-        current_session_id,
-        storage_status,
-        budget_exhaustion,
-    )
-    .await;
-    sink.finish(&final_output)?;
-
-    Ok(outcome)
 }
 
 fn spawn_terminal_event_forwarder(
@@ -1732,9 +869,8 @@ impl CancelReason {
 
 fn spawn_cancellation_watchers(
     cancellation_token: CancellationToken,
-    timeout: Option<Duration>,
-    timeout_exhaustion: Option<crate::run_budget::RunBudgetExhaustion>,
-) -> (tokio::task::JoinHandle<()>, Arc<OnceLock<CancelReason>>) {
+    timeout: RunTimeout,
+) -> (RunWatch, Arc<OnceLock<CancelReason>>) {
     let reason = Arc::new(OnceLock::new());
     let task_reason = reason.clone();
     let handle = tokio::spawn(async move {
@@ -1749,22 +885,15 @@ fn spawn_cancellation_watchers(
                 let _ = task_reason.set(CancelReason::Terminated);
                 cancellation_token.cancel();
             }
-            () = wait_for_timeout(timeout) => {
-                let reason = timeout_exhaustion
+            () = timeout.wait() => {
+                let reason = timeout.exhaustion()
                     .map_or(CancelReason::TimedOut, CancelReason::BudgetExhausted);
                 let _ = task_reason.set(reason);
                 cancellation_token.cancel();
             }
         }
     });
-    (handle, reason)
-}
-
-async fn wait_for_timeout(timeout: Option<Duration>) {
-    match timeout {
-        Some(timeout) => tokio::time::sleep(timeout).await,
-        None => std::future::pending::<()>().await,
-    }
+    (RunWatch::new(handle), reason)
 }
 
 #[cfg(unix)]
@@ -2133,12 +1262,15 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
+    use crate::output::SharedSink;
     use crate::provider::{
         AuthInput, AuthorizeOutcome, NO_PARAMETERS, NO_REASONING, Protocol, Provider,
         ProviderCapabilities, ProviderFactory, ProviderFailure, ProviderMetadata, StreamedResponse,
     };
+    use crate::runtime::run_session::RunSession;
     use crate::session::{ProviderSession, SessionStore};
     use crate::storage::{PeerMessageKind, test_utils::TestStorage};
+    use crate::tool::SharedActiveSessionId;
 
     static TEST_A_METADATA: LazyLock<ProviderMetadata> = LazyLock::new(|| {
         ProviderMetadata::new(
@@ -2442,11 +1574,13 @@ mod tests {
         run_inner_with_provider_runtime(
             config,
             sink,
-            fixture.storage.clone(),
-            ApprovalLevel::Ask,
-            project_root.clone(),
-            project_root,
-            None,
+            HeadlessRunEnvironment {
+                storage: fixture.storage.clone(),
+                autonomy: ApprovalLevel::Ask,
+                project_root: project_root.clone(),
+                session_project_root: project_root,
+                recovery_id: None,
+            },
             Some(runtime),
         )
         .await
@@ -2462,11 +1596,13 @@ mod tests {
         let outcome = run_inner_with_provider_runtime(
             config,
             sink.clone(),
-            fixture.storage.clone(),
-            ApprovalLevel::Ask,
-            project_root.clone(),
-            project_root,
-            None,
+            HeadlessRunEnvironment {
+                storage: fixture.storage.clone(),
+                autonomy: ApprovalLevel::Ask,
+                project_root: project_root.clone(),
+                session_project_root: project_root,
+                recovery_id: None,
+            },
             Some(runtime),
         )
         .await
@@ -3038,13 +2174,13 @@ mod tests {
             },
         );
 
-        let finished = finish_headless_task(
-            &fixture.storage,
+        let finished = RunSession::new(
+            fixture.storage.clone(),
+            Arc::new(crate::subagent::SubagentRegistry::new()),
+        )
+        .settle(
             task.id,
-            HeadlessStatus::Terminated,
-            None,
-            &report,
-            None,
+            headless_task_conclusion(HeadlessStatus::Terminated, None, &report, None),
         )
         .await
         .unwrap();
@@ -3080,13 +2216,13 @@ mod tests {
         );
         let detail = "Agent stopped after 18 stalled tool turns; state was preserved.";
 
-        let finished = finish_headless_task(
-            &fixture.storage,
+        let finished = RunSession::new(
+            fixture.storage.clone(),
+            Arc::new(crate::subagent::SubagentRegistry::new()),
+        )
+        .settle(
             task.id,
-            HeadlessStatus::Failed,
-            None,
-            &report,
-            Some(detail),
+            headless_task_conclusion(HeadlessStatus::Failed, None, &report, Some(detail)),
         )
         .await
         .unwrap();
@@ -3192,8 +2328,7 @@ mod tests {
         let expected = crate::run_budget::RunBudgetExhaustion::RunTime { limit_seconds: 300 };
         let (watcher, reason) = spawn_cancellation_watchers(
             cancellation.clone(),
-            Some(Duration::from_millis(1)),
-            Some(expected),
+            RunTimeout::from_selection(Some((Duration::from_millis(1), Some(expected)))),
         );
 
         tokio::time::timeout(Duration::from_secs(1), cancellation.cancelled())

@@ -134,6 +134,7 @@ impl TuiRunContext {
 /// Complete runtime consumed by the interactive event loop.
 pub(crate) struct TuiRuntime {
     agent: Agent,
+    run_session: crate::runtime::run_session::RunSession,
     session_store: Arc<Mutex<SessionStore>>,
     registry: Arc<ProviderRegistry>,
     todo_store: SharedTodoStore,
@@ -170,6 +171,7 @@ impl TuiRuntime {
     ) -> Self {
         let RuntimeCore {
             agent,
+            run_session,
             storage,
             session_store,
             registry,
@@ -196,6 +198,7 @@ impl TuiRuntime {
         } = run_context;
         Self {
             agent,
+            run_session,
             session_store,
             registry,
             todo_store,
