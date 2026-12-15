@@ -69,7 +69,7 @@ pub(super) async fn set_model(context: SessionRequest, req: Request) -> Result<R
     let summary = context.summary;
     let input: ModelMutation = body(req).await?;
     request_id(&input.request_id)?;
-    let next = offered(api, &input.provider_id, &input.model)?;
+    let next = offered(api, &input.provider_id, &input.model).await?;
     let content = format!("{}\n{}", input.provider_id, input.model);
     if let Some(result) = prior(api, "model", session, &input.request_id, &content).await? {
         return Ok(response(result));

@@ -74,6 +74,9 @@ export class Api {
     return this.#call('GET', `/sessions?after=${after}&limit=100`);
   }
 
+  providers() { return this.#call('GET', '/providers'); }
+  authorizeProvider(input) { return this.#call('POST', '/providers', input); }
+
   about() {
     return this.#call('GET', '/about');
   }

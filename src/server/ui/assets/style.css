@@ -147,7 +147,7 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .settings-choice:has(input:disabled) { cursor: default; }
 .settings-kinds { border: 0; margin: 12px 0 0; padding: 8px 0 0; border-top: 1px solid var(--hairline); }
 .settings-select { display: flex; justify-content: space-between; align-items: center; gap: 20px; min-height: 44px; }
-.composer-box select, .settings-select select { min-height: 36px; border: 1px solid var(--control-border); border-radius: 6px; background: var(--surface); color: var(--text-2); padding: 4px 10px; }
+.composer-box select, .settings-select select, .provider-dialog select { min-height: 36px; border: 1px solid var(--control-border); border-radius: 6px; background: var(--surface); color: var(--text-2); padding: 4px 10px; }
 :root[data-density="compact"] .transcript { padding-top: 20px; gap: 14px; font-size: var(--type-small); }
 :root[data-density="compact"] .session { min-height: 24px; }
 :root[data-density="compact"] .settings-section { padding-top: 18px; padding-bottom: 18px; }
@@ -649,7 +649,7 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .palette li[aria-selected="true"] .label { color: var(--text); }
 .palette li[aria-selected="false"] .label { color: var(--text-2); }
 .palette .detail { color: var(--meta); font-size: var(--type-meta); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
-.connect h1 { margin: 0 0 8px; font-size: 1.125rem; }
+.connect h1, .provider-dialog h2 { margin: 0 0 8px; font-size: 1.125rem; }
 .connect p { color: var(--muted); font-size: var(--type-small); }
 .connect input { width: 100%; height: 36px; margin: 6px 0 4px; border-radius: 6px; border: 1px solid var(--control-border); background: var(--bg); padding: 0 10px; font-family: var(--mono); }
 .connect .error { color: var(--error); min-height: 1em; }
@@ -1341,3 +1341,7 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
   .edit-primary > summary .open-review { font-size: var(--type-meta); }
 }
 .merge-verification .verification.muted { color: var(--attention); }
+
+.provider-dialog { max-height: 90dvh; overflow-y: auto; }
+.provider-dialog fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.provider-dialog select { width: 100%; margin-top: 6px; }

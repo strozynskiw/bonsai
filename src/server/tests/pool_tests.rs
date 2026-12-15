@@ -70,6 +70,7 @@ impl PoolFixture {
                     MockFactory(mock.clone()),
                 )])),
                 session,
+                connections: None,
                 budget: crate::run_budget::RunBudget::default(),
                 autonomy: crate::yolo::YoloMode::new(),
                 autonomy_scope: crate::server::controller::AutonomyScope::PerSession,

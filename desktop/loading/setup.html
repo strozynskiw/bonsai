@@ -22,13 +22,7 @@
     </header>
     <p id="reason"></p>
     <label>Provider<select id="provider" required></select></label>
-    <div id="endpointFields" hidden>
-      <label>Endpoint URL<input id="endpoint" type="url" placeholder="http://localhost:11434/v1" autocomplete="off"></label>
-      <label>Model ID<input id="model" autocomplete="off"></label>
-    </div>
-    <label id="keyField"><span id="keyLabel">API key</span>
-      <input id="key" type="password" maxlength="8192" autocomplete="off" spellcheck="false">
-    </label>
+    <div id="fields"></div>
     <p id="hint"></p>
     <p id="error" role="alert"></p>
     <footer><button type="button" id="cancel">Cancel</button><button id="submit" type="submit">Open folder</button></footer>

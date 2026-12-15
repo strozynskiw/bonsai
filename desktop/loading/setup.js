@@ -2,25 +2,15 @@ const byId = id => document.getElementById(id);
 const invoke = reply => window.__TAURI_INTERNALS__.invoke('provider_setup', { reply });
 const form = byId('setup');
 const provider = byId('provider');
-const key = byId('key');
+let editor;
 const submit = byId('submit');
 const error = byId('error');
 let prompt;
 
 function showChoice() {
   const choice = prompt.providers.find(p => p.id === provider.value);
-  const endpoint = choice.method === 'endpoint' || choice.method === 'endpoint_key';
-  key.value = '';
-  byId('keyField').hidden = !endpoint && choice.method !== 'key';
-  byId('keyLabel').textContent = choice.method === 'endpoint' ? 'API key (optional)' : 'API key';
-  key.required = choice.method === 'key' || choice.method === 'endpoint_key';
-  byId('endpointFields').hidden = !endpoint;
-  for (const id of ['endpoint', 'model']) {
-    const input = byId(id);
-    input.value = '';
-    input.disabled = !endpoint;
-    input.required = endpoint;
-  }
+  editor?.clearSecrets();
+  editor = globalThis.BonsaiProviderFields(byId('fields'), choice.method === 'ready' ? { fields: [] } : choice.settings);
   error.textContent = '';
   byId('cancel').disabled = false;
   provider.disabled = false;
@@ -30,16 +20,8 @@ function showChoice() {
   if (choice.method === 'ready') {
     submit.textContent = 'Open folder';
     hint.textContent = 'Use this connection for this project. Your default provider stays the same.';
-  } else if (choice.method === 'codex') {
-    hint.textContent = 'Use your local Codex CLI sign-in and make Codex your default provider.';
   } else {
-    const storage = {
-      keyring: 'Bonsai saves your key in the system keyring.',
-      file: 'Bonsai saves your key in a protected file in your Bonsai home.',
-      session: 'Your key is available until you close this project.',
-    };
-    const destination = !endpoint && choice.origin ? choice.origin + ' · ' : '';
-    hint.textContent = destination + storage[prompt.persistence] + ' This becomes your default provider.';
+    hint.textContent = choice.settings.instruction + ' This becomes your default provider.';
   }
 }
 
@@ -82,7 +64,7 @@ window.refreshSetup = async () => {
 };
 
 byId('cancel').addEventListener('click', () => {
-  key.value = '';
+  editor?.clearSecrets();
   window.__TAURI_INTERNALS__.invoke('plugin:window|close').catch(showError);
 });
 document.addEventListener('keydown', event => {
@@ -92,27 +74,20 @@ provider.addEventListener('change', showChoice);
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (submit.disabled) return;
-  if (key.required && !key.value.trim()) {
-    error.textContent = 'Enter an API key.';
-    key.focus();
-    return;
-  }
   byId('cancel').disabled = true;
   provider.disabled = true;
   submit.disabled = true;
   submit.textContent = 'Opening…';
   error.textContent = '';
-  const sending = invoke({
-    id: provider.value,
-    key: key.value,
-    endpoint: byId('endpoint').value,
-    model: byId('model').value,
-  });
-  key.value = '';
+  const values = { id: provider.value, ...editor.values() };
+  const sending = invoke(values);
+  editor.clearSecrets();
   try {
     await sending;
   } catch {
     showError();
+  } finally {
+    editor.clearSecrets(values);
   }
 });
 window.refreshSetup();

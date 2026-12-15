@@ -67,6 +67,12 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
     let autonomy = factory.autonomy.clone();
     let models = super::models::model_groups(&factory);
     let catalog = factory.catalog.clone();
+    let connections = Arc::new(super::provider_setup::Connections {
+        session: tokio::sync::Mutex::new(factory.session.clone()),
+        registry: factory.registry.clone(),
+        catalog: catalog.clone(),
+    });
+    factory.connections = Some(connections.clone());
     let pool = Arc::new(super::pool::AgentPool::new(
         root,
         storage.clone(),
@@ -100,6 +106,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
         launch,
         autonomy,
         models,
+        connections: Some(connections),
         catalog,
     });
     let handle = axum_server::Handle::new();
@@ -158,7 +165,7 @@ async fn launch_browser_ui(
         &token_path,
         3600,
         Vec::new(),
-        ["read", "control", "respond", "artifacts"]
+        ["read", "control", "respond", "artifacts", "providers"]
             .map(String::from)
             .to_vec(),
     )
@@ -223,10 +230,13 @@ async fn prepare_runtime_for(
     if let Err(error) =
         crate::headless::select_provider(&registry, &mut session, requested.as_deref())
     {
-        if ui != OpenUi::Desktop {
-            return Err(error.into());
+        match ui {
+            OpenUi::Desktop => {
+                super::provider_setup::connect(storage, &catalog, &registry, &mut session).await?
+            }
+            OpenUi::Browser => {}
+            _ => return Err(error.into()),
         }
-        super::provider_setup::connect(storage, &catalog, &registry, &mut session).await?;
     }
     startup.record("provider_session");
     let selected = session.current_session();
@@ -241,6 +251,7 @@ async fn prepare_runtime_for(
         catalog,
         registry,
         session,
+        connections: None,
         budget: storage.run_budget().await?,
         autonomy: crate::yolo::YoloMode::with_level(SURFACE_APPROVAL_LEVEL),
         autonomy_scope: super::controller::AutonomyScope::Shared,

@@ -177,6 +177,80 @@ impl Server {
         Ok(())
     }
 }
+#[cfg(unix)]
+#[tokio::test]
+async fn browser_provider_setup_starts_without_credentials_and_persists_connections() -> Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let shim = home.path().join("shim");
+    std::fs::create_dir(&shim)?;
+    for name in ["open", "xdg-open"] {
+        let path = shim.join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n")?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))?;
+    let mut cmd = command(home.path(), workspace.path(), "http://127.0.0.1:9");
+    cmd.arg("web")
+        .env("PATH", path)
+        .env_remove("BONSAI_PROVIDER")
+        .env_remove("OPENAI_COMPATIBLE_MODEL")
+        .env_remove("OPENAI_COMPATIBLE_API_KEY")
+        .env_remove("OPENAI_COMPATIBLE_BASE_URL");
+    let mut server = Server::launch(&mut cmd, &[]).await?;
+    assert!(
+        server.get("/models").await?["groups"]
+            .as_array()
+            .context("model groups")?
+            .is_empty()
+    );
+    let response = server
+        .client
+        .post(format!("{}/providers", server.url))
+        .bearer_auth(&server.token)
+        .json(&json!({"id":"deepseek","key":"synthetic-desktop-secret"}))
+        .send()
+        .await?;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert!(!response.text().await?.contains("synthetic-desktop-secret"));
+    let models = server.get("/models").await?;
+    assert_eq!(models["default"]["provider_id"], "deepseek");
+    let created = server
+        .client
+        .post(format!("{}/sessions", server.url))
+        .bearer_auth(&server.token)
+        .json(&json!({"request_id":"new-provider-default"}))
+        .send()
+        .await?;
+    assert_eq!(created.status(), reqwest::StatusCode::CREATED);
+    assert!(
+        !server
+            .get("/providers")
+            .await?
+            .to_string()
+            .contains("synthetic-desktop-secret")
+    );
+    server.stop().await?;
+    // The local desktop/serve surface sees the same protected credential on reopen.
+    let mut reopened = Server::launch(
+        command(home.path(), workspace.path(), "http://127.0.0.1:9")
+            .arg("serve")
+            .env("BONSAI_PROVIDER", "deepseek"),
+        &[],
+    )
+    .await?;
+    assert_eq!(
+        reopened.get("/models").await?["default"]["provider_id"],
+        "deepseek"
+    );
+    reopened.stop().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn desktop_provider_setup_reuses_global_authorization_across_folders() -> Result<()> {
     let home = tempfile::tempdir()?;

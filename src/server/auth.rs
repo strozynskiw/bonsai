@@ -25,10 +25,15 @@ pub(crate) async fn mint(
 ) -> Result<String> {
     ensure!(ttl > 0 && ttl <= 86400, "Invalid token TTL");
     ensure!(
-        scopes
-            .iter()
-            .all(|s| matches!(s.as_str(), "read" | "control" | "respond" | "artifacts")),
+        scopes.iter().all(|s| matches!(
+            s.as_str(),
+            "read" | "control" | "respond" | "artifacts" | "providers"
+        )),
         "Invalid scopes"
+    );
+    ensure!(
+        sessions.is_empty() || !scopes.iter().any(|scope| scope == "providers"),
+        "Provider management requires an operator token"
     );
     let root = root.canonicalize()?;
     let parent = output

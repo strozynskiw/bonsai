@@ -258,6 +258,7 @@ impl Fixture {
                 catalog,
                 registry,
                 session,
+                connections: None,
                 budget,
                 autonomy: crate::yolo::YoloMode::new(),
                 autonomy_scope: super::controller::AutonomyScope::PerSession,

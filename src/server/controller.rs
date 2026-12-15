@@ -89,6 +89,7 @@ pub(crate) struct SessionRuntime {
     pub(crate) catalog: Arc<crate::model_catalog::ModelCatalog>,
     pub(crate) registry: Arc<crate::provider::ProviderRegistry>,
     pub(crate) session: crate::session::SessionStore,
+    pub(super) connections: Option<Arc<super::provider_setup::Connections>>,
     pub(crate) budget: crate::run_budget::RunBudget,
     pub(crate) autonomy: crate::yolo::YoloMode,
     pub(crate) autonomy_scope: AutonomyScope,
@@ -109,7 +110,10 @@ impl SessionFactory for SessionRuntime {
             .load_runtime_session_snapshot(id)
             .await?
             .context("Missing session")?;
-        let mut session = self.session.clone();
+        let mut session = match &self.connections {
+            Some(connections) => connections.session.lock().await.clone(),
+            None => self.session.clone(),
+        };
         session.ensure_provider(&snapshot.summary.provider_id);
         let selected = session.session_mut(&snapshot.summary.provider_id);
         selected.model = snapshot.summary.model.clone();

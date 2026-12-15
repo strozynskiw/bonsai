@@ -20,7 +20,7 @@ The default listener is `127.0.0.1:0`. Startup reports the actual URL and a
 `~/.bonsai`) must be outside the workspace. Do not publish the token file or
 put it in source control. Its mode is 0600; SQLite stores only its hash.
 
-Choose/authorize a provider locally first using the normal TUI. `BONSAI_PROVIDER`
+Use Settings → Providers (or `/authorize`) in the desktop app or `bonsai web` to connect a provider. `bonsai web` also opens without an authorized provider. Plain `bonsai serve` requires a provider authorized locally first using the TUI. `BONSAI_PROVIDER`
 can select an authorized provider at startup; normal provider environment
 variables apply. Credentials cannot be supplied or edited through HTTP.
 Project-owned hooks/MCP/config run only when the workspace was trusted locally
@@ -144,7 +144,7 @@ bonsai serve token revoke TOKEN_ID
 
 The output must be a new file outside the workspace in an existing directory.
 TTL is 1–86400 seconds (default 3600). Repeat `--scope` and `--session` to narrow
-access; omitting scopes grants all four; omitting sessions makes it workspace-wide.
+access; omitting scopes grants the four ordinary scopes; omitting sessions makes it workspace-wide.
 There is no HTTP mint endpoint. Revocation/expiry stops new commands and streams,
 not already accepted execution or its children. Use a different valid control
 token to interrupt. Tokens do not roll back completed effects.
@@ -155,6 +155,7 @@ token to interrupt. Tokens do not roll back completed effects.
 | `control` | create/resume/messages/interrupt; create requires workspace-wide scope |
 | `respond` | respond to a particular currently pending interaction |
 | `artifacts` | list/download registered artifacts |
+| `providers` | operator-only provider setup; explicit grant, workspace-wide only |
 
 Read is **not** public status access. Artifact isolation does not hide information
 already present in transcripts. Redaction is best-effort, not a guarantee of
@@ -167,9 +168,9 @@ Every response, including errors/downloads, carries
 `{"error":{"code":"scope_denied","message":"scope_denied","request_id":"..."}}`.
 Use code/status, not local diagnostic text. Unknown fields in command bodies
 are rejected. Message input is user content only, never system prompts or raw tool
-results, arbitrary paths, safety settings or provider credentials.
+results, arbitrary paths or safety settings. Provider setup is a separate operator capability described below.
 
-All mutation bodies contain a caller-chosen `request_id` (1–128 ASCII letters,
+Except for provider setup, mutation bodies contain a caller-chosen `request_id` (1–128 ASCII letters,
 digits, `-_.:`). Persist it before sending and reuse **only for identical retries**.
 A duplicate returns the recorded result; different content under that ID conflicts.
 An admitted request interrupted by crash is not replayed. An unfinished mutation
@@ -191,7 +192,9 @@ correlated to session/run/prompt and consumed once by the engine.
 | DELETE | `/sessions/{id}/queue` | session `control`; `{request_id,queue_id}` removes exactly the displayed pending entry, without starting it or deleting its session. 409 `queue_changed` if it already started or was replaced |
 | POST | `/sessions/{id}/queue/release` | session `control`; `{request_id,queue_id,max_autonomy}` confirms a held start at the approval limit shown by the client and replaces its authorization reference with the current token. 409 `autonomy_changed` if the effective policy is now higher; 409 `queue_changed` for a stale entry |
 | GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros` (null when pricing is unknown), `live`, `working`, `run_started_at_ms`, `goal_state`, `provider_id`, `model`, `loaded` (this server has it loaded), `pending_interactions` (prompts waiting on it; 0 unless loaded), `pending_questions` (the question subset), `pending_requests` (see [Mission control metadata](#mission-control-metadata)), `completion_status` (latest persisted completion-report status, or `null`), `last_finished` (latest run to finish while loaded), `worktree` (`{id,state}` of its unlanded worktree, or `null`) and `landed` (`{outcome,branch}` of its latest landed worktree, `outcome` being `merged`, `kept` or `discarded` and `branch` the kept branch, while it has no unlanded one; otherwise `null`); the response also carries `agents: {limit, loaded}` |
-| GET | `/models` | `{default:{provider_id,model}, groups:[{provider_id,label,models}]}`: every model of every connection authorized when the server started, the same list `bonsai acp` offers |
+| GET | `/models` | `{default:{provider_id,model}, groups:[{provider_id,label,models}]}`: every model of every currently authorized connection; refreshed after provider setup without restarting agents |
+| GET | `/providers` | Operator `providers` scope, workspace-wide only. `{current,persistence,providers:[{id,label,method,setup_method,origin,settings}]}`; methods: `ready`, `key`, `codex`, `endpoint`, `endpoint_key`. Origins omit paths, query strings and credentials. No secrets are returned |
+| POST | `/providers` | Same operator scope. `{id,key?,endpoint?,model?,replace?,origin?,context_window?,persistence?}` → `{connected:true}`; transactional TUI authorization; a blank endpoint model uses the same model discovery as the TUI. Key and endpoint requirements follow the listed method; `codex` imports the server machine’s CLI cache; `ready` selects an existing connection for new agents. With `replace:true`, use `setup_method` to update an existing connection instead. Sanitized `400 provider_setup_failed` includes a safe explanation. Secret bodies are never stored in admission/idempotency journals. Running agents retain their existing runtime; newly loaded agents use the updated connection state |
 | GET | `/autonomy` | workspace-wide `read`; `{level, ceiling, levels}`: the legacy default and selectable levels (ask up to the operator's saved level) |
 | POST | `/autonomy` | `{request_id,level}`; workspace-wide `control` token; 403 `above_operator_level` past the ceiling |
 | GET | `/sessions/{id}/autonomy` | session `read`; `{session_id,level,ceiling,levels,inherited}`; effective policy without loading the runtime. Inherited sessions follow the legacy default |
@@ -684,7 +687,7 @@ rejects fixture and documentation drift. Breaking preview changes must be
 recorded in [server-changelog.md](server-changelog.md) with client migration
 guidance.
 
-No uploads, general-purpose steering outside active goal runs, provider/credential management, ACP,
+No uploads, general-purpose steering outside active goal runs, ACP,
 parallel workspaces/scheduler or stable v1 compatibility. Pending prompts
 and work are never automatically replayed on restart. After a hard crash, resume
 can return 409 until the conservative 15-second heartbeat fence expires; retry
@@ -692,3 +695,35 @@ explicitly with a new request ID after a rejected/incomplete admission (an ident
 ID retrieves historical acceptance, not a new attempt). A live OS owner is never displaced, regardless of heartbeat age. #46 is not a claim of
 production multi-tenant security; ACP (#78) and the open-source web-client
 evaluation (#79) remain separate work.
+
+
+Provider setup uses the operator-only `providers` token scope because credentials
+apply to the operator’s other projects too. Tokens issued when the desktop app or
+`bonsai web` starts include it. Ordinary tokens retain the four existing default
+scopes; explicit `bonsai serve token mint --scope providers ...` is required to
+grant credential management. Session-scoped tokens cannot receive this scope.
+Credentials follow the existing File/Keyring/Session preference; Session secrets
+remain in server memory only. API-key setup configures credentials without a
+provider network request; an accepted key is not a claim that the vendor verified it.
+
+
+Each provider's `settings` is the common authorization form schema, derived from
+connection metadata, catalog service origins, and saved session options. It
+contains `{method,action,instruction,fields}`; each field supplies
+`{id,label,kind,required,value,options,min,max}`. Kinds are `password`, `url`,
+`text`, `number`, or `select`; options are `{id,label}`. Secret defaults are
+always empty. Full endpoint paths are preserved only when the URL has no
+userinfo, query, or fragment. The desktop startup window and Settings use the
+same field renderer; the TUI shares service-origin, storage-default, and context
+validation helpers. Credential storage choices come from `CredentialPersistence::ALL`.
+
+`origin` is a catalog service-origin ID, including an opaque ID for the saved
+configured endpoint; arbitrary origin IDs are refused. `context_window` is a
+positive integer up to `u32::MAX`, or null for automatic context sizing.
+`persistence` accepts the same `file`, `keyring`, and `session` choices as the TUI
+and overrides the default for that connection's submitted credential.
+
+Endpoint forms accept bare hosts through the common endpoint normalizer. Model
+ID is optional: leaving it blank queries the configured endpoint's model list,
+using its supplied key, and chooses the same default as the TUI. Entering a model
+ID skips discovery. Authorization never sends project context.

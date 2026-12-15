@@ -51,9 +51,16 @@ pub(crate) fn selection_model<'a>(
 
 /// Every authorized connection's models, in registry order.
 pub(crate) fn model_groups(runtime: &SessionRuntime) -> Vec<ModelGroup> {
+    groups(&runtime.registry, &runtime.catalog, &runtime.session)
+}
+
+pub(super) fn groups(
+    registry: &crate::provider::ProviderRegistry,
+    catalog: &crate::model_catalog::ModelCatalog,
+    session: &crate::session::SessionStore,
+) -> Vec<ModelGroup> {
     let mut seen = std::collections::HashSet::new();
-    runtime
-        .registry
+    registry
         .all()
         .iter()
         // A connection id registered twice (built-in + override) is one choice.
@@ -61,7 +68,7 @@ pub(crate) fn model_groups(runtime: &SessionRuntime) -> Vec<ModelGroup> {
         .filter_map(|factory| {
             let metadata = factory.metadata();
             let provider_id = metadata.id.as_ref();
-            let provider = runtime.session.providers.get(provider_id)?;
+            let provider = session.providers.get(provider_id)?;
             if !factory.is_authorized(provider) {
                 return None;
             }
@@ -69,7 +76,7 @@ pub(crate) fn model_groups(runtime: &SessionRuntime) -> Vec<ModelGroup> {
             // store `deepseek/deepseek-flash`, not the wire name).
             let mut seen_models = std::collections::HashSet::new();
             let models: Vec<String> = crate::model_catalog::available_model_ids_for_provider(
-                Some(&runtime.catalog),
+                Some(catalog),
                 provider_id,
                 metadata,
                 &provider.model,
@@ -77,7 +84,7 @@ pub(crate) fn model_groups(runtime: &SessionRuntime) -> Vec<ModelGroup> {
             .into_iter()
             .map(|model| {
                 crate::model_resolution::resolved_model_for_provider_model(
-                    Some(&runtime.catalog),
+                    Some(catalog),
                     provider_id,
                     &model,
                 )

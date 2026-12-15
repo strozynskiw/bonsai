@@ -65,18 +65,8 @@ impl ProviderAuthForm {
         session: &crate::session::ProviderSession,
         default_persistence: crate::session::CredentialPersistence,
     ) -> Self {
-        let credential_persistence = match session.credential_source {
-            crate::session::CredentialSource::File => crate::session::CredentialPersistence::File,
-            crate::session::CredentialSource::Keyring => {
-                crate::session::CredentialPersistence::Keyring
-            }
-            crate::session::CredentialSource::Session => {
-                crate::session::CredentialPersistence::Session
-            }
-            crate::session::CredentialSource::None
-            | crate::session::CredentialSource::Environment(_)
-            | crate::session::CredentialSource::CodexCache => default_persistence,
-        };
+        let credential_persistence =
+            crate::provider::settings::persistence_for(session, default_persistence);
         Self {
             api_key_input: session.api_key.clone(),
             provider_base_url_input: session.base_url.clone(),
@@ -95,7 +85,7 @@ impl ProviderAuthForm {
     pub(crate) fn from_provider_session(
         session: &crate::session::ProviderSession,
         default_persistence: crate::session::CredentialPersistence,
-        mut origins: Vec<crate::model_catalog::ServiceOrigin>,
+        origins: Vec<crate::model_catalog::ServiceOrigin>,
         endpoint_form: bool,
     ) -> Self {
         let mut form = if endpoint_form {
@@ -104,18 +94,12 @@ impl ProviderAuthForm {
             Self::with_persistence(default_persistence)
         };
         form.api_key_input = session.api_key.clone();
-        let configured_base_url = session.base_url.trim();
-        let mut origin_cursor = origins.iter().position(|origin| {
-            origin.base_url.trim_end_matches('/') == configured_base_url.trim_end_matches('/')
+        let origins = crate::provider::settings::service_origins(session, origins);
+        let origin_cursor = origins.iter().position(|origin| {
+            origin.base_url.trim_end_matches('/') == session.base_url.trim().trim_end_matches('/')
         });
-        if origin_cursor.is_none() && !configured_base_url.is_empty() && !origins.is_empty() {
-            origins.push(crate::model_catalog::ServiceOrigin {
-                id: "configured".into(),
-                display_name: "Configured endpoint".into(),
-                base_url: configured_base_url.to_string().into_boxed_str(),
-            });
-            origin_cursor = Some(origins.len() - 1);
-        }
+        form.credential_persistence =
+            crate::provider::settings::persistence_for(session, default_persistence);
         form.origin_cursor = origin_cursor.unwrap_or(0);
         form.provider_auth_field = if !endpoint_form && !origins.is_empty() {
             ProviderAuthField::Origin
@@ -141,17 +125,7 @@ impl ProviderAuthForm {
     }
 
     pub(crate) fn parsed_context_window(&self) -> Result<Option<u32>, String> {
-        let value = self.context_window_input.trim();
-        if value.is_empty() {
-            return Ok(None);
-        }
-        let parsed = value
-            .parse::<u32>()
-            .map_err(|err| format!("Invalid context window: {err}"))?;
-        if parsed == 0 {
-            return Err("Context window must be greater than zero.".to_string());
-        }
-        Ok(Some(parsed))
+        crate::provider::settings::parse_context_window(&self.context_window_input)
     }
 }
 

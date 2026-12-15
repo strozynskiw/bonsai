@@ -32,7 +32,7 @@ for (const focused of [true, false]) {
 
 // Idle session with an active goal and changes.
 const idle = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: 'active', hasChanges: true }), act);
-assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'find-chat', 'fork', 'rewind', 'plan-open', 'mode-planning', 'export-markdown', 'export-json', 'new', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1', 'session-2']);
+assert.deepEqual(ids(idle), ['review', 'focus', 'goal-edit', 'goal-pause', 'goal-clear', 'find-chat', 'fork', 'rewind', 'plan-open', 'mode-planning', 'export-markdown', 'export-json', 'new', 'authorize', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1', 'session-2']);
 assert.equal(idle.find((c) => c.id === 'autonomy-balanced').detail, 'current');
 
 // Running: stop is first; paused goal offers resume; no changes, no review.
@@ -43,13 +43,13 @@ assert.equal(running[0].detail, '⌘.');
 // Stopping hides stop; read-only hides every session action; no goal → "Set a goal".
 assert.ok(!ids(buildCommands(ctx({ id: 2, running: true, readOnly: false, stopping: true, goalState: null, hasChanges: false }), act)).includes('stop'));
 const ro = buildCommands(ctx({ id: 2, running: true, readOnly: true, stopping: false, goalState: 'active', hasChanges: true }), act);
-assert.deepEqual(ids(ro), ['find-chat', 'rewind', 'plan-open', 'export-markdown', 'export-json', 'new', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1', 'session-2']);
+assert.deepEqual(ids(ro), ['find-chat', 'rewind', 'plan-open', 'export-markdown', 'export-json', 'new', 'authorize', 'settings', 'plans', 'home', 'autonomy-ask', 'autonomy-balanced', 'autonomy-yolo', 'session-1', 'session-2']);
 const noGoal = buildCommands(ctx({ id: 2, running: false, readOnly: false, stopping: false, goalState: null, hasChanges: false }), act);
 assert.equal(noGoal.find((c) => c.id === 'goal-edit').label, 'Set a goal');
 
 // One allowed level → no autonomy rows; no session → new + all sessions.
 const capped = buildCommands(ctx(null, { autonomy: { level: 'ask', levels: levels.slice(0, 1) }, mac: false }), act);
-assert.deepEqual(ids(capped), ['new', 'settings', 'plans', 'session-1', 'session-2']);
+assert.deepEqual(ids(capped), ['new', 'authorize', 'settings', 'plans', 'session-1', 'session-2']);
 assert.deepEqual(ids(filterCommands(capped, 'density')), ['settings']);
 assert.ok(ids(buildCommands(ctx(null, { canGoHome: true }), act)).includes('home'));
 
@@ -79,7 +79,8 @@ assert.deepEqual(ids(filterCommands(idle, '(')), []);
   const choices = Array.from({ length: 83 }, (_, n) => ({ model: 'choice-' + n, provider_id: 'p', label: 'Provider' }));
   const all = buildCommands(ctx({ id: 3 }, { pending: 2, sessions, models: { choices } }), act);
   assert.equal(filterCommands(all, '').length, all.length);
-  assert.equal(filterCommands(all, 'provider').length, 83);
+  assert.equal(filterCommands(all, 'provider').length, 84);
+  assert.ok(ids(filterCommands(all, 'provider')).includes('authorize'));
   assert.ok(ids(all).indexOf('settings') < ids(all).indexOf('model-p-choice-0'));
   assert.equal(filterCommands(all, '#7')[0].detail, '#7 · 1 question');
   assert.deepEqual(ids(filterCommands(all, 'session #7')), ['session-7']);
@@ -381,4 +382,11 @@ console.log('palette checks passed');
     globalThis.clearTimeout = realClear;
   }
   console.log('file mention selection and cancellation passed');
+}
+
+// Provider setup remains available without a session and during a run.
+for (const session of [null, { id: 2, running: true, readOnly: true }]) {
+  const commands = buildCommands(ctx(session), act);
+  slashCommands('/authorize', commands)[0].run();
+  assert.deepEqual(calls.at(-1), ['authorize']);
 }

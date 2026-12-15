@@ -1061,7 +1061,7 @@ Usage:
   bonsai serve [--bind <addr>] [--tls-cert <pem> --tls-key <pem>] [--allow-host <host>] [--allow-origin <origin>] [--allow-remote] [--agents <1-8>]
   bonsai ui                    desktop app (Tauri shell) for this workspace
   bonsai web [--no-open] [serve options]   serve the web UI and open the browser already signed in
-  bonsai serve token mint --output <path> [--ttl <secs>] [--scope read|control|respond|artifacts] [--session <id>] | token revoke <id>
+  bonsai serve token mint --output <path> [--ttl <secs>] [--scope read|control|respond|artifacts|providers] [--session <id>] | token revoke <id>
   bonsai acp                   Agent Client Protocol (v1) agent over stdio, for editors such as Zed
 
 Install from source:

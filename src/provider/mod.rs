@@ -12,6 +12,7 @@ mod prepared;
 mod reasoning;
 mod registry;
 mod request_preview;
+pub(crate) mod settings;
 mod sse;
 mod streaming;
 #[cfg(test)]

@@ -178,7 +178,7 @@ fn parse_token(args: &[String]) -> Result<Command> {
     }
     ensure!(
         args.first().is_some_and(|v| v == "mint"),
-        "Usage: bonsai serve token mint --output PATH [--ttl SECONDS] [--scope read|control|respond|artifacts] [--session ID]; token revoke ID"
+        "Usage: bonsai serve token mint --output PATH [--ttl SECONDS] [--scope read|control|respond|artifacts|providers] [--session ID]; token revoke ID"
     );
     let mut output = None;
     let mut ttl = 3600;
@@ -192,7 +192,10 @@ fn parse_token(args: &[String]) -> Result<Command> {
             "--ttl" => ttl = value.parse()?,
             "--scope" => {
                 ensure!(
-                    matches!(value.as_str(), "read" | "control" | "respond" | "artifacts"),
+                    matches!(
+                        value.as_str(),
+                        "read" | "control" | "respond" | "artifacts" | "providers"
+                    ),
                     "Invalid scope"
                 );
                 scopes.push(value.clone());

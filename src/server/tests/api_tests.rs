@@ -3103,6 +3103,14 @@ impl HttpFixture {
         config: Config,
         models: Vec<crate::server::models::ModelGroup>,
     ) -> Self {
+        Self::with_connections(f, config, models, None).await
+    }
+    async fn with_connections(
+        f: Fixture,
+        config: Config,
+        models: Vec<crate::server::models::ModelGroup>,
+        connections: Option<Arc<crate::server::provider_setup::Connections>>,
+    ) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let root =
@@ -3141,6 +3149,7 @@ impl HttpFixture {
             launch: Default::default(),
             autonomy: f.factory.runtime.autonomy.clone(),
             models,
+            connections,
         });
         let router = api.router();
         let server = tokio::spawn(async move {
@@ -4339,4 +4348,268 @@ async fn launch_code_trades_once_for_the_token_on_the_own_origin_only() {
         post(&own, &code).await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
+}
+
+#[tokio::test]
+async fn provider_setup_requires_operator_scope_and_never_echoes_credentials() {
+    let mut h = HttpFixture::new().await;
+    for scopes in [
+        vec!["read"],
+        vec!["control"],
+        vec!["read", "control", "respond", "artifacts"],
+    ] {
+        h.token = h.token(&scopes, vec![], 3600).await;
+        assert_eq!(
+            h.get("/providers").send().await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        let response = h
+            .post(
+                "/providers",
+                json!({"id":"anthropic","key":"private-fixture-key"}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(
+            !response
+                .text()
+                .await
+                .unwrap()
+                .contains("private-fixture-key")
+        );
+    }
+    let outside = tempfile::tempdir().unwrap();
+    assert!(
+        auth::mint(
+            &h.f.db.storage,
+            h.f.db.project_path(),
+            &outside.path().join("token"),
+            3600,
+            vec![h.f.id.as_i64()],
+            vec!["providers".into()]
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn provider_setup_refreshes_models_and_keeps_failed_changes_private() {
+    use crate::session::{CredentialPersistence, CredentialStore, SessionStore};
+    let f = Fixture::new().await;
+    f.db.storage
+        .set_credential_persistence(CredentialPersistence::Session)
+        .await
+        .unwrap();
+    let mut session = SessionStore::load_with_storage_and_credential_store(
+        &f.db.storage,
+        CredentialStore::memory(),
+    )
+    .await
+    .unwrap();
+    session.ensure_provider("anthropic");
+    session.session_mut("anthropic").api_key.clear();
+    let connections = Arc::new(crate::server::provider_setup::Connections {
+        session: Mutex::new(session),
+        registry: Arc::new(crate::provider::ProviderRegistry::from_catalog(
+            &f.factory.runtime.catalog,
+        )),
+        catalog: f.factory.runtime.catalog.clone(),
+    });
+    let mut h =
+        HttpFixture::with_connections(f, Config::default(), vec![], Some(connections.clone()))
+            .await;
+    h.token = h
+        .token(&["read", "control", "providers"], vec![], 3600)
+        .await;
+    let metadata: Value = h
+        .get("/providers")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(metadata["persistence"], "session");
+    let choice = metadata["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "anthropic")
+        .unwrap();
+    assert_eq!(choice["method"], "key");
+    let fields = choice["settings"]["fields"].as_array().unwrap();
+    let key = fields.iter().find(|field| field["id"] == "key").unwrap();
+    assert_eq!(key["kind"], "password");
+    assert_eq!(key["value"], "");
+    assert_eq!(key["required"], true);
+    let policy = fields
+        .iter()
+        .find(|field| field["id"] == "persistence")
+        .unwrap();
+    assert_eq!(
+        policy["options"].as_array().unwrap().len(),
+        CredentialPersistence::ALL.len()
+    );
+    let before = connections.selection().await.provider_id;
+    for input in [
+        json!({"id":"unknown", "key":"private-fixture-key"}),
+        json!({"id":"anthropic", "replace":true, "key":""}),
+        json!({"id":"openai-compatible", "replace":true, "key":"private-fixture-key", "endpoint":"file:///invalid-private-url", "model":"fixture"}),
+    ] {
+        let response = h.post("/providers", input).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let text = response.text().await.unwrap();
+        assert!(!text.contains("private-fixture-key"));
+        assert!(!text.contains("invalid-private-url"));
+        assert_eq!(connections.selection().await.provider_id, before);
+    }
+    let response = h
+        .post(
+            "/providers",
+            json!({"id":"anthropic", "replace":true, "key":"private-fixture-key"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        !response
+            .text()
+            .await
+            .unwrap()
+            .contains("private-fixture-key")
+    );
+    let models: Value = h.get("/models").send().await.unwrap().json().await.unwrap();
+    assert_eq!(models["default"]["provider_id"], "anthropic");
+    assert!(
+        models["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["provider_id"] == "anthropic")
+    );
+    let metadata = h
+        .get("/providers")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!metadata.contains("private-fixture-key"));
+    assert_eq!(
+        connections
+            .session
+            .lock()
+            .await
+            .session_mut("anthropic")
+            .api_key,
+        "private-fixture-key"
+    );
+    // Session-only credentials stay available in memory, never in persisted state.
+    let saved =
+        h.f.db
+            .storage
+            .load_session_store_raw()
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(saved.providers.get("anthropic").unwrap().api_key.is_empty());
+    let invalid = h
+        .post(
+            "/providers",
+            json!({"id":"anthropic","replace":true,"key":""}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        connections
+            .session
+            .lock()
+            .await
+            .session_mut("anthropic")
+            .api_key,
+        "private-fixture-key"
+    );
+    let replaced = h
+        .post(
+            "/providers",
+            json!({"id":"anthropic","replace":true,"key":"replacement-fixture-key"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replaced.status(), StatusCode::OK);
+    assert_eq!(
+        connections
+            .session
+            .lock()
+            .await
+            .session_mut("anthropic")
+            .api_key,
+        "replacement-fixture-key"
+    );
+    let endpoint = h.post("/providers", json!({"id":"openai-compatible", "replace":true,
+        "endpoint":"http://127.0.0.1:9/v1", "model":"fixture", "context_window":64000, "persistence":"session"})).send().await.unwrap();
+    assert_eq!(endpoint.status(), StatusCode::OK);
+    let current = connections.session.lock().await;
+    assert_eq!(
+        current
+            .providers
+            .get("openai-compatible")
+            .unwrap()
+            .context_window,
+        Some(64000)
+    );
+    drop(current);
+    let origin_factory = connections
+        .registry
+        .all()
+        .iter()
+        .find(|factory| {
+            let meta = factory.metadata();
+            meta.auth_requirement == crate::provider::AuthRequirement::ApiKeyRequired
+                && !crate::provider::settings::origins_for(
+                    &connections.catalog,
+                    meta,
+                    &crate::session::ProviderSession::default(),
+                )
+                .is_empty()
+        })
+        .unwrap();
+    let meta = origin_factory.metadata();
+    let origin = crate::provider::settings::origins_for(
+        &connections.catalog,
+        meta,
+        &crate::session::ProviderSession::default(),
+    )
+    .remove(0);
+    let origin_reply = h
+        .post(
+            "/providers",
+            json!({"id":meta.id, "replace":true, "key":"synthetic-origin-key",
+        "origin":origin.id, "persistence":"session"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(origin_reply.status(), StatusCode::OK);
+    assert_eq!(
+        connections
+            .session
+            .lock()
+            .await
+            .providers
+            .get(meta.id.as_ref())
+            .unwrap()
+            .base_url,
+        origin.base_url.as_ref()
+    );
+    // The already constructed runtime's original provider snapshot is untouched.
+    assert_eq!(h.f.factory.runtime.session.current_kind_id(), "opencode");
 }

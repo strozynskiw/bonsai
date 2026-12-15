@@ -125,8 +125,14 @@ work across folders. Session-only keys expire when the project closes. A
 Dock launch may lack environment variables from your shell. The app does
 not load a new folder's `.env` into its server process.
 
-Provider setup runs in a local dialog before the server starts.
-Browser and API clients still require a provider configured on the host.
+Initial desktop setup runs in a local dialog before the server starts.
+After opening a project, use **Settings → Providers** or `/authorize` to
+connect or update a provider. The browser has the same dialog, and
+`bonsai web` can start without credentials. Model choices refresh after
+success; running agents keep their current model. Codex imports an existing
+CLI login on the machine running Bonsai. Both graphical forms render the same
+core schema, including service endpoints, optional context-window overrides and
+credential storage choices from the TUI.
 
 ### Notifications and shortcuts
 

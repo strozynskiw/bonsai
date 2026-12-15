@@ -82,6 +82,7 @@ pub(super) async fn list_sessions(context: ApiRequest, req: Request) -> Result<R
         .map(|agent| (agent.id.as_i64(), agent))
         .collect();
     let (worktrees, landed) = worktrees(api, &listed).await?;
+    let models = api.models().await;
     let items: Vec<_> = listed
         .iter()
         .map(|session| {
@@ -109,7 +110,7 @@ pub(super) async fn list_sessions(context: ApiRequest, req: Request) -> Result<R
                 "completion_verification": s.completion_verification,
                 "provider_id": s.provider_id,
                 "model": s.model,
-                "model_choice": crate::server::models::selection_model(&api.0.models, &api.0.catalog, &s.provider_id, &s.model),
+                "model_choice": crate::server::models::selection_model(&models, &api.0.catalog, &s.provider_id, &s.model),
                 "loaded": loaded.contains_key(session),
                 "pending_interactions": pending.len(),
                 "pending_questions": pending.iter().filter(|request| request.is_question()).count(),
@@ -151,8 +152,23 @@ pub(super) async fn create_session(
     let id = &context.id;
     request_id(&input.request_id)?;
     let selection = match (&input.provider_id, &input.model) {
-        (None, None) => api.0.selection.clone(),
-        (Some(provider_id), Some(model)) => offered(api, provider_id, model)?,
+        (None, None) => {
+            let selection = api.selection().await;
+            if api.0.connections.is_some() {
+                let models = api.models().await;
+                let model = crate::server::models::selection_model(
+                    &models,
+                    &api.0.catalog,
+                    &selection.provider_id,
+                    &selection.model,
+                )
+                .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_model"))?;
+                offered(api, &selection.provider_id, model).await?
+            } else {
+                selection
+            }
+        }
+        (Some(provider_id), Some(model)) => offered(api, provider_id, model).await?,
         _ => return Err(Failure(StatusCode::BAD_REQUEST, "unknown_model")),
     };
     // An explicit pick is part of the request; the default keeps the old digest.
@@ -201,15 +217,15 @@ pub(super) async fn models(context: ApiRequest) -> Result<Response> {
     let api = &context.api;
     let id = &context.id;
     authorize(api, id, "read", None).await?;
-    let groups: Vec<_> = api
-        .0
-        .models
+    let models = api.models().await;
+    let selection = api.selection().await;
+    let groups: Vec<_> = models
         .iter()
         .map(|g| json!({"provider_id": g.provider_id, "label": g.label, "models": g.models}))
         .collect();
     Ok(response(json!({
-        "default": {"provider_id": api.0.selection.provider_id,
-            "model": crate::server::models::selection_model(&api.0.models, &api.0.catalog, &api.0.selection.provider_id, &api.0.selection.model).unwrap_or(&api.0.selection.model)},
+        "default": {"provider_id": selection.provider_id,
+            "model": crate::server::models::selection_model(&models, &api.0.catalog, &selection.provider_id, &selection.model).unwrap_or(&selection.model)},
         "groups": groups,
     })))
 }

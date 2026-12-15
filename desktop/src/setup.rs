@@ -51,6 +51,9 @@ fn show(app: &AppHandle, label: &str) -> Result<()> {
         window.eval("window.refreshSetup?.()")?;
     } else {
         WebviewWindowBuilder::new(app, name, WebviewUrl::App("setup.html".into()))
+            .initialization_script(include_str!(
+                "../../src/server/ui/assets/provider-fields.js"
+            ))
             .title("Connect a provider")
             .theme(Some(tauri::Theme::Dark))
             .background_color(crate::BACKGROUND)

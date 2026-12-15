@@ -27,6 +27,7 @@ mod extract;
 mod middleware_tests;
 mod plans;
 mod policy;
+mod providers;
 mod queue;
 mod routes;
 mod session_mutations;
@@ -58,12 +59,25 @@ pub(crate) struct ApiState {
     pub autonomy: crate::yolo::YoloMode,
     /// Models of authorized connections: the only ones a client may pick.
     pub models: Vec<super::models::ModelGroup>,
+    pub(super) connections: Option<Arc<super::provider_setup::Connections>>,
     /// The engine's catalog resolves saved aliases for picker presentation.
     pub catalog: Arc<crate::model_catalog::ModelCatalog>,
 }
 impl Api {
     pub fn new(state: ApiState) -> Self {
         Self(Arc::new(state))
+    }
+    async fn models(&self) -> Vec<super::models::ModelGroup> {
+        match &self.0.connections {
+            Some(connections) => connections.models().await,
+            None => self.0.models.clone(),
+        }
+    }
+    async fn selection(&self) -> SessionRunSelection {
+        match &self.0.connections {
+            Some(connections) => connections.selection().await,
+            None => self.0.selection.clone(),
+        }
     }
     pub fn router(&self) -> Router {
         // The UI layer is outermost: it answers only its own static paths and
@@ -1265,8 +1279,9 @@ async fn worktrees(api: &Api, sessions: &[i64]) -> Result<(WorktreeMap, Worktree
     Ok((found, landed))
 }
 /// The selection for a model the server offers, or `400 unknown_model`.
-fn offered(api: &Api, provider_id: &str, model: &str) -> Result<SessionRunSelection> {
-    let group = super::models::ModelGroup::find(&api.0.models, provider_id, model)
+async fn offered(api: &Api, provider_id: &str, model: &str) -> Result<SessionRunSelection> {
+    let models = api.models().await;
+    let group = super::models::ModelGroup::find(&models, provider_id, model)
         .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_model"))?;
     Ok(SessionRunSelection {
         provider_id: provider_id.to_owned(),

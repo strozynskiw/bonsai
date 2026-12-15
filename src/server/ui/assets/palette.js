@@ -32,7 +32,7 @@ const PAGE_SIZE = 12;
  *   openPlan?: () => void,
  *   setMode?: (mode: 'coding'|'planning') => void,
  *   startPlan?: (phase: number|null) => void,
- *   settings?: () => void, toggleFocus?: () => void, find?: () => void, inbox?: () => void,
+ *   authorize?: () => void, settings?: () => void, toggleFocus?: () => void, find?: () => void, inbox?: () => void,
  *   library?: () => void, savePlan?: () => void,
  * }} act
  * @returns {Command[]}
@@ -100,6 +100,7 @@ export function buildCommands(ctx, act) {
     );
   }
   commands.push({ id: 'new', group: 'Session', label: 'New agent', keywords: 'session create start spawn', run: act.newSession });
+  if (act.authorize) commands.push({ id: 'authorize', group: 'Settings', label: 'Connect a provider…', detail: '/authorize', keywords: 'credentials api key login models', run: act.authorize });
   if (act.settings) commands.push({ id: 'settings', group: 'Go to', label: 'Settings', detail: 'workspace and preferences', keywords: 'shortcuts keyboard notifications appearance density trust limits versions', run: act.settings });
   if (act.library) commands.push({ id: 'plans', group: 'Go to', label: 'Saved plans', detail: 'plan library', keywords: 'plans saved load snapshot', run: act.library });
   if (s || ctx.canGoHome) commands.push({ id: 'home', group: 'Go to', label: 'Mission control', detail: 'g m', keywords: 'home board agents', run: act.home });
@@ -376,6 +377,7 @@ const shortcuts = [
   ['plans', 'plans'],
   ['home', 'home'],
   ['settings', 'settings'],
+  ['authorize', 'authorize'],
 ];
 
 const slashToken = /^\/[a-z]*$/i;

@@ -1,3 +1,4 @@
+import { authorizeProvider } from './providers.js';
 // Coordinate Mission control, navigation, notifications and the shared render loop.
 import { ApiError } from './api.js';
 import { MissionView, missionFocus, todayUsage } from './mission.js';
@@ -67,6 +68,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   const settingsView = new SettingsView(dom.settings, {
     home: goHome,
+    authorize: openAuthorization,
     refresh: refreshSettings,
     changed: schedule,
     toggleNotifications,
@@ -327,6 +329,15 @@ export function createWorkspace({ state, dom, $ }) {
     dom.conn.textContent = text;
   }
 
+  function openAuthorization() {
+    const api = state.api;
+    if (api) authorizeProvider(api, () => {
+      if (state.api !== api) return;
+      refreshModels();
+      refreshSessions().catch(() => {});
+    });
+  }
+
   function openSettings() {
     if (!state.api) return;
     state.settings = true;
@@ -569,6 +580,7 @@ export function createWorkspace({ state, dom, $ }) {
         select: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
         home: goHome,
         settings: openSettings,
+        authorize: openAuthorization,
         library: views.openPlans,
         savePlan: () => {
           if (!s) return;

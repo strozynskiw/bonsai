@@ -119,6 +119,8 @@ export class SettingsView {
     this.error = el('p', 'error');
     this.error.setAttribute('role', 'alert');
     const workspace = section('Workspace', 'Connected project and trust');
+    const providers = section('Providers', 'Connect models for this and other projects');
+    providers.body.append(button('Manage providers…', hooks.authorize), el('p', 'meta', 'Add an API key, import a Codex login, or configure a compatible endpoint.'));
     const limits = section('Limits', 'Set by the server operator');
     const notifications = section('Notifications', desktop ? 'Background sessions in this workspace' : 'Only while this tab is in the background');
     const shortcuts = section('Keyboard shortcuts', 'Navigation keys work outside text fields');
@@ -192,7 +194,7 @@ export class SettingsView {
     this.preferenceError = el('p', 'error');
     this.preferenceError.setAttribute('role', 'alert');
     const inner = el('div', 'settings-inner');
-    inner.append(back, head, this.status, this.error, workspace.node, limits.node, notifications.node, appearance.node, shortcuts.node, about.node, this.preferenceError);
+    inner.append(back, head, this.status, this.error, workspace.node, providers.node, limits.node, notifications.node, appearance.node, shortcuts.node, about.node, this.preferenceError);
     root.replaceChildren(inner);
     this.title = title;
   }
@@ -236,7 +238,7 @@ export class SettingsView {
         this.workspace.append(name, el('code', 'settings-path', w.path), rows([['Sessions', String(w.session_count)], ['Last activity', activity]]),
           el('p', 'meta', 'Trust is managed in the TUI. Open bonsai in this folder to review or change its trust.'));
         this.limits.append(rows(limitRows(about.limits)), el('p', 'meta', 'These limits are read-only here. To change the agent limit, restart with bonsai web --agents N.'));
-        this.about.append(rows([['Bonsai', about.version], ['API', about.api_version]]), el('p', 'meta', 'Manage providers and credentials with /authorize in the TUI.'));
+        this.about.append(rows([['Bonsai', about.version], ['API', about.api_version]]));
       }
     }
     if (!notifications.enabled) {

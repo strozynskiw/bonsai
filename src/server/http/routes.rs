@@ -13,6 +13,12 @@ pub(super) fn router() -> Router<Api> {
         )
         .route("/models", get(workspace::models).head(method_not_allowed))
         .route(
+            "/providers",
+            get(providers::list)
+                .head(method_not_allowed)
+                .post(providers::connect),
+        )
+        .route(
             "/autonomy",
             get(policy::get).head(method_not_allowed).post(policy::set),
         )

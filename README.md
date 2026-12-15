@@ -88,9 +88,9 @@ chat, code review and Mission control for the project you open.
 
 ### Your first session
 
-1. Open a terminal in the project you want Bonsai to work on. After
-   installation, run `bonsai` once to connect a provider and select a
-   model. Enter `/quit`, then run `bonsai ui` or `bonsai web`.
+1. Open a terminal in your project and run `bonsai ui` or `bonsai web`.
+   The desktop app offers first-run provider setup; the browser lets you
+   connect through **Settings → Providers**.
 2. In [Mission control](#using-mission-control), choose **New agent**,
    enter a small task such as “Add a test for empty input and run it”,
    choose **Code** with **Ask** approval, then select **Start**.
@@ -105,7 +105,7 @@ chat, code review and Mission control for the project you open.
 
 ### Run the browser UI
 
-With the [CLI](#install) installed and your provider configured, run this
+With the [CLI](#install) installed, run this
 from your project directory. The desktop app is optional.
 
 ```sh
@@ -227,9 +227,8 @@ Desktop installs put the CLI in `~/.local/bin`. Add this line to
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Check that `command -v bonsai` points to `~/.local/bin/bonsai`. From your
-project folder, run `bonsai` once to set up a provider and model, then
-enter `/quit`. If you've already done that, go straight to `bonsai ui`.
+Check that `command -v bonsai` points to `~/.local/bin/bonsai`, then open
+your project. The app offers provider setup when needed.
 
 ```sh
 cd /path/to/your-project
@@ -258,8 +257,8 @@ with `BONSAI_INSTALL_DIR` or `BONSAI_APP_DIR`.
 ### Build and run the optimized GUI without installing
 
 Install the [build prerequisites](#install-the-optimized-desktop-app-and-agent).
-From the Bonsai checkout, run `cargo run --release` once for provider setup
-if needed, then enter `/quit`. Build and launch both executables in one step.
+From the Bonsai checkout, build and launch both executables in one step.
+The app offers provider setup when needed.
 
 ```sh
 cargo run --release ui
@@ -293,10 +292,10 @@ Bonsai opens your last chat and restores the projects you left open. The
 sidebar groups agents by project, including earlier chats from the CLI.
 Search by project or agent name, expand a folder, or select a chat to
 continue it in the same window. Switching keeps unsent drafts in place.
+
 Project groups and the picker distinguish **Open** projects from **Saved**
 history. Sessions in other open projects show **Needs you**, **Running** or
 **Queued** beside their titles.
-
 
 - **Add folder…** opens another repository. You can also press **⌘O** on
   Mac or **Ctrl+O** on Linux, or run `bonsai ui` in the other repository.
@@ -368,13 +367,13 @@ The sidebar keeps ten recent chats per project on desktop and three in the
 browser, plus open, running, queued or waiting sessions. Select **Show older** to see the rest.
 Click the workspace name to collapse the list. Searching reveals matching
 sessions even when the workspace is collapsed.
+
 Use **All**, **Needs you** or **Running** above the tree to narrow navigation.
 Search and keyboard stepping use the same filtered results. **Running** excludes
 sessions waiting for an answer; queued and idle sessions remain in **All**.
 On desktop, live-work filters cover open projects, while saved history stays
 available in **All** and in the project picker. Filtering does not open a project
 or change the current conversation or draft.
-
 
 For a wider conversation, select **Focus mode** in the top bar or search
 for it in the command palette. Press `⌘\` on macOS or `Ctrl+\` on Linux to
@@ -448,6 +447,8 @@ use **Send**, **⌘Enter** or **Ctrl+Enter**. Open the full command palette from
 anywhere with **⌘K** or **Ctrl+K**. Search by command, provider, model,
 session title or session number (for example, `#7`). Use **Page Up** and
 **Page Down** or the arrows at the bottom to browse long lists.
+
+Provider connections are available in **Settings → Providers** in both desktop and browser, or through `/authorize` in chat and the command palette. Newly connected models appear immediately; running agents keep their current model. Codex imports an existing CLI login on the machine running Bonsai.
 
 When an agent needs a decision, search for **Open inbox** or type
 `/inbox` in chat. This focuses the first waiting request in Mission

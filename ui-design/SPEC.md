@@ -40,8 +40,6 @@ optional.
 ### Non-goals
 
 - Multi-user, accounts, remote hosting or a hosted service.
-- Credential and provider management. `/authorize` and credentials stay in
-  the TUI, and credentials never cross HTTP.
 - An "approve all" control of any kind.
 - A second agent engine, or linking the engine into another process.
 - Native toolkits (iced, egui) and Electron.
@@ -175,11 +173,11 @@ Mockups: `a2-console-calm`, `a-console`.
 - Collapsed and expanded state is remembered per user.
 - The current project is first. Other projects are ordered by most recent
   activity.
+
+**Session rows:**
 - Desktop peer rows show Needs you, Running or Queued beside their titles.
   Project groups and picker options identify Open and Saved projects, with
   Opening… while a project starts. Cached saved history has no live status.
-
-**Session rows:**
 - One line, 28 px: status dot, title (ellipsis when long) and a
   right-aligned meta field.
 - **Status dot:**
@@ -199,14 +197,14 @@ Mockups: `a2-console-calm`, `a-console`.
 
 **Overflow:** each project shows ten recent sessions on desktop and three in
 the browser, plus active or drafted sessions, then "Show N older".
+
+**Data:**
 - Optional All / Needs you / Running controls filter the local tree and desktop
   peers using one shared predicate. Waiting requests take precedence over running
   work; queued/idle work remains in All. Search, counts and keyboard stepping use
   that same scoped result set. Saved and still-opening projects are excluded from
   live scopes. The picker remains complete, and filtering leaves sessions, drafts,
   project lifecycle and permission handling untouched.
-
-**Data:**
 - the session list per project, from the SQLite `projects` and `sessions`
   tables, through the hub;
 - per-session metadata: title, goal state, pending-interaction count, cost
@@ -691,7 +689,7 @@ with an explanation.
 - **About:** hub and worker versions and the API version
   (`Bonsai-API-Version`).
 
-There are no credential fields; the page points to `/authorize` in the TUI.
+The Providers section and `/authorize` open the same compact connection dialog. Operator tokens may configure credentials over the authenticated same-origin API; ordinary workspace and session tokens cannot manage providers. Credentials are cleared from the form on submission and close.
 
 ---
 
@@ -917,3 +915,13 @@ and structured commands from the contract.
   children of their session's worker)?
 - Should TUI custom themes map onto the UI tokens?
 - Is the phone layout only remote approval, or also starting new agents?
+
+Provider authorization: Settings → Providers and `/authorize` open the same compact dialog in desktop and browser. It supports API keys, compatible endpoint/model setup and Codex CLI cache import; it clears secret inputs on submission and close. Model choices refresh after success, with active agents retaining their current model.
+
+
+Provider forms are schema-driven: `src/provider/settings.rs` supplies labels,
+types, required flags, defaults, bounds and choices from the common catalog and
+session state. `provider-fields.js` is shared verbatim between Settings and the
+native first-run dialog, with transport and window lifecycle handled by their
+thin adapters. Origin choices, credential policy defaults and context validation
+are shared with the TUI; provider-specific rules do not live in JavaScript.

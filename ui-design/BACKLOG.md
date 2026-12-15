@@ -473,7 +473,7 @@ the single-workspace server it shows the canonical project's path, persisted
 trust, last activity and session count; read-only agent limits and idle policy;
 browser-local notification choices by event kind and display density; and the
 Bonsai/API versions. `GET /about` requires workspace-wide read scope and never
-loads a runtime or changes policy. Credentials stay in the TUI. Background
+loads a runtime or changes policy. Provider authorization is available through Settings → Providers and `/authorize`, using the separate operator scope. Background
 alerts use the session list's question count and latest completion status.
 Verified on desktop and at 390×844, including preference changes, Back/Forward
 during a run and 44 px controls. Node checks cover routing and preferences;
