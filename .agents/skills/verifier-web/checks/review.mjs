@@ -168,3 +168,13 @@ console.log('review checks passed');
   }
   console.log('worktree landing ok');
 }
+
+// Word highlights never change the source or split Unicode code points.
+const { changedSpan } = await import(`${dir}/review.js`);
+assert.deepEqual(changedSpan('now >= deadline', 'now > deadline'), ['now ', '>=', ' deadline']);
+assert.deepEqual(changedSpan('now > deadline', 'now >= deadline'), ['now ', '>', ' deadline']);
+assert.equal(changedSpan('same', 'same'), null);
+assert.equal(changedSpan('unrelated', 'different'), null);
+const unicode = changedSpan('name = "🌳";', 'name = "🌱";');
+assert.equal(unicode.join(''), 'name = "🌳";');
+assert.equal(unicode[1], '🌳');

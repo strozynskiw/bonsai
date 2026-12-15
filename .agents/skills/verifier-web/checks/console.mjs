@@ -193,6 +193,24 @@ assert.match(earlier('failed').textContent, /Retry loading earlier/);
   renderContext(context, { offset: 0 }, actions);
   assert.equal(context.files.all('button').length, 0);
 }
+// Current step reflects stored todos, handles several active items and hides when idle.
+{
+  const { renderContext } = await import(`${dir}/view.js`);
+  const context = { goal: new Element(), todoCount: {}, todos: new Element(), usageDetail: {}, files: new Element(), currentStep: new Element(), activeStepSection: {} };
+  const active = { state:'running', todos:[
+    {content:'Finished',status:'completed'}, {content:'First active',status:'in_progress'},
+    {content:'Second active',status:'in_progress'}, {content:'Skipped',status:'cancelled'},
+  ] };
+  renderContext(context, active, {});
+  assert.equal(context.activeStepSection.hidden, false);
+  assert.deepEqual(labels(context.currentStep.all('p')), ['First active · Second active', '1 of 4 complete · 2 in progress']);
+  renderContext(context, {state:'running',goal:{objective:'Check the boundary',state:'active'}}, {});
+  assert.equal(context.currentStep.firstChild.textContent,'Check the boundary');
+  renderContext(context, {state:'idle'}, {});
+  assert.equal(context.activeStepSection.hidden,true);
+  renderContext(context, null, {});
+  assert.equal(context.activeStepSection.hidden,true);
+}
 const result = render({ kind: 'completion', report: { status: 'completed', changed_files: [] } });
 assert.deepEqual(labels(result.all('span')), ['No edits recorded', 'Not verified']);
 assert.equal(result.all('button').length, 0);
@@ -422,7 +440,7 @@ assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMes
 const edit = render({kind:'tool', name:'write', status:'succeeded', diff:{path:'calc.py',hunks:[],additional_files:[{path:'other',hunks:[]}]}});
 assert.deepEqual(edit.all('button').map(b => b.dataset.reviewTarget), ['edit:one:0','edit:one:1']);
 {
-  const [extra] = edit.all('details');
+  const extra = edit.all('details').find(node => node.className === 'edit-extra');
   const log = render({kind:'tool', name:'bash', status:'succeeded', output:'line\n'.repeat(26)});
   const more = log.all('details').find(node => node.className === 'command-overflow');
   for (const details of [extra, more]) {

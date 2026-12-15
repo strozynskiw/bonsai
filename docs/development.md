@@ -35,7 +35,7 @@ Cargo also compiles the browser assets: `build.rs` minifies local JavaScript
 bindings, validates literal module imports and embeds deterministic gzip copies.
 No Node.js, npm or separate frontend build is required to build or install
 Bonsai. Edit the readable modules in `src/server/ui/assets/` and rebuild in any
-profile. The build enforces the design's compressed asset budget below 100 KB.
+profile. The build enforces the design's compressed asset budget below 105 KB.
 With Node.js 20+ and Python 3 installed, check both source and compiled modules:
 
 ```sh

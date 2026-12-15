@@ -308,14 +308,15 @@ See [how project history works](docs/desktop.md#switch-projects).
 
 ### Using Mission control
 
-1. In **Mission control**, describe a task under **New agent**.
+1. In **Mission control**, open **New agent** at the bottom of the screen and describe a task.
 2. Choose **Code** to make changes or **Plan** to draft a plan, select the
-   model and isolation mode, and start with **Ask** approval level.
+   model and isolation mode under **Model and execution settings**, and start
+   with **Ask** approval level. The summary explains where and when it runs.
 3. Click **Start** and open the agent's session to follow its work and send
    follow-up instructions. More agents can run or queue alongside it.
-4. Answer permission prompts in **Needs you** and review the resulting diffs.
-   For agents in isolated worktrees, choose **Merge**, **Keep branch**, or
-   **Discard** when their work is finished.
+4. Answer permission prompts in **Needs you**. Completed worktrees appear
+   under **Review next**. Open **Review changes** to inspect the patch and
+   its recorded checks before choosing **Merge**, **Keep branch**, or **Discard**.
 
 Use **Filter agents** to find sessions by name, task or model, including
 older sessions. Press **Esc** to clear the filter. The inbox always shows
@@ -403,6 +404,16 @@ Open a summary such as **Read 2 files, searched 2 patterns** to see each
 file and search. Select a row to inspect its output. **Untrusted** marks
 external content, and opening that row shows its source. Failed, skipped
 and interrupted calls appear separately.
+
+Consecutive successful edits fold into file rows. Expand a file to read its
+preview, or choose **Open diff** to review and comment on the full change.
+Use **Quote** beside a reply to add the selected sentence, or the whole reply,
+to your draft. Previous and Next beside your requests move through the conversation.
+
+The composer uses one action. **Send** starts a turn when idle. **Queue** adds
+a follow-up during an active goal. **Stop** interrupts a running task when a
+message cannot be sent, preserving any draft. While typing a goal follow-up,
+you can still stop from the command palette or the keyboard shortcut below.
 
 When a run records checks, expand its verification status in chat or
 Review. You can see the commands, results, exit codes, retries and any

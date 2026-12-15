@@ -174,6 +174,13 @@ export function renderTranscript(container, session, cache, inspect, images, req
   const turns = completedReviewTurns(items, unique);
   const keep = new Set(items.map((item) => item.key));
   const rows = groupReads(items);
+  const adjacentEdits = new Set();
+  for (let i = 1; i < items.length; i++) {
+    const a = items[i - 1], b = items[i];
+    if (a.diff && b.diff && a.status === 'succeeded' && b.status === 'succeeded') {
+      adjacentEdits.add(a); adjacentEdits.add(b);
+    }
+  }
   if (offset > 0) rows.unshift({ key: 'earlier', kind: 'earlier', version: `${offset}:${paging}`, offset, paging });
   for (const row of rows) if (row.kind === 'reads' || row.kind === 'earlier') keep.add(row.key);
   for (const [key, entry] of cache) {
@@ -203,20 +210,22 @@ export function renderTranscript(container, session, cache, inspect, images, req
             // Restored output needs real geometry before the app follows it.
             if (nextOutput.open) detailLoaders.get(nextOutput)?.();
           }
-          for (const previous of entry.node.querySelectorAll('.edit-extra')) {
-            const next = [...node.querySelectorAll('.edit-extra')].find(row => row.dataset.path === previous.dataset.path);
-            if (next && previous.open) {
-              next.open = true;
+          for (const previous of entry.node.querySelectorAll('.edit-extra, .edit-primary')) {
+            const next = [...node.querySelectorAll('.edit-extra, .edit-primary')].find(row => row.dataset.path === previous.dataset.path);
+            if (next) {
+              next.open = previous.open;
+              if (previous.dataset.folded) next.dataset.folded = 'true';
+              if (previous.dataset.chosen) next.dataset.chosen = 'true';
               detailLoaders.get(next)?.();
             }
           }
-          const editFocus = focused?.closest?.('[data-review-path], .edit-extra > summary');
+          const editFocus = focused?.closest?.('[data-review-path], .edit-extra > summary, .edit-primary > summary');
           const focusSelector = previousOutput?.querySelector('summary') === focused ? '.command-overflow > summary'
             : entry.node.querySelector(':scope > summary') === focused ? ':scope > summary' : null;
           entry.node.replaceWith(node);
           if (focusSelector) focused = node.querySelector(focusSelector) ?? node.querySelector(':scope > summary');
           if (editFocus && entry.node.contains(editFocus)) {
-            const candidates = node.querySelectorAll(editFocus.matches('[data-review-path]') ? '[data-review-path]' : '.edit-extra > summary');
+            const candidates = node.querySelectorAll(editFocus.matches('[data-review-path]') ? '[data-review-path]' : '.edit-extra > summary, .edit-primary > summary');
             const path = editFocus.dataset.reviewPath ?? editFocus.parentElement.dataset.path;
             const sameFile = [...candidates].filter(candidate => (candidate.dataset.reviewPath ?? candidate.parentElement.dataset.path) === path);
             focused = sameFile.find(button => button.dataset.reviewTarget === editFocus.dataset.reviewTarget) ?? sameFile[0];
@@ -238,6 +247,13 @@ export function renderTranscript(container, session, cache, inspect, images, req
       if (oldGroup && focused === oldGroup.firstChild && !oldGroup.isConnected) focused = (group ?? entry.node).firstChild;
     }
     if (item.kind === 'tool') entry.group = group;
+    if (item.diff && item.status === 'succeeded') {
+      const adjacent = adjacentEdits.has(item);
+      const preview = entry.node.querySelector('.edit-primary');
+      if (preview && adjacent) {
+        if (!preview.dataset.folded && !preview.dataset.chosen) { preview.open = false; preview.dataset.folded = 'true'; }
+      }
+    }
     const expected = previous ? previous.nextSibling : parent.firstChild;
     if (expected !== entry.node) parent.insertBefore(entry.node, expected);
     return entry.node;
@@ -252,6 +268,25 @@ export function renderTranscript(container, session, cache, inspect, images, req
       let child = null;
       for (const tool of item.tools) child = place(tool, list, child, false, previous);
     }
+  }
+  const requestsInOrder = items.filter(item => item.kind === 'user');
+  for (const [i, request] of requestsInOrder.entries()) {
+    const who = cache.get(request.key)?.node.querySelector('.who');
+    if (!who) continue;
+    const key = JSON.stringify([requestsInOrder[i - 1]?.key, requestsInOrder[i + 1]?.key]);
+    if (who.dataset.navigation === key) continue;
+    who.dataset.navigation = key;
+    who.querySelector('.request-links')?.remove();
+    const nav = el('span', 'request-links');
+    for (const [offset, label] of [[-1, '↑ Previous'], [1, 'Next ↓']]) {
+      const target = cache.get(requestsInOrder[i + offset]?.key)?.node;
+      if (target) nav.append(actionButton(label, () => {
+        target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: 'start' });
+      }, 'link-button'));
+    }
+    who.append(nav);
   }
   if (focused && focused !== document.activeElement && focused.isConnected && document.activeElement === document.body) {
     focused.focus({preventScroll:true});
@@ -397,7 +432,15 @@ function renderItem(item, inspect, images, request, items) {
     case 'assistant': {
       const body = el('div', `body md${item.streaming ? ' streaming' : ''}`);
       patchMarkdown(body, item.text);
-      return speaker('assistant', 'bonsai', body);
+      const node = speaker('assistant', 'bonsai', body);
+      const quote = el('button', 'link-button quote-reply', 'Quote');
+      quote.title = 'Quote selected text or this reply';
+      quote.addEventListener('pointerdown', event => { if (event.pointerType === 'mouse') event.preventDefault(); });
+      const who = node.querySelector('.who');
+      const leaf = document.querySelector?.('.brand .glyph')?.cloneNode(true);
+      if (leaf) who.prepend(leaf);
+      who.append(quote);
+      return node;
     }
     case 'reasoning': {
       const details = el('details', 'item reasoning');
@@ -653,7 +696,7 @@ function appendCommandOutput(container, output) {
 // Materialize retained text for search without expanding unrelated cards
 // or requesting server inspections. Only the selected match is revealed.
 export function prepareSearch(root, tools) {
-  for (const extra of root.querySelectorAll('.edit-extra')) detailLoaders.get(extra)?.();
+  for (const extra of root.querySelectorAll('.edit-extra, .edit-primary')) detailLoaders.get(extra)?.();
   if (tools) for (const more of root.querySelectorAll('.command-overflow')) detailLoaders.get(more)?.();
 }
 
@@ -803,8 +846,8 @@ export function renderEditPreview(file, itemKey, fileIndex, onComment) {
   return preview;
 }
 
-function editHead(file, key) {
-  const head = el('div', 'edit-head');
+function editHead(file, key, tag = 'div') {
+  const head = el(tag, 'edit-head');
   const path = el('span', 'path', file.path);
   path.title = file.path;
   const status = { added: 'Created', created: 'Created', deleted: 'Deleted', modified: 'Modified' }[file.status] ?? 'Changed';
@@ -815,9 +858,15 @@ function editHead(file, key) {
 
 function renderEdit(item) {
   const card = el('div', 'item edit-card');
+  card.dataset.status = item.status;
   for (const [index, file] of editFiles(item.diff).entries()) {
     if (!index) {
-      card.append(editHead(file, item.key + ':' + index), renderEditPreview(file, item.key, index));
+      const preview = el('details', 'edit-primary');
+      preview.open = true;
+      preview.dataset.path = file.path;
+      preview.addEventListener('click', event => { if (event.target.closest('summary')) preview.dataset.chosen = 'true'; });
+      preview.append(editHead(file, item.key + ':' + index, 'summary'), renderEditPreview(file, item.key, index));
+      card.append(preview);
       continue;
     }
     const section = el('div', 'edit-file');
@@ -1171,6 +1220,7 @@ export function renderPrompt(request, onAnswer, response = {}) {
   head.append(el('span', 'title', title));
   const detail = promptDetail(request);
   if (detail) head.append(el('span', 'detail', detail));
+  if (request.kind !== 'question') head.append(el('span', 'attention-label', 'Waiting for you'));
   card.append(head);
   card.setAttribute('aria-label', title);
 
@@ -1340,6 +1390,12 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
   }
   const todos = session?.todos ?? [];
   const done = todos.filter((t) => t.status === 'completed').length;
+  if (dom.currentStep) {
+    const active = todos.filter(todo => todo.status === 'in_progress');
+    dom.activeStepSection.hidden = !running;
+    dom.currentStep.replaceChildren(el('p', '', active.length ? active.map(todo => todo.content).join(' · ') : goal?.objective || 'Working on your request'),
+      el('p', 'meta', todos.length ? `${done} of ${todos.length} complete${active.length > 1 ? ` · ${active.length} in progress` : ''}` : 'Agent is working'));
+  }
   dom.todoCount.textContent = todos.length ? `${done} of ${todos.length}` : '';
   dom.todos.replaceChildren(
     ...(todos.length
@@ -1362,7 +1418,9 @@ export function renderContext(dom, session, actions, { worktree = false } = {}) 
           const li = el('li');
           const open = link('', () => actions.review(path), 'file-link');
           open.title = `Review ${path}`;
-          open.append(el('span', 'path', path), el('span', 'counts', `+${c.added} −${c.removed}`));
+          const counts = el('span', 'counts');
+          counts.append(el('span', 'plus', `+${c.added}`), ' ', el('span', 'minus', `−${c.removed}`));
+          open.append(el('span', 'path', path), counts);
           li.append(open);
           return li;
         })

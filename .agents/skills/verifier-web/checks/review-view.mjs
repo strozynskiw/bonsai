@@ -4,19 +4,46 @@ const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/
 const { ReviewView, composeMessage, diffRows, loadComments } = await import(`${dir}/review.js`);
 
 class Element extends EventTarget {
+  constructor(tag = 'div') { super(); this.tagName = tag; }
   children = [];
   get childElementCount() { return this.children.length; }
   dataset = {};
   classList = { contains: name => this.className?.split(' ').includes(name) };
   setAttribute(name, value) { this[name] = value; }
   append(...nodes) {
-    for (const node of nodes) {
-      if (node instanceof Element) this.children.push(node);
-      else if (typeof node === 'string') this.children.push(document.createTextNode(node));
+    for (let node of nodes) {
+      if (typeof node === 'string') node = document.createTextNode(node);
+      if (!(node instanceof Element)) continue;
+      node.remove();
+      node.parentElement = this;
+      this.children.push(node);
     }
   }
-  replaceChildren(...nodes) { this.children = nodes; }
-  prepend(node) { this.children.unshift(node); }
+  remove() {
+    if (!this.parentElement) return;
+    const siblings = this.parentElement.children;
+    siblings.splice(siblings.indexOf(this), 1);
+    this.parentElement = null;
+  }
+  replaceChildren(...nodes) {
+    for (const child of [...this.children]) child.remove();
+    this.children = [];
+    this.append(...nodes);
+  }
+  prepend(node) { this.insertBefore(node, this.children[0]); }
+  querySelector(selector) {
+    return this.all().slice(1).find(node => selector.startsWith('.') && node.classList.contains(selector.slice(1))) ?? null;
+  }
+  closest(selector) {
+    if (this.tagName === selector) return this;
+    return this.parentElement?.closest(selector) ?? null;
+  }
+  insertBefore(node, before) {
+    node.remove();
+    const index = this.children.indexOf(before);
+    node.parentElement = this;
+    this.children.splice(index < 0 ? this.children.length : index, 0, node);
+  }
   all() { return [this, ...this.children.flatMap(child => child.all())]; }
   contains(node) { return this.all().includes(node); }
   querySelectorAll(selector) {
@@ -39,7 +66,7 @@ globalThis.document = {
   activeElement: null, addEventListener() {},
   createDocumentFragment: () => new Element(),
   createTextNode: text => Object.assign(new Element(), { textContent: text }),
-  createElement: tag => tag === 'textarea' ? new HTMLTextAreaElement() : new Element(),
+  createElement: tag => tag === 'textarea' ? new HTMLTextAreaElement(tag) : new Element(tag),
 };
 const storage = new Map();
 globalThis.window = new EventTarget();
@@ -1037,14 +1064,14 @@ console.log('Run-specific reports, edit links, and session-wide navigation passe
   assert.ok(find('Accept fix').disabled && !accepted());
   assert.ok(byLabel('a, Conflicts with the checkout, 1 open comment'));
   assert.ok(find('Conflicts with the checkout'));
-  click('Recheck');
+  click('Recheck merge');
   await finishCheck(['b']);
   assert.ok(find('Merge').disabled, 'a different file blocks the merge only');
   click('Accept fix');
   pending.shift().reject(new Error('offline'));
   await Promise.resolve();
   assert.ok(!accepted() && find('Could not check the merge'));
-  click('Recheck');
+  click('Recheck merge');
   await finishCheck();
   click('Accept fix');
   openGuard();
@@ -1194,3 +1221,27 @@ console.log('Unsaved reviews, independent chat drafts and local save recovery pa
   assert.equal(replay.requests(104, false, plain).size, 0, 'matching prose is not a review receipt');
 }
 console.log('Sent review links survive fresh origins, paging and live delivery');
+
+// Next unviewed retains a filter and cannot leave its visible change set.
+{
+  const host = new Element();
+  const session = { id: 501, items: [{ kind: 'tool', key: 'files', diff: {
+    ...file('a/one.rs', 'one'), additional_files: [file('b/two.rs', 'two'), file('c/three.rs', 'three')],
+  } }] };
+  const paint = () => filtered.render(session, 'Filtered review');
+  const filtered = new ReviewView(host, { rerender: paint });
+  filtered.open(session.id);
+  paint();
+  const search = () => host.all().find(n => n.dataset.reviewFocus === 'filter');
+  const next = () => host.all().find(n => n.textContent === 'Next unviewed →');
+  search().value = 'b/';
+  search().dispatchEvent(new Event('input'));
+  next().click();
+  assert.equal(filtered.path, 'b/two.rs');
+  assert.equal(search().value, 'b/');
+  assert.equal(next().disabled, true, 'the current file is not its own next file');
+  search().value = '';
+  search().dispatchEvent(new Event('input'));
+  assert.equal(next().disabled, false);
+}
+console.log('Next unviewed preserves filters and disables empty navigation');

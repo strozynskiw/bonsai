@@ -56,6 +56,7 @@ export function createConsole({
   const openRewind = () => openCheckpoint('conversation');
   const openFork = () => openCheckpoint('fork');
 
+  let lastSubmission = null;
   function renderConsole(s, summary, queued, requests) {
     find.sync();
     rewind.sync(state.settings || state.library ? null : s?.id);
@@ -104,8 +105,10 @@ export function createConsole({
     renderRecovery(s);
     const unread = state.updates.observe(s?.items ?? [], pending, state.followTail, tailOnly);
     dom.jumpLatest.hidden = !s || state.followTail;
-    dom.jumpLatest.textContent = unread ? `${unread} new · Jump to latest ↓` : 'Jump to latest ↓';
-    dom.jumpLatest.setAttribute('aria-label', unread
+    const requestLabel = pending.some(request => request.kind === 'question') ? 'request' : 'approval';
+    dom.jumpLatest.classList.toggle('to-approval', pending.length > 0);
+    dom.jumpLatest.textContent = pending.length ? `Jump to ${requestLabel} ↓` : unread ? `${unread} new · Jump to latest ↓` : 'Jump to latest ↓';
+    dom.jumpLatest.setAttribute('aria-label', pending.length ? `Jump to ${requestLabel}` : unread
       ? `Jump to latest, ${unread} new update${unread === 1 ? '' : 's'}` : 'Jump to latest');
     const pendingKey = JSON.stringify([s?.id, s?.runId, state.readOnly, pending.map(p => p.request_id)]);
     if (pendingKey !== state.pendingKey) {
@@ -160,7 +163,13 @@ export function createConsole({
       images: images.length, imagesReady: !imagePolicy,
       running, goalActive: s?.goal?.state === 'active', readOnly: state.readOnly || rewindBlocked,
       offline, sending: state.sending.has(s?.id), stopping: s?.stopping });
-    dom.send.textContent = state.sending.has(s?.id) ? 'Sending…' : 'Send';
+    const sending = state.sending.has(s?.id);
+    const cooling = !!lastSubmission && lastSubmission.id === s?.id && Date.now() - lastSubmission.at < 650;
+    const interrupted = running && (dom.send.disabled || s?.stopping) && !sending && !cooling;
+    dom.send.hidden = interrupted && !state.readOnly;
+    dom.stop.hidden = !interrupted || state.readOnly;
+    dom.send.disabled ||= cooling;
+    dom.send.textContent = sending ? 'Sending…' : cooling ? lastSubmission.label : running && s?.goal?.state === 'active' ? 'Queue' : 'Send';
     dom.message.disabled = !s || state.readOnly;
     resizeMessageInput(dom.message);
     drafts.restoreScroll();
@@ -538,6 +547,8 @@ export function createConsole({
         if (state.session?.id === s.id) flashHint('Not delivered — the run ended. Your draft is kept.');
         return;
       }
+      lastSubmission = { id: s.id, at: Date.now(), label: receipt?.state === 'queued' ? 'Queued' : 'Sent' };
+      setTimeout(schedule, 650);
       imageDrafts.remove(s.id, images.map(image => image.key));
       state.imageErrors.delete(s.id);
       if (drafts.sent(s.id, submitted, state.session?.id)) {
@@ -816,6 +827,18 @@ export function createConsole({
     // past the code. A disclosure needs its lazy output to load first.
     dom.transcript.addEventListener('click', (event) => {
       if (!(event.target instanceof Element)) return;
+      if (event.target.closest('.quote-reply')) {
+        const body = event.target.closest('.assistant').querySelector('.body');
+        const selection = getSelection();
+        const own = selection?.rangeCount && body.contains(selection.anchorNode) && body.contains(selection.focusNode);
+        const text = own && selection.toString().trim() || body.innerText.trim();
+        dom.message.value = text.split('\n').map(line => '> ' + line).join('\n') + '\n\n' + dom.message.value;
+        selection?.removeAllRanges();
+        dom.message.dispatchEvent(new Event('input'));
+        dom.message.focus();
+        dom.message.setSelectionRange(dom.message.value.length, dom.message.value.length);
+        return;
+      }
       const details = event.target.closest('summary')?.parentElement;
       if (event.target.matches('.snippet-bar [aria-pressed]')) trackReadingPosition();
       else if (details instanceof HTMLDetailsElement) {
@@ -824,7 +847,7 @@ export function createConsole({
     });
     dom.jumpLatest.addEventListener('click', () => {
       state.followTail = true;
-      dom.conversation.focus({ preventScroll: true });
+      (dom.pending.querySelector('.prompt') ?? dom.conversation).focus({ preventScroll: true });
       schedule();
     });
     window.addEventListener('resize', () => {

@@ -77,7 +77,7 @@
       <button type="button" class="button" id="continue-worktree" hidden>Continue in a worktree</button>
       <button type="button" class="button" id="rewind-check" hidden>Check rewind</button>
     </div>
-    <form class="composer" id="composer">
+    <form class="composer single-action" id="composer">
       <div id="image-drafts" class="image-drafts" aria-label="Image attachments" hidden></div>
       <input id="image-files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
       <label class="visually-hidden" for="message">Message</label>
@@ -104,6 +104,14 @@
   <section class="plan-library" id="plan-library" aria-label="Saved plans" hidden></section>
 
   <aside class="context" id="context-panel" aria-label="Run context" tabindex="-1">
+    <section id="active-step-section" hidden>
+      <h2 class="label">Current step</h2>
+      <div id="current-step"></div>
+    </section>
+    <section>
+      <h2 class="label">Changed files</h2>
+      <ul id="files" class="files"></ul>
+    </section>
     <section>
       <h2 class="label">Goal</h2>
       <div id="goal" class="goal"></div>
@@ -139,10 +147,7 @@
         <button class="link-button" id="fork-parent" type="button" hidden></button>
       </div>
     </section>
-    <section>
-      <h2 class="label">Changed files</h2>
-      <ul id="files" class="files"></ul>
-    </section>
+
   </aside>
 
   <dialog class="side-drawer" id="side-drawer" aria-labelledby="drawer-title">

@@ -29,6 +29,20 @@ export function diffRows(lines, split) {
   return rows;
 }
 
+// Highlight one changed span only when paired lines share meaningful context.
+// Source strings and comment anchors remain unchanged.
+export function changedSpan(text, other) {
+  const tokens = value => value.match(/[A-Za-z0-9_]+|>=|<=|==|!=|\s+|./gu) ?? [];
+  const a = tokens(text), b = tokens(other);
+  let first = 0, tail = 0;
+  const length = Math.min(a.length, b.length);
+  while (first < length && a[first] === b[first]) first++;
+  while (tail < length - first && a.at(-1 - tail) === b.at(-1 - tail)) tail++;
+  if (first + tail < 2) return null;
+  const middle = a.slice(first, a.length - tail).join('');
+  return middle.trim() ? [a.slice(0, first).join(''), middle, a.slice(a.length - tail).join('')] : null;
+}
+
 // The same hunk coordinates can be reused after a refresh. Match the entire
 // excerpt on its original side both when rendering and when resuming a draft.
 function matchingRange(entry, lines) {
@@ -675,10 +689,10 @@ export class ReviewView {
       ? 'composer:' + comment.slot : 'comment:' + comment.id);
   }
 
-  selectFile(path, focus = 'diff-body') {
+  selectFile(path, focus = 'diff-body', preserveFilter = false) {
     this.path = path;
     this.explicitPath = true;
-    this.filter = '';
+    if (!preserveFilter) this.filter = '';
     this.pane = 'diff';
     this.focusTarget = focus;
     this.#refresh();
@@ -810,7 +824,22 @@ export class ReviewView {
     if (inWorktree && !this.worktree?.preview && !this.worktree?.error) nav.append(el('p', 'meta', 'Loading worktree changes…'));
     else if (!files.size && !omitted.length) nav.append(el('p', 'meta', inWorktree ? 'No worktree changes.' : session.offset ? 'No changes in loaded messages.' : 'No diffs recorded.'));
     const viewed = path => this.current.positions.get(path)?.viewed;
-    if (files.size) nav.append(el('div', 'meta review-progress', `${this.paths.filter(viewed).length} of ${files.size} viewed`));
+    const nextPath = () => {
+      const start = this.paths.indexOf(this.path);
+      return this.paths.slice(start + 1).concat(this.paths.slice(0, start))
+        .find(path => !viewed(path) && path.toLowerCase().includes(this.filter.trim().toLowerCase()));
+    };
+    const next = textButton('Next unviewed →', () => {
+      const target = nextPath();
+      if (target) this.selectFile(target, 'diff-body', true);
+    });
+    next.title = 'Open the next unviewed file matching the filter';
+    next.disabled = !nextPath();
+    if (files.size) {
+      const progress = el('div', 'meta review-progress', `${this.paths.filter(viewed).length} of ${files.size} viewed`);
+      progress.append(next);
+      nav.append(progress);
+    }
     const earlier = session.offset ? earlierButton(session) : null;
     if (earlier) nav.append(earlier);
     // Keep keyboard focus here while loading and when the last page arrives.
@@ -857,6 +886,7 @@ export class ReviewView {
       empty.setAttribute('role', 'status');
       const filter = () => {
         this.filter = search.value;
+        next.disabled = !nextPath();
         const query = this.filter.trim().toLowerCase();
         for (const { li, path } of rows) li.hidden = !path.toLowerCase().includes(query);
         empty.hidden = rows.some(row => !row.li.hidden);
@@ -995,12 +1025,17 @@ export class ReviewView {
         const lines = hunk.lines ?? [];
         const prefix = edit.anchor + ':' + hunkIndex + ':';
         const { selected, after } = anchorComments(lines, prefix, pending, this.current.drafts);
+        const counterparts = new Map();
+        for (const pair of diffRows(lines, true)) if (pair.length === 2) {
+          counterparts.set(pair[0], lines[pair[1]].content);
+          counterparts.set(pair[1], lines[pair[0]].content);
+        }
         for (const indices of diffRows(lines, split)) {
           const pair = split ? el('div', 'diff-pair') : block;
           if (split) block.append(pair);
           for (const index of indices) {
             const line = lines[index];
-            const row = this.#lineRow(file.path, prefix + index, lines, index, split);
+            const row = this.#lineRow(file.path, prefix + index, lines, index, split, counterparts.get(index));
             navigate(row, index !== indices[0]);
             pair.append(row);
             if (selected.has(line)) row.dataset.marked = 'true';
@@ -1051,22 +1086,29 @@ export class ReviewView {
       removed: line.kind === 'removed', code: line.content, text: '', intent: 'fix' });
   }
 
-  #lineRow(path, anchor, lines, index, split) {
+  #lineRow(path, anchor, lines, index, split, other) {
     const line = lines[index];
     const row = el('button', `diff-row ${line.kind === 'context' ? 'unchanged' : line.kind}`);
     row.dataset.reviewFocus = `line:${anchor}`;
     row.title = 'Comment on this line · ↑ ↓ to move';
     const sign = line.kind === 'added' ? '+' : line.kind === 'removed' ? '−' : ' ';
+    const codeNode = () => {
+      const code = el('span', 'code');
+      const span = other == null ? null : changedSpan(line.content, other);
+      if (span) code.append(sign + ' ' + span[0], el('mark', 'edited-token', span[1]), span[2]);
+      else code.textContent = sign + ' ' + line.content;
+      return code;
+    };
     for (const n of [line.old_line, line.new_line]) {
       if (split && n == null) continue;
       row.append(el('span', 'ln', n == null ? '' : String(n)));
       if (split) {
-        const code = el('span', 'code', sign + ' ' + line.content);
+        const code = codeNode();
         if (row.childElementCount > 1) code.setAttribute('aria-hidden', 'true');
         row.append(code);
       }
     }
-    if (!split) row.append(el('span', 'code', sign + ' ' + line.content));
+    if (!split) row.append(codeNode());
     row.addEventListener('click', () => {
       this.startComment(path, anchor, lines.slice(index));
       this.actions.rerender();
@@ -1333,11 +1375,12 @@ export class ReviewView {
   }
 
   #recheck(comment) {
-    const check = actionButton('Recheck', () => {
+    const check = actionButton('Recheck merge', () => {
       if (comment) this.focusTarget = 'comment:' + comment.id;
       this.#checkMerge(this.worktree.sig);
       this.actions.rerender();
     });
+    check.title = 'Refresh merge preview only';
     check.disabled = this.worktree.checking || this.landing;
     return check;
   }
@@ -1348,6 +1391,9 @@ export class ReviewView {
     section.append(el('h2', 'label', 'Worktree'));
     const status = el('p', `land-status ${state.status.tone}`, state.status.text);
     status.setAttribute('role', 'status');
+    const refresh = this.#recheck();
+    refresh.className = 'link-button merge-refresh';
+    status.append(refresh);
     section.append(status);
     if (state.conflicts.length) {
       const list = el('ul', 'conflict-list');
@@ -1356,7 +1402,6 @@ export class ReviewView {
       section.append(list);
     }
     const row = el('div', 'land-actions');
-    row.append(this.#recheck());
     for (const [action, label] of /** @type {const} */ ([['merge', 'Merge'], ['keep', 'Keep branch'], ['discard', 'Discard']])) {
       const button = actionButton(label, () => this.#land(action), action === 'merge' ? 'button primary' : 'button');
       button.disabled = this.locked || state[action].disabled;
@@ -1369,7 +1414,8 @@ export class ReviewView {
 
   #side(landing) {
     const aside = el('aside', 'review-side');
-    if (landing) aside.append(this.#landingPanel(landing));
+    const landingPanel = landing && this.#landingPanel(landing);
+    if (landingPanel) aside.append(landingPanel);
     const comments = el('section');
     comments.append(el('h2', 'label', 'Comments'));
     const entries = this.entries();
@@ -1398,6 +1444,13 @@ export class ReviewView {
     section.append(el('h2', 'label', this.#selectedRun ? 'Selected run' : 'Last finished run'));
     if (this.#report) {
       const { result, node } = this.#report;
+      this.#report.verification ??= node.querySelector('.verification')?.closest('details') ?? node.querySelector('.verification');
+      const verification = this.#report.verification;
+      if (verification && landingPanel) {
+        const evidence = el('div', 'merge-verification');
+        evidence.append(el('span', 'meta', this.#selectedRun ? 'Selected run' : 'Last run'), verification);
+        landingPanel.insertBefore(evidence, landingPanel.querySelector('.land-actions'));
+      } else if (verification && !node.contains(verification)) node.append(verification);
       section.append(node, el('p', 'meta fine', 'Recorded by bonsai.'));
       if (this.actions.chat) section.append(textButton('View in chat', () => this.actions.chat(result.key)));
     } else section.append(el('p', 'meta', 'No finished runs.'));

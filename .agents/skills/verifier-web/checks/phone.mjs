@@ -19,19 +19,19 @@ const sessions = [
 const queue = [{ id: 6, text: 'queued task', queued_at_ms: now, level: 'ask' }];
 const { columns, olderDone } = boardColumns(sessions, queue, {}, { now, level: 'ask' });
 const phone = missionSections(columns, true);
-assert.deepEqual(phone.map((s) => s.title), ['Needs you', 'Running', 'Recent']);
-assert.deepEqual(phone.map((s) => s.cards.map((c) => c.summary.id)), [[1], [2, 6], [3, 4, 5]]);
+assert.deepEqual(phone.map((s) => s.title), ['Running', 'Recent']);
+assert.deepEqual(phone.map((s) => s.cards.map((c) => c.summary.id)), [[2, 6], [3, 4, 5]]);
 // Folding stopped agents into Recent keeps their individual states and actions.
-assert.equal(cardActivity(phone[2].cards[0]), 'paused by you');
-assert.equal(cardActivity(phone[2].cards[2]), 'blocked');
-assert.equal(phone[1].cards[1].queued, true);
+assert.equal(cardActivity(phone[1].cards[0]), 'paused by you');
+assert.equal(cardActivity(phone[1].cards[2]), 'blocked');
+assert.equal(phone[0].cards[1].queued, true);
 assert.equal(olderDone, 1);
 const expanded = boardColumns(sessions, queue, {}, { now, showOlder: true, level: 'ask' });
-assert.deepEqual(missionSections(expanded.columns, true)[2].cards.map((c) => c.summary.id), [3, 4, 5, 7]);
-// Changing viewport preserves the desktop columns and their original order.
-assert.deepEqual(missionSections(columns).map((s) => s.title), ['Running', 'Needs you', 'Paused · blocked', 'Done']);
+assert.deepEqual(missionSections(expanded.columns, true)[1].cards.map((c) => c.summary.id), [3, 4, 5, 7]);
+// The inbox owns decisions at either viewport width.
+assert.deepEqual(missionSections(columns).map((s) => s.title), ['Running', 'Paused · blocked', 'Done']);
 assert.deepEqual(columns.paused.map((c) => c.summary.id), [3, 5]);
-assert.equal(new Set(phone.flatMap((s) => s.cards.map((c) => c.summary.id))).size, 6);
+assert.equal(new Set(phone.flatMap((s) => s.cards.map((c) => c.summary.id))).size, 5);
 assert.ok(missionSections({ needs: [], running: [], paused: [], done: [] }, true).every((s) => s.empty));
 
 assert.deepEqual(runSummary({ state: 'running', goal: { state: 'active' }, goalElapsedMs: 842000,

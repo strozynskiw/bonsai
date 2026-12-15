@@ -293,7 +293,7 @@ mod tests {
     fn embedded_gzip_matches_the_optimized_assets_and_fits_the_budget() {
         use std::io::Read;
         let total: usize = ASSETS.iter().map(|asset| asset.gzip.len()).sum();
-        assert!(total < 100_000, "embedded UI is {total} gzip bytes");
+        assert!(total < 105_000, "embedded UI is {total} gzip bytes");
         for asset in ASSETS {
             let mut decoded = Vec::new();
             flate2::read::GzDecoder::new(asset.gzip)

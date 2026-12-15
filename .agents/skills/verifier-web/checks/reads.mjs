@@ -10,6 +10,7 @@ class Element {
   dataset = {};
   classList = { toggle() {} };
   setAttribute(name, value) { this[name] = value; }
+  addEventListener(type, handler) { this[type] = handler; }
   get firstChild() { return this.children[0] ?? null; }
   get nextSibling() {
     const siblings = this.parentElement.children;

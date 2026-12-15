@@ -273,8 +273,9 @@ blocking.
   (runs, tokens, cost), and a "+ New goal" button.
 - **Left column, "Needs you":** the approvals inbox. When a successful
   refresh confirms it is empty, the board uses the full width.
-- **Main area:** a board with four columns: Running, Needs you,
-  Paused · blocked, Done.
+- **Main area:** populated groups for Review next, Running, Paused · blocked
+  and Done. Decisions appear once in the inbox. New agent is docked below
+  the scrolling workspace.
 
 **Approvals inbox:**
 - Shows every pending interaction across agents, oldest first.
@@ -301,7 +302,8 @@ blocking.
 **Board columns:**
 - Cards come from goal state and run lifecycle:
   - **Running:** a live run or queued start without a pending interaction.
-  - **Needs you:** any pending interaction.
+  - Pending interactions appear in the inbox instead of another board card.
+  - **Review next:** a completed run with an unlanded worktree, awaiting inspection.
   - **Paused · blocked:** a stopped goal, a goal ready to start, or a run
     that failed, was interrupted, was blocked or ran out of budget.
   - **Done:** the remaining finished sessions.
@@ -364,8 +366,9 @@ context panel. Below 1100 px the context panel becomes a drawer; below
 #### Transcript
 
 - Single column, max width about 720 px, centred, with generous spacing.
-- Speakers are small muted labels ("You", "bonsai"). There are no coloured
-  bubbles.
+- Requests have a small link-colored speaker label and a slim rule beside
+  the text. Replies use the leaf and green bonsai label. Previous and Next
+  move between requests, and Quote inserts selected reply text into the draft.
 
 **Item types and their sources:**
 
@@ -376,7 +379,7 @@ context panel. Below 1100 px the context panel becomes a drawer; below
 | Reasoning | `reasoning_delta` | Collapsed "Thinking" disclosure, muted; expanded while streaming only if the user opted in |
 | Tool activity | `tool_started`, `tool_output`, `tool_result` | Consecutive read-only calls collapse into one line ("Read 2 files, searched 2 patterns ›") that expands into the list |
 | Command | `tool_result.content.type == command` | Command line, exit code, duration; stdout/stderr collapsed after 20 lines with "show all"; truncation notice |
-| Edit | `tool_result.content.type == edit` | File card: path, +/− counts, the first hunk inline (up to 8 lines), "Open diff" to review; `additional_files` listed under the card |
+| Edit | `tool_result.content.type == edit` | File card with path, signed colored counts and Open diff. Consecutive successful edit previews fold into rows. An explicitly opened preview stays open across updates. |
 | Context | `content.type == context` | Provenance label (file, web, MCP) plus collapsed content; untrusted origin is labelled |
 | Background task | `content.type == background_task` | Row with task id, status, and "view output" |
 | Subagent | `content.type == subagent` | Row with subagent id, task title and status; expands into its own compact transcript |
@@ -410,12 +413,19 @@ context panel. Below 1100 px the context panel becomes a drawer; below
 - **While a goal run is active**, sending queues a follow-up to that run
   (limit 64). The UI shows the queue count. Outside a goal run, a busy
   agent refuses new messages with "Agent is busy — stop or wait".
-- **Stop button** while a run is active (interrupt). It shows "Stopping…"
-  until `lifecycle` confirms the run ended.
+- The composer has one action position. Send starts an idle turn. Queue
+  submits a follow-up to an active goal. Stop appears when running and a
+  message cannot be submitted, preserving the draft. The command palette
+  and stop shortcut remain available while composing a goal follow-up.
+  A brief disabled receipt protects against a second click. Stopping…
+  remains until lifecycle confirms interruption.
 
 #### Context panel
 
-The panel has four sections, separated by spacing (no cards):
+The panel leads with Current step while running, then Changed files, Goal,
+Todos and usage. Current step names in-progress todos and their count, or
+shows the goal when no todos exist. Idle sessions hide the step summary.
+The sections use spacing and modest dividers.
 
 1. **Goal:**
    - the objective and elapsed time (polled from the goal endpoint while
@@ -474,11 +484,14 @@ comments into agent work, and accept, rewind or fork.
 
 **Left: file list.**
 - Files changed by the run, each with the count of open comments.
+- Next unviewed skips viewed files and retains the current path filter.
 - A separate group "Not touched by run" lists dirty files the user owns, so
   nobody mistakes them for agent work.
 
 **Centre: diff.**
 - Unified by default, with split available; the choice is remembered.
+- Changed words in paired old and new lines receive an additional tint.
+  The full line stays selectable and retains its original comment anchor.
 - Syntax highlighting may come later.
 - Line numbers on both sides.
 - Hunks expand to show more context.
@@ -531,6 +544,10 @@ comments into agent work, and accept, rewind or fork.
 **Conflicts.** When two agents' worktrees touch the same lines, the file
 row and the thread show "Conflicts with <agent>", and Accept is disabled
 until the conflict is resolved.
+
+For a worktree review, verification from the selected or last run appears
+above Merge. Its commands remain expandable across file navigation.
+Recheck merge refreshes mergeability only.
 
 **Worktree runs.** For an isolated run, the final actions are **Merge
 back**, **Keep as branch** and **Discard**, matching recovery worktrees.
@@ -762,7 +779,7 @@ These follow the project rule:
 
 | Measure | Budget |
 | --- | --- |
-| Asset bundle | < 100 KB gzipped, embedded in the binary, precompressed, immutable cache with hashed names |
+| Asset bundle | < 105 KB gzipped, embedded in the binary, precompressed, immutable cache with hashed names |
 | First render of a session | < 150 ms on loopback (snapshot + last page) |
 | Delta to paint | ≤ 1 frame |
 | 10k-item session | Smooth scroll, < 150 MB tab memory (ties to #249) |

@@ -175,3 +175,25 @@ assert.equal(isHeld({state:'held'}),true);
   assert.deepEqual(shown.columns.done.map((c) => c.summary.id), [20, 21]);
   console.log('landed ok');
 }
+
+// Review triage never hides a failure or duplicates an outstanding decision.
+{
+  const { missionSections } = await import(`${dir}/mission.js`);
+  const work = [
+    s(101, {worktree:{id:'ready'},completion_status:'completed'}),
+    s(102, {worktree:{id:'failed'},completion_status:'failed'}),
+    s(103, {worktree:{id:'working'},working:true,completion_status:'completed'}),
+    s(104, {worktree:{id:'waiting'},pending_interactions:1,completion_status:'completed'}),
+  ];
+  const {columns} = boardColumns(work, [], {}, {now});
+  for (const phone of [false,true]) {
+    const sections = missionSections(columns, phone);
+    assert.deepEqual(sections.find(section=>section.name==='review').cards.map(card=>card.summary.id),[101]);
+    const visible = sections.flatMap(section=>section.cards.map(card=>card.summary.id));
+    assert.equal(new Set(visible).size,visible.length);
+    assert.ok(visible.includes(102));
+    assert.ok(visible.includes(103));
+    assert.ok(!visible.includes(104));
+    assert.equal(columns.needs[0].summary.id,104);
+  }
+}

@@ -209,14 +209,15 @@ const COLUMN_EMPTY = { running: 'Nothing running.', needs: 'Nothing needs you.',
 
 /** Phone supervision puts prompts first and keeps stopped agents in Recent. */
 export function missionSections(columns, phone = false) {
-  if (!phone) return ['running', 'needs', 'paused', 'done'].map((name) => ({
-    name, title: COLUMN_TITLES[name], empty: COLUMN_EMPTY[name], cards: columns[name],
-  }));
-  return [
-    { name: 'needs', title: 'Needs you', empty: COLUMN_EMPTY.needs, cards: columns.needs },
-    { name: 'running', title: 'Running', empty: COLUMN_EMPTY.running, cards: columns.running },
-    { name: 'recent', title: 'Recent', empty: 'No recent agents.', cards: [...columns.paused, ...columns.done].sort((a, b) => (b.summary.updated_at_ms ?? 0) - (a.summary.updated_at_ms ?? 0)) },
+  const review = columns.done.filter(card => landable(card.summary) && card.summary.completion_status === 'completed');
+  const done = columns.done.filter(card => !review.includes(card));
+  const sections = [
+    { name: 'review', title: 'Review next', cards: review },
+    { name: 'running', title: COLUMN_TITLES.running, cards: columns.running },
+    ...(phone ? [{ name: 'recent', title: 'Recent', cards: [...columns.paused, ...done].sort((a, b) => (b.summary.updated_at_ms ?? 0) - (a.summary.updated_at_ms ?? 0)) }]
+      : [{ name: 'paused', title: COLUMN_TITLES.paused, cards: columns.paused }, { name: 'done', title: COLUMN_TITLES.done, cards: done }]),
   ];
+  return sections.filter(section => section.cards.length || section.name === (phone ? 'recent' : 'done')).map(section => ({ ...section, empty: COLUMN_EMPTY[section.name] ?? 'No recent agents.' }));
 }
 
 export class MissionView {
@@ -229,8 +230,6 @@ export class MissionView {
     this.hooks = hooks;
     this.showOlder = false;
     this.limit = 1;
-    /** Sessions whose worktree is being landed. @type {Set<number>} */
-    this.landing = new Set();
     this.key = '';
     this.phone = window.matchMedia('(max-width: 600px)');
     this.#build();
@@ -300,8 +299,27 @@ export class MissionView {
     text.addEventListener('input', updateStart);
     this.updateStart = updateStart;
     const actions = el('div', 'spawn-actions');
-    actions.append(goalLabel, mode, isolation, model, autonomy, note, error, start);
-    form.append(heading, text, actions);
+    const settings = el('details', 'spawn-settings');
+    settings.append(el('summary', '', 'Model and execution settings'));
+    const fields = el('div', 'spawn-fields');
+    for (const [input, text] of [[mode, 'Agent'], [isolation, 'Workspace'], [model, 'Model'], [autonomy, 'Approvals']]) {
+      const label = el('label', 'spawn-setting');
+      label.hidden = input.hidden;
+      label.append(el('span', 'meta', text), input);
+      fields.append(label);
+      if (input === model) this.modelLabel = label;
+    }
+    settings.append(fields);
+    actions.append(goalLabel, note, error, start);
+    this.launchSummary = el('p', 'spawn-summary');
+    this.launchSummary.setAttribute('role', 'status');
+    this.describeLaunch = () => {
+      const agent = MODES.find(([value]) => value === mode.value)?.[1] ?? 'Code';
+      const workspace = { auto: 'Checkout if free, otherwise a worktree', worktree: 'Separate Git worktree', checkout: 'Shared checkout' }[isolation.value];
+      this.launchSummary.textContent = `${start.textContent === 'Queue' ? 'Queues after the current work.' : 'Starts immediately.'} ${agent} · ${workspace} · ${LEVEL_LABELS[autonomy.value] ? LEVEL_LABELS[autonomy.value] + ' approvals' : 'Approvals unavailable'}${goal.checked ? ' · Continues toward the goal.' : ''}`;
+    };
+    form.addEventListener('change', this.describeLaunch);
+    form.append(heading, text, settings, actions, this.launchSummary);
     const submit = async () => {
       const value = text.value.trim();
       if (!value || start.disabled || !autonomy.value) return;
@@ -363,8 +381,10 @@ export class MissionView {
     const panel = /** @type {HTMLDetailsElement} */ (el('details', 'spawn-panel'));
     panel.open = false;
     panel.append(el('summary', '', 'New agent'), form);
-    content.append(panel, this.tools, this.board);
-    this.root.replaceChildren(this.inboxRoot, content);
+    content.append(this.tools, this.board);
+    const scroll = el('div', 'mission-scroll');
+    scroll.append(this.inboxRoot, content);
+    this.root.replaceChildren(scroll, panel);
     this.text = text;
     this.start = start;
     this.model = model;
@@ -423,6 +443,7 @@ export class MissionView {
   /** @param {import('./models.js').Models|null} models */
   setModels(models) {
     this.model.hidden = !models || !models.groups.length;
+    this.modelLabel.hidden = this.model.hidden;
     if (!models) return;
     const keep = this.model.value;
     fillModelSelect(this.model, models, null, `Default · ${models.default.model}`);
@@ -453,9 +474,10 @@ export class MissionView {
         ? 'Queued agents go first. This one starts after them.'
         : `${mod}↵ to start · opens the agent`;
     if (!this.autonomy.value) this.note.textContent = 'Approval levels are unavailable. Waiting to reconnect.';
+    this.describeLaunch();
     const briefs = loadBriefs();
     const query = this.filter.value.trim();
-    const key = JSON.stringify([sessions, queue, query, briefs, this.showOlder, this.limit, [...this.landing], this.phone.matches, Math.floor(now / 60000)]);
+    const key = JSON.stringify([sessions, queue, query, briefs, this.showOlder, this.limit, this.phone.matches, Math.floor(now / 60000)]);
     if (key === this.key) return;
     this.key = key;
     // Keep result activation in sync even when typing and pressing Enter
@@ -486,7 +508,7 @@ export class MissionView {
     }
     const focusedOlder = this.more && document.activeElement === this.more;
     const sections = missionSections(columns, this.phone.matches);
-    const nodes = sections.filter(section => !query || section.cards.length).map(({ name, title, empty, cards }) => {
+    const nodes = sections.filter(section => section.cards.length || ((section.name === 'done' || section.name === 'recent') && olderDone > 0)).map(({ name, title, empty, cards }) => {
       const column = el('section', `column ${name}`);
       column.setAttribute('aria-label', title);
       const heading = el('h2', 'label', title);
@@ -506,48 +528,13 @@ export class MissionView {
       }
       return column;
     });
-    this.board.replaceChildren(...nodes);
+    this.board.replaceChildren(...(nodes.length ? nodes : [el('p', 'meta', columns.needs.length ? 'Matching requests are in Needs you.' : 'No other agents to show.')]));
     if (focusedOlder) this.more.focus();
     if (focusId && focusAction) {
       const card = [...this.board.querySelectorAll('[data-session-id]')].find(node => node.dataset.sessionId === focusId);
       const action = [...(card?.querySelectorAll('[data-card-action]') ?? [])].find(node => node.dataset.cardAction === focusAction && !node.disabled);
       (action ?? card?.querySelector('.card-open'))?.focus({preventScroll:true});
     }
-  }
-
-  /** Merge / Keep / Discard for a finished worktree agent. */
-  #landing(id) {
-    const row = el('div', 'card-land');
-    const pending = this.landing.has(id);
-    const review = el('button', 'card-cancel', 'Review');
-    review.dataset.cardAction = 'review';
-    review.title = 'See its changes and whether they merge cleanly';
-    review.addEventListener('click', () => this.hooks.review(id));
-    row.append(review);
-    for (const [action, label, title] of [
-      ['merge', 'Merge', 'Apply its changes to the checkout'],
-      ['keep', 'Keep branch', 'Save its changes as a Git branch'],
-      ['discard', 'Discard', 'Delete its worktree and changes'],
-    ]) {
-      const button = el('button', `card-cancel${action === 'merge' ? ' strong' : ''}`, label);
-      button.dataset.cardAction = action;
-      button.title = title;
-      button.disabled = pending;
-      button.addEventListener('click', async () => {
-        this.landing.add(id);
-        this.key = '';
-        this.hooks.rerender();
-        try {
-          await this.hooks.land(id, action);
-        } finally {
-          this.landing.delete(id);
-          this.key = '';
-          this.hooks.rerender();
-        }
-      });
-      row.append(button);
-    }
-    return row;
   }
 
   /** @param {Card} card */
@@ -598,7 +585,12 @@ export class MissionView {
       release.addEventListener('click', () => this.hooks.release(summary.id));
       node.append(release);
     }
-    if (landable(summary) && !card.queued) node.append(this.#landing(summary.id));
+    if (landable(summary) && !card.queued) {
+      const review = el('button', 'card-cancel', 'Review changes');
+      review.dataset.cardAction = 'review';
+      review.addEventListener('click', () => this.hooks.review(summary.id));
+      node.append(review);
+    }
     if (card.queued) {
       const cancel = el('button', 'card-cancel', 'Remove from queue');
       cancel.dataset.cardAction = 'unqueue';
