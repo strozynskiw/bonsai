@@ -115,28 +115,12 @@ impl AgentTool {
             );
         }
         if run_in_background && self.runner.has_background_wake() {
-            if remaining_billed_tokens.is_some() {
-                anyhow::bail!(
-                    "run_in_background is unavailable while a cumulative billed-token hard limit is configured; run the subagent synchronously so its allowance can be enforced and absorbed before more work starts."
-                );
-            }
-            if !registry_allows_background(&resolved.registry) {
-                anyhow::bail!(
-                    "run_in_background is only supported for read-only subagents; run mutating subagents synchronously so permission prompts and edits stay in the active turn."
-                );
-            }
-            let name = resolved.name.clone();
-            let subtask_id = self
-                .runner
-                .run_in_background(resolved.into_run_spec(prompt), effect_observer);
-            let message = format!(
-                "Started background subagent {subtask_id} ({}). I will resume when it finishes.",
-                name
+            return self.start_background(
+                resolved,
+                prompt,
+                remaining_billed_tokens,
+                effect_observer,
             );
-            return Ok(ToolOutput::SubagentStarted {
-                subtask_id,
-                message,
-            });
         }
         let (result, usage, usage_turns, delegated_read_evidence) = self
             .runner
@@ -165,6 +149,36 @@ impl AgentTool {
             } else {
                 crate::tool::ToolWorkspaceEffect::NoMutation
             },
+        })
+    }
+    fn start_background(
+        &self,
+        resolved: ResolvedAgent,
+        prompt: String,
+        remaining_billed_tokens: Option<u64>,
+        effect_observer: Option<crate::output::SharedSink>,
+    ) -> Result<ToolOutput> {
+        if remaining_billed_tokens.is_some() {
+            anyhow::bail!(
+                "run_in_background is unavailable while a cumulative billed-token hard limit is configured; run the subagent synchronously so its allowance can be enforced and absorbed before more work starts."
+            );
+        }
+        if !registry_allows_background(&resolved.registry) {
+            anyhow::bail!(
+                "run_in_background is only supported for read-only subagents; run mutating subagents synchronously so permission prompts and edits stay in the active turn."
+            );
+        }
+        let name = resolved.name.clone();
+        let subtask_id = self
+            .runner
+            .run_in_background(resolved.into_run_spec(prompt), effect_observer);
+        let message = format!(
+            "Started background subagent {subtask_id} ({}). I will resume when it finishes.",
+            name
+        );
+        Ok(ToolOutput::SubagentStarted {
+            subtask_id,
+            message,
         })
     }
 

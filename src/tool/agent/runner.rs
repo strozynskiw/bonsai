@@ -153,6 +153,14 @@ impl std::fmt::Debug for SubagentRunner {
     }
 }
 
+struct ScopedRunTools {
+    run_registry: Arc<ToolRegistry>,
+    run_read_tracker: ReadTracker,
+    project_info_runtime: Arc<ProjectInfoRuntime>,
+    trust: crate::workspace_trust::WorkspaceTrust,
+    skills_index: String,
+}
+
 pub(super) struct SubagentRunSpec {
     pub(super) label: String,
     pub(super) instructions: String,
@@ -535,7 +543,7 @@ impl SubagentRunner {
 
     async fn run_registered(
         &self,
-        spec: SubagentRunSpec,
+        mut spec: SubagentRunSpec,
         subtask_id: String,
         cancellation: CancellationToken,
         track_active: bool,
@@ -558,37 +566,13 @@ impl SubagentRunner {
 
         // These set-up failures happen before any model request, so no usage was
         // incurred; report zero-but-priced usage so absorbing it stays a no-op.
-        let run_read_tracker = ReadTracker::new();
-        let trust = self.project_info_runtime.workspace_trust();
-        // The runtime builds this registry with project skills only for trusted
-        // workspaces. Global and built-in skills are available in either case.
-        let skills_index = if spec.registry.get("skill").is_some() {
-            snapshot(&self.skills).index_section()
-        } else {
-            String::new()
+        let tools = match self.scoped_run_tools(&spec.registry) {
+            Ok(tools) => tools,
+            Err(err) => return Self::fail_setup(&guard, err),
         };
-        let without_skill;
-        let granted = if skills_index.is_empty() && spec.registry.get("skill").is_some() {
-            // The template keeps the skill tool so reloads take effect on the
-            // next run. A run with no advertised skills does not need its schema.
-            without_skill = spec.registry.filtered(|name| name != "skill");
-            &without_skill
-        } else {
-            &spec.registry
-        };
-        let (run_registry, project_info_runtime) =
-            match self.registry_for_run(granted, run_read_tracker.clone()) {
-                Ok(value) => value,
-                Err(err) => {
-                    let detail = format!("error: {err}");
-                    return abort_before_model(&guard, SubagentStatus::Failed, Some(detail), err);
-                }
-            };
-
-        // Bound how many subagents run at once.
-        let _permit = match tokio::select! {
-            biased;
-            _ = run_cancellation.cancelled() => {
+        let (_permit, run_config) = match self.admit_subagent(&mut spec, &run_cancellation).await {
+            Ok(value) => value,
+            Err(SubagentStatus::Cancelled) => {
                 return abort_before_model(
                     &guard,
                     SubagentStatus::Cancelled,
@@ -596,9 +580,6 @@ impl SubagentRunner {
                     anyhow!("'{}' subagent cancelled", spec.label),
                 );
             }
-            permit = self.semaphore.acquire() => permit,
-        } {
-            Ok(permit) => permit,
             Err(_) => {
                 return abort_before_model(
                     &guard,
@@ -608,29 +589,111 @@ impl SubagentRunner {
                 );
             }
         };
-
-        if run_cancellation.is_cancelled() {
-            return abort_before_model(
-                &guard,
-                SubagentStatus::Cancelled,
-                None,
-                anyhow!("'{}' subagent cancelled", spec.label),
-            );
-        }
-
-        let provider_config = (self.provider_factory)(spec.label.clone(), spec.model_chain);
-        let run_config = tokio::select! {
-            biased;
-            _ = run_cancellation.cancelled() => {
-                return abort_before_model(
-                    &guard,
-                    SubagentStatus::Cancelled,
-                    None,
-                    anyhow!("'{}' subagent cancelled", spec.label),
-                );
-            }
-            config = provider_config => config,
+        let subagent = match self.build_scoped_agent(
+            &mut spec,
+            &subtask_id,
+            tools,
+            run_config,
+            remaining_billed_tokens,
+        ) {
+            Ok(subagent) => subagent,
+            Err(err) => return Self::fail_setup(&guard, err),
         };
+        // Record the subagent's live activity so `/subagents` can show it while it
+        // runs; only the final conclusion crosses back to the caller.
+        let sink: SharedSink = Arc::new(RecordingSink::observing(
+            self.subagents.clone(),
+            subtask_id.clone(),
+            effect_observer,
+        ));
+
+        self.execute_scoped_agent(
+            subagent,
+            &spec,
+            &subtask_id,
+            &run_cancellation,
+            &guard,
+            sink,
+        )
+        .await
+    }
+    fn fail_setup(guard: &SubagentRunGuard, err: anyhow::Error) -> SubagentRunOutput {
+        let detail = format!("error: {err}");
+        abort_before_model(guard, SubagentStatus::Failed, Some(detail), err)
+    }
+    async fn admit_subagent(
+        &self,
+        spec: &mut SubagentRunSpec,
+        cancel: &CancellationToken,
+    ) -> Result<(tokio::sync::SemaphorePermit<'_>, SubagentProviderConfig), SubagentStatus> {
+        let permit = self.acquire_run_slot(cancel).await?;
+        let config =
+            (self.provider_factory)(spec.label.clone(), std::mem::take(&mut spec.model_chain));
+        tokio::select! {
+        biased;
+        _=cancel.cancelled()=>Err(SubagentStatus::Cancelled),
+        config=config=>Ok((permit,config)),
+        }
+    }
+    async fn acquire_run_slot(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<tokio::sync::SemaphorePermit<'_>, SubagentStatus> {
+        let permit = tokio::select! {
+        biased;
+        _=cancel.cancelled()=>return Err(SubagentStatus::Cancelled),
+        permit=self.semaphore.acquire()=>permit.map_err(|_|SubagentStatus::Failed)?,
+        };
+        if cancel.is_cancelled() {
+            return Err(SubagentStatus::Cancelled);
+        }
+        Ok(permit)
+    }
+    fn scoped_run_tools(&self, registry: &ToolRegistry) -> Result<ScopedRunTools> {
+        let run_read_tracker = ReadTracker::new();
+        let trust = self.project_info_runtime.workspace_trust();
+        // The runtime builds this registry with project skills only for trusted
+        // workspaces. Global and built-in skills are available in either case.
+        let skills_index = if registry.get("skill").is_some() {
+            snapshot(&self.skills).index_section()
+        } else {
+            String::new()
+        };
+        let without_skill;
+        let granted = if skills_index.is_empty() && registry.get("skill").is_some() {
+            // The template keeps the skill tool so reloads take effect on the
+            // next run. A run with no advertised skills does not need its schema.
+            without_skill = registry.filtered(|name| name != "skill");
+            &without_skill
+        } else {
+            registry
+        };
+
+        let (run_registry, project_info_runtime) =
+            self.registry_for_run(granted, run_read_tracker.clone())?;
+        Ok(ScopedRunTools {
+            run_registry,
+            run_read_tracker,
+            project_info_runtime,
+            trust,
+            skills_index,
+        })
+    }
+    fn build_scoped_agent(
+        &self,
+        spec: &mut SubagentRunSpec,
+        subtask_id: &str,
+        tools: ScopedRunTools,
+        run_config: SubagentProviderConfig,
+        remaining_billed_tokens: Option<u64>,
+    ) -> Result<Agent> {
+        let ScopedRunTools {
+            run_registry,
+            run_read_tracker,
+            project_info_runtime,
+            trust,
+            skills_index,
+        } = tools;
         let SubagentProviderConfig {
             provider,
             context_budget_tokens,
@@ -641,7 +704,7 @@ impl SubagentRunner {
         } = run_config;
         // Record which model this run actually used (the override or the base
         // model), so `/subagents` can show when an override took effect.
-        self.subagents.set_model(&subtask_id, model);
+        self.subagents.set_model(subtask_id, model);
         let max_iterations = spec.limits.max_iterations;
         let builder = Agent::builder(
             provider,
@@ -658,15 +721,15 @@ impl SubagentRunner {
         })
         .context_budget_tokens(context_budget_tokens)
         .execution_lane(match spec.lane_kind {
-            ExecutionLaneKind::SelfReview => ExecutionLane::self_review(subtask_id.clone()),
-            _ => ExecutionLane::subagent(subtask_id.clone()),
+            ExecutionLaneKind::SelfReview => ExecutionLane::self_review(subtask_id.to_owned()),
+            _ => ExecutionLane::subagent(subtask_id.to_owned()),
         })
         .project_context_snapshot(crate::context::subagent_project_context_snapshot(
             &self.project_root,
             trust,
             skills_index,
         ))
-        .system_prompt_suffix(spec.instructions)
+        .system_prompt_suffix(std::mem::take(&mut spec.instructions))
         .workspace_trust(trust)
         .project_info_runtime(project_info_runtime)
         .tool_origin(format!("subagent {} ({subtask_id})", spec.label))
@@ -676,52 +739,30 @@ impl SubagentRunner {
             Some(identity) => builder.active_model_identity(identity),
             None => builder,
         };
-        let mut subagent = match builder.build() {
-            Ok(subagent) => subagent,
-            Err(err) => {
-                let detail = format!("error: {err}");
-                return abort_before_model(&guard, SubagentStatus::Failed, Some(detail), err);
-            }
-        };
+        let mut subagent = builder.build()?;
         subagent.set_prompt_estimator(prompt_estimator);
         if let Some(backup) = backup {
             let subagents = self.subagents.clone();
-            let observed_subtask_id = subtask_id.clone();
+            let observed_subtask_id = subtask_id.to_owned();
             subagent.set_provider_fallback_model_observer(Arc::new(move |model| {
                 subagents.set_model(&observed_subtask_id, model.to_string());
             }));
             subagent.set_provider_fallback(*backup);
         }
 
-        // Record the subagent's live activity so `/subagents` can show it while it
-        // runs; only the final conclusion crosses back to the caller.
-        let sink: SharedSink = Arc::new(RecordingSink::observing(
-            self.subagents.clone(),
-            subtask_id.clone(),
-            effect_observer,
-        ));
-        let timeout = spec.limits.timeout;
-        let initial_cancellation = run_cancellation.child_token();
-        let run = subagent.run(&spec.task, initial_cancellation.clone(), sink.clone());
-        let mut outcome = tokio::time::timeout(timeout, run).await;
-        if outcome.is_err() {
-            initial_cancellation.cancel();
-        }
-        let limit_expired = match &outcome {
-            Err(_) => true,
-            Ok(Err(err)) => iteration_limit_expired(err, spec.limits.max_iterations),
-            _ => false,
-        };
-        if limit_expired {
-            subagent.restrict_to_conclusion_turn();
-            let conclude = subagent.run(
-                "Your subagent budget is exhausted. Conclude with your concrete findings now. Tools are disabled; return only the final conclusion.",
-                run_cancellation.child_token(),
-                sink,
-            );
-            outcome = tokio::time::timeout(spec.limits.conclude_timeout, conclude).await;
-        }
-
+        Ok(subagent)
+    }
+    async fn execute_scoped_agent(
+        &self,
+        mut subagent: Agent,
+        spec: &SubagentRunSpec,
+        subtask_id: &str,
+        run_cancellation: &CancellationToken,
+        guard: &SubagentRunGuard,
+        sink: SharedSink,
+    ) -> SubagentRunOutput {
+        let (outcome, limit_expired) =
+            Self::run_with_conclusion(&mut subagent, spec, run_cancellation, sink).await;
         // `run` borrows `&mut subagent`, so once the future resolves (success,
         // error, or timeout-drop) the subagent is readable again — capture its
         // usage here so every branch below can return it.
@@ -729,13 +770,13 @@ impl SubagentRunner {
         let usage_turns = subagent.usage_turns().to_vec();
         let partial_result = self
             .subagents
-            .snapshot(&subtask_id)
+            .snapshot(subtask_id)
             .and_then(|snapshot| snapshot.partial_result());
 
         let settlement = RunSettlement {
-            guard: &guard,
+            guard,
             subagent: &subagent,
-            subtask_id: &subtask_id,
+            subtask_id,
             subagents: &self.subagents,
             usage,
             usage_turns: &usage_turns,
@@ -764,7 +805,7 @@ impl SubagentRunner {
                     if limit_expired {
                         spec.limits.conclude_timeout.as_secs()
                     } else {
-                        timeout.as_secs()
+                        spec.limits.timeout.as_secs()
                     }
                 );
                 settlement.fail_with_partial(
@@ -775,6 +816,39 @@ impl SubagentRunner {
             }
         };
         (result, usage, usage_turns, delegated_read_evidence)
+    }
+    async fn run_with_conclusion(
+        subagent: &mut Agent,
+        spec: &SubagentRunSpec,
+        run_cancellation: &CancellationToken,
+        sink: SharedSink,
+    ) -> (
+        Result<Result<AgentRunResult>, tokio::time::error::Elapsed>,
+        bool,
+    ) {
+        let timeout = spec.limits.timeout;
+        let initial_cancellation = run_cancellation.child_token();
+        let run = subagent.run(&spec.task, initial_cancellation.clone(), sink.clone());
+        let mut outcome = tokio::time::timeout(timeout, run).await;
+        if outcome.is_err() {
+            initial_cancellation.cancel();
+        }
+        let limit_expired = match &outcome {
+            Err(_) => true,
+            Ok(Err(err)) => iteration_limit_expired(err, spec.limits.max_iterations),
+            _ => false,
+        };
+        if limit_expired {
+            subagent.restrict_to_conclusion_turn();
+            let conclude = subagent.run(
+                "Your subagent budget is exhausted. Conclude with your concrete findings now. Tools are disabled; return only the final conclusion.",
+                run_cancellation.child_token(),
+                sink,
+            );
+            outcome = tokio::time::timeout(spec.limits.conclude_timeout, conclude).await;
+        }
+
+        (outcome, limit_expired)
     }
 
     /// Clone a scoped registry for a single nested run, replacing run-local

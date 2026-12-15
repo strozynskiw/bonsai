@@ -292,6 +292,14 @@ impl PeersTool {
             )));
         }
 
+        self.register_live_wait(target, note, operation_key).await
+    }
+    async fn register_live_wait(
+        &self,
+        target: SessionId,
+        note: &str,
+        operation_key: Option<&str>,
+    ) -> Result<ToolOutput> {
         // A brand-new wake fires only when the target's run ends. An
         // idle peer may never run again, so subscribing to it would
         // hang — and its changes are already settled anyway.
