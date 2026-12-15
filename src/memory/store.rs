@@ -14,6 +14,7 @@ use crate::memory::entry::{
     parse_memory_entry, render_memory_file,
 };
 use crate::util::slug::slugify;
+use crate::util::sync::RecoverLock;
 use crate::util::time::{now_ms, utc_date_string};
 
 /// How many `-2`-style suffixes to try before giving up on a create collision.
@@ -62,7 +63,7 @@ impl MemoryStore {
 
     /// Re-scan both tiers, replacing the in-memory snapshot.
     pub(crate) fn reload(&self) {
-        let _mutation = self.mutation_gate.lock().expect("memory mutation lock");
+        let _mutation = self.mutation_gate.lock().recover();
         self.reload_inner();
     }
 
@@ -75,19 +76,19 @@ impl MemoryStore {
             load_dir(tier, dir, &mut entries);
         }
         entries.sort_by(|a, b| (a.tier, &a.name).cmp(&(b.tier, &b.name)));
-        *self.entries.write().expect("memory store lock") = entries;
+        *self.entries.write().recover() = entries;
     }
 
     /// Snapshot of all entries, sorted `(tier, name)`.
     pub(crate) fn entries(&self) -> Vec<MemoryEntry> {
-        self.entries.read().expect("memory store lock").clone()
+        self.entries.read().recover().clone()
     }
 
     /// Snapshot of only enabled entries, sorted `(tier, name)`.
     pub(crate) fn enabled_entries(&self) -> Vec<MemoryEntry> {
         self.entries
             .read()
-            .expect("memory store lock")
+            .recover()
             .iter()
             .filter(|entry| entry.enabled)
             .cloned()
@@ -97,7 +98,7 @@ impl MemoryStore {
     pub(crate) fn is_empty(&self) -> bool {
         self.entries
             .read()
-            .expect("memory store lock")
+            .recover()
             .iter()
             .all(|entry| !entry.enabled)
     }
@@ -105,7 +106,7 @@ impl MemoryStore {
     /// Look up an entry by name. The project tier wins on a cross-tier clash
     /// (the more specific store overrides the roaming one).
     pub(crate) fn get(&self, name: &str) -> Option<MemoryEntry> {
-        let entries = self.entries.read().expect("memory store lock");
+        let entries = self.entries.read().recover();
         entries
             .iter()
             .filter(|entry| entry.name == name)
@@ -117,7 +118,7 @@ impl MemoryStore {
     pub(crate) fn get_exact(&self, tier: MemoryTier, name: &str) -> Option<MemoryEntry> {
         self.entries
             .read()
-            .expect("memory store lock")
+            .recover()
             .iter()
             .find(|entry| entry.tier == tier && entry.name == name)
             .cloned()
@@ -147,7 +148,7 @@ impl MemoryStore {
         body: &str,
         enabled: Option<bool>,
     ) -> anyhow::Result<WrittenEntry> {
-        let _mutation = self.mutation_gate.lock().expect("memory mutation lock");
+        let _mutation = self.mutation_gate.lock().recover();
         if tier == MemoryTier::User && self.user_dir.as_os_str().is_empty() {
             bail!("user-tier memory is unavailable: no bonsai home directory");
         }
@@ -169,7 +170,7 @@ impl MemoryStore {
         let existing = self
             .entries
             .read()
-            .expect("memory store lock")
+            .recover()
             .iter()
             .find(|entry| entry.tier == tier && entry.name == name)
             .cloned();
@@ -202,7 +203,7 @@ impl MemoryStore {
         let previous = existing.map(|entry| render_memory_file(&entry));
         write_atomically(&entry.path, &rendered)?;
 
-        let mut entries = self.entries.write().expect("memory store lock");
+        let mut entries = self.entries.write().recover();
         entries.retain(|other| !(other.tier == tier && other.name == name));
         entries.push(entry.clone());
         entries.sort_by(|a, b| (a.tier, &a.name).cmp(&(b.tier, &b.name)));
@@ -224,7 +225,7 @@ impl MemoryStore {
         body: &str,
         enabled: Option<bool>,
     ) -> anyhow::Result<WrittenEntry> {
-        let _mutation = self.mutation_gate.lock().expect("memory mutation lock");
+        let _mutation = self.mutation_gate.lock().recover();
         let description = normalize_description(description);
         if description.is_empty() {
             bail!("memory entries need a non-empty description");
@@ -266,7 +267,7 @@ impl MemoryStore {
         body: &str,
         enabled: bool,
     ) -> anyhow::Result<WrittenEntry> {
-        let _mutation = self.mutation_gate.lock().expect("memory mutation lock");
+        let _mutation = self.mutation_gate.lock().recover();
         if !is_valid_name(name) {
             bail!("not a valid memory name (kebab-case, max 64 chars): {name:?}");
         }
@@ -316,7 +317,7 @@ impl MemoryStore {
         if !write_new_atomically(&entry.path, &rendered)? {
             return Ok(None);
         }
-        let mut entries = self.entries.write().expect("memory store lock");
+        let mut entries = self.entries.write().recover();
         entries.retain(|other| !(other.tier == tier && other.name == name));
         entries.push(entry.clone());
         entries.sort_by(|a, b| (a.tier, &a.name).cmp(&(b.tier, &b.name)));
@@ -330,7 +331,7 @@ impl MemoryStore {
     /// Delete an entry by name (project tier wins on a clash, mirroring
     /// [`Self::get`]). Returns the removed file's path.
     pub(crate) fn delete(&self, name: &str) -> anyhow::Result<PathBuf> {
-        let _mutation = self.mutation_gate.lock().expect("memory mutation lock");
+        let _mutation = self.mutation_gate.lock().recover();
         let Some(entry) = self.get(name) else {
             bail!("no memory entry named {name:?}");
         };
@@ -338,14 +339,14 @@ impl MemoryStore {
             .with_context(|| format!("deleting {}", entry.path.display()))?;
         self.entries
             .write()
-            .expect("memory store lock")
+            .recover()
             .retain(|other| !(other.tier == entry.tier && other.name == entry.name));
         Ok(entry.path)
     }
 
     /// Delete an entry by exact `(tier, name)` identity.
     pub(crate) fn delete_exact(&self, tier: MemoryTier, name: &str) -> anyhow::Result<PathBuf> {
-        let _mutation = self.mutation_gate.lock().expect("memory mutation lock");
+        let _mutation = self.mutation_gate.lock().recover();
         let Some(entry) = self.get_exact(tier, name) else {
             bail!("no memory entry named {name:?} in {tier:?} tier");
         };
@@ -353,7 +354,7 @@ impl MemoryStore {
             .with_context(|| format!("deleting {}", entry.path.display()))?;
         self.entries
             .write()
-            .expect("memory store lock")
+            .recover()
             .retain(|other| !(other.tier == tier && other.name == name));
         Ok(entry.path)
     }
@@ -363,7 +364,7 @@ impl MemoryStore {
         if !is_valid_name(slug) {
             bail!("description does not reduce to a usable name: {slug:?}");
         }
-        let entries = self.entries.read().expect("memory store lock");
+        let entries = self.entries.read().recover();
         let taken = |name: &str| {
             entries
                 .iter()

@@ -4,6 +4,7 @@ pub(crate) mod format;
 pub(crate) mod git;
 pub(crate) mod shell;
 pub(crate) mod slug;
+pub(crate) mod sync;
 #[cfg(test)]
 pub(crate) mod test_env;
 pub(crate) mod time;

@@ -58,6 +58,7 @@ pub(crate) fn default_embedder(home_dir: &std::path::Path) -> std::sync::Arc<dyn
 }
 
 mod model2vec {
+    use crate::util::sync::RecoverLock;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
@@ -107,7 +108,7 @@ mod model2vec {
         }
 
         fn availability(&self) -> EmbedderAvailability {
-            match *self.inner.state.lock().expect("embedder state lock") {
+            match *self.inner.state.lock().recover() {
                 State::Idle | State::Loading => EmbedderAvailability::Loading,
                 State::Ready(_) => EmbedderAvailability::Ready,
                 State::Unavailable => EmbedderAvailability::Unavailable,
@@ -115,7 +116,7 @@ mod model2vec {
         }
 
         fn encode(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-            let model = match &*self.inner.state.lock().expect("embedder state lock") {
+            let model = match &*self.inner.state.lock().recover() {
                 State::Ready(model) => model.clone(),
                 _ => anyhow::bail!("embedding model is not loaded yet"),
             };
@@ -123,7 +124,7 @@ mod model2vec {
         }
 
         fn ensure_loading(&self) {
-            let mut state = self.inner.state.lock().expect("embedder state lock");
+            let mut state = self.inner.state.lock().recover();
             if !matches!(*state, State::Idle) {
                 return;
             }
@@ -139,7 +140,7 @@ mod model2vec {
                             State::Unavailable
                         }
                     };
-                    *inner.state.lock().expect("embedder state lock") = resolved;
+                    *inner.state.lock().recover() = resolved;
                 })
                 .catch_unwind()
                 .await

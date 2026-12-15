@@ -19,6 +19,7 @@ use crate::storage::{
     WakeRelationships, WakeSubscriptionRegistration,
 };
 use crate::tool::SharedActiveSessionId;
+use crate::util::sync::RecoverLock;
 
 /// Peer message bodies are capped so a chatty (or hostile) peer can't blow up
 /// the recipient's context. Sized for a structured payload — e.g. the review
@@ -140,14 +141,14 @@ impl PeerBus {
     /// Record why the turn that is about to start was started. Human turns
     /// reset the hop chain; peer wakes carry the triggering messages' hop.
     pub fn begin_turn(&self, origin: TurnOrigin) {
-        *self.turn_origin.lock().expect("turn-origin lock poisoned") = origin;
+        *self.turn_origin.lock().recover() = origin;
     }
 
     /// Whether the current turn was started automatically by an incoming peer
     /// message rather than directly by the human.
     pub fn is_peer_wake_turn(&self) -> bool {
         matches!(
-            *self.turn_origin.lock().expect("turn-origin lock poisoned"),
+            *self.turn_origin.lock().recover(),
             TurnOrigin::PeerWake { .. }
         )
     }
@@ -155,7 +156,7 @@ impl PeerBus {
     /// The hop count a message sent during the current turn should carry:
     /// one more than the hop that started this turn (0 for human turns).
     pub fn outgoing_hop(&self) -> i64 {
-        match *self.turn_origin.lock().expect("turn-origin lock poisoned") {
+        match *self.turn_origin.lock().recover() {
             TurnOrigin::Human => 0,
             TurnOrigin::PeerWake { hop } => hop.saturating_add(1),
         }
@@ -164,7 +165,7 @@ impl PeerBus {
     /// Whether an auto-wake is allowed under the rolling-hour cap; consumes a
     /// slot when allowed (anti-loop brake #4).
     pub fn try_consume_wake_slot(&self) -> bool {
-        let mut times = self.wake_times.lock().expect("wake-rate lock poisoned");
+        let mut times = self.wake_times.lock().recover();
         let now = Instant::now();
         while times
             .front()
@@ -554,18 +555,15 @@ impl PeerBus {
 
     /// Drain the outgoing echoes queued since the last frame.
     pub fn drain_echoes(&self) -> Vec<PeerEcho> {
-        std::mem::take(&mut self.echoes.lock().expect("echo queue lock poisoned"))
+        std::mem::take(&mut self.echoes.lock().recover())
     }
 
     fn push_echo(&self, echo: PeerEcho) {
-        self.echoes
-            .lock()
-            .expect("echo queue lock poisoned")
-            .push(echo);
+        self.echoes.lock().recover().push(echo);
     }
 
     fn check_send_rate(&self) -> Result<()> {
-        let mut times = self.send_times.lock().expect("send-rate lock poisoned");
+        let mut times = self.send_times.lock().recover();
         let now = Instant::now();
         while times
             .front()

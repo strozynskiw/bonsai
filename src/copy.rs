@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, anyhow};
 
 use crate::tui::app::TranscriptItem;
+use crate::util::sync::RecoverLock;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Clipboard {
@@ -84,11 +85,14 @@ impl std::fmt::Debug for SystemClipboard {
 
 impl SystemClipboard {
     fn with_handle<T>(&self, f: impl FnOnce(&mut arboard::Clipboard) -> Result<T>) -> Result<T> {
-        let mut guard = self.handle.lock().unwrap();
-        if guard.is_none() {
-            *guard = Some(arboard::Clipboard::new().context("Failed to access system clipboard")?);
-        }
-        f(guard.as_mut().unwrap())
+        let mut guard = self.handle.lock().recover();
+        let handle = match &mut *guard {
+            Some(handle) => handle,
+            slot @ None => {
+                slot.insert(arboard::Clipboard::new().context("Failed to access system clipboard")?)
+            }
+        };
+        f(handle)
     }
 }
 

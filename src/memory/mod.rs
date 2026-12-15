@@ -23,6 +23,7 @@ use std::sync::{Arc, OnceLock};
 use anyhow::Context;
 
 use crate::storage::Storage;
+use crate::util::sync::RecoverLock;
 
 use self::entry::MemoryEntry;
 use self::retrieval::MemoryRetrieval;
@@ -102,7 +103,7 @@ impl MemoryService {
     /// Apply one durable refresh notification at most once across the UI and
     /// agent delivery lanes.
     pub(crate) fn apply_refresh(&self, message_id: i64) {
-        let mut applied = self.applied_refreshes.lock().expect("memory refresh lock");
+        let mut applied = self.applied_refreshes.lock().recover();
         if applied.contains(&message_id) {
             return;
         }
@@ -188,23 +189,20 @@ impl MemoryService {
             return Vec::new();
         }
         let query: String = query.chars().take(RECALL_QUERY_MAX_CHARS).collect();
-        let exclude = self.recalled.lock().expect("memory recalled lock").clone();
+        let exclude = self.recalled.lock().recover().clone();
         self.retrieval.retrieve(&query, &exclude, &self.store).await
     }
 
     /// Record entries injected into the conversation, so they are recalled at
     /// most once per session.
     pub(crate) fn mark_recalled(&self, names: impl IntoIterator<Item = String>) {
-        self.recalled
-            .lock()
-            .expect("memory recalled lock")
-            .extend(names);
+        self.recalled.lock().recover().extend(names);
     }
 
     /// Replace the session dedup set with names recovered from restored
     /// conversation history.
     pub(crate) fn replace_recalled(&self, names: impl IntoIterator<Item = String>) {
-        let mut recalled = self.recalled.lock().expect("memory recalled lock");
+        let mut recalled = self.recalled.lock().recover();
         recalled.clear();
         recalled.extend(names);
     }
@@ -288,17 +286,14 @@ impl MemoryService {
     /// Record that a fresh capture is already in the conversation, so recall
     /// won't re-inject it this session.
     pub(crate) fn note_captured(&self, name: &str) {
-        self.recalled
-            .lock()
-            .expect("memory recalled lock")
-            .insert(name.to_string());
+        self.recalled.lock().recover().insert(name.to_string());
     }
 
     /// Reset the session dedup set — called from [`crate::agent::Agent::clear`]
     /// (`/new` and `/clear`), NOT from transient-state resets like `/start` or
     /// `/review`, which continue the same conversation.
     pub(crate) fn clear_recalled(&self) {
-        self.recalled.lock().expect("memory recalled lock").clear();
+        self.recalled.lock().recover().clear();
     }
 }
 

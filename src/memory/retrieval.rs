@@ -11,6 +11,7 @@ use crate::memory::embedding::{Embedder, EmbedderAvailability};
 use crate::memory::entry::{MemoryEntry, MemoryTier};
 use crate::memory::store::MemoryStore;
 use crate::storage::Storage;
+use crate::util::sync::RecoverLock;
 use crate::util::time::{days_since_utc_date, now_ms};
 
 /// At most this many entries are recalled per turn (before the token budget).
@@ -69,7 +70,7 @@ impl MemoryRetrieval {
     /// (the same turn already runs a git subprocess for volatile state).
     pub(crate) async fn sync(&self, store: &MemoryStore) {
         let fingerprint = store_fingerprint(store);
-        let changed = *self.last_scan.lock().expect("memory scan lock") != Some(fingerprint);
+        let changed = *self.last_scan.lock().recover() != Some(fingerprint);
         if changed {
             // Pick up external edits ($EDITOR, the edit tool on project-tier
             // files, another bonsai instance) before mirroring to the DB.
@@ -83,8 +84,8 @@ impl MemoryRetrieval {
                 tracing::warn!(%err, "memory shadow sync failed; will retry next turn");
                 return; // fingerprint not recorded => retried next turn
             }
-            *self.embeddings_complete.lock().expect("memory embed lock") = false;
-            *self.last_scan.lock().expect("memory scan lock") = Some(fingerprint);
+            *self.embeddings_complete.lock().recover() = false;
+            *self.last_scan.lock().recover() = Some(fingerprint);
         }
 
         let entries = store.enabled_entries();
@@ -94,9 +95,9 @@ impl MemoryRetrieval {
         // Lazy model load: kicked only by a non-empty store, so fresh installs
         // never download anything.
         self.embedder.ensure_loading();
-        let complete = *self.embeddings_complete.lock().expect("memory embed lock");
+        let complete = *self.embeddings_complete.lock().recover();
         if !complete && self.ensure_embeddings(&entries).await {
-            *self.embeddings_complete.lock().expect("memory embed lock") = true;
+            *self.embeddings_complete.lock().recover() = true;
         }
     }
 
