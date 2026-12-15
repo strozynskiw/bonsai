@@ -102,13 +102,7 @@ impl Storage {
         let now = now_ms();
         let doc_json = serde_json::to_string(plan).context("Failed to serialize plan snapshot")?;
         let section_count = plan.sections.len() as i64;
-        let task_count = (plan.tasks.len()
-            + plan
-                .phases
-                .iter()
-                .map(|phase| phase.tasks.len())
-                .sum::<usize>()) as i64;
-
+        let task_count = Self::saved_task_count(plan);
         let plan_id = match saved_plan_id {
             Some(plan_id) => {
                 let result = sqlx::query(
@@ -171,6 +165,14 @@ impl Storage {
         };
 
         Ok(plan_id)
+    }
+    fn saved_task_count(plan: &PlanDoc) -> i64 {
+        (plan.tasks.len()
+            + plan
+                .phases
+                .iter()
+                .map(|phase| phase.tasks.len())
+                .sum::<usize>()) as i64
     }
 
     /// Initialize a fresh session with a saved plan and no conversation.
@@ -440,6 +442,36 @@ impl Storage {
         .await
         .with_context(|| format!("Failed to load plan findings for session {session_id}"))?;
 
+        let (tasks, phases) = Self::decode_plan_tasks(task_rows, phase_rows)?;
+        let findings = Self::decode_findings(finding_rows)?;
+        let plan = PlanDoc {
+            title: plan_row.try_get("title")?,
+            sections: section_rows
+                .into_iter()
+                .map(|row| {
+                    Ok(crate::plan::PlanSection {
+                        heading: row.try_get("heading")?,
+                        body: row.try_get("body")?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?,
+            questions: question_rows
+                .into_iter()
+                .map(|row| row.try_get("text").map_err(anyhow::Error::from))
+                .collect::<Result<Vec<String>>>()?,
+            tasks,
+            phases,
+            findings,
+            revision: plan_row.try_get::<i64, _>("revision")?.max(0) as u64,
+        };
+        plan.validate_task_graph()
+            .context("Invalid stored plan task graph")?;
+        Ok(plan)
+    }
+    fn decode_plan_tasks(
+        task_rows: Vec<sqlx::sqlite::SqliteRow>,
+        phase_rows: Vec<sqlx::sqlite::SqliteRow>,
+    ) -> Result<(Vec<crate::plan::PlanTask>, Vec<crate::plan::PlanPhase>)> {
         let mut phases = phase_rows
             .into_iter()
             .map(|row| {
@@ -469,7 +501,12 @@ impl Storage {
             }
         }
 
-        let findings = finding_rows
+        Ok((tasks, phases))
+    }
+    fn decode_findings(
+        finding_rows: Vec<sqlx::sqlite::SqliteRow>,
+    ) -> Result<Vec<crate::plan::Finding>> {
+        finding_rows
             .into_iter()
             .map(|row| {
                 let severity =
@@ -495,31 +532,7 @@ impl Storage {
                     resolved: row.try_get::<i64, _>("resolved")? != 0,
                 })
             })
-            .collect::<Result<Vec<_>>>()?;
-
-        let plan = PlanDoc {
-            title: plan_row.try_get("title")?,
-            sections: section_rows
-                .into_iter()
-                .map(|row| {
-                    Ok(crate::plan::PlanSection {
-                        heading: row.try_get("heading")?,
-                        body: row.try_get("body")?,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?,
-            questions: question_rows
-                .into_iter()
-                .map(|row| row.try_get("text").map_err(anyhow::Error::from))
-                .collect::<Result<Vec<String>>>()?,
-            tasks,
-            phases,
-            findings,
-            revision: plan_row.try_get::<i64, _>("revision")?.max(0) as u64,
-        };
-        plan.validate_task_graph()
-            .context("Invalid stored plan task graph")?;
-        Ok(plan)
+            .collect::<Result<Vec<_>>>()
     }
 }
 
@@ -609,21 +622,7 @@ async fn replace_plan_rows(
             .execute(&mut **tx)
             .await?;
     }
-    // plan_tasks keeps one row per task across the whole plan (UNIQUE seq), with
-    // phase_seq tying each row to its owning phase (NULL = flat task). Flat tasks
-    // come first, then each phase's tasks in order, so the global seq preserves
-    // both flat order and per-phase order on load.
-    let mut task_seq: i64 = 0;
-    for task in &plan.tasks {
-        insert_plan_task(tx, session_id, task_seq, task, None).await?;
-        task_seq += 1;
-    }
-    for (phase_seq, phase) in plan.phases.iter().enumerate() {
-        for task in &phase.tasks {
-            insert_plan_task(tx, session_id, task_seq, task, Some(phase_seq as i64)).await?;
-            task_seq += 1;
-        }
-    }
+    insert_plan_tasks(tx, session_id, plan).await?;
     for (seq, finding) in plan.findings.iter().enumerate() {
         sqlx::query(
             "INSERT INTO plan_findings \
@@ -643,6 +642,28 @@ async fn replace_plan_rows(
         .bind(finding.resolved as i64)
         .execute(&mut **tx)
         .await?;
+    }
+    Ok(())
+}
+async fn insert_plan_tasks(
+    tx: &mut Transaction<'_, Sqlite>,
+    session_id: i64,
+    plan: &PlanDoc,
+) -> Result<()> {
+    // plan_tasks keeps one row per task across the whole plan (UNIQUE seq), with
+    // phase_seq tying each row to its owning phase (NULL = flat task). Flat tasks
+    // come first, then each phase's tasks in order, so the global seq preserves
+    // both flat order and per-phase order on load.
+    let mut task_seq: i64 = 0;
+    for task in &plan.tasks {
+        insert_plan_task(tx, session_id, task_seq, task, None).await?;
+        task_seq += 1;
+    }
+    for (phase_seq, phase) in plan.phases.iter().enumerate() {
+        for task in &phase.tasks {
+            insert_plan_task(tx, session_id, task_seq, task, Some(phase_seq as i64)).await?;
+            task_seq += 1;
+        }
     }
     Ok(())
 }

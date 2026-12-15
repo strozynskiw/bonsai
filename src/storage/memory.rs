@@ -89,8 +89,18 @@ impl Storage {
             if unchanged.contains(key) {
                 continue;
             }
-            sqlx::query(
-                r#"
+            self.upsert_memory_shadow(key, entry, now).await?;
+        }
+        Ok(())
+    }
+    async fn upsert_memory_shadow(
+        &self,
+        key: &(String, i64, String),
+        entry: &MemoryEntry,
+        now: i64,
+    ) -> Result<()> {
+        sqlx::query(
+            r#"
                 INSERT INTO memory_entries (
                   tier, project_id, name, entry_type, description, body,
                   content_hash, created_at_ms, updated_at_ms
@@ -103,20 +113,19 @@ impl Storage {
                   content_hash = excluded.content_hash,
                   updated_at_ms = excluded.updated_at_ms
                 "#,
-            )
-            .bind(&key.0)
-            .bind(key.1)
-            .bind(&key.2)
-            .bind(entry.entry_type.label())
-            .bind(&entry.description)
-            .bind(&entry.body)
-            .bind(&entry.content_hash)
-            .bind(now)
-            .bind(now)
-            .execute(&self.pool)
-            .await
-            .context("Failed to upsert memory shadow row")?;
-        }
+        )
+        .bind(&key.0)
+        .bind(key.1)
+        .bind(&key.2)
+        .bind(entry.entry_type.label())
+        .bind(&entry.description)
+        .bind(&entry.body)
+        .bind(&entry.content_hash)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .context("Failed to upsert memory shadow row")?;
         Ok(())
     }
 

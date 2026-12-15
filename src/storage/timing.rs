@@ -155,61 +155,7 @@ impl Storage {
             .await
             .context("Failed to begin task-run timing transaction")?;
 
-        // `open_count` is a live reading, not an increment: reset the previous
-        // checkpoint's markers before writing this checkpoint's.
-        storage_op!(
-            &mut transaction,
-            "clear open task-run timing markers",
-            sqlx::query(
-                "UPDATE task_run_timings SET open_count = 0 \
-                 WHERE task_run_id = ? AND open_count > 0",
-            )
-            .bind(task_run_id.as_i64()),
-        )?;
-
-        for row in &checkpoint.categories {
-            let owner = row
-                .latest_owner
-                .as_deref()
-                .map(|value| bounded_redacted_text(value, MAX_OWNER_CHARS));
-            let reason = row
-                .latest_reason
-                .as_deref()
-                .map(|value| bounded_redacted_text(value, MAX_REASON_CHARS));
-            storage_op!(
-                &mut transaction,
-                "record task-run timing category",
-                sqlx::query(
-                    r#"
-                    INSERT INTO task_run_timings (
-                      task_run_id, category, lane, summed_ms, interval_count,
-                      open_count, latest_owner, latest_reason
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(task_run_id, category, lane) DO UPDATE SET
-                      summed_ms = task_run_timings.summed_ms + excluded.summed_ms,
-                      interval_count =
-                        task_run_timings.interval_count + excluded.interval_count,
-                      open_count = excluded.open_count,
-                      latest_owner = COALESCE(
-                        excluded.latest_owner, task_run_timings.latest_owner
-                      ),
-                      latest_reason = COALESCE(
-                        excluded.latest_reason, task_run_timings.latest_reason
-                      )
-                    "#,
-                )
-                .bind(task_run_id.as_i64())
-                .bind(row.category.as_db_str())
-                .bind(row.lane.as_db_str())
-                .bind(row.summed_ms)
-                .bind(i64::from(row.interval_count))
-                .bind(i64::from(row.open_count))
-                .bind(owner)
-                .bind(reason),
-            )?;
-        }
-
+        Self::write_timing_categories(&mut transaction, task_run_id, checkpoint).await?;
         storage_op!(
             &mut transaction,
             "record task-run timing totals",
@@ -261,6 +207,68 @@ impl Storage {
             .commit()
             .await
             .context("Failed to commit task-run timing checkpoint")?;
+        Ok(())
+    }
+    async fn write_timing_categories(
+        transaction: &mut Transaction<'_, Sqlite>,
+        task_run_id: TaskRunId,
+        checkpoint: &TimingCheckpoint,
+    ) -> Result<()> {
+        // `open_count` is a live reading, not an increment: reset the previous
+        // checkpoint's markers before writing this checkpoint's.
+        storage_op!(
+            transaction,
+            "clear open task-run timing markers",
+            sqlx::query(
+                "UPDATE task_run_timings SET open_count = 0 \
+                 WHERE task_run_id = ? AND open_count > 0",
+            )
+            .bind(task_run_id.as_i64()),
+        )?;
+
+        for row in &checkpoint.categories {
+            let owner = row
+                .latest_owner
+                .as_deref()
+                .map(|value| bounded_redacted_text(value, MAX_OWNER_CHARS));
+            let reason = row
+                .latest_reason
+                .as_deref()
+                .map(|value| bounded_redacted_text(value, MAX_REASON_CHARS));
+            storage_op!(
+                transaction,
+                "record task-run timing category",
+                sqlx::query(
+                    r#"
+                    INSERT INTO task_run_timings (
+                      task_run_id, category, lane, summed_ms, interval_count,
+                      open_count, latest_owner, latest_reason
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(task_run_id, category, lane) DO UPDATE SET
+                      summed_ms = task_run_timings.summed_ms + excluded.summed_ms,
+                      interval_count =
+                        task_run_timings.interval_count + excluded.interval_count,
+                      open_count = excluded.open_count,
+                      latest_owner = COALESCE(
+                        excluded.latest_owner, task_run_timings.latest_owner
+                      ),
+                      latest_reason = COALESCE(
+                        excluded.latest_reason, task_run_timings.latest_reason
+                      )
+                    "#,
+                )
+                .bind(task_run_id.as_i64())
+                .bind(row.category.as_db_str())
+                .bind(row.lane.as_db_str())
+                .bind(row.summed_ms)
+                .bind(i64::from(row.interval_count))
+                .bind(i64::from(row.open_count))
+                .bind(owner)
+                .bind(reason),
+            )?;
+        }
+
         Ok(())
     }
 

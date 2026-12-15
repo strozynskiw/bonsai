@@ -556,6 +556,25 @@ impl Storage {
                 .await;
         }
 
+        Self::finish_switched_session(&mut tx, current_session_id, current_status, now).await?;
+        self.attach_recovery_workspace_session_in_tx(
+            &mut tx,
+            project_path.as_ref(),
+            next_session_id,
+            now,
+        )
+        .await?;
+        tx.commit()
+            .await
+            .context("Failed to commit session switch")?;
+        Ok(ResumeSessionOutcome::Resumed)
+    }
+    async fn finish_switched_session(
+        tx: &mut Transaction<'_, Sqlite>,
+        current_session_id: SessionId,
+        current_status: SessionStatus,
+        now: i64,
+    ) -> Result<()> {
         let completed = sqlx::query(
             r#"
             UPDATE sessions
@@ -585,24 +604,14 @@ impl Storage {
         .bind(now)
         .bind(now)
         .bind(current_session_id.as_i64())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .with_context(|| format!("Failed to complete session {current_session_id}"))?;
         anyhow::ensure!(
             completed.rows_affected() == 1,
             "Cannot switch from missing session {current_session_id}"
         );
-        self.attach_recovery_workspace_session_in_tx(
-            &mut tx,
-            project_path.as_ref(),
-            next_session_id,
-            now,
-        )
-        .await?;
-        tx.commit()
-            .await
-            .context("Failed to commit session switch")?;
-        Ok(ResumeSessionOutcome::Resumed)
+        Ok(())
     }
 
     #[cfg(test)]
@@ -719,36 +728,8 @@ impl Storage {
             .await
             .context("Failed to begin interrupted-session promotion")?;
 
-        let promoted_ids: Vec<i64> = sqlx::query_scalar(
-            r#"
-            UPDATE sessions
-            SET status = ?, updated_at_ms = ?, ended_at_ms = COALESCE(ended_at_ms, ?),
-                active_run_ms = active_run_ms + CASE
-                  WHEN active_run_started_at_ms IS NOT NULL
-                       AND last_heartbeat_ms IS NOT NULL
-                       AND last_heartbeat_ms > active_run_started_at_ms
-                    THEN last_heartbeat_ms - active_run_started_at_ms
-                  ELSE 0
-                END,
-                active_run_started_at_ms = NULL
-            WHERE project_id = (SELECT id FROM projects WHERE path = ?)
-              AND status = ?
-              AND id != ?
-              AND (last_heartbeat_ms IS NULL OR last_heartbeat_ms < ?)
-            RETURNING id
-            "#,
-        )
-        .bind(SessionStatus::Interrupted.as_db_str())
-        .bind(now)
-        .bind(now)
-        .bind(&project_path)
-        .bind(SessionStatus::Active.as_db_str())
-        .bind(current_session_id.as_i64())
-        .bind(now.saturating_sub(super::peers::PEER_LIVENESS_THRESHOLD_MS))
-        .fetch_all(&mut *tx)
-        .await
-        .context("Failed to promote interrupted sessions")?;
-
+        let promoted_ids =
+            Self::interrupt_stale_sessions(&mut tx, &project_path, current_session_id, now).await?;
         if promoted_ids.is_empty() {
             tx.commit()
                 .await
@@ -756,42 +737,7 @@ impl Storage {
             return Ok(Vec::new());
         }
 
-        // The process died while these sessions were live. Close only active
-        // task rows; an outcome persisted before the crash is immutable and
-        // must remain independent from the interrupted session lifecycle.
-        let placeholders = vec!["?"; promoted_ids.len()].join(", ");
-        let finish_tasks = format!(
-            "UPDATE task_runs SET outcome = ?, terminal_reason_code = ?, \
-             terminal_reason_detail = ?, ended_at_ms = ? \
-             WHERE outcome IS NULL AND session_id IN ({placeholders})"
-        );
-        let mut finish_tasks_query = sqlx::query(sqlx::AssertSqlSafe(finish_tasks))
-            .bind(TaskOutcome::Failed.as_db_str())
-            .bind(TaskTerminalReasonCode::ProcessInterrupted.as_db_str())
-            .bind("The prior Bonsai process ended before this task completed.")
-            .bind(now);
-        for id in &promoted_ids {
-            finish_tasks_query = finish_tasks_query.bind(id);
-        }
-        storage_op!(
-            &mut tx,
-            "finish tasks from interrupted sessions",
-            finish_tasks_query,
-        )?;
-
-        // Crash leftovers hold no advisory claims (peers P4); release inside
-        // the same transaction as the promotion.
-        let placeholders = vec!["?"; promoted_ids.len()].join(", ");
-        let release = format!(
-            "UPDATE peer_claims SET released_at_ms = ? \
-             WHERE released_at_ms IS NULL AND session_id IN ({placeholders})"
-        );
-        let mut release_query = sqlx::query(sqlx::AssertSqlSafe(release)).bind(now);
-        for id in &promoted_ids {
-            release_query = release_query.bind(id);
-        }
-        storage_op!(&mut tx, "release promoted sessions' claims", release_query,)?;
-
+        Self::release_interrupted_work(&mut tx, &promoted_ids, now).await?;
         let placeholders = vec!["?"; promoted_ids.len()].join(", ");
         let query = session_summary_query(
             &format!(
@@ -829,6 +775,86 @@ impl Storage {
         }
 
         rows.into_iter().map(session_summary_from_row).collect()
+    }
+    async fn interrupt_stale_sessions(
+        tx: &mut Transaction<'_, Sqlite>,
+        project_path: &str,
+        current_session_id: SessionId,
+        now: i64,
+    ) -> Result<Vec<i64>> {
+        let promoted_ids: Vec<i64> = sqlx::query_scalar(
+            r#"
+            UPDATE sessions
+            SET status = ?, updated_at_ms = ?, ended_at_ms = COALESCE(ended_at_ms, ?),
+                active_run_ms = active_run_ms + CASE
+                  WHEN active_run_started_at_ms IS NOT NULL
+                       AND last_heartbeat_ms IS NOT NULL
+                       AND last_heartbeat_ms > active_run_started_at_ms
+                    THEN last_heartbeat_ms - active_run_started_at_ms
+                  ELSE 0
+                END,
+                active_run_started_at_ms = NULL
+            WHERE project_id = (SELECT id FROM projects WHERE path = ?)
+              AND status = ?
+              AND id != ?
+              AND (last_heartbeat_ms IS NULL OR last_heartbeat_ms < ?)
+            RETURNING id
+            "#,
+        )
+        .bind(SessionStatus::Interrupted.as_db_str())
+        .bind(now)
+        .bind(now)
+        .bind(project_path)
+        .bind(SessionStatus::Active.as_db_str())
+        .bind(current_session_id.as_i64())
+        .bind(now.saturating_sub(super::peers::PEER_LIVENESS_THRESHOLD_MS))
+        .fetch_all(&mut **tx)
+        .await
+        .context("Failed to promote interrupted sessions")?;
+
+        Ok(promoted_ids)
+    }
+    async fn release_interrupted_work(
+        tx: &mut Transaction<'_, Sqlite>,
+        promoted_ids: &[i64],
+        now: i64,
+    ) -> Result<()> {
+        // The process died while these sessions were live. Close only active
+        // task rows; an outcome persisted before the crash is immutable and
+        // must remain independent from the interrupted session lifecycle.
+        let placeholders = vec!["?"; promoted_ids.len()].join(", ");
+        let finish_tasks = format!(
+            "UPDATE task_runs SET outcome = ?, terminal_reason_code = ?, \
+             terminal_reason_detail = ?, ended_at_ms = ? \
+             WHERE outcome IS NULL AND session_id IN ({placeholders})"
+        );
+        let mut finish_tasks_query = sqlx::query(sqlx::AssertSqlSafe(finish_tasks))
+            .bind(TaskOutcome::Failed.as_db_str())
+            .bind(TaskTerminalReasonCode::ProcessInterrupted.as_db_str())
+            .bind("The prior Bonsai process ended before this task completed.")
+            .bind(now);
+        for id in promoted_ids {
+            finish_tasks_query = finish_tasks_query.bind(id);
+        }
+        storage_op!(
+            tx,
+            "finish tasks from interrupted sessions",
+            finish_tasks_query,
+        )?;
+
+        // Crash leftovers hold no advisory claims (peers P4); release inside
+        // the same transaction as the promotion.
+        let release = format!(
+            "UPDATE peer_claims SET released_at_ms = ? \
+             WHERE released_at_ms IS NULL AND session_id IN ({placeholders})"
+        );
+        let mut release_query = sqlx::query(sqlx::AssertSqlSafe(release)).bind(now);
+        for id in promoted_ids {
+            release_query = release_query.bind(id);
+        }
+        storage_op!(tx, "release promoted sessions' claims", release_query,)?;
+
+        Ok(())
     }
 
     pub async fn recent_sessions_for_project(

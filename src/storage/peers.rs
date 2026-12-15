@@ -659,6 +659,33 @@ impl Storage {
             .await
             .context("Failed to begin atomic peer send")?;
 
+        let (operation_id, newly_committed) =
+            Self::reserve_send(&mut tx, &operation, project_id, &body, now).await?;
+        let messages = if newly_committed {
+            Self::insert_peer_messages(&mut tx, &operation, operation_id, project_id, &body, now)
+                .await?
+        } else {
+            Self::replay_send(&mut tx, operation_id).await?
+        };
+
+        if messages.is_empty() {
+            anyhow::bail!("Committed peer send operation has no recipient rows");
+        }
+        tx.commit()
+            .await
+            .context("Failed to commit atomic peer send")?;
+        Ok(CommittedPeerSend {
+            messages,
+            newly_committed,
+        })
+    }
+    async fn reserve_send(
+        tx: &mut Transaction<'_, Sqlite>,
+        operation: &PeerSendOperation<'_>,
+        project_id: i64,
+        body: &str,
+        now: i64,
+    ) -> Result<(i64, bool)> {
         // This is deliberately the transaction's first statement. It obtains
         // SQLite's write lock before recipient fan-out, so concurrent retries
         // serialize on the unique operation identity.
@@ -678,10 +705,10 @@ impl Storage {
         .bind(operation.idempotency_key)
         .bind(operation.audience)
         .bind(operation.kind.as_db_str())
-        .bind(body.as_ref())
+        .bind(body)
         .bind(operation.hop_count)
         .bind(now)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .with_context(|| {
             format!(
@@ -702,25 +729,34 @@ impl Storage {
             )
             .bind(operation.from.as_i64())
             .bind(operation.idempotency_key)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .context("Committed peer send operation disappeared during replay")?;
             let (operation_id, stored_project_id, audience, kind, stored_body) = existing;
             if stored_project_id != project_id
                 || audience != operation.audience
                 || kind != operation.kind.as_db_str()
-                || stored_body != body.as_ref()
+                || stored_body != body
             {
                 anyhow::bail!("Peer send idempotency key was reused with different arguments");
             }
             (operation_id, false)
         };
 
-        let messages = if newly_committed {
-            let mut messages = Vec::with_capacity(operation.recipients.len());
-            for recipient in operation.recipients {
-                let row = sqlx::query(
-                    r#"
+        Ok((operation_id, newly_committed))
+    }
+    async fn insert_peer_messages(
+        tx: &mut Transaction<'_, Sqlite>,
+        operation: &PeerSendOperation<'_>,
+        operation_id: i64,
+        project_id: i64,
+        body: &str,
+        now: i64,
+    ) -> Result<Vec<PeerMessage>> {
+        let mut messages = Vec::with_capacity(operation.recipients.len());
+        for recipient in operation.recipients {
+            let row = sqlx::query(
+                r#"
                     INSERT INTO agent_messages (
                       project_id, from_session_id, to_session_id, kind, body,
                       hop_count, created_at_ms, send_operation_id
@@ -729,55 +765,47 @@ impl Storage {
                     RETURNING id, from_session_id, to_session_id, kind, body,
                               hop_count, created_at_ms, wake_subscription_id
                     "#,
+            )
+            .bind(project_id)
+            .bind(operation.from.as_i64())
+            .bind(recipient.as_i64())
+            .bind(operation.kind.as_db_str())
+            .bind(body)
+            .bind(operation.hop_count)
+            .bind(now)
+            .bind(operation_id)
+            .fetch_one(&mut **tx)
+            .await
+            .with_context(|| {
+                format!(
+                    "Failed to commit peer send from {} to {recipient}",
+                    operation.from
                 )
-                .bind(project_id)
-                .bind(operation.from.as_i64())
-                .bind(recipient.as_i64())
-                .bind(operation.kind.as_db_str())
-                .bind(body.as_ref())
-                .bind(operation.hop_count)
-                .bind(now)
-                .bind(operation_id)
-                .fetch_one(&mut *tx)
-                .await
-                .with_context(|| {
-                    format!(
-                        "Failed to commit peer send from {} to {recipient}",
-                        operation.from
-                    )
-                })?;
-                messages.push(peer_message_from_row(row)?);
-            }
-            messages
-        } else {
-            let rows = sqlx::query(
-                r#"
+            })?;
+            messages.push(peer_message_from_row(row)?);
+        }
+        Ok(messages)
+    }
+    async fn replay_send(
+        tx: &mut Transaction<'_, Sqlite>,
+        operation_id: i64,
+    ) -> Result<Vec<PeerMessage>> {
+        let rows = sqlx::query(
+            r#"
                 SELECT id, from_session_id, to_session_id, kind, body,
                        hop_count, created_at_ms, wake_subscription_id
                 FROM agent_messages
                 WHERE send_operation_id = ?
                 ORDER BY id ASC
                 "#,
-            )
-            .bind(operation_id)
-            .fetch_all(&mut *tx)
-            .await
-            .context("Failed to load committed peer send recipients")?;
-            rows.into_iter()
-                .map(peer_message_from_row)
-                .collect::<Result<Vec<_>>>()?
-        };
-
-        if messages.is_empty() {
-            anyhow::bail!("Committed peer send operation has no recipient rows");
-        }
-        tx.commit()
-            .await
-            .context("Failed to commit atomic peer send")?;
-        Ok(CommittedPeerSend {
-            messages,
-            newly_committed,
-        })
+        )
+        .bind(operation_id)
+        .fetch_all(&mut **tx)
+        .await
+        .context("Failed to load committed peer send recipients")?;
+        rows.into_iter()
+            .map(peer_message_from_row)
+            .collect::<Result<Vec<_>>>()
     }
 
     /// Lease messages for `to` that have not been durably rendered by the UI.
@@ -910,65 +938,46 @@ impl Storage {
                     receipt.consumer
                 );
             }
-            let result = match consumer {
-                PeerDeliveryConsumer::Ui => {
-                    sqlx::query(
-                        r#"
+            let (update, check) = match consumer {
+                PeerDeliveryConsumer::Ui => (
+                    r#"
                     UPDATE agent_messages
                     SET delivered_ui_at_ms = ?, ui_lease_token = NULL,
                         ui_lease_expires_at_ms = NULL
                     WHERE id = ? AND to_session_id = ?
                       AND delivered_ui_at_ms IS NULL AND ui_lease_token = ?
                     "#,
-                    )
-                    .bind(now)
-                    .bind(receipt.message_id)
-                    .bind(to.as_i64())
-                    .bind(&receipt.lease_token)
-                    .execute(&mut **tx)
-                    .await?
-                }
-                PeerDeliveryConsumer::Agent => {
-                    sqlx::query(
-                        r#"
+                    "SELECT delivered_ui_at_ms IS NOT NULL FROM agent_messages \
+                     WHERE id = ? AND to_session_id = ?",
+                ),
+                PeerDeliveryConsumer::Agent => (
+                    r#"
                     UPDATE agent_messages
                     SET delivered_agent_at_ms = ?, agent_lease_token = NULL,
                         agent_lease_expires_at_ms = NULL
                     WHERE id = ? AND to_session_id = ?
                       AND delivered_agent_at_ms IS NULL AND agent_lease_token = ?
                     "#,
-                    )
-                    .bind(now)
-                    .bind(receipt.message_id)
-                    .bind(to.as_i64())
-                    .bind(&receipt.lease_token)
-                    .execute(&mut **tx)
-                    .await?
-                }
+                    "SELECT delivered_agent_at_ms IS NOT NULL FROM agent_messages \
+                     WHERE id = ? AND to_session_id = ?",
+                ),
             };
+            let result = sqlx::query(update)
+                .bind(now)
+                .bind(receipt.message_id)
+                .bind(to.as_i64())
+                .bind(&receipt.lease_token)
+                .execute(&mut **tx)
+                .await?;
             if result.rows_affected() == 1 {
                 continue;
             }
-            let acknowledged: i64 = match consumer {
-                PeerDeliveryConsumer::Ui => sqlx::query_scalar(
-                    "SELECT delivered_ui_at_ms IS NOT NULL FROM agent_messages \
-                     WHERE id = ? AND to_session_id = ?",
-                )
+            let acknowledged: i64 = sqlx::query_scalar(check)
                 .bind(receipt.message_id)
                 .bind(to.as_i64())
                 .fetch_optional(&mut **tx)
                 .await?
-                .unwrap_or_default(),
-                PeerDeliveryConsumer::Agent => sqlx::query_scalar(
-                    "SELECT delivered_agent_at_ms IS NOT NULL FROM agent_messages \
-                     WHERE id = ? AND to_session_id = ?",
-                )
-                .bind(receipt.message_id)
-                .bind(to.as_i64())
-                .fetch_optional(&mut **tx)
-                .await?
-                .unwrap_or_default(),
-            };
+                .unwrap_or_default();
             if acknowledged == 0 {
                 anyhow::bail!(
                     "Peer message {} is no longer leased by this {consumer:?} consumer",
@@ -1171,22 +1180,7 @@ impl Storage {
         // Zero rows: either the reverse pair blocked the insert or our own
         // pair already exists. The follow-up read only picks the message text,
         // so its race window is benign.
-        let reverse_pending: bool = sqlx::query_scalar(
-            r#"
-            SELECT EXISTS (
-              SELECT 1 FROM peer_wake_subscriptions
-              WHERE requester_session_id = ?
-                AND target_session_id = ?
-                AND fired_at_ms IS NULL
-            )
-            "#,
-        )
-        .bind(target.as_i64())
-        .bind(requester.as_i64())
-        .fetch_one(&self.pool)
-        .await
-        .context("Failed to check reverse wake subscription")?;
-        if reverse_pending {
+        if Self::reverse_wake_pending(&self.pool, requester, target).await? {
             return Ok(WakeSubscriptionRegistration {
                 outcome: WakeSubscriptionOutcome::ReversePending,
                 subscription_id: None,
@@ -1208,6 +1202,27 @@ impl Storage {
             outcome: WakeSubscriptionOutcome::AlreadyPending,
             subscription_id: Some(subscription_id),
         })
+    }
+    async fn reverse_wake_pending<'e>(
+        executor: impl sqlx::Executor<'e, Database = Sqlite>,
+        requester: SessionId,
+        target: SessionId,
+    ) -> Result<bool> {
+        sqlx::query_scalar(
+            r#"
+            SELECT EXISTS (
+              SELECT 1 FROM peer_wake_subscriptions
+              WHERE requester_session_id = ?
+                AND target_session_id = ?
+                AND fired_at_ms IS NULL
+            )
+            "#,
+        )
+        .bind(target.as_i64())
+        .bind(requester.as_i64())
+        .fetch_one(executor)
+        .await
+        .context("Failed to check reverse wake subscription")
     }
 
     /// Return a previously committed wake outcome before the caller evaluates
@@ -1307,231 +1322,21 @@ impl Storage {
             .await
             .context("Failed to begin atomic peer wake registration")?;
 
-        // Reserve the tool-call identity first so concurrent retries serialize
-        // before inspecting or changing the pending subscription graph.
-        let created_operation_id: Option<i64> = sqlx::query_scalar(
-            r#"
-            INSERT INTO peer_wake_operations (
-              project_id, requester_session_id, idempotency_key,
-              target_session_id, note, hop_count, created_at_ms
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(requester_session_id, idempotency_key) DO NOTHING
-            RETURNING id
-            "#,
+        let Some(operation_id) =
+            Self::reserve_wake(&mut tx, &operation, project_id, &note, now).await?
+        else {
+            return Self::replay_wake(tx, &operation, project_id, &note, fyi_body.as_deref()).await;
+        };
+        let registration = Self::register_wake(&mut tx, &operation, project_id, &note, now).await?;
+        let fyi_message = Self::insert_wake_fyi(
+            &mut tx,
+            &operation,
+            project_id,
+            &registration,
+            fyi_body.as_deref(),
+            now,
         )
-        .bind(project_id)
-        .bind(operation.requester.as_i64())
-        .bind(operation.idempotency_key)
-        .bind(operation.target.as_i64())
-        .bind(note.as_ref())
-        .bind(operation.hop_count)
-        .bind(now)
-        .fetch_optional(&mut *tx)
-        .await
-        .with_context(|| {
-            format!(
-                "Failed to reserve wake operation {} -> {}",
-                operation.requester, operation.target
-            )
-        })?;
-
-        let Some(operation_id) = created_operation_id else {
-            let existing: StoredPeerWakeOperation = sqlx::query_as(
-                r#"
-                    SELECT project_id, target_session_id, note, outcome,
-                           subscription_id, fyi_message_id
-                    FROM peer_wake_operations
-                    WHERE requester_session_id = ? AND idempotency_key = ?
-                    "#,
-            )
-            .bind(operation.requester.as_i64())
-            .bind(operation.idempotency_key)
-            .fetch_one(&mut *tx)
-            .await
-            .context("Committed peer wake operation disappeared during replay")?;
-            let (
-                stored_project_id,
-                target_session_id,
-                stored_note,
-                outcome,
-                subscription_id,
-                fyi_message_id,
-            ) = existing;
-            if stored_project_id != project_id
-                || target_session_id != operation.target.as_i64()
-                || stored_note != note.as_ref()
-            {
-                anyhow::bail!("Peer wake idempotency key was reused with different arguments");
-            }
-            let outcome = WakeSubscriptionOutcome::from_operation_db_str(&outcome)?;
-            let fyi_message = if let Some(message_id) = fyi_message_id {
-                let row = sqlx::query(
-                    r#"
-                    SELECT id, from_session_id, to_session_id, kind, body,
-                           hop_count, created_at_ms, wake_subscription_id
-                    FROM agent_messages
-                    WHERE id = ?
-                    "#,
-                )
-                .bind(message_id)
-                .fetch_one(&mut *tx)
-                .await
-                .context("Committed peer wake FYI disappeared during replay")?;
-                Some(peer_message_from_row(row)?)
-            } else {
-                None
-            };
-            if outcome == WakeSubscriptionOutcome::Created {
-                match (fyi_body.as_ref(), fyi_message.as_ref()) {
-                    (Some(expected), Some(message)) if message.body == expected.as_ref() => {}
-                    (None, None) => {}
-                    _ => anyhow::bail!("Committed peer wake operation has an inconsistent FYI"),
-                }
-            } else if fyi_message.is_some() {
-                anyhow::bail!("A non-created peer wake operation unexpectedly has an FYI");
-            }
-            tx.commit()
-                .await
-                .context("Failed to finish peer wake replay")?;
-            return Ok(CommittedPeerWake {
-                registration: WakeSubscriptionRegistration {
-                    outcome,
-                    subscription_id,
-                },
-                fyi_message,
-                newly_committed: false,
-            });
-        };
-
-        let created_subscription_id: Option<i64> = sqlx::query_scalar(
-            r#"
-            INSERT INTO peer_wake_subscriptions (
-              project_id, requester_session_id, target_session_id, note,
-              hop_count, created_at_ms
-            )
-            SELECT ?, ?, ?, ?, ?, ?
-            WHERE NOT EXISTS (
-              SELECT 1 FROM peer_wake_subscriptions
-              WHERE requester_session_id = ?
-                AND target_session_id = ?
-                AND fired_at_ms IS NULL
-            )
-            ON CONFLICT DO NOTHING
-            RETURNING id
-            "#,
-        )
-        .bind(project_id)
-        .bind(operation.requester.as_i64())
-        .bind(operation.target.as_i64())
-        .bind(note.as_ref())
-        .bind(operation.hop_count)
-        .bind(now)
-        .bind(operation.target.as_i64())
-        .bind(operation.requester.as_i64())
-        .fetch_optional(&mut *tx)
-        .await
-        .with_context(|| {
-            format!(
-                "Failed to register atomic wake {} -> {}",
-                operation.requester, operation.target
-            )
-        })?;
-
-        let registration = if let Some(subscription_id) = created_subscription_id {
-            // This requester can park on only one blocker. The new subscription
-            // is durable before older waits are terminally claimed, so a refused
-            // registration never discards a valid existing wait.
-            storage_op!(
-                &mut tx,
-                "supersede requester wake subscriptions",
-                sqlx::query(
-                    "UPDATE peer_wake_subscriptions SET fired_at_ms = ? \
-                     WHERE requester_session_id = ? AND id != ? AND fired_at_ms IS NULL",
-                )
-                .bind(now)
-                .bind(operation.requester.as_i64())
-                .bind(subscription_id),
-            )?;
-            WakeSubscriptionRegistration {
-                outcome: WakeSubscriptionOutcome::Created,
-                subscription_id: Some(subscription_id),
-            }
-        } else {
-            let reverse_pending: bool = sqlx::query_scalar(
-                r#"
-                SELECT EXISTS (
-                  SELECT 1 FROM peer_wake_subscriptions
-                  WHERE requester_session_id = ?
-                    AND target_session_id = ?
-                    AND fired_at_ms IS NULL
-                )
-                "#,
-            )
-            .bind(operation.target.as_i64())
-            .bind(operation.requester.as_i64())
-            .fetch_one(&mut *tx)
-            .await
-            .context("Failed to check reverse wake subscription")?;
-            if reverse_pending {
-                WakeSubscriptionRegistration {
-                    outcome: WakeSubscriptionOutcome::ReversePending,
-                    subscription_id: None,
-                }
-            } else {
-                let subscription_id = sqlx::query_scalar(
-                    r#"
-                    SELECT id FROM peer_wake_subscriptions
-                    WHERE requester_session_id = ? AND target_session_id = ?
-                      AND fired_at_ms IS NULL
-                    "#,
-                )
-                .bind(operation.requester.as_i64())
-                .bind(operation.target.as_i64())
-                .fetch_one(&mut *tx)
-                .await
-                .context("Pending wake subscription disappeared during atomic registration")?;
-                WakeSubscriptionRegistration {
-                    outcome: WakeSubscriptionOutcome::AlreadyPending,
-                    subscription_id: Some(subscription_id),
-                }
-            }
-        };
-
-        let fyi_message = if registration.outcome == WakeSubscriptionOutcome::Created {
-            if let (Some(subscription_id), Some(fyi_body)) =
-                (registration.subscription_id, fyi_body.as_ref())
-            {
-                let row = sqlx::query(
-                    r#"
-                    INSERT INTO agent_messages (
-                      project_id, from_session_id, to_session_id, kind, body,
-                      hop_count, created_at_ms, wake_subscription_id
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    RETURNING id, from_session_id, to_session_id, kind, body,
-                              hop_count, created_at_ms, wake_subscription_id
-                    "#,
-                )
-                .bind(project_id)
-                .bind(operation.requester.as_i64())
-                .bind(operation.target.as_i64())
-                .bind(PeerMessageKind::WakeRequest.as_db_str())
-                .bind(fyi_body.as_ref())
-                .bind(operation.hop_count)
-                .bind(now)
-                .bind(subscription_id)
-                .fetch_one(&mut *tx)
-                .await
-                .context("Failed to insert atomic wake-request FYI")?;
-                Some(peer_message_from_row(row)?)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
+        .await?;
         storage_op!(
             &mut tx,
             "finalize atomic peer wake operation",
@@ -1556,6 +1361,260 @@ impl Storage {
             fyi_message,
             newly_committed: true,
         })
+    }
+    async fn reserve_wake(
+        tx: &mut Transaction<'_, Sqlite>,
+        operation: &PeerWakeOperation<'_>,
+        project_id: i64,
+        note: &str,
+        now: i64,
+    ) -> Result<Option<i64>> {
+        // Reserve the tool-call identity first so concurrent retries serialize
+        // before inspecting or changing the pending subscription graph.
+        let created_operation_id: Option<i64> = sqlx::query_scalar(
+            r#"
+            INSERT INTO peer_wake_operations (
+              project_id, requester_session_id, idempotency_key,
+              target_session_id, note, hop_count, created_at_ms
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(requester_session_id, idempotency_key) DO NOTHING
+            RETURNING id
+            "#,
+        )
+        .bind(project_id)
+        .bind(operation.requester.as_i64())
+        .bind(operation.idempotency_key)
+        .bind(operation.target.as_i64())
+        .bind(note)
+        .bind(operation.hop_count)
+        .bind(now)
+        .fetch_optional(&mut **tx)
+        .await
+        .with_context(|| {
+            format!(
+                "Failed to reserve wake operation {} -> {}",
+                operation.requester, operation.target
+            )
+        })?;
+
+        Ok(created_operation_id)
+    }
+    async fn replay_wake(
+        mut tx: Transaction<'_, Sqlite>,
+        operation: &PeerWakeOperation<'_>,
+        project_id: i64,
+        note: &str,
+        fyi_body: Option<&str>,
+    ) -> Result<CommittedPeerWake> {
+        let existing: StoredPeerWakeOperation = sqlx::query_as(
+            r#"
+                    SELECT project_id, target_session_id, note, outcome,
+                           subscription_id, fyi_message_id
+                    FROM peer_wake_operations
+                    WHERE requester_session_id = ? AND idempotency_key = ?
+                    "#,
+        )
+        .bind(operation.requester.as_i64())
+        .bind(operation.idempotency_key)
+        .fetch_one(&mut *tx)
+        .await
+        .context("Committed peer wake operation disappeared during replay")?;
+        let (
+            stored_project_id,
+            target_session_id,
+            stored_note,
+            outcome,
+            subscription_id,
+            fyi_message_id,
+        ) = existing;
+        if stored_project_id != project_id
+            || target_session_id != operation.target.as_i64()
+            || stored_note != note
+        {
+            anyhow::bail!("Peer wake idempotency key was reused with different arguments");
+        }
+        let outcome = WakeSubscriptionOutcome::from_operation_db_str(&outcome)?;
+        let fyi_message = if let Some(message_id) = fyi_message_id {
+            let row = sqlx::query(
+                r#"
+                    SELECT id, from_session_id, to_session_id, kind, body,
+                           hop_count, created_at_ms, wake_subscription_id
+                    FROM agent_messages
+                    WHERE id = ?
+                    "#,
+            )
+            .bind(message_id)
+            .fetch_one(&mut *tx)
+            .await
+            .context("Committed peer wake FYI disappeared during replay")?;
+            Some(peer_message_from_row(row)?)
+        } else {
+            None
+        };
+        if outcome == WakeSubscriptionOutcome::Created {
+            match (fyi_body, fyi_message.as_ref()) {
+                (Some(expected), Some(message)) if message.body == expected => {}
+                (None, None) => {}
+                _ => anyhow::bail!("Committed peer wake operation has an inconsistent FYI"),
+            }
+        } else if fyi_message.is_some() {
+            anyhow::bail!("A non-created peer wake operation unexpectedly has an FYI");
+        }
+        tx.commit()
+            .await
+            .context("Failed to finish peer wake replay")?;
+        Ok(CommittedPeerWake {
+            registration: WakeSubscriptionRegistration {
+                outcome,
+                subscription_id,
+            },
+            fyi_message,
+            newly_committed: false,
+        })
+    }
+    async fn register_wake(
+        tx: &mut Transaction<'_, Sqlite>,
+        operation: &PeerWakeOperation<'_>,
+        project_id: i64,
+        note: &str,
+        now: i64,
+    ) -> Result<WakeSubscriptionRegistration> {
+        let created_subscription_id =
+            Self::insert_subscription(tx, operation, project_id, note, now).await?;
+        let registration = if let Some(subscription_id) = created_subscription_id {
+            // This requester can park on only one blocker. The new subscription
+            // is durable before older waits are terminally claimed, so a refused
+            // registration never discards a valid existing wait.
+            storage_op!(
+                tx,
+                "supersede requester wake subscriptions",
+                sqlx::query(
+                    "UPDATE peer_wake_subscriptions SET fired_at_ms = ? \
+                     WHERE requester_session_id = ? AND id != ? AND fired_at_ms IS NULL",
+                )
+                .bind(now)
+                .bind(operation.requester.as_i64())
+                .bind(subscription_id),
+            )?;
+            WakeSubscriptionRegistration {
+                outcome: WakeSubscriptionOutcome::Created,
+                subscription_id: Some(subscription_id),
+            }
+        } else if Self::reverse_wake_pending(&mut **tx, operation.requester, operation.target)
+            .await?
+        {
+            WakeSubscriptionRegistration {
+                outcome: WakeSubscriptionOutcome::ReversePending,
+                subscription_id: None,
+            }
+        } else {
+            let subscription_id = sqlx::query_scalar(
+                r#"
+                    SELECT id FROM peer_wake_subscriptions
+                    WHERE requester_session_id = ? AND target_session_id = ?
+                      AND fired_at_ms IS NULL
+                    "#,
+            )
+            .bind(operation.requester.as_i64())
+            .bind(operation.target.as_i64())
+            .fetch_one(&mut **tx)
+            .await
+            .context("Pending wake subscription disappeared during atomic registration")?;
+            WakeSubscriptionRegistration {
+                outcome: WakeSubscriptionOutcome::AlreadyPending,
+                subscription_id: Some(subscription_id),
+            }
+        };
+
+        Ok(registration)
+    }
+    async fn insert_subscription(
+        tx: &mut Transaction<'_, Sqlite>,
+        operation: &PeerWakeOperation<'_>,
+        project_id: i64,
+        note: &str,
+        now: i64,
+    ) -> Result<Option<i64>> {
+        let created_subscription_id: Option<i64> = sqlx::query_scalar(
+            r#"
+            INSERT INTO peer_wake_subscriptions (
+              project_id, requester_session_id, target_session_id, note,
+              hop_count, created_at_ms
+            )
+            SELECT ?, ?, ?, ?, ?, ?
+            WHERE NOT EXISTS (
+              SELECT 1 FROM peer_wake_subscriptions
+              WHERE requester_session_id = ?
+                AND target_session_id = ?
+                AND fired_at_ms IS NULL
+            )
+            ON CONFLICT DO NOTHING
+            RETURNING id
+            "#,
+        )
+        .bind(project_id)
+        .bind(operation.requester.as_i64())
+        .bind(operation.target.as_i64())
+        .bind(note)
+        .bind(operation.hop_count)
+        .bind(now)
+        .bind(operation.target.as_i64())
+        .bind(operation.requester.as_i64())
+        .fetch_optional(&mut **tx)
+        .await
+        .with_context(|| {
+            format!(
+                "Failed to register atomic wake {} -> {}",
+                operation.requester, operation.target
+            )
+        })?;
+
+        Ok(created_subscription_id)
+    }
+    async fn insert_wake_fyi(
+        tx: &mut Transaction<'_, Sqlite>,
+        operation: &PeerWakeOperation<'_>,
+        project_id: i64,
+        registration: &WakeSubscriptionRegistration,
+        fyi_body: Option<&str>,
+        now: i64,
+    ) -> Result<Option<PeerMessage>> {
+        let fyi_message = if registration.outcome == WakeSubscriptionOutcome::Created {
+            if let (Some(subscription_id), Some(fyi_body)) =
+                (registration.subscription_id, fyi_body)
+            {
+                let row = sqlx::query(
+                    r#"
+                    INSERT INTO agent_messages (
+                      project_id, from_session_id, to_session_id, kind, body,
+                      hop_count, created_at_ms, wake_subscription_id
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    RETURNING id, from_session_id, to_session_id, kind, body,
+                              hop_count, created_at_ms, wake_subscription_id
+                    "#,
+                )
+                .bind(project_id)
+                .bind(operation.requester.as_i64())
+                .bind(operation.target.as_i64())
+                .bind(PeerMessageKind::WakeRequest.as_db_str())
+                .bind(fyi_body)
+                .bind(operation.hop_count)
+                .bind(now)
+                .bind(subscription_id)
+                .fetch_one(&mut **tx)
+                .await
+                .context("Failed to insert atomic wake-request FYI")?;
+                Some(peer_message_from_row(row)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        Ok(fyi_message)
     }
 
     /// Terminally cancel every unfired wake requested by `requester`, without

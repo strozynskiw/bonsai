@@ -154,6 +154,13 @@ impl Storage {
         .fetch_one(&self.pool)
         .await
         .context("Background wake registration disappeared during replay")?;
+        Self::validate_background_wake(registration, stored, created)
+    }
+    fn validate_background_wake(
+        registration: BackgroundWakeRegistration<'_>,
+        stored: StoredBackgroundWakeRegistration,
+        created: Option<i64>,
+    ) -> Result<RegisteredBackgroundWake> {
         let (
             id,
             requester_generation,

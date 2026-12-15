@@ -21,23 +21,7 @@ impl Storage {
         transcript: &[TranscriptItem],
         now: i64,
     ) -> Result<()> {
-        storage_op!(
-            tx,
-            "delete transcript messages",
-            sqlx::query("DELETE FROM messages WHERE session_id = ?").bind(session_id.as_i64()),
-        )?;
-        storage_op!(
-            tx,
-            "delete transcript blocks",
-            sqlx::query("DELETE FROM transcript_blocks WHERE session_id = ?")
-                .bind(session_id.as_i64()),
-        )?;
-        storage_op!(
-            tx,
-            "delete transcript tool calls",
-            sqlx::query("DELETE FROM tool_calls WHERE session_id = ?").bind(session_id.as_i64()),
-        )?;
-
+        Self::clear_transcript_rows(tx, session_id).await?;
         let mut message_seq = 0_i64;
         let mut tool_seq = 0_i64;
         for (seq, item) in transcript.iter().enumerate() {
@@ -98,6 +82,29 @@ impl Storage {
         )?;
         Ok(())
     }
+    async fn clear_transcript_rows(
+        tx: &mut Transaction<'_, Sqlite>,
+        session_id: SessionId,
+    ) -> Result<()> {
+        storage_op!(
+            tx,
+            "delete transcript messages",
+            sqlx::query("DELETE FROM messages WHERE session_id = ?").bind(session_id.as_i64()),
+        )?;
+        storage_op!(
+            tx,
+            "delete transcript blocks",
+            sqlx::query("DELETE FROM transcript_blocks WHERE session_id = ?")
+                .bind(session_id.as_i64()),
+        )?;
+        storage_op!(
+            tx,
+            "delete transcript tool calls",
+            sqlx::query("DELETE FROM tool_calls WHERE session_id = ?").bind(session_id.as_i64()),
+        )?;
+
+        Ok(())
+    }
     /// The newest completion report persisted for `session_id`, if any run has
     /// finished in it. Queries the single block directly instead of loading
     /// the whole transcript — `/bug` bundles want just this summary. A row
@@ -156,11 +163,94 @@ impl Storage {
         .await
         .with_context(|| format!("Failed to load transcript for session {session_id}"))?;
 
+        let tool_results = Self::latest_tool_results(&rows)?;
+        let mut items = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Some(item) = Self::decode_block(row, &tools, &tool_results)? {
+                items.push(item);
+            }
+        }
+        self.restore_followup_delivery(session_id, &mut items)
+            .await?;
+        reconcile_completed_tools(&mut items);
+        Ok(items)
+    }
+    fn decode_block(
+        row: sqlx::sqlite::SqliteRow,
+        tools: &HashMap<String, ToolCallRecord>,
+        tool_results: &TranscriptToolResults,
+    ) -> Result<Option<TranscriptItem>> {
+        let kind: String = row.try_get("kind")?;
+        let title: String = row.try_get("title")?;
+        let body: String = row.try_get("body")?;
+        let metadata_json: String = row.try_get("metadata_json")?;
+        if is_suppressed_transcript_block(&kind, &body) {
+            return Ok(None);
+        }
+        Ok(Some(match kind.as_str() {
+            "user" => decode_user_message(body, &metadata_json),
+            "user_image" => TranscriptItem::UserImageMessage {
+                text: body,
+                images: serde_json::from_str(&metadata_json).context("Invalid image references")?,
+            },
+            "followup" => {
+                let mut value: Value =
+                    serde_json::from_str(&metadata_json).context("Invalid follow-up metadata")?;
+                value["text"] = body.into();
+                TranscriptItem::FollowUpMessage(
+                    serde_json::from_value(value).context("Invalid follow-up record")?,
+                )
+            }
+            "assistant" => TranscriptItem::AssistantMessage { text: body },
+            "thinking" => TranscriptItem::ReasoningSummary { text: body },
+
+            "compaction_status" => TranscriptItem::CommandOutput {
+                kind: CommandOutputKind::CompactionStatus,
+                text: body,
+            },
+            "command_error" => TranscriptItem::CommandOutput {
+                kind: CommandOutputKind::Error,
+                text: body,
+            },
+            "completion_report" => serde_json::from_str(&metadata_json)
+                .map(|report| TranscriptItem::CompletionReport(Box::new(report)))
+                .unwrap_or_else(|_| TranscriptItem::CommandOutput {
+                    kind: CommandOutputKind::Status,
+                    text: body,
+                }),
+            "error" => TranscriptItem::Error {
+                error: crate::protocol::TranscriptError {
+                    title,
+                    detail: body,
+                },
+            },
+            "edit" => TranscriptItem::Edit { text: body },
+            "todo" => TranscriptItem::TodoUpdate { text: body },
+            "worklog" => TranscriptItem::WorkLog { text: body },
+            "peer_message" => decode_peer_message(body, &metadata_json),
+            "tool" => load_tool_block(&metadata_json, tools, tool_results).unwrap_or_else(|| {
+                TranscriptItem::CommandOutput {
+                    kind: CommandOutputKind::Status,
+                    text: titled_body(title, body),
+                }
+            }),
+            "execution_group" => load_execution_group_block(&metadata_json, tools, tool_results)
+                .unwrap_or_else(|| TranscriptItem::CommandOutput {
+                    kind: CommandOutputKind::Status,
+                    text: titled_body(title, body),
+                }),
+            _ => TranscriptItem::CommandOutput {
+                kind: CommandOutputKind::Status,
+                text: body,
+            },
+        }))
+    }
+    fn latest_tool_results(rows: &[sqlx::sqlite::SqliteRow]) -> Result<TranscriptToolResults> {
         // The tool row uses the last appearance of each call ID. Resolve typed
         // metadata with the same order, including absent/malformed payloads:
         // an older structured result must not survive a newer legacy result.
         let mut tool_results = HashMap::new();
-        for row in &rows {
+        for row in rows {
             let kind: String = row.try_get("kind")?;
             let metadata_json: String = row.try_get("metadata_json")?;
             let Ok(metadata) = serde_json::from_str::<Value>(&metadata_json) else {
@@ -200,120 +290,7 @@ impl Storage {
                 _ => {}
             }
         }
-        let mut items = Vec::with_capacity(rows.len());
-        for row in rows {
-            let kind: String = row.try_get("kind")?;
-            let title: String = row.try_get("title")?;
-            let body: String = row.try_get("body")?;
-            let metadata_json: String = row.try_get("metadata_json")?;
-            if is_suppressed_transcript_block(&kind, &body) {
-                continue;
-            }
-            items.push(match kind.as_str() {
-                "user" => {
-                    // Older clients can still display the ordinary user block.
-                    // Bad optional navigation data must not hide a conversation.
-                    #[derive(serde::Deserialize)]
-                    struct Review {
-                        run_id: String,
-                        comments: Vec<crate::protocol::SentReview>,
-                    }
-                    match serde_json::from_str::<Review>(&metadata_json) {
-                        Ok(Review { run_id, comments }) if !comments.is_empty() => {
-                            TranscriptItem::ReviewMessage {
-                                text: body,
-                                run_id,
-                                comments,
-                            }
-                        }
-                        _ => TranscriptItem::UserMessage { text: body },
-                    }
-                }
-                "user_image" => TranscriptItem::UserImageMessage {
-                    text: body,
-                    images: serde_json::from_str(&metadata_json)
-                        .context("Invalid image references")?,
-                },
-                "followup" => {
-                    let mut value: Value = serde_json::from_str(&metadata_json)
-                        .context("Invalid follow-up metadata")?;
-                    value["text"] = body.into();
-                    TranscriptItem::FollowUpMessage(
-                        serde_json::from_value(value).context("Invalid follow-up record")?,
-                    )
-                }
-                "assistant" => TranscriptItem::AssistantMessage { text: body },
-                "thinking" => TranscriptItem::ReasoningSummary { text: body },
-                "status" => TranscriptItem::CommandOutput {
-                    kind: CommandOutputKind::Status,
-                    text: body,
-                },
-                "compaction_status" => TranscriptItem::CommandOutput {
-                    kind: CommandOutputKind::CompactionStatus,
-                    text: body,
-                },
-                "command_error" => TranscriptItem::CommandOutput {
-                    kind: CommandOutputKind::Error,
-                    text: body,
-                },
-                "completion_report" => serde_json::from_str(&metadata_json)
-                    .map(|report| TranscriptItem::CompletionReport(Box::new(report)))
-                    .unwrap_or_else(|_| TranscriptItem::CommandOutput {
-                        kind: CommandOutputKind::Status,
-                        text: body,
-                    }),
-                "error" => TranscriptItem::Error {
-                    error: crate::protocol::TranscriptError {
-                        title,
-                        detail: body,
-                    },
-                },
-                "edit" => TranscriptItem::Edit { text: body },
-                "todo" => TranscriptItem::TodoUpdate { text: body },
-                "worklog" => TranscriptItem::WorkLog { text: body },
-                "peer_message" => {
-                    let metadata: Value =
-                        serde_json::from_str(&metadata_json).unwrap_or(Value::Null);
-                    TranscriptItem::PeerMessage {
-                        source_message_id: metadata
-                            .get("source_message_id")
-                            .and_then(Value::as_i64),
-                        session_id: metadata
-                            .get("session_id")
-                            .and_then(Value::as_i64)
-                            .unwrap_or_default(),
-                        outgoing: metadata
-                            .get("outgoing")
-                            .and_then(Value::as_bool)
-                            .unwrap_or_default(),
-                        text: body,
-                    }
-                }
-                "tool" => {
-                    load_tool_block(&metadata_json, &tools, &tool_results).unwrap_or_else(|| {
-                        TranscriptItem::CommandOutput {
-                            kind: CommandOutputKind::Status,
-                            text: titled_body(title, body),
-                        }
-                    })
-                }
-                "execution_group" => {
-                    load_execution_group_block(&metadata_json, &tools, &tool_results)
-                        .unwrap_or_else(|| TranscriptItem::CommandOutput {
-                            kind: CommandOutputKind::Status,
-                            text: titled_body(title, body),
-                        })
-                }
-                _ => TranscriptItem::CommandOutput {
-                    kind: CommandOutputKind::Status,
-                    text: body,
-                },
-            });
-        }
-        self.restore_followup_delivery(session_id, &mut items)
-            .await?;
-        reconcile_completed_tools(&mut items);
-        Ok(items)
+        Ok(tool_results)
     }
 
     pub(super) async fn load_message_history(
@@ -481,10 +458,43 @@ fn is_suppressed_transcript_item(item: &TranscriptItem) -> bool {
     }
 }
 
+type TranscriptToolResults = HashMap<String, Option<Box<crate::protocol::ToolResult>>>;
+fn decode_user_message(body: String, metadata_json: &str) -> TranscriptItem {
+    // Older clients can still display the ordinary user block.
+    // Bad optional navigation data must not hide a conversation.
+    #[derive(serde::Deserialize)]
+    struct Review {
+        run_id: String,
+        comments: Vec<crate::protocol::SentReview>,
+    }
+    match serde_json::from_str::<Review>(metadata_json) {
+        Ok(Review { run_id, comments }) if !comments.is_empty() => TranscriptItem::ReviewMessage {
+            text: body,
+            run_id,
+            comments,
+        },
+        _ => TranscriptItem::UserMessage { text: body },
+    }
+}
+fn decode_peer_message(body: String, metadata_json: &str) -> TranscriptItem {
+    let metadata: Value = serde_json::from_str(metadata_json).unwrap_or(Value::Null);
+    TranscriptItem::PeerMessage {
+        source_message_id: metadata.get("source_message_id").and_then(Value::as_i64),
+        session_id: metadata
+            .get("session_id")
+            .and_then(Value::as_i64)
+            .unwrap_or_default(),
+        outgoing: metadata
+            .get("outgoing")
+            .and_then(Value::as_bool)
+            .unwrap_or_default(),
+        text: body,
+    }
+}
 fn load_tool_block(
     metadata_json: &str,
     tools: &HashMap<String, ToolCallRecord>,
-    tool_results: &HashMap<String, Option<Box<crate::protocol::ToolResult>>>,
+    tool_results: &TranscriptToolResults,
 ) -> Option<TranscriptItem> {
     let metadata = serde_json::from_str::<Value>(metadata_json).ok()?;
     let id = metadata.get("id")?.as_str()?;
@@ -499,7 +509,7 @@ fn load_tool_block(
 fn load_execution_group_block(
     metadata_json: &str,
     tools: &HashMap<String, ToolCallRecord>,
-    tool_results: &HashMap<String, Option<Box<crate::protocol::ToolResult>>>,
+    tool_results: &TranscriptToolResults,
 ) -> Option<TranscriptItem> {
     let metadata = serde_json::from_str::<Value>(metadata_json).ok()?;
     let group_id = metadata.get("id")?.as_u64()?;
@@ -679,22 +689,8 @@ fn transcript_block_record(item: &TranscriptItem) -> Result<TranscriptBlockRecor
             Ok(block("thinking", "", text, Some("thinking")))
         }
         TranscriptItem::ToolActivity(activity) => {
-            let mut metadata = json!({
-                "id": activity.id,
-                "status": activity.status.as_db_str(),
-                "tool_result": activity.tool_result,
-            });
-            if let Some(review) = self_review_tool_metadata(activity) {
-                metadata["self_review"] = review;
-            }
-            Ok(TranscriptBlockRecord {
-                kind: "tool",
-                title: activity.name.clone(),
-                body: activity.result.clone().unwrap_or_default(),
-                metadata_json: metadata.to_string(),
-                message_role: None,
-            })
-        }
+            Ok(tool_activity_block(activity))
+         }
         TranscriptItem::CommandOutput { kind, text } => Ok(TranscriptBlockRecord {
             kind: kind.as_db_str(),
             title: String::new(),
@@ -724,26 +720,50 @@ fn transcript_block_record(item: &TranscriptItem) -> Result<TranscriptBlockRecor
         // `messages` row and can't resurface as an assistant response in
         // the message-history fallback on resume.
         TranscriptItem::WorkLog { text } => Ok(block("worklog", "", text, None)),
-        // Peer chat also writes no `messages` row: the exchange already reaches
-        // model context through the injection path, so a history row would
-        // double it on resume.
         TranscriptItem::PeerMessage {
             source_message_id,
             session_id,
             outgoing,
             text,
-        } => Ok(TranscriptBlockRecord {
-            kind: "peer_message",
-            title: String::new(),
-            body: text.clone(),
-            metadata_json: json!({
-                "source_message_id": source_message_id,
-                "session_id": session_id,
-                "outgoing": outgoing
-            })
-            .to_string(),
-            message_role: None,
-        }),
+        } => Ok(peer_message_block(*source_message_id,*session_id,*outgoing,text)),}
+}
+// Peer chat also writes no `messages` row: the exchange already reaches
+// model context through the injection path, so a history row would
+// double it on resume.
+fn peer_message_block(
+    source_message_id: Option<i64>,
+    session_id: i64,
+    outgoing: bool,
+    text: &str,
+) -> TranscriptBlockRecord {
+    TranscriptBlockRecord {
+        kind: "peer_message",
+        title: String::new(),
+        body: text.to_owned(),
+        metadata_json: json!({
+            "source_message_id": source_message_id,
+            "session_id": session_id,
+            "outgoing": outgoing
+        })
+        .to_string(),
+        message_role: None,
+    }
+}
+fn tool_activity_block(activity: &ToolActivity) -> TranscriptBlockRecord {
+    let mut metadata = json!({
+        "id": activity.id,
+        "status": activity.status.as_db_str(),
+        "tool_result": activity.tool_result,
+    });
+    if let Some(review) = self_review_tool_metadata(activity) {
+        metadata["self_review"] = review;
+    }
+    TranscriptBlockRecord {
+        kind: "tool",
+        title: activity.name.clone(),
+        body: activity.result.clone().unwrap_or_default(),
+        metadata_json: metadata.to_string(),
+        message_role: None,
     }
 }
 

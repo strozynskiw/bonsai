@@ -77,29 +77,38 @@ impl Storage {
                 .bind(&run.shared_job_key),
             )?;
 
-            for (check_seq, check) in run.checks.iter().enumerate() {
-                let binding_json = check
-                    .binding
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()
-                    .context("Failed to serialize verification check binding")?;
-                let delivered_binding_json = check
-                    .delivered_binding
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()
-                    .context("Failed to serialize delivered check binding")?;
-                let attempt_timestamps_json =
-                    serde_json::to_string(&check.attempt_timestamps_ms)
-                        .context("Failed to serialize verification attempt timestamps")?;
-                let failure_signatures_json = serde_json::to_string(&check.failure_signatures)
-                    .context("Failed to serialize verification failure signatures")?;
-                storage_op!(
-                    tx,
-                    "insert verification check",
-                    sqlx::query(
-                        r#"
+            Self::insert_checks(tx, session_id, run_seq, run).await?;
+        }
+        touch_session(tx, session_id, now).await
+    }
+    async fn insert_checks(
+        tx: &mut Transaction<'_, Sqlite>,
+        session_id: SessionId,
+        run_seq: usize,
+        run: &VerificationRunRecord,
+    ) -> Result<()> {
+        for (check_seq, check) in run.checks.iter().enumerate() {
+            let binding_json = check
+                .binding
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .context("Failed to serialize verification check binding")?;
+            let delivered_binding_json = check
+                .delivered_binding
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .context("Failed to serialize delivered check binding")?;
+            let attempt_timestamps_json = serde_json::to_string(&check.attempt_timestamps_ms)
+                .context("Failed to serialize verification attempt timestamps")?;
+            let failure_signatures_json = serde_json::to_string(&check.failure_signatures)
+                .context("Failed to serialize verification failure signatures")?;
+            storage_op!(
+                tx,
+                "insert verification check",
+                sqlx::query(
+                    r#"
                         INSERT INTO verification_checks (
                           session_id, run_seq, seq, name, command, status,
                           tool_call_id, exit_code, completed_at_ms, attempt_count,
@@ -109,33 +118,32 @@ impl Storage {
                         )
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         "#,
-                    )
-                    .bind(session_id.as_i64())
-                    .bind(run_seq as i64)
-                    .bind(check_seq as i64)
-                    .bind(&check.name)
-                    .bind(&check.command)
-                    .bind(check.status.label())
-                    .bind(&check.tool_call_id)
-                    .bind(check.exit_code)
-                    .bind(check.completed_at_ms)
-                    .bind(i64::from(check.attempt_count))
-                    .bind(&check.last_failure_signature)
-                    .bind(binding_json)
-                    .bind(delivered_binding_json)
-                    .bind(attempt_timestamps_json)
-                    .bind(failure_signatures_json)
-                    .bind(
-                        check
-                            .terminal_reason_kind
-                            .as_ref()
-                            .map(VerificationTerminalReason::label)
-                    )
-                    .bind(&check.shared_job_key),
-                )?;
-            }
+                )
+                .bind(session_id.as_i64())
+                .bind(run_seq as i64)
+                .bind(check_seq as i64)
+                .bind(&check.name)
+                .bind(&check.command)
+                .bind(check.status.label())
+                .bind(&check.tool_call_id)
+                .bind(check.exit_code)
+                .bind(check.completed_at_ms)
+                .bind(i64::from(check.attempt_count))
+                .bind(&check.last_failure_signature)
+                .bind(binding_json)
+                .bind(delivered_binding_json)
+                .bind(attempt_timestamps_json)
+                .bind(failure_signatures_json)
+                .bind(
+                    check
+                        .terminal_reason_kind
+                        .as_ref()
+                        .map(VerificationTerminalReason::label)
+                )
+                .bind(&check.shared_job_key),
+            )?;
         }
-        touch_session(tx, session_id, now).await
+        Ok(())
     }
 
     pub(super) async fn load_verification_runs(
@@ -159,70 +167,7 @@ impl Storage {
             let run_seq: i64 = row.try_get("seq")?;
             let kind_label: String = row.try_get("kind")?;
             let status_label: String = row.try_get("status")?;
-            let check_rows = sqlx::query(
-                "SELECT name, command, status, tool_call_id, exit_code, completed_at_ms, \
-                 attempt_count, last_failure_signature, binding_json, delivered_binding_json, \
-                 attempt_timestamps_json, \
-                 failure_signatures_json, terminal_reason_kind, shared_job_key \
-                 FROM verification_checks \
-                 WHERE session_id = ? AND run_seq = ? ORDER BY seq",
-            )
-            .bind(session_id.as_i64())
-            .bind(run_seq)
-            .fetch_all(&self.pool)
-            .await
-            .context("Failed to load verification checks")?;
-            let checks = check_rows
-                .into_iter()
-                .map(|check_row| {
-                    let check_status: String = check_row.try_get("status")?;
-                    let binding_json: Option<String> = check_row.try_get("binding_json")?;
-                    let delivered_binding_json: Option<String> =
-                        check_row.try_get("delivered_binding_json")?;
-                    let terminal_reason_kind: Option<String> =
-                        check_row.try_get("terminal_reason_kind")?;
-                    Ok(VerificationCheckRecord {
-                        name: check_row.try_get("name")?,
-                        command: check_row.try_get("command")?,
-                        status: VerificationCheckStatus::from_label(&check_status).with_context(
-                            || format!("Unknown verification check status {check_status:?}"),
-                        )?,
-                        tool_call_id: check_row.try_get("tool_call_id")?,
-                        exit_code: check_row.try_get("exit_code")?,
-                        completed_at_ms: check_row.try_get("completed_at_ms")?,
-                        attempt_count: u32::try_from(check_row.try_get::<i64, _>("attempt_count")?)
-                            .context("Verification attempt count is out of range")?,
-                        last_failure_signature: check_row.try_get("last_failure_signature")?,
-                        binding: binding_json
-                            .as_deref()
-                            .map(serde_json::from_str)
-                            .transpose()
-                            .context("Failed to parse verification check binding")?,
-                        delivered_binding: delivered_binding_json
-                            .as_deref()
-                            .map(serde_json::from_str)
-                            .transpose()
-                            .context("Failed to parse delivered check binding")?,
-                        attempt_timestamps_ms: serde_json::from_str(
-                            &check_row.try_get::<String, _>("attempt_timestamps_json")?,
-                        )
-                        .context("Failed to parse verification attempt timestamps")?,
-                        failure_signatures: serde_json::from_str(
-                            &check_row.try_get::<String, _>("failure_signatures_json")?,
-                        )
-                        .context("Failed to parse verification failure signatures")?,
-                        terminal_reason_kind: terminal_reason_kind
-                            .as_deref()
-                            .map(|label| {
-                                VerificationTerminalReason::from_label(label).with_context(|| {
-                                    format!("Unknown verification terminal reason {label:?}")
-                                })
-                            })
-                            .transpose()?,
-                        shared_job_key: check_row.try_get("shared_job_key")?,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let checks = self.load_run_checks(session_id, run_seq).await?;
             let changes_json: String = row.try_get("workspace_changes_json")?;
             let reasoning_escalations_json: String = row.try_get("reasoning_escalations_json")?;
             let terminal_reason_kind: Option<String> = row.try_get("terminal_reason_kind")?;
@@ -262,5 +207,75 @@ impl Storage {
             });
         }
         Ok(runs)
+    }
+    async fn load_run_checks(
+        &self,
+        session_id: SessionId,
+        run_seq: i64,
+    ) -> Result<Vec<VerificationCheckRecord>> {
+        let check_rows = sqlx::query(
+            "SELECT name, command, status, tool_call_id, exit_code, completed_at_ms, \
+                 attempt_count, last_failure_signature, binding_json, delivered_binding_json, \
+                 attempt_timestamps_json, \
+                 failure_signatures_json, terminal_reason_kind, shared_job_key \
+                 FROM verification_checks \
+                 WHERE session_id = ? AND run_seq = ? ORDER BY seq",
+        )
+        .bind(session_id.as_i64())
+        .bind(run_seq)
+        .fetch_all(&self.pool)
+        .await
+        .context("Failed to load verification checks")?;
+        check_rows
+            .into_iter()
+            .map(|check_row| {
+                let check_status: String = check_row.try_get("status")?;
+                let binding_json: Option<String> = check_row.try_get("binding_json")?;
+                let delivered_binding_json: Option<String> =
+                    check_row.try_get("delivered_binding_json")?;
+                let terminal_reason_kind: Option<String> =
+                    check_row.try_get("terminal_reason_kind")?;
+                Ok(VerificationCheckRecord {
+                    name: check_row.try_get("name")?,
+                    command: check_row.try_get("command")?,
+                    status: VerificationCheckStatus::from_label(&check_status).with_context(
+                        || format!("Unknown verification check status {check_status:?}"),
+                    )?,
+                    tool_call_id: check_row.try_get("tool_call_id")?,
+                    exit_code: check_row.try_get("exit_code")?,
+                    completed_at_ms: check_row.try_get("completed_at_ms")?,
+                    attempt_count: u32::try_from(check_row.try_get::<i64, _>("attempt_count")?)
+                        .context("Verification attempt count is out of range")?,
+                    last_failure_signature: check_row.try_get("last_failure_signature")?,
+                    binding: binding_json
+                        .as_deref()
+                        .map(serde_json::from_str)
+                        .transpose()
+                        .context("Failed to parse verification check binding")?,
+                    delivered_binding: delivered_binding_json
+                        .as_deref()
+                        .map(serde_json::from_str)
+                        .transpose()
+                        .context("Failed to parse delivered check binding")?,
+                    attempt_timestamps_ms: serde_json::from_str(
+                        &check_row.try_get::<String, _>("attempt_timestamps_json")?,
+                    )
+                    .context("Failed to parse verification attempt timestamps")?,
+                    failure_signatures: serde_json::from_str(
+                        &check_row.try_get::<String, _>("failure_signatures_json")?,
+                    )
+                    .context("Failed to parse verification failure signatures")?,
+                    terminal_reason_kind: terminal_reason_kind
+                        .as_deref()
+                        .map(|label| {
+                            VerificationTerminalReason::from_label(label).with_context(|| {
+                                format!("Unknown verification terminal reason {label:?}")
+                            })
+                        })
+                        .transpose()?,
+                    shared_job_key: check_row.try_get("shared_job_key")?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()
     }
 }

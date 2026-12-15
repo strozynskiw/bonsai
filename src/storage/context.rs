@@ -471,35 +471,22 @@ impl Storage {
                     .await?;
                 continue;
             }
-            let provider_attempts_json = serde_json::to_string(&turn.provider_attempts)
-                .context("Failed to serialize provider attempt diagnostics")?;
-            sqlx::query(
-                r#"
-                INSERT INTO usage_turns (
-                  session_id, seq, lane_kind, lane_id, lane_seq,
-                  parent_tool_call_id, launch_group_id, status, finish_reason,
-                  reasoning_chars, provider_attempts_json, provider_id, model,
-                  effective_reasoning,
-                  prompt_tokens, completion_tokens,
-                  cache_read_input_tokens, cache_creation_input_tokens,
-                  cache_measured_input_tokens, turn_cost_micros, no_cache_cost_micros,
-                  estimated_prompt_tokens, estimate_source, estimate_confidence,
-                  tool_schema_tokens, tool_schema_hash, tool_schema_names_json,
-                  request_body_bytes, request_body_hash, cache_mechanism,
-                  cache_route_fingerprint,
-                  expected_cacheable_percent, actual_cache_read_percent,
-                  local_reusable_prefix_tokens, local_reusable_prefix_percent,
-                  cacheable_prefix_tokens, volatile_tail_tokens,
-                  context_window_tokens, rewrite_kind, rewrite_saved_tokens,
-                  episode_seq,
-                  created_at_ms, latency_ms, ttft_ms, prefix_hash,
-                  inspection_executed, inspection_reused, inspection_rejected,
-                  inspection_returned_chars, inspection_avoided_chars,
-                  delegated_parent_overlap, inspection_batch_json
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                "#,
-            )
+            Self::insert_usage_turn(tx, session_id, turn, now).await?;
+        }
+
+        self.reconcile_session_no_cache_cost_in_tx(tx, session_id)
+            .await?;
+        touch_session(tx, session_id, now).await
+    }
+    async fn insert_usage_turn(
+        tx: &mut Transaction<'_, Sqlite>,
+        session_id: SessionId,
+        turn: &UsageTurn,
+        now: i64,
+    ) -> Result<()> {
+        let provider_attempts_json = serde_json::to_string(&turn.provider_attempts)
+            .context("Failed to serialize provider attempt diagnostics")?;
+        sqlx::query(Self::INSERT_USAGE_TURN)
             .bind(session_id.as_i64())
             .bind(usize_to_i64(turn.seq))
             .bind(turn.lane_kind.as_db_str())
@@ -560,15 +547,42 @@ impl Storage {
             .bind(usize_to_i64(turn.inspection_returned_chars))
             .bind(usize_to_i64(turn.inspection_avoided_chars))
             .bind(usize_to_i64(turn.delegated_parent_overlap))
-            .bind(turn.inspection_batch.as_ref().map(serde_json::to_string).transpose().context("Failed to serialize inspection batching diagnostics")?)
+            .bind(
+                turn.inspection_batch
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()
+                    .context("Failed to serialize inspection batching diagnostics")?,
+            )
             .execute(&mut **tx)
             .await?;
-        }
-
-        self.reconcile_session_no_cache_cost_in_tx(tx, session_id)
-            .await?;
-        touch_session(tx, session_id, now).await
+        Ok(())
     }
+    const INSERT_USAGE_TURN: &str = r#"
+                INSERT INTO usage_turns (
+                  session_id, seq, lane_kind, lane_id, lane_seq,
+                  parent_tool_call_id, launch_group_id, status, finish_reason,
+                  reasoning_chars, provider_attempts_json, provider_id, model,
+                  effective_reasoning,
+                  prompt_tokens, completion_tokens,
+                  cache_read_input_tokens, cache_creation_input_tokens,
+                  cache_measured_input_tokens, turn_cost_micros, no_cache_cost_micros,
+                  estimated_prompt_tokens, estimate_source, estimate_confidence,
+                  tool_schema_tokens, tool_schema_hash, tool_schema_names_json,
+                  request_body_bytes, request_body_hash, cache_mechanism,
+                  cache_route_fingerprint,
+                  expected_cacheable_percent, actual_cache_read_percent,
+                  local_reusable_prefix_tokens, local_reusable_prefix_percent,
+                  cacheable_prefix_tokens, volatile_tail_tokens,
+                  context_window_tokens, rewrite_kind, rewrite_saved_tokens,
+                  episode_seq,
+                  created_at_ms, latency_ms, ttft_ms, prefix_hash,
+                  inspection_executed, inspection_reused, inspection_rejected,
+                  inspection_returned_chars, inspection_avoided_chars,
+                  delegated_parent_overlap, inspection_batch_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                "#;
 
     async fn update_mutable_usage_turn_fields_in_tx(
         &self,
@@ -665,138 +679,90 @@ impl Storage {
         .await
         .with_context(|| format!("Failed to load usage turns for session {session_id}"))?;
 
-        rows.into_iter()
-            .map(|row| {
-                let estimate_source = row
-                    .try_get::<Option<String>, _>("estimate_source")?
-                    .and_then(non_empty_string)
-                    .map(|value| TokenCounterKind::from_db_str(&value));
-                let estimate_confidence = row
-                    .try_get::<Option<String>, _>("estimate_confidence")?
-                    .and_then(non_empty_string)
-                    .map(|value| EstimateConfidence::from_db_str(&value));
-                Ok(UsageTurn {
-                    seq: row.try_get::<i64, _>("seq")? as usize,
-                    lane_kind: crate::agent::ExecutionLaneKind::from_db_str(
-                        &row.try_get::<String, _>("lane_kind")?,
-                    )
-                    .ok_or_else(|| anyhow::anyhow!("Invalid execution lane kind"))?,
-                    lane_id: row.try_get("lane_id")?,
-                    lane_seq: row.try_get::<i64, _>("lane_seq")? as usize,
-                    parent_tool_call_id: row
-                        .try_get::<Option<String>, _>("parent_tool_call_id")?
-                        .and_then(non_empty_string),
-                    launch_group_id: row
-                        .try_get::<Option<String>, _>("launch_group_id")?
-                        .and_then(non_empty_string),
-                    status: UsageTurnStatus::from_db_str(&row.try_get::<String, _>("status")?),
-                    finish_reason: row
-                        .try_get::<Option<String>, _>("finish_reason")?
-                        .and_then(non_empty_string)
-                        .map(|value| crate::provider::FinishReason::from_db_str(&value)),
-                    reasoning_chars: row.try_get::<i64, _>("reasoning_chars")? as usize,
-                    provider_attempts: serde_json::from_str(
-                        &row.try_get::<String, _>("provider_attempts_json")?,
-                    )
-                    .context("Failed to deserialize provider attempt diagnostics")?,
-                    // Restored on load so the snapshot rewrite (DELETE+INSERT of
-                    // the in-memory vec) cannot erase attribution on resume.
-                    provider_id: row
-                        .try_get::<Option<String>, _>("provider_id")?
-                        .and_then(non_empty_string),
-                    model: row
-                        .try_get::<Option<String>, _>("model")?
-                        .and_then(non_empty_string),
-                    effective_reasoning: row
-                        .try_get::<Option<String>, _>("effective_reasoning")?
-                        .and_then(non_empty_string)
-                        .and_then(|value| crate::provider::ReasoningSelection::parse(&value)),
-                    prompt_tokens: optional_i64_to_u64(row.try_get("prompt_tokens")?),
-                    completion_tokens: optional_i64_to_u64(row.try_get("completion_tokens")?),
-                    cache_read_input_tokens: optional_i64_to_u64(
-                        row.try_get("cache_read_input_tokens")?,
-                    ),
-                    cache_creation_input_tokens: optional_i64_to_u64(
-                        row.try_get("cache_creation_input_tokens")?,
-                    ),
-                    cache_measured_input_tokens: optional_i64_to_u64(
-                        row.try_get("cache_measured_input_tokens")?,
-                    ),
-                    turn_cost_micros: optional_i64_to_u64(row.try_get("turn_cost_micros")?),
-                    no_cache_cost_micros: optional_i64_to_u64(row.try_get("no_cache_cost_micros")?),
-                    estimated_prompt_tokens: optional_i64_to_usize(
-                        row.try_get("estimated_prompt_tokens")?,
-                    ),
-                    estimate_source,
-                    estimate_confidence,
-                    tool_schema_tokens: optional_i64_to_usize(row.try_get("tool_schema_tokens")?),
-                    tool_schema_hash: row
-                        .try_get::<Option<String>, _>("tool_schema_hash")?
-                        .and_then(non_empty_string),
-                    tool_schema_names: tool_schema_names_from_json(
-                        row.try_get::<Option<String>, _>("tool_schema_names_json")?,
-                    ),
-                    request_body_bytes: optional_i64_to_usize(row.try_get("request_body_bytes")?),
-                    request_body_hash: row
-                        .try_get::<Option<String>, _>("request_body_hash")?
-                        .and_then(non_empty_string),
-                    cache_mechanism: row
-                        .try_get::<Option<String>, _>("cache_mechanism")?
-                        .and_then(non_empty_string),
-                    cache_route_fingerprint: row
-                        .try_get::<Option<String>, _>("cache_route_fingerprint")?
-                        .and_then(non_empty_string),
-                    expected_cacheable_percent: optional_i64_to_u64(
-                        row.try_get("expected_cacheable_percent")?,
-                    ),
-                    actual_cache_read_percent: optional_i64_to_u64(
-                        row.try_get("actual_cache_read_percent")?,
-                    ),
-                    local_reusable_prefix_tokens: optional_i64_to_usize(
-                        row.try_get("local_reusable_prefix_tokens")?,
-                    ),
-                    local_reusable_prefix_percent: optional_i64_to_u64(
-                        row.try_get("local_reusable_prefix_percent")?,
-                    ),
-                    cacheable_prefix_tokens: optional_i64_to_usize(
-                        row.try_get("cacheable_prefix_tokens")?,
-                    ),
-                    volatile_tail_tokens: optional_i64_to_usize(
-                        row.try_get("volatile_tail_tokens")?,
-                    ),
-                    context_window_tokens: optional_i64_to_usize(
-                        row.try_get("context_window_tokens")?,
-                    ),
-                    rewrite_kind: ContextRewriteKind::from_db_str(
-                        &row.try_get::<String, _>("rewrite_kind")?,
-                    ),
-                    rewrite_saved_tokens: optional_i64_to_usize(
-                        row.try_get("rewrite_saved_tokens")?,
-                    ),
-                    episode_seq: optional_i64_to_usize(row.try_get("episode_seq")?),
-                    created_at_ms: row.try_get::<i64, _>("created_at_ms")?,
-                    latency_ms: optional_i64_to_u64(row.try_get("latency_ms")?),
-                    ttft_ms: optional_i64_to_u64(row.try_get("ttft_ms")?),
-                    prefix_hash: row
-                        .try_get::<Option<String>, _>("prefix_hash")?
-                        .and_then(non_empty_string),
-                    inspection_executed: row.try_get::<i64, _>("inspection_executed")? as usize,
-                    inspection_reused: row.try_get::<i64, _>("inspection_reused")? as usize,
-                    inspection_rejected: row.try_get::<i64, _>("inspection_rejected")? as usize,
-                    inspection_returned_chars: row.try_get::<i64, _>("inspection_returned_chars")?
-                        as usize,
-                    inspection_avoided_chars: row.try_get::<i64, _>("inspection_avoided_chars")?
-                        as usize,
-                    delegated_parent_overlap: row.try_get::<i64, _>("delegated_parent_overlap")?
-                        as usize,
-                    inspection_batch: row
-                        .try_get::<Option<String>, _>("inspection_batch_json")?
-                        .map(|json| serde_json::from_str(&json))
-                        .transpose()
-                        .context("Failed to deserialize inspection batching diagnostics")?,
-                })
-            })
-            .collect()
+        rows.into_iter().map(Self::decode_usage_turn).collect()
+    }
+    fn decode_usage_turn(row: sqlx::sqlite::SqliteRow) -> Result<UsageTurn> {
+        let text = |key: &str| Self::optional_usage_text(&row, key);
+        let count = |key: &str| row.try_get::<i64, _>(key).map(|value| value as usize);
+        let as_u64 = |key: &str| row.try_get(key).map(optional_i64_to_u64);
+        let as_usize = |key: &str| row.try_get(key).map(optional_i64_to_usize);
+        let estimate_source =
+            text("estimate_source")?.map(|value| TokenCounterKind::from_db_str(&value));
+        let estimate_confidence =
+            text("estimate_confidence")?.map(|value| EstimateConfidence::from_db_str(&value));
+        Ok(UsageTurn {
+            seq: count("seq")?,
+            lane_kind: crate::agent::ExecutionLaneKind::from_db_str(
+                &row.try_get::<String, _>("lane_kind")?,
+            )
+            .ok_or_else(|| anyhow::anyhow!("Invalid execution lane kind"))?,
+            lane_id: row.try_get("lane_id")?,
+            lane_seq: count("lane_seq")?,
+            parent_tool_call_id: text("parent_tool_call_id")?,
+            launch_group_id: text("launch_group_id")?,
+            status: UsageTurnStatus::from_db_str(&row.try_get::<String, _>("status")?),
+            finish_reason: text("finish_reason")?
+                .map(|value| crate::provider::FinishReason::from_db_str(&value)),
+            reasoning_chars: count("reasoning_chars")?,
+            provider_attempts: serde_json::from_str(
+                &row.try_get::<String, _>("provider_attempts_json")?,
+            )
+            .context("Failed to deserialize provider attempt diagnostics")?,
+
+            provider_id: text("provider_id")?,
+            model: text("model")?,
+            effective_reasoning: text("effective_reasoning")?
+                .and_then(|value| crate::provider::ReasoningSelection::parse(&value)),
+            prompt_tokens: as_u64("prompt_tokens")?,
+            completion_tokens: as_u64("completion_tokens")?,
+            cache_read_input_tokens: as_u64("cache_read_input_tokens")?,
+            cache_creation_input_tokens: as_u64("cache_creation_input_tokens")?,
+            cache_measured_input_tokens: as_u64("cache_measured_input_tokens")?,
+            turn_cost_micros: as_u64("turn_cost_micros")?,
+            no_cache_cost_micros: as_u64("no_cache_cost_micros")?,
+            estimated_prompt_tokens: as_usize("estimated_prompt_tokens")?,
+            estimate_source,
+            estimate_confidence,
+            tool_schema_tokens: as_usize("tool_schema_tokens")?,
+            tool_schema_hash: text("tool_schema_hash")?,
+            tool_schema_names: tool_schema_names_from_json(row.try_get("tool_schema_names_json")?),
+            request_body_bytes: as_usize("request_body_bytes")?,
+            request_body_hash: text("request_body_hash")?,
+            cache_mechanism: text("cache_mechanism")?,
+            cache_route_fingerprint: text("cache_route_fingerprint")?,
+            expected_cacheable_percent: as_u64("expected_cacheable_percent")?,
+            actual_cache_read_percent: as_u64("actual_cache_read_percent")?,
+            local_reusable_prefix_tokens: as_usize("local_reusable_prefix_tokens")?,
+            local_reusable_prefix_percent: as_u64("local_reusable_prefix_percent")?,
+            cacheable_prefix_tokens: as_usize("cacheable_prefix_tokens")?,
+            volatile_tail_tokens: as_usize("volatile_tail_tokens")?,
+            context_window_tokens: as_usize("context_window_tokens")?,
+            rewrite_kind: ContextRewriteKind::from_db_str(
+                &row.try_get::<String, _>("rewrite_kind")?,
+            ),
+            rewrite_saved_tokens: as_usize("rewrite_saved_tokens")?,
+            episode_seq: as_usize("episode_seq")?,
+            created_at_ms: row.try_get("created_at_ms")?,
+            latency_ms: as_u64("latency_ms")?,
+            ttft_ms: as_u64("ttft_ms")?,
+            prefix_hash: text("prefix_hash")?,
+            inspection_executed: count("inspection_executed")?,
+            inspection_reused: count("inspection_reused")?,
+            inspection_rejected: count("inspection_rejected")?,
+            inspection_returned_chars: count("inspection_returned_chars")?,
+            inspection_avoided_chars: count("inspection_avoided_chars")?,
+            delegated_parent_overlap: count("delegated_parent_overlap")?,
+            inspection_batch: row
+                .try_get::<Option<String>, _>("inspection_batch_json")?
+                .map(|json| serde_json::from_str(&json))
+                .transpose()
+                .context("Failed to deserialize inspection batching diagnostics")?,
+        })
+    }
+    fn optional_usage_text(row: &sqlx::sqlite::SqliteRow, key: &str) -> Result<Option<String>> {
+        Ok(row
+            .try_get::<Option<String>, _>(key)?
+            .and_then(non_empty_string))
     }
 
     pub(super) async fn load_context_sources(

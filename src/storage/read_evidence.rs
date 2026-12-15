@@ -20,9 +20,20 @@ impl Storage {
         )?;
 
         for (seq, record) in records.iter().enumerate() {
-            let observation = record.evidence.observation();
-            let baseline = record.evidence.freshness_baseline();
-            storage_op!(
+            Self::insert_read_evidence(tx, session_id, seq, record).await?;
+        }
+
+        touch_session(tx, session_id, now).await
+    }
+    async fn insert_read_evidence(
+        tx: &mut Transaction<'_, Sqlite>,
+        session_id: SessionId,
+        seq: usize,
+        record: &ReadEvidenceRecord,
+    ) -> Result<()> {
+        let observation = record.evidence.observation();
+        let baseline = record.evidence.freshness_baseline();
+        storage_op!(
                 tx,
                 "insert read evidence",
                 sqlx::query(
@@ -84,9 +95,7 @@ impl Storage {
                 .bind(usize_to_i64(record.returned_chars))
                 .bind(usize_to_i64(record.avoided_chars)),
             )?;
-        }
-
-        touch_session(tx, session_id, now).await
+        Ok(())
     }
 
     pub(super) async fn load_read_evidence(

@@ -333,63 +333,60 @@ impl Storage {
         .bind(live_floor)
         .fetch_all(&self.pool)
         .await?;
-        rows.into_iter()
-            .map(|row| {
-                let live: bool = row.try_get("live")?;
-                let summary = ApiSessionSummary {
-                    title: row.try_get("summary")?,
-                    forked_from: row.try_get("forked_from")?,
-                    updated_at_ms: row.try_get("updated_at_ms")?,
-                    cost_micros: row.try_get("cost_micros")?,
-                    live,
-                    working: live && row.try_get::<i64, _>("busy")? != 0,
-                    run_started_at_ms: row.try_get("active_run_started_at_ms")?,
-                    goal_state: row.try_get("goal_state")?,
-                    goal_objective: row.try_get("goal_objective")?,
-                    todos: TodoProgress {
-                        total: usize::try_from(row.try_get::<i64, _>("todos_total")?)?,
-                        completed: usize::try_from(row.try_get::<i64, _>("todos_completed")?)?,
-                        in_progress: usize::try_from(row.try_get::<i64, _>("todos_in_progress")?)?,
-                        cancelled: usize::try_from(row.try_get::<i64, _>("todos_cancelled")?)?,
-                    },
-                    completion_verification: VerificationSummary {
-                        status: row
-                            .try_get::<Option<String>, _>("verification_status")?
-                            .as_deref()
-                            .and_then(crate::verification::VerificationRunStatus::from_label),
-                        freshness: row
-                            .try_get::<Option<String>, _>("verification_freshness")?
-                            .as_deref()
-                            .and_then(|label| {
-                                use crate::completion_report::CompletionVerificationFreshness as F;
-                                match label {
-                                    "fresh" => Some(F::Fresh),
-                                    "stale" => Some(F::Stale),
-                                    "skipped" => Some(F::Skipped),
-                                    "blocked" => Some(F::Blocked),
-                                    _ => None,
-                                }
-                            }),
-                        passed: usize::try_from(row.try_get::<i64, _>("verification_passed")?)?,
-                        total: usize::try_from(row.try_get::<i64, _>("verification_total")?)?,
-                    },
-                    provider_id: row.try_get("provider_id")?,
-                    model: row.try_get("model")?,
-                    completion_status: row.try_get("completion_status")?,
-                    approval_level: row
-                        .try_get::<Option<String>, _>("server_approval_level")?
-                        .map(|value| {
-                            crate::tool::ApprovalLevel::parse(&value)
-                                .filter(|level| level.label() == value)
-                                .with_context(|| {
-                                    format!("Invalid stored session autonomy: {value}")
-                                })
-                        })
-                        .transpose()?,
-                };
-                Ok((row.try_get("id")?, summary))
-            })
-            .collect()
+        rows.into_iter().map(Self::decode_api_summary).collect()
+    }
+    fn decode_api_summary(row: sqlx::sqlite::SqliteRow) -> Result<(i64, ApiSessionSummary)> {
+        let live: bool = row.try_get("live")?;
+        let summary = ApiSessionSummary {
+            title: row.try_get("summary")?,
+            forked_from: row.try_get("forked_from")?,
+            updated_at_ms: row.try_get("updated_at_ms")?,
+            cost_micros: row.try_get("cost_micros")?,
+            live,
+            working: live && row.try_get::<i64, _>("busy")? != 0,
+            run_started_at_ms: row.try_get("active_run_started_at_ms")?,
+            goal_state: row.try_get("goal_state")?,
+            goal_objective: row.try_get("goal_objective")?,
+            todos: TodoProgress {
+                total: usize::try_from(row.try_get::<i64, _>("todos_total")?)?,
+                completed: usize::try_from(row.try_get::<i64, _>("todos_completed")?)?,
+                in_progress: usize::try_from(row.try_get::<i64, _>("todos_in_progress")?)?,
+                cancelled: usize::try_from(row.try_get::<i64, _>("todos_cancelled")?)?,
+            },
+            completion_verification: VerificationSummary {
+                status: row
+                    .try_get::<Option<String>, _>("verification_status")?
+                    .as_deref()
+                    .and_then(crate::verification::VerificationRunStatus::from_label),
+                freshness: row
+                    .try_get::<Option<String>, _>("verification_freshness")?
+                    .as_deref()
+                    .and_then(|label| {
+                        use crate::completion_report::CompletionVerificationFreshness as F;
+                        match label {
+                            "fresh" => Some(F::Fresh),
+                            "stale" => Some(F::Stale),
+                            "skipped" => Some(F::Skipped),
+                            "blocked" => Some(F::Blocked),
+                            _ => None,
+                        }
+                    }),
+                passed: usize::try_from(row.try_get::<i64, _>("verification_passed")?)?,
+                total: usize::try_from(row.try_get::<i64, _>("verification_total")?)?,
+            },
+            provider_id: row.try_get("provider_id")?,
+            model: row.try_get("model")?,
+            completion_status: row.try_get("completion_status")?,
+            approval_level: row
+                .try_get::<Option<String>, _>("server_approval_level")?
+                .map(|value| {
+                    crate::tool::ApprovalLevel::parse(&value)
+                        .filter(|level| level.label() == value)
+                        .with_context(|| format!("Invalid stored session autonomy: {value}"))
+                })
+                .transpose()?,
+        };
+        Ok((row.try_get("id")?, summary))
     }
     pub(crate) async fn api_session_ids(
         &self,

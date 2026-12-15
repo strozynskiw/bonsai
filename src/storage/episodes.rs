@@ -84,37 +84,46 @@ impl Storage {
             .await
             .with_context(|| format!("Failed to insert episode {}", episode.seq()))?;
 
-            for (item_seq, item) in episode.archive().iter().enumerate() {
-                let raw_json = serde_json::to_string(&item.message)
-                    .context("Failed to serialize archived episode message")?;
-                sqlx::query(
-                    r#"
+            Self::insert_episode_archive(tx, session_id, episode_seq, episode).await?;
+        }
+
+        touch_session(tx, session_id, now).await
+    }
+    async fn insert_episode_archive(
+        tx: &mut Transaction<'_, Sqlite>,
+        session_id: SessionId,
+        episode_seq: i64,
+        episode: &Episode,
+    ) -> Result<()> {
+        for (item_seq, item) in episode.archive().iter().enumerate() {
+            let raw_json = serde_json::to_string(&item.message)
+                .context("Failed to serialize archived episode message")?;
+            sqlx::query(
+                r#"
                     INSERT INTO episode_archive (
                       session_id, episode_seq, item_seq, stable_id, raw_json
                     )
                     VALUES (?, ?, ?, ?, ?)
                     "#,
+            )
+            .bind(session_id.as_i64())
+            .bind(episode_seq)
+            .bind(
+                i64::try_from(item_seq)
+                    .context("Archive item sequence does not fit SQLite INTEGER")?,
+            )
+            .bind(&item.stable_id)
+            .bind(raw_json)
+            .execute(&mut **tx)
+            .await
+            .with_context(|| {
+                format!(
+                    "Failed to insert archive item for episode {}",
+                    episode.seq()
                 )
-                .bind(session_id.as_i64())
-                .bind(episode_seq)
-                .bind(
-                    i64::try_from(item_seq)
-                        .context("Archive item sequence does not fit SQLite INTEGER")?,
-                )
-                .bind(&item.stable_id)
-                .bind(raw_json)
-                .execute(&mut **tx)
-                .await
-                .with_context(|| {
-                    format!(
-                        "Failed to insert archive item for episode {}",
-                        episode.seq()
-                    )
-                })?;
-            }
+            })?;
         }
-
-        touch_session(tx, session_id, now).await
+        Ok(())
     }
 
     pub(crate) async fn increment_episode_recall_count(
@@ -184,51 +193,7 @@ impl Storage {
     }
 
     pub(crate) async fn load_episodes(&self, session_id: SessionId) -> Result<Vec<Episode>> {
-        let rows = sqlx::query(
-            "SELECT seq, title, status, goal, card_md, close_reason, \
-             start_stable_id, end_stable_id, marker_stable_id, files_touched_json, \
-             opened_at_ms, closed_at_ms, evicted_at_ms, evicted_tokens, \
-             recall_count, completable \
-             FROM episodes WHERE session_id = ? ORDER BY seq",
-        )
-        .bind(session_id.as_i64())
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("Failed to load episodes for session {session_id}"))?;
-
-        let mut records = rows
-            .into_iter()
-            .map(|row| {
-                let close_reason: String = row.try_get("close_reason")?;
-                let files_touched_json: String = row.try_get("files_touched_json")?;
-                Ok(PersistedEpisode {
-                    seq: usize::try_from(row.try_get::<i64, _>("seq")?)
-                        .context("Invalid negative episode sequence")?,
-                    title: row.try_get("title")?,
-                    status: EpisodeStatus::from_db_str(&row.try_get::<String, _>("status")?),
-                    goal: row.try_get("goal")?,
-                    card_md: row.try_get("card_md")?,
-                    close_reason: (!close_reason.is_empty())
-                        .then(|| EpisodeCloseReason::from_db_str(&close_reason)),
-                    start_stable_id: row.try_get("start_stable_id")?,
-                    end_stable_id: row.try_get("end_stable_id")?,
-                    marker_stable_id: row.try_get("marker_stable_id")?,
-                    files_touched: serde_json::from_str(&files_touched_json)
-                        .context("Failed to parse episode files_touched")?,
-                    opened_at_ms: row.try_get("opened_at_ms")?,
-                    closed_at_ms: row.try_get("closed_at_ms")?,
-                    evicted_at_ms: row.try_get("evicted_at_ms")?,
-                    evicted_tokens: row
-                        .try_get::<Option<i64>, _>("evicted_tokens")?
-                        .and_then(|tokens| usize::try_from(tokens).ok()),
-                    recall_count: usize::try_from(row.try_get::<i64, _>("recall_count")?)
-                        .context("Invalid negative episode recall count")?,
-                    completable: row.try_get::<i64, _>("completable")? != 0,
-                    archive: Vec::new(),
-                })
-            })
-            .collect::<Result<Vec<PersistedEpisode>>>()?;
-
+        let mut records = self.persisted_episodes(session_id).await?;
         let archive_rows = sqlx::query(
             "SELECT episode_seq, stable_id, raw_json \
              FROM episode_archive WHERE session_id = ? ORDER BY episode_seq, item_seq",
@@ -271,6 +236,51 @@ impl Storage {
         }
 
         Ok(ledger.snapshot())
+    }
+    async fn persisted_episodes(&self, session_id: SessionId) -> Result<Vec<PersistedEpisode>> {
+        let rows = sqlx::query(
+            "SELECT seq, title, status, goal, card_md, close_reason, \
+             start_stable_id, end_stable_id, marker_stable_id, files_touched_json, \
+             opened_at_ms, closed_at_ms, evicted_at_ms, evicted_tokens, \
+             recall_count, completable \
+             FROM episodes WHERE session_id = ? ORDER BY seq",
+        )
+        .bind(session_id.as_i64())
+        .fetch_all(&self.pool)
+        .await
+        .with_context(|| format!("Failed to load episodes for session {session_id}"))?;
+
+        rows.into_iter()
+            .map(|row| {
+                let close_reason: String = row.try_get("close_reason")?;
+                let files_touched_json: String = row.try_get("files_touched_json")?;
+                Ok(PersistedEpisode {
+                    seq: usize::try_from(row.try_get::<i64, _>("seq")?)
+                        .context("Invalid negative episode sequence")?,
+                    title: row.try_get("title")?,
+                    status: EpisodeStatus::from_db_str(&row.try_get::<String, _>("status")?),
+                    goal: row.try_get("goal")?,
+                    card_md: row.try_get("card_md")?,
+                    close_reason: (!close_reason.is_empty())
+                        .then(|| EpisodeCloseReason::from_db_str(&close_reason)),
+                    start_stable_id: row.try_get("start_stable_id")?,
+                    end_stable_id: row.try_get("end_stable_id")?,
+                    marker_stable_id: row.try_get("marker_stable_id")?,
+                    files_touched: serde_json::from_str(&files_touched_json)
+                        .context("Failed to parse episode files_touched")?,
+                    opened_at_ms: row.try_get("opened_at_ms")?,
+                    closed_at_ms: row.try_get("closed_at_ms")?,
+                    evicted_at_ms: row.try_get("evicted_at_ms")?,
+                    evicted_tokens: row
+                        .try_get::<Option<i64>, _>("evicted_tokens")?
+                        .and_then(|tokens| usize::try_from(tokens).ok()),
+                    recall_count: usize::try_from(row.try_get::<i64, _>("recall_count")?)
+                        .context("Invalid negative episode recall count")?,
+                    completable: row.try_get::<i64, _>("completable")? != 0,
+                    archive: Vec::new(),
+                })
+            })
+            .collect::<Result<Vec<PersistedEpisode>>>()
     }
 }
 
