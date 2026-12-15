@@ -5,6 +5,11 @@
 use super::*;
 use crate::agent::controls::projection::ContextProjection;
 
+struct ReportRows {
+    entries: Vec<ContextEntry>,
+    ledger: Vec<ContextNode>,
+}
+
 impl Agent {
     /// Snapshot the context window for the `/ctx` view: one entry per message
     /// the model currently sees (post-compaction), with role, estimated tokens,
@@ -107,33 +112,20 @@ impl Agent {
         );
         let volatile_terminal_message = self.volatile_terminal_context_message();
         let volatile_terminal_tokens = projection.volatile_terminal_tokens();
-        let message_tokens = projection.source_message_tokens().to_vec();
-        let report_estimate = projection.estimate().cloned().unwrap_or_else(|| {
-            PromptEstimate::heuristic(
-                0,
-                tool_schema.report_tool_schema_tokens(),
-                TokenCounterKind::Heuristic,
-            )
-        });
-        let row_metadata = ContextTokenMetadata::from_estimate(&report_estimate);
-        let reuses_last_request = mode == self.mode
-            && messages.len() == self.messages.len()
-            && pending_messages.is_empty();
-        let estimate =
-            self.reported_prompt_estimate(&projection, &report_estimate, reuses_last_request);
-        let pending_by_index = pending_messages
-            .iter()
-            .map(|message| (message.index, message))
-            .collect::<HashMap<_, _>>();
-        let summary_source_counts = self
-            .summary_sources
-            .iter()
-            .map(|(id, messages)| (id.clone(), messages.len()))
-            .collect::<HashMap<_, _>>();
+        let message_tokens = projection.source_message_tokens();
+        let (estimate, row_metadata) = self.ledger_estimate(
+            &projection,
+            &tool_schema,
+            mode == self.mode
+                && messages.len() == self.messages.len()
+                && pending_messages.is_empty(),
+        );
+        let pending_by_index = Self::index_pending(pending_messages);
+        let summary_source_counts = self.summary_source_counts();
         let message_inclusions = projection.message_inclusions();
         let entries = context_entries(
             messages,
-            &message_tokens,
+            message_tokens,
             volatile_terminal_message
                 .as_ref()
                 .map(|message| (message, volatile_terminal_tokens)),
@@ -143,7 +135,7 @@ impl Agent {
         let mut ledger = context_ledger_for_messages(ContextLedgerBuildInput {
             messages,
             message_ids: &message_ids,
-            message_tokens: &message_tokens,
+            message_tokens,
             native_message_budgets: projection.native_message_budgets(),
             tools: tool_schema.tools(),
             estimate: &estimate,
@@ -159,45 +151,121 @@ impl Agent {
             summary_source_counts: &summary_source_counts,
             message_inclusions: &message_inclusions,
         });
-        if let Some(message) = volatile_terminal_message.as_ref() {
+        Self::finish_report_ledger(
+            &mut ledger,
+            volatile_terminal_message.as_ref(),
+            volatile_terminal_tokens,
+            row_metadata,
+            &estimate,
+            projection.estimate_error(),
+        );
+        self.report_with_cache_totals(
+            ReportRows { entries, ledger },
+            &estimate,
+            &persona,
+            base_message_count,
+            messages,
+            &projection,
+        )
+    }
+
+    fn index_pending(
+        pending_messages: &[PendingContextMessage],
+    ) -> HashMap<usize, &PendingContextMessage> {
+        pending_messages
+            .iter()
+            .map(|message| (message.index, message))
+            .collect::<HashMap<_, _>>()
+    }
+
+    fn summary_source_counts(&self) -> HashMap<String, usize> {
+        self.summary_sources
+            .iter()
+            .map(|(id, messages)| (id.clone(), messages.len()))
+            .collect::<HashMap<_, _>>()
+    }
+
+    fn report_with_cache_totals(
+        &self,
+        ReportRows { entries, ledger }: ReportRows,
+        estimate: &PromptEstimate,
+        persona: &str,
+        base_message_count: usize,
+        messages: &[ChatCompletionRequestMessage],
+        projection: &ContextProjection,
+    ) -> ContextReport {
+        let (cacheable_prefix_tokens, volatile_tail_tokens) = prompt_cache_token_totals(
+            messages,
+            projection.source_message_tokens(),
+            base_message_count,
+            persona,
+            self.project_context.as_ref(),
+            &self.prompt_estimator,
+            estimate.tool_schema_tokens,
+        );
+        let volatile_tail_tokens =
+            volatile_tail_tokens.saturating_add(projection.volatile_terminal_tokens());
+        self.assemble_context_report(
+            entries,
+            ledger,
+            estimate,
+            cacheable_prefix_tokens,
+            volatile_tail_tokens,
+        )
+    }
+
+    fn ledger_estimate(
+        &self,
+        projection: &ContextProjection,
+        tool_schema: &ToolSchemaPayload,
+        reuses_last_request: bool,
+    ) -> (PromptEstimate, ContextTokenMetadata) {
+        let report_estimate = projection.estimate().cloned().unwrap_or_else(|| {
+            PromptEstimate::heuristic(
+                0,
+                tool_schema.report_tool_schema_tokens(),
+                TokenCounterKind::Heuristic,
+            )
+        });
+        let row_metadata = ContextTokenMetadata::from_estimate(&report_estimate);
+
+        let estimate =
+            self.reported_prompt_estimate(projection, &report_estimate, reuses_last_request);
+        (estimate, row_metadata)
+    }
+
+    fn finish_report_ledger(
+        ledger: &mut Vec<ContextNode>,
+        terminal: Option<&ChatCompletionRequestMessage>,
+        volatile_terminal_tokens: usize,
+        row_metadata: ContextTokenMetadata,
+        estimate: &PromptEstimate,
+        error: Option<&str>,
+    ) {
+        if let Some(message) = terminal {
             let (_role, text) = describe_message(message);
             append_volatile_terminal_ledger_node(
-                &mut ledger,
+                ledger,
                 &text,
                 volatile_terminal_tokens,
                 row_metadata,
             );
         }
-        add_framing_adjustment(&mut ledger, estimate.input_tokens, &estimate);
-        if let Some(error) = projection.estimate_error() {
+        add_framing_adjustment(ledger, estimate.input_tokens, estimate);
+        if let Some(error) = error {
             ledger.push(ContextNode::leaf(
                 ContextNodeId::raw("request-estimate-error"),
-                ContextNodeKind::FramingAdjustment,
-                ContextInclusion::Adjustment,
-                None,
+                crate::context_view::NodeClassification {
+                    kind: ContextNodeKind::FramingAdjustment,
+                    inclusion: ContextInclusion::Adjustment,
+                    role: None,
+                },
                 "Request estimate unavailable",
                 0,
                 error,
-                ContextTokenMetadata::from_estimate(&report_estimate),
+                row_metadata,
             ));
         }
-        let (cacheable_prefix_tokens, volatile_tail_tokens) = prompt_cache_token_totals(
-            messages,
-            &message_tokens,
-            base_message_count,
-            &persona,
-            self.project_context.as_ref(),
-            &self.prompt_estimator,
-            estimate.tool_schema_tokens,
-        );
-        let volatile_tail_tokens = volatile_tail_tokens.saturating_add(volatile_terminal_tokens);
-        self.assemble_context_report(
-            entries,
-            ledger,
-            &estimate,
-            cacheable_prefix_tokens,
-            volatile_tail_tokens,
-        )
     }
 
     /// The `/ctx` estimate is the projection's own unless this report covers
@@ -288,9 +356,11 @@ fn append_volatile_terminal_ledger_node(
 ) {
     let node = ContextNode::leaf(
         ContextNodeId::raw("terminal-live"),
-        ContextNodeKind::Background,
-        ContextInclusion::Included,
-        Some(ContextRole::User),
+        crate::context_view::NodeClassification {
+            kind: ContextNodeKind::Background,
+            inclusion: ContextInclusion::Included,
+            role: Some(ContextRole::User),
+        },
         "Live terminal state",
         tokens,
         text,

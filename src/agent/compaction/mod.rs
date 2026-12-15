@@ -223,37 +223,8 @@ impl Agent {
         cancellation_token: CancellationToken,
         perf: &mut PreflightPerfCapture,
     ) -> Result<PreparedModelRequest> {
-        // Episode lifecycle: consume any pending
-        // title-change boundary first — preflight is the only point where the
-        // turn is guaranteed to sit at a complete group boundary — then let
-        // freshly closed episodes evict when their savings individually clear
-        // the rewrite-economics guard. Runs before the advisory refresh so
-        // advisories are computed against the post-eviction rows and never
-        // point into a removed span.
-        self.apply_pending_episode_title_signal();
-        self.apply_episode_size_boundary(tool_schema);
-        self.apply_episode_evictions(
-            sink,
-            cancellation_token.clone(),
-            EpisodeEvictionPass::CloseTime,
-        )
-        .await?;
-        self.refresh_read_evidence_freshness().await;
-        self.refresh_stale_read_advisory();
-        self.refresh_peer_status().await;
-        // IMPORTANT CODEX CACHE INVARIANT: for append-only providers this must
-        // happen after every volatile source refresh and before projection.
-        // Other providers return false and retain their proven mutable-tail
-        // strategy; do not make this behavior global again.
-        self.append_volatile_context_if_changed();
-        // Estimate the prompt as it currently stands — existing GC stubs
-        // re-asserted, pinned/pointer-target rows restored — but without
-        // introducing any *new* stub. New stubs (superseded reads and old tool
-        // outputs alike) rewrite mid-history bytes and break the provider prompt
-        // cache from that point, so they only earn their keep once the prompt is
-        // actually under context pressure. Below the GC trigger the cached
-        // prefix stays byte-stable and the cache stays warm.
-        self.apply_context_gc(false);
+        self.refresh_preflight_context(tool_schema, sink, cancellation_token.clone())
+            .await?;
         let (mut request_messages, mut estimate) = self
             .reestimate_outgoing(tool_schema, perf, &cancellation_token)
             .await?;
@@ -310,6 +281,15 @@ impl Agent {
             }
         }
 
+        self.finish_preflight(request_messages, estimate, sink)
+    }
+
+    fn finish_preflight(
+        &mut self,
+        request_messages: PreparedModelRequest,
+        estimate: PromptEstimate,
+        sink: &SharedSink,
+    ) -> Result<PreparedModelRequest> {
         let still_over_budget = estimate
             .input_tokens
             .saturating_add(self.output_reserve_tokens())
@@ -332,6 +312,42 @@ impl Agent {
         }
 
         Ok(request_messages)
+    }
+
+    async fn refresh_preflight_context(
+        &mut self,
+        tool_schema: &ToolSchemaPayload,
+        sink: &SharedSink,
+        cancellation_token: CancellationToken,
+    ) -> Result<()> {
+        // Episode lifecycle: consume any pending
+        // title-change boundary first — preflight is the only point where the
+        // turn is guaranteed to sit at a complete group boundary — then let
+        // freshly closed episodes evict when their savings individually clear
+        // the rewrite-economics guard. Runs before the advisory refresh so
+        // advisories are computed against the post-eviction rows and never
+        // point into a removed span.
+        self.apply_pending_episode_title_signal();
+        self.apply_episode_size_boundary(tool_schema);
+        self.apply_episode_evictions(sink, cancellation_token, EpisodeEvictionPass::CloseTime)
+            .await?;
+        self.refresh_read_evidence_freshness().await;
+        self.refresh_stale_read_advisory();
+        self.refresh_peer_status().await;
+        // IMPORTANT CODEX CACHE INVARIANT: for append-only providers this must
+        // happen after every volatile source refresh and before projection.
+        // Other providers return false and retain their proven mutable-tail
+        // strategy; do not make this behavior global again.
+        self.append_volatile_context_if_changed();
+        // Estimate the prompt as it currently stands — existing GC stubs
+        // re-asserted, pinned/pointer-target rows restored — but without
+        // introducing any *new* stub. New stubs (superseded reads and old tool
+        // outputs alike) rewrite mid-history bytes and break the provider prompt
+        // cache from that point, so they only earn their keep once the prompt is
+        // actually under context pressure. Below the GC trigger the cached
+        // prefix stays byte-stable and the cache stays warm.
+        self.apply_context_gc(false);
+        Ok(())
     }
 
     pub(super) fn automatic_compaction_trigger_tokens(&self) -> usize {
@@ -405,20 +421,8 @@ impl Agent {
         let tool_schema = self.active_tool_schema();
         let cancellation = &request.cancellation_token;
         let before_messages = self.messages.len();
-        let before_tokens = self
-            .estimate_candidate_tokens(
-                &self.messages,
-                &self.message_ids,
-                &self.context_controls,
-                &tool_schema,
-                cancellation,
-            )
-            .await?;
-        let target_tokens = request
-            .target_tokens
-            .unwrap_or_else(|| self.default_compaction_target_tokens())
-            .max(1);
-        let draft = self.build_compaction_draft(target_tokens);
+        let (before_tokens, draft) = self.plan_compaction(&request, &tool_schema).await?;
+        let target_tokens = draft.target_tokens;
         if !draft.has_changes() {
             return Ok(CompactionReport::no_change(
                 request.mode,
@@ -431,24 +435,15 @@ impl Agent {
 
         let deterministic_summary = self.deterministic_compaction_summary(&draft).await;
         if request.preview {
-            let candidate =
-                self.compaction_candidate(&draft, Some(&deterministic_summary), None)?;
-            let after_tokens = self
-                .estimate_compaction_candidate(&candidate, &tool_schema, cancellation)
-                .await?;
-            return Ok(CompactionReport::from_candidate(
-                request.mode,
-                true,
-                CompactionSummarySource::Preview,
-                CompactionFraming {
+            return self
+                .preview_compaction(
+                    &draft,
+                    &deterministic_summary,
+                    &request,
+                    &tool_schema,
                     before_tokens,
-                    after_tokens,
-                    target_tokens: draft.target_tokens,
-                    before_messages,
-                    after_messages: candidate.messages.len(),
-                },
-                candidate.report_counts(),
-            ));
+                )
+                .await;
         }
 
         if cancellation.is_cancelled() {
@@ -459,60 +454,16 @@ impl Agent {
             .budget
             .context_budget_tokens
             .saturating_sub(self.output_reserve_tokens());
-        let kept = self.compaction_candidate(&draft, None, None)?;
-        let (_, kept_estimate) = self.payload_message_token_estimate(
-            &kept.messages,
-            &kept.message_ids,
-            &kept.controls,
-            &tool_schema,
-        );
-        let summary_token_budget = input_limit
-            .min(before_tokens.saturating_sub(1))
-            .saturating_sub(kept_estimate.input_tokens)
-            .min(estimated_compaction_summary_tokens(draft.omitted.len()))
-            .min(self.output_reserve_tokens())
-            .max(1);
-        let (summary_text, mut summary_source) = self
-            .choose_compaction_summary(
+        let (candidate, after_tokens, summary_source) = self
+            .select_candidate(
                 &draft,
                 &request,
-                summary_token_budget,
+                &tool_schema,
+                before_tokens,
+                input_limit,
                 &deterministic_summary,
             )
             .await?;
-
-        let summary_message_id = summary_text
-            .as_ref()
-            .map(|_summary| self.next_context_message_id());
-        let mut candidate = self.compaction_candidate(
-            &draft,
-            summary_text.as_deref(),
-            summary_message_id.as_deref(),
-        )?;
-        let mut after_tokens = self
-            .estimate_compaction_candidate(&candidate, &tool_schema, cancellation)
-            .await?;
-        // A provider summary that failed to shrink the prompt (or still
-        // overflows it) falls back to the deterministic one when that is
-        // smaller.
-        if (after_tokens >= before_tokens || after_tokens > input_limit)
-            && summary_source == CompactionSummarySource::Provider
-            && request.summary_policy == CompactionSummaryPolicy::ProviderThenDeterministic
-        {
-            let fallback = self.compaction_candidate(
-                &draft,
-                Some(&deterministic_summary),
-                summary_message_id.as_deref(),
-            )?;
-            let fallback_tokens = self
-                .estimate_compaction_candidate(&fallback, &tool_schema, cancellation)
-                .await?;
-            if fallback_tokens < after_tokens {
-                candidate = fallback;
-                after_tokens = fallback_tokens;
-                summary_source = CompactionSummarySource::Deterministic;
-            }
-        }
         if cancellation.is_cancelled() {
             return Err(CompactionCancelled.into());
         }
@@ -531,14 +482,82 @@ impl Agent {
             self.output_reserve_tokens(),
             self.budget.context_budget_tokens,
         );
-        // Captured before the candidate is installed.
+        let framing = CompactionFraming {
+            before_tokens,
+            after_tokens,
+            target_tokens: draft.target_tokens,
+            before_messages,
+            after_messages: candidate.messages.len(),
+        };
+        self.commit_compaction(candidate, summary_source, framing, &request, &tool_schema)
+    }
+
+    async fn preview_compaction(
+        &self,
+        draft: &CompactionDraft,
+        deterministic_summary: &str,
+        request: &CompactionRequest,
+        tool_schema: &ToolSchemaPayload,
+        before_tokens: usize,
+    ) -> Result<CompactionReport> {
+        let candidate = self.compaction_candidate(draft, Some(deterministic_summary), None)?;
+        let after_tokens = self
+            .estimate_compaction_candidate(&candidate, tool_schema, &request.cancellation_token)
+            .await?;
+        Ok(CompactionReport::from_candidate(
+            request.mode,
+            true,
+            CompactionSummarySource::Preview,
+            CompactionFraming {
+                before_tokens,
+                after_tokens,
+                target_tokens: draft.target_tokens,
+                before_messages: self.messages.len(),
+                after_messages: candidate.messages.len(),
+            },
+            candidate.report_counts(),
+        ))
+    }
+
+    async fn plan_compaction(
+        &self,
+        request: &CompactionRequest,
+        tool_schema: &ToolSchemaPayload,
+    ) -> Result<(usize, CompactionDraft)> {
+        let before_tokens = self
+            .estimate_candidate_tokens(
+                &self.messages,
+                &self.message_ids,
+                &self.context_controls,
+                tool_schema,
+                &request.cancellation_token,
+            )
+            .await?;
+        let target_tokens = request
+            .target_tokens
+            .unwrap_or_else(|| self.default_compaction_target_tokens())
+            .max(1);
+        let draft = self.build_compaction_draft(target_tokens);
+        Ok((before_tokens, draft))
+    }
+
+    fn commit_compaction(
+        &mut self,
+        candidate: CompactionCandidate,
+        summary_source: CompactionSummarySource,
+        framing: CompactionFraming,
+        request: &CompactionRequest,
+        tool_schema: &ToolSchemaPayload,
+    ) -> Result<CompactionReport> {
+        let before_tokens = framing.before_tokens;
+        let after_tokens = framing.after_tokens; // Captured before the candidate is installed.
         let counts = candidate.report_counts();
-        let after_messages = candidate.messages.len();
+
         let event_seq = crate::context_view::next_compaction_sequence(&self.compaction_events)
             .context("Compaction event sequence is exhausted")?;
         let repack = candidate
             .summary_repacked
-            .then(|| self.repack_telemetry(&candidate, event_seq, request.mode, &tool_schema));
+            .then(|| self.repack_telemetry(&candidate, event_seq, request.mode, tool_schema));
         self.install_compaction_candidate(candidate);
         self.compaction_events.push(compaction_event(
             event_seq,
@@ -553,15 +572,83 @@ impl Agent {
             request.mode,
             false,
             summary_source,
-            CompactionFraming {
-                before_tokens,
-                after_tokens,
-                target_tokens: draft.target_tokens,
-                before_messages,
-                after_messages,
-            },
+            framing,
             counts,
         ))
+    }
+
+    async fn select_candidate(
+        &mut self,
+        draft: &CompactionDraft,
+        request: &CompactionRequest,
+        tool_schema: &ToolSchemaPayload,
+        before_tokens: usize,
+        input_limit: usize,
+        deterministic_summary: &str,
+    ) -> Result<(CompactionCandidate, usize, CompactionSummarySource)> {
+        let cancellation = &request.cancellation_token;
+        let summary_token_budget =
+            self.summary_budget(draft, input_limit, before_tokens, tool_schema)?;
+        let (summary_text, mut summary_source) = self
+            .choose_compaction_summary(draft, request, summary_token_budget, deterministic_summary)
+            .await?;
+
+        let summary_message_id = summary_text
+            .as_ref()
+            .map(|_summary| self.next_context_message_id());
+        let mut candidate = self.compaction_candidate(
+            draft,
+            summary_text.as_deref(),
+            summary_message_id.as_deref(),
+        )?;
+        let mut after_tokens = self
+            .estimate_compaction_candidate(&candidate, tool_schema, cancellation)
+            .await?;
+        // A provider summary that failed to shrink the prompt (or still
+        // overflows it) falls back to the deterministic one when that is
+        // smaller.
+        if (after_tokens >= before_tokens || after_tokens > input_limit)
+            && summary_source == CompactionSummarySource::Provider
+            && request.summary_policy == CompactionSummaryPolicy::ProviderThenDeterministic
+        {
+            let fallback = self.compaction_candidate(
+                draft,
+                Some(deterministic_summary),
+                summary_message_id.as_deref(),
+            )?;
+            let fallback_tokens = self
+                .estimate_compaction_candidate(&fallback, tool_schema, cancellation)
+                .await?;
+            if fallback_tokens < after_tokens {
+                candidate = fallback;
+                after_tokens = fallback_tokens;
+                summary_source = CompactionSummarySource::Deterministic;
+            }
+        }
+        Ok((candidate, after_tokens, summary_source))
+    }
+
+    fn summary_budget(
+        &self,
+        draft: &CompactionDraft,
+        input_limit: usize,
+        before_tokens: usize,
+        tool_schema: &ToolSchemaPayload,
+    ) -> Result<usize> {
+        let kept = self.compaction_candidate(draft, None, None)?;
+        let (_, kept_estimate) = self.payload_message_token_estimate(
+            &kept.messages,
+            &kept.message_ids,
+            &kept.controls,
+            tool_schema,
+        );
+        let summary_token_budget = input_limit
+            .min(before_tokens.saturating_sub(1))
+            .saturating_sub(kept_estimate.input_tokens)
+            .min(estimated_compaction_summary_tokens(draft.omitted.len()))
+            .min(self.output_reserve_tokens())
+            .max(1);
+        Ok(summary_token_budget)
     }
 
     async fn estimate_compaction_candidate(

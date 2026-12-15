@@ -10,47 +10,9 @@ impl Agent {
         summary_token_budget: usize,
         cancellation_token: CancellationToken,
     ) -> Result<String> {
-        let mut messages = self.compaction_summary_prompt(draft).await?;
-        if let Some(ChatCompletionRequestMessage::System(system)) = messages.first_mut()
-            && let async_openai::types::chat::ChatCompletionRequestSystemMessageContent::Text(text) =
-                &mut system.content
-        {
-            use std::fmt::Write;
-            let _ = write!(
-                text,
-                "\nKeep the summary within {summary_token_budget} tokens; prioritize user constraints, decisions, unfinished work, and evidence freshness."
-            );
-        }
-        // Summary generation must fit the active provider too. If summarizing
-        // the omitted bytes would overflow its window, the caller uses the
-        // deterministic summary without sending an inadmissible hidden request.
-        let options = crate::provider::ProviderRequestOptions::default();
-        let context = crate::provider::ProviderRequestContext::default();
-        let prepared =
-            self.provider
-                .prepare_request_for_estimation(&messages, &[], options, &context)?;
-        let effective_reasoning = prepared.reasoning;
-        let estimate = self
-            .prompt_estimator
-            .estimate_prepared_prompt(
-                &prepared,
-                0,
-                self.budget.context_budget_tokens,
-                &cancellation_token,
-            )
-            .await?
-            .ok_or(CompactionCancelled)?;
-        if matches!(estimate.confidence, EstimateConfidence::High)
-            && estimate.input_tokens.saturating_add(summary_token_budget)
-                > self.budget.context_budget_tokens
-        {
-            bail!(
-                "context summary prompt estimate {} + reserve {} exceeds context window {}",
-                estimate.input_tokens,
-                summary_token_budget,
-                self.budget.context_budget_tokens
-            );
-        }
+        let (messages, effective_reasoning) = self
+            .prepare_summary(draft, summary_token_budget, &cancellation_token)
+            .await?;
         let mut generation_budget = self.generation_budget();
         generation_budget.max_streamed_chars = generation_budget
             .max_streamed_chars
@@ -114,6 +76,56 @@ impl Agent {
             bail!("provider context summary exceeded its output budget");
         }
         Ok(format_provider_compaction_summary(summary))
+    }
+
+    async fn prepare_summary(
+        &self,
+        draft: &CompactionDraft,
+        summary_token_budget: usize,
+        cancellation_token: &CancellationToken,
+    ) -> Result<(Vec<ChatCompletionRequestMessage>, ReasoningSelection)> {
+        let mut messages = self.compaction_summary_prompt(draft).await?;
+        if let Some(ChatCompletionRequestMessage::System(system)) = messages.first_mut()
+            && let async_openai::types::chat::ChatCompletionRequestSystemMessageContent::Text(text) =
+                &mut system.content
+        {
+            use std::fmt::Write;
+            let _ = write!(
+                text,
+                "\nKeep the summary within {summary_token_budget} tokens; prioritize user constraints, decisions, unfinished work, and evidence freshness."
+            );
+        }
+        // Summary generation must fit the active provider too. If summarizing
+        // the omitted bytes would overflow its window, the caller uses the
+        // deterministic summary without sending an inadmissible hidden request.
+        let options = crate::provider::ProviderRequestOptions::default();
+        let context = crate::provider::ProviderRequestContext::default();
+        let prepared =
+            self.provider
+                .prepare_request_for_estimation(&messages, &[], options, &context)?;
+        let effective_reasoning = prepared.reasoning;
+        let estimate = self
+            .prompt_estimator
+            .estimate_prepared_prompt(
+                &prepared,
+                0,
+                self.budget.context_budget_tokens,
+                cancellation_token,
+            )
+            .await?
+            .ok_or(CompactionCancelled)?;
+        if matches!(estimate.confidence, EstimateConfidence::High)
+            && estimate.input_tokens.saturating_add(summary_token_budget)
+                > self.budget.context_budget_tokens
+        {
+            bail!(
+                "context summary prompt estimate {} + reserve {} exceeds context window {}",
+                estimate.input_tokens,
+                summary_token_budget,
+                self.budget.context_budget_tokens
+            );
+        }
+        Ok((messages, effective_reasoning))
     }
 
     pub(in crate::agent) async fn compaction_summary_prompt(

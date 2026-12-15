@@ -127,21 +127,7 @@ impl Agent {
         let mut candidates = Vec::new();
 
         for (tool_id, decision) in decisions {
-            let Some(message) = self.messages.get(decision.index) else {
-                continue;
-            };
-            let min_chars = match decision.reason {
-                ContextStubReason::SupersededRead => SUPERSEDED_READ_STUB_MIN_CHARS,
-                ContextStubReason::OldSuccessfulToolOutput | ContextStubReason::User => {
-                    COMPACTION_TOOL_OUTPUT_STUB_MIN_CHARS
-                }
-            };
-            let Some(stub) = self.tool_output_stub_for_message(
-                decision.index,
-                message,
-                min_chars,
-                Some(decision.reason),
-            ) else {
+            let Some(stub) = self.gc_stub(decision) else {
                 continue;
             };
             let existing = self
@@ -191,6 +177,17 @@ impl Agent {
             after_tokens,
             new_stub_count,
         }
+    }
+
+    fn gc_stub(&self, decision: &ContextGcDecision) -> Option<CompactionStub> {
+        let message = self.messages.get(decision.index)?;
+        let min_chars = match decision.reason {
+            ContextStubReason::SupersededRead => SUPERSEDED_READ_STUB_MIN_CHARS,
+            ContextStubReason::OldSuccessfulToolOutput | ContextStubReason::User => {
+                COMPACTION_TOOL_OUTPUT_STUB_MIN_CHARS
+            }
+        };
+        self.tool_output_stub_for_message(decision.index, message, min_chars, Some(decision.reason))
     }
 
     fn should_apply_context_gc_plan(&self, plan: &ContextGcPlan) -> bool {

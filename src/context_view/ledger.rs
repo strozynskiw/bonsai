@@ -180,9 +180,11 @@ impl ToolLedgerCall {
             children.push(
                 ContextNode::leaf(
                     ContextNodeId::tool_child(&self.call_id, "input"),
-                    ContextNodeKind::ToolInput,
-                    ContextInclusion::Included,
-                    Some(ContextRole::Tool),
+                    crate::context_view::NodeClassification {
+                        kind: ContextNodeKind::ToolInput,
+                        inclusion: ContextInclusion::Included,
+                        role: Some(ContextRole::Tool),
+                    },
                     "Input JSON",
                     self.input_tokens,
                     arguments,
@@ -215,9 +217,11 @@ impl ToolLedgerCall {
         message_node_with_framing(
             ContextNode::parent(
                 ContextNodeId::tool(&self.call_id),
-                ContextNodeKind::ToolCall,
-                self.inclusion,
-                Some(ContextRole::Tool),
+                crate::context_view::NodeClassification {
+                    kind: ContextNodeKind::ToolCall,
+                    inclusion: self.inclusion,
+                    role: Some(ContextRole::Tool),
+                },
                 format!("{label_name} · {}", self.call_id),
                 self.input_tokens.saturating_add(self.output_tokens),
                 &text,

@@ -382,7 +382,36 @@ impl Agent {
         // summary source. That rekeys the restore source onto the summary row,
         // so match each archived episode's exact message sequence inside the
         // restored originals and rewrite its span to the corresponding fresh ids.
-        let evicted = episodes
+        let evicted = Self::folded_episodes(
+            &episodes,
+            direct_seq,
+            &sources,
+            &source_stable_ids_by_id,
+            source_stable_ids,
+            restored_id,
+        );
+        for episode in evicted {
+            let seq = episode.seq();
+            let Some(start) = episode_archive_occurrence_start(source, episode, &claimed) else {
+                continue;
+            };
+            let end = start + episode.archive().len() - 1;
+            claimed.extend(start..=end);
+            if let (Some(first), Some(last)) = (inserted_ids.get(start), inserted_ids.get(end)) {
+                ledger.restore_episode_span(seq, first, last);
+            }
+        }
+    }
+
+    fn folded_episodes<'a>(
+        episodes: &'a [Episode],
+        direct_seq: Option<usize>,
+        sources: &HashMap<&str, &[ChatCompletionRequestMessage]>,
+        source_stable_ids_by_id: &HashMap<&str, &[String]>,
+        source_stable_ids: &[String],
+        restored_id: &str,
+    ) -> Vec<&'a Episode> {
+        episodes
             .iter()
             .filter(|episode| {
                 episode.status() == EpisodeStatus::Evicted
@@ -420,37 +449,7 @@ impl Agent {
                         }
                     })
             })
-            .map(|episode| {
-                (
-                    episode.seq(),
-                    episode
-                        .archive()
-                        .iter()
-                        .map(|item| item.message.clone())
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect::<Vec<_>>();
-        for (seq, archive) in evicted {
-            let Some(start) =
-                source
-                    .windows(archive.len())
-                    .enumerate()
-                    .find_map(|(start, window)| {
-                        let end = start + archive.len();
-                        (window == archive.as_slice()
-                            && (start..end).all(|index| !claimed.contains(&index)))
-                        .then_some(start)
-                    })
-            else {
-                continue;
-            };
-            let end = start + archive.len() - 1;
-            claimed.extend(start..=end);
-            if let (Some(first), Some(last)) = (inserted_ids.get(start), inserted_ids.get(end)) {
-                ledger.restore_episode_span(seq, first, last);
-            }
-        }
+            .collect()
     }
 
     /// Lightweight episode rows for `ContextReport` (the `/ctx` modal) with

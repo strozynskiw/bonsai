@@ -213,6 +213,35 @@ impl Agent {
         }) {
             return;
         }
+        if !self.exceeds_episode_threshold(start_index, boundary, tool_schema) {
+            return;
+        }
+
+        let end_index = boundary - 1;
+        let end_stable_id = self.message_ids[end_index].clone();
+        let successor_start_id = self.message_ids[boundary].clone();
+        let files_touched = files_touched_in_span(&self.messages[start_index..boundary]);
+        let title = active.title().to_string();
+        let goal = active.goal().to_string();
+        let now = crate::util::time::now_ms();
+        if let Some(mut ledger) = self.episode_ledger()
+            && let Some(seq) = ledger.close_active(
+                crate::episode::EpisodeCloseReason::SizePressure,
+                end_stable_id,
+                now,
+            )
+        {
+            ledger.set_closed_files_touched(seq, files_touched);
+            ledger.open_episode(successor_start_id, title, goal, now);
+        }
+    }
+
+    fn exceeds_episode_threshold(
+        &self,
+        start_index: usize,
+        boundary: usize,
+        tool_schema: &ToolSchemaPayload,
+    ) -> bool {
         let message_ids = self.message_ids_for_messages(self.messages.len());
         let (message_tokens, _estimate) = self.payload_message_token_estimate(
             &self.messages,
@@ -234,27 +263,7 @@ impl Agent {
             .checked_div(100)
             .unwrap_or(usable_tokens)
             .max(1);
-        if span_tokens < trigger_tokens {
-            return;
-        }
-
-        let end_index = boundary - 1;
-        let end_stable_id = self.message_ids[end_index].clone();
-        let successor_start_id = self.message_ids[boundary].clone();
-        let files_touched = files_touched_in_span(&self.messages[start_index..boundary]);
-        let title = active.title().to_string();
-        let goal = active.goal().to_string();
-        let now = crate::util::time::now_ms();
-        if let Some(mut ledger) = self.episode_ledger()
-            && let Some(seq) = ledger.close_active(
-                crate::episode::EpisodeCloseReason::SizePressure,
-                end_stable_id,
-                now,
-            )
-        {
-            ledger.set_closed_files_touched(seq, files_touched);
-            ledger.open_episode(successor_start_id, title, goal, now);
-        }
+        span_tokens >= trigger_tokens
     }
 
     /// Consume a pending title signal at the top of preflight — the only point
@@ -308,6 +317,15 @@ impl Agent {
             return;
         }
 
+        self.apply_complete_title_signal(signal, group_start, &groups);
+    }
+
+    fn apply_complete_title_signal(
+        &mut self,
+        signal: PendingEpisodeTitleSignal,
+        group_start: usize,
+        groups: &[compaction::types::MessageGroup],
+    ) {
         let now = crate::util::time::now_ms();
         let active = self
             .episode_ledger()
@@ -356,7 +374,7 @@ impl Agent {
             }
             return;
         };
-        if !span_earns_close(&self.messages, &groups, start_index, boundary) {
+        if !span_earns_close(&self.messages, groups, start_index, boundary) {
             if let Some(mut ledger) = self.episode_ledger() {
                 ledger.rename_active(signal.title);
             }

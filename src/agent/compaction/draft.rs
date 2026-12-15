@@ -65,33 +65,12 @@ impl Agent {
 
         let mut estimated = estimate.input_tokens;
 
-        // Tier 1: stub bulky tool outputs until within target. Superseded reads
-        // (a later read/edit/write touched the same path) are evicted first since
-        // they're stale or redundant; everything else follows oldest-first.
-        // `stub_tokens` tracks each stub's post-eviction size so Tier 2 can price
-        // a group accurately if it ends up omitting one of these messages anyway.
-        let mut stubs: HashMap<usize, CompactionStub> = HashMap::new();
-        let mut stub_tokens: HashMap<usize, usize> = HashMap::new();
-        if estimated > target_tokens {
-            for index in self.tier1_eviction_order(&read_reuse_targets) {
-                if estimated <= target_tokens {
-                    break;
-                }
-                if read_reuse_targets.contains(&index) {
-                    continue;
-                }
-                let message = &self.messages[index];
-                let Some(stub) = self.compaction_stub_for_message(index, message) else {
-                    continue;
-                };
-                let original = message_tokens.get(index).copied().unwrap_or(0);
-                let stubbed = estimated_stub_tokens(&stub.replacement);
-                estimated = estimated.saturating_sub(original.saturating_sub(stubbed));
-                stub_tokens.insert(index, stubbed);
-                stubs.insert(index, stub);
-            }
-        }
-
+        let (stubs, stub_tokens) = self.draft_stubs(
+            &read_reuse_targets,
+            &message_tokens,
+            &mut estimated,
+            target_tokens,
+        );
         // Tier 2: summarize the oldest non-mandatory groups, oldest-first, until
         // within target. Prices each group at its current (post-stub) size, and
         // budgets for the summary row that replaces the omitted groups.
@@ -131,6 +110,53 @@ impl Agent {
             }
         }
 
+        self.assemble_draft(&groups, &omitted_groups, stubs, target_tokens)
+    }
+
+    fn draft_stubs(
+        &self,
+        read_reuse_targets: &HashSet<usize>,
+        message_tokens: &[usize],
+        estimated: &mut usize,
+        target_tokens: usize,
+    ) -> (HashMap<usize, CompactionStub>, HashMap<usize, usize>) {
+        // Tier 1: stub bulky tool outputs until within target. Superseded reads
+        // (a later read/edit/write touched the same path) are evicted first since
+        // they're stale or redundant; everything else follows oldest-first.
+        // `stub_tokens` tracks each stub's post-eviction size so Tier 2 can price
+        // a group accurately if it ends up omitting one of these messages anyway.
+        let mut stubs: HashMap<usize, CompactionStub> = HashMap::new();
+        let mut stub_tokens: HashMap<usize, usize> = HashMap::new();
+        if *estimated > target_tokens {
+            for index in self.tier1_eviction_order(read_reuse_targets) {
+                if *estimated <= target_tokens {
+                    break;
+                }
+                if read_reuse_targets.contains(&index) {
+                    continue;
+                }
+                let message = &self.messages[index];
+                let Some(stub) = self.compaction_stub_for_message(index, message) else {
+                    continue;
+                };
+                let original = message_tokens.get(index).copied().unwrap_or(0);
+                let stubbed = estimated_stub_tokens(&stub.replacement);
+                *estimated = estimated.saturating_sub(original.saturating_sub(stubbed));
+                stub_tokens.insert(index, stubbed);
+                stubs.insert(index, stub);
+            }
+        }
+
+        (stubs, stub_tokens)
+    }
+
+    fn assemble_draft(
+        &self,
+        groups: &[MessageGroup],
+        omitted_groups: &HashSet<usize>,
+        mut stubs: HashMap<usize, CompactionStub>,
+        target_tokens: usize,
+    ) -> CompactionDraft {
         let omitted_indices = groups
             .iter()
             .enumerate()
@@ -347,67 +373,7 @@ impl Agent {
             lines.push(format!("retention_reason: {}", reason.label()));
         }
         if let Some(detail) = detail {
-            lines.push(format!("tool: {}", detail.name));
-            if let Some(command) = tool_argument_string(&detail.arguments, "command") {
-                lines.push(format!("command: {command}"));
-            }
-            if let Some(path) = tool_argument_string(&detail.arguments, "path") {
-                lines.push(format!("path: {path}"));
-            }
-            match &detail.result {
-                ToolContextResult::Command {
-                    exit_code,
-                    timed_out,
-                    truncation,
-                    ..
-                } => {
-                    lines.push(command_status_text(*exit_code, *timed_out));
-                    if let Some(truncation) = truncation {
-                        lines.push(format!("truncation_file: {}", truncation.path));
-                        lines.push(format!(
-                            "truncation_total_chars: {}",
-                            truncation.total_chars
-                        ));
-                        lines.push(format!(
-                            "truncation_preview_chars: {}",
-                            truncation.preview_chars
-                        ));
-                    }
-                }
-                ToolContextResult::Edit {
-                    summary,
-                    diff_preview,
-                } => {
-                    lines.push(format!("edit_summary: {summary}"));
-                    lines.push(format!(
-                        "diff_preview: {}",
-                        one_line_preview(diff_preview, 240)
-                    ));
-                }
-                ToolContextResult::Image { description, image } => {
-                    lines.push(format!("image_description: {description}"));
-                    lines.push(format!("image_mime_type: {}", image.mime_type));
-                    lines.push(format!("image_base64_bytes: {}", image.base64_bytes));
-                }
-                ToolContextResult::BackgroundTaskStarted { task_id, message } => {
-                    lines.push(format!("background_task_id: {task_id}"));
-                    lines.push(format!(
-                        "background_message: {}",
-                        one_line_preview(message, 240)
-                    ));
-                }
-                ToolContextResult::SubagentStarted {
-                    subtask_id,
-                    message,
-                } => {
-                    lines.push(format!("background_subagent_id: {subtask_id}"));
-                    lines.push(format!(
-                        "background_subagent_message: {}",
-                        one_line_preview(message, 240)
-                    ));
-                }
-                ToolContextResult::Text { .. } => {}
-            }
+            Self::append_stub_details(&mut lines, detail);
         }
         lines.push("restore: full original is available from /ctx".to_string());
         match reason {
@@ -426,6 +392,70 @@ impl Agent {
             }
         }
         lines.join("\n")
+    }
+
+    fn append_stub_details(lines: &mut Vec<String>, detail: &ToolContextDetail) {
+        lines.push(format!("tool: {}", detail.name));
+        if let Some(command) = tool_argument_string(&detail.arguments, "command") {
+            lines.push(format!("command: {command}"));
+        }
+        if let Some(path) = tool_argument_string(&detail.arguments, "path") {
+            lines.push(format!("path: {path}"));
+        }
+        match &detail.result {
+            ToolContextResult::Command {
+                exit_code,
+                timed_out,
+                truncation,
+                ..
+            } => {
+                lines.push(command_status_text(*exit_code, *timed_out));
+                if let Some(truncation) = truncation {
+                    lines.push(format!("truncation_file: {}", truncation.path));
+                    lines.push(format!(
+                        "truncation_total_chars: {}",
+                        truncation.total_chars
+                    ));
+                    lines.push(format!(
+                        "truncation_preview_chars: {}",
+                        truncation.preview_chars
+                    ));
+                }
+            }
+            ToolContextResult::Edit {
+                summary,
+                diff_preview,
+            } => {
+                lines.push(format!("edit_summary: {summary}"));
+                lines.push(format!(
+                    "diff_preview: {}",
+                    one_line_preview(diff_preview, 240)
+                ));
+            }
+            ToolContextResult::Image { description, image } => {
+                lines.push(format!("image_description: {description}"));
+                lines.push(format!("image_mime_type: {}", image.mime_type));
+                lines.push(format!("image_base64_bytes: {}", image.base64_bytes));
+            }
+            ToolContextResult::BackgroundTaskStarted { task_id, message } => {
+                lines.push(format!("background_task_id: {task_id}"));
+                lines.push(format!(
+                    "background_message: {}",
+                    one_line_preview(message, 240)
+                ));
+            }
+            ToolContextResult::SubagentStarted {
+                subtask_id,
+                message,
+            } => {
+                lines.push(format!("background_subagent_id: {subtask_id}"));
+                lines.push(format!(
+                    "background_subagent_message: {}",
+                    one_line_preview(message, 240)
+                ));
+            }
+            ToolContextResult::Text { .. } => {}
+        }
     }
 
     pub(in crate::agent) fn read_reuse_target_indices(&self) -> HashSet<usize> {
@@ -757,29 +787,11 @@ impl Agent {
                 continue;
             }
 
-            let mut cursor = requested.start;
-            let mut source_calls = Vec::new();
-            let mut fallback_chars = 0usize;
-            for observation in &observations {
-                if observation.end < cursor || observation.start > requested.end {
-                    continue;
-                }
-                if observation.start > cursor {
-                    break;
-                }
-                if !source_calls.contains(&observation.call_id) {
-                    source_calls.push(observation.call_id.clone());
-                    fallback_chars = fallback_chars.saturating_add(observation.visible_chars);
-                }
-                cursor = cursor.max(observation.end.saturating_add(1));
-                if cursor > requested.end {
-                    break;
-                }
-            }
-            if cursor <= requested.end || source_calls.is_empty() {
+            let Some((source_calls, fallback_chars)) =
+                Self::covering_reads(&requested, &observations)
+            else {
                 continue;
-            }
-
+            };
             let source_list = source_calls.join(", ");
             let continuation = requested
                 .total_lines
@@ -817,6 +829,36 @@ impl Agent {
         reuses
     }
 
+    fn covering_reads(
+        requested: &RequestedReadInterval,
+        observations: &[VisibleReadInterval],
+    ) -> Option<(Vec<String>, usize)> {
+        let mut cursor = requested.start;
+        let mut source_calls = Vec::new();
+        let mut fallback_chars = 0usize;
+        for observation in observations {
+            if observation.end < cursor || observation.start > requested.end {
+                continue;
+            }
+            if observation.start > cursor {
+                break;
+            }
+            if !source_calls.contains(&observation.call_id) {
+                source_calls.push(observation.call_id.clone());
+                fallback_chars = fallback_chars.saturating_add(observation.visible_chars);
+            }
+            cursor = cursor.max(observation.end.saturating_add(1));
+            if cursor > requested.end {
+                break;
+            }
+        }
+        if cursor <= requested.end || source_calls.is_empty() {
+            return None;
+        }
+
+        Some((source_calls, fallback_chars))
+    }
+
     /// For a partially covered request with one contiguous gap, execute only
     /// that gap and prefix the result with the already-visible ranges. More
     /// complex multi-gap shapes fall back to the ordinary full read rather
@@ -831,24 +873,7 @@ impl Agent {
             if self.read_follows_compact_reuse(tool_call) {
                 continue;
             }
-            if records.iter().any(|record| {
-                record.provenance == crate::tool::read_evidence::ReadProvenance::ParentVisible
-                    && record.target_live
-                    && !record.target_stubbed
-                    && record.evidence.observation_is_current()
-                    && record
-                        .target_tool_call_id
-                        .as_deref()
-                        .and_then(|call_id| self.tool_context_details.get(call_id))
-                        .is_some_and(|detail| {
-                            detail.name == tool_call.name
-                                && crate::util::tool_args::normalize_tool_call_arguments_json(
-                                    &detail.arguments,
-                                ) == crate::util::tool_args::normalize_tool_call_arguments_json(
-                                    &tool_call.arguments,
-                                )
-                        })
-            }) {
+            if self.has_identical_visible_read(records, tool_call) {
                 // Preserve the ordinary post-execution comparison for an
                 // identical request. This is especially important for
                 // char-truncated reads: their compact pointer carries the
@@ -872,14 +897,7 @@ impl Agent {
             if uncovered.start == requested.start && uncovered.end == requested.end {
                 continue;
             }
-            let mut source_calls = observations
-                .iter()
-                .filter(|observation| {
-                    observation.start <= requested.end && observation.end >= requested.start
-                })
-                .map(|observation| observation.call_id.clone())
-                .collect::<Vec<_>>();
-            source_calls.dedup();
+            let source_calls = Self::overlapping_reads(&observations, &requested);
             if source_calls.is_empty() {
                 continue;
             }
@@ -921,6 +939,46 @@ impl Agent {
             );
         }
         deltas
+    }
+
+    fn overlapping_reads(
+        observations: &[VisibleReadInterval],
+        requested: &RequestedReadInterval,
+    ) -> Vec<String> {
+        let mut source_calls = observations
+            .iter()
+            .filter(|observation| {
+                observation.start <= requested.end && observation.end >= requested.start
+            })
+            .map(|observation| observation.call_id.clone())
+            .collect::<Vec<_>>();
+        source_calls.dedup();
+        source_calls
+    }
+
+    fn has_identical_visible_read(
+        &self,
+        records: &[crate::tool::read_evidence::ReadEvidenceRecord],
+        tool_call: &ToolCall,
+    ) -> bool {
+        records.iter().any(|record| {
+            record.provenance == crate::tool::read_evidence::ReadProvenance::ParentVisible
+                && record.target_live
+                && !record.target_stubbed
+                && record.evidence.observation_is_current()
+                && record
+                    .target_tool_call_id
+                    .as_deref()
+                    .and_then(|call_id| self.tool_context_details.get(call_id))
+                    .is_some_and(|detail| {
+                        detail.name == tool_call.name
+                            && crate::util::tool_args::normalize_tool_call_arguments_json(
+                                &detail.arguments,
+                            ) == crate::util::tool_args::normalize_tool_call_arguments_json(
+                                &tool_call.arguments,
+                            )
+                    })
+        })
     }
 
     fn live_read_reuse_pointer_covers(

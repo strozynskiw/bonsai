@@ -447,6 +447,23 @@ impl ScopedSteeringState {
             return Ok(Vec::new());
         }
 
+        let scopes = self.discover_scopes(target_dir)?;
+        let mut scopes = scopes.into_iter().collect::<Vec<_>>();
+        scopes.sort_by(|left, right| {
+            left.components()
+                .count()
+                .cmp(&right.components().count())
+                .then_with(|| left.cmp(right))
+        });
+        let mut updates = self.refresh_target_dir(target_dir);
+        for scope in scopes {
+            if let Some(update) = self.refresh_scope(&scope) {
+                updates.push(update);
+            }
+        }
+        Ok(updates)
+    }
+    fn discover_scopes(&self, target_dir: &Path) -> anyhow::Result<BTreeSet<std::path::PathBuf>> {
         let subtree = self.canonical_root.join(target_dir);
         let mut scopes = BTreeSet::new();
         // A recursive inspection selects a whole tree, so it must not promote
@@ -506,20 +523,7 @@ impl ScopedSteeringState {
             })?;
             scopes.insert(relative.to_path_buf());
         }
-        let mut scopes = scopes.into_iter().collect::<Vec<_>>();
-        scopes.sort_by(|left, right| {
-            left.components()
-                .count()
-                .cmp(&right.components().count())
-                .then_with(|| left.cmp(right))
-        });
-        let mut updates = self.refresh_target_dir(target_dir);
-        for scope in scopes {
-            if let Some(update) = self.refresh_scope(&scope) {
-                updates.push(update);
-            }
-        }
-        Ok(updates)
+        Ok(scopes)
     }
 
     /// Rehydrate active scope fingerprints from persisted append-only messages.

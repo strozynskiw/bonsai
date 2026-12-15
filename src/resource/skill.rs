@@ -221,6 +221,21 @@ impl SkillRegistry {
                 }
             }
         }
+        let builtin_status =
+            Self::merge_builtin_skills(&mut skills, &disabled_user, &disabled, &mut probe);
+        disabled_user.sort_by(|a, b| a.name.cmp(&b.name));
+        Self {
+            skills,
+            builtin_status,
+            disabled_user,
+        }
+    }
+    fn merge_builtin_skills(
+        skills: &mut BTreeMap<String, SkillDef>,
+        disabled_user: &[SkillDef],
+        disabled: &std::collections::BTreeSet<String>,
+        probe: &mut ActivationProbe<'_>,
+    ) -> Vec<BuiltinSkillStatus> {
         // Merge built-ins (lowest precedence) and record every one's state, so
         // `/skills` can show the full set — active, inactive, disabled, shadowed.
         let mut builtin_status = Vec::new();
@@ -233,7 +248,7 @@ impl SkillRegistry {
                 BuiltinSkillState::Shadowed
             } else if disabled.contains(&def.name) {
                 BuiltinSkillState::Disabled
-            } else if is_active(activation.as_ref(), &mut probe) {
+            } else if is_active(activation.as_ref(), probe) {
                 BuiltinSkillState::Active
             } else {
                 BuiltinSkillState::Inactive
@@ -252,12 +267,7 @@ impl SkillRegistry {
             });
         }
         builtin_status.sort_by(|a, b| a.name.cmp(&b.name));
-        disabled_user.sort_by(|a, b| a.name.cmp(&b.name));
-        Self {
-            skills,
-            builtin_status,
-            disabled_user,
-        }
+        builtin_status
     }
 
     /// Whether any skill is *advertised* (active) — built-ins recorded as

@@ -154,6 +154,12 @@ pub(in crate::agent) enum ContextProjectionTransform {
     SmolCapped,
 }
 
+struct WireEstimateOutput<'a> {
+    rows: &'a mut ProjectionRows,
+    estimate_fingerprint: &'a mut Option<blake3::Hash>,
+    native_message_budgets: &'a mut HashMap<usize, crate::context_view::NativeMessageBudget>,
+}
+
 impl Agent {
     pub(in crate::agent) fn context_projection_for_controls(
         &self,
@@ -183,35 +189,7 @@ impl Agent {
     ) -> ContextProjection {
         let mut rows = self.project_control_rows(messages, message_ids, controls);
 
-        let mut estimate = tool_schema.map(|tool_schema| {
-            let (payload_tokens, estimate) = self
-                .prompt_estimator
-                .estimate_messages_for_report_with_tool_schema_tokens(
-                    &rows.control_messages,
-                    tool_schema.report_tool_schema_tokens(),
-                );
-            for (control_index, tokens) in payload_tokens.iter().copied().enumerate() {
-                rows.add_control_tokens(control_index, tokens);
-            }
-            estimate
-        });
-        if let Some(estimate) = estimate.as_ref()
-            && estimate.tool_schema_tokens > 0
-        {
-            rows.items.push(ContextProjectionItem {
-                id: "tool-schemas".to_string(),
-                source: ContextProjectionSource::ToolSchema,
-                source_index: messages.len(),
-                role: ContextRole::ToolSchema,
-                lifecycle: ContextProjectionLifecycle::Mandatory,
-                cache_class: ContextProjectionCacheClass::StablePrefix,
-                trust_class: ContextProjectionTrustClass::TrustedInstruction,
-                selection: ContextProjectionSelection::Selected,
-                transform: ContextProjectionTransform::None,
-                tokens: estimate.tool_schema_tokens,
-            });
-        }
-
+        let mut estimate = self.estimate_control_rows(&mut rows, tool_schema, messages.len());
         let (wire_messages, wire_source_indices) = if self.smol_applies_to_active_persona() {
             self.smol_outgoing_messages_with_sources(rows.control_messages.clone())
         } else {
@@ -238,9 +216,11 @@ impl Agent {
                 &wire_source_indices,
                 tool_schema,
                 &wire_request_context,
-                &mut rows,
-                &mut estimate_fingerprint,
-                &mut native_message_budgets,
+                WireEstimateOutput {
+                    rows: &mut rows,
+                    estimate_fingerprint: &mut estimate_fingerprint,
+                    native_message_budgets: &mut native_message_budgets,
+                },
             );
             estimate = Some(counted.unwrap_or_else(|error| {
                 estimate_error = Some(error.to_string());
@@ -274,6 +254,44 @@ impl Agent {
             native_message_budgets,
             items,
         }
+    }
+
+    fn estimate_control_rows(
+        &self,
+        rows: &mut ProjectionRows,
+        tool_schema: Option<&ToolSchemaPayload>,
+        message_count: usize,
+    ) -> Option<PromptEstimate> {
+        let estimate = tool_schema.map(|tool_schema| {
+            let (payload_tokens, estimate) = self
+                .prompt_estimator
+                .estimate_messages_for_report_with_tool_schema_tokens(
+                    &rows.control_messages,
+                    tool_schema.report_tool_schema_tokens(),
+                );
+            for (control_index, tokens) in payload_tokens.iter().copied().enumerate() {
+                rows.add_control_tokens(control_index, tokens);
+            }
+            estimate
+        });
+        if let Some(estimate) = estimate.as_ref()
+            && estimate.tool_schema_tokens > 0
+        {
+            rows.items.push(ContextProjectionItem {
+                id: "tool-schemas".to_string(),
+                source: ContextProjectionSource::ToolSchema,
+                source_index: message_count,
+                role: ContextRole::ToolSchema,
+                lifecycle: ContextProjectionLifecycle::Mandatory,
+                cache_class: ContextProjectionCacheClass::StablePrefix,
+                trust_class: ContextProjectionTrustClass::TrustedInstruction,
+                selection: ContextProjectionSelection::Selected,
+                transform: ContextProjectionTransform::None,
+                tokens: estimate.tool_schema_tokens,
+            });
+        }
+
+        estimate
     }
 
     /// One projection item per stored message (plus the live terminal tail),
@@ -310,32 +328,8 @@ impl Agent {
                 Some(&message_id),
                 |state| state.drop_next_turn,
             );
-            let (selection, transform, selected_message) = if is_volatile_terminal_message(message)
-            {
-                (
-                    ContextProjectionSelection::VolatileSuperseded,
-                    ContextProjectionTransform::VolatileReplaced,
-                    None,
-                )
-            } else if dropped {
-                (
-                    ContextProjectionSelection::UserDropped,
-                    ContextProjectionTransform::None,
-                    None,
-                )
-            } else if let Some(stubbed) = self.stubbed_message_with_controls(message, controls) {
-                (
-                    ContextProjectionSelection::Selected,
-                    ContextProjectionTransform::ControlStubbed,
-                    Some(stubbed),
-                )
-            } else {
-                (
-                    ContextProjectionSelection::Selected,
-                    ContextProjectionTransform::None,
-                    Some(message.clone()),
-                )
-            };
+            let (selection, transform, selected_message) =
+                self.select_message(message, controls, dropped);
             rows.push(
                 ContextProjectionItem {
                     id: message_id,
@@ -374,6 +368,43 @@ impl Agent {
         rows
     }
 
+    fn select_message(
+        &self,
+        message: &ChatCompletionRequestMessage,
+        controls: &HashMap<String, ContextControlState>,
+        dropped: bool,
+    ) -> (
+        ContextProjectionSelection,
+        ContextProjectionTransform,
+        Option<ChatCompletionRequestMessage>,
+    ) {
+        if is_volatile_terminal_message(message) {
+            (
+                ContextProjectionSelection::VolatileSuperseded,
+                ContextProjectionTransform::VolatileReplaced,
+                None,
+            )
+        } else if dropped {
+            (
+                ContextProjectionSelection::UserDropped,
+                ContextProjectionTransform::None,
+                None,
+            )
+        } else if let Some(stubbed) = self.stubbed_message_with_controls(message, controls) {
+            (
+                ContextProjectionSelection::Selected,
+                ContextProjectionTransform::ControlStubbed,
+                Some(stubbed),
+            )
+        } else {
+            (
+                ContextProjectionSelection::Selected,
+                ContextProjectionTransform::None,
+                Some(message.clone()),
+            )
+        }
+    }
+
     /// The native response id to replay for each assistant row on the wire,
     /// when that row is an untransformed stored message bound to one.
     fn wire_assistant_response_ids(
@@ -404,17 +435,19 @@ impl Agent {
     /// assistant row its native reasoning text and opaque reserve. The
     /// fingerprint is recorded as soon as the request is identified, even if
     /// counting then fails.
-    #[allow(clippy::too_many_arguments)]
     fn estimate_prepared_wire(
         &self,
         wire_messages: &[ChatCompletionRequestMessage],
         wire_source_indices: &[Option<usize>],
         tool_schema: &ToolSchemaPayload,
         wire_request_context: &crate::provider::ProviderRequestContext,
-        rows: &mut ProjectionRows,
-        estimate_fingerprint: &mut Option<blake3::Hash>,
-        native_message_budgets: &mut HashMap<usize, crate::context_view::NativeMessageBudget>,
+        output: WireEstimateOutput<'_>,
     ) -> std::result::Result<PromptEstimate, crate::provider::ProviderFailure> {
+        let WireEstimateOutput {
+            rows,
+            estimate_fingerprint,
+            native_message_budgets,
+        } = output;
         let options = self
             .verification_reasoning_for_request()
             .map(crate::provider::ProviderRequestOptions::with_reasoning)

@@ -28,8 +28,8 @@ pub use types::{
     ContextUsageReconciliation, EpisodeReport, UsageTurnReport,
 };
 pub(crate) use types::{
-    ContextTokenMetadata, NodeBuildContext, PendingContextMessage, ToolContextDetail,
-    ToolContextResult, ToolImageContext,
+    ContextTokenMetadata, NodeBuildContext, NodeClassification, PendingContextMessage,
+    ToolContextDetail, ToolContextResult, ToolImageContext,
 };
 
 /// One discontinuity in a persisted compaction event sequence.
@@ -461,9 +461,11 @@ pub(crate) fn add_framing_adjustment(
         let difference = counted - prompt_estimate_tokens;
         ledger.push(ContextNode::leaf(
             ContextNodeId::raw("framing-adjustment"),
-            ContextNodeKind::FramingAdjustment,
-            ContextInclusion::Adjustment,
-            None,
+            NodeClassification {
+kind: ContextNodeKind::FramingAdjustment,
+inclusion: ContextInclusion::Adjustment,
+role: None,
+},
             format!("Provider framing/tokenizer delta -{difference}"),
             0,
             &format!("Prepared request estimate {prompt_estimate_tokens} is {difference} below the local per-row allocation {counted}; the request estimate remains the reported total."),
@@ -474,9 +476,11 @@ pub(crate) fn add_framing_adjustment(
     let delta = prompt_estimate_tokens - counted;
     ledger.push(ContextNode::leaf(
         ContextNodeId::raw("framing-adjustment"),
-        ContextNodeKind::FramingAdjustment,
-        ContextInclusion::Adjustment,
-        None,
+        NodeClassification {
+            kind: ContextNodeKind::FramingAdjustment,
+            inclusion: ContextInclusion::Adjustment,
+            role: None,
+        },
         "Provider framing/tokenizer delta",
         delta,
         "Difference between per-row report counts and the provider preflight estimate.",
@@ -579,22 +583,26 @@ pub(crate) fn context_ledger_for_messages(input: ContextLedgerBuildInput<'_>) ->
         let id = ContextNodeId::raw(id);
         let mut children = message_children(
             &input,
-            &id,
-            message,
-            role,
-            kind,
-            index,
-            &text,
-            inclusion,
-            &message_source,
+            LedgerMessage {
+                id: &id,
+                message,
+                role,
+                kind,
+                index,
+                text: &text,
+                inclusion,
+                message_source: &message_source,
+            },
         );
         if let Some(native) = input.native_message_budgets.get(&index) {
             if native.reasoning_tokens > 0 {
                 children.push(ContextNode::leaf(
                     id.child("native-reasoning"),
-                    ContextNodeKind::OutputText,
-                    inclusion,
-                    Some(role),
+                    NodeClassification {
+kind: ContextNodeKind::OutputText,
+inclusion,
+role: Some(role),
+},
                     "Native reasoning",
                     native.reasoning_tokens,
                     "Plaintext reasoning retained in the provider request; its local allocation is an estimate.",
@@ -604,9 +612,11 @@ pub(crate) fn context_ledger_for_messages(input: ContextLedgerBuildInput<'_>) ->
             if native.opaque_reserve_tokens > 0 || native.opaque_cost_unknown {
                 children.push(ContextNode::leaf(
                     id.child("native-opaque-allowance"),
-                    ContextNodeKind::FramingAdjustment,
-                    inclusion,
-                    Some(role),
+                    NodeClassification {
+kind: ContextNodeKind::FramingAdjustment,
+inclusion,
+role: Some(role),
+},
                     "Opaque reasoning allowance",
                     native.opaque_reserve_tokens,
                     if native.opaque_cost_unknown {
@@ -652,9 +662,11 @@ pub(crate) fn context_ledger_for_messages(input: ContextLedgerBuildInput<'_>) ->
         let node = message_node_with_framing(
             ContextNode::parent(
                 id,
-                kind,
-                inclusion,
-                Some(role),
+                NodeClassification {
+                    kind,
+                    inclusion,
+                    role: Some(role),
+                },
                 label.clone(),
                 tokens,
                 &text,
@@ -827,24 +839,34 @@ fn is_project_state_message(message: &ChatCompletionRequestMessage) -> bool {
     )
 }
 
-/// Child rows for one ledger message, dispatched by role/kind: the system
-/// prompt splits into persona + project context, user messages into text and
-/// attachments, assistant messages into text and reasoning.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pure dispatch over loop-local state"
-)]
-fn message_children(
-    input: &ContextLedgerBuildInput<'_>,
-    id: &ContextNodeId,
-    message: &ChatCompletionRequestMessage,
+struct LedgerMessage<'a> {
+    id: &'a ContextNodeId,
+    message: &'a ChatCompletionRequestMessage,
     role: ContextRole,
     kind: ContextNodeKind,
     index: usize,
-    text: &str,
+    text: &'a str,
     inclusion: ContextInclusion,
-    message_source: &ContextSourceRef,
+    message_source: &'a ContextSourceRef,
+}
+
+/// Child rows for one ledger message, dispatched by role/kind: the system
+/// prompt splits into persona + project context, user messages into text and
+/// attachments, assistant messages into text and reasoning.
+fn message_children(
+    input: &ContextLedgerBuildInput<'_>,
+    row: LedgerMessage<'_>,
 ) -> Vec<ContextNode> {
+    let LedgerMessage {
+        id,
+        message,
+        role,
+        kind,
+        index,
+        text,
+        inclusion,
+        message_source,
+    } = row;
     let make_ctx = |inclusion, source| NodeBuildContext {
         row_metadata: input.row_metadata,
         estimator: input.prompt_estimator,
@@ -1186,9 +1208,11 @@ fn system_context_children(
     children.push(
         ContextNode::parent(
             format!("{id}-project"),
-            ContextNodeKind::ProjectEnvironment,
-            ctx.inclusion,
-            Some(ContextRole::System),
+            NodeClassification {
+                kind: ContextNodeKind::ProjectEnvironment,
+                inclusion: ctx.inclusion,
+                role: Some(ContextRole::System),
+            },
             "Project context",
             ctx.estimator.estimate_text_for_report(rendered),
             rendered,
@@ -1215,9 +1239,11 @@ fn tool_schema_node(
                 serde_json::to_string_pretty(tool).unwrap_or_else(|_err| "{}".to_string());
             ContextNode::leaf(
                 format!("tool-schema-{index}"),
-                ContextNodeKind::ToolSchema,
-                ContextInclusion::Included,
-                Some(ContextRole::ToolSchema),
+                NodeClassification {
+                    kind: ContextNodeKind::ToolSchema,
+                    inclusion: ContextInclusion::Included,
+                    role: Some(ContextRole::ToolSchema),
+                },
                 tool_schema_label(tool, index),
                 estimator.estimate_text_for_report(&tool_text),
                 &tool_text,
@@ -1233,9 +1259,11 @@ fn tool_schema_node(
     let sources = child_sources(&children);
     ContextNode::parent(
         "tool-schemas",
-        ContextNodeKind::ToolSchema,
-        ContextInclusion::Included,
-        Some(ContextRole::ToolSchema),
+        NodeClassification {
+            kind: ContextNodeKind::ToolSchema,
+            inclusion: ContextInclusion::Included,
+            role: Some(ContextRole::ToolSchema),
+        },
         format!("{} active tool definitions", tools.len()),
         estimate.tool_schema_tokens,
         &text,
@@ -1256,9 +1284,11 @@ fn not_sent_node(
 ) -> ContextNode {
     ContextNode::leaf(
         id,
-        kind,
-        ContextInclusion::NotSent,
-        None,
+        NodeClassification {
+            kind,
+            inclusion: ContextInclusion::NotSent,
+            role: None,
+        },
         label,
         estimator.estimate_text_for_report(text),
         text,
@@ -1670,9 +1700,11 @@ pub(crate) fn message_node_with_framing(mut node: ContextNode) -> ContextNode {
     node.children.push(
         ContextNode::leaf(
             node.id.child("framing"),
-            ContextNodeKind::FramingAdjustment,
-            ContextInclusion::Adjustment,
-            node.role,
+            NodeClassification {
+                kind: ContextNodeKind::FramingAdjustment,
+                inclusion: ContextInclusion::Adjustment,
+                role: node.role,
+            },
             "Message framing",
             delta,
             "Provider message framing and tokenizer overhead for this row.",
@@ -1801,9 +1833,11 @@ impl ToolLeafBuilder<'_> {
     ) -> ContextNode {
         ContextNode::leaf(
             format!("{}-{suffix}", self.id),
-            kind,
-            ContextInclusion::Included,
-            Some(ContextRole::Tool),
+            NodeClassification {
+                kind,
+                inclusion: ContextInclusion::Included,
+                role: Some(ContextRole::Tool),
+            },
             label,
             self.estimator.estimate_text_for_report(text),
             text,
@@ -1817,9 +1851,11 @@ impl ToolLeafBuilder<'_> {
     fn model_visible_output(&self, text: &str, message_source: ContextSourceRef) -> ContextNode {
         ContextNode::leaf(
             format!("{}-output", self.id),
-            ContextNodeKind::OutputText,
-            ContextInclusion::Included,
-            Some(ContextRole::Tool),
+            NodeClassification {
+                kind: ContextNodeKind::OutputText,
+                inclusion: ContextInclusion::Included,
+                role: Some(ContextRole::Tool),
+            },
             "Model-visible output",
             self.estimator.estimate_text_for_report(text),
             text,
@@ -1997,9 +2033,11 @@ fn read_freshness_node(
     let text = evidence.ledger_text();
     ContextNode::leaf(
         format!("{id}-read-freshness"),
-        ContextNodeKind::ReadFreshness,
-        ContextInclusion::NotSent,
-        role,
+        NodeClassification {
+            kind: ContextNodeKind::ReadFreshness,
+            inclusion: ContextInclusion::NotSent,
+            role,
+        },
         format!("Read {}", evidence.ledger_label()),
         0,
         &text,

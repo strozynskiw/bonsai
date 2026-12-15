@@ -753,18 +753,22 @@ mod tests {
             ledger: vec![
                 ContextNode::parent(
                     "root-tools",
-                    ContextNodeKind::ToolsRoot,
-                    ContextInclusion::Included,
-                    Some(ContextRole::Tool),
+                    crate::context_view::NodeClassification {
+                        kind: ContextNodeKind::ToolsRoot,
+                        inclusion: ContextInclusion::Included,
+                        role: Some(ContextRole::Tool),
+                    },
                     "Tools",
                     4_000,
                     "tool",
                     token_metadata(),
                     vec![ContextNode::parent(
                         "tool-call",
-                        ContextNodeKind::ToolCall,
-                        ContextInclusion::Included,
-                        Some(ContextRole::Tool),
+                        crate::context_view::NodeClassification {
+                            kind: ContextNodeKind::ToolCall,
+                            inclusion: ContextInclusion::Included,
+                            role: Some(ContextRole::Tool),
+                        },
                         "read",
                         4_000,
                         "tool",
@@ -772,9 +776,11 @@ mod tests {
                         vec![
                             ContextNode::leaf(
                                 "tool-call-input",
-                                ContextNodeKind::ToolInput,
-                                ContextInclusion::Included,
-                                Some(ContextRole::Tool),
+                                crate::context_view::NodeClassification {
+                                    kind: ContextNodeKind::ToolInput,
+                                    inclusion: ContextInclusion::Included,
+                                    role: Some(ContextRole::Tool),
+                                },
                                 "Input JSON",
                                 250,
                                 "{}",
@@ -782,9 +788,11 @@ mod tests {
                             ),
                             ContextNode::leaf(
                                 "tool-call-output",
-                                ContextNodeKind::OutputText,
-                                ContextInclusion::Included,
-                                Some(ContextRole::Tool),
+                                crate::context_view::NodeClassification {
+                                    kind: ContextNodeKind::OutputText,
+                                    inclusion: ContextInclusion::Included,
+                                    role: Some(ContextRole::Tool),
+                                },
                                 "Model-visible output",
                                 3_750,
                                 "file",
@@ -795,9 +803,11 @@ mod tests {
                 ),
                 ContextNode::leaf(
                     "system",
-                    ContextNodeKind::SystemRoot,
-                    ContextInclusion::Included,
-                    Some(ContextRole::System),
+                    crate::context_view::NodeClassification {
+                        kind: ContextNodeKind::SystemRoot,
+                        inclusion: ContextInclusion::Included,
+                        role: Some(ContextRole::System),
+                    },
                     "System",
                     1_000,
                     "system",
@@ -830,18 +840,22 @@ mod tests {
             }],
             ledger: vec![ContextNode::parent(
                 "root-tools",
-                ContextNodeKind::ToolsRoot,
-                ContextInclusion::Included,
-                Some(ContextRole::Tool),
+                crate::context_view::NodeClassification {
+                    kind: ContextNodeKind::ToolsRoot,
+                    inclusion: ContextInclusion::Included,
+                    role: Some(ContextRole::Tool),
+                },
                 "Tools",
                 100,
                 "tool",
                 token_metadata(),
                 vec![ContextNode::parent(
                     "tool-call",
-                    ContextNodeKind::ToolCall,
-                    ContextInclusion::Included,
-                    Some(ContextRole::Tool),
+                    crate::context_view::NodeClassification {
+                        kind: ContextNodeKind::ToolCall,
+                        inclusion: ContextInclusion::Included,
+                        role: Some(ContextRole::Tool),
+                    },
                     "bash",
                     100,
                     "tool",
@@ -849,9 +863,11 @@ mod tests {
                     vec![
                         ContextNode::leaf(
                             "tool-call-input",
-                            ContextNodeKind::ToolInput,
-                            ContextInclusion::Included,
-                            Some(ContextRole::Tool),
+                            crate::context_view::NodeClassification {
+                                kind: ContextNodeKind::ToolInput,
+                                inclusion: ContextInclusion::Included,
+                                role: Some(ContextRole::Tool),
+                            },
                             "Input JSON",
                             10,
                             "{}",
@@ -859,9 +875,11 @@ mod tests {
                         ),
                         ContextNode::leaf(
                             "tool-call-output",
-                            ContextNodeKind::OutputText,
-                            ContextInclusion::Included,
-                            Some(ContextRole::Tool),
+                            crate::context_view::NodeClassification {
+                                kind: ContextNodeKind::OutputText,
+                                inclusion: ContextInclusion::Included,
+                                role: Some(ContextRole::Tool),
+                            },
                             "Model-visible output",
                             100,
                             "rendered",
@@ -869,9 +887,11 @@ mod tests {
                         ),
                         ContextNode::leaf(
                             "tool-call-stdout",
-                            ContextNodeKind::Stdout,
-                            ContextInclusion::Included,
-                            Some(ContextRole::Tool),
+                            crate::context_view::NodeClassification {
+                                kind: ContextNodeKind::Stdout,
+                                inclusion: ContextInclusion::Included,
+                                role: Some(ContextRole::Tool),
+                            },
                             "stdout",
                             80,
                             "stdout",

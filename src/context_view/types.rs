@@ -585,16 +585,18 @@ pub struct ContextNode {
     pub children: Vec<ContextNode>,
 }
 
+/// How a ledger row is grouped and counted.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NodeClassification {
+    pub(crate) kind: ContextNodeKind,
+    pub(crate) inclusion: ContextInclusion,
+    pub(crate) role: Option<ContextRole>,
+}
+
 impl ContextNode {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "node constructor mirroring the ContextNode fields; call sites name every value positionally and a builder would restate the struct"
-    )]
     pub(crate) fn leaf(
         id: impl Into<ContextNodeId>,
-        kind: ContextNodeKind,
-        inclusion: ContextInclusion,
-        role: Option<ContextRole>,
+        classification: NodeClassification,
         label: impl Into<String>,
         tokens: usize,
         text: &str,
@@ -602,9 +604,9 @@ impl ContextNode {
     ) -> Self {
         Self {
             id: id.into(),
-            kind,
-            inclusion,
-            role,
+            kind: classification.kind,
+            inclusion: classification.inclusion,
+            role: classification.role,
             label: label.into(),
             tokens,
             chars: text.chars().count(),
@@ -617,15 +619,9 @@ impl ContextNode {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "node constructor mirroring the ContextNode fields; call sites name every value positionally and a builder would restate the struct"
-    )]
     pub(crate) fn parent(
         id: impl Into<ContextNodeId>,
-        kind: ContextNodeKind,
-        inclusion: ContextInclusion,
-        role: Option<ContextRole>,
+        classification: NodeClassification,
         label: impl Into<String>,
         tokens: usize,
         text: &str,
@@ -634,16 +630,7 @@ impl ContextNode {
     ) -> Self {
         Self {
             children,
-            ..Self::leaf(
-                id,
-                kind,
-                inclusion,
-                role,
-                label,
-                tokens,
-                text,
-                token_metadata,
-            )
+            ..Self::leaf(id, classification, label, tokens, text, token_metadata)
         }
     }
 
@@ -709,9 +696,11 @@ impl<'a> NodeBuildContext<'a> {
     ) -> ContextNode {
         ContextNode::leaf(
             id,
-            kind,
-            self.inclusion,
-            role,
+            crate::context_view::NodeClassification {
+                kind,
+                inclusion: self.inclusion,
+                role,
+            },
             label,
             tokens,
             text,

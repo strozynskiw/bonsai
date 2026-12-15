@@ -156,58 +156,11 @@ impl Agent {
             &tool_schema,
         );
         let before_tokens = before_estimate.input_tokens;
-        let groups = compaction::message_groups(&self.messages);
-        let pointer_targets = self.read_reuse_target_indices();
-        let Ok(active_start) = self.active_episode_start_index() else {
-            // An active episode whose start no longer resolves: we cannot
-            // prove the successor is outside any span, so no eviction happens
-            // this pass.
-            return Ok(0);
-        };
-
-        let mut evictions = Vec::new();
-        for episode in &candidates {
-            let Some(eviction) =
-                self.resolve_episode_span(episode, &groups, &pointer_targets, active_start)
-            else {
-                continue;
-            };
-            let span_tokens: usize = message_tokens[eviction.start..=eviction.end].iter().sum();
-            evictions.push(EpisodeEviction {
-                span_tokens,
-                size_boundary: episode.close_reason() == Some(EpisodeCloseReason::SizePressure),
-                ..eviction
-            });
-        }
+        let evictions =
+            self.plan_episode_evictions(&candidates, &message_tokens, pass, before_tokens);
         if evictions.is_empty() {
             return Ok(0);
         }
-
-        // Persisted crash skew must never turn two overlapping episode rows
-        // into overlapping descending splices. Resume validation repairs these
-        // rows, and this local guard keeps runtime mutation safe even if a test
-        // or future caller constructs a malformed ledger directly.
-        let ranges = evictions
-            .iter()
-            .map(|eviction| (eviction.start, eviction.end, eviction.seq))
-            .collect::<Vec<_>>();
-        let overlapping = overlapping_span_seqs(ranges);
-        evictions.retain(|eviction| !overlapping.contains(&eviction.seq));
-        if evictions.is_empty() {
-            return Ok(0);
-        }
-
-        let evictions = evictions_earning_rewrite(
-            evictions,
-            pass,
-            before_tokens,
-            self.eager_episode_eviction,
-            self.context_gc_trigger_tokens(),
-        );
-        if evictions.is_empty() {
-            return Ok(0);
-        }
-
         // Cards render before any mutation, so a cancelled provider call
         // leaves the context untouched and the episodes Closed.
         let mut cards = Vec::with_capacity(evictions.len());
@@ -226,10 +179,43 @@ impl Agent {
             cards.push(render.card);
         }
 
+        if !self.commit_episode_evictions(&evictions, &cards, &message_ids) {
+            return Ok(0);
+        }
+        // Telemetry.
+        let (_after_tokens_vec, after_estimate) = self.payload_message_token_estimate(
+            &self.messages,
+            &self.message_ids_for_messages(self.messages.len()),
+            &self.context_controls,
+            &tool_schema,
+        );
+        let after_tokens = after_estimate.input_tokens;
+        let evicted_seqs: Vec<usize> = evictions.iter().map(|eviction| eviction.seq).collect();
+        self.record_context_rewrite(ContextRewriteKind::Episode, before_tokens, after_tokens);
+        self.pending_context_rewrite
+            .record_episode_evictions(&evicted_seqs);
+        self.episode_eviction_count = self
+            .episode_eviction_count
+            .saturating_add(evicted_seqs.len());
+        self.caches.last_prompt_estimate = None;
+        self.caches.last_sent_prompt_estimate = None;
+        sink.compaction_status(&episode_eviction_status(
+            &evictions,
+            before_tokens.saturating_sub(after_tokens),
+        ));
+        Ok(evictions.len())
+    }
+
+    fn commit_episode_evictions(
+        &mut self,
+        evictions: &[EpisodeEviction],
+        cards: &[String],
+        message_ids: &[String],
+    ) -> bool {
         // Collect archives + restore sources from the immutable view.
         let mut snapshots = evictions
             .iter()
-            .map(|eviction| self.episode_span_snapshot(eviction, &message_ids))
+            .map(|eviction| self.episode_span_snapshot(eviction, message_ids))
             .collect::<Vec<_>>();
 
         // Allocate marker ids and atomically transition every ledger row before
@@ -257,9 +243,21 @@ impl Agent {
             .is_some_and(|mut ledger| ledger.evict_episodes(transition_records));
         if !transitioned {
             tracing::warn!("episode eviction batch became invalid before context rewrite");
-            return Ok(0);
+            return false;
         }
 
+        self.splice_evicted_spans(evictions, cards, &marker_ids, snapshots, original_len);
+        true
+    }
+
+    fn splice_evicted_spans(
+        &mut self,
+        evictions: &[EpisodeEviction],
+        cards: &[String],
+        marker_ids: &[String],
+        snapshots: Vec<EpisodeSpanSnapshot>,
+        original_len: usize,
+    ) {
         // ONE batched mutation: splice every span in DESCENDING start order so
         // earlier splices cannot shift later ranges, then reindex once.
         let mut order: Vec<usize> = (0..evictions.len()).collect();
@@ -296,29 +294,68 @@ impl Agent {
                     .insert(marker_id.clone(), snapshot.response_ids);
             }
         }
+    }
 
-        // Telemetry.
-        let (_after_tokens_vec, after_estimate) = self.payload_message_token_estimate(
-            &self.messages,
-            &self.message_ids_for_messages(self.messages.len()),
-            &self.context_controls,
-            &tool_schema,
+    fn plan_episode_evictions(
+        &self,
+        candidates: &[Episode],
+        message_tokens: &[usize],
+        pass: EpisodeEvictionPass,
+        before_tokens: usize,
+    ) -> Vec<EpisodeEviction> {
+        let groups = compaction::message_groups(&self.messages);
+        let pointer_targets = self.read_reuse_target_indices();
+        let Ok(active_start) = self.active_episode_start_index() else {
+            // An active episode whose start no longer resolves: we cannot
+            // prove the successor is outside any span, so no eviction happens
+            // this pass.
+            return Vec::new();
+        };
+
+        let mut evictions = Vec::new();
+        for episode in candidates {
+            let Some(eviction) =
+                self.resolve_episode_span(episode, &groups, &pointer_targets, active_start)
+            else {
+                continue;
+            };
+            let span_tokens: usize = message_tokens[eviction.start..=eviction.end].iter().sum();
+            evictions.push(EpisodeEviction {
+                span_tokens,
+                size_boundary: episode.close_reason() == Some(EpisodeCloseReason::SizePressure),
+                ..eviction
+            });
+        }
+        if evictions.is_empty() {
+            return Vec::new();
+        }
+
+        // Persisted crash skew must never turn two overlapping episode rows
+        // into overlapping descending splices. Resume validation repairs these
+        // rows, and this local guard keeps runtime mutation safe even if a test
+        // or future caller constructs a malformed ledger directly.
+        let ranges = evictions
+            .iter()
+            .map(|eviction| (eviction.start, eviction.end, eviction.seq))
+            .collect::<Vec<_>>();
+        let overlapping = overlapping_span_seqs(ranges);
+        evictions.retain(|eviction| !overlapping.contains(&eviction.seq));
+        if evictions.is_empty() {
+            return Vec::new();
+        }
+
+        let evictions = evictions_earning_rewrite(
+            evictions,
+            pass,
+            before_tokens,
+            self.eager_episode_eviction,
+            self.context_gc_trigger_tokens(),
         );
-        let after_tokens = after_estimate.input_tokens;
-        let evicted_seqs: Vec<usize> = evictions.iter().map(|eviction| eviction.seq).collect();
-        self.record_context_rewrite(ContextRewriteKind::Episode, before_tokens, after_tokens);
-        self.pending_context_rewrite
-            .record_episode_evictions(&evicted_seqs);
-        self.episode_eviction_count = self
-            .episode_eviction_count
-            .saturating_add(evicted_seqs.len());
-        self.caches.last_prompt_estimate = None;
-        self.caches.last_sent_prompt_estimate = None;
-        sink.compaction_status(&episode_eviction_status(
-            &evictions,
-            before_tokens.saturating_sub(after_tokens),
-        ));
-        Ok(evictions.len())
+        if evictions.is_empty() {
+            return Vec::new();
+        }
+
+        evictions
     }
 
     /// Closed episodes whose close reason allows eviction.
