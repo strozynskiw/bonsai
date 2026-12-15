@@ -206,6 +206,16 @@ impl WebFetchTool {
         self.ensure_sandbox_network("webfetch", "WebFetch", &original)
             .await?;
 
+        self.follow_redirects(original, output_cap, cancellation.as_ref(), origin)
+            .await
+    }
+    async fn follow_redirects(
+        &self,
+        original: Url,
+        output_cap: usize,
+        cancellation: Option<&CancellationToken>,
+        origin: Option<&str>,
+    ) -> Result<ToolOutput> {
         let mut current = original.clone();
         let mut redirected_from: Option<String> = None;
         let mut once_approved: HashSet<String> = HashSet::new();
@@ -227,7 +237,7 @@ impl WebFetchTool {
                     host: &host,
                     url: &current,
                     redirected_from: redirected_from.as_deref(),
-                    cancellation: cancellation.as_ref(),
+                    cancellation,
                     origin,
                 },
                 &mut once_approved,
@@ -235,9 +245,8 @@ impl WebFetchTool {
             .await?;
             deadline += auth_start.elapsed();
 
-            self.check_robots(&current, deadline, cancellation.as_ref())
-                .await?;
-            let response = self.send(&current, deadline, cancellation.as_ref()).await?;
+            self.check_robots(&current, deadline, cancellation).await?;
+            let response = self.send(&current, deadline, cancellation).await?;
             let status = response.status();
 
             if status.is_redirection() {
@@ -259,13 +268,7 @@ impl WebFetchTool {
             }
 
             let capped = self
-                .render_body(
-                    response,
-                    &current,
-                    deadline,
-                    cancellation.as_ref(),
-                    output_cap,
-                )
+                .render_body(response, &current, deadline, cancellation, output_cap)
                 .await?;
             let source = fetched_source(&current, &original, redirects);
             return Ok(ToolOutput::untrusted_context(source, &capped));
@@ -469,35 +472,14 @@ impl WebFetchTool {
         request: DomainPromptRequest<'_>,
         once_approved: &mut HashSet<String>,
     ) -> Result<()> {
+        let outcome = self.request_domain_permission(&request).await;
         let DomainPromptRequest {
             host,
-            url,
-            redirected_from,
-            cancellation,
-            origin,
             plan,
             permission,
             level,
+            ..
         } = request;
-        let url_string = url.to_string();
-        let host_string = host.to_string();
-        let from = redirected_from.map(str::to_string);
-        let origin = origin.map(str::to_string);
-        let build = move |id| InteractionRequest::WebDomain {
-            request_id: id,
-            url: url_string,
-            host: host_string,
-            redirected_from: from,
-            origin,
-        };
-        let outcome = match cancellation {
-            Some(token) => {
-                self.interaction
-                    .request_with_cancellation(build, token.clone())
-                    .await
-            }
-            None => self.interaction.request(build).await,
-        };
         match outcome {
             Ok(InteractionOutcome::Permission(PermissionDecision::AllowOnce)) => {
                 once_approved.insert(host.to_string());
@@ -563,6 +545,38 @@ impl WebFetchTool {
                     .await;
                 anyhow::bail!("Unexpected response to the domain permission request for '{host}'.")
             }
+        }
+    }
+    async fn request_domain_permission(
+        &self,
+        request: &DomainPromptRequest<'_>,
+    ) -> std::result::Result<InteractionOutcome, InteractionStatus> {
+        let DomainPromptRequest {
+            host,
+            url,
+            redirected_from,
+            cancellation,
+            origin,
+            ..
+        } = *request;
+        let url_string = url.to_string();
+        let host_string = host.to_string();
+        let from = redirected_from.map(str::to_string);
+        let origin = origin.map(str::to_string);
+        let build = move |id| InteractionRequest::WebDomain {
+            request_id: id,
+            url: url_string,
+            host: host_string,
+            redirected_from: from,
+            origin,
+        };
+        match cancellation {
+            Some(token) => {
+                self.interaction
+                    .request_with_cancellation(build, token.clone())
+                    .await
+            }
+            None => self.interaction.request(build).await,
         }
     }
 

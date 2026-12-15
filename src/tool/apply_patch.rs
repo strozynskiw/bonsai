@@ -386,30 +386,7 @@ fn apply_hunks(
             | HunkMatchKind::Indentation
             | HunkMatchKind::FuzzyEdit(_) => relaxed_hunk_new_lines(hunk, actual, matched.kind),
         };
-        if matched.kind != HunkMatchKind::Exact {
-            let note = match matched.kind {
-                HunkMatchKind::TrailingWhitespace => format!(
-                    "hunk {} matched modulo trailing whitespace at lines {}-{}",
-                    hunk_index.saturating_add(1),
-                    matched.start.saturating_add(1),
-                    matched.start.saturating_add(old.len())
-                ),
-                HunkMatchKind::Indentation => format!(
-                    "hunk {} matched modulo indentation at lines {}-{}",
-                    hunk_index.saturating_add(1),
-                    matched.start.saturating_add(1),
-                    matched.start.saturating_add(old.len())
-                ),
-                HunkMatchKind::FuzzyEdit(similarity) => {
-                    format!(
-                        "hunk {} used edit-style fuzzy fallback at lines {}-{} ({similarity}% similar)",
-                        hunk_index.saturating_add(1),
-                        matched.start.saturating_add(1),
-                        matched.start.saturating_add(old.len())
-                    )
-                }
-                HunkMatchKind::Exact => unreachable!("filtered above"),
-            };
+        if let Some(note) = relaxed_match_note(&matched, hunk_index, old.len()) {
             relaxed_matches.push(note);
         }
         lines.splice(
@@ -427,6 +404,32 @@ fn apply_hunks(
         content: result,
         relaxed_matches,
     })
+}
+fn relaxed_match_note(matched: &HunkMatch, hunk_index: usize, length: usize) -> Option<String> {
+    let note = match matched.kind {
+        HunkMatchKind::TrailingWhitespace => format!(
+            "hunk {} matched modulo trailing whitespace at lines {}-{}",
+            hunk_index.saturating_add(1),
+            matched.start.saturating_add(1),
+            matched.start.saturating_add(length)
+        ),
+        HunkMatchKind::Indentation => format!(
+            "hunk {} matched modulo indentation at lines {}-{}",
+            hunk_index.saturating_add(1),
+            matched.start.saturating_add(1),
+            matched.start.saturating_add(length)
+        ),
+        HunkMatchKind::FuzzyEdit(similarity) => {
+            format!(
+                "hunk {} used edit-style fuzzy fallback at lines {}-{} ({similarity}% similar)",
+                hunk_index.saturating_add(1),
+                matched.start.saturating_add(1),
+                matched.start.saturating_add(length)
+            )
+        }
+        HunkMatchKind::Exact => return None,
+    };
+    Some(note)
 }
 
 fn merge_patch_sections(ops: Vec<PatchOp>) -> Result<Vec<PatchOp>> {
@@ -887,6 +890,37 @@ async fn rollback(project_root: &Path, actions: &mut Vec<RollbackAction>) {
     }
 }
 
+fn patch_operations(args: serde_json::Value) -> Result<Vec<PatchOp>> {
+    // Some models send the patch as a bare string argument.
+    let args = if args.is_string() {
+        serde_json::json!({ "input": args })
+    } else {
+        args
+    };
+    let args: ApplyPatchArgs = parse_args("apply_patch", args)?;
+    merge_patch_sections(parse_patch(&args.input)?)
+}
+fn patch_authorization(planned: &[Planned]) -> Option<ActionPlan> {
+    let effects = planned_effects(planned);
+    planned
+        .iter()
+        .any(|action| action.mutation_target().is_some())
+        .then(|| {
+            ActionPlan::file_mutation(
+                "apply_patch",
+                planned.iter().filter_map(Planned::mutation_target),
+                effects,
+            )
+        })
+}
+fn patch_diff(planned: &[Planned]) -> Option<FileDiff> {
+    FileDiff::from_files(
+        planned
+            .iter()
+            .filter_map(|action| action.hook_evidence().map(|(_, diff)| diff.clone()))
+            .collect(),
+    )
+}
 impl ApplyPatchTool {
     /// Phase 1: validate every operation and build the full set of disk
     /// actions in memory. No writes happen until all operations succeed.
@@ -1038,16 +1072,7 @@ impl ApplyPatchTool {
             plan.summary
                 .push(format!("= {path} (already contained this content)"));
         } else {
-            let added = hunks
-                .iter()
-                .flat_map(|h| &h.lines)
-                .filter(|l| matches!(l, HunkLine::Add(_)))
-                .count();
-            let removed = hunks
-                .iter()
-                .flat_map(|h| &h.lines)
-                .filter(|l| matches!(l, HunkLine::Remove(_)))
-                .count();
+            let (added, removed) = Self::change_counts(hunks);
             plan.summary.push(format!("M {path} (+{added} -{removed})"));
             let diff = build_file_diff(path.clone(), Some(&old_content), &new_content);
             plan.actions.push(Planned::Write {
@@ -1061,6 +1086,17 @@ impl ApplyPatchTool {
             });
         }
         Ok(())
+    }
+    fn change_counts(hunks: &[Hunk]) -> (usize, usize) {
+        let (mut added, mut removed) = (0, 0);
+        for line in hunks.iter().flat_map(|h| &h.lines) {
+            match line {
+                HunkLine::Add(_) => added += 1,
+                HunkLine::Remove(_) => removed += 1,
+                HunkLine::Context(_) => {}
+            }
+        }
+        (added, removed)
     }
 }
 
@@ -1135,14 +1171,7 @@ impl Tool for ApplyPatchTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput> {
-        // Some models send the patch as a bare string argument.
-        let args = if args.is_string() {
-            serde_json::json!({ "input": args })
-        } else {
-            args
-        };
-        let args: ApplyPatchArgs = parse_args("apply_patch", args)?;
-        let ops = merge_patch_sections(parse_patch(&args.input)?)?;
+        let ops = patch_operations(args)?;
         let allow_fuzzy_edit_fallback =
             matches!(ops.as_slice(), [PatchOp::Update { hunks, .. }] if hunks.len() == 1);
 
@@ -1154,26 +1183,10 @@ impl Tool for ApplyPatchTool {
             summary: summary_lines,
         } = self.plan_patch(&ops, allow_fuzzy_edit_fallback).await?;
 
-        let planned_effects = planned_effects(&planned);
-        if planned
-            .iter()
-            .any(|action| action.mutation_target().is_some())
-        {
-            let plan = ActionPlan::file_mutation(
-                "apply_patch",
-                planned.iter().filter_map(Planned::mutation_target),
-                planned_effects,
-            );
+        if let Some(plan) = patch_authorization(&planned) {
             patch_guard.authorize(&plan).await?;
         }
-
-        let structured_diff = FileDiff::from_files(
-            planned
-                .iter()
-                .filter_map(|action| action.hook_evidence().map(|(_, diff)| diff.clone()))
-                .collect(),
-        );
-
+        let structured_diff = patch_diff(&planned);
         let write_guard = self.ctx.guard(FileMutationAction::Write);
         let mut preflighted = Vec::with_capacity(planned.len());
         for (args_path, diff) in planned.iter().filter_map(Planned::hook_evidence) {

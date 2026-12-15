@@ -235,10 +235,27 @@ impl ToolOutput {
         preview: String,
         status: ToolExecutionStatus,
     ) -> crate::protocol::ToolResult {
+        let content = self.transcript_content();
+        crate::protocol::ToolResult {
+            status,
+            preview,
+            content,
+            background_task_id: match self {
+                Self::BackgroundTaskStarted { task_id, .. } => Some(task_id.clone()),
+                _ => None,
+            },
+            subagent_id: match self {
+                Self::SubagentStarted { subtask_id, .. } => Some(subtask_id.clone()),
+                _ => None,
+            },
+            inspection: None,
+        }
+    }
+    fn transcript_content(&self) -> crate::protocol::ToolResultContent {
         use crate::protocol::{
-            ContentPart, ContextProvenance, OutputTruncation, ToolResult, ToolResultContent as C,
+            ContentPart, ContextProvenance, OutputTruncation, ToolResultContent as C,
         };
-        let content = match self {
+        match self {
             Self::Command {
                 rendered,
                 stdout,
@@ -307,20 +324,6 @@ impl ToolOutput {
             | Self::TextWithUsage { text, .. } => C::Content {
                 parts: vec![ContentPart::Text { text: text.clone() }],
             },
-        };
-        ToolResult {
-            status,
-            preview,
-            content,
-            background_task_id: match self {
-                Self::BackgroundTaskStarted { task_id, .. } => Some(task_id.clone()),
-                _ => None,
-            },
-            subagent_id: match self {
-                Self::SubagentStarted { subtask_id, .. } => Some(subtask_id.clone()),
-                _ => None,
-            },
-            inspection: None,
         }
     }
 

@@ -521,20 +521,7 @@ impl InteractionService {
         // one wait interval, attributed to the prompt rather than to the tool
         // call that asked for it.
         let wait = record_wait.then(|| self.begin_wait(&request)).flatten();
-        let permission_subject = USER_PERMISSION_DENIALS
-            .try_with(|_| {
-                let subject = match &request {
-                    InteractionRequest::Permission { command, .. }
-                    | InteractionRequest::SandboxEscalation { command, .. } => command,
-                    InteractionRequest::WebDomain { host, .. } => host,
-                    InteractionRequest::ExtensionTool { id, .. } => id,
-                    InteractionRequest::HookTrust { name, .. } => name,
-                    InteractionRequest::Question { .. } => return None,
-                };
-                Some(crate::redact::redact(subject).chars().take(160).collect())
-            })
-            .ok()
-            .flatten();
+        let permission_subject = Self::permission_subject(&request);
         let outcome = if self.sender.send(request).is_err() {
             self.remove_pending(request_id).await;
             Err(InteractionStatus::Cancelled)
@@ -578,6 +565,22 @@ impl InteractionService {
             USER_PERMISSION_DENIALS.with(|denials| denials.borrow_mut().push(subject));
         }
         outcome
+    }
+    fn permission_subject(request: &InteractionRequest) -> Option<String> {
+        USER_PERMISSION_DENIALS
+            .try_with(|_| {
+                let subject = match request {
+                    InteractionRequest::Permission { command, .. }
+                    | InteractionRequest::SandboxEscalation { command, .. } => command,
+                    InteractionRequest::WebDomain { host, .. } => host,
+                    InteractionRequest::ExtensionTool { id, .. } => id,
+                    InteractionRequest::HookTrust { name, .. } => name,
+                    InteractionRequest::Question { .. } => return None,
+                };
+                Some(crate::redact::redact(subject).chars().take(160).collect())
+            })
+            .ok()
+            .flatten()
     }
 
     async fn remove_pending(&self, request_id: u64) {

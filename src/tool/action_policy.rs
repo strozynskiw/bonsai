@@ -577,42 +577,8 @@ impl ActionPolicy {
             })
             .await
         {
-            Ok(InteractionOutcome::Permission(PermissionDecision::AllowOnce)) => {
-                self.ledger
-                    .record(plan, permission, level, "allow", "user allowed once")
-                    .await;
-                Ok(())
-            }
-            Ok(InteractionOutcome::Permission(PermissionDecision::AllowMatching)) => {
-                self.permissions.allow_for_session(plan.rule_key());
-                self.ledger
-                    .record(plan, permission, level, "allow", "user allowed for session")
-                    .await;
-                Ok(())
-            }
-            Ok(InteractionOutcome::Permission(PermissionDecision::AllowForProject)) => {
-                if let Err(error) = self.permissions.allow_for_project(plan.rule_key()).await {
-                    tracing::warn!(rule = plan.rule_key(), %error, "failed to persist mutation permission rule");
-                }
-                self.ledger
-                    .record(plan, permission, level, "allow", "user allowed for project")
-                    .await;
-                Ok(())
-            }
-            Ok(InteractionOutcome::Permission(PermissionDecision::DenyForProject)) => {
-                if let Err(error) = self.permissions.deny_for_project(plan.rule_key()).await {
-                    tracing::warn!(rule = plan.rule_key(), %error, "failed to persist mutation deny rule");
-                }
-                self.ledger
-                    .record(plan, permission, level, "deny", "user denied for project")
-                    .await;
-                anyhow::bail!("Permission denied by user for action: {}", plan.subject())
-            }
-            Ok(InteractionOutcome::Permission(PermissionDecision::Deny)) => {
-                self.ledger
-                    .record(plan, permission, level, "deny", "user denied")
-                    .await;
-                anyhow::bail!("Permission denied by user for action: {}", plan.subject())
+            Ok(InteractionOutcome::Permission(decision)) => {
+                self.apply_decision(plan, permission, level, decision).await
             }
             Err(InteractionStatus::Noninteractive) => {
                 self.ledger
@@ -643,6 +609,53 @@ impl ActionPolicy {
                     "Unexpected response to the action permission request for {}.",
                     plan.subject()
                 )
+            }
+        }
+    }
+    async fn apply_decision(
+        &self,
+        plan: &ActionPlan,
+        permission: PermissionMatch,
+        level: ApprovalLevel,
+        decision: PermissionDecision,
+    ) -> Result<()> {
+        match decision {
+            PermissionDecision::AllowOnce => {
+                self.ledger
+                    .record(plan, permission, level, "allow", "user allowed once")
+                    .await;
+                Ok(())
+            }
+            PermissionDecision::AllowMatching => {
+                self.permissions.allow_for_session(plan.rule_key());
+                self.ledger
+                    .record(plan, permission, level, "allow", "user allowed for session")
+                    .await;
+                Ok(())
+            }
+            PermissionDecision::AllowForProject => {
+                if let Err(error) = self.permissions.allow_for_project(plan.rule_key()).await {
+                    tracing::warn!(rule = plan.rule_key(), %error, "failed to persist mutation permission rule");
+                }
+                self.ledger
+                    .record(plan, permission, level, "allow", "user allowed for project")
+                    .await;
+                Ok(())
+            }
+            PermissionDecision::DenyForProject => {
+                if let Err(error) = self.permissions.deny_for_project(plan.rule_key()).await {
+                    tracing::warn!(rule = plan.rule_key(), %error, "failed to persist mutation deny rule");
+                }
+                self.ledger
+                    .record(plan, permission, level, "deny", "user denied for project")
+                    .await;
+                anyhow::bail!("Permission denied by user for action: {}", plan.subject())
+            }
+            PermissionDecision::Deny => {
+                self.ledger
+                    .record(plan, permission, level, "deny", "user denied")
+                    .await;
+                anyhow::bail!("Permission denied by user for action: {}", plan.subject())
             }
         }
     }

@@ -379,6 +379,64 @@ pub struct EditTool {
 
 file_mutation_tool_ctors!(EditTool);
 
+impl EditTool {
+    fn edit_mode(args: &EditArgs) -> Result<EditMode<'_>> {
+        let mode = match args.edits.as_deref() {
+            Some([]) => anyhow::bail!("edits must contain at least one region"),
+            Some(regions) => EditMode::Multi(regions),
+            // The single-edit form: validate and bind old/new once, with
+            // intent-specific guidance when either is missing — omitting
+            // `old_string` is the most common edit-tool failure.
+            None => {
+                let old_string = args.old_string.as_deref();
+                let new_string = args.new_string.as_deref();
+                let (Some(old_string), Some(new_string)) = (old_string, new_string) else {
+                    return Err(missing_single_edit_field_error(old_string, new_string));
+                };
+
+                EditMode::Single {
+                    old: old_string,
+                    new: new_string,
+                }
+            }
+        };
+
+        Ok(mode)
+    }
+    fn edit_result(
+        diff: crate::diff::FileDiff,
+        mode: EditMode<'_>,
+        path: &str,
+        new_content: &str,
+    ) -> ToolOutput {
+        let region_count = match mode {
+            EditMode::Multi(regions) => regions.len(),
+            EditMode::Single { .. } => 0,
+        };
+        let action = if new_content.is_empty() {
+            "emptied"
+        } else {
+            "edited"
+        };
+
+        let output = build_mutation_output(diff, |stats| {
+            if region_count > 1 {
+                format!(
+                    "File {} successfully: {} ({} regions)\nLines added: {}, Lines removed: {}",
+                    action, path, region_count, stats.added, stats.removed
+                )
+            } else {
+                format!(
+                    "File {} successfully: {}\nLines added: {}, Lines removed: {}",
+                    action, path, stats.added, stats.removed
+                )
+            }
+        });
+        // Show the post-edit state of the changed regions so the model can verify
+        // the edit landed without spending a round-trip to re-read the file.
+        with_post_edit_excerpt(output)
+    }
+}
 #[async_trait]
 impl Tool for EditTool {
     fn for_review_files(
@@ -461,47 +519,28 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
         let yolo_enabled = guard.yolo_enabled();
         let resolved_path = guard.resolve_path(&args.path)?;
 
-        let mode = match args.edits.as_deref() {
-            Some([]) => anyhow::bail!("edits must contain at least one region"),
-            Some(regions) => EditMode::Multi(regions),
-            // The single-edit form: validate and bind old/new once, with
-            // intent-specific guidance when either is missing — omitting
-            // `old_string` is the most common edit-tool failure.
-            None => {
-                let old_string = args.old_string.as_deref();
-                let new_string = args.new_string.as_deref();
-                let (Some(old_string), Some(new_string)) = (old_string, new_string) else {
-                    return Err(missing_single_edit_field_error(old_string, new_string));
-                };
-
-                // Create-file path: only when the top-level old_string is
-                // explicitly present and empty.
-                if old_string.is_empty() {
-                    return self
-                        .create_file(
-                            &guard,
-                            workspace_lock.as_deref(),
-                            CreateFileTarget {
-                                path: &resolved_path.path,
-                                project_relative_path: resolved_path
-                                    .project_relative_path
-                                    .as_deref(),
-                                canonical_path: resolved_path.canonical_path.as_deref(),
-                                mutation_target: &resolved_path.mutation_target,
-                            },
-                            &args.path,
-                            new_string,
-                            OverwriteExisting::from_yolo(yolo_enabled),
-                        )
-                        .await;
-                }
-                EditMode::Single {
-                    old: old_string,
-                    new: new_string,
-                }
-            }
-        };
-
+        let mode = Self::edit_mode(&args)?;
+        if let EditMode::Single {
+            old: "",
+            new: new_string,
+        } = mode
+        {
+            return self
+                .create_file(
+                    &guard,
+                    workspace_lock.as_deref(),
+                    CreateFileTarget {
+                        path: &resolved_path.path,
+                        project_relative_path: resolved_path.project_relative_path.as_deref(),
+                        canonical_path: resolved_path.canonical_path.as_deref(),
+                        mutation_target: &resolved_path.mutation_target,
+                    },
+                    &args.path,
+                    new_string,
+                    OverwriteExisting::from_yolo(yolo_enabled),
+                )
+                .await;
+        }
         let canonical = resolved_path
             .canonical_path
             .as_ref()
@@ -544,32 +583,7 @@ or edits for atomic multiple changes; empty new_string deletes. Use write for ne
             .write_content("edit", &args.path, &diff, write)
             .await?;
 
-        let region_count = match mode {
-            EditMode::Multi(regions) => regions.len(),
-            EditMode::Single { .. } => 0,
-        };
-        let action = if new_content.is_empty() {
-            "emptied"
-        } else {
-            "edited"
-        };
-
-        let output = build_mutation_output(diff, |stats| {
-            if region_count > 1 {
-                format!(
-                    "File {} successfully: {} ({} regions)\nLines added: {}, Lines removed: {}",
-                    action, args.path, region_count, stats.added, stats.removed
-                )
-            } else {
-                format!(
-                    "File {} successfully: {}\nLines added: {}, Lines removed: {}",
-                    action, args.path, stats.added, stats.removed
-                )
-            }
-        });
-        // Show the post-edit state of the changed regions so the model can verify
-        // the edit landed without spending a round-trip to re-read the file.
-        Ok(with_post_edit_excerpt(output))
+        Ok(Self::edit_result(diff, mode, &args.path, &new_content))
     }
 }
 

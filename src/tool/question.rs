@@ -50,23 +50,7 @@ impl QuestionTool {
         origin: Option<&str>,
     ) -> anyhow::Result<ToolOutput> {
         let args: QuestionArgs = parse_args("question tool", args)?;
-        if args.question.trim().is_empty() {
-            anyhow::bail!("question text must not be empty");
-        }
-        if args.options.len() < 2 {
-            anyhow::bail!("at least two options are required");
-        }
-        anyhow::ensure!(args.options.len() <= 4, "at most four options are allowed");
-        anyhow::ensure!(
-            args.recommended_index < args.options.len(),
-            "recommended_index is out of range"
-        );
-        if let Some(seconds) = args.timeout_seconds {
-            anyhow::ensure!(
-                (1..=3600).contains(&seconds),
-                "timeout_seconds must be between 1 and 3600"
-            );
-        }
+        Self::validate_question(&args)?;
         let timeout = args
             .timeout_seconds
             .or_else(|| self.interaction.goal_question_timeout());
@@ -134,6 +118,26 @@ impl QuestionTool {
             .request_question(build, timeout, recommended)
             .await;
         render_answer(outcome, &option_labels)
+    }
+    fn validate_question(args: &QuestionArgs) -> anyhow::Result<()> {
+        if args.question.trim().is_empty() {
+            anyhow::bail!("question text must not be empty");
+        }
+        if args.options.len() < 2 {
+            anyhow::bail!("at least two options are required");
+        }
+        anyhow::ensure!(args.options.len() <= 4, "at most four options are allowed");
+        anyhow::ensure!(
+            args.recommended_index < args.options.len(),
+            "recommended_index is out of range"
+        );
+        if let Some(seconds) = args.timeout_seconds {
+            anyhow::ensure!(
+                (1..=3600).contains(&seconds),
+                "timeout_seconds must be between 1 and 3600"
+            );
+        }
+        Ok(())
     }
 }
 

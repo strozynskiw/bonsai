@@ -191,6 +191,37 @@ fn repair_object(
         });
     }
 
+    repair_path_aliases(properties, object, path, notes);
+    for (name, property) in properties {
+        let Some(value) = object.get_mut(name) else {
+            continue;
+        };
+        let field = if path.is_empty() {
+            name.clone()
+        } else {
+            format!("{path}.{name}")
+        };
+        // Null for an optional field means "omitted" to the models that send
+        // it; a null on a *required* field is left in place so the tool's
+        // serde guidance names the field instead of us reporting it missing.
+        if value.is_null() && !required.contains(&name.as_str()) {
+            object.remove(name);
+            notes.push(RepairNote {
+                field,
+                action: RepairAction::DroppedNull,
+            });
+            continue;
+        }
+        repair_value(property, value, &field, notes);
+        descend(property, value, &field, notes);
+    }
+}
+fn repair_path_aliases(
+    properties: &Map<String, Value>,
+    object: &mut Map<String, Value>,
+    path: &str,
+    notes: &mut Vec<RepairNote>,
+) {
     // Fill a schema-declared `path` from the alias names other harnesses train
     // models on: `file_path` is Claude Code's canonical name, `file`/`filename`
     // are common elsewhere (observed live: qwen sending `file` to `edit`). An
@@ -218,30 +249,6 @@ fn repair_object(
                 action: RepairAction::MappedAliasField,
             });
         }
-    }
-
-    for (name, property) in properties {
-        let Some(value) = object.get_mut(name) else {
-            continue;
-        };
-        let field = if path.is_empty() {
-            name.clone()
-        } else {
-            format!("{path}.{name}")
-        };
-        // Null for an optional field means "omitted" to the models that send
-        // it; a null on a *required* field is left in place so the tool's
-        // serde guidance names the field instead of us reporting it missing.
-        if value.is_null() && !required.contains(&name.as_str()) {
-            object.remove(name);
-            notes.push(RepairNote {
-                field,
-                action: RepairAction::DroppedNull,
-            });
-            continue;
-        }
-        repair_value(property, value, &field, notes);
-        descend(property, value, &field, notes);
     }
 }
 

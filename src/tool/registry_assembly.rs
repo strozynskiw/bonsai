@@ -176,65 +176,69 @@ impl ReadOnlyCore {
     }
 }
 
-/// The write/apply_patch/edit trio bound to one read tracker (the parent's or
-/// a subagent's). Bash and rename stay at the call sites — their constructor
-/// inputs differ per registry.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "wiring function: each argument is a distinct shared handle injected into the file-mutation tools"
-)]
-fn insert_file_mutation_tools(
-    instances: &mut ToolInstances,
-    project_root: &Path,
-    read_tracker: &ReadTracker,
-    yolo_mode: &crate::yolo::YoloMode,
-    hooks: &Arc<crate::hooks::HookEngine>,
-    workspace_locks: &crate::tool::WorkspaceLockContext,
-    action_policy: &ActionPolicy,
-    memory: Option<&Arc<crate::memory::MemoryService>>,
-) {
-    instances.insert(
-        ToolFactoryKey::Write,
-        Arc::new(
-            WriteTool::with_hooks_and_locks(
-                project_root.to_path_buf(),
-                read_tracker.clone(),
-                yolo_mode.clone(),
-                hooks.clone(),
-                workspace_locks.clone(),
-                action_policy.clone(),
-            )
-            .with_memory(memory.cloned()),
-        ),
-    );
-    instances.insert(
-        ToolFactoryKey::ApplyPatch,
-        Arc::new(
-            ApplyPatchTool::with_hooks_and_locks(
-                project_root.to_path_buf(),
-                read_tracker.clone(),
-                yolo_mode.clone(),
-                hooks.clone(),
-                workspace_locks.clone(),
-                action_policy.clone(),
-            )
-            .with_memory(memory.cloned()),
-        ),
-    );
-    instances.insert(
-        ToolFactoryKey::Edit,
-        Arc::new(
-            EditTool::with_hooks_and_locks(
-                project_root.to_path_buf(),
-                read_tracker.clone(),
-                yolo_mode.clone(),
-                hooks.clone(),
-                workspace_locks.clone(),
-                action_policy.clone(),
-            )
-            .with_memory(memory.cloned()),
-        ),
-    );
+/// Shared policy and resources for file mutations across registries.
+/// Each lane supplies its own read tracker.
+struct MutationTools<'a> {
+    project_root: &'a Path,
+    yolo_mode: &'a crate::yolo::YoloMode,
+    hooks: &'a Arc<crate::hooks::HookEngine>,
+    workspace_locks: &'a crate::tool::WorkspaceLockContext,
+    action_policy: &'a ActionPolicy,
+    memory: Option<&'a Arc<crate::memory::MemoryService>>,
+}
+impl MutationTools<'_> {
+    fn insert(&self, instances: &mut ToolInstances, read_tracker: &ReadTracker) {
+        let Self {
+            project_root,
+            yolo_mode,
+            hooks,
+            workspace_locks,
+            action_policy,
+            memory,
+        } = *self;
+        instances.insert(
+            ToolFactoryKey::Write,
+            Arc::new(
+                WriteTool::with_hooks_and_locks(
+                    project_root.to_path_buf(),
+                    read_tracker.clone(),
+                    yolo_mode.clone(),
+                    hooks.clone(),
+                    workspace_locks.clone(),
+                    action_policy.clone(),
+                )
+                .with_memory(memory.cloned()),
+            ),
+        );
+        instances.insert(
+            ToolFactoryKey::ApplyPatch,
+            Arc::new(
+                ApplyPatchTool::with_hooks_and_locks(
+                    project_root.to_path_buf(),
+                    read_tracker.clone(),
+                    yolo_mode.clone(),
+                    hooks.clone(),
+                    workspace_locks.clone(),
+                    action_policy.clone(),
+                )
+                .with_memory(memory.cloned()),
+            ),
+        );
+        instances.insert(
+            ToolFactoryKey::Edit,
+            Arc::new(
+                EditTool::with_hooks_and_locks(
+                    project_root.to_path_buf(),
+                    read_tracker.clone(),
+                    yolo_mode.clone(),
+                    hooks.clone(),
+                    workspace_locks.clone(),
+                    action_policy.clone(),
+                )
+                .with_memory(memory.cloned()),
+            ),
+        );
+    }
 }
 
 /// The plan-canvas mutation tools, planning-registry only. `session_title` is
@@ -370,6 +374,14 @@ pub(crate) fn build_tool_registries(
     ));
     let websearch_tool = Arc::new(WebSearchTool::new(webfetch_tool.clone()));
 
+    let mutation_tools = MutationTools {
+        project_root: &project_root,
+        yolo_mode: &yolo_mode,
+        hooks: &hooks,
+        workspace_locks: &workspace_locks,
+        action_policy: &action_policy,
+        memory: memory.as_ref(),
+    };
     // The `agent` tool runs nested subagents. Built-ins use a read-only
     // subset and custom agents scope from the grantable template registry. Both
     // omit the `agent` tool itself, so a subagent cannot spawn subagents.
@@ -420,16 +432,7 @@ pub(crate) fn build_tool_registries(
         // the runner replaces tracker-bound tools with fresh instances for each
         // nested run before execution.
         let mut full_sub_instances = subagent_instances.clone();
-        insert_file_mutation_tools(
-            &mut full_sub_instances,
-            &project_root,
-            &subagent_read_tracker,
-            &yolo_mode,
-            &hooks,
-            &workspace_locks,
-            &action_policy,
-            memory.as_ref(),
-        );
+        mutation_tools.insert(&mut full_sub_instances, &subagent_read_tracker);
         full_sub_instances.insert(
             ToolFactoryKey::Bash,
             Arc::new(BashTool::from_runtime(BashRuntimeDeps::new(
@@ -530,16 +533,7 @@ pub(crate) fn build_tool_registries(
     )));
     let mut coding_instances = ToolInstances::default();
     coding_instances.insert(ToolFactoryKey::Read, read_tool.clone());
-    insert_file_mutation_tools(
-        &mut coding_instances,
-        &project_root,
-        &read_tracker,
-        &yolo_mode,
-        &hooks,
-        &workspace_locks,
-        &action_policy,
-        memory.as_ref(),
-    );
+    mutation_tools.insert(&mut coding_instances, &read_tracker);
     coding_instances.insert(ToolFactoryKey::Bash, bash_tool.clone());
     coding_instances.insert(ToolFactoryKey::Terminal, terminal_tool.clone());
     coding_instances.insert(ToolFactoryKey::Glob, core.glob.clone());
@@ -778,12 +772,7 @@ impl SubagentToolRunDeps {
                     self.yolo_mode.clone(),
                     self.hooks.clone(),
                     self.workspace_locks.clone(),
-                    ActionPolicy::with_ledger(
-                        self.permissions.clone(),
-                        self.interaction.clone(),
-                        self.yolo_mode.clone(),
-                        self.authorization_ledger.clone(),
-                    ),
+                    self.action_policy(),
                 )
                 .with_memory(self.memory.clone()),
             ),
@@ -794,12 +783,7 @@ impl SubagentToolRunDeps {
                     self.yolo_mode.clone(),
                     self.hooks.clone(),
                     self.workspace_locks.clone(),
-                    ActionPolicy::with_ledger(
-                        self.permissions.clone(),
-                        self.interaction.clone(),
-                        self.yolo_mode.clone(),
-                        self.authorization_ledger.clone(),
-                    ),
+                    self.action_policy(),
                 )
                 .with_memory(self.memory.clone()),
             ),
@@ -810,12 +794,7 @@ impl SubagentToolRunDeps {
                     self.yolo_mode.clone(),
                     self.hooks.clone(),
                     self.workspace_locks.clone(),
-                    ActionPolicy::with_ledger(
-                        self.permissions.clone(),
-                        self.interaction.clone(),
-                        self.yolo_mode.clone(),
-                        self.authorization_ledger.clone(),
-                    ),
+                    self.action_policy(),
                 )
                 .with_memory(self.memory.clone()),
             ),
@@ -840,6 +819,14 @@ impl SubagentToolRunDeps {
             })?,
         };
         Ok(tool)
+    }
+    fn action_policy(&self) -> ActionPolicy {
+        ActionPolicy::with_ledger(
+            self.permissions.clone(),
+            self.interaction.clone(),
+            self.yolo_mode.clone(),
+            self.authorization_ledger.clone(),
+        )
     }
 }
 
