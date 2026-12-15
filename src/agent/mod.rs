@@ -384,7 +384,7 @@ pub(crate) struct SessionBudget {
 
 /// Volatile advisory strings rendered into the uncached project-context tail.
 /// Grouped into a sub-struct following the `ToolRegistrySet` pattern.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Advisories {
     pub(crate) planning_advisory: String,
     pub(crate) subagent_status_advisory: String,
@@ -395,7 +395,7 @@ pub(crate) struct Advisories {
 /// Cached prompt estimates, performance snapshots, and provider-cache warnings
 /// that are invalidated across turns/mode-switches.
 /// Five fields; grouped into a sub-struct following the `ToolRegistrySet` pattern.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct PerfCaches {
     pub(crate) last_prompt_estimate: Option<PromptEstimate>,
     pub(crate) last_prompt_estimate_fingerprint: Option<blake3::Hash>,
@@ -452,7 +452,7 @@ pub(crate) struct SessionRotationSnapshot {
 /// Read evidence maps (inspections, mentions, delegation) populated during
 /// tool execution and cleared together in `reset_transient_state`.
 /// Four fields; grouped into a sub-struct following the `ToolRegistrySet` pattern.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct ReadEvidenceMap {
     pub(crate) inspection_events: HashMap<String, ReadAdmissionMetadata>,
     pub(crate) mention_read_evidence: HashMap<String, Vec<ReadEvidence>>,
@@ -864,59 +864,7 @@ impl Agent {
         effective_reasoning: ReasoningSelection,
     ) {
         let prompt_estimate = self.caches.last_sent_prompt_estimate.clone();
-        let (cacheable_prefix_tokens, volatile_tail_tokens) = self
-            .caches
-            .last_perf_report
-            .as_ref()
-            .map(|report| {
-                (
-                    Some(report.cache.cacheable_prefix_tokens),
-                    Some(report.cache.volatile_tail_tokens),
-                )
-            })
-            .unwrap_or((None, None));
-        let (
-            request_body_bytes,
-            request_body_hash,
-            cache_mechanism,
-            tool_schema_hash,
-            tool_schema_names,
-        ) = self
-            .caches
-            .last_perf_report
-            .as_ref()
-            .map(|report| {
-                (
-                    report.prompt.request_body_bytes,
-                    report.prompt.request_body_hash.clone(),
-                    report.cache.cache_mechanism.clone(),
-                    report.prompt.tool_schema_hash.clone(),
-                    report.prompt.tool_names.clone(),
-                )
-            })
-            .unwrap_or((None, None, None, None, Vec::new()));
-        let prefix_hash = self
-            .caches
-            .last_perf_report
-            .as_ref()
-            .map(|report| report.cache.prefix_hash.clone())
-            .filter(|hash| !hash.is_empty());
-        let (latency_ms, ttft_ms) = self
-            .caches
-            .last_perf_report
-            .as_ref()
-            .map(|report| {
-                (
-                    Some(crate::util::time::duration_to_ms(
-                        report.provider.total_duration,
-                    )),
-                    report
-                        .provider
-                        .first_output_duration
-                        .map(crate::util::time::duration_to_ms),
-                )
-            })
-            .unwrap_or((None, None));
+        let report = self.caches.last_perf_report.as_ref();
         let diagnostics = UsageTurnDiagnostics {
             interrupted,
             finish_reason,
@@ -933,34 +881,30 @@ impl Agent {
                 .map(|identity| identity.model.clone()),
             effective_reasoning,
             prompt_estimate,
-            tool_schema_hash,
-            tool_schema_names,
-            request_body_bytes,
-            request_body_hash,
-            cache_mechanism,
-            cache_route_fingerprint: self
-                .caches
-                .last_perf_report
-                .as_ref()
-                .and_then(|report| report.cache.route_fingerprint.clone()),
-            local_reusable_prefix_tokens: self
-                .caches
-                .last_perf_report
-                .as_ref()
-                .and_then(|report| report.cache.local_reusable_prefix_tokens),
-            local_reusable_prefix_percent: self
-                .caches
-                .last_perf_report
-                .as_ref()
-                .and_then(|report| report.cache.local_reusable_prefix_percent),
-            cacheable_prefix_tokens,
-            volatile_tail_tokens,
+            tool_schema_hash: report.and_then(|r| r.prompt.tool_schema_hash.clone()),
+            tool_schema_names: report
+                .map(|r| r.prompt.tool_names.clone())
+                .unwrap_or_default(),
+            request_body_bytes: report.and_then(|r| r.prompt.request_body_bytes),
+            request_body_hash: report.and_then(|r| r.prompt.request_body_hash.clone()),
+            cache_mechanism: report.and_then(|r| r.cache.cache_mechanism.clone()),
+            cache_route_fingerprint: report.and_then(|r| r.cache.route_fingerprint.clone()),
+            local_reusable_prefix_tokens: report.and_then(|r| r.cache.local_reusable_prefix_tokens),
+            local_reusable_prefix_percent: report
+                .and_then(|r| r.cache.local_reusable_prefix_percent),
+            cacheable_prefix_tokens: report.map(|r| r.cache.cacheable_prefix_tokens),
+            volatile_tail_tokens: report.map(|r| r.cache.volatile_tail_tokens),
             context_window_tokens: Some(self.budget.context_budget_tokens),
             rewrite: self.pending_context_rewrite.take(),
             created_at_ms: crate::util::time::now_ms(),
-            latency_ms,
-            ttft_ms,
-            prefix_hash,
+            latency_ms: report
+                .map(|r| crate::util::time::duration_to_ms(r.provider.total_duration)),
+            ttft_ms: report
+                .and_then(|r| r.provider.first_output_duration)
+                .map(crate::util::time::duration_to_ms),
+            prefix_hash: report
+                .map(|r| r.cache.prefix_hash.clone())
+                .filter(|h| !h.is_empty()),
         };
         self.usage.record_with_pricing_schedule(
             usage,
@@ -2134,7 +2078,7 @@ mod run_loop_executor;
 pub(crate) use messages::incomplete_assistant_text_message as test_incomplete_assistant_message;
 #[cfg(test)]
 pub(crate) use run_loop_executor::image_user_message as test_tool_image_message;
-pub(crate) use run_loop_executor::{
+pub(crate) use verification::workspace::{
     capture_verification_workspace_identity, is_potential_verification_input,
 };
 mod self_review;
@@ -2175,6 +2119,10 @@ pub use types::{
 pub(crate) use types::{ContextMessageSnapshot, NativeReplaySnapshot};
 use types::{context_message_seq, format_context_message_id};
 use usage_ledger::*;
+use verification::workspace::{
+    WorktreeSnapshot, capture_verification_workspace_binding, capture_worktree_snapshot,
+    capture_worktree_snapshot_including,
+};
 
 #[cfg(test)]
 mod tests;

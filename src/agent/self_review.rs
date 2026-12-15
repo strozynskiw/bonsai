@@ -305,6 +305,43 @@ impl Agent {
             SelfReviewDecision::Ask => true,
         };
 
+        let Some((diff, attribution)) = self.reviewable_changes(review_mode, sink).await else {
+            return false;
+        };
+        // Capture the request before disarming clears it (disarm zeroes all
+        // self-review state, including the captured request).
+        let request = self.self_review.request().map(str::to_string);
+        let checks_run = self.self_review.checks_run().to_vec();
+
+        // Disarm regardless of the branch taken below: a decline finishes the
+        // turn, and a run must not re-trigger when the critique reply completes.
+        self.disarm_self_review();
+
+        if wants_prompt && !self.confirm_self_review(cancellation_token.clone()).await {
+            return false;
+        }
+
+        if self.subagent_runner.is_some() {
+            sink.transient_status("Self-review: delegating to reviewer subagent…");
+        } else {
+            sink.transient_status("Self-review: checking the changes against your request…");
+        }
+        self.run_self_review_pass(
+            &diff,
+            request.as_deref(),
+            &checks_run,
+            &attribution,
+            sink,
+            cancellation_token,
+        )
+        .await
+    }
+
+    async fn reviewable_changes(
+        &mut self,
+        review_mode: SelfReviewMode,
+        sink: &SharedSink,
+    ) -> Option<(CapturedDiff, SelfReviewAttribution)> {
         // Capture the task-scoped diff before prompting: when nothing changed
         // since the task was armed, there is nothing to review (and no reason
         // to bother the user in `ask` mode). The diff is scoped to typed paths
@@ -312,7 +349,7 @@ impl Agent {
         // paths are removed before the diff is captured.
         let Some(baseline) = self.self_review.baseline() else {
             self.disarm_self_review();
-            return false;
+            return None;
         };
         const PEER_ATTRIBUTION_SLOP_MS: i64 = 2_000;
         let peer_changed_paths = match (self.self_review.armed_at_ms(), &self.peer_bus) {
@@ -341,12 +378,12 @@ impl Agent {
                 "Self-review skipped: workspace changes could not be attributed to task-owned paths.",
             );
             self.disarm_self_review();
-            return false;
+            return None;
         }
         let review_scope = attribution.review_scope();
         if review_scope.is_none() {
             self.disarm_self_review();
-            return false;
+            return None;
         }
         let Some(diff) = capture_diff_since_baseline_scoped(
             &self.project_root,
@@ -356,7 +393,7 @@ impl Agent {
         .await
         else {
             self.disarm_self_review();
-            return false;
+            return None;
         };
 
         // Explicit `on`/`ask` modes retain the lower general eligibility bar.
@@ -369,36 +406,10 @@ impl Agent {
         };
         if below_review_threshold {
             self.disarm_self_review();
-            return false;
+            return None;
         }
 
-        // Capture the request before disarming clears it (disarm zeroes all
-        // self-review state, including the captured request).
-        let request = self.self_review.request().map(str::to_string);
-        let checks_run = self.self_review.checks_run().to_vec();
-
-        // Disarm regardless of the branch taken below: a decline finishes the
-        // turn, and a run must not re-trigger when the critique reply completes.
-        self.disarm_self_review();
-
-        if wants_prompt && !self.confirm_self_review(cancellation_token.clone()).await {
-            return false;
-        }
-
-        if self.subagent_runner.is_some() {
-            sink.transient_status("Self-review: delegating to reviewer subagent…");
-        } else {
-            sink.transient_status("Self-review: checking the changes against your request…");
-        }
-        self.run_self_review_pass(
-            &diff,
-            request.as_deref(),
-            &checks_run,
-            &attribution,
-            sink,
-            cancellation_token,
-        )
-        .await
+        Some((diff, attribution))
     }
 
     /// Run the reviewer subagent (fresh, read-only) and inject its critique as a
@@ -479,6 +490,21 @@ impl Agent {
             usage,
             status: lifecycle_status,
         };
+        self.finish_review_pass(result, record, diff, request, attribution, sink)
+            .await
+    }
+
+    async fn finish_review_pass(
+        &mut self,
+        result: anyhow::Result<String>,
+        record: ReviewerRunRecord<'_>,
+        diff: &CapturedDiff,
+        request: Option<&str>,
+        attribution: &SelfReviewAttribution,
+        sink: &SharedSink,
+    ) -> bool {
+        let lifecycle_status = record.status;
+        let run_index = record.run_index;
         match result {
             Ok(critique) if lifecycle_status == SelfReviewRunStatus::Succeeded => {
                 self.deliver_self_review_critique(&critique, &record, sink)

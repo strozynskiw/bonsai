@@ -48,6 +48,17 @@ const SMOL_TOOL_NAMES_WITH_SKILLS: [&str; 8] = [
     "skill",
 ];
 
+struct AgentInitialization {
+    budget: SessionBudget,
+    smol_registry: Arc<ToolRegistry>,
+    review_registry: Arc<ToolRegistry>,
+    read_only_registry: Arc<ToolRegistry>,
+    conversation_cache_key: String,
+    tool_call_identities: crate::provider::ToolCallIdentityStore,
+    native_replay: crate::provider::NativeReplayStore,
+    scoped_steering: crate::context::ScopedSteeringState,
+}
+
 impl Agent {
     pub(crate) fn builder(
         provider: Box<dyn Provider>,
@@ -153,11 +164,11 @@ impl Agent {
     }
 
     fn build(mut builder: AgentBuilder) -> Result<Self> {
-        let mode = AgentMode::Coding;
+        let budget = Self::session_budget_from(&builder);
         let smol_preference = builder.smol_preference;
         let review_registry = Self::review_registry_from(&builder.planning_registry);
         let read_only_registry = Self::read_only_registry_from(&builder.coding_registry);
-        let smol_registry = builder.smol_registry.unwrap_or_else(|| {
+        let smol_registry = builder.smol_registry.take().unwrap_or_else(|| {
             Self::smol_registry_from(
                 &builder.coding_registry,
                 crate::resource::skill::snapshot(&builder.skills).has_user_skills(),
@@ -180,7 +191,60 @@ impl Agent {
             &builder.project_root,
             builder.workspace_trust == crate::workspace_trust::WorkspaceTrust::Trusted,
         );
-        let mut agent = Self {
+        let mut agent = Self::initialize(
+            builder,
+            AgentInitialization {
+                budget,
+                smol_registry,
+                review_registry,
+                read_only_registry,
+                conversation_cache_key,
+                tool_call_identities,
+                native_replay,
+                scoped_steering,
+            },
+        );
+        agent.messages.push(agent.active_system_message());
+        agent.rebuild_project_system_context();
+        agent.set_smol_preference(smol_preference);
+        agent.refresh_project_info_runtime();
+        Ok(agent)
+    }
+
+    fn session_budget_from(builder: &AgentBuilder) -> SessionBudget {
+        SessionBudget {
+            max_iterations: builder.max_iterations.unwrap_or(DEFAULT_MAX_ITERATIONS),
+            unlimited_turns: builder.max_iterations.is_none(),
+            max_generation_duration: builder.max_generation_duration,
+            max_streamed_chars: builder.max_streamed_chars,
+            max_tool_duration: builder.max_tool_duration,
+            max_session_billed_tokens: builder.max_session_billed_tokens,
+            max_session_turns: builder.max_session_turns,
+            max_session_output_chars: builder.max_session_output_chars,
+            max_session_active_seconds: builder.max_session_active_seconds,
+            max_session_cost_micros: builder.max_session_cost_micros,
+            alert_session_billed_tokens: builder.alert_session_billed_tokens,
+            alert_session_turns: builder.alert_session_turns,
+            alert_session_active_seconds: builder.alert_session_active_seconds,
+            alert_session_cost_micros: builder.alert_session_cost_micros,
+            context_budget_tokens: builder.context_budget_tokens.max(1),
+        }
+    }
+    // Keep the field mapping explicit. All setup that depends on the builder
+    // has already happened, and mode activation requires a complete agent.
+    fn initialize(builder: AgentBuilder, initial: AgentInitialization) -> Self {
+        let AgentInitialization {
+            budget,
+            smol_registry,
+            review_registry,
+            read_only_registry,
+            conversation_cache_key,
+            tool_call_identities,
+            native_replay,
+            scoped_steering,
+        } = initial;
+        let mode = AgentMode::Coding;
+        Self {
             #[cfg(unix)]
             rewind: Default::default(),
             provider: builder.provider,
@@ -222,23 +286,7 @@ impl Agent {
             defer_goal_finalization: false,
             finalization: FinalizationState::default(),
             messages: Vec::new(),
-            budget: SessionBudget {
-                max_iterations: builder.max_iterations.unwrap_or(DEFAULT_MAX_ITERATIONS),
-                unlimited_turns: builder.max_iterations.is_none(),
-                max_generation_duration: builder.max_generation_duration,
-                max_streamed_chars: builder.max_streamed_chars,
-                max_tool_duration: builder.max_tool_duration,
-                max_session_billed_tokens: builder.max_session_billed_tokens,
-                max_session_turns: builder.max_session_turns,
-                max_session_output_chars: builder.max_session_output_chars,
-                max_session_active_seconds: builder.max_session_active_seconds,
-                max_session_cost_micros: builder.max_session_cost_micros,
-                alert_session_billed_tokens: builder.alert_session_billed_tokens,
-                alert_session_turns: builder.alert_session_turns,
-                alert_session_active_seconds: builder.alert_session_active_seconds,
-                alert_session_cost_micros: builder.alert_session_cost_micros,
-                context_budget_tokens: builder.context_budget_tokens.max(1),
-            },
+            budget,
             context_gc_trigger_percent: builder.context_gc_trigger_percent,
             cached_models: Vec::new(),
             transcript_logger: TranscriptLogger::from_env().map(Arc::new),
@@ -249,12 +297,7 @@ impl Agent {
             system_prompt_suffix: builder.system_prompt_suffix,
             project_context: builder.project_context,
             scoped_steering,
-            advisories: Advisories {
-                planning_advisory: String::new(),
-                subagent_status_advisory: String::new(),
-                last_volatile_context_message: None,
-                last_execution_policy_snapshot: None,
-            },
+            advisories: Advisories::default(),
             project_root: builder.project_root,
             refresh_volatile: false,
             usage: SessionUsage::default(),
@@ -269,23 +312,11 @@ impl Agent {
             next_message_id: 1,
             prompt_estimator: PromptEstimator::default(),
             tool_schema_cache: StdMutex::new(HashMap::new()),
-            caches: PerfCaches {
-                last_prompt_estimate: None,
-                last_prompt_estimate_fingerprint: None,
-                last_sent_prompt_estimate: None,
-                last_perf_report: None,
-                previous_request_body: None,
-                cache_warning_lanes: HashSet::new(),
-            },
+            caches: PerfCaches::default(),
             last_background_status_report: None,
             volatile_terminal_context: None,
             tool_context_details: HashMap::new(),
-            read_evidence: ReadEvidenceMap {
-                inspection_events: HashMap::new(),
-                mention_read_evidence: HashMap::new(),
-                delegated_read_evidence: Vec::new(),
-                delegated_overlap_advised: HashSet::new(),
-            },
+            read_evidence: ReadEvidenceMap::default(),
             next_subagent_launch_group_id: 1,
             context_controls: HashMap::new(),
             summary_sources: HashMap::new(),
@@ -313,28 +344,11 @@ impl Agent {
             input_cancellation: None,
             extensions: builder.extensions,
             hooks: builder.hooks,
-            verification: VerificationState {
-                verification_runs: Vec::new(),
-                active_verification: None,
-                pending_verification_bindings: HashMap::new(),
-                suppressed_verification_calls: HashSet::new(),
-                observed_verification_run_indices: HashMap::new(),
-                requested_shell_checks: HashSet::new(),
-                requested_cargo_checks: HashSet::new(),
-                requested_check_goal_id: None,
-                background_verification_bindings: HashMap::new(),
-                after_edit_verification_pending: false,
-                after_edit_verification_injected: false,
-            },
+            verification: VerificationState::default(),
             pending_session_rotation_snapshot: None,
             last_retryable_turn: false,
             episode_store: builder.episode_store,
-        };
-        agent.messages.push(agent.active_system_message());
-        agent.rebuild_project_system_context();
-        agent.set_smol_preference(smol_preference);
-        agent.refresh_project_info_runtime();
-        Ok(agent)
+        }
     }
 }
 

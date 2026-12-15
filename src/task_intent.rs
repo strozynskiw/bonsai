@@ -166,27 +166,9 @@ pub(crate) fn requests_current_task_status(prompt: &str) -> bool {
 
 /// Recognize direct, unqualified human requests to avoid running commands.
 pub(crate) fn requests_no_commands(prompt: &str) -> bool {
-    if prompt.contains("\\`") {
+    let Some(normalized) = unquoted_instruction(prompt) else {
         return false;
-    }
-    let mut unquoted = String::with_capacity(prompt.len());
-    let mut in_code = false;
-    for part in prompt.split('`') {
-        if !in_code {
-            unquoted.push_str(part);
-        }
-        unquoted.push(' ');
-        in_code = !in_code;
-    }
-    if !in_code {
-        return false;
-    }
-    let lower = unquoted.to_ascii_lowercase();
-    let quote_check = lower.replace("don't", "dont");
-    if quote_check.contains(['\'', '"', '`']) {
-        return false;
-    }
-    let normalized = normalized_words(&lower.replace("read-only", "readonly"));
+    };
     let words = normalized.split_whitespace().collect::<Vec<_>>();
     if words.iter().any(|word| {
         matches!(
@@ -248,6 +230,30 @@ pub(crate) fn requests_no_commands(prompt: &str) -> bool {
                     })
             })
     })
+}
+fn unquoted_instruction(prompt: &str) -> Option<String> {
+    if prompt.contains("\\`") {
+        return None;
+    }
+    let mut unquoted = String::with_capacity(prompt.len());
+    let mut in_code = false;
+    for part in prompt.split('`') {
+        if !in_code {
+            unquoted.push_str(part);
+        }
+        unquoted.push(' ');
+        in_code = !in_code;
+    }
+    if !in_code {
+        return None;
+    }
+    let lower = unquoted.to_ascii_lowercase();
+    let quote_check = lower.replace("don't", "dont");
+    if quote_check.contains(['\'', '"', '`']) {
+        return None;
+    }
+    let normalized = normalized_words(&lower.replace("read-only", "readonly"));
+    Some(normalized)
 }
 
 #[cfg(test)]

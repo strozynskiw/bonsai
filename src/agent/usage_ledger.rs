@@ -289,47 +289,17 @@ impl SessionUsage {
         pricing: Option<ModelPricing>,
         diagnostics: UsageTurnDiagnostics,
     ) -> UsageTurn {
-        let status = if diagnostics.interrupted {
-            UsageTurnStatus::Interrupted
-        } else if usage.is_some() {
-            UsageTurnStatus::Reported
-        } else {
-            UsageTurnStatus::Missing
-        };
+        let estimate = diagnostics.prompt_estimate.as_ref();
         let input_cache = usage.and_then(|usage| usage.input_cache);
         let prompt_tokens = usage.map(|usage| u64::from(usage.prompt_tokens));
-        let inferred_uncached_turn = usage.is_some()
-            && input_cache.is_none()
-            && self.cache_reporting_lanes.iter().any(|(kind, id)| {
-                *kind == diagnostics.execution_lane.kind && id == &diagnostics.execution_lane.id
-            });
-        let estimated_prompt_tokens = diagnostics
-            .prompt_estimate
-            .as_ref()
-            .map(|estimate| estimate.input_tokens);
-        let expected_total = estimated_prompt_tokens.or_else(|| {
-            Some(
-                diagnostics
-                    .cacheable_prefix_tokens?
-                    .saturating_add(diagnostics.volatile_tail_tokens?),
-            )
-        });
-        let expected_cacheable_percent = diagnostics
-            .cacheable_prefix_tokens
-            .zip(expected_total)
-            .and_then(|(cacheable, total)| percent_u64(cacheable as u64, total as u64));
+        let status = Self::usage_status(usage, diagnostics.interrupted);
+        let inferred_uncached_turn = self.infer_uncached(usage, &diagnostics);
+        let (estimated_prompt_tokens, expected_cacheable_percent) =
+            Self::estimate_cacheability(&diagnostics);
+        let lane_seq = self.next_lane_seq(&diagnostics);
         let actual_cache_read_percent = input_cache
             .and_then(|cache| percent_u64(cache.read_tokens, cache.total_input_tokens))
             .or_else(|| inferred_uncached_turn.then_some(0));
-        let lane_seq = self
-            .usage_turns
-            .iter()
-            .filter(|turn| {
-                turn.lane_kind == diagnostics.execution_lane.kind
-                    && turn.lane_id == diagnostics.execution_lane.id
-            })
-            .count()
-            + 1;
         UsageTurn {
             seq: self.usage_turns.len() + 1,
             lane_kind: diagnostics.execution_lane.kind,
@@ -361,18 +331,9 @@ impl SessionUsage {
                 pricing.map(|pricing| pricing.no_cache_cost_micros_for_usage(usage))
             }),
             estimated_prompt_tokens,
-            estimate_source: diagnostics
-                .prompt_estimate
-                .as_ref()
-                .map(|estimate| estimate.source),
-            estimate_confidence: diagnostics
-                .prompt_estimate
-                .as_ref()
-                .map(|estimate| estimate.confidence),
-            tool_schema_tokens: diagnostics
-                .prompt_estimate
-                .as_ref()
-                .map(|estimate| estimate.tool_schema_tokens),
+            estimate_source: estimate.map(|estimate| estimate.source),
+            estimate_confidence: estimate.map(|estimate| estimate.confidence),
+            tool_schema_tokens: estimate.map(|estimate| estimate.tool_schema_tokens),
             tool_schema_hash: diagnostics.tool_schema_hash,
             tool_schema_names: diagnostics.tool_schema_names,
             request_body_bytes: diagnostics.request_body_bytes,
@@ -401,6 +362,58 @@ impl SessionUsage {
             delegated_parent_overlap: 0,
             inspection_batch: None,
         }
+    }
+
+    fn usage_status(usage: Option<TokenUsage>, interrupted: bool) -> UsageTurnStatus {
+        if interrupted {
+            UsageTurnStatus::Interrupted
+        } else if usage.is_some() {
+            UsageTurnStatus::Reported
+        } else {
+            UsageTurnStatus::Missing
+        }
+    }
+
+    fn infer_uncached(
+        &self,
+        usage: Option<TokenUsage>,
+        diagnostics: &UsageTurnDiagnostics,
+    ) -> bool {
+        usage.is_some()
+            && usage.and_then(|u| u.input_cache).is_none()
+            && self.cache_reporting_lanes.iter().any(|(kind, id)| {
+                *kind == diagnostics.execution_lane.kind && id == &diagnostics.execution_lane.id
+            })
+    }
+
+    fn estimate_cacheability(diagnostics: &UsageTurnDiagnostics) -> (Option<usize>, Option<u64>) {
+        let estimated_prompt_tokens = diagnostics
+            .prompt_estimate
+            .as_ref()
+            .map(|estimate| estimate.input_tokens);
+        let expected_total = estimated_prompt_tokens.or_else(|| {
+            Some(
+                diagnostics
+                    .cacheable_prefix_tokens?
+                    .saturating_add(diagnostics.volatile_tail_tokens?),
+            )
+        });
+        let expected_cacheable_percent = diagnostics
+            .cacheable_prefix_tokens
+            .zip(expected_total)
+            .and_then(|(cacheable, total)| percent_u64(cacheable as u64, total as u64));
+        (estimated_prompt_tokens, expected_cacheable_percent)
+    }
+
+    fn next_lane_seq(&self, diagnostics: &UsageTurnDiagnostics) -> usize {
+        self.usage_turns
+            .iter()
+            .filter(|turn| {
+                turn.lane_kind == diagnostics.execution_lane.kind
+                    && turn.lane_id == diagnostics.execution_lane.id
+            })
+            .count()
+            + 1
     }
 
     /// Overwrite the session totals from persisted state (no last-turn data).

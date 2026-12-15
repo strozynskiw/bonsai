@@ -331,16 +331,7 @@ impl Agent {
         let route_fingerprint = cache_route_key
             .as_deref()
             .map(|key| short_hash_bytes(key.as_bytes()));
-        let local_reusable_prefix_percent = request_body
-            .as_deref()
-            .zip(self.caches.previous_request_body.as_deref())
-            .map(|(current, previous)| {
-                let reusable_bytes = common_prefix_len(current, previous);
-                reusable_bytes
-                    .saturating_mul(100)
-                    .checked_div(current.len().max(1))
-                    .unwrap_or(0) as u64
-            });
+        let local_reusable_prefix_percent = self.reusable_prefix_percent(request_body.as_deref());
         // IMPORTANT DIAGNOSTIC INVARIANT: JSON byte position and tokenizer
         // position are not proportional. Do not revive the old
         // `prompt_tokens * common_bytes / body_bytes` estimate; it produced
@@ -386,6 +377,18 @@ impl Agent {
                 prefix_hash: stable_prefix_fingerprint(request_messages),
             },
         }
+    }
+
+    fn reusable_prefix_percent(&self, request_body: Option<&[u8]>) -> Option<u64> {
+        request_body
+            .zip(self.caches.previous_request_body.as_deref())
+            .map(|(current, previous)| {
+                let reusable_bytes = common_prefix_len(current, previous);
+                reusable_bytes
+                    .saturating_mul(100)
+                    .checked_div(current.len().max(1))
+                    .unwrap_or(0) as u64
+            })
     }
 
     pub(crate) fn perf_report_text(&self) -> String {
@@ -459,82 +462,7 @@ fn delegation_width_summary(turns: &[UsageTurn]) -> Option<(usize, usize, usize,
 fn format_perf_report(report: Option<&PerfReport>, context: &ContextReport) -> String {
     let mut lines = Vec::with_capacity(14);
     if let Some(report) = report {
-        lines.push("Performance: last model call".to_string());
-        lines.push(format!(
-            "preflight        {} total | token count {} ({})",
-            format_duration(report.preflight.total_duration),
-            format_duration(report.preflight.token_count_duration),
-            format_count(report.preflight.token_count_calls, "call")
-        ));
-        lines.push(format!(
-            "generation       budget {} | {} streamed chars (~{} tok)",
-            report
-                .provider
-                .generation_budget
-                .max_duration
-                .map_or_else(|| "off".to_string(), format_duration),
-            group_thousands(report.provider.generation_budget.max_streamed_chars),
-            group_thousands(
-                report
-                    .provider
-                    .generation_budget
-                    .max_streamed_chars
-                    .saturating_div(4)
-            )
-        ));
-        lines.push(format!(
-            "provider         first output {} | total {} | {} ({} failed)",
-            report
-                .provider
-                .first_output_duration
-                .map(format_duration)
-                .unwrap_or_else(|| "n/a".to_string()),
-            format_duration(report.provider.total_duration),
-            format_count(report.provider.attempts.len(), "attempt"),
-            report
-                .provider
-                .attempts
-                .iter()
-                .filter(|attempt| matches!(attempt.outcome, ProviderAttemptOutcome::Failed))
-                .count()
-        ));
-        lines.push(format!(
-            "prompt           {} tok | {} request body{}",
-            group_thousands(report.prompt.prompt_tokens),
-            report
-                .prompt
-                .request_body_bytes
-                .map(format_bytes)
-                .unwrap_or_else(|| "n/a".to_string()),
-            report
-                .prompt
-                .request_body_hash
-                .as_deref()
-                .map(|hash| format!(" | req {hash}"))
-                .unwrap_or_default()
-        ));
-        lines.push(format!(
-            "tool schema      {} tok | {} | {}{}",
-            group_thousands(report.prompt.tool_schema_tokens),
-            format_bytes(report.prompt.tool_schema_bytes),
-            format_count(report.prompt.tool_count, "tool"),
-            report
-                .prompt
-                .tool_schema_hash
-                .as_deref()
-                .map(|hash| format!(" | schema {hash}"))
-                .unwrap_or_default()
-        ));
-        lines.push(format!(
-            "estimator        {} | {}",
-            report.prompt.estimate_source.label(),
-            report.prompt.estimate_confidence.label()
-        ));
-        lines.push(format!(
-            "cache prefix     {} tok cacheable | {} tok volatile",
-            group_thousands(report.cache.cacheable_prefix_tokens),
-            group_thousands(report.cache.volatile_tail_tokens)
-        ));
+        append_model_perf(&mut lines, report);
         if let Some(turn) = context.usage_turns.last() {
             lines.push(format!(
                 "execution lane   {}:{} #{}",
@@ -566,6 +494,85 @@ fn format_perf_report(report: Option<&PerfReport>, context: &ContextReport) -> S
         crate::context_view::telemetry::CostTelemetry::from_report(context).usage_lines(context),
     );
     lines.join("\n")
+}
+
+fn append_model_perf(lines: &mut Vec<String>, report: &PerfReport) {
+    lines.push("Performance: last model call".to_string());
+    lines.push(format!(
+        "preflight        {} total | token count {} ({})",
+        format_duration(report.preflight.total_duration),
+        format_duration(report.preflight.token_count_duration),
+        format_count(report.preflight.token_count_calls, "call")
+    ));
+    lines.push(format!(
+        "generation       budget {} | {} streamed chars (~{} tok)",
+        report
+            .provider
+            .generation_budget
+            .max_duration
+            .map_or_else(|| "off".to_string(), format_duration),
+        group_thousands(report.provider.generation_budget.max_streamed_chars),
+        group_thousands(
+            report
+                .provider
+                .generation_budget
+                .max_streamed_chars
+                .saturating_div(4)
+        )
+    ));
+    lines.push(format!(
+        "provider         first output {} | total {} | {} ({} failed)",
+        report
+            .provider
+            .first_output_duration
+            .map(format_duration)
+            .unwrap_or_else(|| "n/a".to_string()),
+        format_duration(report.provider.total_duration),
+        format_count(report.provider.attempts.len(), "attempt"),
+        report
+            .provider
+            .attempts
+            .iter()
+            .filter(|attempt| matches!(attempt.outcome, ProviderAttemptOutcome::Failed))
+            .count()
+    ));
+    lines.push(format!(
+        "prompt           {} tok | {} request body{}",
+        group_thousands(report.prompt.prompt_tokens),
+        report
+            .prompt
+            .request_body_bytes
+            .map(format_bytes)
+            .unwrap_or_else(|| "n/a".to_string()),
+        report
+            .prompt
+            .request_body_hash
+            .as_deref()
+            .map(|hash| format!(" | req {hash}"))
+            .unwrap_or_default()
+    ));
+    lines.push(format!(
+        "tool schema      {} tok | {} | {}{}",
+        group_thousands(report.prompt.tool_schema_tokens),
+        format_bytes(report.prompt.tool_schema_bytes),
+        format_count(report.prompt.tool_count, "tool"),
+        report
+            .prompt
+            .tool_schema_hash
+            .as_deref()
+            .map(|hash| format!(" | schema {hash}"))
+            .unwrap_or_default()
+    ));
+    lines.push(format!(
+        "estimator        {} | {}",
+        report.prompt.estimate_source.label(),
+        report.prompt.estimate_confidence.label()
+    ));
+    lines.push(format!(
+        "cache prefix     {} tok cacheable | {} tok volatile",
+        group_thousands(report.cache.cacheable_prefix_tokens),
+        group_thousands(report.cache.volatile_tail_tokens)
+    ));
 }
 
 fn short_hash_bytes(bytes: &[u8]) -> String {

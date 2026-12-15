@@ -244,63 +244,14 @@ impl CompletionReport {
             .verification
             .filter(|run| verification_unresolved || !run.checks.is_empty());
         if verification_unresolved {
-            match verification.as_ref() {
-                None if !evidence.changed_files.is_empty() => {
-                    caveats.push("No verification run observed after file changes.".to_string());
-                }
-                Some(run) if run.status != VerificationRunStatus::Passed => caveats.push(format!(
-                    "Latest {} verification is {}.",
-                    run.kind.label(),
-                    run.status.label()
-                )),
-                Some(run) if run.observed_final_workspace != Some(true) => caveats.push(format!(
-                    "Latest {} verification did not observe the final workspace.",
-                    run.kind.label()
-                )),
-                _ => {}
-            }
+            Self::verification_caveats(verification.as_ref(), &evidence, &mut caveats);
         }
-        if let Some(review) = session.review.as_ref() {
-            if review.status != SelfReviewRunStatus::Succeeded {
-                caveats.push(format!(
-                    "Self-review reviewer ended as {}.",
-                    review.status.label()
-                ));
-            }
-            if review.findings.total() > 0
-                && review.disposition != Some(SelfReviewDisposition::Fixed)
-            {
-                caveats.push(format!(
-                    "Self-review left {} finding(s) without a fixed disposition.",
-                    review.findings.total()
-                ));
-            }
-        }
-        if authorization.denied > 0 {
-            caveats.push(format!(
-                "{} authorization decision(s) denied an action.",
-                authorization.denied
-            ));
-        }
-        if (session.session_budget.cost_limit_micros.is_some()
-            || session.session_budget.cost_alert_micros.is_some())
-            && session.session_budget.exact_cost_micros.is_none()
-        {
-            caveats.push(
-                "Exact session cost is unknown, so configured cost safeguards could not be evaluated."
-                    .to_string(),
-            );
-        }
-        if (session.session_budget.billed_token_limit.is_some()
-            || session.session_budget.billed_token_alert.is_some())
-            && session.session_budget.exact_billed_tokens.is_none()
-        {
-            caveats.push(
-                "Exact billed-token usage is unknown, so configured token safeguards could not be evaluated."
-                    .to_string(),
-            );
-        }
-
+        Self::review_caveats(
+            session.review.as_ref(),
+            &authorization,
+            &session.session_budget,
+            &mut caveats,
+        );
         let verification_evidence = completion_verification_evidence(verification.as_ref());
         Self {
             status,
@@ -324,9 +275,91 @@ impl CompletionReport {
             caveats,
         }
     }
+    fn verification_caveats(
+        verification: Option<&VerificationRunRecord>,
+        evidence: &CompletionEvidenceSnapshot,
+        caveats: &mut Vec<String>,
+    ) {
+        match verification {
+            None if !evidence.changed_files.is_empty() => {
+                caveats.push("No verification run observed after file changes.".to_string());
+            }
+            Some(run) if run.status != VerificationRunStatus::Passed => caveats.push(format!(
+                "Latest {} verification is {}.",
+                run.kind.label(),
+                run.status.label()
+            )),
+            Some(run) if run.observed_final_workspace != Some(true) => caveats.push(format!(
+                "Latest {} verification did not observe the final workspace.",
+                run.kind.label()
+            )),
+            _ => {}
+        }
+    }
+    fn review_caveats(
+        review: Option<&SelfReviewRunRecord>,
+        authorization: &CompletionAuthorization,
+        budget: &crate::run_budget::SessionBudgetUsage,
+        caveats: &mut Vec<String>,
+    ) {
+        if let Some(review) = review {
+            if review.status != SelfReviewRunStatus::Succeeded {
+                caveats.push(format!(
+                    "Self-review reviewer ended as {}.",
+                    review.status.label()
+                ));
+            }
+            if review.findings.total() > 0
+                && review.disposition != Some(SelfReviewDisposition::Fixed)
+            {
+                caveats.push(format!(
+                    "Self-review left {} finding(s) without a fixed disposition.",
+                    review.findings.total()
+                ));
+            }
+        }
+        if authorization.denied > 0 {
+            caveats.push(format!(
+                "{} authorization decision(s) denied an action.",
+                authorization.denied
+            ));
+        }
+        if (budget.cost_limit_micros.is_some() || budget.cost_alert_micros.is_some())
+            && budget.exact_cost_micros.is_none()
+        {
+            caveats.push(
+                "Exact session cost is unknown, so configured cost safeguards could not be evaluated."
+                    .to_string(),
+            );
+        }
+        if (budget.billed_token_limit.is_some() || budget.billed_token_alert.is_some())
+            && budget.exact_billed_tokens.is_none()
+        {
+            caveats.push(
+                "Exact billed-token usage is unknown, so configured token safeguards could not be evaluated."
+                    .to_string(),
+            );
+        }
+    }
 
     /// Render a bounded, scan-friendly form for terminal output.
     pub(crate) fn render_compact(&self) -> String {
+        let mut lines = self.outcome_lines();
+        self.append_verification(&mut lines);
+        self.append_usage(&mut lines);
+        self.append_budget(&mut lines);
+        let caveats = self
+            .caveats
+            .iter()
+            .filter(|caveat| Some(caveat.as_str()) != self.status.caveat())
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        if !caveats.is_empty() {
+            lines.push(format!("Caveats · {}", caveats.join(" ")));
+        }
+        lines.join("\n")
+    }
+    fn outcome_lines(&self) -> Vec<String> {
         let added = self
             .changed_files
             .iter()
@@ -366,6 +399,9 @@ impl CompletionReport {
             }
         }
 
+        lines
+    }
+    fn append_verification(&self, lines: &mut Vec<String>) {
         if let Some(run) = self.verification.as_ref() {
             let mut summary = format!(
                 "Checks · {} {} · {}/{} passed",
@@ -410,6 +446,8 @@ impl CompletionReport {
                 ));
             }
         }
+    }
+    fn append_usage(&self, lines: &mut Vec<String>) {
         if self.authorization.decisions > 0 {
             let mut decisions = Vec::new();
             if self.authorization.allowed > 0 {
@@ -442,6 +480,8 @@ impl CompletionReport {
                     .unwrap_or_default()
             ));
         }
+    }
+    fn append_budget(&self, lines: &mut Vec<String>) {
         if let Some(reason) = self.usage.budget_exhaustion {
             lines.push(format!("Budget · exhausted: {reason}"));
         } else if self.usage.session_budget.turn_limit.is_some()
@@ -516,16 +556,6 @@ impl CompletionReport {
                 .collect::<Vec<_>>();
             lines.push(format!("Alerts · session {}", values.join(" · ")));
         }
-        let caveats = self
-            .caveats
-            .iter()
-            .filter(|caveat| Some(caveat.as_str()) != self.status.caveat())
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        if !caveats.is_empty() {
-            lines.push(format!("Caveats · {}", caveats.join(" ")));
-        }
-        lines.join("\n")
     }
 }
 

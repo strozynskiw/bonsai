@@ -1,3 +1,6 @@
+mod checks;
+pub(super) mod workspace;
+
 use super::*;
 use crate::output::ToolExecutionStatus;
 use crate::verification::{
@@ -6,6 +9,14 @@ use crate::verification::{
     VerificationRunStatus, VerificationTerminalReason, VerificationWorkflow, VerifyAfterEdit,
     normalize_verification_command,
 };
+pub(super) use checks::{command_has_cargo_check, command_has_shell_check};
+use checks::{
+    coordinated_requested_checks, observed_run_status, observed_verification_kind,
+    requested_cargo_checks, requested_shell_checks, shared_verification_job_key,
+    verification_check_outcome,
+};
+#[cfg(test)]
+use checks::{direct_shell_check, observed_check_output};
 
 const MAX_VERIFICATION_REPAIR_ATTEMPTS: u32 = 2;
 
@@ -64,6 +75,15 @@ impl VerificationRecoveryEvent {
             ),
         }
     }
+}
+
+struct ObservedAttempt {
+    status: VerificationCheckStatus,
+    exit_code: Option<i32>,
+    binding_blocker: Option<VerificationTerminalReason>,
+    shared_job_key: Option<String>,
+    failure_signature: Option<String>,
+    now: i64,
 }
 
 impl Agent {
@@ -318,11 +338,9 @@ impl Agent {
                 if commands.is_empty() {
                     crate::agent::is_potential_verification_input(path)
                 } else {
-                    commands.iter().any(|command| {
-                        crate::agent::run_loop_executor::is_relevant_verification_input(
-                            path, command,
-                        )
-                    })
+                    commands
+                        .iter()
+                        .any(|command| workspace::is_relevant_verification_input(path, command))
                 }
             })
             .collect()
@@ -453,39 +471,10 @@ impl Agent {
             return false;
         }
 
-        let profile = VerificationProfile::resolve(&self.project_root, &self.config.verification);
-        let kind = if let Some(kind) = stale_kind {
-            kind
-        } else if !profile.tests.is_empty() {
-            VerificationKind::Test
-        } else if !profile.builds.is_empty() {
-            VerificationKind::Build
-        } else {
-            sink.status("Post-edit verification skipped: no checks are configured or detected.");
-            self.record_skipped_profile(
-                VerificationKind::Test,
-                &[],
-                VerificationTerminalReason::Irrelevant,
-            );
+        let Some(workflow) = self.after_edit_workflow(stale_kind, sink) else {
             return false;
         };
-        let workflow = VerificationWorkflow {
-            kind,
-            checks: profile.checks(kind).to_vec(),
-            prompt: match profile.workflow_prompt(kind) {
-                Ok(prompt) => prompt,
-                Err(message) => {
-                    sink.status(&format!("Post-edit verification skipped: {message}"));
-                    self.record_skipped_profile(
-                        kind,
-                        profile.checks(kind),
-                        VerificationTerminalReason::EnvironmentBlocked,
-                    );
-                    return false;
-                }
-            },
-        };
-
+        let kind = workflow.kind;
         if policy == VerifyAfterEdit::Ask
             && stale_kind.is_none()
             && let Err(reason) = self
@@ -511,6 +500,47 @@ impl Agent {
             workflow.prompt
         ));
         true
+    }
+
+    fn after_edit_workflow(
+        &mut self,
+        stale_kind: Option<VerificationKind>,
+        sink: &SharedSink,
+    ) -> Option<VerificationWorkflow> {
+        let profile = VerificationProfile::resolve(&self.project_root, &self.config.verification);
+        let kind = if let Some(kind) = stale_kind {
+            kind
+        } else if !profile.tests.is_empty() {
+            VerificationKind::Test
+        } else if !profile.builds.is_empty() {
+            VerificationKind::Build
+        } else {
+            sink.status("Post-edit verification skipped: no checks are configured or detected.");
+            self.record_skipped_profile(
+                VerificationKind::Test,
+                &[],
+                VerificationTerminalReason::Irrelevant,
+            );
+            return None;
+        };
+        let workflow = VerificationWorkflow {
+            kind,
+            checks: profile.checks(kind).to_vec(),
+            prompt: match profile.workflow_prompt(kind) {
+                Ok(prompt) => prompt,
+                Err(message) => {
+                    sink.status(&format!("Post-edit verification skipped: {message}"));
+                    self.record_skipped_profile(
+                        kind,
+                        profile.checks(kind),
+                        VerificationTerminalReason::EnvironmentBlocked,
+                    );
+                    return None;
+                }
+            },
+        };
+
+        Some(workflow)
     }
 
     async fn confirm_after_edit_verification(
@@ -855,30 +885,32 @@ impl Agent {
                 .remove(&tool_call.id);
             return;
         }
+        self.record_bound_result(&command, tool_call, result, status, binding, not_executed)
+            .await;
+    }
+
+    async fn record_bound_result(
+        &mut self,
+        command: &str,
+        tool_call: &ToolCall,
+        result: &ToolOutput,
+        status: ToolExecutionStatus,
+        binding: VerificationBinding,
+        not_executed: bool,
+    ) {
         let deterministic_failure_suppressed = self
             .verification
             .suppressed_verification_calls
             .remove(&tool_call.id);
         if not_executed || !matches!(result, ToolOutput::Command { .. }) {
-            let (reason, message) = if not_executed && deterministic_failure_suppressed {
-                (
-                    VerificationTerminalReason::RepeatedDeterministicFailure,
-                    format!(
-                        "Verification blocked: {command:?} was not executed because the same workspace already produced a confirmed deterministic failure."
-                    ),
-                )
-            } else {
-                let reason = verification_nonexecution_reason(result, status);
-                (
-                    reason,
-                    format!(
-                        "Verification did not execute {command:?}: {}.",
-                        reason.label()
-                    ),
-                )
-            };
+            let (reason, message) = Self::nonexecution_details(
+                command,
+                result,
+                status,
+                not_executed && deterministic_failure_suppressed,
+            );
             self.record_nonexecuted_verification(
-                &command,
+                command,
                 Some(&tool_call.id),
                 reason,
                 binding,
@@ -886,17 +918,17 @@ impl Agent {
             );
             return;
         }
-        let explicit_requested = self.is_requested_shell_check(&command, &tool_call.arguments)
+        let explicit_requested = self.is_requested_shell_check(command, &tool_call.arguments)
             && binding_command_cwd(&binding).is_some_and(|cwd| {
                 self.project_root.canonicalize().ok().as_deref() == Some(Path::new(cwd))
             });
-        let explicit = explicit_requested || self.active_record_index_for(&command).is_some();
+        let explicit = explicit_requested || self.active_record_index_for(command).is_some();
         let rewritten_command = self
             .tool_registry
             .get("bash")
-            .and_then(|tool| tool.verification_command_rewrite(&command));
+            .and_then(|tool| tool.verification_command_rewrite(command));
         let outcome = verification_check_outcome(
-            rewritten_command.as_deref().unwrap_or(&command),
+            rewritten_command.as_deref().unwrap_or(command),
             result,
             status,
         );
@@ -913,13 +945,38 @@ impl Agent {
             self.verification.after_edit_verification_pending = false;
         }
         self.self_review
-            .note_check_result(&command, passed, explicit);
+            .note_check_result(command, passed, explicit);
         if self.verification.active_verification.is_none() {
-            self.record_observed_verification(&command, tool_call, result, outcome, binding);
+            self.record_observed_verification(command, tool_call, result, outcome, binding);
             return;
         }
-        self.record_active_verification_check(&command, tool_call, result, outcome, binding)
+        self.record_active_verification_check(command, tool_call, result, outcome, binding)
             .await;
+    }
+
+    fn nonexecution_details(
+        command: &str,
+        result: &ToolOutput,
+        status: ToolExecutionStatus,
+        suppressed: bool,
+    ) -> (VerificationTerminalReason, String) {
+        if suppressed {
+            (
+                VerificationTerminalReason::RepeatedDeterministicFailure,
+                format!(
+                    "Verification blocked: {command:?} was not executed because the same workspace already produced a confirmed deterministic failure."
+                ),
+            )
+        } else {
+            let reason = verification_nonexecution_reason(result, status);
+            (
+                reason,
+                format!(
+                    "Verification did not execute {command:?}: {}.",
+                    reason.label()
+                ),
+            )
+        }
     }
 
     /// Bind a verification command that started in the background (or was
@@ -1000,21 +1057,9 @@ impl Agent {
             return;
         };
 
-        let retained_paths = active
-            .last_check_snapshot
-            .as_ref()
-            .map(WorktreeSnapshot::paths)
-            .unwrap_or_default();
-        let snapshot =
-            capture_worktree_snapshot_including(&self.project_root, &retained_paths).await;
-        let workspace_changed = record.checks[check_index]
-            .binding
-            .as_ref()
-            .is_some_and(|previous| previous != &binding)
-            || match (active.last_check_snapshot.as_ref(), snapshot.as_ref()) {
-                (Some(previous), Some(current)) => !previous.changed_paths(current).is_empty(),
-                _ => false,
-            };
+        let (snapshot, workspace_changed) = self
+            .check_workspace_change(active, &record.checks[check_index], &binding)
+            .await;
         let binding_blocker = binding_terminal_reason(&binding);
         let failure_signature = failure_signature_for(command, result, check_status);
 
@@ -1043,69 +1088,129 @@ impl Agent {
                 );
                 block_active_check(record, check_index, &mut active, reason, message);
             } else if check_status == VerificationCheckStatus::Passed {
-                // Escalation is repair-local. Once the failed check is green,
-                // subsequent verification bookkeeping returns to the user's
-                // configured effort (or the bounded mechanical downgrade).
-                active.reasoning_override = None;
-                if active.last_failure_signature.take().is_some() && !workspace_changed {
-                    active.unstable_observed = true;
-                    recovery_event = Some(VerificationRecoveryEvent::UnstablePass {
-                        command: command.to_string(),
-                    });
-                }
-                active.flaky_rerun_used = false;
+                recovery_event =
+                    Self::record_passing_check(&mut active, command, workspace_changed);
             } else if let Some(signature) = failure_signature {
-                check.last_failure_signature = Some(signature.clone());
-                check.failure_signatures.push(signature.clone());
-                let previous_signature = active.last_failure_signature.replace(signature.clone());
-                let step = failed_check_step(
+                recovery_event = Self::recover_failed_check(
+                    record,
+                    check_index,
+                    &mut active,
                     command,
-                    previous_signature.as_deref(),
-                    &signature,
+                    signature,
                     workspace_changed,
-                    active.flaky_rerun_used,
-                    record.repair_attempts,
+                    (base_reasoning, available_reasoning_escalation),
                 );
-                let escalates = matches!(step, FailedCheckStep::Repair);
-                match step {
-                    FailedCheckStep::Block(reason, message) => {
-                        block_active_check(record, check_index, &mut active, reason, message);
-                    }
-                    FailedCheckStep::FlakyRerun => {
-                        active.flaky_rerun_used = true;
-                        recovery_event = Some(VerificationRecoveryEvent::FlakyRerun {
-                            command: command.to_string(),
-                            signature,
-                        });
-                    }
-                    FailedCheckStep::FirstRepair | FailedCheckStep::Repair => {
-                        record.repair_attempts = record.repair_attempts.saturating_add(1);
-                        let reasoning_escalation = if escalates {
-                            active.flaky_rerun_used = false;
-                            maybe_escalate_verification_reasoning(
-                                &mut active,
-                                record,
-                                base_reasoning,
-                                available_reasoning_escalation,
-                                &signature,
-                            )
-                        } else {
-                            None
-                        };
-                        recovery_event = Some(VerificationRecoveryEvent::Repair {
-                            command: command.to_string(),
-                            signature,
-                            attempt: record.repair_attempts,
-                            reasoning_escalation,
-                        });
-                    }
-                }
             }
         }
         self.verification.active_verification = Some(active);
         if let Some(event) = recovery_event {
             self.push_harness_note(&event.harness_note());
         }
+    }
+
+    fn record_passing_check(
+        active: &mut ActiveVerificationRun,
+        command: &str,
+        workspace_changed: bool,
+    ) -> Option<VerificationRecoveryEvent> {
+        let mut recovery_event = None; // Escalation is repair-local. Once the failed check is green,
+        // subsequent verification bookkeeping returns to the user's
+        // configured effort (or the bounded mechanical downgrade).
+        active.reasoning_override = None;
+        if active.last_failure_signature.take().is_some() && !workspace_changed {
+            active.unstable_observed = true;
+            recovery_event = Some(VerificationRecoveryEvent::UnstablePass {
+                command: command.to_string(),
+            });
+        }
+        active.flaky_rerun_used = false;
+        recovery_event
+    }
+
+    async fn check_workspace_change(
+        &self,
+        active: &ActiveVerificationRun,
+        check: &VerificationCheckRecord,
+        binding: &VerificationBinding,
+    ) -> (Option<WorktreeSnapshot>, bool) {
+        let retained_paths = active
+            .last_check_snapshot
+            .as_ref()
+            .map(WorktreeSnapshot::paths)
+            .unwrap_or_default();
+        let snapshot =
+            capture_worktree_snapshot_including(&self.project_root, &retained_paths).await;
+        let workspace_changed = check
+            .binding
+            .as_ref()
+            .is_some_and(|previous| previous != binding)
+            || match (active.last_check_snapshot.as_ref(), snapshot.as_ref()) {
+                (Some(previous), Some(current)) => !previous.changed_paths(current).is_empty(),
+                _ => false,
+            };
+        (snapshot, workspace_changed)
+    }
+
+    fn recover_failed_check(
+        record: &mut VerificationRunRecord,
+        check_index: usize,
+        active: &mut ActiveVerificationRun,
+        command: &str,
+        signature: String,
+        workspace_changed: bool,
+        (base_reasoning, available_reasoning_escalation): (
+            ReasoningSelection,
+            Option<ReasoningSelection>,
+        ),
+    ) -> Option<VerificationRecoveryEvent> {
+        let check = &mut record.checks[check_index];
+        let mut recovery_event = None;
+        check.last_failure_signature = Some(signature.clone());
+        check.failure_signatures.push(signature.clone());
+        let previous_signature = active.last_failure_signature.replace(signature.clone());
+        let step = failed_check_step(
+            command,
+            previous_signature.as_deref(),
+            &signature,
+            workspace_changed,
+            active.flaky_rerun_used,
+            record.repair_attempts,
+        );
+        let escalates = matches!(step, FailedCheckStep::Repair);
+        match step {
+            FailedCheckStep::Block(reason, message) => {
+                block_active_check(record, check_index, active, reason, message);
+            }
+            FailedCheckStep::FlakyRerun => {
+                active.flaky_rerun_used = true;
+                recovery_event = Some(VerificationRecoveryEvent::FlakyRerun {
+                    command: command.to_string(),
+                    signature,
+                });
+            }
+            FailedCheckStep::FirstRepair | FailedCheckStep::Repair => {
+                record.repair_attempts = record.repair_attempts.saturating_add(1);
+                let reasoning_escalation = if escalates {
+                    active.flaky_rerun_used = false;
+                    maybe_escalate_verification_reasoning(
+                        active,
+                        record,
+                        base_reasoning,
+                        available_reasoning_escalation,
+                        &signature,
+                    )
+                } else {
+                    None
+                };
+                recovery_event = Some(VerificationRecoveryEvent::Repair {
+                    command: command.to_string(),
+                    signature,
+                    attempt: record.repair_attempts,
+                    reasoning_escalation,
+                });
+            }
+        }
+        recovery_event
     }
 
     /// Index of the active verification run when it has a check for `command`.
@@ -1133,14 +1238,7 @@ impl Agent {
             return;
         };
         let normalized = normalize_verification_command(command);
-        let profile = VerificationProfile::resolve(&self.project_root, &self.config.verification);
-        let check_name = profile
-            .checks(kind)
-            .iter()
-            .find(|check| normalize_verification_command(&check.command) == normalized)
-            .map(|check| check.name.clone())
-            .unwrap_or_else(|| format!("Observed {} command", kind.label()));
-
+        let check_name = self.observed_check_name(kind, &normalized);
         let (check_status, exit_code) = outcome;
         let binding_blocker = binding_terminal_reason(&binding);
         // A result the cross-process scheduler produced or reused carries the
@@ -1149,11 +1247,106 @@ impl Agent {
         let shared_job_key = shared_verification_job_key(result);
         let now = crate::util::time::now_ms();
         let failure_signature = failure_signature_for(command, result, check_status);
+
+        let attempt = ObservedAttempt {
+            status: check_status,
+            exit_code,
+            binding_blocker,
+            shared_job_key,
+            failure_signature,
+            now,
+        };
+        if let Some(existing) = self.observed_run_mut(&normalized, &binding) {
+            Self::update_observed_run(existing, command, tool_call, attempt);
+            return;
+        }
+        let record_index = self.verification.verification_runs.len();
+        self.verification
+            .verification_runs
+            .push(Self::new_observed_run(
+                kind, check_name, command, tool_call, binding, attempt,
+            ));
+        self.verification
+            .observed_verification_run_indices
+            .insert(normalized, record_index);
+    }
+
+    fn new_observed_run(
+        kind: VerificationKind,
+        check_name: String,
+        command: &str,
+        tool_call: &ToolCall,
+        binding: VerificationBinding,
+        attempt: ObservedAttempt,
+    ) -> VerificationRunRecord {
+        let ObservedAttempt {
+            status: check_status,
+            exit_code,
+            binding_blocker,
+            shared_job_key,
+            failure_signature,
+            now,
+        } = attempt;
         let failure_signatures = failure_signature.iter().cloned().collect();
+        let terminal_reason_kind = binding_blocker;
+        let run_status = if terminal_reason_kind.is_some() {
+            VerificationRunStatus::Blocked
+        } else {
+            observed_run_status(check_status)
+        };
+        VerificationRunRecord {
+            kind,
+            status: run_status,
+            checks: vec![VerificationCheckRecord {
+                name: check_name,
+                command: command.to_string(),
+                status: check_status,
+                tool_call_id: Some(tool_call.id.clone()),
+                exit_code,
+                completed_at_ms: Some(now),
+                attempt_count: 1,
+                last_failure_signature: failure_signature,
+                binding: Some(binding),
+                delivered_binding: None,
+                attempt_timestamps_ms: vec![now],
+                failure_signatures,
+                terminal_reason_kind,
+                shared_job_key: shared_job_key.clone(),
+            }],
+            started_at_ms: now,
+            finished_at_ms: Some(now),
+            observed_final_workspace: (terminal_reason_kind.is_none()
+                && check_status != VerificationCheckStatus::Pending)
+                .then_some(true),
+            workspace_changes_after_last_check: Vec::new(),
+            repair_attempts: 0,
+            reasoning_escalations: Vec::new(),
+            terminal_reason: None,
+            terminal_reason_kind,
+            delivered_workspace_binding: None,
+            shared_job_key,
+        }
+    }
+
+    fn observed_check_name(&self, kind: VerificationKind, normalized: &str) -> String {
+        let profile = VerificationProfile::resolve(&self.project_root, &self.config.verification);
+        profile
+            .checks(kind)
+            .iter()
+            .find(|check| normalize_verification_command(&check.command) == normalized)
+            .map(|check| check.name.clone())
+            .unwrap_or_else(|| format!("Observed {} command", kind.label()))
+    }
+
+    fn observed_run_mut(
+        &mut self,
+        normalized: &str,
+        binding: &VerificationBinding,
+    ) -> Option<&mut VerificationRunRecord> {
         let existing_index = self
             .verification
             .observed_verification_run_indices
-            .get(&normalized)
+            .get(normalized)
             .copied()
             .filter(|index| {
                 self.verification
@@ -1162,100 +1355,65 @@ impl Agent {
                     .is_some_and(|run| {
                         run.checks.len() == 1
                             && normalize_verification_command(&run.checks[0].command) == normalized
-                            && run.checks[0].binding.as_ref() == Some(&binding)
+                            && run.checks[0].binding.as_ref() == Some(binding)
                     })
             });
-        if let Some(existing) =
-            existing_index.and_then(|index| self.verification.verification_runs.get_mut(index))
-        {
-            let check = &mut existing.checks[0];
-            let previous_status = check.status;
-            let previous_signature = check.last_failure_signature.clone();
-            check.record_attempt(&tool_call.id, check_status, exit_code, now);
-            check.delivered_binding = None;
-            check.shared_job_key = shared_job_key.clone();
-            if let Some(signature) = failure_signature.as_ref() {
-                check.last_failure_signature = Some(signature.clone());
-                check.failure_signatures.push(signature.clone());
-            }
-            let repeated_failure = previous_status.is_failure()
-                && failure_signature.is_some()
-                && previous_signature.as_ref() == failure_signature.as_ref();
-            existing.status = if let Some(reason) = binding_blocker {
-                check.terminal_reason_kind = Some(reason);
-                existing.terminal_reason_kind = Some(reason);
-                VerificationRunStatus::Blocked
-            } else if repeated_failure {
-                check.terminal_reason_kind =
-                    Some(VerificationTerminalReason::RepeatedDeterministicFailure);
-                existing.terminal_reason_kind =
-                    Some(VerificationTerminalReason::RepeatedDeterministicFailure);
-                existing.terminal_reason = Some(format!(
-                    "Verification blocked: {command:?} repeated the same deterministic failure without an input change."
-                ));
-                VerificationRunStatus::Blocked
-            } else if check_status == VerificationCheckStatus::Passed
-                && previous_status.is_failure()
-            {
-                existing.terminal_reason = Some(
-                    "The check passed only after a no-change rerun and is unstable.".to_string(),
-                );
-                VerificationRunStatus::Unstable
-            } else {
-                observed_run_status(check_status)
-            };
-            existing.finished_at_ms = Some(now);
-            existing.observed_final_workspace = (binding_blocker.is_none()
-                && check_status != VerificationCheckStatus::Pending)
-                .then_some(true);
-            existing.delivered_workspace_binding = None;
-            existing.shared_job_key = shared_job_key;
-            return;
+
+        existing_index.and_then(|index| self.verification.verification_runs.get_mut(index))
+    }
+
+    fn update_observed_run(
+        existing: &mut VerificationRunRecord,
+        command: &str,
+        tool_call: &ToolCall,
+        ObservedAttempt {
+            status: check_status,
+            exit_code,
+            binding_blocker,
+            shared_job_key,
+            failure_signature,
+            now,
+        }: ObservedAttempt,
+    ) {
+        let check = &mut existing.checks[0];
+        let previous_status = check.status;
+        let previous_signature = check.last_failure_signature.clone();
+        check.record_attempt(&tool_call.id, check_status, exit_code, now);
+        check.delivered_binding = None;
+        check.shared_job_key = shared_job_key.clone();
+        if let Some(signature) = failure_signature.as_ref() {
+            check.last_failure_signature = Some(signature.clone());
+            check.failure_signatures.push(signature.clone());
         }
-        let terminal_reason_kind = binding_blocker;
-        let run_status = if terminal_reason_kind.is_some() {
+        let repeated_failure = previous_status.is_failure()
+            && failure_signature.is_some()
+            && previous_signature.as_ref() == failure_signature.as_ref();
+        existing.status = if let Some(reason) = binding_blocker {
+            check.terminal_reason_kind = Some(reason);
+            existing.terminal_reason_kind = Some(reason);
             VerificationRunStatus::Blocked
+        } else if repeated_failure {
+            check.terminal_reason_kind =
+                Some(VerificationTerminalReason::RepeatedDeterministicFailure);
+            existing.terminal_reason_kind =
+                Some(VerificationTerminalReason::RepeatedDeterministicFailure);
+            existing.terminal_reason = Some(format!(
+                "Verification blocked: {command:?} repeated the same deterministic failure without an input change."
+            ));
+            VerificationRunStatus::Blocked
+        } else if check_status == VerificationCheckStatus::Passed && previous_status.is_failure() {
+            existing.terminal_reason =
+                Some("The check passed only after a no-change rerun and is unstable.".to_string());
+            VerificationRunStatus::Unstable
         } else {
             observed_run_status(check_status)
         };
-        let record_index = self.verification.verification_runs.len();
-        self.verification
-            .verification_runs
-            .push(VerificationRunRecord {
-                kind,
-                status: run_status,
-                checks: vec![VerificationCheckRecord {
-                    name: check_name,
-                    command: command.to_string(),
-                    status: check_status,
-                    tool_call_id: Some(tool_call.id.clone()),
-                    exit_code,
-                    completed_at_ms: Some(now),
-                    attempt_count: 1,
-                    last_failure_signature: failure_signature,
-                    binding: Some(binding),
-                    delivered_binding: None,
-                    attempt_timestamps_ms: vec![now],
-                    failure_signatures,
-                    terminal_reason_kind,
-                    shared_job_key: shared_job_key.clone(),
-                }],
-                started_at_ms: now,
-                finished_at_ms: Some(now),
-                observed_final_workspace: (terminal_reason_kind.is_none()
-                    && check_status != VerificationCheckStatus::Pending)
-                    .then_some(true),
-                workspace_changes_after_last_check: Vec::new(),
-                repair_attempts: 0,
-                reasoning_escalations: Vec::new(),
-                terminal_reason: None,
-                terminal_reason_kind,
-                delivered_workspace_binding: None,
-                shared_job_key,
-            });
-        self.verification
-            .observed_verification_run_indices
-            .insert(normalized, record_index);
+        existing.finished_at_ms = Some(now);
+        existing.observed_final_workspace = (binding_blocker.is_none()
+            && check_status != VerificationCheckStatus::Pending)
+            .then_some(true);
+        existing.delivered_workspace_binding = None;
+        existing.shared_job_key = shared_job_key;
     }
 
     fn record_skipped_profile(
@@ -1359,37 +1517,8 @@ impl Agent {
             return;
         };
 
-        let checks = self
-            .verification
-            .verification_runs
-            .get(active.record_index)
-            .map(|record| {
-                record
-                    .checks
-                    .iter()
-                    .map(|check| (check.command.clone(), check.binding.clone()))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let mut delivered_bindings = Vec::with_capacity(checks.len());
-        let mut bindings_fresh = !checks.is_empty();
-        let mut delivery_blocker = None;
-        for (command, recorded_binding) in checks {
-            let command_cwd = recorded_binding
-                .as_ref()
-                .and_then(binding_command_cwd)
-                .map(PathBuf::from)
-                .unwrap_or_else(|| self.project_root.clone());
-            let delivered =
-                capture_verification_workspace_binding(&self.project_root, &command_cwd, &command)
-                    .await;
-            bindings_fresh &= bindings_are_fresh(recorded_binding.as_ref(), &delivered);
-            if let VerificationBinding::Blocked { reason } = &delivered {
-                delivery_blocker.get_or_insert(*reason);
-            }
-            delivered_bindings.push(delivered);
-        }
-
+        let (delivered_bindings, bindings_fresh, delivery_blocker) =
+            self.delivery_bindings(active.record_index).await;
         let final_snapshot = if let Some(last) = active.last_check_snapshot.as_ref() {
             capture_worktree_snapshot_including(&self.project_root, &last.paths()).await
         } else {
@@ -1431,6 +1560,26 @@ impl Agent {
         if let Some(reason) = delivery_blocker {
             record.terminal_reason_kind = Some(reason);
         }
+        Self::set_final_status(record, &active, result, delivery_blocker);
+        match record.status {
+            VerificationRunStatus::Passed | VerificationRunStatus::Unstable => {
+                self.verification.after_edit_verification_pending = false;
+            }
+            VerificationRunStatus::Stale => {
+                self.verification.after_edit_verification_pending = true;
+                self.verification.after_edit_verification_injected = false;
+            }
+            _ => {}
+        }
+        self.finalization.finish_final_gate(record.status);
+    }
+
+    fn set_final_status(
+        record: &mut VerificationRunRecord,
+        active: &ActiveVerificationRun,
+        result: &Result<AgentRunResult>,
+        delivery_blocker: Option<VerificationTerminalReason>,
+    ) {
         let any_failed = record.checks.iter().any(|check| check.status.is_failure());
         let all_passed = !record.checks.is_empty()
             && record
@@ -1455,24 +1604,55 @@ impl Agent {
                     Some("At least one check passed only after a no-change rerun.".to_string());
             }
             VerificationRunStatus::Unstable
-        } else if all_passed && observed_final_workspace == Some(true) {
+        } else if all_passed && record.observed_final_workspace == Some(true) {
             VerificationRunStatus::Passed
-        } else if all_passed && observed_final_workspace == Some(false) {
+        } else if all_passed && record.observed_final_workspace == Some(false) {
             VerificationRunStatus::Stale
         } else {
             VerificationRunStatus::Incomplete
         };
-        match record.status {
-            VerificationRunStatus::Passed | VerificationRunStatus::Unstable => {
-                self.verification.after_edit_verification_pending = false;
+    }
+
+    async fn delivery_bindings(
+        &self,
+        record_index: usize,
+    ) -> (
+        Vec<VerificationBinding>,
+        bool,
+        Option<VerificationTerminalReason>,
+    ) {
+        let checks = self
+            .verification
+            .verification_runs
+            .get(record_index)
+            .map(|record| {
+                record
+                    .checks
+                    .iter()
+                    .map(|check| (check.command.clone(), check.binding.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let mut delivered_bindings = Vec::with_capacity(checks.len());
+        let mut bindings_fresh = !checks.is_empty();
+        let mut delivery_blocker = None;
+        for (command, recorded_binding) in checks {
+            let command_cwd = recorded_binding
+                .as_ref()
+                .and_then(binding_command_cwd)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| self.project_root.clone());
+            let delivered =
+                capture_verification_workspace_binding(&self.project_root, &command_cwd, &command)
+                    .await;
+            bindings_fresh &= bindings_are_fresh(recorded_binding.as_ref(), &delivered);
+            if let VerificationBinding::Blocked { reason } = &delivered {
+                delivery_blocker.get_or_insert(*reason);
             }
-            VerificationRunStatus::Stale => {
-                self.verification.after_edit_verification_pending = true;
-                self.verification.after_edit_verification_injected = false;
-            }
-            _ => {}
+            delivered_bindings.push(delivered);
         }
-        self.finalization.finish_final_gate(record.status);
+
+        (delivered_bindings, bindings_fresh, delivery_blocker)
     }
 }
 
@@ -1520,674 +1700,6 @@ fn verification_nonexecution_reason(
     } else {
         VerificationTerminalReason::EnvironmentBlocked
     }
-}
-
-/// Recognize only unambiguous imperative requests for conventionally named
-/// shell checks. Quoted prose, conditional, and negative language stays unclassified.
-fn requested_shell_checks(prompt: &str) -> HashSet<(String, String)> {
-    let Some(words) = direct_check_request_words(prompt) else {
-        return HashSet::new();
-    };
-    let mut checks = HashSet::new();
-    for index in 0..words.len().saturating_sub(2) {
-        if !words[index].eq_ignore_ascii_case("run") {
-            continue;
-        }
-        if index > 0 {
-            let previous = words[index - 1]
-                .trim_matches(|c: char| !c.is_ascii_alphabetic())
-                .to_ascii_lowercase();
-            let direct_question = previous == "you"
-                && index >= 2
-                && ["can", "could", "would"]
-                    .iter()
-                    .any(|word| words[index - 2].eq_ignore_ascii_case(word));
-            if !matches!(previous.as_str(), "and" | "then" | "please") && !direct_question {
-                continue;
-            }
-        }
-        let mut shell = words[index + 1];
-        let mut script = words[index + 2].trim_end_matches([',', '.', ';', ':', '?']);
-        if let Some(unquoted_shell) = shell.strip_prefix('`') {
-            let Some(unquoted_script) = script.strip_suffix('`') else {
-                continue;
-            };
-            shell = unquoted_shell;
-            script = unquoted_script;
-        } else if let Some(quoted_script) = script.strip_prefix('`') {
-            let Some(unquoted_script) = quoted_script.strip_suffix('`') else {
-                continue;
-            };
-            script = unquoted_script;
-        }
-        if let Some(check) = direct_shell_check(&format!("{shell} {script}")) {
-            checks.insert(check);
-        }
-    }
-    checks
-}
-
-fn direct_check_request_words(prompt: &str) -> Option<Vec<&str>> {
-    if prompt.contains(['\'', '"', '\n', '\r']) || prompt.contains("```") {
-        return None;
-    }
-    if prompt.contains('?')
-        && !["can you ", "could you ", "would you ", "please "]
-            .iter()
-            .any(|prefix| prompt.trim_start().to_ascii_lowercase().starts_with(prefix))
-    {
-        return None;
-    }
-    let words = prompt.split_whitespace().collect::<Vec<_>>();
-    if words.iter().any(|word| {
-        matches!(
-            word.trim_matches(|c: char| !c.is_ascii_alphabetic())
-                .to_ascii_lowercase()
-                .as_str(),
-            "not"
-                | "no"
-                | "never"
-                | "without"
-                | "unless"
-                | "if"
-                | "when"
-                | "only"
-                | "avoid"
-                | "forbid"
-                | "forbidden"
-                | "prohibit"
-                | "except"
-                | "hypothetically"
-                | "how"
-                | "whether"
-                | "why"
-                | "what"
-        )
-    }) {
-        return None;
-    }
-    Some(words)
-}
-
-fn requested_cargo_checks(prompt: &str) -> HashSet<String> {
-    let lower = prompt.to_ascii_lowercase();
-    // An explicit compile-only request can be followed by a clarification that
-    // tests must not run. Keep that distinct from a prohibition on commands.
-    let cleaned = if lower.contains("cargo test") && lower.contains("--no-run") {
-        lower.replace("do not run the tests", "")
-    } else {
-        lower
-    };
-    let Some(words) = direct_check_request_words(&cleaned) else {
-        return HashSet::new();
-    };
-    let mut checks = HashSet::new();
-    for index in 0..words.len().saturating_sub(2) {
-        if !words[index].eq_ignore_ascii_case("run") {
-            continue;
-        }
-        if index > 0 {
-            let previous = words[index - 1]
-                .trim_matches(|c: char| !c.is_ascii_alphabetic())
-                .to_ascii_lowercase();
-            let direct_question = previous == "you"
-                && index >= 2
-                && ["can", "could", "would"]
-                    .iter()
-                    .any(|word| words[index - 2].eq_ignore_ascii_case(word));
-            let comma_after_directive = words[index - 1].ends_with(',')
-                && words[..index].iter().any(|word| {
-                    matches!(
-                        word.trim_matches(|c: char| !c.is_ascii_alphabetic())
-                            .to_ascii_lowercase()
-                            .as_str(),
-                        "fix"
-                            | "implement"
-                            | "update"
-                            | "change"
-                            | "edit"
-                            | "build"
-                            | "repair"
-                            | "inspect"
-                            | "review"
-                            | "read"
-                    )
-                });
-            if !matches!(previous.as_str(), "and" | "then" | "please")
-                && !direct_question
-                && !comma_after_directive
-            {
-                continue;
-            }
-        }
-        let cargo = words[index + 1].trim_start_matches('`');
-        let subcommand = words[index + 2].trim_end_matches([',', '.', ';', ':', '?', '`']);
-        if cargo == "cargo" && matches!(subcommand, "test" | "check" | "build") {
-            let no_run = subcommand == "test"
-                && words[index + 3..]
-                    .iter()
-                    .take_while(|word| !matches!(**word, "and" | "then" | "&&" | "--"))
-                    .any(|word| word.trim_matches(['`', '.', ',', ';', '?']) == "--no-run");
-            checks.insert(if no_run { "test--no-run" } else { subcommand }.to_string());
-        }
-    }
-    checks
-}
-
-/// Recognize a pair of checks governed by the same explicit `run` directive.
-fn coordinated_requested_checks(prompt: &str) -> (HashSet<(String, String)>, HashSet<String>) {
-    let Some(words) = direct_check_request_words(prompt) else {
-        return (HashSet::new(), HashSet::new());
-    };
-    let explicit_cargo = requested_cargo_checks(prompt);
-    let explicit_scripts = requested_shell_checks(prompt);
-    let mut scripts = HashSet::new();
-    let mut cargo = HashSet::new();
-    for index in 0..words.len().saturating_sub(2) {
-        if !words[index].eq_ignore_ascii_case("run") {
-            continue;
-        }
-        let first = words[index + 1].trim_matches('`');
-        let second = words[index + 2].trim_end_matches([',', '.', ';', ':', '?', '`']);
-        if first == "cargo"
-            && (explicit_cargo.contains(second)
-                || (second == "test" && explicit_cargo.contains("test--no-run")))
-        {
-            let mut connector = index + 3;
-            while words
-                .get(connector)
-                .is_some_and(|word| word.trim_matches('`').starts_with('-'))
-            {
-                connector += 1;
-            }
-            if words
-                .get(connector)
-                .is_some_and(|word| matches!(*word, "and" | "&&"))
-                && let (Some(shell), Some(script)) =
-                    (words.get(connector + 1), words.get(connector + 2))
-                && !words
-                    .get(connector + 3)
-                    .is_some_and(|word| word.starts_with('-'))
-                && !has_optional_qualifier(&words[connector + 3..])
-                && let Some(check) = direct_shell_check(&format!(
-                    "{} {}",
-                    shell.trim_matches('`'),
-                    script.trim_end_matches([',', '.', ';', ':', '?', '`'])
-                ))
-            {
-                scripts.insert(check);
-            }
-        } else if let Some(check) = direct_shell_check(&format!("{first} {second}"))
-            && explicit_scripts.contains(&check)
-            && words
-                .get(index + 3)
-                .is_some_and(|word| matches!(*word, "and" | "&&"))
-            && words
-                .get(index + 4)
-                .is_some_and(|word| word.trim_matches('`') == "cargo")
-            && let Some(subcommand) = words.get(index + 5)
-            && !has_optional_qualifier(&words[index + 6..])
-        {
-            let subcommand = subcommand.trim_end_matches([',', '.', ';', ':', '?', '`']);
-            if matches!(subcommand, "test" | "check" | "build") {
-                let no_run = subcommand == "test"
-                    && words[index + 6..]
-                        .iter()
-                        .take_while(|word| !matches!(**word, "and" | "then" | "&&" | "--"))
-                        .any(|word| word.trim_matches(['`', '.', ',', ';', '?']) == "--no-run");
-                cargo.insert(if no_run { "test--no-run" } else { subcommand }.to_string());
-            }
-        }
-    }
-    (scripts, cargo)
-}
-
-fn has_optional_qualifier(words: &[&str]) -> bool {
-    words.iter().take(3).any(|word| {
-        word.trim_matches(|character: char| !character.is_ascii_alphabetic())
-            .eq_ignore_ascii_case("optional")
-    })
-}
-
-#[derive(Debug)]
-struct VerificationShell {
-    segments: Vec<crate::tool::VerificationShellSegment>,
-    output_end: Option<String>,
-}
-
-impl VerificationShell {
-    fn primary_check(&self) -> Option<usize> {
-        self.segments
-            .iter()
-            .rposition(|segment| {
-                classify_verification_check(&segment.arguments)
-                    .is_some_and(|(kind, _)| kind == VerificationKind::Test)
-            })
-            .or_else(|| {
-                self.segments
-                    .iter()
-                    .rposition(|segment| verification_check_format(&segment.arguments).is_some())
-            })
-    }
-
-    fn can_observe_at(&self, index: usize) -> bool {
-        let segment = &self.segments[index];
-        !segment.status_masked
-            || self.primary_check() == Some(index)
-                && verification_check_format(&segment.arguments)
-                    .is_some_and(|format| format != VerificationOutput::ExitStatus)
-    }
-}
-
-fn verification_segments(command: &str) -> Option<VerificationShell> {
-    let mut segments = crate::tool::verification_shell_segments(command)?;
-    let mut masked_check = false;
-    let mut last_output_marker = None;
-    for (index, segment) in segments.iter().enumerate() {
-        let arguments = &segment.arguments;
-        let check = verification_check_format(arguments).is_some();
-        let marker = if segment.piped_input {
-            None
-        } else {
-            verification_output_marker(arguments)
-        };
-        let harmless = if segment.piped_input {
-            verification_output_filter(arguments)
-        } else {
-            arguments.as_slice() == ["true"]
-                || marker.is_some()
-                || !masked_check && arguments.first().is_some_and(|word| word == "echo")
-        };
-        if !check && !harmless {
-            // A literal separator allows a diagnostic after the check. Its
-            // output cannot contribute evidence for the preceding test.
-            let output_end = last_output_marker?;
-            segments.truncate(index);
-            return Some(VerificationShell {
-                segments,
-                output_end: Some(output_end),
-            });
-        }
-        last_output_marker = marker.filter(|_| masked_check).map(str::to_string);
-        masked_check |= check && segment.status_masked;
-    }
-    Some(VerificationShell {
-        segments,
-        output_end: None,
-    })
-}
-
-fn verification_output_marker(arguments: &[String]) -> Option<&str> {
-    let [echo, line] = arguments else {
-        return None;
-    };
-    (echo == "echo"
-        && line.len() >= 3
-        && line.bytes().all(|byte| matches!(byte, b'-' | b'=' | b'_')))
-    .then_some(line)
-}
-
-fn verification_output_filter(arguments: &[String]) -> bool {
-    let [program, options @ ..] = arguments else {
-        return false;
-    };
-    match program.as_str() {
-        "cat" | "tee" => options.is_empty(),
-        "head" | "tail" => match options {
-            [] => true,
-            [count] => count.strip_prefix('-').is_some_and(decimal_count),
-            [flag, count] => flag == "-n" && decimal_count(count),
-            _ => false,
-        },
-        "grep" | "rg" => match options {
-            [pattern] => !pattern.starts_with('-'),
-            [flag, _] => matches!(flag.as_str(), "-E" | "-F" | "-e"),
-            [flag, marker, _] => matches!(flag.as_str(), "-E" | "-F") && marker == "--",
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-fn decimal_count(count: &str) -> bool {
-    !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-pub(super) fn command_has_cargo_check(command: &str, expected: &str) -> bool {
-    verification_segments(command).is_some_and(|shell| {
-        shell.segments.iter().enumerate().any(|(index, segment)| {
-            if !shell.can_observe_at(index) {
-                return false;
-            }
-            let arguments = &segment.arguments;
-            if expected == "test--no-run" {
-                cargo_test_no_run_segment(arguments)
-            } else {
-                arguments.first().is_some_and(|word| word == "cargo")
-                    && arguments.get(1).is_some_and(|word| word == expected)
-                    && classify_verification_check(arguments).is_some()
-            }
-        })
-    })
-}
-
-fn cargo_test_no_run_segment(segment: &[String]) -> bool {
-    segment.first().is_some_and(|word| word == "cargo")
-        && segment.get(1).is_some_and(|word| word == "test")
-        && segment
-            .iter()
-            .skip(2)
-            .take_while(|word| word.as_str() != "--")
-            .any(|word| word == "--no-run")
-        && !segment.iter().skip(2).any(|word| {
-            matches!(
-                word.as_str(),
-                "--help" | "-h" | "--version" | "-V" | "--list"
-            )
-        })
-}
-
-pub(super) fn command_has_shell_check(command: &str, expected: &(String, String)) -> bool {
-    verification_segments(command).is_some_and(|shell| {
-        shell.segments.iter().enumerate().any(|(index, segment)| {
-            shell.can_observe_at(index)
-                && direct_shell_check(&segment.arguments.join(" ")).as_ref() == Some(expected)
-        })
-    })
-}
-
-/// Restrict inferred checks to one direct shell invocation, with no arguments
-/// or shell operators. The actual result and workspace binding are still required.
-pub(super) fn direct_shell_check(command: &str) -> Option<(String, String)> {
-    let words = command.split_whitespace().collect::<Vec<_>>();
-    let [shell, script] = words.as_slice() else {
-        return None;
-    };
-    if !matches!(*shell, "sh" | "bash") {
-        return None;
-    }
-    let script = script.strip_prefix("./").unwrap_or(script);
-    let path = Path::new(script);
-    if !path
-        .components()
-        .all(|part| matches!(part, Component::Normal(_)))
-        || !script
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'/'))
-    {
-        return None;
-    }
-    let name = path.file_name()?.to_str()?;
-    if !name.ends_with(".sh")
-        || !(name == "check.sh"
-            || name == "test.sh"
-            || name.starts_with("check_")
-            || name.starts_with("check-")
-            || name.starts_with("test_")
-            || name.starts_with("test-"))
-    {
-        return None;
-    }
-    Some((shell.to_string(), script.to_string()))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VerificationOutput {
-    ExitStatus,
-    CargoBuild,
-    CargoTest,
-    Unittest,
-    Pytest,
-}
-
-fn observed_verification_kind(command: &str) -> Option<VerificationKind> {
-    let mut result = None;
-    for segment in verification_segments(command)?.segments {
-        if let Some((kind, _)) = classify_verification_check(&segment.arguments) {
-            if kind == VerificationKind::Test {
-                return Some(kind);
-            }
-            result = Some(kind);
-        }
-    }
-    result
-}
-
-fn classify_verification_check(
-    arguments: &[String],
-) -> Option<(VerificationKind, VerificationOutput)> {
-    use VerificationKind::{Build, Test};
-    use VerificationOutput::{CargoBuild, CargoTest, ExitStatus, Pytest, Unittest};
-
-    let (binary, arguments) = arguments.split_first()?;
-    let program = binary.rsplit('/').next()?;
-    let args = arguments.iter().map(String::as_str).collect::<Vec<_>>();
-    // These flags exit without running a check, even with a zero exit status.
-    if args.iter().any(|arg| {
-        matches!(
-            *arg,
-            "--help"
-                | "-h"
-                | "--version"
-                | "-V"
-                | "--list"
-                | "--no-run"
-                | "--collect-only"
-                | "--collectonly"
-        )
-    }) {
-        return None;
-    }
-    Some(match (program, args.as_slice()) {
-        ("cargo", ["test", ..]) => (Test, CargoTest),
-        ("python" | "python3", ["-m", "unittest", ..]) => (Test, Unittest),
-        ("pytest" | "py.test", _) | ("python" | "python3", ["-m", "pytest", ..]) => (Test, Pytest),
-        ("cargo", ["nextest", "run", ..] | ["bench", ..])
-        | ("go" | "deno" | "pnpm" | "yarn" | "bun", ["test", ..])
-        | ("python" | "python3", ["-m", "doctest", ..])
-        | ("npm", ["test", ..] | ["run", "test", ..])
-        | ("node", ["--test", ..]) => (Test, ExitStatus),
-        ("node", [script, ..]) if is_direct_node_test(script) => (Test, ExitStatus),
-        ("cargo", ["build" | "check" | "clippy" | "doc", ..]) => (Build, CargoBuild),
-        ("go", ["build" | "vet", ..])
-        | ("npm" | "pnpm" | "yarn" | "bun", ["run", "build" | "lint", ..])
-        | ("deno", ["check" | "lint", ..])
-        | ("python" | "python3", ["-m", "build" | "compileall", ..]) => (Build, ExitStatus),
-        ("cargo", ["fmt", args @ ..]) if args.contains(&"--check") => (Build, ExitStatus),
-        _ => return None,
-    })
-}
-
-// Direct scripts count only when their file name explicitly identifies a test.
-// This observes an executed check; it neither authorizes execution nor proves a pass.
-fn is_direct_node_test(script: &str) -> bool {
-    let name = script.rsplit('/').next().unwrap_or(script);
-    ["js", "mjs", "cjs"].iter().any(|extension| {
-        name == format!("test.{extension}")
-            || name.ends_with(&format!(".test.{extension}"))
-            || name.ends_with(&format!(".spec.{extension}"))
-    })
-}
-
-fn shared_verification_job_key(result: &ToolOutput) -> Option<String> {
-    let ToolOutput::Command { rendered, .. } = result else {
-        return None;
-    };
-    rendered.lines().find_map(|line| {
-        let rest = line
-            .trim()
-            .strip_prefix(crate::verification_scheduler::SHARED_VERIFICATION_MARKER)?;
-        rest.split_whitespace()
-            .find_map(|field| field.strip_prefix("job="))
-            .map(str::to_string)
-    })
-}
-
-fn verification_check_outcome(
-    command: &str,
-    result: &ToolOutput,
-    status: ToolExecutionStatus,
-) -> (VerificationCheckStatus, Option<i32>) {
-    match result {
-        ToolOutput::Command {
-            exit_code,
-            timed_out,
-            ..
-        } if *timed_out => (VerificationCheckStatus::TimedOut, *exit_code),
-        ToolOutput::Command {
-            stdout,
-            stderr,
-            exit_code,
-            ..
-        } if *exit_code == Some(0) && status.is_success() => {
-            (observed_check_output(command, stdout, stderr), *exit_code)
-        }
-        ToolOutput::Command { exit_code, .. } => (VerificationCheckStatus::Failed, *exit_code),
-        _ if status.is_success() => (VerificationCheckStatus::Passed, None),
-        _ => (VerificationCheckStatus::Failed, None),
-    }
-}
-
-fn observed_run_status(check: VerificationCheckStatus) -> VerificationRunStatus {
-    match check {
-        VerificationCheckStatus::Pending => VerificationRunStatus::Incomplete,
-        VerificationCheckStatus::Passed => VerificationRunStatus::Passed,
-        VerificationCheckStatus::Failed | VerificationCheckStatus::TimedOut => {
-            VerificationRunStatus::Failed
-        }
-    }
-}
-
-fn verification_check_format(arguments: &[String]) -> Option<VerificationOutput> {
-    classify_verification_check(arguments)
-        .map(|(_, format)| format)
-        .or_else(|| {
-            (cargo_test_no_run_segment(arguments)
-                || direct_shell_check(&arguments.join(" ")).is_some())
-            .then_some(VerificationOutput::ExitStatus)
-        })
-}
-
-fn observed_check_output(command: &str, stdout: &str, stderr: &str) -> VerificationCheckStatus {
-    use VerificationCheckStatus::{Failed, Passed, Pending};
-
-    let Some(shell) = verification_segments(command) else {
-        return Passed;
-    };
-    let (stdout, stderr) = if let Some(marker) = &shell.output_end {
-        let boundary = format!("\n{marker}\n");
-        let Some((before, _)) = stdout.split_once(&boundary) else {
-            return Pending;
-        };
-        (before, "")
-    } else {
-        (stdout, stderr)
-    };
-    let primary_index = shell.primary_check();
-    let mut primary_status = Passed;
-    for (index, segment) in shell.segments.iter().enumerate() {
-        let Some(format) = verification_check_format(&segment.arguments) else {
-            continue;
-        };
-        let summary = verification_output_summary(format, stdout, stderr);
-        if summary == Some(Failed) {
-            return Failed;
-        }
-        if segment.status_masked && primary_index == Some(index) {
-            // A shared summary cannot identify which of two invocations of
-            // the same runner emitted it.
-            let same_format = shell
-                .segments
-                .iter()
-                .filter(|other| verification_check_format(&other.arguments) == Some(format))
-                .count();
-            if summary.is_none() || same_format > 1 {
-                primary_status = Pending;
-            }
-        }
-    }
-    primary_status
-}
-
-fn verification_output_summary(
-    format: VerificationOutput,
-    stdout: &str,
-    stderr: &str,
-) -> Option<VerificationCheckStatus> {
-    use VerificationCheckStatus::{Failed, Passed};
-
-    let mut result = None;
-    let mut unittest_count = false;
-    for line in stdout.lines().chain(stderr.lines()).map(str::trim) {
-        if matches!(
-            format,
-            VerificationOutput::CargoBuild | VerificationOutput::CargoTest
-        ) && (line.starts_with("error:") || line.starts_with("error["))
-        {
-            return Some(Failed);
-        }
-        let summary = match format {
-            VerificationOutput::ExitStatus => return None,
-            VerificationOutput::CargoBuild => {
-                (line.starts_with("Finished ") && line.contains("profile")).then_some(Passed)
-            }
-            VerificationOutput::CargoTest => line
-                .strip_prefix("test result: ")
-                .and_then(|summary| summary.split_once(". "))
-                .and_then(|(status, counts)| {
-                    counts.split_whitespace().next()?.parse::<u64>().ok()?;
-                    match status {
-                        "ok" => Some(Passed),
-                        "FAILED" => Some(Failed),
-                        _ => None,
-                    }
-                }),
-            VerificationOutput::Unittest => {
-                if let Some(count) = line
-                    .strip_prefix("Ran ")
-                    .and_then(|rest| rest.split_once(' '))
-                    .filter(|(_, rest)| {
-                        rest.starts_with("test in ") || rest.starts_with("tests in ")
-                    })
-                    .and_then(|(count, _)| count.parse::<u64>().ok())
-                {
-                    unittest_count = count > 0;
-                }
-                match line {
-                    "OK" if unittest_count => Some(Passed),
-                    line if unittest_count && line.starts_with("OK (") => Some(Passed),
-                    line if unittest_count && line.starts_with("FAILED (") => Some(Failed),
-                    _ => None,
-                }
-            }
-            VerificationOutput::Pytest => pytest_output_summary(line),
-        };
-        if summary == Some(Failed) {
-            return summary;
-        }
-        result = summary.or(result);
-    }
-    result
-}
-
-fn pytest_output_summary(line: &str) -> Option<VerificationCheckStatus> {
-    use VerificationCheckStatus::{Failed, Passed};
-
-    let (counts, elapsed) = line.trim_matches('=').trim().rsplit_once(" in ")?;
-    elapsed.strip_suffix('s')?.parse::<f64>().ok()?;
-    let mut result = None;
-    for field in counts.split(',').map(str::trim) {
-        let (count, label) = field.split_once(' ')?;
-        if count.parse::<u64>().ok()? == 0 {
-            continue;
-        }
-        match label {
-            "failed" | "error" | "errors" => return Some(Failed),
-            "passed" | "skipped" | "xfailed" | "xpassed" => result = Some(Passed),
-            _ => {}
-        }
-    }
-    result
 }
 
 /// What a failed check means for the active run, given the run's previous

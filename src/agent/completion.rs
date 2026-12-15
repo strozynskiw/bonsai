@@ -818,6 +818,14 @@ impl Agent {
             gaps: gaps.clone(),
         });
 
+        self.decide_completion(signals, gaps)
+    }
+
+    fn decide_completion(
+        &mut self,
+        signals: CompletionResponseSignals,
+        gaps: Vec<CompletionGap>,
+    ) -> CompletionGuardVerdict {
         if self.completion_has_permission_denial() {
             let failure = CompletionGuardFailure::from_gaps(gaps);
             return self.reject_reported_completion(failure.outcome, failure.gaps, &failure.detail);
@@ -996,51 +1004,17 @@ impl Agent {
             }) {
                 return CompletionCheckEvidence::Missing;
             }
-            let run = runs.iter().rev().find(|run| {
-                run.checks.iter().any(|check| {
-                    super::verification::command_has_shell_check(&check.command, requested_check)
-                        && match check.binding.as_ref() {
-                            Some(crate::verification::VerificationBinding::Bound {
-                                identity,
-                                ..
-                            }) => {
-                                root.as_deref() == Some(std::path::Path::new(&identity.command_cwd))
-                            }
-                            _ => true,
-                        }
-                })
-            });
-            match run.map(Self::verification_run_evidence) {
-                Some(CompletionCheckEvidence::Satisfied) => {}
-                Some(CompletionCheckEvidence::Stale) => return CompletionCheckEvidence::Stale,
-                Some(CompletionCheckEvidence::Blocked(reason)) => {
-                    return CompletionCheckEvidence::Blocked(reason);
-                }
-                _ => return CompletionCheckEvidence::Missing,
+            if let Err(missing) = Self::require_check(runs, root.as_deref(), |command| {
+                super::verification::command_has_shell_check(command, requested_check)
+            }) {
+                return missing;
             }
         }
         for requested_check in requested_cargo {
-            let run = runs.iter().rev().find(|run| {
-                run.checks.iter().any(|check| {
-                    self.command_matches_requested_cargo(&check.command, requested_check)
-                        && match check.binding.as_ref() {
-                            Some(crate::verification::VerificationBinding::Bound {
-                                identity,
-                                ..
-                            }) => {
-                                root.as_deref() == Some(std::path::Path::new(&identity.command_cwd))
-                            }
-                            _ => true,
-                        }
-                })
-            });
-            match run.map(Self::verification_run_evidence) {
-                Some(CompletionCheckEvidence::Satisfied) => {}
-                Some(CompletionCheckEvidence::Stale) => return CompletionCheckEvidence::Stale,
-                Some(CompletionCheckEvidence::Blocked(reason)) => {
-                    return CompletionCheckEvidence::Blocked(reason);
-                }
-                _ => return CompletionCheckEvidence::Missing,
+            if let Err(missing) = Self::require_check(runs, root.as_deref(), |command| {
+                self.command_matches_requested_cargo(command, requested_check)
+            }) {
+                return missing;
             }
         }
         let run = if self.completion.contract.verification_required && !requested.is_empty() {
@@ -1067,6 +1041,32 @@ impl Agent {
             CompletionCheckEvidence::Missing
         } else {
             evidence
+        }
+    }
+
+    fn require_check(
+        runs: &[crate::verification::VerificationRunRecord],
+        root: Option<&std::path::Path>,
+        matches: impl Fn(&str) -> bool,
+    ) -> std::result::Result<(), CompletionCheckEvidence> {
+        let run = runs.iter().rev().find(|run| {
+            run.checks.iter().any(|check| {
+                matches(&check.command)
+                    && match check.binding.as_ref() {
+                        Some(crate::verification::VerificationBinding::Bound {
+                            identity, ..
+                        }) => root == Some(std::path::Path::new(&identity.command_cwd)),
+                        _ => true,
+                    }
+            })
+        });
+        match run.map(Self::verification_run_evidence) {
+            Some(CompletionCheckEvidence::Satisfied) => Ok(()),
+            Some(CompletionCheckEvidence::Stale) => Err(CompletionCheckEvidence::Stale),
+            Some(CompletionCheckEvidence::Blocked(reason)) => {
+                Err(CompletionCheckEvidence::Blocked(reason))
+            }
+            _ => Err(CompletionCheckEvidence::Missing),
         }
     }
 
@@ -1288,57 +1288,56 @@ fn reports_unfinished_goal_work(response: &str, objective: &str) -> bool {
             }
             unquoted.push(' ');
         }
-        unquoted.split(['.', '!', '?', ';']).any(|clause| {
-            let normalized = normalized_words(clause);
-            let words = normalized.split_whitespace().collect::<Vec<_>>();
-            words.iter().enumerate().any(|(index, word)| {
-                if !matches!(*word, "remain" | "remains" | "remaining" | "still") {
-                    return false;
-                }
-                let context = &words[index.saturating_sub(6)..(index + 6).min(words.len())];
-                if context.iter().any(|word| {
-                    matches!(
-                        *word,
-                        "no" | "none" | "nothing" | "zero" | "0" | "not" | "never"
-                    )
-                }) {
-                    return false;
-                }
-                let requested_work = context.iter().any(|word| {
-                    matches!(
-                        *word,
-                        "file"
-                            | "files"
-                            | "test"
-                            | "tests"
-                            | "check"
-                            | "checks"
-                            | "task"
-                            | "tasks"
-                            | "item"
-                            | "items"
-                            | "step"
-                            | "steps"
-                            | "requirement"
-                            | "requirements"
-                            | "work"
-                            | "implementation"
-                    )
-                });
-                requested_work
-                    && context.iter().any(|word| {
-                        matches!(
-                            *word,
-                            "unreviewed"
-                                | "untested"
-                                | "unverified"
-                                | "unimplemented"
-                                | "unfinished"
-                        ) && !(reporting
-                            && objective_words.split_whitespace().any(|part| part == *word))
-                    })
+        unquoted
+            .split(['.', '!', '?', ';'])
+            .any(|clause| unfinished_clause(clause, &objective_words, reporting))
+    })
+}
+
+fn unfinished_clause(clause: &str, objective_words: &str, reporting: bool) -> bool {
+    let normalized = normalized_words(clause);
+    let words = normalized.split_whitespace().collect::<Vec<_>>();
+    words.iter().enumerate().any(|(index, word)| {
+        if !matches!(*word, "remain" | "remains" | "remaining" | "still") {
+            return false;
+        }
+        let context = &words[index.saturating_sub(6)..(index + 6).min(words.len())];
+        if context.iter().any(|word| {
+            matches!(
+                *word,
+                "no" | "none" | "nothing" | "zero" | "0" | "not" | "never"
+            )
+        }) {
+            return false;
+        }
+        let requested_work = context.iter().any(|word| {
+            matches!(
+                *word,
+                "file"
+                    | "files"
+                    | "test"
+                    | "tests"
+                    | "check"
+                    | "checks"
+                    | "task"
+                    | "tasks"
+                    | "item"
+                    | "items"
+                    | "step"
+                    | "steps"
+                    | "requirement"
+                    | "requirements"
+                    | "work"
+                    | "implementation"
+            )
+        });
+        requested_work
+            && context.iter().any(|word| {
+                matches!(
+                    *word,
+                    "unreviewed" | "untested" | "unverified" | "unimplemented" | "unfinished"
+                ) && !(reporting && objective_words.split_whitespace().any(|part| part == *word))
             })
-        })
     })
 }
 
