@@ -48,6 +48,11 @@ asset compiler's rejection and determinism cases, and runs the same module
 checks on the bytes the app embeds. CI runs both checks and explicitly selects
 current stable Rust before Cargo work.
 
+For CSS cleanups that must preserve the design, the optional
+[live appearance checks](../.agents/skills/verifier-web/checks/visual.md) compare
+an explicit accepted stylesheet with the built app across desktop/phone, theme
+and density variants. Browser tooling is installed separately from Bonsai.
+
 Enable the pre-commit hook once per clone — it refuses a commit that edits an
 already-released migration (it does not run rustfmt or clippy):
 

@@ -1,0 +1,13 @@
+const fs = require('node:fs');
+const path = require('node:path');
+
+// Keep the viewer local and self-contained. Metadata is text, never markup.
+module.exports = function writeReport(output, report) {
+  const data = JSON.stringify(report).replace(/</g, '\\u003c');
+  fs.writeFileSync(path.join(output, 'index.html'), `<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bonsai CSS comparison</title>
+<style>body{margin:0;padding:24px;background:#10150f;color:#e0e5db;font:15px/1.5 system-ui}h1{font-size:24px;margin:0 0 8px}p{color:#b4beaa}label,button{margin-right:12px}select,button{font:inherit;color:inherit;background:#1a2118;border:1px solid #53634b;border-radius:5px;padding:8px;max-width:100%}.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:20px}figure{margin:0;min-width:0}img{max-width:100%;height:auto}figcaption{margin-bottom:8px}body[data-mode=before] .after,body[data-mode=after] .before{display:none}body:not([data-mode=pair]) .pair{grid-template-columns:1fr}@media(max-width:700px){.pair{grid-template-columns:1fr}}</style>
+<h1>Bonsai · CSS appearance check</h1><p id="summary"></p><label>Scene <select id="scene"></select></label><button data-view="before">Accepted</button><button data-view="after">Current</button><button data-view="pair">Side by side</button><p id="status" role="status"></p>
+<div class="pair"><figure class="before"><figcaption>Accepted CSS</figcaption><a id="before-link"><img id="before" alt="Accepted stylesheet on the live screen"></a></figure><figure class="after"><figcaption>Current CSS</figcaption><a id="after-link"><img id="after" alt="Current stylesheet on the same live screen"></a></figure></div>
+<script>const report=${data};const $=id=>document.getElementById(id);document.body.dataset.mode='pair';$('summary').textContent=report.comparisons.length+' comparisons · accepted '+report.baseline+' · '+(report.failure||'passed');for(const row of report.comparisons){const option=document.createElement('option');option.value=row.name;option.textContent=row.name;$('scene').append(option)}function draw(){const row=report.comparisons.find(r=>r.name===$('scene').value);if(!row)return;$('status').textContent=row.unchanged&&row.deterministic?'Appearance matches · '+(row.delta?.pixels||0)+' raster edge pixels differ':'Needs inspection';for(const side of ['before','after']){$(side).src=row.name+'-'+side+'.png';$(side+'-link').href=$(side).src}}$('scene').onchange=draw;document.querySelectorAll('[data-view]').forEach(button=>button.onclick=()=>document.body.dataset.mode=button.dataset.view);draw();</script></html>`);
+};

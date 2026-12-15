@@ -1,0 +1,195 @@
+#!/usr/bin/env node
+// Compare accepted CSS with the served stylesheet on the same live DOM.
+// Optional browser tooling stays outside the production dependency graph.
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+const assert = require('node:assert/strict');
+const writeReport = require('./visual-report.cjs');
+
+const root = path.resolve(__dirname, '../../../..');
+const args = process.argv.slice(2);
+const option = name => { const i = args.indexOf(name); return i < 0 ? null : args[i + 1]; };
+if (args.includes('--help')) {
+  console.log('BONSAI_PLAYWRIGHT_MODULE=/path/to/playwright-core node checks/visual.cjs --baseline-ref <accepted-commit> [--run <isolated-run>] [--output <directory>] [--quick]\nUse --baseline-css <file> instead of --baseline-ref for a captured stylesheet. Requires an isolated mock run from web.sh start and local Chrome.');
+  process.exit(0);
+}
+const ref = option('--baseline-ref'), cssFile = option('--baseline-css');
+if (!!ref === !!cssFile) throw new Error('Provide exactly one accepted --baseline-ref or --baseline-css; baselines are never updated automatically.');
+const baseline = cssFile ? fs.readFileSync(cssFile, 'utf8')
+  : execFileSync('git', ['show', `${ref}:src/server/ui/assets/style.css`], { cwd: root, encoding: 'utf8' });
+const run = fs.realpathSync(option('--run') ?? path.join(root, 'target/web-verification/current'));
+assert.ok(run.startsWith(path.join(root, 'target/web-verification/')) && fs.existsSync(path.join(run, 'mock-url')), 'Use a verifier-owned isolated mock run');
+const launch = fs.readFileSync(path.join(run, 'url'), 'utf8').trim();
+const url = new URL(launch);
+assert.ok(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname), 'The verifier must use loopback');
+const output = path.resolve(option('--output') ?? path.join(run, 'visual'));
+fs.mkdirSync(output, { recursive: true });
+const { chromium } = require(process.env.BONSAI_PLAYWRIGHT_MODULE || 'playwright-core');
+const hash = text => crypto.createHash('sha256').update(text).digest('hex');
+const report = { baseline: ref ?? path.resolve(cssFile), baselineSha256: hash(baseline), comparisons: [], errors: [] };
+const sizes = args.includes('--quick') ? [[390,844],[1440,900]]
+  : [[320,568],[390,844],[768,900],[1024,768],[1440,900],[844,390],[390,320]];
+const themes = args.includes('--quick') ? ['dark'] : ['dark', 'light'];
+const densities = args.includes('--quick') ? ['comfortable'] : ['comfortable', 'compact'];
+const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch=<redacted>');
+
+(async () => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', reducedMotion: 'reduce' });
+  page.setDefaultTimeout(20000);
+  page.on('pageerror', error => report.errors.push(clean(error.message)));
+  await page.clock.setFixedTime(new Date('2026-12-15T12:00:00Z'));
+  let current, sheet, activeCSS, revision = 0;
+  const freeze = '\n*,*::before,*::after { animation: none !important; transition: none !important; caret-color: transparent !important; }';
+  await page.route('**/__visual__/sheet.css?*', route => route.fulfill({ contentType: 'text/css', body: activeCSS + freeze }));
+  try {
+    await page.goto(launch);
+    await page.locator('#mission').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.querySelector('.spawn-selection')?.textContent.includes('mock-model'));
+    await page.waitForLoadState('networkidle');
+    current = await page.locator('link[rel=stylesheet]').evaluate(async link => (await fetch(link.href)).text());
+    report.currentSha256 = hash(current);
+    report.browser = browser.version();
+    activeCSS = current;
+    // Serve CSS through an intercepted same-origin URL, preserving production CSP.
+    sheet = await page.addStyleTag({ url: new URL('/__visual__/sheet.css?init', url.origin).href });
+    await page.locator('link[rel=stylesheet]').first().evaluate(link => { link.disabled = true; });
+    const apply = async css => {
+      activeCSS = css;
+      await sheet.evaluate((node, href) => new Promise((resolve, reject) => {
+        node.onload = () => resolve(); node.onerror = () => reject(new Error('Comparison stylesheet did not load')); node.href = href;
+      }), new URL('/__visual__/sheet.css?revision=' + revision++, url.origin).href);
+      await page.evaluate(async () => { await document.fonts.ready; document.body.getBoundingClientRect(); });
+    };
+    const screenshot = () => page.screenshot({ animations: 'disabled', caret: 'hide' });
+    async function difference(left, right) {
+      if (left.equals(right)) return { same: true, pixels: 0 };
+      return page.evaluate(async ({left,right}) => {
+        const decode = async text => createImageBitmap(new Blob([Uint8Array.from(atob(text), c => c.charCodeAt(0))], {type:'image/png'}));
+        const a = await decode(left), b = await decode(right);
+        if (a.width !== b.width || a.height !== b.height) return {same:false, dimensions:true};
+        const canvas = new OffscreenCanvas(a.width,a.height), ctx = canvas.getContext('2d', {willReadFrequently:true});
+        ctx.drawImage(a,0,0); const x = ctx.getImageData(0,0,a.width,a.height).data;
+        ctx.clearRect(0,0,a.width,a.height); ctx.drawImage(b,0,0); const y = ctx.getImageData(0,0,b.width,b.height).data;
+        let pixels=0, minX=a.width, minY=a.height, maxX=0, maxY=0;
+        for (let i=0;i<x.length;i+=4) if (x[i]!==y[i] || x[i+1]!==y[i+1] || x[i+2]!==y[i+2] || x[i+3]!==y[i+3]) {
+          pixels++; const px=(i/4)%a.width, py=Math.floor(i/4/a.width);
+          minX=Math.min(minX,px); minY=Math.min(minY,py); maxX=Math.max(maxX,px); maxY=Math.max(maxY,py);
+        }
+        a.close(); b.close();
+        return {same:pixels===0,pixels,bounds:pixels?[minX,minY,maxX,maxY]:null};
+      }, {left:left.toString('base64'),right:right.toString('base64')});
+    }
+    // Prove the detector can fail before trusting a zero-difference result.
+    await apply(baseline); const control = await screenshot();
+    await apply(baseline + '\n.shell { opacity: .5 !important; }');
+    assert.ok(!(await difference(control, await screenshot())).same, 'The visual detector must notice a deliberate change');
+    report.negativeControl = true;
+    await apply(current);
+    async function fingerprint() {
+      return hash(JSON.stringify(await page.evaluate(() => {
+        const props = ['display','visibility','position','color','backgroundColor','borderTopWidth','borderTopColor','borderTopStyle','borderRightWidth','borderRightColor','borderBottomWidth','borderBottomColor','borderLeftWidth','borderLeftColor','borderRadius','padding','margin','fontFamily','fontSize','fontWeight','lineHeight','letterSpacing','boxShadow','opacity','textDecoration','overflowX','overflowY','gap','alignItems','justifyContent','content'];
+        const style = (node,pseudo) => {const css=getComputedStyle(node,pseudo);return props.map(key=>css[key]);};
+        return [...document.querySelectorAll('body *')].filter(n => n.getClientRects().length).map(n => {
+          const box=n.getBoundingClientRect();
+          return [[box.x,box.y,box.width,box.height],style(n),style(n,'::before'),style(n,'::after'),n.childElementCount?null:n.textContent,n.value??null];
+        });
+      })));
+    }
+    async function compare(name) {
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      // Element handles cannot be serialized. Preserve scroll positions in this page only.
+      await page.evaluate(() => { window.__visualScroll = [...document.querySelectorAll('*')].filter(n => n.scrollTop || n.scrollLeft).map(n => [n, n.scrollTop, n.scrollLeft]); });
+      const restoreScroll = () => page.evaluate(() => window.__visualScroll.forEach(([n,y,x]) => { n.scrollTop = y; n.scrollLeft = x; }));
+      await apply(baseline); await restoreScroll(); const beforeStyle = await fingerprint(); const before = await screenshot();
+      await apply(current); await restoreScroll(); const afterStyle = await fingerprint(); const after = await screenshot();
+      await apply(baseline); await restoreScroll(); const stableStyle = await fingerprint(); const stable = await screenshot();
+      await apply(current); await restoreScroll();
+      const delta = await difference(before, after), stability = await difference(before, stable);
+      // Native rounded controls can rasterize a handful of edge pixels differently.
+      // Permit at most 32 pixels only when every visible box, text, control value
+      // and drawn style (including pseudo-elements) is identical. Never bless a layout/style change.
+      const unchanged = delta.same || (beforeStyle === afterStyle && delta.pixels <= 32);
+      const deterministic = stability.same || (beforeStyle === stableStyle && stability.pixels <= 32);
+      fs.writeFileSync(path.join(output, name + '-before.png'), before);
+      fs.writeFileSync(path.join(output, name + '-after.png'), after);
+      if (!deterministic) fs.writeFileSync(path.join(output, name + '-stability.png'), stable);
+      report.comparisons.push({ name, unchanged, deterministic, styleMatch: beforeStyle === afterStyle, delta, stability });
+      assert.ok(deterministic, `Unstable scene ${name}; do not accept it as a CSS comparison`);
+      assert.ok(unchanged, `Appearance changed in ${name}; inspect the before/after images`);
+      assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true, `Horizontal overflow in ${name}`);
+    }
+    async function matrix(scene, prepare) {
+      for (const theme of themes) for (const density of densities) for (const [width,height] of sizes) {
+        await page.setViewportSize({ width, height });
+        await page.evaluate(({theme,density}) => { document.documentElement.dataset.theme = theme; document.documentElement.dataset.density = density; }, {theme,density});
+        await prepare?.(width);
+        await compare(`${scene}-${theme}-${density}-${width}x${height}`);
+      }
+    }
+    await matrix('empty');
+    await page.locator('.spawn-panel > summary').click();
+    await page.fill('#spawn-text', 'Preserve this draft while choosing execution settings');
+    await matrix('launch', async () => {
+      assert.equal(await page.inputValue('#spawn-text'), 'Preserve this draft while choosing execution settings');
+      const button = await page.locator('form.spawn button.primary').boundingBox();
+      assert.ok(button && button.y + button.height <= page.viewportSize().height, 'Start stays visible');
+    });
+    await page.locator('.spawn-settings > summary').click();
+    await matrix('settings', async () => page.locator('.spawn-body').evaluate(n => { n.scrollTop = 0; }));
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.selectOption('.spawn-isolation', 'worktree');
+    await page.fill('#spawn-text', 'edit showcase');
+    await page.locator('form.spawn button.primary').click();
+    await page.locator('#conversation').waitFor({ state: 'visible' });
+    for (let i=0;i<5;i++) {
+      await page.waitForFunction(() => document.querySelector('.pending .button.primary:not(:disabled)') || document.querySelector('.completion'));
+      if (await page.locator('.pending .button.primary:not(:disabled)').count()) await page.locator('.pending .button.primary:not(:disabled)').first().click();
+      else break;
+    }
+    await page.locator('.completion').waitFor();
+    await matrix('chat', async () => page.locator('#conversation').evaluate(n => { n.scrollTop = 0; }));
+    await matrix('context', async width => {
+      if (width <= 1100 && !await page.locator('#side-drawer').evaluate(n => n.open)) await page.locator('#context-open').click();
+    });
+    if (await page.locator('#side-drawer').evaluate(n => n.open)) await page.locator('#drawer-close').click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('.open-review').first().click();
+    await page.locator('.review-hunks').waitFor();
+    await matrix('review');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByRole('button', { name: 'Split', exact: true }).click();
+    await matrix('review-split');
+    await page.locator('.review-head [data-review-focus=back]').click();
+    // Controlled snapshots cover a busy board without executing synthetic tasks.
+    await page.route('**/api/experimental/v0/sessions?*', async route => {
+      if (route.request().method() !== 'GET') return route.continue();
+      const response = await route.fetch(), data = await response.json();
+      const base = data.sessions[0], now = Date.now();
+      const row = (id,title,extra={}) => ({...base,id,title,working:false,pending_interactions:0,pending_questions:0,pending_requests:[],goal_state:null,goal_objective:null,landed:null,worktree:null,completion_status:null,completion_verification:null,todos:null,updated_at_ms:now,...extra});
+      await route.fulfill({ response, json: {...data, next_after:null, agents:{limit:2}, queue:[{id:9005,queue_id:'visual-queue',text:'Document the result',state:'queued',queued_at_ms:now,autonomy:'ask'}], sessions:[
+        row(9001,'Update API examples and check compatibility',{working:true}),
+        row(9002,'Review authentication boundary tests',{worktree:{id:'visual-review',state:'ready'},completion_status:'completed',completion_verification:{status:'passed',freshness:'fresh',total:2,passed:2}}),
+        row(9003,'Investigate an interrupted task',{completion_status:'interrupted'}),
+        row(9004,'Review the pending permission',{working:true,pending_interactions:1,pending_requests:[{run_id:'visual-run',request_id:77}]}),
+        row(9005,'Document the result'),
+      ]}});
+    });
+    await page.route('**/api/experimental/v0/sessions/9004?*', route => route.fulfill({ headers:{'bonsai-api-version':'experimental-v0'},json:{run_id:'visual-run',pending:[{kind:'permission',request_id:77,command:'cargo test --locked',decisions:['allow_once','deny']}]}}));
+    await page.locator('.brand').click();
+    await page.locator('.inbox-card').waitFor();
+    await matrix('busy');
+    assert.deepEqual(report.errors, []);
+    console.log(`PASS ${report.comparisons.length} CSS appearance comparisons; detector sensitivity verified. Images and report: ${output}`);
+  } catch (error) {
+    report.failure = clean(error.message);
+    console.error(clean(error.message));
+    process.exitCode = 1;
+  } finally {
+    fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(report,null,2)+'\n');
+    writeReport(output, report);
+    await browser.close();
+  }
+})().catch(error => { console.error(clean(error.message)); process.exitCode=1; });
