@@ -44,6 +44,33 @@ impl GlobTool {
     }
 }
 
+impl GlobTool {
+    fn render_matches(mut matches: Vec<(PathBuf, SystemTime)>, limit: usize) -> ToolOutput {
+        matches.sort_by_key(|b| std::cmp::Reverse(b.1));
+
+        let total = matches.len();
+        let truncated = total > limit;
+        if truncated {
+            matches.truncate(limit);
+        }
+
+        if matches.is_empty() {
+            return ToolOutput::Text("No files found".to_string());
+        }
+
+        let mut result = matches
+            .iter()
+            .map(|(p, _)| p.to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        if truncated {
+            result.push_str(&search::format_truncation(limit, Some(total)));
+        }
+
+        ToolOutput::Text(result)
+    }
+}
 #[async_trait]
 impl Tool for GlobTool {
     fn effect_policy(&self) -> crate::tool::ToolEffectPolicy {
@@ -122,7 +149,7 @@ impl Tool for GlobTool {
         let (walk_root, display_base, glob_base, gitignore) =
             search::walk_context(&search_path, respect_gitignore);
 
-        let mut matches: Vec<(PathBuf, SystemTime)> = tokio::task::spawn_blocking(move || {
+        let matches: Vec<(PathBuf, SystemTime)> = tokio::task::spawn_blocking(move || {
             let mut matches: Vec<(PathBuf, SystemTime)> = Vec::new();
             for file in search::walk_project_files(
                 &walk_root,
@@ -155,29 +182,7 @@ impl Tool for GlobTool {
         })
         .await?;
 
-        matches.sort_by_key(|b| std::cmp::Reverse(b.1));
-
-        let total = matches.len();
-        let truncated = total > args.limit;
-        if truncated {
-            matches.truncate(args.limit);
-        }
-
-        if matches.is_empty() {
-            return Ok(ToolOutput::Text("No files found".to_string()));
-        }
-
-        let mut result = matches
-            .iter()
-            .map(|(p, _)| p.to_string_lossy().to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        if truncated {
-            result.push_str(&search::format_truncation(args.limit, Some(total)));
-        }
-
-        Ok(ToolOutput::Text(result))
+        Ok(Self::render_matches(matches, args.limit))
     }
 }
 

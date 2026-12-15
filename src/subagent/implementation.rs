@@ -1386,9 +1386,11 @@ mod tests {
                     },
                     crate::tool::ReadCoverage::Full,
                     "1: content\n",
-                    None,
-                    0,
-                    None,
+                    crate::tool::read_evidence::ReadFileVersion {
+                        modified: None,
+                        len: 0,
+                        file_digest_at_read: None,
+                    },
                 ),
             }],
         );

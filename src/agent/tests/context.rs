@@ -2705,9 +2705,11 @@ async fn stale_read_advisory_appends_and_leaves_prior_request_byte_identical() {
         },
         ReadCoverage::Full,
         rendered,
-        metadata.modified().ok(),
-        metadata.len(),
-        None,
+        crate::tool::read_evidence::ReadFileVersion {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+            file_digest_at_read: None,
+        },
     );
 
     agent.messages.push(assistant_tool_call_message(
@@ -2811,9 +2813,11 @@ async fn stale_read_advisory_appends_and_leaves_prior_request_byte_identical() {
                 },
                 ReadCoverage::Full,
                 fresh_rendered,
-                metadata.modified().ok(),
-                metadata.len(),
-                None,
+                crate::tool::read_evidence::ReadFileVersion {
+                    modified: metadata.modified().ok(),
+                    len: metadata.len(),
+                    file_digest_at_read: None,
+                },
             )),
             result: ToolContextResult::Text {
                 rendered: fresh_rendered.to_string(),

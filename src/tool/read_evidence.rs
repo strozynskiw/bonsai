@@ -323,21 +323,28 @@ pub struct ReadEvidence {
     freshness_baseline: FileFreshnessBaseline,
 }
 
+/// File metadata captured at the time of the read.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ReadFileVersion {
+    pub(crate) modified: Option<SystemTime>,
+    pub(crate) len: u64,
+    pub(crate) file_digest_at_read: Option<blake3::Hash>,
+}
+
 impl ReadEvidence {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "constructor mapping onto the observation and freshness fields; see PersistedReadParts for the stored form"
-    )]
-    pub fn new(
+    pub(crate) fn new(
         display_path: impl Into<String>,
         canonical_path: PathBuf,
         window: ReadWindow,
         coverage: ReadCoverage,
         visible_content: &str,
-        modified: Option<SystemTime>,
-        len: u64,
-        file_digest_at_read: Option<blake3::Hash>,
+        version: ReadFileVersion,
     ) -> Self {
+        let ReadFileVersion {
+            modified,
+            len,
+            file_digest_at_read,
+        } = version;
         Self {
             observation: ReadObservation {
                 display_path: display_path.into(),
@@ -739,9 +746,11 @@ mod tests {
             window(),
             ReadCoverage::Full,
             "1: abc\n",
-            metadata.modified().ok(),
-            metadata.len(),
-            Some(digest_content(b"abc")),
+            crate::tool::read_evidence::ReadFileVersion {
+                modified: metadata.modified().ok(),
+                len: metadata.len(),
+                file_digest_at_read: Some(digest_content(b"abc")),
+            },
         );
         evidence.refresh_freshness().await;
         assert_eq!(evidence.freshness(), ReadFreshness::Fresh);
@@ -762,9 +771,11 @@ mod tests {
             window(),
             ReadCoverage::Full,
             "1: aaaaa\n",
-            metadata.modified().ok(),
-            metadata.len(),
-            Some(digest_content(b"aaaaa")),
+            crate::tool::read_evidence::ReadFileVersion {
+                modified: metadata.modified().ok(),
+                len: metadata.len(),
+                file_digest_at_read: Some(digest_content(b"aaaaa")),
+            },
         );
         std::fs::write(&path, b"bbbbb").unwrap();
         evidence.refresh_freshness().await;
@@ -784,9 +795,11 @@ mod tests {
             window(),
             ReadCoverage::Full,
             "1: aaaaa\n",
-            metadata.modified().ok(),
-            metadata.len(),
-            Some(digest_content(b"aaaaa")),
+            crate::tool::read_evidence::ReadFileVersion {
+                modified: metadata.modified().ok(),
+                len: metadata.len(),
+                file_digest_at_read: Some(digest_content(b"aaaaa")),
+            },
         );
         let visible_digest = evidence.visible_digest();
         let file_digest_at_read = evidence.observation().file_digest_at_read();
@@ -830,9 +843,11 @@ mod tests {
             window(),
             ReadCoverage::Full,
             "1: abc\n",
-            metadata.modified().ok(),
-            metadata.len(),
-            Some(digest_content(b"abc")),
+            crate::tool::read_evidence::ReadFileVersion {
+                modified: metadata.modified().ok(),
+                len: metadata.len(),
+                file_digest_at_read: Some(digest_content(b"abc")),
+            },
         );
         std::fs::remove_file(&path).unwrap();
         // Best-effort: a missing file leaves the row untouched for refresh to judge.
@@ -857,11 +872,13 @@ mod tests {
             window(),
             ReadCoverage::Partial,
             "1: abc\n",
-            // An mtime that won't match the real file, with no captured digest
-            // (a large-file window read): conservatively Stale.
-            Some(SystemTime::UNIX_EPOCH),
-            len,
-            None,
+            crate::tool::read_evidence::ReadFileVersion {
+                // An mtime that won't match the real file, with no captured digest
+                // (a large-file window read): conservatively Stale.
+                modified: Some(SystemTime::UNIX_EPOCH),
+                len,
+                file_digest_at_read: None,
+            },
         );
         evidence.refresh_freshness().await;
         assert_eq!(evidence.freshness(), ReadFreshness::Stale);

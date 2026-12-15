@@ -139,6 +139,99 @@ impl ReadTool {
     }
 }
 
+impl ReadTool {
+    async fn read_text_window(
+        &self,
+        canonical_path: &std::path::Path,
+        args: ReadArgs,
+        offset: usize,
+        effective_limit: usize,
+    ) -> Result<ToolOutput> {
+        let content = read_utf8_file(canonical_path, &args.path).await?;
+
+        let lines: Vec<&str> = content.lines().collect();
+        let total_lines = lines.len();
+
+        let (start, end) = Self::window_bounds(&args, &lines, offset, effective_limit);
+        let file_digest = digest_content(content.as_bytes());
+
+        let RenderedWindow {
+            text: result,
+            line_truncated,
+            char_truncated,
+        } = render_line_window(&lines, start, end);
+        let visible_end_line = displayed_line_range(&result)
+            .map(|(_start, end)| end)
+            .or_else(|| (end > start).then_some(end));
+
+        // The model-visible display covers the whole file only when the window
+        // spans every line and no output cap hid any content.
+        let full = start == 0 && end == total_lines && !char_truncated && !line_truncated;
+        // Reuse the digest just computed for the freshness ledger rather than
+        // digesting the same bytes inside the tracker.
+        self.read_tracker
+            .mark_read_with_file_digest(canonical_path, file_digest, full)
+            .await;
+
+        // Stat after the read so the recorded mtime and file digest
+        // describe the same bytes, and take `len` from the read buffer for the
+        // same reason. Reusing the pre-read stat here paired the old file's
+        // len/mtime with the new file's digest; because refresh_freshness checks
+        // len first, an unchanged-since-read file could then spuriously report
+        // Stale.
+        let modified = fs::metadata(canonical_path)
+            .await
+            .ok()
+            .and_then(|metadata| metadata.modified().ok());
+        let evidence = ReadEvidence::new(
+            args.path,
+            canonical_path.to_path_buf(),
+            ReadWindow {
+                requested_offset: args.offset,
+                requested_limit: args.limit,
+                start_line: start.saturating_add(1),
+                end_line: visible_end_line,
+                total_lines: Some(total_lines),
+            },
+            if full {
+                ReadCoverage::Full
+            } else {
+                ReadCoverage::Partial
+            },
+            &result,
+            crate::tool::read_evidence::ReadFileVersion {
+                modified,
+                len: content.len() as u64,
+                file_digest_at_read: Some(file_digest),
+            },
+        );
+
+        Ok(ToolOutput::Read {
+            text: result,
+            evidence,
+        })
+    }
+    fn window_bounds(
+        args: &ReadArgs,
+        lines: &[&str],
+        offset: usize,
+        effective_limit: usize,
+    ) -> (usize, usize) {
+        let total_lines = lines.len();
+        let expand_first_window = should_expand_first_window(args, lines);
+        let start = if expand_first_window {
+            0
+        } else {
+            offset.min(total_lines)
+        };
+        let end = if expand_first_window {
+            total_lines
+        } else {
+            offset.saturating_add(effective_limit).min(total_lines)
+        };
+        (start, end)
+    }
+}
 #[async_trait]
 impl Tool for ReadTool {
     fn effect_policy(&self) -> crate::tool::ToolEffectPolicy {
@@ -266,77 +359,8 @@ impl Tool for ReadTool {
                 .await;
         }
 
-        let content = read_utf8_file(canonical_path, &args.path).await?;
-
-        let lines: Vec<&str> = content.lines().collect();
-        let total_lines = lines.len();
-
-        let expand_first_window = should_expand_first_window(&args, &lines);
-        let start = if expand_first_window {
-            0
-        } else {
-            offset.min(total_lines)
-        };
-        let end = if expand_first_window {
-            total_lines
-        } else {
-            offset.saturating_add(effective_limit).min(total_lines)
-        };
-        let file_digest = digest_content(content.as_bytes());
-
-        let RenderedWindow {
-            text: result,
-            line_truncated,
-            char_truncated,
-        } = render_line_window(&lines, start, end);
-        let visible_end_line = displayed_line_range(&result)
-            .map(|(_start, end)| end)
-            .or_else(|| (end > start).then_some(end));
-
-        // The model-visible display covers the whole file only when the window
-        // spans every line and no output cap hid any content.
-        let full = start == 0 && end == total_lines && !char_truncated && !line_truncated;
-        // Reuse the digest just computed for the freshness ledger rather than
-        // digesting the same bytes inside the tracker.
-        self.read_tracker
-            .mark_read_with_file_digest(canonical_path, file_digest, full)
-            .await;
-
-        // Stat after the read so the recorded mtime and file digest
-        // describe the same bytes, and take `len` from the read buffer for the
-        // same reason. Reusing the pre-read stat here paired the old file's
-        // len/mtime with the new file's digest; because refresh_freshness checks
-        // len first, an unchanged-since-read file could then spuriously report
-        // Stale.
-        let modified = fs::metadata(canonical_path)
+        self.read_text_window(canonical_path, args, offset, effective_limit)
             .await
-            .ok()
-            .and_then(|metadata| metadata.modified().ok());
-        let evidence = ReadEvidence::new(
-            args.path,
-            canonical_path.to_path_buf(),
-            ReadWindow {
-                requested_offset: args.offset,
-                requested_limit: args.limit,
-                start_line: start.saturating_add(1),
-                end_line: visible_end_line,
-                total_lines: Some(total_lines),
-            },
-            if full {
-                ReadCoverage::Full
-            } else {
-                ReadCoverage::Partial
-            },
-            &result,
-            modified,
-            content.len() as u64,
-            Some(file_digest),
-        );
-
-        Ok(ToolOutput::Read {
-            text: result,
-            evidence,
-        })
     }
 }
 
@@ -467,12 +491,44 @@ impl ReadTool {
         let file = fs::File::open(canonical_path)
             .await
             .with_context(|| format!("Failed to read file: {display_path}"))?;
-        let mut lines = tokio::io::BufReader::new(file).lines();
+        let lines = tokio::io::BufReader::new(file).lines();
 
         // Marked by len+mtime, and as a *partial* read: we only paged a window,
         // so a later `write` that would clobber the rest is rejected.
         self.read_tracker.mark_read_partial(canonical_path).await;
 
+        let (result, emitted, more, line_no) =
+            Self::page_lines(lines, display_path, offset, limit).await?;
+        let evidence = ReadEvidence::new(
+            display_path.to_string(),
+            canonical_path.to_path_buf(),
+            ReadWindow {
+                requested_offset: offset.saturating_add(1),
+                requested_limit,
+                start_line: offset.saturating_add(1),
+                end_line: (emitted > 0).then_some(offset + emitted),
+                total_lines: (!more).then_some(line_no),
+            },
+            ReadCoverage::Partial,
+            &result,
+            crate::tool::read_evidence::ReadFileVersion {
+                modified: metadata.modified().ok(),
+                len: metadata.len(),
+                file_digest_at_read: None,
+            },
+        );
+
+        Ok(ToolOutput::Read {
+            text: result,
+            evidence,
+        })
+    }
+    async fn page_lines<R: tokio::io::AsyncBufRead + Unpin>(
+        mut lines: tokio::io::Lines<R>,
+        display_path: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(String, usize, bool, usize)> {
         let mut result = String::new();
         let mut line_no = 0usize; // 1-indexed line most recently read
         let mut emitted = 0usize;
@@ -528,27 +584,7 @@ impl ReadTool {
             ));
         }
 
-        let evidence = ReadEvidence::new(
-            display_path.to_string(),
-            canonical_path.to_path_buf(),
-            ReadWindow {
-                requested_offset: offset.saturating_add(1),
-                requested_limit,
-                start_line: offset.saturating_add(1),
-                end_line: (emitted > 0).then_some(offset + emitted),
-                total_lines: (!more).then_some(line_no),
-            },
-            ReadCoverage::Partial,
-            &result,
-            metadata.modified().ok(),
-            metadata.len(),
-            None,
-        );
-
-        Ok(ToolOutput::Read {
-            text: result,
-            evidence,
-        })
+        Ok((result, emitted, more, line_no))
     }
 
     async fn list_directory(
@@ -556,12 +592,7 @@ impl ReadTool {
         path: &std::path::Path,
         project_root: &std::path::Path,
     ) -> Result<ToolOutput> {
-        let respect_gitignore = search::respect_gitignore("BONSAI_READ_RESPECT_GITIGNORE");
-        let gitignore = if respect_gitignore {
-            search::build_gitignore(project_root, path)
-        } else {
-            None
-        };
+        let (respect_gitignore, gitignore) = Self::directory_filters(path, project_root);
 
         let mut entries = Vec::new();
         let mut read_dir = fs::read_dir(path)
@@ -623,6 +654,13 @@ impl ReadTool {
             entries.push((name, type_char.to_string(), size, modified));
         }
 
+        Ok(ToolOutput::Text(Self::render_directory(path, entries)))
+    }
+
+    fn render_directory(
+        path: &std::path::Path,
+        mut entries: Vec<(String, String, u64, String)>,
+    ) -> String {
         entries.sort_by(|a, b| dir_first_ordering(a.1 == "d", &a.0, b.1 == "d", &b.0));
 
         let dir_name = directory_display_name(path);
@@ -650,7 +688,7 @@ impl ReadTool {
             )));
         }
 
-        Ok(ToolOutput::Text(result))
+        result
     }
 
     async fn list_directory_tree(
@@ -659,12 +697,7 @@ impl ReadTool {
         project_root: &std::path::Path,
         depth: usize,
     ) -> Result<ToolOutput> {
-        let respect_gitignore = search::respect_gitignore("BONSAI_READ_RESPECT_GITIGNORE");
-        let gitignore = if respect_gitignore {
-            search::build_gitignore(project_root, path)
-        } else {
-            None
-        };
+        let (respect_gitignore, gitignore) = Self::directory_filters(path, project_root);
 
         let dir_name = directory_display_name(path);
         let mut result = format!("Directory tree: {dir_name}/ (depth {depth})\n\n{dir_name}/\n");
@@ -734,6 +767,18 @@ impl ReadTool {
         }
 
         Ok(ToolOutput::Text(result))
+    }
+    fn directory_filters(
+        path: &std::path::Path,
+        project_root: &std::path::Path,
+    ) -> (bool, Option<Gitignore>) {
+        let respect_gitignore = search::respect_gitignore("BONSAI_READ_RESPECT_GITIGNORE");
+        let gitignore = if respect_gitignore {
+            search::build_gitignore(project_root, path)
+        } else {
+            None
+        };
+        (respect_gitignore, gitignore)
     }
 
     async fn read_image(&self, path: &std::path::Path) -> Result<ToolOutput> {

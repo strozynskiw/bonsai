@@ -283,39 +283,7 @@ fn inspect_attachment(
         .context("path is outside the attachment")?;
     let limit = args.limit.unwrap_or(100).clamp(1, 250);
     let text = match args.operation {
-        Operation::Read => {
-            let name = relative.file_name().context("read requires a file path")?;
-            let parent = open_directory(
-                directory.fd.try_clone()?,
-                relative.parent().context("missing parent directory")?,
-            )?;
-            let bytes = read_file(&parent, name, MAX_FILE_BYTES + 1)?;
-            if bytes.contains(&0) {
-                bail!("read_docs reads text files only");
-            }
-            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_FILE_BYTES)]);
-            let offset = args.offset.unwrap_or(1).max(1);
-            let mut lines = text.lines().enumerate().skip(offset - 1);
-            let mut result = String::new();
-            for (index, line) in lines.by_ref().take(limit) {
-                let line = output::truncate_line(line, output::LARGE_LINE_CHARS);
-                let _ = writeln!(result, "{}: {line}", index + 1);
-            }
-            if lines.next().is_some() {
-                let _ = writeln!(
-                    result,
-                    "[More lines available. Use offset={}.]",
-                    offset.saturating_add(limit)
-                );
-            }
-            if bytes.len() > MAX_FILE_BYTES {
-                result.push_str("[Only the first 2 MiB of the file can be read.]\n");
-            }
-            if result.is_empty() {
-                result.push_str("No lines at this offset.");
-            }
-            result
-        }
+        Operation::Read => read_attachment(directory, relative, args.offset, limit)?,
         Operation::List | Operation::Search => {
             let glob = super::search::compile_glob(args.glob.as_deref(), None)?;
             let regex = match args.operation {
@@ -355,6 +323,44 @@ fn inspect_attachment(
         format!("local documentation {:?}", args.path),
         &text,
     ))
+}
+fn read_attachment(
+    directory: &AttachedDirectory,
+    relative: &Path,
+    offset: Option<usize>,
+    limit: usize,
+) -> Result<String> {
+    let name = relative.file_name().context("read requires a file path")?;
+    let parent = open_directory(
+        directory.fd.try_clone()?,
+        relative.parent().context("missing parent directory")?,
+    )?;
+    let bytes = read_file(&parent, name, MAX_FILE_BYTES + 1)?;
+    if bytes.contains(&0) {
+        bail!("read_docs reads text files only");
+    }
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_FILE_BYTES)]);
+    let offset = offset.unwrap_or(1).max(1);
+    let mut lines = text.lines().enumerate().skip(offset - 1);
+    let mut result = String::new();
+    for (index, line) in lines.by_ref().take(limit) {
+        let line = output::truncate_line(line, output::LARGE_LINE_CHARS);
+        let _ = writeln!(result, "{}: {line}", index + 1);
+    }
+    if lines.next().is_some() {
+        let _ = writeln!(
+            result,
+            "[More lines available. Use offset={}.]",
+            offset.saturating_add(limit)
+        );
+    }
+    if bytes.len() > MAX_FILE_BYTES {
+        result.push_str("[Only the first 2 MiB of the file can be read.]\n");
+    }
+    if result.is_empty() {
+        result.push_str("No lines at this offset.");
+    }
+    Ok(result)
 }
 
 struct Query<'a> {

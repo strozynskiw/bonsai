@@ -2409,9 +2409,11 @@ fn push_structured_read(
                 },
                 crate::tool::ReadCoverage::Partial,
                 content,
-                None,
-                content.len() as u64,
-                None,
+                crate::tool::read_evidence::ReadFileVersion {
+                    modified: None,
+                    len: content.len() as u64,
+                    file_digest_at_read: None,
+                },
             )),
             result: ToolContextResult::Text {
                 rendered: content.to_string(),

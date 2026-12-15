@@ -194,6 +194,46 @@ impl GrepTool {
     }
 }
 
+impl GrepTool {
+    fn render_hits(
+        args: &GrepArgs,
+        matches: &[String],
+        truncated: bool,
+        skipped_missing_paths: &[String],
+        reused_missing_paths: &[crate::tool::MissingPathEvidence],
+    ) -> ToolOutput {
+        if matches.is_empty() {
+            let mut result = "No matches found".to_string();
+            append_skipped_missing_paths(&mut result, skipped_missing_paths);
+            append_reused_missing_paths(&mut result, reused_missing_paths);
+            return ToolOutput::Text(result);
+        }
+        let body = matches.join("\n");
+        let mut result = output::cap_text(
+            body,
+            args.max_chars.max(1),
+            "Narrow the pattern, lower limit, or add a path/glob filter.",
+        );
+        if truncated {
+            result.push_str(&search::format_truncation(args.limit, None));
+        }
+        append_skipped_missing_paths(&mut result, skipped_missing_paths);
+        append_reused_missing_paths(&mut result, reused_missing_paths);
+        // Content mode is the only path that returns file *contents* — text the
+        // agent did not deliberately open, swept from across the tree. Frame it
+        // as untrusted data (P3) so the "not instructions" boundary rides along
+        // with the payload and survives compaction, not just the standing system
+        // prompt. Count / files-with-matches return paths and counts, not
+        // content, so they stay plain text.
+        if args.mode == GrepMode::Content {
+            return ToolOutput::untrusted_context(
+                format!("grep pattern={}", args.pattern),
+                &result,
+            );
+        }
+        ToolOutput::Text(result)
+    }
+}
 #[async_trait]
 impl Tool for GrepTool {
     fn effect_policy(&self) -> crate::tool::ToolEffectPolicy {
@@ -346,36 +386,13 @@ impl Tool for GrepTool {
             }
         }
 
-        if matches.is_empty() {
-            let mut result = "No matches found".to_string();
-            append_skipped_missing_paths(&mut result, &skipped_missing_paths);
-            append_reused_missing_paths(&mut result, &reused_missing_paths);
-            return Ok(ToolOutput::Text(result));
-        }
-        let body = matches.join("\n");
-        let mut result = output::cap_text(
-            body,
-            args.max_chars.max(1),
-            "Narrow the pattern, lower limit, or add a path/glob filter.",
-        );
-        if truncated {
-            result.push_str(&search::format_truncation(args.limit, None));
-        }
-        append_skipped_missing_paths(&mut result, &skipped_missing_paths);
-        append_reused_missing_paths(&mut result, &reused_missing_paths);
-        // Content mode is the only path that returns file *contents* — text the
-        // agent did not deliberately open, swept from across the tree. Frame it
-        // as untrusted data (P3) so the "not instructions" boundary rides along
-        // with the payload and survives compaction, not just the standing system
-        // prompt. Count / files-with-matches return paths and counts, not
-        // content, so they stay plain text.
-        if mode == GrepMode::Content {
-            return Ok(ToolOutput::untrusted_context(
-                format!("grep pattern={}", args.pattern),
-                &result,
-            ));
-        }
-        Ok(ToolOutput::Text(result))
+        Ok(Self::render_hits(
+            &args,
+            &matches,
+            truncated,
+            &skipped_missing_paths,
+            &reused_missing_paths,
+        ))
     }
 }
 
@@ -442,25 +459,11 @@ fn run_grep_search(search: &GrepSearch) -> GrepHits {
                 continue;
             }
 
-            let mut file_result = String::new();
-            let mut count = 0usize;
-            let matched = searcher.search_path(
-                &search.matcher,
-                &file.absolute,
-                GrepContentSink {
-                    mode: search.mode,
-                    relative_path: &relative_path,
-                    out: &mut file_result,
-                    match_count: &mut count,
-                },
-            );
-
-            if matched.is_err() {
+            let Some((mut file_result, count)) =
+                search_file(&mut searcher, search, &file.absolute, &relative_path)
+            else {
                 continue;
-            }
-            if count == 0 {
-                continue;
-            }
+            };
             if matches.len() >= search.limit {
                 truncated = true;
                 break 'roots;
@@ -487,6 +490,33 @@ fn run_grep_search(search: &GrepSearch) -> GrepHits {
         truncated,
         read_paths,
     }
+}
+fn search_file(
+    searcher: &mut Searcher,
+    search: &GrepSearch,
+    absolute: &Path,
+    relative_path: &Path,
+) -> Option<(String, usize)> {
+    let mut file_result = String::new();
+    let mut count = 0usize;
+    let matched = searcher.search_path(
+        &search.matcher,
+        absolute,
+        GrepContentSink {
+            mode: search.mode,
+            relative_path,
+            out: &mut file_result,
+            match_count: &mut count,
+        },
+    );
+
+    if matched.is_err() {
+        return None;
+    }
+    if count == 0 {
+        return None;
+    }
+    Some((file_result, count))
 }
 
 #[derive(Debug)]

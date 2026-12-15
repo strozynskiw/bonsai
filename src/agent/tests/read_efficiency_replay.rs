@@ -770,9 +770,11 @@ fn delegated_evidence(project: &TestFixture) -> DelegatedReadEvidence {
             },
             ReadCoverage::Full,
             "1: fn target() -> i32 {\n2:     1\n3: }\n",
-            metadata.modified().ok(),
-            metadata.len(),
-            Some(crate::tool::digest_content(&body)),
+            crate::tool::read_evidence::ReadFileVersion {
+                modified: metadata.modified().ok(),
+                len: metadata.len(),
+                file_digest_at_read: Some(crate::tool::digest_content(&body)),
+            },
         ),
     }
 }

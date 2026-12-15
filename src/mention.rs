@@ -86,25 +86,15 @@ async fn expand_mentions_for_context_inner(
     mark_reads: bool,
     external_dirs: &[PathBuf],
 ) -> Result<MentionExpansionResult> {
-    let (mentions, mut warnings) = parse_mentions(text);
+    let (mentions, warnings) = parse_mentions(text);
+    let mut expansion = MentionExpansion {
+        sections: Vec::new(),
+        warnings,
+        read_evidence: Vec::new(),
+    };
     if mentions.is_empty() {
-        if warnings.is_empty() {
-            return Ok(MentionExpansionResult {
-                text: text.to_string(),
-                read_evidence: Vec::new(),
-            });
-        }
-        let expansion = MentionExpansion {
-            sections: Vec::new(),
-            warnings,
-            read_evidence: Vec::new(),
-        };
-        return Ok(MentionExpansionResult {
-            text: format_mention_context(text, &expansion),
-            read_evidence: expansion.read_evidence,
-        });
+        return Ok(finish_mentions(text, expansion));
     }
-
     let canonical_root = tokio::fs::canonicalize(project_root)
         .await
         .with_context(|| {
@@ -113,26 +103,11 @@ async fn expand_mentions_for_context_inner(
                 project_root.display()
             )
         })?;
-    let mut expansion = MentionExpansion {
-        sections: Vec::new(),
-        warnings: Vec::new(),
-        read_evidence: Vec::new(),
-    };
-    expansion.warnings.append(&mut warnings);
     let mut seen = HashSet::new();
     let mut total_file_bytes = 0usize;
 
     for mention in mentions {
-        if !qualified_mentions(&mention.raw).is_empty() {
-            continue;
-        }
-        // Absolute directory attachments are handled by the Plan turn, outside
-        // the inline workspace expansion and its editable-file evidence.
-        if mention.raw.starts_with("@{")
-            && external_dirs
-                .iter()
-                .any(|dir| dir == Path::new(&mention.path))
-        {
+        if !is_inline_mention(&mention, external_dirs) {
             continue;
         }
         let mention_path =
@@ -155,25 +130,12 @@ async fn expand_mentions_for_context_inner(
                 match expand_file_mention(&mention, &mention_path, &mut total_file_bytes).await {
                     Ok(Some((section, evidence))) => {
                         if mark_reads {
-                            if evidence.observation().coverage() == ReadCoverage::Full {
-                                if let Some(file_digest) =
-                                    evidence.observation().file_digest_at_read()
-                                {
-                                    read_tracker
-                                        .mark_read_with_file_digest(
-                                            &mention_path.canonical_path,
-                                            file_digest,
-                                            true,
-                                        )
-                                        .await;
-                                } else {
-                                    read_tracker.mark_read(&mention_path.canonical_path).await;
-                                }
-                            } else {
-                                read_tracker
-                                    .mark_read_partial(&mention_path.canonical_path)
-                                    .await;
-                            }
+                            mark_mention_read(
+                                read_tracker,
+                                &mention_path.canonical_path,
+                                &evidence,
+                            )
+                            .await;
                         }
                         expansion.sections.push(section);
                         expansion.read_evidence.push(evidence);
@@ -191,16 +153,38 @@ async fn expand_mentions_for_context_inner(
         }
     }
 
-    if expansion.sections.is_empty() && expansion.warnings.is_empty() {
-        Ok(MentionExpansionResult {
-            text: text.to_string(),
-            read_evidence: expansion.read_evidence,
-        })
+    Ok(finish_mentions(text, expansion))
+}
+fn is_inline_mention(mention: &ParsedMention, external_dirs: &[PathBuf]) -> bool {
+    // Plan handles absolute directory attachments outside inline expansion.
+    qualified_mentions(&mention.raw).is_empty()
+        && !(mention.raw.starts_with("@{")
+            && external_dirs
+                .iter()
+                .any(|dir| dir == Path::new(&mention.path)))
+}
+fn finish_mentions(text: &str, expansion: MentionExpansion) -> MentionExpansionResult {
+    let text = if expansion.sections.is_empty() && expansion.warnings.is_empty() {
+        text.to_owned()
     } else {
-        Ok(MentionExpansionResult {
-            text: format_mention_context(text, &expansion),
-            read_evidence: expansion.read_evidence,
-        })
+        format_mention_context(text, &expansion)
+    };
+    MentionExpansionResult {
+        text,
+        read_evidence: expansion.read_evidence,
+    }
+}
+async fn mark_mention_read(read_tracker: &ReadTracker, path: &Path, evidence: &ReadEvidence) {
+    if evidence.observation().coverage() == ReadCoverage::Full {
+        if let Some(file_digest) = evidence.observation().file_digest_at_read() {
+            read_tracker
+                .mark_read_with_file_digest(path, file_digest, true)
+                .await;
+        } else {
+            read_tracker.mark_read(path).await;
+        }
+    } else {
+        read_tracker.mark_read_partial(path).await;
     }
 }
 
@@ -508,28 +492,7 @@ async fn expand_file_mention(
     })?;
     *total_file_bytes = total_file_bytes.saturating_add(bytes.len());
 
-    let mut section = format!(
-        "\n## {}\nFile: {} ({} bytes injected",
-        mention.raw,
-        mention_path.display_path,
-        bytes.len()
-    );
-    if truncated {
-        section.push_str("; truncated");
-    }
-    section.push_str(")\n");
-    for (index, line) in content.lines().enumerate() {
-        section.push_str(&format!("{}: {}\n", index + 1, line));
-    }
-    if content.is_empty() {
-        section.push_str("(empty file)\n");
-    }
-    if truncated {
-        section.push_str(&format!(
-            "[warning] {} truncated at {} bytes.\n",
-            mention_path.display_path, limit
-        ));
-    }
+    let section = file_mention_section(mention, mention_path, content, truncated, limit);
     let metadata = tokio::fs::metadata(&mention_path.canonical_path)
         .await
         .map_err(|err| format!("{}: failed to stat file ({err})", mention.raw))?;
@@ -551,12 +514,45 @@ async fn expand_file_mention(
             ReadCoverage::Full
         },
         &section,
-        metadata.modified().ok(),
-        metadata.len(),
-        file_digest,
+        crate::tool::read_evidence::ReadFileVersion {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+            file_digest_at_read: file_digest,
+        },
     );
 
     Ok(Some((section, evidence)))
+}
+fn file_mention_section(
+    mention: &ParsedMention,
+    mention_path: &MentionPath,
+    content: &str,
+    truncated: bool,
+    limit: usize,
+) -> String {
+    let mut section = format!(
+        "\n## {}\nFile: {} ({} bytes injected",
+        mention.raw,
+        mention_path.display_path,
+        content.len()
+    );
+    if truncated {
+        section.push_str("; truncated");
+    }
+    section.push_str(")\n");
+    for (index, line) in content.lines().enumerate() {
+        section.push_str(&format!("{}: {}\n", index + 1, line));
+    }
+    if content.is_empty() {
+        section.push_str("(empty file)\n");
+    }
+    if truncated {
+        section.push_str(&format!(
+            "[warning] {} truncated at {} bytes.\n",
+            mention_path.display_path, limit
+        ));
+    }
+    section
 }
 
 fn truncate_incomplete_utf8_tail(bytes: &mut Vec<u8>) {

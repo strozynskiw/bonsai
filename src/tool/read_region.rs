@@ -312,13 +312,7 @@ async fn read_file_region(
         .min(region.start_line.saturating_add(MAX_REGION_LINES - 1));
 
     let mut text = region_header(display_path, &region, symbol);
-    let RegionScan {
-        line_no,
-        reached_eof,
-        mut visible_end_line,
-        line_truncated,
-        digest_bytes,
-    } = scan_region(
+    let scan = scan_region(
         canonical_path,
         display_path,
         &region,
@@ -328,61 +322,23 @@ async fn read_file_region(
     )
     .await?;
 
-    let total_lines = reached_eof.then_some(line_no);
-    if region.start_line > line_no
-        && let Some(total_lines) = total_lines
-    {
-        let _ = writeln!(
-            text,
-            "[Region start line {} is past EOF. Total lines: {total_lines}.]",
-            region.start_line
-        );
-    }
-
-    let range_truncated = requested_was_line_capped && !reached_eof;
-    if range_truncated {
-        let _ = writeln!(
-            text,
-            "[Region truncated. Requested {} lines; showing at most {MAX_REGION_LINES}. Continue with start_line={}.]",
-            requested_line_count,
-            requested_end.saturating_add(1)
-        );
-    } else if let Some(total_lines) = total_lines
-        && region.end_line > total_lines
-    {
-        let _ = writeln!(text, "[Region ended at EOF. Total lines: {total_lines}.]");
-    }
-
-    let char_truncated = text.chars().count() > MAX_REGION_CHARS;
-    if char_truncated {
-        text = cap_text(text, MAX_REGION_CHARS, REGION_CAP_HINT);
-        visible_end_line = displayed_line_range(&text).map(|(_start, end)| end);
-    }
-
-    let full = region.start_line == 1
-        && reached_eof
-        && !range_truncated
-        && !char_truncated
-        && !line_truncated;
-    let file_digest = if full {
-        digest_bytes
-            .filter(|bytes| bytes.len() as u64 == metadata.len())
-            .map(|bytes| digest_content(&bytes))
-    } else {
-        None
-    };
-    if full {
-        if let Some(file_digest) = file_digest {
-            read_tracker
-                .mark_read_with_file_digest(canonical_path, file_digest, true)
-                .await;
-        } else {
-            read_tracker.mark_read(canonical_path).await;
-        }
-    } else {
-        read_tracker.mark_read_partial(canonical_path).await;
-    }
-
+    let (text, visible_end_line, full) = finish_region(
+        text,
+        &region,
+        &scan,
+        requested_line_count,
+        requested_end,
+        requested_was_line_capped,
+    );
+    let total_lines = scan.reached_eof.then_some(scan.line_no);
+    let file_digest = record_region(
+        read_tracker,
+        canonical_path,
+        full,
+        scan.digest_bytes,
+        metadata.len(),
+    )
+    .await;
     let evidence = ReadEvidence::new(
         display_path.to_string(),
         canonical_path.to_path_buf(),
@@ -399,12 +355,111 @@ async fn read_file_region(
             ReadCoverage::Partial
         },
         &text,
-        modified,
-        metadata.len(),
-        file_digest,
+        crate::tool::read_evidence::ReadFileVersion {
+            modified,
+            len: metadata.len(),
+            file_digest_at_read: file_digest,
+        },
     );
 
     Ok(ToolOutput::Read { text, evidence })
+}
+fn finish_region(
+    mut text: String,
+    region: &Region,
+    scan: &RegionScan,
+    requested_line_count: usize,
+    requested_end: usize,
+    requested_was_line_capped: bool,
+) -> (String, Option<usize>, bool) {
+    let RegionScan {
+        line_no,
+        reached_eof,
+        mut visible_end_line,
+        line_truncated,
+        ..
+    } = *scan;
+    let total_lines = reached_eof.then_some(line_no);
+    let range_truncated = requested_was_line_capped && !reached_eof;
+    append_region_notes(
+        &mut text,
+        region,
+        total_lines,
+        range_truncated,
+        requested_line_count,
+        requested_end,
+    );
+    let char_truncated = text.chars().count() > MAX_REGION_CHARS;
+    if char_truncated {
+        text = cap_text(text, MAX_REGION_CHARS, REGION_CAP_HINT);
+        visible_end_line = displayed_line_range(&text).map(|(_start, end)| end);
+    }
+
+    let full = region.start_line == 1
+        && reached_eof
+        && !range_truncated
+        && !char_truncated
+        && !line_truncated;
+    (text, visible_end_line, full)
+}
+fn append_region_notes(
+    text: &mut String,
+    region: &Region,
+    total_lines: Option<usize>,
+    range_truncated: bool,
+    requested_line_count: usize,
+    requested_end: usize,
+) {
+    if let Some(total_lines) = total_lines
+        && region.start_line > total_lines
+    {
+        let _ = writeln!(
+            text,
+            "[Region start line {} is past EOF. Total lines: {total_lines}.]",
+            region.start_line
+        );
+    }
+
+    if range_truncated {
+        let _ = writeln!(
+            text,
+            "[Region truncated. Requested {} lines; showing at most {MAX_REGION_LINES}. Continue with start_line={}.]",
+            requested_line_count,
+            requested_end.saturating_add(1)
+        );
+    } else if let Some(total_lines) = total_lines
+        && region.end_line > total_lines
+    {
+        let _ = writeln!(text, "[Region ended at EOF. Total lines: {total_lines}.]");
+    }
+}
+async fn record_region(
+    read_tracker: &ReadTracker,
+    canonical_path: &Path,
+    full: bool,
+    digest_bytes: Option<Vec<u8>>,
+    len: u64,
+) -> Option<blake3::Hash> {
+    let file_digest = if full {
+        digest_bytes
+            .filter(|bytes| bytes.len() as u64 == len)
+            .map(|bytes| digest_content(&bytes))
+    } else {
+        None
+    };
+    if full {
+        if let Some(file_digest) = file_digest {
+            read_tracker
+                .mark_read_with_file_digest(canonical_path, file_digest, true)
+                .await;
+        } else {
+            read_tracker.mark_read(canonical_path).await;
+        }
+    } else {
+        read_tracker.mark_read_partial(canonical_path).await;
+    }
+
+    file_digest
 }
 
 /// The first line of a region read: the symbol it shows, or the raw range.

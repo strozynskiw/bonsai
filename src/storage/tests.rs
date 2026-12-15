@@ -733,9 +733,11 @@ async fn read_evidence_snapshot_roundtrips_without_file_content_duplication() {
         },
         ReadCoverage::Full,
         rendered,
-        modified,
-        metadata.len(),
-        Some(file_digest),
+        crate::tool::read_evidence::ReadFileVersion {
+            modified,
+            len: metadata.len(),
+            file_digest_at_read: Some(file_digest),
+        },
     );
     let record = ReadEvidenceRecord {
         source_id: "tool:call-read".to_string(),

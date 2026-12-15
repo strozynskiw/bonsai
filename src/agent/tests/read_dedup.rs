@@ -324,9 +324,11 @@ fn read_evidence(
             ReadCoverage::Partial
         },
         rendered,
-        None,
-        0,
-        None,
+        crate::tool::read_evidence::ReadFileVersion {
+            modified: None,
+            len: 0,
+            file_digest_at_read: None,
+        },
     )
 }
 
@@ -357,9 +359,11 @@ async fn delegated_full_read_rejects_unjustified_then_allows_reasoned_parent_rea
         },
         ReadCoverage::Full,
         "1: fn delegated() {}\n",
-        metadata.modified().ok(),
-        metadata.len(),
-        Some(crate::tool::digest_content(body)),
+        crate::tool::read_evidence::ReadFileVersion {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+            file_digest_at_read: Some(crate::tool::digest_content(body)),
+        },
     );
     let mut agent = Agent::builder(
         Box::new(MockProvider::new(vec![
@@ -478,9 +482,11 @@ async fn stale_partial_and_unrelated_delegated_evidence_do_not_observe_overlap()
         },
         ReadCoverage::Full,
         "1: fn old() {}\n",
-        stale_metadata.modified().ok(),
-        stale_metadata.len(),
-        Some(crate::tool::digest_content(b"fn old() {}\n")),
+        crate::tool::read_evidence::ReadFileVersion {
+            modified: stale_metadata.modified().ok(),
+            len: stale_metadata.len(),
+            file_digest_at_read: Some(crate::tool::digest_content(b"fn old() {}\n")),
+        },
     );
     tokio::fs::write(&target, "fn new() {}\n").await.unwrap();
     let target_metadata = tokio::fs::metadata(&target_canonical).await.unwrap();
@@ -496,9 +502,11 @@ async fn stale_partial_and_unrelated_delegated_evidence_do_not_observe_overlap()
         },
         ReadCoverage::Partial,
         "1: fn new() {}\n",
-        target_metadata.modified().ok(),
-        target_metadata.len(),
-        Some(crate::tool::digest_content(b"fn new() {}\n")),
+        crate::tool::read_evidence::ReadFileVersion {
+            modified: target_metadata.modified().ok(),
+            len: target_metadata.len(),
+            file_digest_at_read: Some(crate::tool::digest_content(b"fn new() {}\n")),
+        },
     );
     let unrelated_metadata = tokio::fs::metadata(&unrelated_canonical).await.unwrap();
     let unrelated = ReadEvidence::new(
@@ -513,9 +521,11 @@ async fn stale_partial_and_unrelated_delegated_evidence_do_not_observe_overlap()
         },
         ReadCoverage::Full,
         "1: fn unrelated() {}\n",
-        unrelated_metadata.modified().ok(),
-        unrelated_metadata.len(),
-        Some(crate::tool::digest_content(b"fn unrelated() {}\n")),
+        crate::tool::read_evidence::ReadFileVersion {
+            modified: unrelated_metadata.modified().ok(),
+            len: unrelated_metadata.len(),
+            file_digest_at_read: Some(crate::tool::digest_content(b"fn unrelated() {}\n")),
+        },
     );
     let mut agent = review_agent(&fixture, String::new());
     agent.import_delegated_read_evidence(&[
@@ -1367,9 +1377,11 @@ async fn stale_flagged_reread_returns_full_content_not_a_dedup_stub() {
                 },
                 ReadCoverage::Full,
                 FOO_RENDERED,
-                None,
-                0,
-                None,
+                crate::tool::read_evidence::ReadFileVersion {
+                    modified: None,
+                    len: 0,
+                    file_digest_at_read: None,
+                },
             ),
         ),
     );

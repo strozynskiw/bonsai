@@ -91,9 +91,11 @@ async fn resume_restores_only_unchanged_full_parent_reads_to_write_guard() {
         },
         ReadCoverage::Full,
         rendered,
-        metadata.modified().ok(),
-        metadata.len(),
-        Some(digest_content(original)),
+        crate::tool::read_evidence::ReadFileVersion {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+            file_digest_at_read: Some(digest_content(original)),
+        },
     );
     let record = ReadEvidenceRecord {
         source_id: "tool:call-read".to_string(),
@@ -218,9 +220,11 @@ async fn resume_restores_typed_reuse_target_without_parsing_pointer_text() {
         },
         ReadCoverage::Full,
         rendered,
-        metadata.modified().ok(),
-        metadata.len(),
-        Some(digest_content(b"alpha\n")),
+        crate::tool::read_evidence::ReadFileVersion {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+            file_digest_at_read: Some(digest_content(b"alpha\n")),
+        },
     );
     let evidence_record = ReadEvidenceRecord {
         source_id: "tool:call-read-1".to_string(),
