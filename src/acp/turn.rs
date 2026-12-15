@@ -199,23 +199,7 @@ pub(crate) async fn run(
     };
     reconcile(&connection, &handle, &mut projector).await?;
     let cancelled = handle.cancelled.load(Ordering::Acquire);
-    // Whatever is still open was cut off by cancellation or failure.
-    for id in projector.in_flight_ids() {
-        let mut fields = ToolCallUpdateFields::new().status(ToolCallStatus::Failed);
-        if cancelled {
-            fields = fields.content(vec![ToolCallContent::from(ContentBlock::Text(
-                TextContent::new("Interrupted"),
-            ))]);
-        }
-        notify(
-            &connection,
-            &handle,
-            SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                ToolCallId::new(id.as_str()),
-                fields,
-            )),
-        )?;
-    }
+    finish_open_tools(&connection, &handle, &projector, cancelled)?;
     if cancelled {
         // Clients render `cancelled` silently; say what happened in the thread.
         notify(
@@ -235,6 +219,31 @@ pub(crate) async fn run(
         ));
     }
     Ok(PromptResponse::new(StopReason::EndTurn))
+}
+fn finish_open_tools(
+    connection: &Connection,
+    handle: &Handle,
+    projector: &Projector,
+    cancelled: bool,
+) -> Result<(), Error> {
+    // Whatever is still open was cut off by cancellation or failure.
+    for id in projector.in_flight_ids() {
+        let mut fields = ToolCallUpdateFields::new().status(ToolCallStatus::Failed);
+        if cancelled {
+            fields = fields.content(vec![ToolCallContent::from(ContentBlock::Text(
+                TextContent::new("Interrupted"),
+            ))]);
+        }
+        notify(
+            connection,
+            handle,
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                ToolCallId::new(id.as_str()),
+                fields,
+            )),
+        )?;
+    }
+    Ok(())
 }
 
 /// The previous run publishes its terminal lifecycle a moment before its

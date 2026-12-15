@@ -229,36 +229,7 @@ impl Sessions {
         } else {
             controller
         });
-        // An owner that died without draining (an editor killed on quit)
-        // leaves a fresh heartbeat; the session becomes claimable once it
-        // goes stale. Wait that fence out instead of failing the reopen.
-        let deadline = tokio::time::Instant::now() + CLAIM_FENCE_WAIT;
-        loop {
-            match controller.resume(id, &selection).await {
-                Ok(()) => break,
-                Err(error)
-                    if error.downcast_ref::<ClaimError>() == Some(&ClaimError::Live)
-                        && tokio::time::Instant::now() < deadline =>
-                {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
-                Err(error) => {
-                    if let Some(workspace) = &mut workspace
-                        && let Err(finalize) = workspace.finalize().await
-                    {
-                        tracing::warn!(%finalize, "failed to finalize ACP worktree after a failed claim");
-                    }
-                    return Err(Error::new(
-                        ErrorCode::RESOURCE_NOT_FOUND,
-                        format!(
-                            "Session {} cannot be loaded: {}",
-                            id.as_i64(),
-                            crate::redact::redact(&format!("{error:#}"))
-                        ),
-                    ));
-                }
-            }
-        }
+        Self::resume_claim(&controller, id, &selection, &mut workspace).await?;
         if let Some(workspace) = &workspace {
             self.storage
                 .attach_recovery_session(workspace.id(), id)
@@ -290,6 +261,44 @@ impl Sessions {
         loaded.push(handle.clone());
         self.evict(&mut loaded).await;
         Ok(handle)
+    }
+    async fn resume_claim(
+        controller: &Controller,
+        id: SessionId,
+        selection: &SessionRunSelection,
+        workspace: &mut Option<RecoveryWorkspace>,
+    ) -> Result<(), Error> {
+        // An owner that died without draining (an editor killed on quit)
+        // leaves a fresh heartbeat; the session becomes claimable once it
+        // goes stale. Wait that fence out instead of failing the reopen.
+        let deadline = tokio::time::Instant::now() + CLAIM_FENCE_WAIT;
+        loop {
+            match controller.resume(id, selection).await {
+                Ok(()) => break,
+                Err(error)
+                    if error.downcast_ref::<ClaimError>() == Some(&ClaimError::Live)
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                Err(error) => {
+                    if let Some(workspace) = workspace.as_mut()
+                        && let Err(finalize) = workspace.finalize().await
+                    {
+                        tracing::warn!(%finalize, "failed to finalize ACP worktree after a failed claim");
+                    }
+                    return Err(Error::new(
+                        ErrorCode::RESOURCE_NOT_FOUND,
+                        format!(
+                            "Session {} cannot be loaded: {}",
+                            id.as_i64(),
+                            crate::redact::redact(&format!("{error:#}"))
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// `session/list`: this workspace's sessions, most recent first, as the

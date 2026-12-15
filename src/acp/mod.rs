@@ -46,6 +46,12 @@ pub(crate) async fn run() -> Result<()> {
         .context("Cannot resolve the launch directory")?;
     let storage = Storage::open().await?;
     let sessions = Arc::new(Sessions::new(launch_root, storage));
+    let connection = serve(sessions.clone()).await;
+    let drained = sessions.shutdown().await;
+    connection?;
+    drained
+}
+async fn serve(sessions: Arc<Sessions>) -> Result<()> {
     let transport = ByteStreams::new(
         tokio::io::stdout().compat_write(),
         tokio::io::stdin().compat(),
@@ -63,23 +69,7 @@ pub(crate) async fn run() -> Result<()> {
             {
                 let sessions = sessions.clone();
                 async move |request: NewSessionRequest, responder, cx| {
-                    let sessions = sessions.clone();
-                    tokio::spawn(async move {
-                        match sessions.create(&request.cwd, &request.mcp_servers).await {
-                            Ok(handle) => {
-                                let response = NewSessionResponse::new(handle.acp_id.clone())
-                                    .config_options(config_options(&handle));
-                                // The client learns the session id from the
-                                // response, so the command list follows it.
-                                if responder.respond_with_result(Ok(response)).is_ok() {
-                                    turn::announce_commands(&cx, &handle);
-                                }
-                            }
-                            Err(error) => {
-                                let _ = responder.respond_with_result(Err(error));
-                            }
-                        }
-                    });
+                    tokio::spawn(create_session(sessions.clone(), request, responder, cx));
                     Ok(())
                 }
             },
@@ -89,44 +79,7 @@ pub(crate) async fn run() -> Result<()> {
             {
                 let sessions = sessions.clone();
                 async move |request: LoadSessionRequest, responder, cx| {
-                    let sessions = sessions.clone();
-                    tokio::spawn(async move {
-                        let loaded = async {
-                            let handle = sessions
-                                .load(&request.session_id, &request.cwd, &request.mcp_servers)
-                                .await?;
-                            // ACP requires the full history as updates before the
-                            // response; bonsai replays the durable transcript.
-                            let (snapshot, _) = handle
-                                .controller
-                                .subscribe()
-                                .await
-                                .map_err(session::internal)?;
-                            for update in
-                                projection::replay(&handle.display_root, &snapshot.transcript)
-                            {
-                                cx.send_notification(SessionNotification::new(
-                                    handle.acp_id.clone(),
-                                    update,
-                                ))?;
-                            }
-                            Ok((
-                                LoadSessionResponse::new().config_options(config_options(&handle)),
-                                handle,
-                            ))
-                        }
-                        .await;
-                        match loaded {
-                            Ok((response, handle)) => {
-                                if responder.respond_with_result(Ok(response)).is_ok() {
-                                    turn::announce_commands(&cx, &handle);
-                                }
-                            }
-                            Err(error) => {
-                                let _ = responder.respond_with_result(Err(error));
-                            }
-                        }
-                    });
+                    tokio::spawn(load_session(sessions.clone(), request, responder, cx));
                     Ok(())
                 }
             },
@@ -136,17 +89,7 @@ pub(crate) async fn run() -> Result<()> {
             {
                 let sessions = sessions.clone();
                 async move |request: PromptRequest, responder, cx| {
-                    let sessions = sessions.clone();
-                    tokio::spawn(async move {
-                        let result = async {
-                            let text = turn::prompt_text(&request.prompt)?;
-                            let handle = sessions.handle(&request.session_id).await?;
-                            let text = turn::expand_custom_command(&handle, text)?;
-                            turn::run(handle, cx, text).await
-                        }
-                        .await;
-                        let _ = responder.respond_with_result(result);
-                    });
+                    tokio::spawn(prompt(sessions.clone(), request, responder, cx));
                     Ok(())
                 }
             },
@@ -156,30 +99,7 @@ pub(crate) async fn run() -> Result<()> {
             {
                 let sessions = sessions.clone();
                 async move |request: SetSessionConfigOptionRequest, responder, _cx| {
-                    let sessions = sessions.clone();
-                    tokio::spawn(async move {
-                        let result = async {
-                            let SessionConfigOptionValue::ValueId { value } = &request.value else {
-                                return Err(session::invalid("expected a select value"));
-                            };
-                            let handle = match &*request.config_id.0 {
-                                MODEL_CONFIG_ID => {
-                                    sessions.set_model(&request.session_id, &value.0).await?
-                                }
-                                AUTONOMY_CONFIG_ID => {
-                                    sessions.set_autonomy(&request.session_id, &value.0).await?
-                                }
-                                _ => {
-                                    return Err(session::invalid(
-                                        "bonsai offers only the `model` and `autonomy` options",
-                                    ));
-                                }
-                            };
-                            Ok(SetSessionConfigOptionResponse::new(config_options(&handle)))
-                        }
-                        .await;
-                        let _ = responder.respond_with_result(result);
-                    });
+                    tokio::spawn(configure_session(sessions.clone(), request, responder));
                     Ok(())
                 }
             },
@@ -189,17 +109,7 @@ pub(crate) async fn run() -> Result<()> {
             {
                 let sessions = sessions.clone();
                 async move |request: ListSessionsRequest, responder, _cx| {
-                    let sessions = sessions.clone();
-                    tokio::spawn(async move {
-                        // One page only: a cursor never issued means nothing more.
-                        let listed = if request.cursor.is_some() {
-                            Ok(Vec::new())
-                        } else {
-                            sessions.list(request.cwd.as_deref()).await
-                        };
-                        let _ =
-                            responder.respond_with_result(listed.map(ListSessionsResponse::new));
-                    });
+                    tokio::spawn(list_sessions(sessions.clone(), request, responder));
                     Ok(())
                 }
             },
@@ -209,12 +119,7 @@ pub(crate) async fn run() -> Result<()> {
             {
                 let sessions = sessions.clone();
                 async move |notification: CancelNotification, _cx| {
-                    if let Ok(handle) = sessions.handle(&notification.session_id).await {
-                        handle.cancelled.store(true, Ordering::Release);
-                        if let Err(error) = handle.controller.interrupt(handle.id).await {
-                            tracing::debug!(%error, "ACP cancel found no running turn");
-                        }
-                    }
+                    cancel_session(&sessions, notification).await;
                     Ok(())
                 }
             },
@@ -222,9 +127,139 @@ pub(crate) async fn run() -> Result<()> {
         )
         .connect_to(transport)
         .await;
-    let drained = sessions.shutdown().await;
-    connection.map_err(|error| anyhow::anyhow!("ACP connection failed: {error}"))?;
-    drained
+    connection.map_err(|error| anyhow::anyhow!("ACP connection failed: {error}"))
+}
+async fn cancel_session(sessions: &Sessions, notification: CancelNotification) {
+    if let Ok(handle) = sessions.handle(&notification.session_id).await {
+        handle.cancelled.store(true, Ordering::Release);
+        if let Err(error) = handle.controller.interrupt(handle.id).await {
+            tracing::debug!(%error, "ACP cancel found no running turn");
+        }
+    }
+}
+
+async fn create_session(
+    sessions: Arc<Sessions>,
+    request: NewSessionRequest,
+    responder: agent_client_protocol::v1::Responder<
+        agent_client_protocol::v1::schema::NewSessionResponse,
+    >,
+    cx: agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Client>,
+) {
+    match sessions.create(&request.cwd, &request.mcp_servers).await {
+        Ok(handle) => {
+            let response = NewSessionResponse::new(handle.acp_id.clone())
+                .config_options(config_options(&handle));
+            // The client learns the session id from the
+            // response, so the command list follows it.
+            if responder.respond_with_result(Ok(response)).is_ok() {
+                turn::announce_commands(&cx, &handle);
+            }
+        }
+        Err(error) => {
+            let _ = responder.respond_with_result(Err(error));
+        }
+    }
+}
+
+async fn load_session(
+    sessions: Arc<Sessions>,
+    request: LoadSessionRequest,
+    responder: agent_client_protocol::v1::Responder<
+        agent_client_protocol::v1::schema::LoadSessionResponse,
+    >,
+    cx: agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Client>,
+) {
+    let loaded = async {
+        let handle = sessions
+            .load(&request.session_id, &request.cwd, &request.mcp_servers)
+            .await?;
+        // ACP requires the full history as updates before the
+        // response; bonsai replays the durable transcript.
+        let (snapshot, _) = handle
+            .controller
+            .subscribe()
+            .await
+            .map_err(session::internal)?;
+        for update in projection::replay(&handle.display_root, &snapshot.transcript) {
+            cx.send_notification(SessionNotification::new(handle.acp_id.clone(), update))?;
+        }
+        Ok((
+            LoadSessionResponse::new().config_options(config_options(&handle)),
+            handle,
+        ))
+    }
+    .await;
+    match loaded {
+        Ok((response, handle)) => {
+            if responder.respond_with_result(Ok(response)).is_ok() {
+                turn::announce_commands(&cx, &handle);
+            }
+        }
+        Err(error) => {
+            let _ = responder.respond_with_result(Err(error));
+        }
+    }
+}
+
+async fn prompt(
+    sessions: Arc<Sessions>,
+    request: PromptRequest,
+    responder: agent_client_protocol::v1::Responder<
+        agent_client_protocol::v1::schema::PromptResponse,
+    >,
+    cx: agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Client>,
+) {
+    let result = async {
+        let text = turn::prompt_text(&request.prompt)?;
+        let handle = sessions.handle(&request.session_id).await?;
+        let text = turn::expand_custom_command(&handle, text)?;
+        turn::run(handle, cx, text).await
+    }
+    .await;
+    let _ = responder.respond_with_result(result);
+}
+
+async fn configure_session(
+    sessions: Arc<Sessions>,
+    request: SetSessionConfigOptionRequest,
+    responder: agent_client_protocol::v1::Responder<
+        agent_client_protocol::v1::schema::SetSessionConfigOptionResponse,
+    >,
+) {
+    let result = async {
+        let SessionConfigOptionValue::ValueId { value } = &request.value else {
+            return Err(session::invalid("expected a select value"));
+        };
+        let handle = match &*request.config_id.0 {
+            MODEL_CONFIG_ID => sessions.set_model(&request.session_id, &value.0).await?,
+            AUTONOMY_CONFIG_ID => sessions.set_autonomy(&request.session_id, &value.0).await?,
+            _ => {
+                return Err(session::invalid(
+                    "bonsai offers only the `model` and `autonomy` options",
+                ));
+            }
+        };
+        Ok(SetSessionConfigOptionResponse::new(config_options(&handle)))
+    }
+    .await;
+    let _ = responder.respond_with_result(result);
+}
+
+async fn list_sessions(
+    sessions: Arc<Sessions>,
+    request: ListSessionsRequest,
+    responder: agent_client_protocol::v1::Responder<
+        agent_client_protocol::v1::schema::ListSessionsResponse,
+    >,
+) {
+    // One page only: a cursor never issued means nothing more.
+    let listed = if request.cursor.is_some() {
+        Ok(Vec::new())
+    } else {
+        sessions.list(request.cwd.as_deref()).await
+    };
+    let _ = responder.respond_with_result(listed.map(ListSessionsResponse::new));
 }
 
 fn initialize(request: &InitializeRequest) -> InitializeResponse {
