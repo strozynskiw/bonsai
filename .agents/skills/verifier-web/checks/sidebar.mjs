@@ -23,3 +23,12 @@ assert.equal(sessionMeta({ id: 1, updated_at_ms: now - 2 * 3600_000 }, null, now
 assert.equal(sessionMeta({ id: 1, working: true, updated_at_ms: now }, { pending: [], running: false, goal: null }, now).text, 'now');
 assert.equal(relative(20 * 86400_000), '2w');
 console.log('sidebar checks passed');
+
+const { matchesSessionScope } = await import(`${dir}/sidebar.js`);
+assert.equal(matchesSessionScope({}, 'all'),true);
+assert.equal(matchesSessionScope({working:true,pending_interactions:1},'needs'),true);
+assert.equal(matchesSessionScope({working:true,pending_interactions:1},'running'),false);
+assert.equal(matchesSessionScope({working:true},'running'),true);
+assert.equal(matchesSessionScope({queued:true},'running'),false);
+assert.equal(matchesSessionScope({working:false},'needs'),false);
+assert.equal(matchesSessionScope({},'unknown'),true);

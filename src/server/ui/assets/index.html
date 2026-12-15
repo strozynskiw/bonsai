@@ -45,6 +45,11 @@
       <span class="visually-hidden" id="filter-help">Search by name, workspace, task, model or #number. Use the arrow keys to browse results and Enter to open.</span>
       <button id="new-session" class="icon-button" type="button" aria-label="New agent" title="New agent">+</button>
     </div>
+    <div class="session-scopes" id="session-scopes" role="group" aria-label="Filter sessions by status">
+      <button type="button" data-scope="all" aria-pressed="true">All</button>
+      <button type="button" data-scope="needs" aria-pressed="false">Needs you</button>
+      <button type="button" data-scope="running" aria-pressed="false">Running</button>
+    </div>
     <div class="project">
       <button class="project-name" id="project-name" type="button" aria-expanded="true" aria-controls="sessions">This workspace</button>
       <ul class="session-list" id="sessions"></ul>

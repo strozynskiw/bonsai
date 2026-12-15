@@ -220,6 +220,12 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .side-drawer .all-sessions { min-height: 44px; }
 .sidebar-head { display: flex; gap: 6px; padding: 4px 2px 8px; position: sticky; top: 0; background: var(--bg); z-index: 1; }
 .sidebar-head input { flex: 1; min-width: 0; height: 30px; border-radius: 6px; border: 1px solid var(--control-border); background: var(--bg); padding: 0 9px; font-size: var(--type-meta); }
+.session-scopes { display: flex; flex-wrap: wrap; gap: 2px; padding: 0 4px 6px; }
+.session-scopes button { border: 0; background: none; color: var(--muted); font-size: var(--type-meta); min-height: 32px; padding: 4px 6px; cursor: pointer; }
+.session-scopes button[aria-pressed="true"] { color: var(--text); text-decoration: underline; text-underline-offset: 4px; }
+.current-project-label { margin: 12px 8px 0; color: var(--muted); font-size: var(--type-meta); }
+.project-name .project-state { flex: none; font-size: var(--type-meta); font-weight: 400; color: var(--muted); }
+@media (max-width: 760px) { .session-scopes button { min-height: 44px; } }
 .icon-button { width: 30px; height: 30px; border-radius: 6px; border: 1px solid var(--border); background: none; color: var(--muted); cursor: pointer; }
 .project-name { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px; font-weight: 600; color: var(--text); font-size: var(--type-small); border: 0; background: none; cursor: pointer; }
 .project-name::before { content: '›'; color: var(--meta); font-size: 1rem; line-height: 1; }
@@ -233,7 +239,7 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .session:hover { color: var(--text); }
 .session[aria-current="true"] { background: var(--surface-active); color: var(--text); }
 .session .title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.session .meta-field { flex: none; font-size: var(--type-meta); color: var(--meta); }
+.session .meta-field { flex: none; font-size: var(--type-meta); color: var(--meta); white-space: nowrap; }
 .session .meta-field.attention { color: var(--attention); white-space: nowrap; }
 .session .draft { display: block; text-align: right; color: var(--accent); font-weight: 500; }
 .show-older { border: 0; background: none; color: var(--meta); font-size: var(--type-meta); padding: 4px 8px 4px 24px; cursor: pointer; }

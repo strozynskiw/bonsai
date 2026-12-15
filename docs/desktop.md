@@ -79,6 +79,19 @@ agents**. Click a session to open its chat. **Add folder…** adds a project
 even if it has no Bonsai history. Switching projects preserves drafts while
 their views remain open.
 
+Project groups and picker options distinguish **Open** projects and **Saved**
+history. A project that is still starting says **Opening…**. Peer session rows
+show status words as well as dots. Saved history does not claim a current live
+status until opened and refreshed.
+
+The optional **Needs you** and **Running** filters narrow the navigation tree;
+**All** restores it. Search, counts and keyboard travel follow the same scope.
+Running excludes waiting requests. A work scope reveals matching folded projects,
+and All restores the earlier fold state. Saved or still-opening projects stay out of
+live-work filters, and the picker always keeps the complete project list.
+Changing a filter neither opens a project nor sends a message or approval.
+Older desktop shells without filter support keep these controls hidden.
+
 Use **Mission Control** in the sidebar or press **G then M** to see the
 current project's board. The project picker beside **bonsai** switches
 between boards. **New agent**, **Needs you**, usage, queue controls, review

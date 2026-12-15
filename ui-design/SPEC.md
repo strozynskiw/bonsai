@@ -175,6 +175,9 @@ Mockups: `a2-console-calm`, `a-console`.
 - Collapsed and expanded state is remembered per user.
 - The current project is first. Other projects are ordered by most recent
   activity.
+- Desktop peer rows show Needs you, Running or Queued beside their titles.
+  Project groups and picker options identify Open and Saved projects, with
+  Opening… while a project starts. Cached saved history has no live status.
 
 **Session rows:**
 - One line, 28 px: status dot, title (ellipsis when long) and a
@@ -194,8 +197,14 @@ Mockups: `a2-console-calm`, `a-console`.
 - A peer session owned by the TUI shows "TUI" in the meta field and opens
   read-only.
 
-**Overflow:** each project shows the 3 most recent sessions, then "Show N
-older".
+**Overflow:** each project shows ten recent sessions on desktop and three in
+the browser, plus active or drafted sessions, then "Show N older".
+- Optional All / Needs you / Running controls filter the local tree and desktop
+  peers using one shared predicate. Waiting requests take precedence over running
+  work; queued/idle work remains in All. Search, counts and keyboard stepping use
+  that same scoped result set. Saved and still-opening projects are excluded from
+  live scopes. The picker remains complete, and filtering leaves sessions, drafts,
+  project lifecycle and permission handling untouched.
 
 **Data:**
 - the session list per project, from the SQLite `projects` and `sessions`

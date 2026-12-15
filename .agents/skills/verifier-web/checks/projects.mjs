@@ -1,86 +1,104 @@
-// Exercise the origin-bound desktop navigation hook with two unrelated #7s.
 import assert from 'node:assert/strict';
-
+import { fileURLToPath } from 'node:url';
+const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
+const { matchesSessionScope } = await import(`${dir}/sidebar.js`);
+let home = false, refresh;
 class Element extends EventTarget {
-  value = '';
-  dataset = {};
-  style = {};
-  children = [];
-  classList = { add() {}, contains: name => name === 'home' && home };
+  constructor(tag = 'div', className = '') { super(); Object.assign(this, { tag, className }); }
+  value = ''; dataset = {}; style = {}; children = []; textContent = '';
+  get classList() { return { add: name => { this.className += ' '+name; }, contains: name => name === 'home' ? home : this.className.split(' ').includes(name) }; }
+  get options() { return this.children.flatMap(n => n.tag === 'optgroup' ? n.children : n); }
   setAttribute(name, value) { this[name] = value; }
-  append(...nodes) { this.children.push(...nodes); }
-  after(...nodes) { this.following = nodes; }
-  replaceChildren(...nodes) { this.children = nodes; }
-  querySelector(name) { return document.querySelector(name); }
+  append(...nodes) { for (const n of nodes) { n.parentElement = this; this.children.push(n); } }
+  contains(node) { return this === node || this.children.some(n => n.contains(node)); }
+  after(...nodes) { this.following = nodes; this.insertSiblings(nodes, 1); }
+  before(...nodes) { this.insertSiblings(nodes, 0); }
+  insertSiblings(nodes, offset) { if (this.parentElement) { const p=this.parentElement; nodes.forEach(n => n.parentElement=p); p.children.splice(p.children.indexOf(this)+offset,0,...nodes); } }
+  replaceChildren(...nodes) { if (this.contains(document.activeElement)) document.activeElement=document.body; this.children=[]; this.append(...nodes); }
+  matches(selector) { return selector.startsWith('.') ? this.className.split(' ').includes(selector.slice(1)) : this.tag === selector; }
+  querySelectorAll(selector) { return this.children.flatMap(n => [...(n.matches(selector) ? [n] : []),...n.querySelectorAll(selector)]); }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  closest(selector) { if (selector === '[hidden]' && this.hidden) return this; return this.parentElement?.closest(selector) ?? null; }
   add(option) { this.append(option); }
+  focus() { document.activeElement = this; }
   click() { this.dispatchEvent(new Event('click')); }
   change(value) { this.value = value; this.dispatchEvent(new Event('change')); }
+  key(key, flags={}) { this.dispatchEvent(Object.assign(new Event('keydown',{cancelable:true}),{key,...flags})); }
 }
-
-const nodes = new Map();
-const get = key => {
-  if (!nodes.has(key)) nodes.set(key, new Element());
-  return nodes.get(key);
-};
+const nodes = new Map(), get = key => nodes.get(key);
+for (const [key,tag,cls] of [['.shell','div','shell'],['#session-panel','nav','sidebar'],['#filter','input',''],['.project','div','project'],['.sidebar-head','div','sidebar-head'],['.brand','a','brand'],['.all-sessions','a','all-sessions']]) nodes.set(key,new Element(tag,cls));
+get('.sidebar-head').append(get('#filter'));
+get('#session-panel').append(get('.all-sessions'),get('.sidebar-head'),get('.project'));
+const localEmpty = new Element('li','empty-list'); get('.project').append(localEmpty);
+get('.shell').append(get('.brand'),get('#session-panel'));
 globalThis.requestAnimationFrame = fn => fn();
-globalThis.document = { hasFocus: () => true, querySelector: get, createElement: () => new Element() };
-globalThis.Option = class {
-  constructor(name, value) { Object.assign(this, {name, value}); }
-};
-globalThis.location = {pathname: '/'};
-globalThis.history = {replaceState: (_, __, path) => { location.pathname = path; }};
-const events = [];
-let home = false, refresh;
-const peers = [
-  {label: 'a', current: true, name: 'Apple'},
-  {label: 'b', name: 'Pear', agents: [{id: 7, title: 'Peer', pending_interactions: 1}]},
-  {label: 'saved-3', name: 'Grape', saved: true, agents: [{id: 2, title: 'Earlier'}]},
+globalThis.document = { body:new Element('body'), activeElement:null, hasFocus:()=>true, querySelector:get, createElement:tag=>new Element(tag) };
+globalThis.Option = class extends Element { constructor(name,value) { super('option'); Object.assign(this,{textContent:name,value}); } };
+globalThis.location = {pathname:'/'};
+globalThis.history = {replaceState:(_,__,value)=>{location.pathname=value;}};
+const events = [], peers = [
+  {label:'a',current:true,name:'Apple'},
+  {label:'b',name:'Pear',agents:[{id:7,title:'Peer',working:true,pending_interactions:1},{id:8,title:'Active peer',working:true},{id:9,title:'Queued peer',queued:true},{id:10,title:'Idle peer'}]},
+  {label:'saved-3',name:'Grape',saved:true,agents:[{id:2,title:'Earlier'},{id:8,title:'Old active snapshot',working:true}]},
 ];
-globalThis.window = {
-  addEventListener() {},
-  __BONSAI_DESKTOP__: {resume: 7},
-  __TAURI_INTERNALS__: { async invoke(name, {event}) {
-    assert.equal(name, 'projects');
-    if (event.type === 'list') return [1, peers];
-    events.push(event);
-  } },
-};
-globalThis.setInterval = fn => { refresh = fn; };
+globalThis.window = {addEventListener(){},__BONSAI_DESKTOP__:{resume:7},__TAURI_INTERNALS__:{async invoke(name,{event}) {
+  assert.equal(name,'projects'); if(event.type==='list')return[1,structuredClone(peers)]; events.push(event);
+}}};
+globalThis.setInterval = fn => { refresh=fn; };
 await import('../../../../desktop/src/projects.js');
-const bridge = window.__BONSAI_DESKTOP__.projects(() => {});
+const bridge=window.__BONSAI_DESKTOP__.projects(()=>{},matchesSessionScope);
 await refresh();
-const picker = get('.brand').following[0].children[0];
-assert.equal(picker.value, 'a');
-const tree = get('#session-panel').children.at(-1);
-assert.equal(tree.children.length, 2);
-const [header, list] = tree.children[0].children;
-assert.equal(header.title, 'Pear');
-header.click();
-assert.equal(list.hidden, true);
-header.click();
-const peer = list.children[0].children[0];
-assert.equal(peer['aria-label'], 'Peer · Needs you');
-peer.click();
-assert.deepEqual(events.at(-1), {type: 'switch', label: 'b', destination:{chat:7}});
-const filter = get('#filter');
-filter.value = 'earlier';
-filter.dispatchEvent(new Event('input'));
-assert.equal(tree.children.length, 1);
-tree.children[0].children[1].children[0].children[0].click();
-assert.deepEqual(events.at(-1), {type:'switch', label:'saved-3', destination:{chat:2}});
-get('.sidebar-head').following[0].click();
-assert.equal(events.at(-1).type, 'pick');
-const local = [{id: 7, title: 'Local', updated_at_ms: 10, goal_objective: 'private'}, {id: 9, updated_at_ms: 20}];
-bridge.publish(local, [{id: 7, text: 'private'}]);
-assert.equal(location.pathname, '/s/7', 'restore last selected chat even when another was updated later');
-assert.equal(JSON.stringify(events).includes('private'), false);
-assert.equal(events.at(-1).agents[1].queued, true);
-bridge.selected(9);
-assert.deepEqual(events.at(-1), {type: 'selected', id: 9});
-location.pathname = '/';
-bridge.publish(local);
-assert.equal(location.pathname, '/', 'polling cannot reopen a chat');
-home = true;
-picker.change('b');
-assert.deepEqual(events.at(-1), {type:'switch', label:'b', destination:'board'});
-assert.equal(picker.value, 'a');
+const picker=get('.brand').following[0].children[0], tree=get('#session-panel').children.at(-1);
+assert.equal(picker.value,'a');
+assert.equal(picker.children[0].label,'Open projects');
+assert.equal(picker.children[1].label,'Saved projects');
+assert.equal(tree.children.length,2);
+const [header,list]=tree.children[0].children;
+assert.equal(header.title,'Pear');
+assert.equal(header.children.at(-1).textContent,'Open');
+assert.equal(tree.children[1].children[0].children.at(-1).textContent,'Saved');
+header.click();assert.equal(list.hidden,true);header.click();
+const peer=list.children[0].children[0];
+assert.equal(peer['aria-label'],'Peer · Needs you');
+assert.equal(peer.children.at(-1).textContent,'Needs you');
+assert.equal(list.children[1].children[0].children.at(-1).textContent,'Running');
+assert.equal(list.children[2].children[0].children.at(-1).textContent,'Queued');
+assert.equal(tree.children[1].children[1].children[1].children[0].children.length,1,'saved snapshots do not claim live status');
+peer.click();assert.deepEqual(events.at(-1),{type:'switch',label:'b',destination:{chat:7}});
+const filter=get('#filter'), eventCount=events.length;
+header.click();assert.equal(list.hidden,true);
+bridge.scope('needs');assert.equal(events.length,eventCount,'filtering is local and never opens a project');
+assert.equal(tree.children.length,1);assert.equal(tree.children[0].children[1].children.length,1);
+assert.equal(tree.children[0].children[1].hidden,false,'a work scope reveals matches in folded projects');
+assert.equal(tree.children[0].children[0].children[1].textContent,'1');
+filter.key('ArrowDown');assert.equal(document.activeElement.dataset.key,'b:7');
+filter.key('Enter',{repeat:true});assert.equal(events.length,eventCount);
+filter.key('Enter');assert.deepEqual(events.at(-1),{type:'switch',label:'b',destination:{chat:7}});
+bridge.scope('running');assert.equal(tree.children.length,1);
+const active=tree.children[0].children[1].children[0].children[0];
+assert.equal(active.dataset.key,'b:8');active.focus();
+peers[1].agents[1].working=false;await refresh();
+assert.equal(tree.children.length,0);assert.equal(document.activeElement,filter,'a disappearing filtered row restores navigation focus');
+bridge.scope('all');assert.equal(tree.children[0].children[1].hidden,true,'All restores the original fold state');
+filter.value='earlier';filter.dispatchEvent(new Event('input'));
+assert.equal(tree.children.length,1);tree.children[0].children[1].children[0].children[0].click();
+assert.deepEqual(events.at(-1),{type:'switch',label:'saved-3',destination:{chat:2}});
+// Reclassification updates both group text and picker even when names stay fixed.
+peers[2].saved=false;await refresh();
+assert.equal(tree.children[0].children[0].children.at(-1).textContent,'Open');
+assert.ok(picker.children[0].children.some(n=>n.value==='saved-3'));
+filter.value='';filter.dispatchEvent(new Event('input'));
+peers[1].loading=true;await refresh();
+assert.equal(tree.children[0].children[0].children.at(-1).textContent,'Opening…');
+assert.equal(picker.options.find(n=>n.value==='b').disabled,true);
+bridge.scope('needs');assert.equal(tree.children.length,0,'opening projects do not establish live status');
+peers[1].loading=false;bridge.scope('all');await refresh();
+get('.sidebar-head').following[0].click();assert.equal(events.at(-1).type,'pick');
+const local=[{id:7,title:'Local',updated_at_ms:10,goal_objective:'private'},{id:9,updated_at_ms:20}];
+bridge.publish(local,[{id:7,text:'private'}]);
+assert.equal(location.pathname,'/s/7');assert.equal(JSON.stringify(events).includes('private'),false);
+assert.equal(events.at(-1).agents[1].queued,true);
+bridge.selected(9);assert.deepEqual(events.at(-1),{type:'selected',id:9});
+location.pathname='/';bridge.publish(local);assert.equal(location.pathname,'/','polling cannot reopen a chat');
+home=true;picker.change('b');assert.deepEqual(events.at(-1),{type:'switch',label:'b',destination:'board'});assert.equal(picker.value,'a');
+console.log('project navigation checks passed');

@@ -293,6 +293,10 @@ Bonsai opens your last chat and restores the projects you left open. The
 sidebar groups agents by project, including earlier chats from the CLI.
 Search by project or agent name, expand a folder, or select a chat to
 continue it in the same window. Switching keeps unsent drafts in place.
+Project groups and the picker distinguish **Open** projects from **Saved**
+history. Sessions in other open projects show **Needs you**, **Running** or
+**Queued** beside their titles.
+
 
 - **Add folder…** opens another repository. You can also press **⌘O** on
   Mac or **Ctrl+O** on Linux, or run `bonsai ui` in the other repository.
@@ -364,6 +368,13 @@ The sidebar keeps ten recent chats per project on desktop and three in the
 browser, plus open, running, queued or waiting sessions. Select **Show older** to see the rest.
 Click the workspace name to collapse the list. Searching reveals matching
 sessions even when the workspace is collapsed.
+Use **All**, **Needs you** or **Running** above the tree to narrow navigation.
+Search and keyboard stepping use the same filtered results. **Running** excludes
+sessions waiting for an answer; queued and idle sessions remain in **All**.
+On desktop, live-work filters cover open projects, while saved history stays
+available in **All** and in the project picker. Filtering does not open a project
+or change the current conversation or draft.
+
 
 For a wider conversation, select **Focus mode** in the top bar or search
 for it in the command palette. Press `⌘\` on macOS or `Ctrl+\` on Linux to

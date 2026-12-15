@@ -10,7 +10,7 @@ import { collectChanges } from './review.js';
 import { planIsEmpty, saveState } from './plan.js';
 import { SettingsView, loadDensity, loadTextSize, saveDensity, saveTextSize } from './settings.js';
 import { ThemeController } from './theme.js';
-import { SessionSidebar } from './sidebar.js';
+import { SessionSidebar, matchesSessionScope } from './sidebar.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt } from './route.js';
 import { isRunning } from './store.js';
 import { el, formatCost, waitNotice, formatTokens, promptFocus, sessionMeta, sessionTitle } from './view.js';
@@ -93,7 +93,7 @@ export function createWorkspace({ state, dom, $ }) {
     mac: MAC,
   });
 
-  const projects = notifier.native?.projects?.(goHome);
+  const projects = notifier.native?.projects?.(goHome, matchesSessionScope);
   const inbox = new InboxView(mission.inboxRoot, {
     answer: answerFromInbox,
     open: openWaiting,
@@ -231,13 +231,13 @@ export function createWorkspace({ state, dom, $ }) {
     return `today: ${today.agents} agent${today.agents === 1 ? '' : 's'} · ${cost}${partial}`;
   }
 
-  const sidebar = new SessionSidebar(dom, id => {
+  const sidebar = new SessionSidebar({ ...dom, scopesEnabled: !notifier.native || typeof projects?.scope === 'function' }, id => {
     panels.close({ restoreFocus: false });
     if (state.session?.id !== id || state.settings || state.library) {
       select(id).catch(e => setConn(`Could not open session: ${e.code ?? e.message}`));
     }
     chat.focusConsole(() => dom.conversation.focus({ preventScroll: true }));
-  });
+  }, scope => projects?.scope(scope));
 
   // ----------------------------------------------------------------- actions
 

@@ -106,3 +106,32 @@ search('');
 const restored = new SessionSidebar({ project:new Element(), sessions:new Element(), filter:new Element() }, assert.fail);
 restored.render(all, queue, workspace, 6, null);
 assert.equal(restored.list.hidden, true);
+
+// Scope and search share one result set, including keyboard stepping. The live
+// selected session supersedes stale list metadata without discarding its draft.
+const changed=[];
+const scoped=new SessionSidebar({project:new Element(),sessions:new Element(),filter:new Element()}, id=>opened.push(id),scope=>changed.push(scope));
+scoped.render(all,queue,workspace,8,{running:true,pending:[{kind:'permission'}]},60000,new Set([5]));
+scoped.setScope('needs');
+assert.deepEqual(scoped.ids,[8,9]);
+scoped.project.click();assert.equal(scoped.list.hidden,true);
+scoped.navigate({key:'ArrowDown',target:scoped.filter,preventDefault(){}});
+assert.equal(scoped.list.hidden,false);assert.equal(document.activeElement,scoped.rows.get(8));
+scoped.filter.value='chat 8';scoped.search();assert.deepEqual(scoped.ids,[8]);
+scoped.setScope('running');assert.deepEqual(scoped.ids,[]);
+scoped.filter.value='';scoped.search();assert.deepEqual(scoped.ids,[],'waiting work is not Running');
+scoped.render(all,queue,workspace,8,{running:true,pending:[]},60000,new Set([5]));
+assert.deepEqual(scoped.ids,[8]);
+scoped.navigate({key:'Enter',target:scoped.filter,preventDefault(){}});
+assert.equal(opened.at(-1),8);
+scoped.setScope('all');assert.ok(scoped.rows.has(5),'changing scope does not lose drafts');
+assert.deepEqual(changed,['needs','running','all']);
+const controls=new Element();
+const buttons=['all','needs','running'].map(scope=>{const b=new Element();b.dataset.scope=scope;return b;});
+controls.querySelectorAll=()=>buttons;
+const controlled=new SessionSidebar({project:new Element(),sessions:new Element(),filter:new Element(),sessionScopes:controls},assert.fail);
+controlled.render(all,queue,workspace,6,null,60000);
+buttons[1].click();assert.equal(controlled.scope,'needs');assert.deepEqual(controlled.ids,[9]);
+assert.equal(buttons[1]['aria-pressed'],'true');assert.equal(buttons[0]['aria-pressed'],'false');
+new SessionSidebar({project:new Element(),sessions:new Element(),filter:new Element(),sessionScopes:controls,scopesEnabled:false},assert.fail);
+assert.equal(controls.hidden,true,'older desktop bridges cannot offer a local-only peer filter');

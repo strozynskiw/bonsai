@@ -7,8 +7,15 @@ import { el, sessionMeta, sessionTitle } from './view.js';
 const RECENT = (/** @type {any} */ (globalThis)).__BONSAI_DESKTOP__ ? 10 : 3;
 const COLLAPSED = 'bonsai.sidebar.collapsed';
 
+/** Waiting requests take precedence over running work; queued/idle work stays in All. */
+export function matchesSessionScope(summary, scope = 'all') {
+  if (scope === 'needs') return summary.pending_interactions > 0;
+  if (scope === 'running') return !!summary.working && !(summary.pending_interactions > 0);
+  return true;
+}
+
 export class SessionSidebar {
-  constructor({ project, sessions, filter }, open) {
+  constructor({ project, sessions, filter, sessionScopes, scopesEnabled = true }, open, scopeChanged = () => {}) {
     this.project = project;
     this.list = sessions;
     this.filter = filter;
@@ -16,11 +23,16 @@ export class SessionSidebar {
     this.rows = new Map();
     this.ids = [];
     this.query = '';
+    this.scope = 'all';
+    this.scopeChanged = scopeChanged;
+    this.scopeButtons = [...(sessionScopes?.querySelectorAll('[data-scope]') ?? [])];
+    if (sessionScopes) sessionScopes.hidden = !scopesEnabled;
+    for (const button of this.scopeButtons) button.addEventListener('click', () => this.setScope(button.dataset.scope));
     this.older = false;
     try { this.collapsed = localStorage.getItem(COLLAPSED) === '1'; }
     catch { this.collapsed = false; }
     project.addEventListener('click', () => {
-      if (this.query) this.foldSearch = !this.foldSearch;
+      if (this.query || this.scope !== 'all') this.foldSearch = !this.foldSearch;
       else {
         this.collapsed = !this.collapsed;
         try { localStorage.setItem(COLLAPSED, this.collapsed ? '1' : '0'); }
@@ -40,6 +52,14 @@ export class SessionSidebar {
     this.project.scrollIntoView({block:'nearest'});
   }
 
+  setScope(scope) {
+    this.scope = ['needs', 'running'].includes(scope) ? scope : 'all';
+    this.foldSearch = false;
+    for (const button of this.scopeButtons) button.setAttribute('aria-pressed', String(button.dataset.scope === this.scope));
+    this.draw();
+    this.scopeChanged(this.scope);
+  }
+
   navigate(e) {
     if (e.isComposing || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const input = e.target === this.filter;
@@ -57,7 +77,7 @@ export class SessionSidebar {
     }
     if (input && this.list.hidden && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) this.project.click();
     if (this.list.hidden) return;
-    if (input && e.key === 'Enter' && this.query && this.ids.length) {
+    if (input && e.key === 'Enter' && (this.query || this.scope !== 'all') && this.ids.length) {
       e.preventDefault();
       if (!e.repeat) this.open(this.ids[0]);
       return;
@@ -100,19 +120,21 @@ export class SessionSidebar {
     const name = workspace?.name || 'This workspace';
     const queued = new Map(this.queue.map(entry => [entry.id, entry]));
     const briefs = query ? loadBriefs() : {};
+    const scoped = this.sessions.filter(s => matchesSessionScope(s.id === current && this.live
+      ? { working: this.live.running, pending_interactions: this.live.pending.length } : s, this.scope));
     const matching = !query || (!query.startsWith('#') && name.toLowerCase().includes(query))
-      ? this.sessions : this.sessions.filter(s =>
+      ? scoped : scoped.filter(s =>
         (this.drafts.has(s.id) && 'draft'.startsWith(query)) ||
         matchesSession(s, queued.get(s.id)?.text ?? s.goal_objective ?? briefs[s.id], query));
     this.ids = matching.map(s => s.id);
     const focused = document.activeElement;
     const focusId = !toggledOlder && list.contains(focused) && focused.dataset.id ? Number(focused.dataset.id) : null;
     const onMore = this.more && focused === this.more;
-    list.hidden = query ? this.foldSearch : this.collapsed;
+    list.hidden = query || this.scope !== 'all' ? this.foldSearch : this.collapsed;
     project.title = workspace?.path || name;
     project.setAttribute('aria-expanded', String(!list.hidden));
     project.replaceChildren(el('span', '', name));
-    if (list.hidden || query) project.append(el('span', 'meta', String(matching.length)));
+    if (list.hidden || query || this.scope !== 'all') project.append(el('span', 'meta', String(matching.length)));
     this.rows.clear();
     const nodes = [];
     let hidden = 0, firstOlder;
@@ -156,7 +178,8 @@ export class SessionSidebar {
       nodes.push(li);
     }
     if (!nodes.length) {
-      const empty = el('li', 'meta empty-list', query ? 'No matching sessions.' : 'No sessions yet.');
+      const empty = el('li', 'meta empty-list', query ? 'No matching sessions.' : this.scope === 'needs'
+        ? 'No sessions need you.' : this.scope === 'running' ? 'Nothing running.' : 'No sessions yet.');
       empty.setAttribute('role', 'status');
       nodes.push(empty);
     }
