@@ -152,9 +152,25 @@ pub(super) fn resolve_position_in_item(
             width: inner_width,
         };
     }
+    let local_col = (column as i32 - area.x as i32 - body_col_offset as i32).max(0) as usize;
+    let grapheme = markdown_hit_offset(&body, inner_width, row_in_item, local_col)
+        .unwrap_or_else(|| selection_graphemes(item, inner_width));
+    TranscriptPosition {
+        item: item_index,
+        grapheme,
+        width: inner_width,
+    }
+}
+
+fn markdown_hit_offset(
+    body: &str,
+    inner_width: usize,
+    row_in_item: usize,
+    local_col: usize,
+) -> Option<usize> {
     // Walk lines (post-wrap). Each line is at most `inner_width` cells.
     // Item rows: 0=spacer, 1=title, 2+=body lines.
-    let body_lines = render_markdown(&body, inner_width);
+    let body_lines = render_markdown(body, inner_width);
     let mut grapheme_offset = 0usize;
     let mut rendered_line_idx = 2usize; // spacer=0, title=1, body starts at 2
     for (line_index, md_line) in body_lines.iter().enumerate() {
@@ -167,31 +183,14 @@ pub(super) fn resolve_position_in_item(
         let wrapped = wrap_card_line(md_line, inner_width);
         for sub in &wrapped {
             if rendered_line_idx == row_in_item {
-                // Column offset of the click within the body text. The body
-                // starts `BODY_COL_OFFSET` cells right of `area.x`: the frame
-                // eats 1 border + 1 padding cell (see `view_frame`) and every
-                // `card_line` prefixes a 2-cell `┃ ` rail. Subtract all four so
-                // a click lands on the grapheme actually drawn under it.
-                let local_col =
-                    (column as i32 - area.x as i32 - body_col_offset as i32).max(0) as usize;
                 let grapheme_in_sub = cells_to_grapheme_index(sub, local_col);
-                return TranscriptPosition {
-                    item: item_index,
-                    grapheme: grapheme_offset + grapheme_in_sub,
-                    width: inner_width,
-                };
+                return Some(grapheme_offset + grapheme_in_sub);
             }
             grapheme_offset += line_grapheme_count(sub);
             rendered_line_idx += 1;
         }
     }
-    // Past the end of the body — clamp to the last grapheme.
-    let total = selection_graphemes(item, inner_width);
-    TranscriptPosition {
-        item: item_index,
-        grapheme: total,
-        width: inner_width,
-    }
+    None
 }
 
 /// Plain text represented by a transcript card's rendered Markdown. This is

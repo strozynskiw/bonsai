@@ -90,55 +90,8 @@ pub(super) fn render_execution_group_summary_row(
     );
     let (summary, accent, bg) =
         execution_group_render_summary(group, options.permission_command, hidden_tools);
-    let waiting_for_permission = group
-        .tools
-        .iter()
-        .any(|activity| tool_waits_for_permission(activity, options.permission_command));
-    let is_running = group
-        .tools
-        .iter()
-        .any(|activity| matches!(activity.status, ToolStatus::Running));
-    let mut spans = if options.serenity_mode {
-        vec![Span::styled(
-            if options.execution_group_expanded {
-                "v "
-            } else {
-                "> "
-            },
-            Style::default().fg(accent).add_modifier(Modifier::BOLD),
-        )]
-    } else {
-        // Settled groups show their outcome; the spinner frames below replace
-        // this glyph only while a tool is still running.
-        let glyph = if group
-            .tools
-            .iter()
-            .any(|activity| matches!(activity.status, ToolStatus::Failed))
-        {
-            "✗ "
-        } else {
-            "✓ "
-        };
-        vec![Span::styled(
-            glyph.to_string(),
-            Style::default().fg(accent).add_modifier(Modifier::BOLD),
-        )]
-    };
-    if is_running && !options.serenity_mode {
-        let frame = if waiting_for_permission {
-            "?"
-        } else if options.tick.is_multiple_of(2) {
-            "◌"
-        } else {
-            "◉"
-        };
-        if let Some(last) = spans.last_mut() {
-            *last = Span::styled(format!("{frame} "), Style::default().fg(accent));
-        }
-    }
-
-    let mut text = Span::styled(summary, Style::default().fg(theme::palette().muted));
-    text.style = Style::default().fg(theme::palette().text);
+    let mut spans = vec![execution_group_marker(group, &options, accent)];
+    let text = Span::styled(summary, Style::default().fg(theme::palette().text));
     spans.push(text);
     if options.serenity_mode && !options.execution_group_expanded {
         for activity in &group.tools {
@@ -176,6 +129,46 @@ pub(super) fn render_execution_group_summary_row(
         ));
     }
     lines
+}
+fn execution_group_marker(
+    group: &ExecutionGroup,
+    options: &ExecutionGroupSummaryRenderOptions<'_>,
+    accent: Color,
+) -> Span<'static> {
+    let style = Style::default().fg(accent);
+    let glyph = if options.serenity_mode {
+        if options.execution_group_expanded {
+            "v "
+        } else {
+            "> "
+        }
+    } else if group
+        .tools
+        .iter()
+        .any(|activity| activity.status == ToolStatus::Running)
+    {
+        let waiting = group
+            .tools
+            .iter()
+            .any(|activity| tool_waits_for_permission(activity, options.permission_command));
+        let frame = if waiting {
+            "? "
+        } else if options.tick.is_multiple_of(2) {
+            "◌ "
+        } else {
+            "◉ "
+        };
+        return Span::styled(frame, style);
+    } else if group
+        .tools
+        .iter()
+        .any(|activity| activity.status == ToolStatus::Failed)
+    {
+        "✗ "
+    } else {
+        "✓ "
+    };
+    Span::styled(glyph, style.add_modifier(Modifier::BOLD))
 }
 
 pub(super) fn execution_group_render_summary(
@@ -373,6 +366,32 @@ pub(super) fn tool_activity_summary_spans(
 
     let head_width = spans_width(&spans);
     let arg_index = spans.len();
+    append_tool_evidence(&mut spans, activity);
+    append_tool_timing(&mut spans, activity, waiting_for_permission);
+    // The primary argument takes whatever width the fixed head and tail leave,
+    // so a long command is cut with `…` instead of wrapping the duration and
+    // result summary onto a second row.
+    let tail_width = spans_width(&spans[arg_index..]);
+    let budget = max_width
+        .saturating_sub(head_width + tail_width + 1)
+        .clamp(16, 96);
+    let mut arg_spans: Vec<Span<'static>> = Vec::new();
+    if let Some(target) = edit_target_spans(activity, budget) {
+        arg_spans.push(Span::raw(" ".to_string()));
+        arg_spans.extend(target);
+    } else if activity.name == "question" {
+        arg_spans.extend(question_summary_spans(&activity.arguments));
+    } else if let Some((key, text)) = primary_arg_value(&activity.arguments) {
+        arg_spans.push(Span::raw(" ".to_string()));
+        arg_spans.extend(primary_arg_spans(
+            &key,
+            &serde_json::Value::String(compact_text(&text, budget)),
+        ));
+    }
+    spans.splice(arg_index..arg_index, arg_spans);
+    spans
+}
+fn append_tool_evidence(spans: &mut Vec<Span<'static>>, activity: &ToolActivity) {
     // Compact reuse is model-visible work avoided, whether the retained result
     // came from a file read or an exact repository inspection.
     if activity.result.as_deref().is_some_and(|result| {
@@ -400,7 +419,12 @@ pub(super) fn tool_activity_summary_spans(
                 .add_modifier(Modifier::BOLD),
         ));
     }
-
+}
+fn append_tool_timing(
+    spans: &mut Vec<Span<'static>>,
+    activity: &ToolActivity,
+    waiting_for_permission: bool,
+) {
     let bash_summary = matches!(activity.status, ToolStatus::Running | ToolStatus::Succeeded)
         .then(|| bash_output_summary(activity))
         .flatten();
@@ -434,29 +458,6 @@ pub(super) fn tool_activity_summary_spans(
             Style::default().fg(theme::palette().todo),
         ));
     }
-
-    // The primary argument takes whatever width the fixed head and tail leave,
-    // so a long command is cut with `…` instead of wrapping the duration and
-    // result summary onto a second row.
-    let tail_width = spans_width(&spans[arg_index..]);
-    let budget = max_width
-        .saturating_sub(head_width + tail_width + 1)
-        .clamp(16, 96);
-    let mut arg_spans: Vec<Span<'static>> = Vec::new();
-    if let Some(target) = edit_target_spans(activity, budget) {
-        arg_spans.push(Span::raw(" ".to_string()));
-        arg_spans.extend(target);
-    } else if activity.name == "question" {
-        arg_spans.extend(question_summary_spans(&activity.arguments));
-    } else if let Some((key, text)) = primary_arg_value(&activity.arguments) {
-        arg_spans.push(Span::raw(" ".to_string()));
-        arg_spans.extend(primary_arg_spans(
-            &key,
-            &serde_json::Value::String(compact_text(&text, budget)),
-        ));
-    }
-    spans.splice(arg_index..arg_index, arg_spans);
-    spans
 }
 
 fn spans_width(spans: &[Span<'_>]) -> usize {

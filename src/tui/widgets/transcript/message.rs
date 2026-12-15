@@ -15,74 +15,27 @@ pub(super) fn render_transcript_item(
         return render_linear_transcript_item(item, width, options);
     }
 
+    let palette = theme::palette();
+    let card = |title: &str, text: &str, accent: Color, bg: Color| {
+        standard_card(title, text, accent, bg, width, options)
+    };
+    let user = |title: &str, text: &str| card(title, text, palette.user, palette.user_block);
     match item {
-        TranscriptItem::FollowUpMessage(message) => render_block(
+        TranscriptItem::FollowUpMessage(message) => user(
             &format!("❯ you · {}", message.state.label()),
             &crate::protocol::image_message_text(&message.text, &message.images),
-            BlockStyle {
-                accent: theme::palette().user,
-                body_style: theme::block(theme::palette().user, theme::palette().user_block),
-                block_bg: theme::palette().user_block,
-            },
-            width,
-            options.selected,
-            options.focused,
         ),
-        TranscriptItem::UserImageMessage { text, images } => render_block(
-            "❯ you",
-            &crate::protocol::image_message_text(text, images),
-            BlockStyle {
-                accent: theme::palette().user,
-                body_style: theme::block(theme::palette().user, theme::palette().user_block),
-                block_bg: theme::palette().user_block,
-            },
-            width,
-            options.selected,
-            options.focused,
-        ),
+        TranscriptItem::UserImageMessage { text, images } => {
+            user("❯ you", &crate::protocol::image_message_text(text, images))
+        }
         TranscriptItem::UserMessage { text } | TranscriptItem::ReviewMessage { text, .. } => {
-            render_block(
-                "❯ you",
-                text,
-                BlockStyle {
-                    accent: theme::palette().user,
-                    body_style: theme::block(theme::palette().user, theme::palette().user_block),
-                    block_bg: theme::palette().user_block,
-                },
-                width,
-                options.selected,
-                options.focused,
-            )
+            user("❯ you", text)
         }
         TranscriptItem::QueuedUserMessage { text, delivery, .. } => {
             render_queued_user_message(text, *delivery, width, options.selected, options.focused)
         }
-        TranscriptItem::AssistantMessage { text } => render_block(
-            "● bonsai",
-            text,
-            BlockStyle {
-                accent: theme::palette().assistant,
-                body_style: theme::block(theme::palette().text, theme::palette().assistant_block),
-                block_bg: theme::palette().assistant_block,
-            },
-            width,
-            options.selected,
-            options.focused,
-        ),
-        TranscriptItem::ReasoningSummary { text } => {
-            if options.serenity_mode {
-                render_serenity_reasoning_summary(text, width, options)
-            } else {
-                // OpenAI (gpt-5.x) reasoning summaries come as `**Heading**`
-                // sections separated by empty `<!-- -->` HTML-comment
-                // placeholders where the detailed reasoning is withheld.
-                // Rendered through markdown verbatim those show up as literal
-                // `<!-- -->` lines, so strip them and keep just the clean
-                // section titles.
-                let cleaned = strip_html_comments(text);
-                render_reasoning_preview(&cleaned, width, options.selected, options.focused)
-            }
-        }
+        TranscriptItem::AssistantMessage { text } => assistant_card(text, width, options),
+        TranscriptItem::ReasoningSummary { text } => reasoning_summary_card(text, width, options),
         TranscriptItem::ToolActivity(activity) => render_tool_activity(
             activity,
             width,
@@ -93,142 +46,136 @@ pub(super) fn render_transcript_item(
         ),
         TranscriptItem::ExecutionGroup(group) => render_execution_group(group, width, options),
         TranscriptItem::CommandOutput { kind, text } => {
-            let (title, color, bg) = match kind {
-                CommandOutputKind::Status => (
-                    "· status",
-                    theme::palette().muted,
-                    theme::palette().assistant_block,
-                ),
-                CommandOutputKind::CompactionStatus => (
-                    "· context compacted",
-                    theme::palette().muted,
-                    theme::palette().assistant_block,
-                ),
-                CommandOutputKind::Error => (
-                    "✗ command error",
-                    theme::palette().error,
-                    theme::palette().error_block,
-                ),
-            };
-            render_block(
-                title,
-                text,
-                BlockStyle {
-                    accent: color,
-                    body_style: theme::block(color, bg),
-                    block_bg: bg,
-                },
-                width,
-                options.selected,
-                options.focused,
-            )
+            let (title, accent, bg) = command_card_style(kind);
+            card(title, text, accent, bg)
         }
         TranscriptItem::CompletionReport(report) => {
-            let (title, color, bg) = match report.status {
-                crate::completion_report::CompletionStatus::Completed => (
-                    "✓ completion",
-                    theme::palette().success,
-                    theme::palette().assistant_block,
-                ),
-                crate::completion_report::CompletionStatus::Failed => (
-                    "✗ completion",
-                    theme::palette().error,
-                    theme::palette().error_block,
-                ),
-                crate::completion_report::CompletionStatus::Unverified => (
-                    "! completion unverified",
-                    theme::palette().progress,
-                    theme::palette().assistant_block,
-                ),
-                crate::completion_report::CompletionStatus::Blocked => (
-                    "! completion blocked",
-                    theme::palette().progress,
-                    theme::palette().assistant_block,
-                ),
-                crate::completion_report::CompletionStatus::Interrupted
-                | crate::completion_report::CompletionStatus::BudgetExhausted => (
-                    "! completion",
-                    theme::palette().progress,
-                    theme::palette().assistant_block,
-                ),
-            };
-            render_block(
-                title,
-                &report.render_compact(),
-                BlockStyle {
-                    accent: color,
-                    body_style: theme::block(color, bg),
-                    block_bg: bg,
-                },
-                width,
-                options.selected,
-                options.focused,
-            )
+            let (title, accent, bg) = completion_card_style(report.status);
+            card(title, &report.render_compact(), accent, bg)
         }
-        TranscriptItem::Error { error } => render_block(
+        TranscriptItem::Error { error } => card(
             &format!("✗ {}", error.title),
             &error.detail,
-            BlockStyle {
-                accent: theme::palette().error,
-                body_style: theme::block(theme::palette().error, theme::palette().error_block),
-                block_bg: theme::palette().error_block,
-            },
-            width,
-            options.selected,
-            options.focused,
+            palette.error,
+            palette.error_block,
         ),
-        TranscriptItem::Edit { text } => render_block(
-            "± edit",
-            text,
-            BlockStyle {
-                accent: theme::palette().edit,
-                body_style: theme::block(theme::palette().edit, theme::palette().edit_block),
-                block_bg: theme::palette().edit_block,
-            },
-            width,
-            options.selected,
-            options.focused,
-        ),
-        TranscriptItem::TodoUpdate { text } => render_block(
-            "≡ todo",
-            text,
-            BlockStyle {
-                accent: theme::palette().todo,
-                body_style: theme::block(theme::palette().todo, theme::palette().todo_block),
-                block_bg: theme::palette().todo_block,
-            },
-            width,
-            options.selected,
-            options.focused,
-        ),
-        TranscriptItem::WorkLog { text } => render_block(
-            "· note",
-            text,
-            BlockStyle {
-                accent: theme::palette().muted,
-                body_style: theme::block(theme::palette().muted, theme::palette().assistant_block),
-                block_bg: theme::palette().assistant_block,
-            },
-            width,
-            options.selected,
-            options.focused,
-        ),
+        TranscriptItem::Edit { text } => card("± edit", text, palette.edit, palette.edit_block),
+        TranscriptItem::TodoUpdate { text } => {
+            card("≡ todo", text, palette.todo, palette.todo_block)
+        }
+        TranscriptItem::WorkLog { text } => {
+            card("· note", text, palette.muted, palette.assistant_block)
+        }
         TranscriptItem::PeerMessage {
             session_id,
             outgoing,
             text,
             ..
-        } => render_block(
+        } => card(
             &peer_message_title(*session_id, *outgoing),
             text,
-            BlockStyle {
-                accent: theme::palette().peer,
-                body_style: theme::block(theme::palette().peer, theme::palette().peer_block),
-                block_bg: theme::palette().peer_block,
-            },
-            width,
-            options.selected,
-            options.focused,
+            palette.peer,
+            palette.peer_block,
+        ),
+    }
+}
+fn command_card_style(kind: &CommandOutputKind) -> (&'static str, Color, Color) {
+    let p = theme::palette();
+    match kind {
+        CommandOutputKind::Status => ("· status", p.muted, p.assistant_block),
+        CommandOutputKind::CompactionStatus => ("· context compacted", p.muted, p.assistant_block),
+        CommandOutputKind::Error => ("✗ command error", p.error, p.error_block),
+    }
+}
+
+fn standard_card(
+    title: &str,
+    text: &str,
+    accent: Color,
+    bg: Color,
+    width: usize,
+    options: TranscriptRenderOptions<'_>,
+) -> Vec<Line<'static>> {
+    render_block(
+        title,
+        text,
+        BlockStyle {
+            accent,
+            body_style: theme::block(accent, bg),
+            block_bg: bg,
+        },
+        width,
+        options.selected,
+        options.focused,
+    )
+}
+fn assistant_card(
+    text: &str,
+    width: usize,
+    options: TranscriptRenderOptions<'_>,
+) -> Vec<Line<'static>> {
+    render_block(
+        "● bonsai",
+        text,
+        BlockStyle {
+            accent: theme::palette().assistant,
+            body_style: theme::block(theme::palette().text, theme::palette().assistant_block),
+            block_bg: theme::palette().assistant_block,
+        },
+        width,
+        options.selected,
+        options.focused,
+    )
+}
+
+fn reasoning_summary_card(
+    text: &str,
+    width: usize,
+    options: TranscriptRenderOptions<'_>,
+) -> Vec<Line<'static>> {
+    if options.serenity_mode {
+        render_serenity_reasoning_summary(text, width, options)
+    } else {
+        // OpenAI (gpt-5.x) reasoning summaries come as `**Heading**`
+        // sections separated by empty `<!-- -->` HTML-comment
+        // placeholders where the detailed reasoning is withheld.
+        // Rendered through markdown verbatim those show up as literal
+        // `<!-- -->` lines, so strip them and keep just the clean
+        // section titles.
+        let cleaned = strip_html_comments(text);
+        render_reasoning_preview(&cleaned, width, options.selected, options.focused)
+    }
+}
+
+fn completion_card_style(
+    status: crate::completion_report::CompletionStatus,
+) -> (&'static str, Color, Color) {
+    match status {
+        crate::completion_report::CompletionStatus::Completed => (
+            "✓ completion",
+            theme::palette().success,
+            theme::palette().assistant_block,
+        ),
+        crate::completion_report::CompletionStatus::Failed => (
+            "✗ completion",
+            theme::palette().error,
+            theme::palette().error_block,
+        ),
+        crate::completion_report::CompletionStatus::Unverified => (
+            "! completion unverified",
+            theme::palette().progress,
+            theme::palette().assistant_block,
+        ),
+        crate::completion_report::CompletionStatus::Blocked => (
+            "! completion blocked",
+            theme::palette().progress,
+            theme::palette().assistant_block,
+        ),
+        crate::completion_report::CompletionStatus::Interrupted
+        | crate::completion_report::CompletionStatus::BudgetExhausted => (
+            "! completion",
+            theme::palette().progress,
+            theme::palette().assistant_block,
         ),
     }
 }
@@ -388,18 +335,7 @@ fn render_linear_transcript_item(
             linear_block(label, text, width, options)
         }
         TranscriptItem::CompletionReport(report) => {
-            let label = match report.status {
-                crate::completion_report::CompletionStatus::Completed => "Completion: completed",
-                crate::completion_report::CompletionStatus::Unverified => "Completion: unverified",
-                crate::completion_report::CompletionStatus::Blocked => "Completion: blocked",
-                crate::completion_report::CompletionStatus::Failed => "Completion: failed",
-                crate::completion_report::CompletionStatus::Interrupted => {
-                    "Completion: interrupted"
-                }
-                crate::completion_report::CompletionStatus::BudgetExhausted => {
-                    "Completion: budget exhausted"
-                }
-            };
+            let label = linear_completion_label(report.status);
             linear_block(label, &report.render_compact(), width, options)
         }
         TranscriptItem::Error { error } => linear_block(
@@ -423,6 +359,18 @@ fn render_linear_transcript_item(
                 format!("Message from agent {session_id}")
             };
             linear_block(&label, text, width, options)
+        }
+    }
+}
+fn linear_completion_label(status: crate::completion_report::CompletionStatus) -> &'static str {
+    match status {
+        crate::completion_report::CompletionStatus::Completed => "Completion: completed",
+        crate::completion_report::CompletionStatus::Unverified => "Completion: unverified",
+        crate::completion_report::CompletionStatus::Blocked => "Completion: blocked",
+        crate::completion_report::CompletionStatus::Failed => "Completion: failed",
+        crate::completion_report::CompletionStatus::Interrupted => "Completion: interrupted",
+        crate::completion_report::CompletionStatus::BudgetExhausted => {
+            "Completion: budget exhausted"
         }
     }
 }

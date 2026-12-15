@@ -9,342 +9,305 @@ pub(super) fn render_markdown_with_depth(
     width: usize,
     depth: usize,
 ) -> Vec<Line<'static>> {
-    let mut blocks: Vec<Block> = Vec::new();
-    let mut current = Block::Paragraph(Vec::new());
-    let mut in_code_block = false;
-    let mut code_lang = String::new();
-    let mut code_lines: Vec<String> = Vec::new();
-    let mut quote_depth: usize = 0;
-    let mut list_stack: Vec<Option<u64>> = Vec::new();
-    let mut pending_item_marker: Option<String> = None;
-    let mut text_style = md(theme::palette().text);
-    let mut style_stack: Vec<Style> = Vec::new();
-    let mut link_url: Option<String> = None;
-    let mut table: Option<MarkdownTable> = None;
+    let mut document = MarkdownDocument::new(depth);
+    for event in Parser::new_ext(body, Options::all()) {
+        document.consume(event);
+    }
+    document.flush_paragraph();
+    render_blocks(document.blocks, width, depth)
+}
 
-    let push_paragraph = |blocks: &mut Vec<Block>, current: &mut Block| {
-        if let Block::Paragraph(spans) = current
-            && !spans.is_empty()
-        {
-            blocks.push(Block::Paragraph(std::mem::take(spans)));
+#[derive(Default)]
+struct MarkdownDocument {
+    depth: usize,
+    blocks: Vec<Block>,
+    spans: Vec<Span<'static>>,
+    code: Option<CodeBuffer>,
+    quote_depth: usize,
+    lists: Vec<Option<u64>>,
+    marker: Option<String>,
+    style: Style,
+    styles: Vec<Style>,
+    link: Option<String>,
+    table: Option<MarkdownTable>,
+}
+
+struct CodeBuffer {
+    lang: String,
+    lines: Vec<String>,
+}
+
+impl MarkdownDocument {
+    fn new(depth: usize) -> Self {
+        Self {
+            depth,
+            style: md(theme::palette().text),
+            ..Self::default()
         }
-    };
+    }
 
-    let options = Options::all();
-    let parser = Parser::new_ext(body, options);
-    for event in parser {
+    fn flush_paragraph(&mut self) {
+        if !self.spans.is_empty() {
+            self.blocks
+                .push(Block::Paragraph(std::mem::take(&mut self.spans)));
+        }
+    }
+
+    fn styled(&mut self, text: impl Into<String>, style: Style) {
+        push_block_prefix(&mut self.spans, self.quote_depth, &mut self.marker);
+        self.spans.push(Span::styled(text.into(), style));
+    }
+
+    fn consume(&mut self, event: Event<'_>) {
         match event {
-            Event::Start(Tag::Paragraph) => {}
-            Event::End(TagEnd::Paragraph) => {
-                push_paragraph(&mut blocks, &mut current);
-            }
-            Event::Start(Tag::Heading { level, .. }) => {
-                push_paragraph(&mut blocks, &mut current);
-                style_stack.push(text_style);
-                text_style = match level {
-                    HeadingLevel::H1 => md_bold(theme::palette().border_active),
-                    HeadingLevel::H2 => md_bold(theme::palette().user),
-                    _ => md_bold(theme::palette().progress),
-                };
-            }
-            Event::End(TagEnd::Heading(_)) => {
-                let next = style_stack
-                    .pop()
-                    .unwrap_or_else(|| md(theme::palette().text));
-                if let Block::Paragraph(spans) = &mut current
-                    && !spans.is_empty()
-                {
-                    let spans = std::mem::take(spans);
-                    blocks.push(Block::Heading(text_style, spans));
-                }
-                text_style = next;
-            }
-            Event::Start(Tag::BlockQuote(_)) => {
-                push_paragraph(&mut blocks, &mut current);
-                quote_depth += 1;
-            }
-            Event::End(TagEnd::BlockQuote(_)) => {
-                push_paragraph(&mut blocks, &mut current);
-                quote_depth = quote_depth.saturating_sub(1);
-            }
-            Event::Start(Tag::List(start)) => {
-                push_paragraph(&mut blocks, &mut current);
-                list_stack.push(start);
-            }
-            Event::End(TagEnd::List(_)) => {
-                push_paragraph(&mut blocks, &mut current);
-                list_stack.pop();
-                pending_item_marker = None;
-            }
-            Event::Start(Tag::Item) => {
-                push_paragraph(&mut blocks, &mut current);
-                pending_item_marker = Some(match list_stack.last().copied().flatten() {
-                    Some(next) => format!("{:>2}. ", next),
-                    None => "•   ".to_string(),
-                });
-            }
-            Event::End(TagEnd::Item) => {
-                push_paragraph(&mut blocks, &mut current);
-                if let Some(Some(next)) = list_stack.last_mut() {
-                    *next += 1;
-                }
-                pending_item_marker = None;
-            }
-            Event::Start(Tag::CodeBlock(kind)) => {
-                push_paragraph(&mut blocks, &mut current);
-                in_code_block = true;
-                code_lang = match kind {
-                    CodeBlockKind::Fenced(lang) => lang.to_string(),
-                    CodeBlockKind::Indented => String::new(),
-                };
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                let code = code_lines.join("\n");
-                if is_markdown_language(&code_lang) && depth < 2 {
-                    let body = strip_outer_fences(&code);
-                    blocks.push(Block::NestedMarkdown(body));
-                } else if let Some(markdown) = nested_markdown_fence_body(&code)
-                    && depth < 2
-                {
-                    blocks.push(Block::NestedMarkdown(markdown));
-                } else if !code_lines.iter().all(|line| line.is_empty()) {
-                    blocks.push(Block::CodeBlock {
-                        lang: code_lang.clone(),
-                        body: code_lines.clone(),
-                    });
-                }
-                in_code_block = false;
-                code_lang.clear();
-                code_lines.clear();
-            }
-            Event::Start(Tag::Table(_)) => {
-                push_paragraph(&mut blocks, &mut current);
-                table = Some(MarkdownTable::default());
-            }
-            Event::End(TagEnd::Table) => {
-                if let Some(table) = table.take() {
-                    blocks.push(Block::Table(table));
-                }
-            }
-            Event::Start(Tag::TableHead) => {
-                if let Some(table) = table.as_mut() {
-                    table.in_header = true;
-                }
-            }
-            Event::End(TagEnd::TableHead) => {
-                if let Some(table) = table.as_mut() {
-                    table.finish_header();
-                    table.in_header = false;
-                }
-            }
-            Event::Start(Tag::TableRow) => {
-                if let Some(table) = table.as_mut() {
-                    table.start_row();
-                }
-            }
-            Event::End(TagEnd::TableRow) => {
-                if let Some(table) = table.as_mut() {
-                    table.finish_row();
-                }
-            }
-            Event::Start(Tag::TableCell) => {
-                if let Some(table) = table.as_mut() {
-                    table.start_cell();
-                }
-            }
-            Event::End(TagEnd::TableCell) => {
-                if let Some(table) = table.as_mut() {
-                    table.finish_cell();
-                }
-            }
+            Event::Start(tag) => self.start(tag),
+            Event::End(tag) => self.end(tag),
             Event::Text(text) => {
-                if in_code_block {
-                    code_lines.extend(
+                if let Some(code) = &mut self.code {
+                    code.lines.extend(
                         text.lines()
                             .map(|line| line.trim_end_matches('\r').to_string()),
                     );
-                } else if let Some(table) = table.as_mut() {
+                } else if let Some(table) = &mut self.table {
                     table.push_text(&text);
-                } else if let Block::Paragraph(spans) = &mut current {
-                    push_block_prefix(spans, quote_depth, &mut pending_item_marker);
-                    spans.push(Span::styled(text.to_string(), text_style));
+                } else {
+                    self.styled(text.to_string(), self.style);
                 }
             }
             Event::Code(code) => {
-                if let Some(table) = table.as_mut() {
+                if let Some(table) = &mut self.table {
                     table.push_text(&code);
-                } else if let Block::Paragraph(spans) = &mut current {
-                    push_block_prefix(spans, quote_depth, &mut pending_item_marker);
-                    spans.push(Span::styled(
-                        code.to_string(),
-                        md_bold(theme::palette().command),
-                    ));
+                } else {
+                    self.styled(code.to_string(), md_bold(theme::palette().command));
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
-                if let Some(table) = table.as_mut() {
+                if let Some(table) = &mut self.table {
                     table.push_text(" ");
-                } else if let Block::Paragraph(spans) = &mut current {
-                    spans.push(Span::raw(" "));
+                } else {
+                    self.spans.push(Span::raw(" "));
                 }
             }
             Event::Rule => {
-                push_paragraph(&mut blocks, &mut current);
-                blocks.push(Block::Rule);
-            }
-            Event::Start(Tag::Emphasis) => {
-                style_stack.push(text_style);
-                text_style = text_style.add_modifier(Modifier::ITALIC);
-            }
-            Event::End(TagEnd::Emphasis) => {
-                text_style = style_stack
-                    .pop()
-                    .unwrap_or_else(|| md(theme::palette().text));
-            }
-            Event::Start(Tag::Strong) => {
-                style_stack.push(text_style);
-                text_style = text_style.add_modifier(Modifier::BOLD);
-            }
-            Event::End(TagEnd::Strong) => {
-                text_style = style_stack
-                    .pop()
-                    .unwrap_or_else(|| md(theme::palette().text));
-            }
-            Event::Start(Tag::Link { dest_url, .. }) => {
-                style_stack.push(text_style);
-                text_style = md(theme::palette().user).add_modifier(Modifier::UNDERLINED);
-                link_url = Some(dest_url.to_string());
-            }
-            Event::End(TagEnd::Link) => {
-                text_style = style_stack
-                    .pop()
-                    .unwrap_or_else(|| md(theme::palette().text));
-                if let (Some(url), Block::Paragraph(spans)) = (link_url.take(), &mut current) {
-                    spans.push(Span::styled(
-                        format!(" ({url})"),
-                        md(theme::palette().muted),
-                    ));
-                }
+                self.flush_paragraph();
+                self.blocks.push(Block::Rule);
             }
             Event::Html(html) | Event::InlineHtml(html) => {
-                if let Block::Paragraph(spans) = &mut current {
-                    spans.push(Span::styled(html.to_string(), text_style));
-                }
+                self.spans.push(Span::styled(html.to_string(), self.style));
             }
-            Event::TaskListMarker(checked) => {
-                if let Block::Paragraph(spans) = &mut current {
-                    push_block_prefix(spans, quote_depth, &mut pending_item_marker);
-                    spans.push(Span::styled(
-                        if checked { "[x] " } else { "[ ] " },
-                        md(theme::palette().muted),
-                    ));
-                }
-            }
-            Event::FootnoteReference(_) => {}
+            Event::TaskListMarker(checked) => self.styled(
+                if checked { "[x] " } else { "[ ] " },
+                md(theme::palette().muted),
+            ),
             Event::InlineMath(math) | Event::DisplayMath(math) => {
-                if let Block::Paragraph(spans) = &mut current {
-                    push_block_prefix(spans, quote_depth, &mut pending_item_marker);
-                    spans.push(Span::styled(
-                        math.to_string(),
-                        md_bold(theme::palette().muted),
-                    ));
-                }
+                self.styled(math.to_string(), md_bold(theme::palette().muted));
             }
             _ => {}
         }
     }
 
-    push_paragraph(&mut blocks, &mut current);
-
-    if blocks.is_empty() {
-        return vec![Line::from(vec![Span::styled(
-            "(empty)",
-            md(theme::palette().dim),
-        )])];
+    fn push_style(&mut self, style: Style) {
+        self.styles.push(std::mem::replace(&mut self.style, style));
     }
 
-    // Render each block into its own group of lines, then join the groups
-    // with a single blank separator line. A wrapped list item / paragraph is
-    // one group, so its continuation rows stay together while distinct items,
-    // paragraphs, headings, and code blocks each get breathing room. This is
-    // what turns a packed wall of bullets into a readable list.
-    let mut lines = Vec::new();
-    let mut first_group = true;
-    // Consecutive list items read as one list: no blank separator between them.
-    let mut previous_was_item = false;
-    let mut push_group =
-        |lines: &mut Vec<Line<'static>>, group: Vec<Line<'static>>, is_item: bool| {
-            if group.is_empty() {
-                return;
+    fn pop_style(&mut self) {
+        self.style = self
+            .styles
+            .pop()
+            .unwrap_or_else(|| md(theme::palette().text));
+    }
+
+    fn start(&mut self, tag: Tag<'_>) {
+        match tag {
+            Tag::Heading { level, .. } => {
+                self.flush_paragraph();
+                self.push_style(match level {
+                    HeadingLevel::H1 => md_bold(theme::palette().border_active),
+                    HeadingLevel::H2 => md_bold(theme::palette().user),
+                    _ => md_bold(theme::palette().progress),
+                });
             }
-            if !first_group && !(is_item && previous_was_item) {
-                lines.push(Line::from(""));
+            Tag::BlockQuote(_) => {
+                self.flush_paragraph();
+                self.quote_depth += 1;
             }
-            first_group = false;
-            previous_was_item = is_item;
-            lines.extend(group);
-        };
-    for block in blocks {
-        match block {
-            Block::Paragraph(spans) => {
-                if !spans.is_empty() {
-                    let is_item = starts_with_list_marker(&spans);
-                    push_group(&mut lines, vec![Line::from(spans)], is_item);
+            Tag::List(start) => {
+                self.flush_paragraph();
+                self.lists.push(start);
+            }
+            Tag::Item => {
+                self.flush_paragraph();
+                self.marker = Some(match self.lists.last().copied().flatten() {
+                    Some(next) => format!("{next:>2}. "),
+                    None => "•   ".to_string(),
+                });
+            }
+            Tag::CodeBlock(kind) => {
+                self.flush_paragraph();
+                let lang = match kind {
+                    CodeBlockKind::Fenced(lang) => lang.to_string(),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                self.code = Some(CodeBuffer {
+                    lang,
+                    lines: Vec::new(),
+                });
+            }
+            Tag::Table(_) => {
+                self.flush_paragraph();
+                self.table = Some(MarkdownTable::default());
+            }
+            Tag::Emphasis => self.push_style(self.style.add_modifier(Modifier::ITALIC)),
+            Tag::Strong => self.push_style(self.style.add_modifier(Modifier::BOLD)),
+            Tag::Link { dest_url, .. } => {
+                self.push_style(md(theme::palette().user).add_modifier(Modifier::UNDERLINED));
+                self.link = Some(dest_url.to_string());
+            }
+            other => {
+                if let Some(table) = &mut self.table {
+                    match other {
+                        Tag::TableHead => table.in_header = true,
+                        Tag::TableRow => table.start_row(),
+                        Tag::TableCell => table.start_cell(),
+                        _ => {}
+                    }
                 }
-            }
-            Block::Heading(style, spans) => {
-                let mut heading_spans = Vec::with_capacity(spans.len() + 1);
-                heading_spans.push(Span::styled("▎ ", style));
-                for span in spans {
-                    let mut next = span.clone();
-                    next.style = style.patch(span.style).add_modifier(Modifier::BOLD);
-                    heading_spans.push(next);
-                }
-                push_group(&mut lines, vec![Line::from(heading_spans)], false);
-            }
-            Block::Rule => push_group(
-                &mut lines,
-                vec![Line::from(vec![Span::styled(
-                    "─".repeat(width.min(64)),
-                    md(theme::palette().dim),
-                )])],
-                false,
-            ),
-            Block::CodeBlock { lang, body } => {
-                push_group(&mut lines, render_code_block(&lang, &body, width), false);
-            }
-            Block::NestedMarkdown(md) => {
-                push_group(
-                    &mut lines,
-                    render_markdown_with_depth(&md, width, depth + 1),
-                    false,
-                );
-            }
-            Block::Table(table) => {
-                push_group(&mut lines, render_table(&table, width), false);
             }
         }
     }
 
-    while lines.first().is_some_and(|line| {
-        line.spans.is_empty() || line.spans.iter().all(|s| s.content.is_empty())
-    }) {
-        lines.remove(0);
+    fn end(&mut self, tag: TagEnd) {
+        match tag {
+            TagEnd::Paragraph => self.flush_paragraph(),
+            TagEnd::Heading(_) => {
+                if !self.spans.is_empty() {
+                    self.blocks
+                        .push(Block::Heading(self.style, std::mem::take(&mut self.spans)));
+                }
+                self.pop_style();
+            }
+            TagEnd::BlockQuote(_) => {
+                self.flush_paragraph();
+                self.quote_depth = self.quote_depth.saturating_sub(1);
+            }
+            TagEnd::List(_) => {
+                self.flush_paragraph();
+                self.lists.pop();
+                self.marker = None;
+            }
+            TagEnd::Item => {
+                self.flush_paragraph();
+                if let Some(Some(next)) = self.lists.last_mut() {
+                    *next += 1;
+                }
+                self.marker = None;
+            }
+            TagEnd::CodeBlock => self.finish_code(),
+            TagEnd::Table => {
+                if let Some(table) = self.table.take() {
+                    self.blocks.push(Block::Table(table));
+                }
+            }
+            TagEnd::Emphasis | TagEnd::Strong => self.pop_style(),
+            TagEnd::Link => {
+                self.pop_style();
+                if let Some(url) = self.link.take() {
+                    self.spans.push(Span::styled(
+                        format!(" ({url})"),
+                        md(theme::palette().muted),
+                    ));
+                }
+            }
+            other => {
+                if let Some(table) = &mut self.table {
+                    match other {
+                        TagEnd::TableHead => {
+                            table.finish_header();
+                            table.in_header = false;
+                        }
+                        TagEnd::TableRow => table.finish_row(),
+                        TagEnd::TableCell => table.finish_cell(),
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
-    while lines.last().is_some_and(|line| {
-        line.spans.is_empty() || line.spans.iter().all(|s| s.content.is_empty())
-    }) {
+
+    fn finish_code(&mut self) {
+        let Some(CodeBuffer { lang, lines }) = self.code.take() else {
+            return;
+        };
+        if self.depth < 2 {
+            let code = lines.join("\n");
+            let nested = if is_markdown_language(&lang) {
+                Some(strip_outer_fences(&code))
+            } else {
+                nested_markdown_fence_body(&code)
+            };
+            if let Some(markdown) = nested {
+                self.blocks.push(Block::NestedMarkdown(markdown));
+                return;
+            }
+        }
+        if lines.iter().any(|line| !line.is_empty()) {
+            self.blocks.push(Block::CodeBlock { lang, body: lines });
+        }
+    }
+}
+
+fn render_blocks(blocks: Vec<Block>, width: usize, depth: usize) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let mut previous_was_item = false;
+    for block in blocks {
+        let is_item = matches!(&block, Block::Paragraph(spans) if starts_with_list_marker(spans));
+        let group = render_block(block, width, depth);
+        if group.is_empty() {
+            continue;
+        }
+        // Continuations stay with their paragraph. Only adjacent list items
+        // share a group without an intervening blank line.
+        if !(lines.is_empty() || is_item && previous_was_item) {
+            lines.push(Line::from(""));
+        }
+        previous_was_item = is_item;
+        lines.extend(group);
+    }
+    let empty = |line: &Line<'static>| line.spans.iter().all(|s| s.content.is_empty());
+    let leading = lines.iter().take_while(|line| empty(line)).count();
+    lines.drain(..leading);
+    while lines.last().is_some_and(empty) {
         lines.pop();
     }
-
     if lines.is_empty() {
-        lines.push(Line::from(vec![Span::styled(
+        lines.push(Line::from(Span::styled(
             "(empty)",
             md(theme::palette().dim),
-        )]));
+        )));
     }
-
     lines
+}
+
+fn render_block(block: Block, width: usize, depth: usize) -> Vec<Line<'static>> {
+    match block {
+        Block::Paragraph(spans) => vec![Line::from(spans)],
+        Block::Heading(style, spans) => {
+            let mut heading = Vec::with_capacity(spans.len() + 1);
+            heading.push(Span::styled("▎ ", style));
+            for mut span in spans {
+                span.style = style.patch(span.style).add_modifier(Modifier::BOLD);
+                heading.push(span);
+            }
+            vec![Line::from(heading)]
+        }
+        Block::Rule => vec![Line::from(Span::styled(
+            "─".repeat(width.min(64)),
+            md(theme::palette().dim),
+        ))],
+        Block::CodeBlock { lang, body } => render_code_block(&lang, &body, width),
+        Block::NestedMarkdown(md) => render_markdown_with_depth(&md, width, depth + 1),
+        Block::Table(table) => render_table(&table, width),
+    }
 }
 
 #[expect(
