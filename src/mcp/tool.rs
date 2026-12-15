@@ -121,27 +121,8 @@ impl McpTool {
         args: serde_json::Value,
         context: Option<&crate::tool::ToolExecutionContext>,
     ) -> Result<ToolOutput> {
-        if !self.handle.extensions.is_enabled(&self.handle.extension_id) {
-            anyhow::bail!(
-                "MCP server '{}' is disabled; re-enable it with /mcp enable {}",
-                self.server,
-                self.server
-            );
-        }
         let browser_tool = self.remote_name.starts_with("browser_");
-        if browser_tool
-            && self.remote_name != "browser_install"
-            && self
-                .handle
-                .missing_browser
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_some()
-        {
-            anyhow::bail!(
-                "Browser tool unavailable until the browser is installed and this MCP server is reloaded."
-            );
-        }
+        self.ensure_available(browser_tool)?;
         self.gate
             .authorize(
                 &self.display_id,
@@ -197,6 +178,30 @@ impl McpTool {
             &rendered,
             status,
         ))
+    }
+    fn ensure_available(&self, browser_tool: bool) -> Result<()> {
+        if !self.handle.extensions.is_enabled(&self.handle.extension_id) {
+            anyhow::bail!(
+                "MCP server '{}' is disabled; re-enable it with /mcp enable {}",
+                self.server,
+                self.server
+            );
+        }
+
+        if browser_tool
+            && self.remote_name != "browser_install"
+            && self
+                .handle
+                .missing_browser
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some()
+        {
+            anyhow::bail!(
+                "Browser tool unavailable until the browser is installed and this MCP server is reloaded."
+            );
+        }
+        Ok(())
     }
 }
 

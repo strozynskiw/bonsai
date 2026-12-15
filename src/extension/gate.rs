@@ -139,11 +139,6 @@ impl ExtensionGate {
         args_preview: &str,
         authorization: PendingAuthorization<'_>,
     ) -> anyhow::Result<()> {
-        let PendingAuthorization {
-            plan,
-            permission,
-            level,
-        } = authorization;
         let id = display_id.to_string();
         let server = server.to_string();
         let capability_list = capability_labels(&capabilities.capabilities);
@@ -155,75 +150,79 @@ impl ExtensionGate {
             capabilities: capability_list,
             args_preview: preview,
         };
-        match self.interaction.request(build).await {
+        let response = self.interaction.request(build).await;
+        self.resolve_permission(display_id, grant_key, authorization, response)
+            .await
+    }
+    async fn resolve_permission(
+        &self,
+        display_id: &str,
+        grant_key: &str,
+        authorization: PendingAuthorization<'_>,
+        response: Result<InteractionOutcome, InteractionStatus>,
+    ) -> anyhow::Result<()> {
+        let PendingAuthorization {
+            plan,
+            permission,
+            level,
+        } = authorization;
+        let (reason, result) = match response {
             Ok(InteractionOutcome::Permission(PermissionDecision::AllowOnce)) => {
-                self.authorization_ledger
-                    .record(plan, permission, level, "allow", "user allowed once")
-                    .await;
-                Ok(())
+                ("user allowed once", Ok(()))
             }
             Ok(InteractionOutcome::Permission(PermissionDecision::AllowMatching)) => {
                 self.permissions.allow_for_session(grant_key);
-                self.authorization_ledger
-                    .record(plan, permission, level, "allow", "user allowed for session")
-                    .await;
-                Ok(())
+                ("user allowed for session", Ok(()))
             }
             Ok(InteractionOutcome::Permission(PermissionDecision::AllowForProject)) => {
                 if let Err(err) = self.permissions.allow_for_project(grant_key).await {
                     tracing::warn!(display_id, %err, "failed to persist project mcp rule");
                 }
-                self.authorization_ledger
-                    .record(plan, permission, level, "allow", "user allowed for project")
-                    .await;
-                Ok(())
+                ("user allowed for project", Ok(()))
             }
             Ok(InteractionOutcome::Permission(PermissionDecision::DenyForProject)) => {
                 if let Err(err) = self.permissions.deny_for_project(grant_key).await {
                     tracing::warn!(display_id, %err, "failed to persist project mcp deny rule");
                 }
-                self.authorization_ledger
-                    .record(plan, permission, level, "deny", "user denied for project")
-                    .await;
-                anyhow::bail!("Permission denied by user for '{display_id}'.")
+                (
+                    "user denied for project",
+                    Err(anyhow::anyhow!(
+                        "Permission denied by user for '{display_id}'."
+                    )),
+                )
             }
-            Ok(InteractionOutcome::Permission(PermissionDecision::Deny)) => {
-                self.authorization_ledger
-                    .record(plan, permission, level, "deny", "user denied")
-                    .await;
-                anyhow::bail!("Permission denied by user for '{display_id}'.")
-            }
-            Err(InteractionStatus::Noninteractive) => {
-                self.authorization_ledger
-                    .record(plan, permission, level, "deny", "prompt unavailable")
-                    .await;
-                anyhow::bail!(
+            Ok(InteractionOutcome::Permission(PermissionDecision::Deny)) => (
+                "user denied",
+                Err(anyhow::anyhow!(
+                    "Permission denied by user for '{display_id}'."
+                )),
+            ),
+            Err(InteractionStatus::Noninteractive) => (
+                "prompt unavailable",
+                Err(anyhow::anyhow!(
                     "Extension tool '{display_id}' is not allowed and prompting is unavailable in \
                      noninteractive mode. Approve it in the TUI (allow for project), or run with a \
                      higher --autonomy level."
-                )
-            }
-            Err(_) => {
-                self.authorization_ledger
-                    .record(plan, permission, level, "deny", "prompt cancelled")
-                    .await;
-                anyhow::bail!("Permission request cancelled for '{display_id}'.")
-            }
-            Ok(_) => {
-                self.authorization_ledger
-                    .record(
-                        plan,
-                        permission,
-                        level,
-                        "deny",
-                        "unexpected prompt response",
-                    )
-                    .await;
-                anyhow::bail!(
+                )),
+            ),
+            Err(_) => (
+                "prompt cancelled",
+                Err(anyhow::anyhow!(
+                    "Permission request cancelled for '{display_id}'."
+                )),
+            ),
+            Ok(_) => (
+                "unexpected prompt response",
+                Err(anyhow::anyhow!(
                     "Unexpected response to the extension tool permission request for '{display_id}'."
-                )
-            }
-        }
+                )),
+            ),
+        };
+        let decision = if result.is_ok() { "allow" } else { "deny" };
+        self.authorization_ledger
+            .record(plan, permission, level, decision, reason)
+            .await;
+        result
     }
 }
 

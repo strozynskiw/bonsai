@@ -99,6 +99,9 @@ pub(super) async fn refresh(
         .catalog
         .write()
         .map_err(|_| anyhow::anyhow!("MCP catalog lock poisoned"))? = catalog;
+    publish_catalog(handle).await
+}
+async fn publish_catalog(handle: &Arc<McpServerHandle>) -> Result<()> {
     let runtime = handle.runtime();
     let tools = publish_tools(
         super::mcp_server_name(&handle.extension_id),
@@ -438,6 +441,48 @@ impl McpHub {
             .context("Use /mcp:<server>:<prompt> [name=value ...] or a JSON argument object")?;
         let handle = self.server(server)?;
         let connection = handle.connection_for_tool().await?;
+        let arguments = Self::prompt_arguments(&handle, name, args)?;
+        handle
+            .authorize_surface(
+                "prompt",
+                &format!("{name}:{}", serde_json::to_string(&arguments)?),
+            )
+            .await?;
+        let prompt = tokio::time::timeout(
+            Duration::from_secs(handle.config.timeout_secs),
+            connection.get_prompt(name, arguments),
+        )
+        .await
+        .context("MCP prompt timed out")??;
+        handle.ensure_active()?;
+        let value = serde_json::to_value(prompt)?;
+        let mut draft = format!("MCP prompt from {server}:{name}\n\n");
+        for message in value["messages"]
+            .as_array()
+            .context("MCP prompt omitted messages")?
+        {
+            let text = message["content"]["text"].as_str().context(
+                "this prompt contains unsupported non-text content; it was not submitted",
+            )?;
+            anyhow::ensure!(
+                draft.len().saturating_add(text.len()) <= CONTENT_LIMIT,
+                "MCP prompt exceeds 64 KiB"
+            );
+            // Roles are rendered as template text, never inserted into history
+            // as fabricated assistant/system turns. The user reviews this draft.
+            if message["role"] == "assistant" {
+                draft.push_str("[Template assistant example]\n");
+            }
+            draft.push_str(text);
+            draft.push_str("\n\n");
+        }
+        Ok(draft)
+    }
+    fn prompt_arguments(
+        handle: &McpServerHandle,
+        name: &str,
+        args: &str,
+    ) -> Result<serde_json::Map<String, serde_json::Value>> {
         let mut arguments = serde_json::Map::new();
         if args.starts_with('{') {
             arguments = serde_json::from_str(args)
@@ -488,40 +533,6 @@ impl McpHub {
                 );
             }
         }
-        handle
-            .authorize_surface(
-                "prompt",
-                &format!("{name}:{}", serde_json::to_string(&arguments)?),
-            )
-            .await?;
-        let prompt = tokio::time::timeout(
-            Duration::from_secs(handle.config.timeout_secs),
-            connection.get_prompt(name, arguments),
-        )
-        .await
-        .context("MCP prompt timed out")??;
-        handle.ensure_active()?;
-        let value = serde_json::to_value(prompt)?;
-        let mut draft = format!("MCP prompt from {server}:{name}\n\n");
-        for message in value["messages"]
-            .as_array()
-            .context("MCP prompt omitted messages")?
-        {
-            let text = message["content"]["text"].as_str().context(
-                "this prompt contains unsupported non-text content; it was not submitted",
-            )?;
-            anyhow::ensure!(
-                draft.len().saturating_add(text.len()) <= CONTENT_LIMIT,
-                "MCP prompt exceeds 64 KiB"
-            );
-            // Roles are rendered as template text, never inserted into history
-            // as fabricated assistant/system turns. The user reviews this draft.
-            if message["role"] == "assistant" {
-                draft.push_str("[Template assistant example]\n");
-            }
-            draft.push_str(text);
-            draft.push_str("\n\n");
-        }
-        Ok(draft)
+        Ok(arguments)
     }
 }

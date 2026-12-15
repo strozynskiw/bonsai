@@ -191,12 +191,8 @@ pub(crate) async fn apply_mcp_command(
     surface: McpSurface<'_>,
 ) -> Result<String, String> {
     let McpSurface {
-        hub,
-        extensions,
-        layers,
+        hub, extensions, ..
     } = surface;
-    let project_root = &layers.project_root;
-    let bonsai_home = &layers.bonsai_home;
     match request {
         McpCommandRequest::View => Ok(format_mcp_view(extensions)),
         McpCommandRequest::Tools(server) => format_mcp_tools_view(&server, extensions),
@@ -215,192 +211,229 @@ pub(crate) async fn apply_mcp_command(
         {
             Err("MCP is unavailable in this session.".to_string())
         }
-        McpCommandRequest::Enable(server) => {
-            if server_source(extensions, &server).is_none() {
-                return Err(unknown_server_message(
-                    &server,
-                    &known_server_names(extensions),
-                ));
-            }
-            clear_persisted(project_root, bonsai_home, layers.include_project, &server)?;
-            // Only a server whose handle this session already opened can come
-            // back live; one disabled at startup has no place in the frozen
-            // tool registries, so its tools arrive on the next launch. Say so
-            // in `/mcp` too — leaving the row on "disabled for good" would
-            // contradict the message and the list the user just cleared.
-            if hub.is_some_and(|hub| hub.set_disable_reason(&server, None)) {
-                return Ok(format!("Enabled '{server}'."));
-            }
-            if let Some(status) = server_status(extensions, &server) {
-                extensions.upsert(crate::extension::status::ExtensionStatus {
-                    state: ExtensionState::Degraded {
-                        warning: "reconnects on the next launch".to_string(),
-                    },
-                    detail: "enabled — reconnects on the next launch".to_string(),
-                    ..status
-                });
-            }
-            Ok(format!(
-                "Enabled '{server}'. Restart bonsai to connect it and register its tools."
-            ))
-        }
+        McpCommandRequest::Enable(server) => enable_server(surface, &server),
         McpCommandRequest::Disable {
             server,
             session_only,
-        } => {
-            let Some(status) = server_status(extensions, &server) else {
-                return Err(unknown_server_message(
-                    &server,
-                    &known_server_names(extensions),
-                ));
-            };
-            let source = status.source;
-            if session_only {
-                if matches!(
-                    status.state,
-                    ExtensionState::Disabled {
-                        reason: DisableReason::Persisted
-                    }
-                ) {
-                    return Ok(format!("'{server}' is already disabled for good."));
-                }
-                let Some(hub) = hub else {
-                    return Err("MCP is unavailable in this session.".to_string());
-                };
-                if !hub.set_disable_reason(&server, Some(DisableReason::Session)) {
-                    return Err(format!(
-                        "'{server}' is not connected in this session, so it can only be disabled for good."
-                    ));
-                }
-                return Ok(format!(
-                    "Disabled '{server}' for this session; calls to its tools will fail visibly."
-                ));
-            }
-            let Some(path) = mcp_disabled::path_for_source(source, project_root, bonsai_home)
-            else {
-                return Err(format!(
-                    "'{server}' is declared in the {} config, which bonsai does not rewrite. Remove the entry there, or run `/mcp disable {server} --session`.",
-                    source.label()
-                ));
-            };
-            let changed = mcp_disabled::set_disabled(&path, &server, true)
-                .map_err(|err| format!("Could not update {}: {err}", path.display()))?;
-            // Fail closed now as well: the tools are still in the (frozen)
-            // registries, so the live gate is what stops them this session.
-            if !hub
-                .is_some_and(|hub| hub.set_disable_reason(&server, Some(DisableReason::Persisted)))
-                && let Some(mut status) = server_status(extensions, &server)
-            {
-                status.state = ExtensionState::Disabled {
-                    reason: DisableReason::Persisted,
-                };
-                status.detail = "not connected — listed in mcp.disabled".to_string();
-                extensions.upsert(status);
-            }
-            if changed {
-                Ok(format!(
-                    "Disabled '{server}' for good — written to {}. Its tools fail closed now and are not loaded on the next launch; `/mcp enable {server}` undoes it.",
-                    path.display()
-                ))
-            } else {
-                Ok(format!(
-                    "'{server}' was already disabled for good in {}.",
-                    path.display()
-                ))
-            }
-        }
-        McpCommandRequest::Reload(server) => {
-            let Some(hub) = hub else {
-                return Err("MCP is unavailable in this session.".to_string());
-            };
-            match hub.reload(&server).await {
-                Ok(()) => Ok(format!(
-                    "Reconnected '{server}'. A tool schema change on the remote side needs a restart to take effect."
-                )),
-                Err(err) => Err(format!(
-                    "Failed to reload '{server}': {}",
-                    redacted_error(&err)
-                )),
-            }
-        }
+        } => disable_server(surface, &server, session_only),
+        McpCommandRequest::Reload(server) => reload_server(surface, &server).await,
         McpCommandRequest::Auth {
             server,
             persistence,
-        } => {
-            let Some(hub) = hub else {
-                return Err("MCP is unavailable in this session.".to_string());
-            };
-            let persistence = persistence.unwrap_or_else(|| hub.credential_persistence());
-            match hub.begin_authorization(&server, persistence).await {
-                Ok(start) => Ok(format!(
-                    "OAuth authorization for '{server}' is ready ({storage}).\nOpen this URL in a browser:\n{url}\n\nA loopback callback is listening at {redirect}. If the browser is on another device, copy its final redirect URL and run `/mcp callback {server} <redirect-url>`.",
-                    storage = start.persistence.label(),
-                    url = start.authorization_url,
-                    redirect = start.redirect_uri,
-                )),
-                Err(error) => Err(format!(
-                    "Failed to start OAuth authorization for '{server}': {}",
-                    redacted_error(&error)
-                )),
-            }
-        }
+        } => auth_server(surface, &server, persistence).await,
         McpCommandRequest::Callback {
             server,
             callback_url,
-        } => {
-            let Some(hub) = hub else {
-                return Err("MCP is unavailable in this session.".to_string());
-            };
-            match hub.complete_authorization(&server, &callback_url).await {
-                Ok(McpAuthorizationCompletion::Reconnected {
-                    persistence,
-                    fell_back,
-                }) => Ok(format!(
-                    "Authorized and reconnected '{server}' using {}{}.",
-                    persistence.label(),
-                    credential_fallback_note(fell_back)
-                )),
-                Ok(McpAuthorizationCompletion::RestartRequired {
-                    discovered_tools,
-                    persistence,
-                    fell_back,
-                }) => Ok(format!(
-                    "Authorized '{server}' using {}{}. Restart bonsai to register {discovered_tools} discovered tool(s).",
-                    persistence.label(),
-                    credential_fallback_note(fell_back)
-                )),
-                Err(error) => Err(format!(
-                    "Failed to complete OAuth authorization for '{server}': {}",
-                    redacted_error(&error)
-                )),
+        } => callback_server(surface, &server, &callback_url).await,
+        McpCommandRequest::Revoke(server) => revoke_server(surface, &server).await,
+    }
+}
+
+fn enable_server(surface: McpSurface<'_>, server: &str) -> Result<String, String> {
+    let McpSurface {
+        hub,
+        extensions,
+        layers,
+    } = surface;
+    let project_root = &layers.project_root;
+    let bonsai_home = &layers.bonsai_home;
+
+    if server_source(extensions, server).is_none() {
+        return Err(unknown_server_message(
+            server,
+            &known_server_names(extensions),
+        ));
+    }
+    clear_persisted(project_root, bonsai_home, layers.include_project, server)?;
+    // Only a server whose handle this session already opened can come
+    // back live; one disabled at startup has no place in the frozen
+    // tool registries, so its tools arrive on the next launch. Say so
+    // in `/mcp` too — leaving the row on "disabled for good" would
+    // contradict the message and the list the user just cleared.
+    if hub.is_some_and(|hub| hub.set_disable_reason(server, None)) {
+        return Ok(format!("Enabled '{server}'."));
+    }
+    if let Some(status) = server_status(extensions, server) {
+        extensions.upsert(crate::extension::status::ExtensionStatus {
+            state: ExtensionState::Degraded {
+                warning: "reconnects on the next launch".to_string(),
+            },
+            detail: "enabled — reconnects on the next launch".to_string(),
+            ..status
+        });
+    }
+    Ok(format!(
+        "Enabled '{server}'. Restart bonsai to connect it and register its tools."
+    ))
+}
+fn disable_server(
+    surface: McpSurface<'_>,
+    server: &str,
+    session_only: bool,
+) -> Result<String, String> {
+    let McpSurface {
+        hub,
+        extensions,
+        layers,
+    } = surface;
+    let project_root = &layers.project_root;
+    let bonsai_home = &layers.bonsai_home;
+
+    let Some(status) = server_status(extensions, server) else {
+        return Err(unknown_server_message(
+            server,
+            &known_server_names(extensions),
+        ));
+    };
+    let source = status.source;
+    if session_only {
+        if matches!(
+            status.state,
+            ExtensionState::Disabled {
+                reason: DisableReason::Persisted
             }
+        ) {
+            return Ok(format!("'{server}' is already disabled for good."));
         }
-        McpCommandRequest::Revoke(server) => {
-            let Some(hub) = hub else {
-                return Err("MCP is unavailable in this session.".to_string());
-            };
-            match hub.revoke_authorization(&server).await {
-                Ok(McpRevocationOutcome::RevokedRemotely) => Ok(format!(
-                    "Revoked '{server}' at the authorization server and cleared its local login."
-                )),
-                Ok(McpRevocationOutcome::ClearedLocally) => Ok(format!(
-                    "Cleared the local login for '{server}'; its authorization server does not advertise token revocation."
-                )),
-                Ok(McpRevocationOutcome::ClearedLocallyBySandbox) => Ok(format!(
-                    "Cleared the local login for '{server}'. Remote revocation was skipped because sandbox network access is denied."
-                )),
-                Ok(McpRevocationOutcome::ClearedLocallyAfterRemoteFailure(error)) => Ok(format!(
-                    "Cleared the local login for '{server}', but remote revocation failed: {error}"
-                )),
-                Ok(McpRevocationOutcome::NotAuthorized) => {
-                    Ok(format!("'{server}' has no stored OAuth login."))
-                }
-                Err(error) => Err(format!(
-                    "Failed to revoke OAuth authorization for '{server}': {}",
-                    redacted_error(&error)
-                )),
-            }
+        let Some(hub) = hub else {
+            return Err("MCP is unavailable in this session.".to_string());
+        };
+        if !hub.set_disable_reason(server, Some(DisableReason::Session)) {
+            return Err(format!(
+                "'{server}' is not connected in this session, so it can only be disabled for good."
+            ));
         }
+        return Ok(format!(
+            "Disabled '{server}' for this session; calls to its tools will fail visibly."
+        ));
+    }
+    let Some(path) = mcp_disabled::path_for_source(source, project_root, bonsai_home) else {
+        return Err(format!(
+            "'{server}' is declared in the {} config, which bonsai does not rewrite. Remove the entry there, or run `/mcp disable {server} --session`.",
+            source.label()
+        ));
+    };
+    let changed = mcp_disabled::set_disabled(&path, server, true)
+        .map_err(|err| format!("Could not update {}: {err}", path.display()))?;
+    // Fail closed now as well: the tools are still in the (frozen)
+    // registries, so the live gate is what stops them this session.
+    if !hub.is_some_and(|hub| hub.set_disable_reason(server, Some(DisableReason::Persisted)))
+        && let Some(mut status) = server_status(extensions, server)
+    {
+        status.state = ExtensionState::Disabled {
+            reason: DisableReason::Persisted,
+        };
+        status.detail = "not connected — listed in mcp.disabled".to_string();
+        extensions.upsert(status);
+    }
+    if changed {
+        Ok(format!(
+            "Disabled '{server}' for good — written to {}. Its tools fail closed now and are not loaded on the next launch; `/mcp enable {server}` undoes it.",
+            path.display()
+        ))
+    } else {
+        Ok(format!(
+            "'{server}' was already disabled for good in {}.",
+            path.display()
+        ))
+    }
+}
+async fn reload_server(surface: McpSurface<'_>, server: &str) -> Result<String, String> {
+    let hub = surface.hub;
+    let Some(hub) = hub else {
+        return Err("MCP is unavailable in this session.".to_string());
+    };
+    match hub.reload(server).await {
+        Ok(()) => Ok(format!(
+            "Reconnected '{server}'. A tool schema change on the remote side needs a restart to take effect."
+        )),
+        Err(err) => Err(format!(
+            "Failed to reload '{server}': {}",
+            redacted_error(&err)
+        )),
+    }
+}
+async fn auth_server(
+    surface: McpSurface<'_>,
+    server: &str,
+    persistence: Option<CredentialPersistence>,
+) -> Result<String, String> {
+    let hub = surface.hub;
+    let Some(hub) = hub else {
+        return Err("MCP is unavailable in this session.".to_string());
+    };
+    let persistence = persistence.unwrap_or_else(|| hub.credential_persistence());
+    match hub.begin_authorization(server, persistence).await {
+        Ok(start) => Ok(format!(
+            "OAuth authorization for '{server}' is ready ({storage}).\nOpen this URL in a browser:\n{url}\n\nA loopback callback is listening at {redirect}. If the browser is on another device, copy its final redirect URL and run `/mcp callback {server} <redirect-url>`.",
+            storage = start.persistence.label(),
+            url = start.authorization_url,
+            redirect = start.redirect_uri,
+        )),
+        Err(error) => Err(format!(
+            "Failed to start OAuth authorization for '{server}': {}",
+            redacted_error(&error)
+        )),
+    }
+}
+async fn callback_server(
+    surface: McpSurface<'_>,
+    server: &str,
+    callback_url: &str,
+) -> Result<String, String> {
+    let hub = surface.hub;
+    let Some(hub) = hub else {
+        return Err("MCP is unavailable in this session.".to_string());
+    };
+    match hub.complete_authorization(server, callback_url).await {
+        Ok(McpAuthorizationCompletion::Reconnected {
+            persistence,
+            fell_back,
+        }) => Ok(format!(
+            "Authorized and reconnected '{server}' using {}{}.",
+            persistence.label(),
+            credential_fallback_note(fell_back)
+        )),
+        Ok(McpAuthorizationCompletion::RestartRequired {
+            discovered_tools,
+            persistence,
+            fell_back,
+        }) => Ok(format!(
+            "Authorized '{server}' using {}{}. Restart bonsai to register {discovered_tools} discovered tool(s).",
+            persistence.label(),
+            credential_fallback_note(fell_back)
+        )),
+        Err(error) => Err(format!(
+            "Failed to complete OAuth authorization for '{server}': {}",
+            redacted_error(&error)
+        )),
+    }
+}
+async fn revoke_server(surface: McpSurface<'_>, server: &str) -> Result<String, String> {
+    let hub = surface.hub;
+    let Some(hub) = hub else {
+        return Err("MCP is unavailable in this session.".to_string());
+    };
+    match hub.revoke_authorization(server).await {
+        Ok(McpRevocationOutcome::RevokedRemotely) => Ok(format!(
+            "Revoked '{server}' at the authorization server and cleared its local login."
+        )),
+        Ok(McpRevocationOutcome::ClearedLocally) => Ok(format!(
+            "Cleared the local login for '{server}'; its authorization server does not advertise token revocation."
+        )),
+        Ok(McpRevocationOutcome::ClearedLocallyBySandbox) => Ok(format!(
+            "Cleared the local login for '{server}'. Remote revocation was skipped because sandbox network access is denied."
+        )),
+        Ok(McpRevocationOutcome::ClearedLocallyAfterRemoteFailure(error)) => Ok(format!(
+            "Cleared the local login for '{server}', but remote revocation failed: {error}"
+        )),
+        Ok(McpRevocationOutcome::NotAuthorized) => {
+            Ok(format!("'{server}' has no stored OAuth login."))
+        }
+        Err(error) => Err(format!(
+            "Failed to revoke OAuth authorization for '{server}': {}",
+            redacted_error(&error)
+        )),
     }
 }
 

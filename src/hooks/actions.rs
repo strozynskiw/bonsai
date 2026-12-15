@@ -119,6 +119,9 @@ pub(super) async fn run_shell(
         }
     };
 
+    interpret_hook_exit(output)
+}
+fn interpret_hook_exit(output: HookProcessOutput) -> RawOutcome {
     let stdout = output.stdout.text();
     let stderr = output.stderr.text();
     match output.status.code() {
