@@ -291,15 +291,7 @@ pub(crate) async fn collect_standalone(
         .map(|storage| storage.home_dir().to_path_buf())
         .or_else(|| discovered_paths.map(|paths| paths.home_dir().to_path_buf()))
         .unwrap_or_else(|| PathBuf::from(".bonsai"));
-    let trusted = match &storage {
-        Some(storage) => match storage.ensure_project(project_root).await {
-            Ok(id) => crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), id)
-                .await
-                .is_ok_and(|gate| gate.state() == crate::workspace_trust::WorkspaceTrust::Trusted),
-            Err(_) => false,
-        },
-        None => false,
-    };
+    let trusted = trusted_project(storage.as_ref(), project_root).await;
     let config = if trusted {
         crate::config::load(project_root, &home_dir)
     } else {
@@ -318,28 +310,13 @@ pub(crate) async fn collect_standalone(
         .ok()
         .or_else(|| ModelCatalog::load_builtin().ok());
     let registry = catalog.as_ref().map(ProviderRegistry::from_catalog);
-    let session_store = match (&storage, &catalog) {
-        (Some(storage), Some(catalog)) => {
-            SessionStore::load_with_storage_and_catalog(storage, Some(catalog))
-                .await
-                .ok()
-        }
-        _ => None,
-    };
+    let session_store = diagnostic_session(storage.as_ref(), catalog.as_ref()).await;
     let sandbox = CommandSandbox::from_config(
         crate::sandbox::detect_backend(),
         project_root,
         &config.sandbox,
     );
-    let credential_persistence = match &storage {
-        Some(storage) => storage
-            .credential_persistence()
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default(),
-        None => crate::session::CredentialPersistence::default(),
-    };
+    let credential_persistence = doctor_credentials(storage.as_ref()).await;
     let (mcp_reachability, release_status) = if network_mode == DoctorNetworkMode::Online {
         let mcp = crate::mcp::probe_configured_reachability(
             &config,
@@ -377,6 +354,36 @@ pub(crate) async fn collect_standalone(
         storage.close().await;
     }
     report
+}
+async fn diagnostic_session(
+    storage: Option<&Storage>,
+    catalog: Option<&ModelCatalog>,
+) -> Option<SessionStore> {
+    SessionStore::load_with_storage_and_catalog(storage?, Some(catalog?))
+        .await
+        .ok()
+}
+async fn trusted_project(storage: Option<&Storage>, project_root: &Path) -> bool {
+    match storage {
+        Some(storage) => match storage.ensure_project(project_root).await {
+            Ok(id) => crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), id)
+                .await
+                .is_ok_and(|gate| gate.state() == crate::workspace_trust::WorkspaceTrust::Trusted),
+            Err(_) => false,
+        },
+        None => false,
+    }
+}
+async fn doctor_credentials(storage: Option<&Storage>) -> crate::session::CredentialPersistence {
+    match storage {
+        Some(storage) => storage
+            .credential_persistence()
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+        None => crate::session::CredentialPersistence::default(),
+    }
 }
 
 async fn database_check(storage: Option<&Storage>) -> DoctorCheck {
@@ -962,30 +969,7 @@ fn release_check(
     release_status: Option<&ReleaseStatus>,
 ) -> DoctorCheck {
     if network_mode == DoctorNetworkMode::Offline {
-        return match crate::release::identity() {
-            ReleaseIdentity::Official { tag } => DoctorCheck::pass(
-                "release",
-                "Release",
-                format!(
-                    "Official release metadata for {tag} is embedded; online signature verification was not requested."
-                ),
-            ),
-            ReleaseIdentity::Development => DoctorCheck::warning(
-                "release",
-                "Release",
-                format!(
-                    "Running development build {}; no official signing identity is embedded.",
-                    env!("CARGO_PKG_VERSION")
-                ),
-                "Install a published Bonsai release before relying on release provenance.",
-            ),
-            ReleaseIdentity::Invalid => DoctorCheck::fail(
-                "release",
-                "Release",
-                "The embedded release tag and verification key are incomplete or inconsistent.",
-                "Reinstall Bonsai from a published release and rerun `bonsai doctor`.",
-            ),
-        };
+        return offline_release_check();
     }
 
     match release_status {
@@ -1038,6 +1022,32 @@ fn release_check(
             "Release",
             "Online release verification was requested but no verification result is available.",
             "Restart Bonsai and rerun `/doctor online`.",
+        ),
+    }
+}
+fn offline_release_check() -> DoctorCheck {
+    match crate::release::identity() {
+        ReleaseIdentity::Official { tag } => DoctorCheck::pass(
+            "release",
+            "Release",
+            format!(
+                "Official release metadata for {tag} is embedded; online signature verification was not requested."
+            ),
+        ),
+        ReleaseIdentity::Development => DoctorCheck::warning(
+            "release",
+            "Release",
+            format!(
+                "Running development build {}; no official signing identity is embedded.",
+                env!("CARGO_PKG_VERSION")
+            ),
+            "Install a published Bonsai release before relying on release provenance.",
+        ),
+        ReleaseIdentity::Invalid => DoctorCheck::fail(
+            "release",
+            "Release",
+            "The embedded release tag and verification key are incomplete or inconsistent.",
+            "Reinstall Bonsai from a published release and rerun `bonsai doctor`.",
         ),
     }
 }

@@ -428,6 +428,37 @@ pub(crate) async fn run_bug_flow(
         _ => (None, Vec::new()),
     };
 
+    let Some(included) = review_bundle(agent, description).await else {
+        return Ok("Bug report cancelled; nothing was written.".to_owned());
+    };
+    let home_dir = storage.map(|storage| storage.home_dir().to_path_buf());
+    let inputs = BundleInputs {
+        description: description.to_string(),
+        doctor,
+        completion,
+        authorization,
+        session_budget: Some(agent.session_budget_usage()),
+        session_log_tail: home_dir.as_deref().and_then(|home| {
+            included
+                .contains(&BundleSection::SessionLogTail)
+                .then(|| own_session_log_tail(home, ".log"))
+                .flatten()
+        }),
+        lifecycle_tail: home_dir.as_deref().and_then(|home| {
+            included
+                .contains(&BundleSection::LifecycleTail)
+                .then(|| own_session_log_tail(home, ".jsonl"))
+                .flatten()
+        }),
+    };
+
+    let path = write_bundle(home_dir, &inputs, &included)?;
+    Ok(closing_message(description, &path))
+}
+async fn review_bundle(
+    agent: &crate::agent::Agent,
+    description: &str,
+) -> Option<Vec<BundleSection>> {
     let support_log_enabled = crate::logging::support_log_enabled();
     let offered = offered_sections(support_log_enabled);
     let included = match agent.interaction() {
@@ -457,7 +488,7 @@ pub(crate) async fn run_bug_flow(
                 ))) => sections_from_choices(&offered, &choices),
                 Ok(crate::interaction::InteractionOutcome::Question(None))
                 | Err(crate::interaction::InteractionStatus::Cancelled) => {
-                    return Ok("Bug report cancelled; nothing was written.".to_string());
+                    return None;
                 }
                 // Noninteractive surfaces (and any unexpected outcome shape)
                 // degrade to the defaults rather than failing the report.
@@ -475,27 +506,13 @@ pub(crate) async fn run_bug_flow(
             .collect(),
     };
 
-    let home_dir = storage.map(|storage| storage.home_dir().to_path_buf());
-    let inputs = BundleInputs {
-        description: description.to_string(),
-        doctor,
-        completion,
-        authorization,
-        session_budget: Some(agent.session_budget_usage()),
-        session_log_tail: home_dir.as_deref().and_then(|home| {
-            included
-                .contains(&BundleSection::SessionLogTail)
-                .then(|| own_session_log_tail(home, ".log"))
-                .flatten()
-        }),
-        lifecycle_tail: home_dir.as_deref().and_then(|home| {
-            included
-                .contains(&BundleSection::LifecycleTail)
-                .then(|| own_session_log_tail(home, ".jsonl"))
-                .flatten()
-        }),
-    };
-
+    Some(included)
+}
+fn write_bundle(
+    home_dir: Option<std::path::PathBuf>,
+    inputs: &BundleInputs,
+    included: &[BundleSection],
+) -> Result<std::path::PathBuf, String> {
     let home_dir = match home_dir {
         Some(home_dir) => home_dir,
         None => crate::storage::BonsaiPaths::discover()
@@ -509,11 +526,11 @@ pub(crate) async fn run_bug_flow(
         .unwrap_or(0);
     let path = bundle_path(&home_dir, now_ms)
         .map_err(|err| format!("Cannot create the support directory: {err}"))?;
-    let rendered = render_bundle(&inputs, &included);
+    let rendered = render_bundle(inputs, included);
     std::fs::write(&path, rendered)
         .map_err(|err| format!("Cannot write {}: {err}", path.display()))?;
 
-    Ok(closing_message(description, &path))
+    Ok(path)
 }
 
 #[cfg(test)]

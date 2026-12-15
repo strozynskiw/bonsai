@@ -30,18 +30,7 @@ pub(crate) async fn run_tui(
     // surface, including provider and model catalog files.
     let workspace_trust =
         crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), project_id).await?;
-    let workspace_trusted = matches!(
-        workspace_trust.state(),
-        crate::workspace_trust::WorkspaceTrust::Trusted
-    );
-    let model_catalog = Arc::new(crate::model_catalog::load_catalog_with_builtin_fallback(
-        storage.home_dir(),
-        workspace_trusted.then_some(project_root.as_path()),
-    )?);
-    crate::model_catalog::spawn_models_dev_refresh(
-        storage.home_dir().to_path_buf(),
-        model_catalog.clone(),
-    );
+    let model_catalog = start_tui_catalog(&storage, &project_root, &workspace_trust)?;
     let registry = Arc::new(ProviderRegistry::from_catalog(&model_catalog));
     startup.record("catalog");
     let session_store =
@@ -99,6 +88,25 @@ pub(crate) async fn run_tui(
     );
 
     crate::tui::run::run_tui(tui_runtime).await
+}
+fn start_tui_catalog(
+    storage: &Storage,
+    project_root: &std::path::Path,
+    workspace_trust: &crate::workspace_trust::WorkspaceTrustGate,
+) -> anyhow::Result<Arc<crate::model_catalog::ModelCatalog>> {
+    let workspace_trusted = matches!(
+        workspace_trust.state(),
+        crate::workspace_trust::WorkspaceTrust::Trusted
+    );
+    let model_catalog = Arc::new(crate::model_catalog::load_catalog_with_builtin_fallback(
+        storage.home_dir(),
+        workspace_trusted.then_some(project_root),
+    )?);
+    crate::model_catalog::spawn_models_dev_refresh(
+        storage.home_dir().to_path_buf(),
+        model_catalog.clone(),
+    );
+    Ok(model_catalog)
 }
 
 async fn refresh_active_codex_cache_schema(

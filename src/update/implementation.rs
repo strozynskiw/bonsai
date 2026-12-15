@@ -295,11 +295,21 @@ async fn run_update(bonsai_home: &Path, config: &UpdateConfig, kind: RunKind) ->
     let Some(_lock) = UpdateLock::acquire(bonsai_home) else {
         return UpdateOutcome::Busy;
     };
+    check_locked(bonsai_home, config, kind, &current, exe.as_deref(), now).await
+}
+async fn check_locked(
+    bonsai_home: &Path,
+    config: &UpdateConfig,
+    kind: RunKind,
+    current: &Version,
+    exe: Option<&Path>,
+    now: u64,
+) -> UpdateOutcome {
     // Re-check under the lock: a concurrent session may have staged (and
     // recorded) an update between our preflight and lock acquisition.
-    state = read_state(bonsai_home);
-    if let Some(version) = staged_newer(&state, &current)
-        && let Some(path) = &exe
+    let mut state = read_state(bonsai_home);
+    if let Some(version) = staged_newer(&state, current)
+        && let Some(path) = exe
         && let Ok(disk) = release::sha256_file(path).await
         && state
             .staged_binary_sha256
@@ -327,7 +337,7 @@ async fn run_update(bonsai_home: &Path, config: &UpdateConfig, kind: RunKind) ->
             return UpdateOutcome::VerificationFailed;
         }
     };
-    let update = match release::find_verified_update(&client, &verifier, &current).await {
+    let update = match release::find_verified_update(&client, &verifier, current).await {
         Ok(update) => update,
         Err(ReleaseError::Network) => return UpdateOutcome::CheckFailed,
         Err(_) => {
@@ -342,49 +352,48 @@ async fn run_update(bonsai_home: &Path, config: &UpdateConfig, kind: RunKind) ->
     let version = update.version.to_string();
     record_check(&mut state, bonsai_home, now);
 
-    if !own_install_verified {
-        return UpdateOutcome::NotifyOnly {
-            version,
-            reason: NotifyReason::SelfHashMismatch,
+    let install_path =
+        match update_destination(config, kind, own_install_verified, exe, &update.version) {
+            Ok(path) => path,
+            Err(reason) => return UpdateOutcome::NotifyOnly { version, reason },
         };
-    }
-    if pin_blocks(&update.version, config.pin.as_ref()) {
-        return UpdateOutcome::NotifyOnly {
-            version,
-            reason: NotifyReason::Pinned,
-        };
-    }
-    if kind == RunKind::ForcedCheck
-        || (kind == RunKind::Startup && config.mode == UpdateMode::Notify)
-    {
-        return UpdateOutcome::NotifyOnly {
-            version,
-            reason: NotifyReason::Notify,
-        };
-    }
-
-    let Some(install_path) = exe else {
-        return UpdateOutcome::NotifyOnly {
-            version,
-            reason: NotifyReason::NotWritable,
-        };
-    };
-    if package_managed_prefix(&install_path, cfg!(target_os = "macos")) {
-        return UpdateOutcome::NotifyOnly {
-            version,
-            reason: NotifyReason::Homebrew,
-        };
-    }
-
     stage_update(
         bonsai_home,
         &mut state,
         &client,
         &update,
         version,
-        &install_path,
+        install_path,
     )
     .await
+}
+fn update_destination<'a>(
+    config: &UpdateConfig,
+    kind: RunKind,
+    own_install_verified: bool,
+    exe: Option<&'a Path>,
+    version: &Version,
+) -> Result<&'a Path, NotifyReason> {
+    if !own_install_verified {
+        return Err(NotifyReason::SelfHashMismatch);
+    }
+    if pin_blocks(version, config.pin.as_ref()) {
+        return Err(NotifyReason::Pinned);
+    }
+    if kind == RunKind::ForcedCheck
+        || (kind == RunKind::Startup && config.mode == UpdateMode::Notify)
+    {
+        return Err(NotifyReason::Notify);
+    }
+
+    let Some(install_path) = exe else {
+        return Err(NotifyReason::NotWritable);
+    };
+    if package_managed_prefix(install_path, cfg!(target_os = "macos")) {
+        return Err(NotifyReason::Homebrew);
+    }
+
+    Ok(install_path)
 }
 
 /// Download, verify, extract, and atomically stage `update` over
@@ -410,28 +419,12 @@ async fn stage_update(
         return UpdateOutcome::VerificationFailed;
     };
 
-    // Creating the staging file next to the executable doubles as the
-    // writability probe and guarantees the final rename is same-filesystem.
-    let Some(install_dir) = install_path.parent() else {
+    let Some(staging) = create_staging_file(install_path) else {
         return UpdateOutcome::NotifyOnly {
             version,
             reason: NotifyReason::NotWritable,
         };
     };
-    let staging = match tempfile::Builder::new()
-        .prefix(".bonsai-update-")
-        .tempfile_in(install_dir)
-    {
-        Ok(staging) => staging,
-        Err(err) => {
-            tracing::debug!(error = %err, "self-update staging file creation failed");
-            return UpdateOutcome::NotifyOnly {
-                version,
-                reason: NotifyReason::NotWritable,
-            };
-        }
-    };
-
     let archive_url = match update.asset_url(&asset.archive) {
         Ok(url) => url.to_string(),
         Err(_) => return UpdateOutcome::VerificationFailed,
@@ -474,8 +467,13 @@ async fn stage_update(
         };
     }
 
-    state.staged_version = Some(version.clone());
-    state.staged_binary_sha256 = Some(asset.binary_sha256.clone());
+    record_staged_update(state, bonsai_home, &version, &asset.binary_sha256);
+    tracing::info!(version = %version, "self-update staged; effective on next launch");
+    UpdateOutcome::Staged { version }
+}
+fn record_staged_update(state: &mut UpdateState, bonsai_home: &Path, version: &str, hash: &str) {
+    state.staged_version = Some(version.to_owned());
+    state.staged_binary_sha256 = Some(hash.to_owned());
     if let Err(err) = write_state(bonsai_home, state) {
         // The binary is already staged, so losing this record costs accuracy:
         // doctor can't explain the coming hash mismatch, and the recorded
@@ -486,8 +484,14 @@ async fn stage_update(
         state.last_checked_at_secs = 0;
         let _ = write_state(bonsai_home, state);
     }
-    tracing::info!(version = %version, "self-update staged; effective on next launch");
-    UpdateOutcome::Staged { version }
+}
+fn create_staging_file(install_path: &Path) -> Option<tempfile::NamedTempFile> {
+    // Staging beside the executable checks writability and keeps rename on one filesystem.
+    tempfile::Builder::new()
+        .prefix(".bonsai-update-")
+        .tempfile_in(install_path.parent()?)
+        .map_err(|err| tracing::debug!(error=%err,"self-update staging file creation failed"))
+        .ok()
 }
 
 /// A newer release exists but the configured pin holds this install back.
