@@ -16,6 +16,7 @@ mod model_alias_tests;
 mod queue_tests;
 #[cfg(unix)]
 mod rewind_tests;
+mod router_tests;
 
 #[tokio::test]
 async fn embedded_ui_negotiates_gzip_without_compressing_the_api() {

@@ -199,6 +199,15 @@ impl AgentPool {
             Err(_) if self.closed.load(Ordering::Acquire) => return Ok(false),
             Err(_) => return self.hold_start(&entry, "start_failed").await,
         }
+        self.start_resumed(default, &entry, &spec, &request).await
+    }
+    async fn start_resumed(
+        &self,
+        default: &YoloMode,
+        entry: &QueuedStartRecord,
+        spec: &StartSpec,
+        request: &str,
+    ) -> Result<bool> {
         let controller = self
             .get(entry.session_id)
             .context("Queued controller disappeared")?;
@@ -212,13 +221,13 @@ impl AgentPool {
             .await
             .is_none_or(|level| level > maximum)
         {
-            return self.hold_start(&entry, "autonomy_changed").await;
+            return self.hold_start(entry, "autonomy_changed").await;
         }
         if controller.is_busy().await {
-            return self.hold_start(&entry, "session_changed").await;
+            return self.hold_start(entry, "session_changed").await;
         }
-        if !self.queue_actor_valid(&entry).await? {
-            return self.hold_start(&entry, "authorization_changed").await;
+        if !self.queue_actor_valid(entry).await? {
+            return self.hold_start(entry, "authorization_changed").await;
         }
         if self.closed.load(Ordering::Acquire) {
             return Ok(false);
@@ -226,53 +235,9 @@ impl AgentPool {
         self.storage
             .set_queued_start_state(&entry.id, "starting", None, None)
             .await?;
-        let start = async {
-            controller.set_mode(entry.session_id, spec.mode).await?;
-            match self.storage.current_goal(entry.session_id).await? {
-                None if spec.goal => {
-                    controller
-                        .control_goal(entry.session_id, GoalControl::Set(spec.text.clone()))
-                        .await?;
-                }
-                Some(goal) if spec.goal && goal.objective == spec.text => {
-                    if goal.state == crate::goal::GoalState::Paused {
-                        controller
-                            .control_goal(entry.session_id, GoalControl::Resume)
-                            .await?;
-                    } else {
-                        ensure!(
-                            goal.state == crate::goal::GoalState::Active,
-                            "Queued goal changed"
-                        );
-                    }
-                }
-                Some(_) => anyhow::bail!("Queued goal changed"),
-                None => {}
-            }
-            ensure!(
-                self.queue_actor_valid(&entry).await?,
-                "Queued authorization changed"
-            );
-            let ceiling = self.storage.approval_level().await?.unwrap_or_default();
-            controller
-                .refresh_autonomy(default.level(), ceiling)
-                .await?;
-            ensure!(
-                controller
-                    .autonomy_level()
-                    .await
-                    .is_some_and(|level| level <= maximum),
-                "Queued approval level changed"
-            );
-            ensure!(
-                !self.closed.load(Ordering::Acquire),
-                "Server is shutting down"
-            );
-            controller
-                .message(entry.session_id, &request, spec.prompt())
-                .await
-        }
-        .await;
+        let start = self
+            .issue_start(&controller, default, entry, spec, request, maximum)
+            .await;
         match start {
             Ok(command) => {
                 self.storage
@@ -281,8 +246,62 @@ impl AgentPool {
                 Ok(true)
             }
             Err(_) if self.closed.load(Ordering::Acquire) => Ok(false),
-            Err(_) => self.hold_start(&entry, "start_failed").await,
+            Err(_) => self.hold_start(entry, "start_failed").await,
         }
+    }
+    async fn issue_start(
+        &self,
+        controller: &super::controller::Controller,
+        default: &YoloMode,
+        entry: &QueuedStartRecord,
+        spec: &StartSpec,
+        request: &str,
+        maximum: ApprovalLevel,
+    ) -> Result<crate::storage::ServerCommand> {
+        controller.set_mode(entry.session_id, spec.mode).await?;
+        match self.storage.current_goal(entry.session_id).await? {
+            None if spec.goal => {
+                controller
+                    .control_goal(entry.session_id, GoalControl::Set(spec.text.clone()))
+                    .await?;
+            }
+            Some(goal) if spec.goal && goal.objective == spec.text => {
+                if goal.state == crate::goal::GoalState::Paused {
+                    controller
+                        .control_goal(entry.session_id, GoalControl::Resume)
+                        .await?;
+                } else {
+                    ensure!(
+                        goal.state == crate::goal::GoalState::Active,
+                        "Queued goal changed"
+                    );
+                }
+            }
+            Some(_) => anyhow::bail!("Queued goal changed"),
+            None => {}
+        }
+        ensure!(
+            self.queue_actor_valid(entry).await?,
+            "Queued authorization changed"
+        );
+        let ceiling = self.storage.approval_level().await?.unwrap_or_default();
+        controller
+            .refresh_autonomy(default.level(), ceiling)
+            .await?;
+        ensure!(
+            controller
+                .autonomy_level()
+                .await
+                .is_some_and(|level| level <= maximum),
+            "Queued approval level changed"
+        );
+        ensure!(
+            !self.closed.load(Ordering::Acquire),
+            "Server is shutting down"
+        );
+        controller
+            .message(entry.session_id, request, spec.prompt())
+            .await
     }
 }
 

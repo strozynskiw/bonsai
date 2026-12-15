@@ -1,0 +1,532 @@
+//! HTTP endpoint handlers.
+use super::extract::{MutationKind, SessionRequest};
+use super::*;
+
+#[cfg(unix)]
+pub(super) async fn fork(context: SessionRequest, req: Request) -> Result<Response> {
+    let _lock = context.mutation(MutationKind::Checkpoint).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    // A session-only grant must never mint a second session.
+    authorize(api, id, "control", None).await?;
+    let input: crate::server::controller::ForkRequest = body(req).await?;
+    request_id(&input.request_id)?;
+    if input.checkpoint_id <= 0 || input.revision.is_empty() || input.revision.len() > 128 {
+        return Err(Failure(StatusCode::BAD_REQUEST, "invalid_checkpoint"));
+    }
+    let content = serde_json::to_string(&(input.checkpoint_id, &input.revision))
+        .map_err(|_| Failure::internal())?;
+    if let Some(result) = prior(api, "fork", session, &input.request_id, &content).await? {
+        return Ok(response(result));
+    }
+    reject_queued(api, sid).await?;
+    admit(api, id, "fork", session, &input.request_id, &content).await?;
+    authorize(api, id, "control", None).await?;
+    let result = loaded(api, sid)?
+        .fork(sid, &input, &api.0.root)
+        .await
+        .map_err(checkpoint_failure)?;
+    Ok(response(result))
+}
+
+#[cfg(unix)]
+pub(super) async fn rewind(context: SessionRequest, req: Request) -> Result<Response> {
+    let _lock = context.mutation(MutationKind::Checkpoint).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    let input: crate::server::controller::RewindRequest = body(req).await?;
+    request_id(&input.request_id)?;
+    if input.checkpoint_id <= 0 || input.revision.is_empty() || input.revision.len() > 128 {
+        return Err(Failure(StatusCode::BAD_REQUEST, "invalid_checkpoint"));
+    }
+    let content = serde_json::to_string(&(input.checkpoint_id, &input.revision, input.mode))
+        .map_err(|_| Failure::internal())?;
+    if let Some(result) = prior(api, "rewind", session, &input.request_id, &content).await? {
+        return Ok(response(result));
+    }
+    reject_queued(api, sid).await?;
+    admit(api, id, "rewind", session, &input.request_id, &content).await?;
+    authorize(api, id, "control", Some(session)).await?;
+    loaded(api, sid)?
+        .rewind(sid, &input)
+        .await
+        .map_err(checkpoint_failure)?;
+    let result = json!({"session_id": session, "checkpoint_id": input.checkpoint_id, "mode": input.mode, "state":"rewound"});
+    finish(api, "rewind", session, &input.request_id, &result).await?;
+    Ok(response(result))
+}
+
+pub(super) async fn set_model(context: SessionRequest, req: Request) -> Result<Response> {
+    let _lock = context.mutation(MutationKind::Control).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    let summary = context.summary;
+    let input: ModelMutation = body(req).await?;
+    request_id(&input.request_id)?;
+    let next = offered(api, &input.provider_id, &input.model)?;
+    let content = format!("{}\n{}", input.provider_id, input.model);
+    if let Some(result) = prior(api, "model", session, &input.request_id, &content).await? {
+        return Ok(response(result));
+    }
+    admit(api, id, "model", session, &input.request_id, &content).await?;
+    authorize(api, id, "control", Some(session)).await?;
+    let current = SessionRunSelection {
+        provider_id: summary.provider_id,
+        model: summary.model,
+        reasoning: summary.reasoning,
+    };
+    if current.provider_id != next.provider_id || current.model != next.model {
+        switch_model(api, sid, &current, &next).await?;
+    }
+    let result =
+        json!({"session_id": session, "provider_id": next.provider_id, "model": next.model});
+    finish(api, "model", session, &input.request_id, &result).await?;
+    Ok(response(result))
+}
+
+pub(super) async fn set_goal(context: SessionRequest, req: Request) -> Result<Response> {
+    let _lock = context.mutation(MutationKind::Control).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    let input: GoalMutation = body(req).await?;
+    request_id(&input.request_id)?;
+    let action = match (input.action.as_str(), input.objective.as_deref()) {
+        ("set", Some(objective))
+            if !objective.trim().is_empty() && objective.trim().chars().count() <= 16_384 =>
+        {
+            crate::server::controller::GoalControl::Set(objective.to_owned())
+        }
+        ("pause", None) => crate::server::controller::GoalControl::Pause,
+        ("resume", None) => crate::server::controller::GoalControl::Resume,
+        ("clear", None) => crate::server::controller::GoalControl::Clear,
+        _ => return Err(Failure(StatusCode::BAD_REQUEST, "invalid_goal_action")),
+    };
+    let content = serde_json::to_string(&(&input.action, &input.objective))
+        .map_err(|_| Failure::internal())?;
+    if let Some(result) = prior(api, "goal", session, &input.request_id, &content).await? {
+        return Ok(response(result));
+    }
+    admit(api, id, "goal", session, &input.request_id, &content).await?;
+    authorize(api, id, "control", Some(session)).await?;
+    loaded(api, sid)
+        .map_err(|_| Failure(StatusCode::CONFLICT, "goal_conflict"))?
+        .control_goal(sid, action)
+        .await
+        .map_err(|_| Failure(StatusCode::CONFLICT, "goal_conflict"))?;
+    let result = json!({"session_id": session, "state": "updated"});
+    finish(api, "goal", session, &input.request_id, &result).await?;
+    Ok(response(result))
+}
+
+pub(super) async fn set_mode(context: SessionRequest, req: Request) -> Result<Response> {
+    let _lock = context.mutation(MutationKind::Control).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    let input: ModeChange = body(req).await?;
+    request_id(&input.request_id)?;
+    let mode = match input.mode {
+        ModeName::Coding => crate::server::controller::SessionMode::Coding,
+        ModeName::Planning => crate::server::controller::SessionMode::Planning,
+    };
+    if let Some(result) = prior(api, "mode", session, &input.request_id, mode.as_str()).await? {
+        return Ok(response(result));
+    }
+    admit(api, id, "mode", session, &input.request_id, mode.as_str()).await?;
+    authorize(api, id, "control", Some(session)).await?;
+    loaded(api, sid)?
+        .set_mode(sid, mode)
+        .await
+        .map_err(|_| Failure(StatusCode::CONFLICT, "session_busy"))?;
+    let result = json!({"session_id": session, "mode": mode.as_str()});
+    finish(api, "mode", session, &input.request_id, &result).await?;
+    Ok(response(result))
+}
+
+pub(super) async fn set_task_status(context: SessionRequest, req: Request) -> Result<Response> {
+    let _lock = context.mutation(MutationKind::Control).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    let input: TaskStatus = body(req).await?;
+    request_id(&input.request_id)?;
+    use crate::plan::PlanTaskStatus;
+    let status = match (input.done, input.status) {
+        (Some(done), None) => {
+            if done {
+                PlanTaskStatus::Done
+            } else {
+                PlanTaskStatus::Todo
+            }
+        }
+        (None, Some(status)) => status,
+        _ => return Err(Failure(StatusCode::BAD_REQUEST, "invalid_task_status")),
+    };
+    let content = serde_json::to_string(&(input.revision, input.phase, input.index, status))
+        .map_err(|_| Failure::internal())?;
+    if let Some(result) = prior(api, "plan_task", session, &input.request_id, &content).await? {
+        return Ok(response(result));
+    }
+    admit(api, id, "plan_task", session, &input.request_id, &content).await?;
+    authorize(api, id, "control", Some(session)).await?;
+    use crate::server::controller::TaskToggle;
+    let revision = match loaded(api, sid)?
+        .set_task_status(sid, input.revision, input.phase, input.index, status)
+        .await
+        .map_err(|_| Failure::internal())?
+    {
+        TaskToggle::Updated(revision) => revision,
+        TaskToggle::Stale(_) => return Err(Failure(StatusCode::CONFLICT, "plan_changed")),
+        TaskToggle::NoTask => return Err(Failure(StatusCode::BAD_REQUEST, "invalid_task")),
+    };
+    let result = json!({"session_id": session, "revision": revision, "done": status == PlanTaskStatus::Done, "status":status});
+    finish(api, "plan_task", session, &input.request_id, &result).await?;
+    Ok(response(result))
+}
+
+pub(super) async fn review(context: SessionRequest, req: Request, kind: &str) -> Result<Response> {
+    let _lock = context.mutation(MutationKind::Control).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    let (request, audit, prompt, display, files, comments) = if kind == "fixes" {
+        let input: ReviewFixes = body(req).await?;
+        let (prompt, display, files) = input.messages()?;
+        let comments = review_sources(input.comments.into_iter().map(|c| {
+            let location = c.location();
+            (c.source, c.intent, location, c.text, c.code)
+        }))?;
+        (
+            input.request_id,
+            "review_fixes",
+            prompt,
+            display,
+            files,
+            comments,
+        )
+    } else {
+        let input: ReviewQuestions = body(req).await?;
+        let (prompt, display) = input.messages()?;
+        (
+            input.request_id,
+            "review_questions",
+            prompt,
+            display,
+            Vec::new(),
+            review_sources(
+                input
+                    .questions
+                    .into_iter()
+                    .map(|q| (q.source, ReviewIntent::Ask, q.location, q.text, q.code)),
+            )?,
+        )
+    };
+    request_id(&request)?;
+    refresh_policy(api).await?;
+    api.0
+        .storage
+        .api_audit(
+            Some(&id.token.id),
+            Some(session),
+            None,
+            &id.request,
+            audit,
+            "admit",
+        )
+        .await
+        .map_err(|_| Failure::internal())?;
+    authorize(api, id, "control", Some(session)).await?;
+    let command = loaded(api, sid)?
+        .admit_message(
+            sid,
+            &request,
+            &prompt,
+            crate::server::controller::MessageIntent::Review {
+                display: &display,
+                files: &files,
+                comments: &comments,
+            },
+            Vec::new(),
+        )
+        .await
+        .map_err(|_| Failure(StatusCode::CONFLICT, "message_conflict"))?;
+    Ok((
+        StatusCode::ACCEPTED,
+        axum::Json(json!({
+            "run_id":command.run_id, "state":command.state
+        })),
+    )
+        .into_response())
+}
+
+pub(super) async fn comment_plan(context: SessionRequest, req: Request) -> Result<Response> {
+    let _lock = context.mutation(MutationKind::Control).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    let input: PlanCommentRequest = body(req).await?;
+    request_id(&input.request_id)?;
+    if !input.comment.is_valid() {
+        return Err(Failure(StatusCode::BAD_REQUEST, "invalid_plan_comment"));
+    }
+    api.0
+        .storage
+        .api_audit(
+            Some(&id.token.id),
+            Some(session),
+            None,
+            &id.request,
+            "plan_comment",
+            "admit",
+        )
+        .await
+        .map_err(|_| Failure::internal())?;
+    authorize(api, id, "control", Some(session)).await?;
+    use crate::server::controller::PlanCommentResult;
+    let command = match loaded(api, sid)?
+        .comment_plan(sid, &input.request_id, &input.comment)
+        .await
+        .map_err(|_| Failure(StatusCode::CONFLICT, "comment_conflict"))?
+    {
+        PlanCommentResult::Sent(command) => command,
+        PlanCommentResult::Busy => {
+            return Err(Failure(StatusCode::CONFLICT, "session_busy"));
+        }
+        PlanCommentResult::Stale => {
+            return Err(Failure(StatusCode::CONFLICT, "plan_changed"));
+        }
+        PlanCommentResult::Invalid => {
+            return Err(Failure(StatusCode::BAD_REQUEST, "invalid_plan_selection"));
+        }
+    };
+    Ok((
+        StatusCode::ACCEPTED,
+        axum::Json(json!({"run_id":command.run_id,"state":command.state,"mode":"planning"})),
+    )
+        .into_response())
+}
+
+pub(super) async fn save_plan(context: SessionRequest, req: Request) -> Result<Response> {
+    let _lock = context.mutation(MutationKind::Control).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    authorize(api, id, "control", None).await?;
+    let input: SavePlanRequest = body(req).await?;
+    request_id(&input.request_id)?;
+    let content = input.revision.to_string();
+    if let Some(result) = prior(api, "plan_save", session, &input.request_id, &content).await? {
+        return Ok(response(result));
+    }
+    admit(api, id, "plan_save", session, &input.request_id, &content).await?;
+    authorize(api, id, "control", None).await?;
+    use crate::server::controller::PlanSave;
+    let saved = match loaded(api, sid)?
+        .save_plan(sid, input.revision)
+        .await
+        .map_err(|_| Failure::internal())?
+    {
+        PlanSave::Saved(saved) => saved,
+        PlanSave::Stale => return Err(Failure(StatusCode::CONFLICT, "plan_changed")),
+        PlanSave::Empty => return Err(Failure(StatusCode::BAD_REQUEST, "empty_plan")),
+    };
+    let result = json!({"saved_plan": saved_plan_summary(&saved), "revision": input.revision});
+    finish(api, "plan_save", session, &input.request_id, &result).await?;
+    Ok(response(result))
+}
+
+pub(super) async fn start_plan(context: SessionRequest, req: Request) -> Result<Response> {
+    let _lock = context.mutation(MutationKind::Admission).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    let input: StartPlanRequest = body(req).await?;
+    request_id(&input.request_id)?;
+    authorize(api, id, "control", Some(session)).await?;
+    use crate::server::controller::StartPlan;
+    let command = match loaded(api, sid)?
+        .start_plan(sid, &input.request_id, input.phase)
+        .await
+        .map_err(|_| Failure(StatusCode::CONFLICT, "start_conflict"))?
+    {
+        StartPlan::Started(command) => command,
+        StartPlan::Busy => return Err(Failure(StatusCode::CONFLICT, "session_busy")),
+        StartPlan::NoPlan => return Err(Failure(StatusCode::CONFLICT, "no_plan")),
+        StartPlan::NoPhase => {
+            return Err(Failure(StatusCode::BAD_REQUEST, "invalid_phase"));
+        }
+    };
+    Ok((
+        StatusCode::ACCEPTED,
+        axum::Json(json!({"run_id":command.run_id,"state":command.state,"mode":"coding"})),
+    )
+        .into_response())
+}
+
+pub(super) async fn resume_or_interrupt(
+    context: SessionRequest,
+    req: Request,
+    op: &str,
+) -> Result<Response> {
+    let _lock = context
+        .mutation(if op == "resume" {
+            MutationKind::Admission
+        } else {
+            MutationKind::Control
+        })
+        .await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    let summary = context.summary;
+    let input: ResumeOrInterrupt = body(req).await?;
+    request_id(&input.request_id)?;
+    if (op == "interrupt" && input.isolation.is_some())
+        || (op == "resume" && input.run_id.is_some())
+    {
+        return Err(Failure(StatusCode::BAD_REQUEST, "invalid_json"));
+    }
+    let (isolation, content) = match input.isolation {
+        Some(ResumeIsolation::Worktree) => (crate::server::pool::Isolation::Worktree, "worktree"),
+        Some(ResumeIsolation::Checkout) => (crate::server::pool::Isolation::Checkout, "checkout"),
+        None => (
+            crate::server::pool::Isolation::Auto,
+            input.run_id.as_deref().unwrap_or_default(),
+        ),
+    };
+    authorize(api, id, "control", Some(session)).await?;
+    if let Some(r) = prior(api, op, session, &input.request_id, content).await? {
+        return Ok(response(r));
+    }
+    admit(api, id, op, session, &input.request_id, content).await?;
+    authorize(api, id, "control", Some(session)).await?;
+    if op == "resume" {
+        // Loading never cancels another session's work: only idle
+        // sessions are released to make room.
+        let selection = SessionRunSelection {
+            provider_id: summary.provider_id,
+            model: summary.model,
+            reasoning: summary.reasoning,
+        };
+        api.0
+            .pool
+            .resume_in(sid, &selection, isolation)
+            .await
+            .map_err(pool_failure)?;
+    } else {
+        loaded(api, sid)
+            .map_err(|_| Failure(StatusCode::CONFLICT, "interrupt_conflict"))?
+            .interrupt_run(sid, input.run_id.as_deref())
+            .await
+            .map_err(|_| Failure(StatusCode::CONFLICT, "interrupt_conflict"))?;
+    }
+    let result = json!({"session_id":session,"state":if op=="resume" {"resumed"} else {"cancellation_requested"}});
+    finish(api, op, session, &input.request_id, &result).await?;
+    Ok(response(result))
+}
+
+pub(super) async fn respond(context: SessionRequest, req: Request) -> Result<Response> {
+    let _lock = context.mutation(MutationKind::Control).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    let request = context.path.interaction.as_deref().unwrap_or_default();
+    let pending = request
+        .parse::<u64>()
+        .map_err(|_| Failure(StatusCode::BAD_REQUEST, "invalid_interaction"))?;
+    let input: Answer = body(req).await?;
+    request_id(&input.request_id)?;
+    authorize(api, id, "respond", Some(session)).await?;
+    let content = serde_json::to_string(&(&input.run_id, pending, &input.answer))
+        .map_err(|_| Failure::internal())?;
+    let operation = format!("interaction:{pending}");
+    if let Some(result) = prior(api, &operation, session, &input.request_id, &content).await? {
+        return Ok(response(result));
+    }
+    let outcome = input
+        .answer
+        .outcome()
+        .map_err(|_| Failure(StatusCode::BAD_REQUEST, "invalid_decision"))?;
+    // Durable request identity does not bypass the engine's single-use gate.
+    admit(api, id, &operation, session, &input.request_id, &content).await?;
+    api.0
+        .storage
+        .api_audit(
+            Some(&id.token.id),
+            Some(session),
+            Some(&input.run_id),
+            &id.request,
+            "interaction",
+            "respond",
+        )
+        .await
+        .map_err(|_| Failure::internal())?;
+    authorize(api, id, "respond", Some(session)).await?;
+    loaded(api, sid)
+        .map_err(|_| Failure(StatusCode::CONFLICT, "stale_interaction"))?
+        .respond(sid, &input.run_id, pending, outcome)
+        .await
+        .map_err(|_| Failure(StatusCode::CONFLICT, "stale_interaction"))?;
+    let result = json!({"state":"resolved"});
+    finish(api, &operation, session, &input.request_id, &result).await?;
+    Ok(response(result))
+}
+
+pub(super) async fn land_worktree(context: SessionRequest, req: Request) -> Result<Response> {
+    let _lock = context.mutation(MutationKind::Control).await?;
+    let api = &context.request.api;
+    let id = &context.request.id;
+    let sid = context.sid;
+    let session = sid.as_i64();
+    let input: WorktreeMutation = body(req).await?;
+    request_id(&input.request_id)?;
+    let landing = Landing::parse(&input.action)
+        .ok_or(Failure(StatusCode::BAD_REQUEST, "invalid_worktree_action"))?;
+    if let Some(result) = prior(api, "worktree", session, &input.request_id, &input.action).await? {
+        return Ok(response(result));
+    }
+    admit(
+        api,
+        id,
+        "worktree",
+        session,
+        &input.request_id,
+        &input.action,
+    )
+    .await?;
+    authorize(api, id, "control", Some(session)).await?;
+    let message = match api.0.pool.land(sid, landing).await {
+        Ok(message) => message,
+        Err(PoolError::Failed(error)) => {
+            // Git's reason (a conflict names the files) is the answer.
+            let detail = format!("{error:#}");
+            let reason = crate::redact::redact(&detail);
+            return Ok(error_with(
+                StatusCode::CONFLICT,
+                "worktree_failed",
+                &reason,
+                &id.request,
+            ));
+        }
+        Err(error) => return Err(pool_failure(error)),
+    };
+    let result = json!({"session_id": session, "action": input.action, "message": message});
+    finish(api, "worktree", session, &input.request_id, &result).await?;
+    Ok(response(result))
+}

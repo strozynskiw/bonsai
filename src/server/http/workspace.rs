@@ -1,0 +1,215 @@
+//! HTTP endpoint handlers.
+use super::extract::{ApiRequest, JsonBody};
+use super::*;
+
+pub(super) async fn about(context: ApiRequest) -> Result<Response> {
+    let api = &context.api;
+    let id = &context.id;
+    authorize(api, id, "read", None).await?;
+
+    let project = api
+        .0
+        .storage
+        .api_workspace_summary(&api.0.root)
+        .await
+        .map_err(|_| Failure::internal())?
+        .ok_or_else(Failure::internal)?;
+    let trust =
+        crate::workspace_trust::WorkspaceTrustGate::load(api.0.storage.clone(), project.project_id)
+            .await
+            .map_err(|_| Failure::internal())?;
+    let trust = match trust.state() {
+        crate::workspace_trust::WorkspaceTrust::Trusted => "trusted",
+        crate::workspace_trust::WorkspaceTrust::Restricted => "restricted",
+    };
+    Ok(response(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "api_version": "experimental-v0",
+        "workspace": {"name": project.name, "path": api.0.root, "trust": trust,
+            "session_count": project.session_count, "last_activity_ms": project.last_activity_ms},
+        "limits": {"agents": api.0.pool.limit(), "loaded": api.0.pool.loaded_ids().len(),
+            "daily_cost_micros": null, "idle_policy": "on_demand"},
+    })))
+}
+
+pub(super) async fn list_sessions(context: ApiRequest, req: Request) -> Result<Response> {
+    let api = &context.api;
+    let id = &context.id;
+    let query = req.uri().query().map(str::to_owned);
+    // Session-scoped readers may list only their explicitly delegated sessions.
+    if !id.token.scopes.iter().any(|s| s == "read") {
+        return Err(Failure(StatusCode::FORBIDDEN, "scope_denied"));
+    }
+    let _policy_lock = api.0.mutations.lock().await;
+    let ceiling = refresh_policy(api).await?;
+    let page = page(query.as_deref())?;
+    let limit = page.limit.unwrap_or(50);
+    let ids = api
+        .0
+        .storage
+        .api_session_ids(
+            &api.0.root,
+            page.after.unwrap_or(0),
+            limit as i64,
+            &id.token.sessions,
+        )
+        .await
+        .map_err(|_| Failure::internal())?;
+    let mut listed = Vec::new();
+    for session in ids {
+        if id.token.sessions.is_empty() || id.token.sessions.contains(&session) {
+            authorize(api, id, "read", Some(session)).await?;
+            listed.push(session);
+            if listed.len() == limit {
+                break;
+            }
+        }
+    }
+    let summaries = api
+        .0
+        .storage
+        .api_session_summaries(&listed)
+        .await
+        .map_err(|_| Failure::internal())?;
+    // Loaded sessions and their waiting prompts: the only pending
+    // interactions this server knows.
+    let loaded: std::collections::HashMap<i64, _> = api
+        .0
+        .pool
+        .loaded()
+        .await
+        .into_iter()
+        .map(|agent| (agent.id.as_i64(), agent))
+        .collect();
+    let (worktrees, landed) = worktrees(api, &listed).await?;
+    let items: Vec<_> = listed
+        .iter()
+        .map(|session| {
+            let Some(s) = summaries.get(session) else {
+                return json!({"id": session});
+            };
+            let pending = loaded.get(session)
+                .map(|agent| agent.pending.as_slice())
+                .unwrap_or_default();
+            json!({
+                "id": session,
+                "title": s.title,
+                "forked_from": s.forked_from.filter(|parent| id.token.sessions.is_empty() || id.token.sessions.contains(parent)),
+                "updated_at_ms": s.updated_at_ms,
+                // Unknown pricing is stored as a negative sentinel; the API says null.
+                "cost_micros": loaded.get(session).map(|agent| agent.cost_micros)
+                    .unwrap_or_else(|| crate::storage::decode_cost_micros(s.cost_micros)),
+                "live": s.live || loaded.contains_key(session),
+                "working": loaded.get(session).map_or(s.working, |agent| agent.working),
+                "run_started_at_ms": s.run_started_at_ms,
+                "goal_state": s.goal_state,
+                "goal_objective": s.goal_objective,
+                "todos": loaded.get(session).and_then(|agent| agent.todos).unwrap_or(s.todos),
+                "activity": loaded.get(session).filter(|agent| agent.working).and_then(|agent| agent.activity.as_deref()),
+                "completion_verification": s.completion_verification,
+                "provider_id": s.provider_id,
+                "model": s.model,
+                "model_choice": crate::server::models::selection_model(&api.0.models, &api.0.catalog, &s.provider_id, &s.model),
+                "loaded": loaded.contains_key(session),
+                "pending_interactions": pending.len(),
+                "pending_questions": pending.iter().filter(|request| request.is_question()).count(),
+                "pending_requests": pending,
+                "completion_status": s.completion_status,
+                "last_finished": loaded.get(session).and_then(|agent| agent.last_finished.as_ref()),
+                "autonomy": loaded.get(session).map(|agent| agent.autonomy)
+                    .or(s.approval_level).unwrap_or(api.0.autonomy.level()).min(ceiling).label(),
+                "worktree": worktrees.get(session),
+                // Its latest landed worktree, while none is unlanded.
+                "landed": if worktrees.contains_key(session) { None } else { landed.get(session) },
+            })
+        })
+        .collect();
+    let queue: Vec<_> = api
+        .0
+        .storage
+        .pending_starts(&api.0.root)
+        .await
+        .map_err(|_| Failure::internal())?
+        .iter()
+        .filter(|entry| listed.contains(&entry.session_id.as_i64()))
+        .map(crate::server::queue::project)
+        .collect::<anyhow::Result<_>>()
+        .map_err(|_| Failure::internal())?;
+    Ok(response(json!({
+        "queue": queue,
+        "sessions": items,
+        "next_after": items.last().and_then(|v| v.get("id")),
+        "agents": {"limit": api.0.pool.limit(), "loaded": loaded.len()},
+    })))
+}
+
+pub(super) async fn create_session(
+    context: ApiRequest,
+    JsonBody(input): JsonBody<CreateSession>,
+) -> Result<Response> {
+    let api = &context.api;
+    let id = &context.id;
+    request_id(&input.request_id)?;
+    let selection = match (&input.provider_id, &input.model) {
+        (None, None) => api.0.selection.clone(),
+        (Some(provider_id), Some(model)) => offered(api, provider_id, model)?,
+        _ => return Err(Failure(StatusCode::BAD_REQUEST, "unknown_model")),
+    };
+    // An explicit pick is part of the request; the default keeps the old digest.
+    let mut content = match (&input.provider_id, &input.model) {
+        (Some(provider_id), Some(model)) => format!("{provider_id}\n{model}"),
+        _ => String::new(),
+    };
+    let _lock = api.0.mutations.lock().await;
+    authorize(api, id, "control", None).await?;
+    let level = match input.autonomy.as_deref() {
+        Some(value) => {
+            let level = crate::tool::ApprovalLevel::parse(value)
+                .filter(|level| level.label() == value)
+                .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown_level"))?;
+            let ceiling = api
+                .0
+                .storage
+                .approval_level()
+                .await
+                .map_err(|_| Failure::internal())?
+                .unwrap_or_default();
+            if level > ceiling {
+                return Err(Failure(StatusCode::FORBIDDEN, "above_operator_level"));
+            }
+            content.push_str(&format!("\nautonomy:{}", level.label()));
+            Some(level)
+        }
+        None => None,
+    };
+    if let Some(r) = prior(api, "create", 0, &input.request_id, &content).await? {
+        return Ok(response(r));
+    }
+    admit(api, id, "create", 0, &input.request_id, &content).await?;
+    authorize(api, id, "control", None).await?;
+    let session = match level {
+        Some(level) => api.0.pool.create_with_autonomy(&selection, level).await,
+        None => api.0.pool.create(&selection).await,
+    }
+    .map_err(|_| Failure(StatusCode::CONFLICT, "create_failed"))?;
+    let result = json!({"session_id":session.as_i64()});
+    finish(api, "create", 0, &input.request_id, &result).await?;
+    Ok((StatusCode::CREATED, axum::Json(result)).into_response())
+}
+
+pub(super) async fn models(context: ApiRequest) -> Result<Response> {
+    let api = &context.api;
+    let id = &context.id;
+    authorize(api, id, "read", None).await?;
+    let groups: Vec<_> = api
+        .0
+        .models
+        .iter()
+        .map(|g| json!({"provider_id": g.provider_id, "label": g.label, "models": g.models}))
+        .collect();
+    Ok(response(json!({
+        "default": {"provider_id": api.0.selection.provider_id,
+            "model": crate::server::models::selection_model(&api.0.models, &api.0.catalog, &api.0.selection.provider_id, &api.0.selection.model).unwrap_or(&api.0.selection.model)},
+        "groups": groups,
+    })))
+}

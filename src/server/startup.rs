@@ -82,42 +82,7 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
             "Warning: remote server exposes sensitive session data; TLS and scoped authentication are required"
         );
     }
-    let scheme = if config.cert.is_some() {
-        "https"
-    } else {
-        "http"
-    };
-    let token_path = storage
-        .home_dir()
-        .join(format!("server-token-{}", super::auth::random_id()?));
-    let id = super::auth::mint(
-        &storage,
-        root,
-        &token_path,
-        3600,
-        Vec::new(),
-        ["read", "control", "respond", "artifacts"]
-            .map(String::from)
-            .to_vec(),
-    )
-    .await?;
-    eprintln!(
-        "Experimental server {scheme}://{address}; token {id} in {}",
-        token_path.display()
-    );
-    eprintln!("Browser UI {scheme}://{address}/ (paste the token from that file)");
-    let launch = super::ui::launch::LaunchCodes::default();
-    if config.open == OpenUi::Browser {
-        let token = std::fs::read_to_string(&token_path)
-            .with_context(|| format!("Cannot read {}", token_path.display()))?;
-        let code = launch.issue(token.trim().to_owned())?;
-        // The code rides in the fragment, which browsers never send to the
-        // server; it is single-use and expires, unlike the token it unlocks.
-        match open_browser(&format!("{scheme}://{address}/#launch={code}")) {
-            Ok(()) => eprintln!("Opened the browser UI; the sign-in link works once"),
-            Err(error) => eprintln!("{error:#}; open the Browser UI address and paste the token"),
-        }
-    }
+    let launch = launch_browser_ui(&storage, root, &config, address).await?;
     let api = Api::new(ApiState {
         mentions: Default::default(),
         pool: pool.clone(),
@@ -172,6 +137,50 @@ async fn listen(root: &Path, storage: Storage, config: Config) -> Result<()> {
     }
     drop(owner);
     result.context("Server listener failed")
+}
+async fn launch_browser_ui(
+    storage: &Storage,
+    root: &Path,
+    config: &Config,
+    address: std::net::SocketAddr,
+) -> Result<super::ui::launch::LaunchCodes> {
+    let scheme = if config.cert.is_some() {
+        "https"
+    } else {
+        "http"
+    };
+    let token_path = storage
+        .home_dir()
+        .join(format!("server-token-{}", super::auth::random_id()?));
+    let id = super::auth::mint(
+        storage,
+        root,
+        &token_path,
+        3600,
+        Vec::new(),
+        ["read", "control", "respond", "artifacts"]
+            .map(String::from)
+            .to_vec(),
+    )
+    .await?;
+    eprintln!(
+        "Experimental server {scheme}://{address}; token {id} in {}",
+        token_path.display()
+    );
+    eprintln!("Browser UI {scheme}://{address}/ (paste the token from that file)");
+    let launch = super::ui::launch::LaunchCodes::default();
+    if config.open == OpenUi::Browser {
+        let token = std::fs::read_to_string(&token_path)
+            .with_context(|| format!("Cannot read {}", token_path.display()))?;
+        let code = launch.issue(token.trim().to_owned())?;
+        // The code rides in the fragment, which browsers never send to the
+        // server; it is single-use and expires, unlike the token it unlocks.
+        match open_browser(&format!("{scheme}://{address}/#launch={code}")) {
+            Ok(()) => eprintln!("Opened the browser UI; the sign-in link works once"),
+            Err(error) => eprintln!("{error:#}; open the Browser UI address and paste the token"),
+        }
+    }
+    Ok(launch)
 }
 /// Operator-owned session construction for one canonical workspace root: trust,
 /// catalog, provider selection, budget and a fixed `Ask` autonomy level. Shared
