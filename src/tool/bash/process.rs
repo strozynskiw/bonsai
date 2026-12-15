@@ -239,21 +239,45 @@ fn format_command_duration(duration: std::time::Duration) -> String {
     }
 }
 
+/// Execution policy and lifetime of a single foreground process.
+pub(super) struct CommandRunSpec<'a> {
+    pub(super) command: &'a str,
+    pub(super) cwd: &'a Path,
+    pub(super) timeout_secs: u64,
+    pub(super) escape: bool,
+    pub(super) allow_network: bool,
+    pub(super) context: Option<ToolExecutionContext>,
+    pub(super) cancellation: Option<CancellationToken>,
+}
+
+impl std::fmt::Debug for CommandRunSpec<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandRunSpec")
+            .field("timeout_secs", &self.timeout_secs)
+            .field("escape", &self.escape)
+            .field("allow_network", &self.allow_network)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+struct ProcessOutcome {
+    process_exit: ProcessExit,
+    timed_out: bool,
+    cancelled: bool,
+    stdout_bytes: usize,
+    stderr_bytes: usize,
+}
+
 impl BashTool {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "process spawn entry point; timeout, sandbox escape, network and cancellation are independent knobs"
-    )]
-    pub(super) async fn run_command(
-        &self,
-        command: &str,
-        cwd: &Path,
-        timeout_secs: u64,
-        escape: bool,
-        allow_network: bool,
-        context: Option<ToolExecutionContext>,
-        cancellation: Option<CancellationToken>,
-    ) -> Result<CommandResult> {
+    fn prepare_process(&self, spec: &CommandRunSpec<'_>) -> (tokio::process::Command, bool) {
+        let CommandRunSpec {
+            command,
+            cwd,
+            escape,
+            allow_network,
+            ..
+        } = *spec;
         // Confine the child per the live sandbox policy (a no-op unless enabled;
         // an enforcement floor independent of the autonomy level). On macOS this
         // rewrites the program to `sandbox-exec`, which exec-replaces itself with
@@ -279,6 +303,18 @@ impl BashTool {
         // children down with it instead of orphaning them.
         crate::process_group::configure(&mut cmd);
 
+        (cmd, confined)
+    }
+
+    pub(super) async fn run_command(&self, spec: CommandRunSpec<'_>) -> Result<CommandResult> {
+        let (mut cmd, confined) = self.prepare_process(&spec);
+        let CommandRunSpec {
+            command,
+            context,
+            timeout_secs,
+            cancellation,
+            ..
+        } = spec;
         let started = std::time::Instant::now();
         let mut child = cmd.spawn().context("Failed to execute command")?;
         if let Some(context) = &context {
@@ -286,8 +322,7 @@ impl BashTool {
         }
         let pid = child.id();
         let mut process_group = crate::process_group::ProcessGroupGuard::new(pid);
-        let (Some(mut stdout_pipe), Some(mut stderr_pipe)) =
-            (child.stdout.take(), child.stderr.take())
+        let (Some(stdout_pipe), Some(stderr_pipe)) = (child.stdout.take(), child.stderr.take())
         else {
             terminate_and_reap(&mut child, pid).await;
             anyhow::bail!("Failed to capture command output pipes");
@@ -302,53 +337,38 @@ impl BashTool {
             context,
             capture_cargo_output,
         );
-        let mut stdout_bytes = 0usize;
-        let mut stderr_bytes = 0usize;
 
-        // Stream both pipes, then reap the child — all under the timeout.
-        let collect = async {
-            drain_output_pipes(
-                &mut stdout_pipe,
-                &mut stderr_pipe,
-                &mut accumulators,
-                &mut stdout_bytes,
-                &mut stderr_bytes,
-            )
-            .await?;
-            accumulators.flush_live();
-            let status = child.wait().await.context("Failed to wait on command")?;
-            Ok::<ProcessExit, anyhow::Error>(process_exit(&status))
-        };
-
-        let termination = {
-            let timeout_signal = tokio::time::sleep(std::time::Duration::from_secs(timeout_secs));
-            tokio::pin!(timeout_signal);
-            tokio::select! {
-                biased;
-                () = wait_for_cancellation(cancellation.as_ref()) => Termination::Cancelled,
-                () = &mut timeout_signal => Termination::TimedOut,
-                result = collect => Termination::Finished(result),
-            }
-        };
-        let (process_exit, timed_out, cancelled) = match termination {
-            Termination::Finished(Ok(result)) => (result, false, false),
-            Termination::Finished(Err(error)) => {
-                terminate_and_reap(&mut child, pid).await;
-                return Err(error);
-            }
-            // A cancelled shared verification takes the same path as a timeout:
-            // the whole process group dies and the child is reaped, so nothing
-            // outlives a decision that no subscriber still needs the result.
-            Termination::TimedOut | Termination::Cancelled => (
-                terminate_and_reap(&mut child, pid).await,
-                matches!(termination, Termination::TimedOut),
-                matches!(termination, Termination::Cancelled),
-            ),
-        };
-
+        let outcome = collect_process(
+            (stdout_pipe, stderr_pipe),
+            &mut child,
+            pid,
+            &mut accumulators,
+            timeout_secs,
+            cancellation.as_ref(),
+        )
+        .await?;
         let collected = accumulators.finish().await?;
         process_group.disarm();
         let duration = started.elapsed();
+
+        Ok(self.command_result(outcome, collected, timeout_secs, duration, confined))
+    }
+
+    fn command_result(
+        &self,
+        outcome: ProcessOutcome,
+        collected: super::output::CollectedOutput,
+        timeout_secs: u64,
+        duration: std::time::Duration,
+        confined: bool,
+    ) -> CommandResult {
+        let ProcessOutcome {
+            process_exit,
+            timed_out,
+            cancelled,
+            stdout_bytes,
+            stderr_bytes,
+        } = outcome;
         let saved_output = collected
             .truncation
             .as_ref()
@@ -376,7 +396,7 @@ impl BashTool {
         if cancelled {
             body = format!("{SHARED_CANCELLATION_NOTE}\n\n{body}");
         }
-        Ok(CommandResult {
+        CommandResult {
             stdout: collected.stdout,
             stderr: collected.stderr,
             body,
@@ -386,8 +406,69 @@ impl BashTool {
             summary,
             confined,
             cargo_output: collected.cargo_output,
-        })
+        }
     }
+}
+
+async fn collect_process(
+    (mut stdout_pipe, mut stderr_pipe): (tokio::process::ChildStdout, tokio::process::ChildStderr),
+    child: &mut tokio::process::Child,
+    pid: Option<u32>,
+    accumulators: &mut OutputAccumulators,
+    timeout_secs: u64,
+    cancellation: Option<&CancellationToken>,
+) -> Result<ProcessOutcome> {
+    let mut stdout_bytes = 0usize;
+    let mut stderr_bytes = 0usize;
+
+    // Stream both pipes, then reap the child — all under the timeout.
+    let collect = async {
+        drain_output_pipes(
+            &mut stdout_pipe,
+            &mut stderr_pipe,
+            accumulators,
+            &mut stdout_bytes,
+            &mut stderr_bytes,
+        )
+        .await?;
+        accumulators.flush_live();
+        let status = child.wait().await.context("Failed to wait on command")?;
+        Ok::<ProcessExit, anyhow::Error>(process_exit(&status))
+    };
+
+    let termination = {
+        let timeout_signal = tokio::time::sleep(std::time::Duration::from_secs(timeout_secs));
+        tokio::pin!(timeout_signal);
+        tokio::select! {
+            biased;
+            () = wait_for_cancellation(cancellation) => Termination::Cancelled,
+            () = &mut timeout_signal => Termination::TimedOut,
+            result = collect => Termination::Finished(result),
+        }
+    };
+    let (process_exit, timed_out, cancelled) = match termination {
+        Termination::Finished(Ok(result)) => (result, false, false),
+        Termination::Finished(Err(error)) => {
+            terminate_and_reap(child, pid).await;
+            return Err(error);
+        }
+        // A cancelled shared verification takes the same path as a timeout:
+        // the whole process group dies and the child is reaped, so nothing
+        // outlives a decision that no subscriber still needs the result.
+        Termination::TimedOut | Termination::Cancelled => (
+            terminate_and_reap(child, pid).await,
+            matches!(termination, Termination::TimedOut),
+            matches!(termination, Termination::Cancelled),
+        ),
+    };
+
+    Ok(ProcessOutcome {
+        process_exit,
+        timed_out,
+        cancelled,
+        stdout_bytes,
+        stderr_bytes,
+    })
 }
 
 /// Stream both pipes concurrently (draining only one could fill the other's
@@ -507,15 +588,15 @@ impl BashTool {
         let sink = context.as_ref().map(|context| context.sink().clone());
         let cancellation = request.cancellation.clone();
         let producer = async {
-            self.run_command(
+            self.run_command(CommandRunSpec {
                 command,
                 cwd,
                 timeout_secs,
-                escaped,
+                escape: escaped,
                 allow_network,
                 context,
                 cancellation,
-            )
+            })
             .await
         };
         match scheduler.run(&request, sink.as_ref(), producer).await {

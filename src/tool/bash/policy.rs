@@ -70,6 +70,16 @@ pub(super) fn permission_gate(
     {
         return (denied, GateVerdict::Deny);
     }
+    combine_permissions(permissions, analysis, exact_approval, level, fallback)
+}
+
+fn combine_permissions(
+    permissions: &[PermissionMatch],
+    analysis: &CommandAnalysis,
+    exact_approval: Option<PermissionMatch>,
+    level: ApprovalLevel,
+    fallback: PermissionMatch,
+) -> (PermissionMatch, GateVerdict) {
     let request_allow = exact_approval.filter(|approval| {
         approval.permission == Permission::Allow && approval.source.is_remembered()
     });
@@ -140,6 +150,16 @@ pub(super) fn emit_hook_warnings(context: Option<&ToolExecutionContext>, warning
     }
 }
 
+/// Keep the permission decision bound to the exact command and directory it covers.
+struct PromptContext<'a> {
+    cwd: &'a Path,
+    command: &'a str,
+    origin: Option<&'a str>,
+    plan: &'a ActionPlan,
+    permission: PermissionMatch,
+    level: ApprovalLevel,
+}
+
 impl BashTool {
     /// The permission/risk gate: refuse a denied command, run an approved or
     /// under-ceiling one, prompt for the rest. The verdict itself is the pure
@@ -187,10 +207,36 @@ impl BashTool {
             Ok(check) => permission_gate(&check.permissions, analysis, check.exact_approval, level),
             Err(denied) => (denied, GateVerdict::Deny),
         };
+        let prompt = PromptContext {
+            cwd,
+            command,
+            origin,
+            plan: &plan,
+            permission,
+            level,
+        };
+        self.apply_gate_verdict(analysis, request, prompt, verdict)
+            .await
+    }
+
+    async fn apply_gate_verdict(
+        &self,
+        analysis: &CommandAnalysis,
+        request: CommandApprovalRequest,
+        prompt: PromptContext<'_>,
+        verdict: GateVerdict,
+    ) -> Result<EscapeApproval> {
+        let PromptContext {
+            plan,
+            permission,
+            level,
+            command,
+            ..
+        } = prompt;
         match verdict {
             GateVerdict::Deny => {
                 self.authorization_ledger
-                    .record(&plan, permission, level, "deny", "matching deny rule")
+                    .record(plan, permission, level, "deny", "matching deny rule")
                     .await;
                 anyhow::bail!("Command not allowed by permission rules: {command}")
             }
@@ -210,7 +256,7 @@ impl BashTool {
                 );
                 self.authorization_ledger
                     .record(
-                        &plan,
+                        plan,
                         permission,
                         level,
                         "allow",
@@ -225,17 +271,11 @@ impl BashTool {
             }
             GateVerdict::NeedsPrompt => match request {
                 CommandApprovalRequest::CommandOnly => {
-                    self.prompt_for_permission(
-                        cwd, command, analysis, origin, &plan, permission, level,
-                    )
-                    .await?;
+                    self.prompt_for_permission(prompt, analysis).await?;
                     Ok(EscapeApproval::None)
                 }
                 CommandApprovalRequest::CommandAndSandbox => {
-                    self.prompt_for_command_and_escape(
-                        cwd, command, origin, &plan, permission, level,
-                    )
-                    .await
+                    self.prompt_for_command_and_escape(prompt).await
                 }
             },
         }
@@ -297,20 +337,19 @@ impl BashTool {
     /// level didn't auto-approve, including a destructive command an allow rule
     /// would otherwise have run). Returns `Ok(())` when the command may proceed
     /// and an error when the user — or noninteractive mode — declines.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Keep the command, directory, plan, and permission provenance bound through the prompt"
-    )]
     async fn prompt_for_permission(
         &self,
-        cwd: &Path,
-        command: &str,
+        prompt: PromptContext<'_>,
         analysis: &CommandAnalysis,
-        origin: Option<&str>,
-        plan: &ActionPlan,
-        permission: PermissionMatch,
-        level: ApprovalLevel,
     ) -> Result<()> {
+        let PromptContext {
+            cwd,
+            command,
+            origin,
+            plan,
+            permission,
+            level,
+        } = prompt;
         let request_command = command.to_string();
         let origin = origin.map(str::to_string);
         let outcome = self
@@ -386,13 +425,16 @@ impl BashTool {
     /// are never persisted to the project.
     async fn prompt_for_command_and_escape(
         &self,
-        cwd: &Path,
-        command: &str,
-        origin: Option<&str>,
-        command_plan: &ActionPlan,
-        permission: PermissionMatch,
-        level: ApprovalLevel,
+        prompt: PromptContext<'_>,
     ) -> Result<EscapeApproval> {
+        let PromptContext {
+            cwd,
+            command,
+            origin,
+            plan: command_plan,
+            permission,
+            level,
+        } = prompt;
         let escape_plan = escape_action_plan(cwd, command);
         let request_command = command.to_string();
         let origin = origin.map(str::to_string);
@@ -506,61 +548,15 @@ impl BashTool {
                 },
             )
             .await;
-        match outcome {
-            Ok(InteractionOutcome::SandboxEscalation(EscalationDecision::AllowOnce)) => {
-                self.authorization_ledger
-                    .record(&plan, permission, level, "allow", "user allowed once")
-                    .await;
-                Ok(EscapeApproval::Once)
-            }
-            Ok(InteractionOutcome::SandboxEscalation(EscalationDecision::AllowForSession)) => {
-                self.escape_grants.grant(cwd, command);
-                self.authorization_ledger
-                    .record(
-                        &plan,
-                        permission,
-                        level,
-                        "allow",
-                        "user allowed for session",
-                    )
-                    .await;
-                Ok(EscapeApproval::Session)
-            }
-            Ok(InteractionOutcome::SandboxEscalation(EscalationDecision::Deny)) => {
-                self.authorization_ledger
-                    .record(&plan, permission, level, "deny", "user denied")
-                    .await;
-                anyhow::bail!("Sandbox escape denied by user for command: {command}");
-            }
-            Err(InteractionStatus::Noninteractive) => {
-                self.authorization_ledger
-                    .record(&plan, permission, level, "deny", "prompt unavailable")
-                    .await;
-                anyhow::bail!(
-                    "Sandbox escape prompt unavailable in noninteractive mode for command: {command}"
-                );
-            }
-            Err(_) => {
-                self.authorization_ledger
-                    .record(&plan, permission, level, "deny", "prompt cancelled")
-                    .await;
-                anyhow::bail!("Sandbox escape denied (prompt cancelled) for command: {command}");
-            }
-            Ok(_) => {
-                self.authorization_ledger
-                    .record(
-                        &plan,
-                        permission,
-                        level,
-                        "deny",
-                        "unexpected prompt response",
-                    )
-                    .await;
-                anyhow::bail!(
-                    "Sandbox escape prompt received an unexpected response for command: {command}"
-                );
-            }
+        let answer = EscapeAnswer::from_outcome(&outcome);
+        if answer == EscapeAnswer::Session {
+            self.escape_grants.grant(cwd, command);
         }
+        let (decision, reason) = answer.sandbox_ledger_entry();
+        self.authorization_ledger
+            .record(&plan, permission, level, decision, reason)
+            .await;
+        answer.sandbox_result(command)
     }
 }
 
@@ -680,6 +676,34 @@ impl EscapeAnswer {
             Self::Once => Some(EscapeApproval::Once),
             Self::Session => Some(EscapeApproval::Session),
             _ => None,
+        }
+    }
+
+    fn sandbox_ledger_entry(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Once => ("allow", "user allowed once"),
+            Self::Session => ("allow", "user allowed for session"),
+            Self::Deny => ("deny", "user denied"),
+            Self::Unavailable => ("deny", "prompt unavailable"),
+            Self::Cancelled => ("deny", "prompt cancelled"),
+            Self::Unexpected => ("deny", "unexpected prompt response"),
+        }
+    }
+
+    fn sandbox_result(self, command: &str) -> Result<EscapeApproval> {
+        match self {
+            Self::Once => Ok(EscapeApproval::Once),
+            Self::Session => Ok(EscapeApproval::Session),
+            Self::Deny => anyhow::bail!("Sandbox escape denied by user for command: {command}"),
+            Self::Unavailable => anyhow::bail!(
+                "Sandbox escape prompt unavailable in noninteractive mode for command: {command}"
+            ),
+            Self::Cancelled => {
+                anyhow::bail!("Sandbox escape denied (prompt cancelled) for command: {command}")
+            }
+            Self::Unexpected => anyhow::bail!(
+                "Sandbox escape prompt received an unexpected response for command: {command}"
+            ),
         }
     }
 

@@ -406,167 +406,192 @@ fn deny_floor_rules() -> Vec<CompiledRule> {
 /// Built-in allow/ask defaults, checked after user rules so they can be
 /// overridden by an explicit "always for project/session" allow.
 fn default_rules() -> Vec<CompiledRule> {
-    compile(&[
-        // Allow safe read-only commands
-        ("ls", Permission::Allow),
-        ("ls *", Permission::Allow),
-        ("pwd", Permission::Allow),
-        ("echo *", Permission::Allow),
-        ("date", Permission::Allow),
-        ("whoami", Permission::Allow),
-        ("id", Permission::Allow),
-        ("uname *", Permission::Allow),
-        ("hostname", Permission::Allow),
-        ("df *", Permission::Allow),
-        ("du *", Permission::Allow),
-        ("free *", Permission::Allow),
-        ("uptime", Permission::Allow),
-        ("ps *", Permission::Allow),
-        ("top *", Permission::Allow),
-        ("which *", Permission::Allow),
-        ("whereis *", Permission::Allow),
-        // `env`/`printenv` are intentionally NOT allowlisted: they dump
-        // environment variables (API keys, tokens) into model context and
-        // persistence. Without an allow rule they fall to the default `Ask` and,
-        // classified `High` in risk.rs, prompt at `balanced` and below.
-        // Allow safe git commands
-        ("git status", Permission::Allow),
-        ("git status *", Permission::Allow),
-        ("git log", Permission::Allow),
-        ("git log *", Permission::Allow),
-        ("git diff", Permission::Allow),
-        ("git diff *", Permission::Allow),
-        ("git show *", Permission::Allow),
-        ("git branch", Permission::Allow),
-        // `git branch <name>` creates a branch; only the no-argument listing
-        // form is intrinsically read-only.
-        ("git tag", Permission::Allow),
-        // `git tag <name>` and `git remote add/remove` mutate repository
-        // configuration, so they intentionally fall through to `Ask`.
-        ("git remote", Permission::Allow),
-        ("git ls-files", Permission::Allow),
-        ("git ls-files *", Permission::Allow),
-        ("git ls-remote *", Permission::Allow),
-        ("git rev-parse *", Permission::Allow),
-        ("git describe *", Permission::Allow),
-        ("git blame *", Permission::Allow),
-        ("git shortlog *", Permission::Allow),
-        // Browser-backed views cause an external user-visible effect, so they
-        // must remain confirmation-gated even when their base command is read-only.
-        ("gh * --web", Permission::Ask),
-        ("gh * --web *", Permission::Ask),
-        ("gh * --web=*", Permission::Ask),
-        ("glab * --web", Permission::Ask),
-        ("glab * --web *", Permission::Ask),
-        ("glab * --web=*", Permission::Ask),
-        // Explicit GitHub and GitLab CLI read commands. Do not allowlist entire
-        // command groups: their create, edit, merge, and delete subcommands mutate
-        // remote state and must stay confirmation-gated by the fallback policy.
-        ("gh auth status", Permission::Allow),
-        ("gh issue list", Permission::Allow),
-        ("gh issue list *", Permission::Allow),
-        ("gh issue view", Permission::Allow),
-        ("gh issue view *", Permission::Allow),
-        ("gh pr checks", Permission::Allow),
-        ("gh pr checks *", Permission::Allow),
-        ("gh pr diff", Permission::Allow),
-        ("gh pr diff *", Permission::Allow),
-        ("gh pr list", Permission::Allow),
-        ("gh pr list *", Permission::Allow),
-        ("gh pr status", Permission::Allow),
-        ("gh pr view", Permission::Allow),
-        ("gh pr view *", Permission::Allow),
-        ("gh repo list", Permission::Allow),
-        ("gh repo list *", Permission::Allow),
-        ("gh repo view", Permission::Allow),
-        ("gh repo view *", Permission::Allow),
-        ("gh release list", Permission::Allow),
-        ("gh release list *", Permission::Allow),
-        ("gh release view", Permission::Allow),
-        ("gh release view *", Permission::Allow),
-        ("gh workflow list", Permission::Allow),
-        ("gh workflow list *", Permission::Allow),
-        ("gh workflow view", Permission::Allow),
-        ("gh workflow view *", Permission::Allow),
-        ("gh run list", Permission::Allow),
-        ("gh run list *", Permission::Allow),
-        ("gh run view", Permission::Allow),
-        ("gh run view *", Permission::Allow),
-        ("gh label list", Permission::Allow),
-        ("gh label list *", Permission::Allow),
-        ("gh milestone list", Permission::Allow),
-        ("gh milestone list *", Permission::Allow),
-        ("glab auth status", Permission::Allow),
-        ("glab issue list", Permission::Allow),
-        ("glab issue list *", Permission::Allow),
-        ("glab issue view", Permission::Allow),
-        ("glab issue view *", Permission::Allow),
-        ("glab mr diff", Permission::Allow),
-        ("glab mr diff *", Permission::Allow),
-        ("glab mr list", Permission::Allow),
-        ("glab mr list *", Permission::Allow),
-        ("glab mr view", Permission::Allow),
-        ("glab mr view *", Permission::Allow),
-        ("glab repo list", Permission::Allow),
-        ("glab repo list *", Permission::Allow),
-        ("glab repo view", Permission::Allow),
-        ("glab repo view *", Permission::Allow),
-        ("glab release list", Permission::Allow),
-        ("glab release list *", Permission::Allow),
-        ("glab release view", Permission::Allow),
-        ("glab release view *", Permission::Allow),
-        ("glab ci status", Permission::Allow),
-        ("glab ci status *", Permission::Allow),
-        ("glab ci list", Permission::Allow),
-        ("glab ci list *", Permission::Allow),
-        ("glab pipeline list", Permission::Allow),
-        ("glab pipeline list *", Permission::Allow),
-        ("glab pipeline view", Permission::Allow),
-        ("glab pipeline view *", Permission::Allow),
-        ("glab job list", Permission::Allow),
-        ("glab job list *", Permission::Allow),
-        ("glab job view", Permission::Allow),
-        ("glab job view *", Permission::Allow),
-        ("glab job trace", Permission::Allow),
-        ("glab job trace *", Permission::Allow),
-        ("glab label list", Permission::Allow),
-        ("glab label list *", Permission::Allow),
-        ("glab milestone list", Permission::Allow),
-        ("glab milestone list *", Permission::Allow),
-        // Allow safe language commands
-        ("go version", Permission::Allow),
-        ("go help *", Permission::Allow),
-        ("go list *", Permission::Allow),
-        ("go env *", Permission::Allow),
-        ("go doc *", Permission::Allow),
-        // Build, test, formatter, and project-script commands can execute
-        // repository-controlled code or mutate the checkout. They stay `Ask`
-        // here and are only auto-approved when the active autonomy threshold
-        // independently permits their classified risk.
-        ("cargo --version", Permission::Allow),
-        ("npm --version", Permission::Allow),
-        ("node --version", Permission::Allow),
-        ("python --version", Permission::Allow),
-        ("python3 --version", Permission::Allow),
-        ("rustc --version", Permission::Allow),
-        ("rustup show", Permission::Allow),
-        // Ask for confirmation on potentially destructive commands
-        ("rm *", Permission::Ask),
-        ("git push *", Permission::Ask),
-        ("git commit *", Permission::Ask),
-        ("git reset *", Permission::Ask),
-        ("git checkout *", Permission::Ask),
-        ("git merge *", Permission::Ask),
-        ("git rebase *", Permission::Ask),
-        ("npm install *", Permission::Ask),
-        ("yarn install *", Permission::Ask),
-        ("cargo build *", Permission::Ask),
-        ("cargo run *", Permission::Ask),
-        ("make *", Permission::Ask),
-        ("docker *", Permission::Ask),
-        ("docker-compose *", Permission::Ask),
-    ])
+    [
+        READ_ONLY,
+        GIT,
+        BROWSER_CONFIRMATION,
+        GITHUB,
+        GITLAB,
+        LANGUAGE,
+        MUTATIONS,
+    ]
+    .into_iter()
+    .flat_map(compile)
+    .collect()
 }
+
+const READ_ONLY: &[(&str, Permission)] = &[
+    // Allow safe read-only commands
+    ("ls", Permission::Allow),
+    ("ls *", Permission::Allow),
+    ("pwd", Permission::Allow),
+    ("echo *", Permission::Allow),
+    ("date", Permission::Allow),
+    ("whoami", Permission::Allow),
+    ("id", Permission::Allow),
+    ("uname *", Permission::Allow),
+    ("hostname", Permission::Allow),
+    ("df *", Permission::Allow),
+    ("du *", Permission::Allow),
+    ("free *", Permission::Allow),
+    ("uptime", Permission::Allow),
+    ("ps *", Permission::Allow),
+    ("top *", Permission::Allow),
+    ("which *", Permission::Allow),
+    ("whereis *", Permission::Allow),
+    // `env`/`printenv` are intentionally NOT allowlisted: they dump
+    // environment variables (API keys, tokens) into model context and
+    // persistence. Without an allow rule they fall to the default `Ask` and,
+    // classified `High` in risk.rs, prompt at `balanced` and below.
+];
+const GIT: &[(&str, Permission)] = &[
+    // Allow safe git commands
+    ("git status", Permission::Allow),
+    ("git status *", Permission::Allow),
+    ("git log", Permission::Allow),
+    ("git log *", Permission::Allow),
+    ("git diff", Permission::Allow),
+    ("git diff *", Permission::Allow),
+    ("git show *", Permission::Allow),
+    ("git branch", Permission::Allow),
+    // `git branch <name>` creates a branch; only the no-argument listing
+    // form is intrinsically read-only.
+    ("git tag", Permission::Allow),
+    // `git tag <name>` and `git remote add/remove` mutate repository
+    // configuration, so they intentionally fall through to `Ask`.
+    ("git remote", Permission::Allow),
+    ("git ls-files", Permission::Allow),
+    ("git ls-files *", Permission::Allow),
+    ("git ls-remote *", Permission::Allow),
+    ("git rev-parse *", Permission::Allow),
+    ("git describe *", Permission::Allow),
+    ("git blame *", Permission::Allow),
+    ("git shortlog *", Permission::Allow),
+];
+const BROWSER_CONFIRMATION: &[(&str, Permission)] = &[
+    // Browser-backed views cause an external user-visible effect, so they
+    // must remain confirmation-gated even when their base command is read-only.
+    ("gh * --web", Permission::Ask),
+    ("gh * --web *", Permission::Ask),
+    ("gh * --web=*", Permission::Ask),
+    ("glab * --web", Permission::Ask),
+    ("glab * --web *", Permission::Ask),
+    ("glab * --web=*", Permission::Ask),
+];
+const GITHUB: &[(&str, Permission)] = &[
+    // Explicit GitHub and GitLab CLI read commands. Do not allowlist entire
+    // command groups: their create, edit, merge, and delete subcommands mutate
+    // remote state and must stay confirmation-gated by the fallback policy.
+    ("gh auth status", Permission::Allow),
+    ("gh issue list", Permission::Allow),
+    ("gh issue list *", Permission::Allow),
+    ("gh issue view", Permission::Allow),
+    ("gh issue view *", Permission::Allow),
+    ("gh pr checks", Permission::Allow),
+    ("gh pr checks *", Permission::Allow),
+    ("gh pr diff", Permission::Allow),
+    ("gh pr diff *", Permission::Allow),
+    ("gh pr list", Permission::Allow),
+    ("gh pr list *", Permission::Allow),
+    ("gh pr status", Permission::Allow),
+    ("gh pr view", Permission::Allow),
+    ("gh pr view *", Permission::Allow),
+    ("gh repo list", Permission::Allow),
+    ("gh repo list *", Permission::Allow),
+    ("gh repo view", Permission::Allow),
+    ("gh repo view *", Permission::Allow),
+    ("gh release list", Permission::Allow),
+    ("gh release list *", Permission::Allow),
+    ("gh release view", Permission::Allow),
+    ("gh release view *", Permission::Allow),
+    ("gh workflow list", Permission::Allow),
+    ("gh workflow list *", Permission::Allow),
+    ("gh workflow view", Permission::Allow),
+    ("gh workflow view *", Permission::Allow),
+    ("gh run list", Permission::Allow),
+    ("gh run list *", Permission::Allow),
+    ("gh run view", Permission::Allow),
+    ("gh run view *", Permission::Allow),
+    ("gh label list", Permission::Allow),
+    ("gh label list *", Permission::Allow),
+    ("gh milestone list", Permission::Allow),
+    ("gh milestone list *", Permission::Allow),
+];
+const GITLAB: &[(&str, Permission)] = &[
+    ("glab auth status", Permission::Allow),
+    ("glab issue list", Permission::Allow),
+    ("glab issue list *", Permission::Allow),
+    ("glab issue view", Permission::Allow),
+    ("glab issue view *", Permission::Allow),
+    ("glab mr diff", Permission::Allow),
+    ("glab mr diff *", Permission::Allow),
+    ("glab mr list", Permission::Allow),
+    ("glab mr list *", Permission::Allow),
+    ("glab mr view", Permission::Allow),
+    ("glab mr view *", Permission::Allow),
+    ("glab repo list", Permission::Allow),
+    ("glab repo list *", Permission::Allow),
+    ("glab repo view", Permission::Allow),
+    ("glab repo view *", Permission::Allow),
+    ("glab release list", Permission::Allow),
+    ("glab release list *", Permission::Allow),
+    ("glab release view", Permission::Allow),
+    ("glab release view *", Permission::Allow),
+    ("glab ci status", Permission::Allow),
+    ("glab ci status *", Permission::Allow),
+    ("glab ci list", Permission::Allow),
+    ("glab ci list *", Permission::Allow),
+    ("glab pipeline list", Permission::Allow),
+    ("glab pipeline list *", Permission::Allow),
+    ("glab pipeline view", Permission::Allow),
+    ("glab pipeline view *", Permission::Allow),
+    ("glab job list", Permission::Allow),
+    ("glab job list *", Permission::Allow),
+    ("glab job view", Permission::Allow),
+    ("glab job view *", Permission::Allow),
+    ("glab job trace", Permission::Allow),
+    ("glab job trace *", Permission::Allow),
+    ("glab label list", Permission::Allow),
+    ("glab label list *", Permission::Allow),
+    ("glab milestone list", Permission::Allow),
+    ("glab milestone list *", Permission::Allow),
+];
+const LANGUAGE: &[(&str, Permission)] = &[
+    // Allow safe language commands
+    ("go version", Permission::Allow),
+    ("go help *", Permission::Allow),
+    ("go list *", Permission::Allow),
+    ("go env *", Permission::Allow),
+    ("go doc *", Permission::Allow),
+    // Build, test, formatter, and project-script commands can execute
+    // repository-controlled code or mutate the checkout. They stay `Ask`
+    // here and are only auto-approved when the active autonomy threshold
+    // independently permits their classified risk.
+    ("cargo --version", Permission::Allow),
+    ("npm --version", Permission::Allow),
+    ("node --version", Permission::Allow),
+    ("python --version", Permission::Allow),
+    ("python3 --version", Permission::Allow),
+    ("rustc --version", Permission::Allow),
+    ("rustup show", Permission::Allow),
+];
+const MUTATIONS: &[(&str, Permission)] = &[
+    // Ask for confirmation on potentially destructive commands
+    ("rm *", Permission::Ask),
+    ("git push *", Permission::Ask),
+    ("git commit *", Permission::Ask),
+    ("git reset *", Permission::Ask),
+    ("git checkout *", Permission::Ask),
+    ("git merge *", Permission::Ask),
+    ("git rebase *", Permission::Ask),
+    ("npm install *", Permission::Ask),
+    ("yarn install *", Permission::Ask),
+    ("cargo build *", Permission::Ask),
+    ("cargo run *", Permission::Ask),
+    ("make *", Permission::Ask),
+    ("docker *", Permission::Ask),
+    ("docker-compose *", Permission::Ask),
+];
 
 #[derive(Clone)]
 struct PermissionPersistence {

@@ -364,31 +364,11 @@ impl BackgroundWakeCoordinator {
                 .map(|snapshot| (snapshot.incarnation.clone(), terminal_observation(snapshot))),
         };
         let Some((incarnation, observation)) = observation else {
-            self.fire(BackgroundWakeTrigger {
-                target_kind: wait.target_kind,
-                target_id: &wait.target_id,
-                target_incarnation: &wait.target_incarnation,
-                wake_reason: "removed",
-                wake_version: wait.observed_version.saturating_add(1),
-                total_output_chars: 0,
-                output: "",
-                output_truncated: false,
-            })
-            .await?;
+            self.fire_missing_target(wait, "removed").await?;
             return Ok(true);
         };
         if incarnation != wait.target_incarnation {
-            self.fire(BackgroundWakeTrigger {
-                target_kind: wait.target_kind,
-                target_id: &wait.target_id,
-                target_incarnation: &wait.target_incarnation,
-                wake_reason: "owner_lost",
-                wake_version: wait.observed_version.saturating_add(1),
-                total_output_chars: 0,
-                output: "",
-                output_truncated: false,
-            })
-            .await?;
+            self.fire_missing_target(wait, "owner_lost").await?;
             return Ok(true);
         }
         let threshold_reached =
@@ -432,6 +412,24 @@ impl BackgroundWakeCoordinator {
         })
         .await?;
         Ok(true)
+    }
+    async fn fire_missing_target(
+        &self,
+        wait: &BackgroundWorkWait,
+        reason: &'static str,
+    ) -> Result<()> {
+        self.fire(BackgroundWakeTrigger {
+            target_kind: wait.target_kind,
+            target_id: &wait.target_id,
+            target_incarnation: &wait.target_incarnation,
+            wake_reason: reason,
+            wake_version: wait.observed_version.saturating_add(1),
+            total_output_chars: 0,
+            output: "",
+            output_truncated: false,
+        })
+        .await?;
+        Ok(())
     }
 
     async fn fire_due(&self) -> Result<()> {

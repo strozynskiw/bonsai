@@ -340,6 +340,9 @@ fn program_tier(words: &[&str], lower: &str) -> RiskTier {
         return RiskTier::Destructive;
     }
 
+    classify_invocation(prog, effective, lower)
+}
+fn classify_invocation(prog: &str, effective: &[&str], lower: &str) -> RiskTier {
     // A version flag does not constrain an arbitrary executable. Restrict the
     // convenience shortcut to familiar bare program names; explicit paths may
     // point to project scripts, including scripts named after common tools.
@@ -410,6 +413,9 @@ fn program_tier(words: &[&str], lower: &str) -> RiskTier {
         return tier;
     }
 
+    classify_effects(prog, effective)
+}
+fn classify_effects(prog: &str, effective: &[&str]) -> RiskTier {
     // Network egress.
     const NETWORK: &[&str] = &[
         "curl", "wget", "scp", "sftp", "ssh", "rsync", "nc", "ncat", "ftp", "telnet",
@@ -462,6 +468,9 @@ fn program_tier(words: &[&str], lower: &str) -> RiskTier {
         return sql_client_tier(prog, effective);
     }
 
+    routine_tier(prog, effective)
+}
+fn routine_tier(prog: &str, effective: &[&str]) -> RiskTier {
     // Read-only / low-risk prefixes are matched on the unwrapped command so a
     // wrapper prefix (`env git status`) doesn't defeat the `git status` prefix.
     // The args after the program are compared token-wise (`command_has_prefix`),
@@ -1120,9 +1129,6 @@ fn git_tier(sub: Option<&str>, words: &[&str]) -> Option<RiskTier> {
     let sub = sub?;
     let position = words.iter().position(|word| *word == sub)?;
     let after = &words[position + 1..];
-    let non_flag_args = after.iter().filter(|word| !word.starts_with('-')).count();
-    let has_any = |flags: &[&str]| after.iter().any(|word| flags.contains(word));
-
     if matches!(sub, "fetch" | "ls-remote")
         && (words[1..position]
             .iter()
@@ -1135,6 +1141,12 @@ fn git_tier(sub: Option<&str>, words: &[&str]) -> Option<RiskTier> {
     {
         return Some(RiskTier::High);
     }
+    git_query_tier(sub, after).or_else(|| git_edit_tier(sub, after))
+}
+fn git_query_tier(sub: &str, after: &[&str]) -> Option<RiskTier> {
+    let non_flag_args = after.iter().filter(|word| !word.starts_with('-')).count();
+    let has_any = |flags: &[&str]| after.iter().any(|word| flags.contains(word));
+
     let tier = match sub {
         // Pure queries.
         "status" | "log" | "diff" | "show" | "blame" | "shortlog" | "describe" | "ls-files"
@@ -1175,6 +1187,13 @@ fn git_tier(sub: Option<&str>, words: &[&str]) -> Option<RiskTier> {
                 RiskTier::Medium
             }
         }
+        _ => return None,
+    };
+    Some(tier)
+}
+fn git_edit_tier(sub: &str, after: &[&str]) -> Option<RiskTier> {
+    let has_any = |flags: &[&str]| after.iter().any(|word| flags.contains(word));
+    let tier = match sub {
         // Index-only and reversible (`git reset`/`restore --staged` undo it).
         "add" => RiskTier::Low,
         // Unstaging is index-only; a plain `restore <path>` DISCARDS working
@@ -1296,6 +1315,57 @@ fn sql_client_tier(prog: &str, words: &[&str]) -> RiskTier {
         .filter(|fragment| !fragment.is_empty())
         .collect();
 
+    if sql_mutates(&fragments) || sql_client_escape(args) || sql_unknown_flags(prog, args) {
+        return RiskTier::Destructive;
+    }
+    // A server client pointed at a non-local host is network egress; a file
+    // client pointed outside the tree (or any absolute/home path operand,
+    // including `.mode`/socket args) is an out-of-tree read. `:memory:` is a
+    // local scratch database.
+    let mut remote_or_out_of_tree = false;
+    for (index, token) in args.iter().enumerate() {
+        let trimmed = token.trim_matches(['\'', '"']);
+        if trimmed.starts_with('/') || trimmed.starts_with('~') {
+            remote_or_out_of_tree = true;
+        }
+        if looks_like_sensitive_path(trimmed) {
+            return RiskTier::High;
+        }
+        let host = if let Some(host) = trimmed.strip_prefix("--host=") {
+            Some(host)
+        } else if trimmed == "-h" || trimmed == "--host" {
+            args.get(index + 1)
+                .map(|host| host.trim_matches(['\'', '"']))
+        } else {
+            trimmed.strip_prefix("-h").filter(|host| !host.is_empty())
+        };
+        if let Some(host) = host
+            && !matches!(host, "localhost" | "127.0.0.1" | "::1")
+        {
+            remote_or_out_of_tree = true;
+        }
+    }
+    if remote_or_out_of_tree {
+        return RiskTier::High;
+    }
+
+    // Affirmatively read-shaped: a query keyword or a safe schema meta-command.
+    // A bare client invocation is an interactive session we cannot classify.
+    const READ_KEYWORDS: &[&str] = &["select", "explain", "show", "describe", "desc", "with"];
+    let has_query = fragments
+        .iter()
+        .any(|fragment| READ_KEYWORDS.contains(fragment));
+    let has_safe_meta = args.iter().any(|token| {
+        let trimmed = token.trim_matches(['\'', '"']);
+        trimmed.starts_with('.') || trimmed.starts_with("\\d")
+    });
+    if has_query || has_safe_meta {
+        RiskTier::ReadOnly
+    } else {
+        RiskTier::Destructive
+    }
+}
+fn sql_mutates(fragments: &[&str]) -> bool {
     // SQL statements and client commands that mutate data/schema/server state,
     // write files (`into outfile`, `copy`), or load code (`load`, `install`).
     // `pragma` is included wholesale: its write form assigns settings and the
@@ -1335,13 +1405,11 @@ fn sql_client_tier(prog: &str, words: &[&str]) -> RiskTier {
         "analyze",
         "do",
     ];
-    if fragments
+    fragments
         .iter()
         .any(|fragment| MUTATION_KEYWORDS.contains(fragment))
-    {
-        return RiskTier::Destructive;
-    }
-
+}
+fn sql_client_escape(args: &[&str]) -> bool {
     // Client escape hatches: shell execution, script sourcing, and output/log
     // files. Checked on raw tokens because `.`/`\` are not identifier chars.
     for token in args {
@@ -1368,7 +1436,7 @@ fn sql_client_tier(prog: &str, words: &[&str]) -> RiskTier {
                 "print",
             ];
             if !SAFE_DOT.contains(&meta) {
-                return RiskTier::Destructive;
+                return true;
             }
         }
         if trimmed.starts_with('\\') {
@@ -1376,20 +1444,23 @@ fn sql_client_tier(prog: &str, words: &[&str]) -> RiskTier {
             // (shell), `\i`/`\o`/`\copy` (files) and the rest are not.
             const SAFE_BACKSLASH: &[&str] = &["\\l", "\\x", "\\timing", "\\conninfo"];
             if !trimmed.starts_with("\\d") && !SAFE_BACKSLASH.contains(&trimmed) {
-                return RiskTier::Destructive;
+                return true;
             }
         }
         // mysql client commands that reach the shell or the filesystem.
         if matches!(trimmed, "system" | "source" | "tee") {
-            return RiskTier::Destructive;
+            return true;
         }
     }
 
+    false
+}
+fn sql_allowed_flags(prog: &str) -> &'static [&'static str] {
     // Flags must come from the per-client benign set; an unknown flag (`-cmd`,
     // `--init-command`, `-f`, `-o`) can execute or write and fails closed.
     // Negative numbers in a query (`where x < -1`) also land here — gated, not
     // wrong.
-    let allowed_flags: &[&str] = match prog {
+    match prog {
         "sqlite3" | "duckdb" => &[
             "-readonly",
             "-header",
@@ -1450,7 +1521,10 @@ fn sql_client_tier(prog: &str, words: &[&str]) -> RiskTier {
             "--quiet",
         ],
         _ => &[],
-    };
+    }
+}
+fn sql_unknown_flags(prog: &str, args: &[&str]) -> bool {
+    let allowed_flags = sql_allowed_flags(prog);
     for token in args {
         if token.starts_with('-') {
             let name = token.split_once('=').map_or(*token, |(name, _)| name);
@@ -1460,57 +1534,12 @@ fn sql_client_tier(prog: &str, words: &[&str]) -> RiskTier {
                     .iter()
                     .any(|prefix| name.starts_with(prefix));
             if !allowed_flags.contains(&name) && !glued {
-                return RiskTier::Destructive;
+                return true;
             }
         }
     }
 
-    // A server client pointed at a non-local host is network egress; a file
-    // client pointed outside the tree (or any absolute/home path operand,
-    // including `.mode`/socket args) is an out-of-tree read. `:memory:` is a
-    // local scratch database.
-    let mut remote_or_out_of_tree = false;
-    for (index, token) in args.iter().enumerate() {
-        let trimmed = token.trim_matches(['\'', '"']);
-        if trimmed.starts_with('/') || trimmed.starts_with('~') {
-            remote_or_out_of_tree = true;
-        }
-        if looks_like_sensitive_path(trimmed) {
-            return RiskTier::High;
-        }
-        let host = if let Some(host) = trimmed.strip_prefix("--host=") {
-            Some(host)
-        } else if trimmed == "-h" || trimmed == "--host" {
-            args.get(index + 1)
-                .map(|host| host.trim_matches(['\'', '"']))
-        } else {
-            trimmed.strip_prefix("-h").filter(|host| !host.is_empty())
-        };
-        if let Some(host) = host
-            && !matches!(host, "localhost" | "127.0.0.1" | "::1")
-        {
-            remote_or_out_of_tree = true;
-        }
-    }
-    if remote_or_out_of_tree {
-        return RiskTier::High;
-    }
-
-    // Affirmatively read-shaped: a query keyword or a safe schema meta-command.
-    // A bare client invocation is an interactive session we cannot classify.
-    const READ_KEYWORDS: &[&str] = &["select", "explain", "show", "describe", "desc", "with"];
-    let has_query = fragments
-        .iter()
-        .any(|fragment| READ_KEYWORDS.contains(fragment));
-    let has_safe_meta = args.iter().any(|token| {
-        let trimmed = token.trim_matches(['\'', '"']);
-        trimmed.starts_with('.') || trimmed.starts_with("\\d")
-    });
-    if has_query || has_safe_meta {
-        RiskTier::ReadOnly
-    } else {
-        RiskTier::Destructive
-    }
+    false
 }
 
 /// Local project scaffolding for non-cargo ecosystems, at `Medium` like
@@ -1569,106 +1598,104 @@ fn command_has_prefix(prog: &str, args: &[&str], prefix: &[&str]) -> bool {
 }
 
 fn is_read_only(prog: &str, args: &[&str]) -> bool {
-    // `env` is intentionally absent: it is a command wrapper (`env rm -rf /`),
-    // resolved by `effective_program_index` to the command it fronts. `printenv`
-    // is secret exposure and classified `High` before this check.
-    const READ_ONLY_PROGS: &[&str] = &[
-        "ls",
-        "pwd",
-        // Directory navigation builtins. They only move the shell's working
-        // directory and have no filesystem/network side effect of their own, so
-        // a routine `cd <dir> && <cmd>` should tier as `<cmd>` alone. This is
-        // safe because segments are tiered independently and combined with
-        // `max`: a dangerous follow-on (`cd x && rm -rf y`) keeps its own
-        // Destructive tier, so blessing `cd` never lowers a compound's ceiling.
-        "cd",
-        "pushd",
-        "popd",
-        "echo",
-        "cat",
-        "cut",
-        "tr",
-        "head",
-        "tail",
-        "wc",
-        "date",
-        "whoami",
-        "id",
-        "uname",
-        "hostname",
-        "df",
-        "du",
-        "free",
-        "uptime",
-        "ps",
-        "top",
-        "which",
-        "whereis",
-        "grep",
-        "rg",
-        "find",
-        "fd",
-        "tree",
-        "file",
-        "stat",
-        "diff",
-        "sed",
-        "sort",
-        "uniq",
-        "sha256sum",
-        "shasum",
-        "md5",
-        "md5sum",
-        "b2sum",
-        "sha1sum",
-        "sha512sum",
-        "cksum",
-        "true",
-        "false",
-        // Text/binary inspection that only writes to stdout.
-        "jq",
-        "xxd",
-        "hexdump",
-        "strings",
-        "nl",
-        "od",
-        "cmp",
-        "comm",
-        "column",
-        "paste",
-        "join",
-        "base64",
-        "basename",
-        "dirname",
-        "realpath",
-        "readlink",
-        "seq",
-        "expr",
-    ];
-    if READ_ONLY_PROGS.contains(&prog) {
-        return true;
-    }
-    // Git is deliberately absent: `git_tier` classifies every recognized git
-    // form (a prefix like "git branch" would silently bless creation forms).
-    const READ_ONLY_PREFIXES: &[&[&str]] = &[
-        &["cargo", "--version"],
-        &["cargo", "check"],
-        &["cargo", "tree"],
-        &["cargo", "metadata"],
-        &["go", "version"],
-        &["go", "list"],
-        &["go", "env"],
-        &["go", "doc"],
-        &["node", "--version"],
-        &["python", "--version"],
-        &["python3", "--version"],
-        &["rustc", "--version"],
-        &["rustup", "show"],
-    ];
-    READ_ONLY_PREFIXES
-        .iter()
-        .any(|prefix| command_has_prefix(prog, args, prefix))
+    READ_ONLY_PROGS.contains(&prog)
+        || READ_ONLY_PREFIXES
+            .iter()
+            .any(|prefix| command_has_prefix(prog, args, prefix))
 }
+// `env` is intentionally absent: it is a command wrapper (`env rm -rf /`),
+// resolved by `effective_program_index` to the command it fronts. `printenv`
+// is secret exposure and classified `High` before this check.
+const READ_ONLY_PROGS: &[&str] = &[
+    "ls",
+    "pwd",
+    // Directory navigation builtins. They only move the shell's working
+    // directory and have no filesystem/network side effect of their own, so
+    // a routine `cd <dir> && <cmd>` should tier as `<cmd>` alone. This is
+    // safe because segments are tiered independently and combined with
+    // `max`: a dangerous follow-on (`cd x && rm -rf y`) keeps its own
+    // Destructive tier, so blessing `cd` never lowers a compound's ceiling.
+    "cd",
+    "pushd",
+    "popd",
+    "echo",
+    "cat",
+    "cut",
+    "tr",
+    "head",
+    "tail",
+    "wc",
+    "date",
+    "whoami",
+    "id",
+    "uname",
+    "hostname",
+    "df",
+    "du",
+    "free",
+    "uptime",
+    "ps",
+    "top",
+    "which",
+    "whereis",
+    "grep",
+    "rg",
+    "find",
+    "fd",
+    "tree",
+    "file",
+    "stat",
+    "diff",
+    "sed",
+    "sort",
+    "uniq",
+    "sha256sum",
+    "shasum",
+    "md5",
+    "md5sum",
+    "b2sum",
+    "sha1sum",
+    "sha512sum",
+    "cksum",
+    "true",
+    "false",
+    // Text/binary inspection that only writes to stdout.
+    "jq",
+    "xxd",
+    "hexdump",
+    "strings",
+    "nl",
+    "od",
+    "cmp",
+    "comm",
+    "column",
+    "paste",
+    "join",
+    "base64",
+    "basename",
+    "dirname",
+    "realpath",
+    "readlink",
+    "seq",
+    "expr",
+];
+// Git is deliberately absent: `git_tier` classifies every recognized git
+// form (a prefix like "git branch" would silently bless creation forms).
+const READ_ONLY_PREFIXES: &[&[&str]] = &[
+    &["cargo", "--version"],
+    &["cargo", "check"],
+    &["cargo", "tree"],
+    &["cargo", "metadata"],
+    &["go", "version"],
+    &["go", "list"],
+    &["go", "env"],
+    &["go", "doc"],
+    &["node", "--version"],
+    &["python", "--version"],
+    &["python3", "--version"],
+    &["rustc", "--version"],
+    &["rustup", "show"],
+];
 
 fn reads_sensitive_path(prog: &str, words: &[&str]) -> bool {
     const READ_COMMANDS: &[&str] = &["cat", "head", "tail", "grep", "rg", "find", "fd"];

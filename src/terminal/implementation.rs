@@ -376,6 +376,13 @@ impl TerminalEvent {
     }
 }
 
+struct SpawnedTerminal {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    master: Box<dyn MasterPty + Send>,
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+    confined: bool,
+}
 type SharedKiller = Arc<StdMutex<Box<dyn ChildKiller + Send + Sync>>>;
 type SharedMaster = Arc<StdMutex<Box<dyn MasterPty + Send>>>;
 type SharedWriter = Arc<StdMutex<Box<dyn Write + Send>>>;
@@ -481,63 +488,19 @@ impl TerminalRegistry {
             id
         };
 
-        let script = crate::util::shell::model_shell_script(shell, command);
-        let (process, decision) = self.sandbox.command(shell, &script, cwd);
-        decision.log();
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(PtySize {
-                rows: DEFAULT_ROWS,
-                cols: DEFAULT_COLS,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .context("Failed to allocate a pseudo-terminal")?;
-        let reader = pair
-            .master
-            .try_clone_reader()
-            .context("Failed to attach the pseudo-terminal output reader")?;
-        let writer = pair
-            .master
-            .take_writer()
-            .context("Failed to attach the pseudo-terminal input writer")?;
-        let builder = command_builder(process.as_std());
-        let child = pair.slave.spawn_command(builder).with_context(|| {
-            format!(
-                "Failed to start interactive command in {}: {command}",
-                cwd.display()
-            )
-        })?;
-        if let Some(on_spawn) = on_spawn {
-            on_spawn();
-        }
-        drop(pair.slave);
-
+        let SpawnedTerminal {
+            child,
+            reader,
+            writer,
+            master,
+            confined,
+        } = self.spawn_terminal(shell, command, cwd, on_spawn)?;
         let killer = Arc::new(StdMutex::new(child.clone_killer()));
-        let master = Arc::new(StdMutex::new(pair.master));
+        let master = Arc::new(StdMutex::new(master));
         let writer = Arc::new(StdMutex::new(writer));
         let (stop_sender, stop_receiver) = oneshot::channel();
-        let snapshot = TerminalSnapshot {
-            id: id.clone(),
-            incarnation: uuid::Uuid::now_v7().to_string(),
-            command: command.to_string(),
-            cwd: cwd.to_path_buf(),
-            status: TerminalStatus::Running,
-            started_at: SystemTime::now(),
-            finished_at: None,
-            exit_code: None,
-            timeout_secs,
-            tail: String::new(),
-            tail_truncated: false,
-            total_output_chars: 0,
-            version: 1,
-            confined: decision.confined,
-            tool_call_id,
-            rows: DEFAULT_ROWS,
-            cols: DEFAULT_COLS,
-            prompt_state: TerminalPromptState::Unknown,
-            screen: String::new(),
-        };
+        let snapshot =
+            Self::initial_snapshot(&id, command, cwd, timeout_secs, confined, tool_call_id);
         {
             let mut inner = self.inner.lock().await;
             prune_finished_records(&mut inner.terminals);
@@ -577,6 +540,83 @@ impl TerminalRegistry {
             output_task,
         }));
         Ok(snapshot)
+    }
+    fn spawn_terminal(
+        &self,
+        shell: &str,
+        command: &str,
+        cwd: &Path,
+        on_spawn: Option<&(dyn Fn() + Send + Sync)>,
+    ) -> Result<SpawnedTerminal> {
+        let script = crate::util::shell::model_shell_script(shell, command);
+        let (process, decision) = self.sandbox.command(shell, &script, cwd);
+        decision.log();
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: DEFAULT_ROWS,
+                cols: DEFAULT_COLS,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .context("Failed to allocate a pseudo-terminal")?;
+        let reader = pair
+            .master
+            .try_clone_reader()
+            .context("Failed to attach the pseudo-terminal output reader")?;
+        let writer = pair
+            .master
+            .take_writer()
+            .context("Failed to attach the pseudo-terminal input writer")?;
+        let builder = command_builder(process.as_std());
+        let child = pair.slave.spawn_command(builder).with_context(|| {
+            format!(
+                "Failed to start interactive command in {}: {command}",
+                cwd.display()
+            )
+        })?;
+        if let Some(on_spawn) = on_spawn {
+            on_spawn();
+        }
+        drop(pair.slave);
+
+        Ok(SpawnedTerminal {
+            child,
+            reader,
+            writer,
+            master: pair.master,
+            confined: decision.confined,
+        })
+    }
+    fn initial_snapshot(
+        id: &str,
+        command: &str,
+        cwd: &Path,
+        timeout_secs: u64,
+        confined: bool,
+        tool_call_id: Option<String>,
+    ) -> TerminalSnapshot {
+        TerminalSnapshot {
+            id: id.to_owned(),
+            incarnation: uuid::Uuid::now_v7().to_string(),
+            command: command.to_string(),
+            cwd: cwd.to_path_buf(),
+            status: TerminalStatus::Running,
+            started_at: SystemTime::now(),
+            finished_at: None,
+            exit_code: None,
+            timeout_secs,
+            tail: String::new(),
+            tail_truncated: false,
+            total_output_chars: 0,
+            version: 1,
+            confined,
+            tool_call_id,
+            rows: DEFAULT_ROWS,
+            cols: DEFAULT_COLS,
+            prompt_state: TerminalPromptState::Unknown,
+            screen: String::new(),
+        }
     }
 
     pub(crate) async fn list(&self) -> Vec<TerminalSnapshot> {

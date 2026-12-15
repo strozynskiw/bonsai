@@ -129,7 +129,19 @@ fn classify_planning_command_with_paths(
     }
     .ok_or_else(|| anyhow::anyhow!("{program} is not an available planning-mode executable"))?;
 
-    let kind = match program.as_str() {
+    let kind = planning_command_kind(program, args)?;
+    if kind == PlanningCommandKind::LocalRead
+        && !local_command_paths_stay_in_project(program, args, project_root)
+    {
+        bail!("planning Bash local paths must resolve inside the project root");
+    }
+
+    let command = render_planning_command(&executable, program, args)?;
+    Ok(PlanningCommand { command, kind })
+}
+
+fn planning_command_kind(program: &str, args: &[String]) -> Result<PlanningCommandKind> {
+    let kind = match program {
         "pwd" if args.is_empty() => PlanningCommandKind::LocalRead,
         "ls" if args
             .iter()
@@ -147,12 +159,10 @@ fn classify_planning_command_with_paths(
             .ok_or_else(|| anyhow::anyhow!("command is outside the planning Bash allowlist"))?,
         _ => bail!("command is outside the planning Bash allowlist"),
     };
-    if kind == PlanningCommandKind::LocalRead
-        && !local_command_paths_stay_in_project(program, args, project_root)
-    {
-        bail!("planning Bash local paths must resolve inside the project root");
-    }
+    Ok(kind)
+}
 
+fn render_planning_command(executable: &Path, program: &str, args: &[String]) -> Result<String> {
     let execution_args = if program == "grep" {
         let (options, remaining) = split_grep_options(args)
             .ok_or_else(|| anyhow::anyhow!("command is outside the planning Bash allowlist"))?;
@@ -193,7 +203,7 @@ fn classify_planning_command_with_paths(
             command.push_str(" '--no-ext-diff' '--no-textconv'");
         }
     }
-    Ok(PlanningCommand { command, kind })
+    Ok(command)
 }
 
 fn reject_shell_syntax(input: &str) -> Result<()> {
@@ -737,7 +747,7 @@ struct CollaborationGrammar {
     flags: &'static [&'static str],
 }
 
-fn collaboration_grammar(program: &str, area: &str, action: &str) -> Option<CollaborationGrammar> {
+impl CollaborationGrammar {
     const LIST: CollaborationGrammar = CollaborationGrammar {
         read_only: true,
         values: &[
@@ -806,7 +816,7 @@ fn collaboration_grammar(program: &str, area: &str, action: &str) -> Option<Coll
         values: &["--body"],
         flags: &[],
     };
-    const GLAB_CREATE: CollaborationGrammar = CollaborationGrammar {
+    const GLAB_WRITE: CollaborationGrammar = CollaborationGrammar {
         read_only: false,
         values: &[
             "--title",
@@ -817,31 +827,23 @@ fn collaboration_grammar(program: &str, area: &str, action: &str) -> Option<Coll
         ],
         flags: &[],
     };
-    const GLAB_UPDATE: CollaborationGrammar = CollaborationGrammar {
-        read_only: false,
-        values: &[
-            "--title",
-            "--description",
-            "--label",
-            "--assignee",
-            "--milestone",
-        ],
-        flags: &[],
-    };
+}
 
+fn collaboration_grammar(program: &str, area: &str, action: &str) -> Option<CollaborationGrammar> {
     match (program, area, action) {
-        ("gh", "issue" | "pr", "list") | ("glab", "issue" | "mr", "list") => Some(LIST),
-        ("gh", "issue" | "pr", "view") => Some(GH_VIEW),
-        ("glab", "issue" | "mr", "view") => Some(GLAB_VIEW),
-        ("gh", "issue", "create") => Some(CREATE_ISSUE),
-        ("gh", "pr", "create") => Some(CREATE_PR),
-        ("gh", "issue", "edit") => Some(EDIT_ISSUE),
-        ("gh", "pr", "edit") => Some(EDIT_PR),
-        ("gh", "issue" | "pr", "close" | "reopen") => Some(CLOSE),
-        ("gh", "issue" | "pr", "comment") => Some(COMMENT),
-        ("glab", "issue" | "mr", "create") => Some(GLAB_CREATE),
-        ("glab", "issue" | "mr", "update") => Some(GLAB_UPDATE),
-        ("glab", "issue" | "mr", "close" | "reopen") => Some(GLAB_VIEW),
+        ("gh", "issue" | "pr", "list") | ("glab", "issue" | "mr", "list") => {
+            Some(CollaborationGrammar::LIST)
+        }
+        ("gh", "issue" | "pr", "view") => Some(CollaborationGrammar::GH_VIEW),
+        ("glab", "issue" | "mr", "view") => Some(CollaborationGrammar::GLAB_VIEW),
+        ("gh", "issue", "create") => Some(CollaborationGrammar::CREATE_ISSUE),
+        ("gh", "pr", "create") => Some(CollaborationGrammar::CREATE_PR),
+        ("gh", "issue", "edit") => Some(CollaborationGrammar::EDIT_ISSUE),
+        ("gh", "pr", "edit") => Some(CollaborationGrammar::EDIT_PR),
+        ("gh", "issue" | "pr", "close" | "reopen") => Some(CollaborationGrammar::CLOSE),
+        ("gh", "issue" | "pr", "comment") => Some(CollaborationGrammar::COMMENT),
+        ("glab", "issue" | "mr", "create" | "update") => Some(CollaborationGrammar::GLAB_WRITE),
+        ("glab", "issue" | "mr", "close" | "reopen") => Some(CollaborationGrammar::GLAB_VIEW),
         _ => None,
     }
 }

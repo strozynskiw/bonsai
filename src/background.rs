@@ -336,33 +336,9 @@ impl BackgroundTaskRegistry {
         let stderr = child.stderr.take();
         let (stop_sender, stop_receiver) = oneshot::channel();
 
-        let snapshot = {
-            let mut inner = self.inner.lock().await;
-            let record = BackgroundTaskRecord {
-                id: task_id.clone(),
-                incarnation: uuid::Uuid::now_v7().to_string(),
-                command: command.to_string(),
-                cwd: cwd.to_path_buf(),
-                status: BackgroundTaskStatus::Running,
-                started_at: SystemTime::now(),
-                finished_at: None,
-                exit_code: None,
-                timeout_secs,
-                timed_out: false,
-                tail: String::new(),
-                tail_truncated: false,
-                total_output_chars: 0,
-                version: 1,
-                tool_call_id: None,
-                stop_sender: Some(stop_sender),
-                reported_to_agent: false,
-            };
-            let snapshot = record.snapshot();
-            inner.tasks.insert(task_id.clone(), record);
-            prune_finished_records(&mut inner.tasks);
-            snapshot
-        };
-
+        let snapshot = self
+            .register_task(&task_id, command, cwd, timeout_secs, stop_sender)
+            .await;
         let _ = self.events.send(BackgroundTaskEvent::Started {
             task_id: task_id.clone(),
         });
@@ -386,6 +362,39 @@ impl BackgroundTaskRegistry {
         ));
 
         Ok(snapshot)
+    }
+    async fn register_task(
+        &self,
+        task_id: &str,
+        command: &str,
+        cwd: &Path,
+        timeout_secs: u64,
+        stop_sender: oneshot::Sender<()>,
+    ) -> BackgroundTaskSnapshot {
+        let mut inner = self.inner.lock().await;
+        let record = BackgroundTaskRecord {
+            id: task_id.to_owned(),
+            incarnation: uuid::Uuid::now_v7().to_string(),
+            command: command.to_string(),
+            cwd: cwd.to_path_buf(),
+            status: BackgroundTaskStatus::Running,
+            started_at: SystemTime::now(),
+            finished_at: None,
+            exit_code: None,
+            timeout_secs,
+            timed_out: false,
+            tail: String::new(),
+            tail_truncated: false,
+            total_output_chars: 0,
+            version: 1,
+            tool_call_id: None,
+            stop_sender: Some(stop_sender),
+            reported_to_agent: false,
+        };
+        let snapshot = record.snapshot();
+        inner.tasks.insert(task_id.to_owned(), record);
+        prune_finished_records(&mut inner.tasks);
+        snapshot
     }
 
     pub async fn attach_tool_call(

@@ -40,7 +40,7 @@ mod session;
 use session::{ConfinedFailures, EscapeApproval, SandboxEscapeGrants};
 
 mod process;
-use process::{CommandResult, CommandSummary, compact_summary_line};
+use process::{CommandResult, CommandRunSpec, CommandSummary, compact_summary_line};
 
 mod policy;
 use policy::{CommandApprovalRequest, emit_hook_warnings};
@@ -691,6 +691,42 @@ impl Tool for BashTool {
     }
 }
 
+#[derive(Debug)]
+enum RunMode {
+    Foreground,
+    Interactive,
+    Background,
+}
+
+#[derive(Debug)]
+struct PreparedCommand {
+    mode: RunMode,
+    parallel: bool,
+    escape_sandbox: bool,
+    timeout_secs: u64,
+    cwd: PathBuf,
+    requested_command: String,
+    command: String,
+    planning_command: Option<planning::PlanningCommand>,
+    canonical_check: Option<String>,
+    direct_verification: Option<String>,
+    analysis: CommandAnalysis,
+}
+
+#[derive(Debug)]
+struct CommandAuthorization {
+    combined_escape: EscapeApproval,
+    escape_needed: bool,
+    escape_auto_declined: bool,
+}
+
+#[derive(Debug)]
+struct Confinement {
+    confined: bool,
+    escape: EscapeApproval,
+    escape_auto_declined: bool,
+}
+
 impl BashTool {
     async fn execute_inner(
         &self,
@@ -698,7 +734,111 @@ impl BashTool {
         context: Option<ToolExecutionContext>,
     ) -> Result<ToolOutput> {
         let args: BashArgs = parse_args("bash tool", args)?;
+        let prepared = self.prepare_command(&args).await?;
+        let PreparedCommand {
+            ref command,
+            ref cwd,
+            ref analysis,
+            ref requested_command,
+            parallel,
+            escape_sandbox,
+            ref planning_command,
+            ..
+        } = prepared;
+        let origin = context.as_ref().and_then(|ctx| ctx.origin());
+        let CommandAuthorization {
+            combined_escape,
+            escape_needed,
+            escape_auto_declined,
+        } = self.authorize_prepared(&prepared, origin).await?;
+        self.run_pre_bash_hook(command, context.as_ref()).await?;
 
+        if matches!(prepared.mode, RunMode::Foreground)
+            && !escape_sandbox
+            && args.timeout.is_none()
+            && planning_command.is_none()
+            && let Some(context) = &context
+            && let Some(result) = self
+                .execute_native_inspection(command, cwd, parallel, context)
+                .await?
+        {
+            return Ok(result);
+        }
+
+        let verification_cache_key = self.command_cache_key(&prepared).await;
+        if !escape_sandbox
+            && !matches!(prepared.mode, RunMode::Interactive)
+            && let Some(key) = verification_cache_key.as_ref()
+            && let Some(cached) = self.verification_cache.lock().await.get(key).cloned()
+        {
+            return Ok(cached_verification_output(requested_command, cached));
+        }
+
+        // A command that needed both approvals already received them in the
+        // combined modal. Otherwise resolve cached, automatic safe-retry, or
+        // standalone sandbox authorization now.
+        let escape = if combined_escape.escaped() {
+            combined_escape
+        } else if escape_needed {
+            self.authorize_escape(cwd, command, analysis, origin)
+                .await?
+        } else {
+            EscapeApproval::None
+        };
+
+        self.dispatch_command(
+            prepared,
+            escape,
+            escape_auto_declined,
+            verification_cache_key,
+            context,
+        )
+        .await
+    }
+
+    async fn dispatch_command(
+        &self,
+        prepared: PreparedCommand,
+        escape: EscapeApproval,
+        escape_auto_declined: bool,
+        verification_cache_key: Option<VerificationCacheKey>,
+        context: Option<ToolExecutionContext>,
+    ) -> Result<ToolOutput> {
+        let PreparedCommand {
+            ref command,
+            ref cwd,
+            timeout_secs,
+            ..
+        } = prepared;
+        match prepared.mode {
+            RunMode::Interactive => {
+                self.start_interactive_terminal(command, cwd, timeout_secs, context.as_ref())
+                    .await
+            }
+            RunMode::Background => {
+                self.start_background_command(
+                    command,
+                    cwd,
+                    timeout_secs,
+                    verification_cache_key,
+                    context.as_ref(),
+                )
+                .await
+            }
+            RunMode::Foreground => {
+                self.execute_foreground(
+                    prepared,
+                    escape,
+                    escape_auto_declined,
+                    verification_cache_key,
+                    context,
+                )
+                .await
+            }
+        }
+    }
+
+    async fn prepare_command(&self, args: &BashArgs) -> Result<PreparedCommand> {
         if args.command.is_empty() {
             anyhow::bail!("command is required");
         }
@@ -741,13 +881,48 @@ impl BashTool {
             .unwrap_or_else(|| requested_command.clone());
         let analysis = analyze_command(&command);
 
+        let mode = if interactive {
+            RunMode::Interactive
+        } else if run_in_background {
+            RunMode::Background
+        } else {
+            RunMode::Foreground
+        };
+        Ok(PreparedCommand {
+            mode,
+            parallel,
+            escape_sandbox,
+            timeout_secs,
+            cwd,
+            requested_command,
+            command,
+            planning_command,
+            canonical_check,
+            direct_verification,
+            analysis,
+        })
+    }
+
+    async fn authorize_prepared(
+        &self,
+        prepared: &PreparedCommand,
+        origin: Option<&str>,
+    ) -> Result<CommandAuthorization> {
+        let PreparedCommand {
+            ref command,
+            ref cwd,
+            ref analysis,
+            escape_sandbox,
+            ref planning_command,
+            ..
+        } = *prepared;
         // Resolve whether this call genuinely needs to leave confinement before
         // command authorization. When both gates would prompt, the command gate
         // absorbs the escape into one sandbox-warning decision.
         let escape_requested = escape_sandbox && self.sandbox.is_active();
         let escape_auto_declined = escape_requested
-            && escape_is_unnecessary(&analysis)
-            && !self.confined_failures.contains(&cwd, &command);
+            && escape_is_unnecessary(analysis)
+            && !self.confined_failures.contains(cwd, command);
         if escape_auto_declined {
             tracing::debug!(
                 command = %command,
@@ -756,43 +931,41 @@ impl BashTool {
         }
         let escape_needed = escape_requested && !escape_auto_declined;
         let command_approval_request =
-            if escape_needed && self.escape_requires_prompt(&cwd, &command, &analysis) {
+            if escape_needed && self.escape_requires_prompt(cwd, command, analysis) {
                 CommandApprovalRequest::CommandAndSandbox
             } else {
                 CommandApprovalRequest::CommandOnly
             };
 
-        let origin = context.as_ref().and_then(|ctx| ctx.origin());
-        let combined_escape = if let Some(planning_command) = &planning_command {
-            self.authorize_planning_command(&cwd, &command, &analysis, planning_command, origin)
+        let combined_escape = if let Some(planning_command) = planning_command {
+            self.authorize_planning_command(cwd, command, analysis, planning_command, origin)
                 .await?;
             EscapeApproval::None
         } else {
-            self.authorize_command(&cwd, &command, &analysis, origin, command_approval_request)
+            self.authorize_command(cwd, command, analysis, origin, command_approval_request)
                 .await?
         };
 
-        self.run_pre_bash_hook(&command, context.as_ref()).await?;
+        Ok(CommandAuthorization {
+            combined_escape,
+            escape_needed,
+            escape_auto_declined,
+        })
+    }
 
-        if !interactive
-            && !run_in_background
-            && !escape_sandbox
-            && args.timeout.is_none()
-            && planning_command.is_none()
-            && let Some(context) = &context
-            && let Some(result) = self
-                .execute_native_inspection(&command, &cwd, parallel, context)
-                .await?
-        {
-            return Ok(result);
-        }
-
+    async fn command_cache_key(&self, prepared: &PreparedCommand) -> Option<VerificationCacheKey> {
+        let PreparedCommand {
+            canonical_check,
+            direct_verification,
+            cwd,
+            ..
+        } = prepared;
         let cacheable_command = canonical_check.as_ref().or_else(|| {
             direct_verification
                 .as_ref()
                 .filter(|command| direct_verification_is_cacheable(command))
         });
-        let verification_cache_key = match cacheable_command {
+        match cacheable_command {
             Some(canonical) => Some(VerificationCacheKey {
                 cwd: cwd.clone(),
                 command: canonical.clone(),
@@ -800,58 +973,34 @@ impl BashTool {
                     .await,
             }),
             None => None,
-        };
-        if !escape_sandbox
-            && !interactive
-            && let Some(key) = verification_cache_key.as_ref()
-            && let Some(cached) = self.verification_cache.lock().await.get(key).cloned()
-        {
-            return Ok(cached_verification_output(&requested_command, cached));
         }
+    }
 
-        // A command that needed both approvals already received them in the
-        // combined modal. Otherwise resolve cached, automatic safe-retry, or
-        // standalone sandbox authorization now.
-        let escape = if combined_escape.escaped() {
-            combined_escape
-        } else if escape_needed {
-            self.authorize_escape(&cwd, &command, &analysis, origin)
-                .await?
-        } else {
-            EscapeApproval::None
-        };
-
-        if interactive {
-            return self
-                .start_interactive_terminal(&command, &cwd, timeout_secs, context.as_ref())
-                .await;
-        }
-        if run_in_background {
-            return self
-                .start_background_command(
-                    &command,
-                    &cwd,
-                    timeout_secs,
-                    verification_cache_key,
-                    context.as_ref(),
-                )
-                .await;
-        }
-
-        let formatter_reads = self.fresh_reads_a_formatter_may_touch(&command).await;
-
+    async fn run_foreground(
+        &self,
+        prepared: &PreparedCommand,
+        escape: EscapeApproval,
+        context: Option<ToolExecutionContext>,
+    ) -> Result<CommandResult> {
+        let PreparedCommand {
+            ref command,
+            ref cwd,
+            timeout_secs,
+            ref planning_command,
+            ref canonical_check,
+            ref direct_verification,
+            ..
+        } = *prepared;
         // A recognized, single Cargo verification command may be coordinated
         // with other Bonsai processes; everything else keeps ordinary execution.
         let schedulable = self.verification_scheduler.is_some()
             && planning_command.is_none()
             && canonical_check.is_none()
-            && direct_verification.is_some()
-            && !interactive
-            && !run_in_background;
+            && direct_verification.is_some();
         let scheduled = if schedulable {
             self.run_scheduled_verification(
-                &command,
-                &cwd,
+                command,
+                cwd,
                 timeout_secs,
                 escape.escaped(),
                 context.clone(),
@@ -860,106 +1009,58 @@ impl BashTool {
         } else {
             None
         };
-        let CommandResult {
-            mut stdout,
-            mut stderr,
-            mut body,
-            truncation,
-            exit_code,
-            timed_out,
-            summary,
-            confined,
-            cargo_output,
-        } = match scheduled {
-            Some(result) => result?,
+
+        match scheduled {
+            Some(result) => result,
             None => {
-                self.run_command(
-                    &command,
-                    &cwd,
+                self.run_command(CommandRunSpec {
+                    command,
+                    cwd,
                     timeout_secs,
-                    escape.escaped(),
-                    planning_command
+                    escape: escape.escaped(),
+                    allow_network: planning_command
                         .as_ref()
                         .is_some_and(|command| command.permits_network()),
-                    context.clone(),
-                    None,
-                )
-                .await?
+                    context,
+                    cancellation: None,
+                })
+                .await
             }
-        };
-
-        if canonical_check.is_some() {
-            body = cargo_output.unwrap_or_else(|| {
-                crate::tool::cargo_output::format_cargo_json_for_bash(&stdout, &stderr)
-            });
-            stdout = body.clone();
-            stderr.clear();
         }
+    }
 
-        self.run_post_bash_hooks(&command, exit_code, &body, context.as_ref())
+    async fn execute_foreground(
+        &self,
+        prepared: PreparedCommand,
+        escape: EscapeApproval,
+        escape_auto_declined: bool,
+        verification_cache_key: Option<VerificationCacheKey>,
+        context: Option<ToolExecutionContext>,
+    ) -> Result<ToolOutput> {
+        let formatter_reads = self
+            .fresh_reads_a_formatter_may_touch(&prepared.command)
             .await;
-
-        // Remember sandbox-shaped confined failures so a follow-up
-        // escape_sandbox=true retry for this exact command reaches the real
-        // approval prompt instead of being auto-declined again.
-        if confined
-            && !timed_out
-            && matches!(exit_code, Some(code) if code != 0)
-            && failure_looks_sandbox_related(&body)
-        {
-            self.confined_failures.record(&cwd, &command);
-        }
-
-        let mut rendered = Self::finalize_foreground(
-            &requested_command,
-            &body,
-            exit_code,
-            timed_out,
-            confined,
-            escape,
-            escape_auto_declined,
-            &summary,
-        );
-        if command != requested_command {
-            rendered = format!(
-                "[Executed command: {}]\nThe requested command was adjusted before execution.\n\n{rendered}",
-                compact_summary_line(&command)
-            );
-        }
-
-        let stale = self.reads_changed_since(formatter_reads).await;
-        if let Some(note) = stale_read_evidence_note(&stale) {
-            Self::push_paragraph(&mut rendered, &note);
-        }
-
-        self.mark_read_files(&cwd, &analysis, &stdout).await;
-        // Parallel-mode calls do not update the persistent shell `cwd` —
-        // the model is asserting no `cd` in exchange for concurrent
-        // execution. Updating here would race with other in-flight calls.
-        if !args.parallel.unwrap_or(false) {
-            self.update_cwd(&cwd, analysis.permission_command()).await;
-        }
-        // Make persistent cwd drift visible while it lasts: `cd` persists
-        // across bash calls, and models that forget this misread the next
-        // failure as path/sandbox trouble (observed live: several recovery
-        // rounds re-deriving "the cwd changed"). One line, only while the
-        // tracked cwd is away from the project root.
-        let persistent_cwd = self.cwd.lock().await.clone();
-        if let Some(note) = persistent_cwd_note(&persistent_cwd, &self.canonical_project_root) {
-            Self::push_paragraph(&mut rendered, &note);
-        }
-
-        let output = CachedVerificationOutput {
-            rendered,
-            stdout,
-            stderr,
-            exit_code,
-            timed_out,
-            truncation,
-        };
+        let result = self
+            .run_foreground(&prepared, escape, context.clone())
+            .await?;
+        let output = self
+            .finish_foreground(
+                &prepared,
+                result,
+                escape,
+                escape_auto_declined,
+                formatter_reads,
+                context.as_ref(),
+            )
+            .await;
+        let PreparedCommand {
+            escape_sandbox,
+            planning_command,
+            ..
+        } = prepared;
         if !escape_sandbox
-            && matches!(exit_code, Some(0))
-            && !timed_out
+            && matches!(output.exit_code, Some(0))
+            && !output.timed_out
             && let Some(key) = verification_cache_key
         {
             self.remember_verification_success(key, &output).await;
@@ -980,6 +1081,122 @@ impl BashTool {
             timed_out: output.timed_out,
             truncation: output.truncation,
         })
+    }
+
+    async fn finish_foreground(
+        &self,
+        prepared: &PreparedCommand,
+        result: CommandResult,
+        escape: EscapeApproval,
+        escape_auto_declined: bool,
+        formatter_reads: Vec<PathBuf>,
+        context: Option<&ToolExecutionContext>,
+    ) -> CachedVerificationOutput {
+        let PreparedCommand {
+            ref command,
+            ref requested_command,
+            ref cwd,
+            ref canonical_check,
+            ..
+        } = *prepared;
+        let CommandResult {
+            mut stdout,
+            mut stderr,
+            mut body,
+            truncation,
+            exit_code,
+            timed_out,
+            summary,
+            confined,
+            cargo_output,
+        } = result;
+        if canonical_check.is_some() {
+            body = cargo_output.unwrap_or_else(|| {
+                crate::tool::cargo_output::format_cargo_json_for_bash(&stdout, &stderr)
+            });
+            stdout = body.clone();
+            stderr.clear();
+        }
+
+        self.run_post_bash_hooks(command, exit_code, &body, context)
+            .await;
+
+        // Remember sandbox-shaped confined failures so a follow-up
+        // escape_sandbox=true retry for this exact command reaches the real
+        // approval prompt instead of being auto-declined again.
+        if confined
+            && !timed_out
+            && matches!(exit_code, Some(code) if code != 0)
+            && failure_looks_sandbox_related(&body)
+        {
+            self.confined_failures.record(cwd, command);
+        }
+
+        let mut rendered = Self::finalize_foreground(
+            requested_command,
+            &body,
+            exit_code,
+            timed_out,
+            Confinement {
+                confined,
+                escape,
+                escape_auto_declined,
+            },
+            &summary,
+        );
+        if command != requested_command {
+            rendered = format!(
+                "[Executed command: {}]\nThe requested command was adjusted before execution.\n\n{rendered}",
+                compact_summary_line(command)
+            );
+        }
+
+        self.update_shell_state(prepared, formatter_reads, &stdout, &mut rendered)
+            .await;
+        CachedVerificationOutput {
+            rendered,
+            stdout,
+            stderr,
+            exit_code,
+            timed_out,
+            truncation,
+        }
+    }
+
+    async fn update_shell_state(
+        &self,
+        prepared: &PreparedCommand,
+        formatter_reads: Vec<PathBuf>,
+        stdout: &str,
+        rendered: &mut String,
+    ) {
+        let PreparedCommand {
+            ref cwd,
+            ref analysis,
+            parallel,
+            ..
+        } = *prepared;
+        let stale = self.reads_changed_since(formatter_reads).await;
+        if let Some(note) = stale_read_evidence_note(&stale) {
+            Self::push_paragraph(rendered, &note);
+        }
+
+        self.mark_read_files(cwd, analysis, stdout).await;
+        // Parallel-mode calls do not update the persistent shell `cwd` —
+        // the model is asserting no `cd` in exchange for concurrent
+        // execution. Updating here would race with other in-flight calls.
+        if !parallel {
+            self.update_cwd(cwd, analysis.permission_command()).await;
+        }
+        // Make persistent cwd drift visible while it lasts: `cd` persists
+        // across bash calls, and models that forget this misread the next
+        // failure as path/sandbox trouble (observed live: several recovery
+        // rounds re-deriving "the cwd changed"). One line, only while the
+        // tracked cwd is away from the project root.
+        let persistent_cwd = self.cwd.lock().await.clone();
+        if let Some(note) = persistent_cwd_note(&persistent_cwd, &self.canonical_project_root) {
+            Self::push_paragraph(rendered, &note);
+        }
     }
 
     /// Block the call when a pre-bash hook says so; surface hook warnings.
@@ -1157,18 +1374,12 @@ impl BashTool {
     /// exit-code frame, failure summary, sandbox-escape audit/nudge, and the
     /// command-summary footer. Pure string assembly — unit-testable without
     /// spawning a process.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "pure formatting helper over independent command-outcome values; no natural grouping beyond the outcome itself"
-    )]
     fn finalize_foreground(
         command: &str,
         body: &str,
         exit_code: Option<i32>,
         timed_out: bool,
-        confined: bool,
-        escape: EscapeApproval,
-        escape_auto_declined: bool,
+        confinement: Confinement,
         summary: &CommandSummary,
     ) -> String {
         let mut rendered = Self::frame_output(body, exit_code, timed_out);
@@ -1182,6 +1393,39 @@ impl BashTool {
         if let Some(hint) = missing_command_hint(body, exit_code) {
             Self::push_paragraph(&mut rendered, hint);
         }
+        Self::append_confinement_guidance(
+            &mut rendered,
+            command,
+            body,
+            exit_code,
+            timed_out,
+            confinement,
+        );
+        const SHORT_OUTPUT_LINES: usize = 10;
+        if exit_code != Some(0)
+            || timed_out
+            || summary.saved_output.is_some()
+            || summary.masked_shell_error.is_some()
+            || summary.stderr_bytes != 0
+            || body.lines().nth(SHORT_OUTPUT_LINES).is_some()
+        {
+            Self::push_paragraph(&mut rendered, &summary.footer(command));
+        }
+        rendered
+    }
+    fn append_confinement_guidance(
+        rendered: &mut String,
+        command: &str,
+        body: &str,
+        exit_code: Option<i32>,
+        timed_out: bool,
+        confinement: Confinement,
+    ) {
+        let Confinement {
+            escape,
+            confined,
+            escape_auto_declined,
+        } = confinement;
         match escape {
             EscapeApproval::None => {
                 // Soft nudge: a confined command failed *because the sandbox
@@ -1202,7 +1446,7 @@ impl BashTool {
                     // unconfined child still has no terminal to answer a password
                     // prompt), so steering the model to `escape_sandbox=true`
                     // would just burn an approval and fail the same way.
-                    Self::push_paragraph(&mut rendered, PRIVILEGE_ESCALATION_HINT);
+                    Self::push_paragraph(rendered, PRIVILEGE_ESCALATION_HINT);
                 } else if confined
                     && !timed_out
                     && matches!(exit_code, Some(code) if code != 0)
@@ -1217,7 +1461,7 @@ impl BashTool {
                     } else {
                         "This failed while confined to the sandbox — the error looks like a blocked write or network access. If it legitimately must write outside the project root or use the network, retry with escape_sandbox=true."
                     };
-                    Self::push_paragraph(&mut rendered, nudge);
+                    Self::push_paragraph(rendered, nudge);
                 }
             }
             scope => {
@@ -1230,17 +1474,6 @@ impl BashTool {
                 );
             }
         }
-        const SHORT_OUTPUT_LINES: usize = 10;
-        if exit_code != Some(0)
-            || timed_out
-            || summary.saved_output.is_some()
-            || summary.masked_shell_error.is_some()
-            || summary.stderr_bytes != 0
-            || body.lines().nth(SHORT_OUTPUT_LINES).is_some()
-        {
-            Self::push_paragraph(&mut rendered, &summary.footer(command));
-        }
-        rendered
     }
 }
 
@@ -2045,9 +2278,11 @@ mod tests {
             polkit,
             Some(1),
             false,
-            true,
-            EscapeApproval::None,
-            false,
+            Confinement {
+                confined: true,
+                escape: EscapeApproval::None,
+                escape_auto_declined: false,
+            },
             &failed,
         );
         assert!(rendered.contains("needs root"), "{rendered}");
@@ -2067,9 +2302,11 @@ mod tests {
             "cp: cannot create regular file '/usr/lib/x': Permission denied\nsudo: a password is required",
             Some(1),
             false,
-            true,
-            EscapeApproval::None,
-            false,
+            Confinement {
+                confined: true,
+                escape: EscapeApproval::None,
+                escape_auto_declined: false,
+            },
             &failed,
         );
         assert!(both.contains("needs root"), "{both}");
@@ -2081,9 +2318,11 @@ mod tests {
             polkit,
             Some(1),
             false,
-            false,
-            EscapeApproval::None,
-            false,
+            Confinement {
+                confined: false,
+                escape: EscapeApproval::None,
+                escape_auto_declined: false,
+            },
             &failed,
         );
         assert!(!unconfined.contains("needs root"), "{unconfined}");
@@ -2099,9 +2338,11 @@ mod tests {
             "touch: /etc/blocked: Operation not permitted",
             Some(1),
             false,
-            true,
-            EscapeApproval::None,
-            false,
+            Confinement {
+                confined: true,
+                escape: EscapeApproval::None,
+                escape_auto_declined: false,
+            },
             &failed,
         );
         assert!(nudged.contains("escape_sandbox=true"), "{nudged}");
@@ -2115,9 +2356,11 @@ mod tests {
             "error: unused variable `foo`\nerror: could not compile due to previous error",
             Some(1),
             false,
-            true,
-            EscapeApproval::None,
-            false,
+            Confinement {
+                confined: true,
+                escape: EscapeApproval::None,
+                escape_auto_declined: false,
+            },
             &failed,
         );
         assert!(
@@ -2132,9 +2375,11 @@ mod tests {
             "out",
             Some(0),
             false,
-            true,
-            EscapeApproval::None,
-            false,
+            Confinement {
+                confined: true,
+                escape: EscapeApproval::None,
+                escape_auto_declined: false,
+            },
             &summary_with_exit(Some(0)),
         );
         assert!(!succeeded.contains("escape_sandbox=true"), "{succeeded}");
@@ -2144,9 +2389,11 @@ mod tests {
             "touch: /etc/blocked: Operation not permitted",
             Some(1),
             false,
-            false,
-            EscapeApproval::None,
-            false,
+            Confinement {
+                confined: false,
+                escape: EscapeApproval::None,
+                escape_auto_declined: false,
+            },
             &failed,
         );
         assert!(!unconfined.contains("escape_sandbox=true"), "{unconfined}");
@@ -2156,9 +2403,11 @@ mod tests {
             "touch: /etc/blocked: Operation not permitted",
             Some(1),
             false,
-            true,
-            EscapeApproval::Once,
-            false,
+            Confinement {
+                confined: true,
+                escape: EscapeApproval::Once,
+                escape_auto_declined: false,
+            },
             &failed,
         );
         assert!(!escaped.contains("escape_sandbox=true"), "{escaped}");
@@ -2176,9 +2425,11 @@ mod tests {
             "mktemp: mkstemp failed on /var/folders/x/T/tmp.abc: Operation not permitted",
             Some(1),
             false,
-            true,
-            EscapeApproval::None,
-            true,
+            Confinement {
+                confined: true,
+                escape: EscapeApproval::None,
+                escape_auto_declined: true,
+            },
             &failed,
         );
         assert!(declined.contains("declined"), "{declined}");
@@ -2193,9 +2444,11 @@ mod tests {
             "/bin/sh: rg: command not found",
             Some(127),
             false,
-            false,
-            EscapeApproval::None,
-            false,
+            Confinement {
+                confined: false,
+                escape: EscapeApproval::None,
+                escape_auto_declined: false,
+            },
             &summary_with_exit(Some(127)),
         );
 
@@ -2294,15 +2547,15 @@ mod tests {
             .await
             .expect("disabled sandbox should not block planning collaboration authorization");
         let result = tool
-            .run_command(
+            .run_command(CommandRunSpec {
                 command,
-                &fixture.project_root,
-                5,
-                false,
-                planning.permits_network(),
-                None,
-                None,
-            )
+                cwd: &fixture.project_root,
+                timeout_secs: 5,
+                escape: false,
+                allow_network: planning.permits_network(),
+                context: None,
+                cancellation: None,
+            })
             .await
             .expect("disabled sandbox should run planning collaboration unconfined");
 

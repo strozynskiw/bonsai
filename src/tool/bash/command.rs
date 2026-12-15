@@ -733,107 +733,80 @@ fn extract_head_tail_file_operands(tokens: &[String]) -> Vec<String> {
 }
 
 fn extract_grep_file_operands(tokens: &[String], stdout: &str) -> Vec<String> {
-    let mut paths = Vec::new();
-    let mut after_options = false;
-    let mut has_pattern_source = false;
-    let mut pattern_consumed = false;
-    let mut recursive = false;
-    let mut index = 0;
+    let Some(mut operands) = GrepOperands::parse(tokens) else {
+        return Vec::new();
+    };
+    if operands.recursive {
+        operands.paths.extend(extract_grep_output_paths(stdout));
+    }
+    operands.paths
+}
 
-    while index < tokens.len() {
-        let token = &tokens[index];
-        if !after_options {
-            if token == "--" {
+#[derive(Default, Debug)]
+struct GrepOperands {
+    paths: Vec<String>,
+    recursive: bool,
+    has_pattern: bool,
+}
+
+impl GrepOperands {
+    fn parse(tokens: &[String]) -> Option<Self> {
+        let mut operands = Self::default();
+        let mut tokens = tokens.iter();
+        let mut after_options = false;
+        while let Some(token) = tokens.next() {
+            if !after_options && token == "--" {
                 after_options = true;
-                index += 1;
                 continue;
             }
-            if token == "-R" || token == "-r" || token == "--recursive" {
-                recursive = true;
-                index += 1;
-                continue;
-            }
-            if let Some(cluster) = token.strip_prefix('-')
-                && !cluster.is_empty()
-                && !cluster.starts_with('-')
-                && grep_short_cluster_has_only_flag_options(cluster)
-            {
-                if cluster.contains('R') || cluster.contains('r') {
-                    recursive = true;
-                }
-                index += 1;
-                continue;
-            }
-            if token == "-f" || token == "--file" {
-                if let Some(path) = tokens.get(index + 1) {
-                    paths.push(path.clone());
-                    has_pattern_source = true;
-                    index += 2;
-                    continue;
-                }
-                return Vec::new();
-            }
-            if let Some(path) = token.strip_prefix("-f").filter(|path| !path.is_empty()) {
-                paths.push(path.to_string());
-                has_pattern_source = true;
-                index += 1;
-                continue;
-            }
-            if let Some(path) = token.strip_prefix("--file=") {
-                paths.push(path.to_string());
-                has_pattern_source = true;
-                index += 1;
-                continue;
-            }
-            if token == "-e" || token == "--regexp" {
-                if tokens.get(index + 1).is_none() {
-                    return Vec::new();
-                }
-                has_pattern_source = true;
-                index += 2;
-                continue;
-            }
-            if let Some(_pattern) = token
-                .strip_prefix("-e")
-                .filter(|pattern| !pattern.is_empty())
-            {
-                has_pattern_source = true;
-                index += 1;
-                continue;
-            }
-            if token.starts_with("--regexp=") {
-                has_pattern_source = true;
-                index += 1;
-                continue;
-            }
-            if grep_option_requires_arg(token) {
-                if tokens.get(index + 1).is_none() {
-                    return Vec::new();
-                }
-                index += 2;
-                continue;
-            }
-            if token.starts_with('-') && token != "-" {
-                index += 1;
-                continue;
+            if !after_options && token.starts_with('-') && token != "-" {
+                operands.consume_option(token, &mut tokens)?;
+            } else if operands.has_pattern {
+                operands.paths.push(token.clone());
+            } else {
+                operands.has_pattern = true;
             }
         }
+        Some(operands)
+    }
 
-        if !has_pattern_source && !pattern_consumed {
-            pattern_consumed = true;
-            index += 1;
-            continue;
+    fn consume_option(
+        &mut self,
+        token: &str,
+        tokens: &mut std::slice::Iter<'_, String>,
+    ) -> Option<()> {
+        match token {
+            "--recursive" => self.recursive = true,
+            "-f" | "--file" => {
+                self.paths.push(tokens.next()?.clone());
+                self.has_pattern = true;
+            }
+            "-e" | "--regexp" => {
+                tokens.next()?;
+                self.has_pattern = true;
+            }
+            _ if let Some(cluster) = token.strip_prefix('-')
+                && grep_short_cluster_has_only_flag_options(cluster) =>
+            {
+                self.recursive |= cluster.contains(['R', 'r']);
+            }
+            _ if let Some(path) = token
+                .strip_prefix("-f")
+                .or_else(|| token.strip_prefix("--file=")) =>
+            {
+                self.paths.push(path.to_string());
+                self.has_pattern = true;
+            }
+            _ if token.starts_with("-e") || token.starts_with("--regexp=") => {
+                self.has_pattern = true
+            }
+            _ if grep_option_requires_arg(token) => {
+                tokens.next()?;
+            }
+            _ => {}
         }
-
-        paths.push(token.clone());
-        index += 1;
+        Some(())
     }
-
-    if recursive {
-        paths.extend(extract_grep_output_paths(stdout));
-    }
-
-    paths
 }
 
 fn grep_short_cluster_has_only_flag_options(cluster: &str) -> bool {
