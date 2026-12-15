@@ -1,6 +1,6 @@
 // Coordinate Mission control, navigation, notifications and the shared render loop.
 import { ApiError } from './api.js';
-import { MissionView, todayUsage } from './mission.js';
+import { MissionView, missionFocus, todayUsage } from './mission.js';
 import { InboxView, inboxEntries, needsInbox, pendingCount } from './inbox.js';
 import { Notifier, listAlerts, promptIndex, sessionAlerts } from './notify.js';
 import { sessionSelection } from './models.js';
@@ -187,6 +187,7 @@ export function createWorkspace({ state, dom, $ }) {
       notifications: { busy: notifier.busy, supported: notifier.supported, enabled: notifier.enabled, blocked: notifier.blocked, kinds: notifier.kinds }, density: loadDensity(), theme: theme.preference });
     dom.mission.hidden = !home;
     const restorePrompt = home ? promptFocus(inbox.list, dom.mission) : promptFocus(dom.pending, dom.conversation);
+    const restoreCard = home ? missionFocus(dom.mission, mission.filter) : null;
     if (home) {
       mission.setLimit(state.agentLimit);
       mission.render(state.sessions, state.queue);
@@ -204,6 +205,7 @@ export function createWorkspace({ state, dom, $ }) {
         : '';
     const rewindBlocked = chat.render(s, summary, queued, views.reviewRequests(s?.id, !!summary?.worktree));
     restorePrompt?.();
+    restoreCard?.();
     if (focusWaiting) {
       if (focusWaiting.id !== s?.id || focusWaiting.generation !== state.selectGeneration ||
           state.settings || state.library || state.planning || state.reviewing || state.readOnly || state.dormant) {

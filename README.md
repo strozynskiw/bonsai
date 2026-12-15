@@ -311,7 +311,9 @@ See [how project history works](docs/desktop.md#switch-projects).
 1. In **Mission control**, open **New agent** at the bottom of the screen and describe a task.
 2. Choose **Code** to make changes or **Plan** to draft a plan, select the
    model and isolation mode under **Model and execution settings**, and start
-   with **Ask** approval level. The summary explains where and when it runs.
+   with **Ask** approval level. The selected settings remain visible when
+   collapsed. The summary explains where and when it runs, and **Start** stays
+   visible while the form scrolls.
 3. Click **Start** and open the agent's session to follow its work and send
    follow-up instructions. More agents can run or queue alongside it.
 4. Answer permission prompts in **Needs you**. Completed worktrees appear

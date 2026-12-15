@@ -245,6 +245,7 @@ export class InboxView {
     const response = this.responses.get(entry.sessionId, entry.request, entry.runId);
     const node = renderPrompt(entry.request, (_request, value) => this.hooks.answer(entry, value), response);
     node.classList.add('inbox-card');
+    node.dataset.sessionId = String(entry.sessionId);
     const source = el('div', 'inbox-source');
     const open = el('button', 'inbox-session', `${entry.title} · ${promptKind(entry.request)}`);
     open.title = `Open ${entry.title}`;

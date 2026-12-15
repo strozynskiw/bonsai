@@ -197,3 +197,23 @@ assert.equal(isHeld({state:'held'}),true);
     assert.equal(columns.needs[0].summary.id,104);
   }
 }
+
+// Finishing a run does not establish passing or fresh verification evidence.
+{
+  const { cardVerification, cardActivity } = await import(`${dir}/mission.js`);
+  const finished = { completion_status: 'completed' };
+  const evidence = value => cardVerification({ ...finished, completion_verification: value });
+  assert.equal(cardVerification({}), null);
+  assert.equal(cardVerification({ ...finished, working: true }), null);
+  assert.equal(evidence(null).label, 'No checks recorded');
+  assert.equal(evidence({ status: 'passed', total: 0 }).label, 'No checks recorded');
+  assert.equal(evidence({ status: 'passed', freshness: 'fresh', total: 2, passed: 2 }).label, 'Checks passed');
+  assert.equal(evidence({ status: 'passed', freshness: 'stale', total: 2, passed: 2 }).label, 'Verification stale');
+  assert.equal(evidence({ status: 'passed', total: 2, passed: 2 }).label, 'Partially verified');
+  assert.equal(evidence({ status: 'failed', total: 2, passed: 1 }).label, 'Verification failed');
+  assert.equal(evidence({ status: 'blocked' }).label, 'Verification blocked');
+  assert.equal(evidence({ status: 'incomplete', total: 2, passed: 0 }).label, 'Not verified');
+  assert.equal(cardActivity({ summary: finished, column: 'done' }), 'Run finished');
+  assert.equal(cardActivity({ summary: { ...finished, goal_state: 'complete' }, column: 'done' }), '✓ goal complete');
+  assert.equal(cardActivity({ summary: { completion_status: 'failed' }, column: 'paused' }), 'Run failed');
+}

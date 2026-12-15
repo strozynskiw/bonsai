@@ -178,8 +178,34 @@ export function cardActivity(card) {
         failed: 'Run failed', interrupted: 'Run interrupted', blocked: 'Run blocked',
         unverified: 'Verification not confirmed', budget_exhausted: 'Budget exhausted',
       })[summary.completion_status] ?? 'Run ended';
-      return summary.goal_state === 'complete' ? '✓ goal complete' : '';
+      return summary.goal_state === 'complete' ? '✓ goal complete' : summary.completion_status === 'completed' ? 'Run finished' : '';
   }
+}
+
+/** Completion and recorded verification are separate signals on the board. */
+export function cardVerification(summary) {
+  if (summary.working || !summary.completion_status) return null;
+  const evidence = verificationSummary(summary.completion_verification);
+  const label = evidence.tone === 'verified' ? 'Checks passed'
+    : evidence.label === 'Not verified' && !(summary.completion_verification?.total > 0) ? 'No checks recorded' : evidence.label;
+  return { ...evidence, label };
+}
+
+/** Follow a disappearing card across the board/inbox without focusing a decision. */
+export function missionFocus(root, fallback) {
+  const active = document.activeElement;
+  const card = active?.closest?.('[data-session-id]');
+  const older = active?.classList?.contains('show-older');
+  if ((!card && !older) || !root.contains(active)) return;
+  const id = card?.dataset.sessionId;
+  return () => {
+    if (active.isConnected || document.activeElement !== document.body) return;
+    const next = older ? root.querySelector('.show-older')
+      : [...root.querySelectorAll('[data-session-id]')].find(node => node.dataset.sessionId === id);
+    const target = older || next?.classList.contains('prompt') ? next : next?.querySelector('.card-open');
+    (target ?? (fallback.closest('[hidden]') ? root : fallback)).focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'nearest' });
+  };
 }
 
 /** A model id without its provider path: `vendor/model` → `model`. */
@@ -300,7 +326,10 @@ export class MissionView {
     this.updateStart = updateStart;
     const actions = el('div', 'spawn-actions');
     const settings = el('details', 'spawn-settings');
-    settings.append(el('summary', '', 'Model and execution settings'));
+    const settingsSummary = el('summary');
+    this.selectionSummary = el('span', 'spawn-selection');
+    settingsSummary.append(el('span', '', 'Model and execution settings'), this.selectionSummary);
+    settings.append(settingsSummary);
     const fields = el('div', 'spawn-fields');
     for (const [input, text] of [[mode, 'Agent'], [isolation, 'Workspace'], [model, 'Model'], [autonomy, 'Approvals']]) {
       const label = el('label', 'spawn-setting');
@@ -310,16 +339,25 @@ export class MissionView {
       if (input === model) this.modelLabel = label;
     }
     settings.append(fields);
-    actions.append(goalLabel, note, error, start);
+    actions.append(note, error, start);
     this.launchSummary = el('p', 'spawn-summary');
     this.launchSummary.setAttribute('role', 'status');
     this.describeLaunch = () => {
       const agent = MODES.find(([value]) => value === mode.value)?.[1] ?? 'Code';
       const workspace = { auto: 'Checkout if free, otherwise a worktree', worktree: 'Separate Git worktree', checkout: 'Shared checkout' }[isolation.value];
-      this.launchSummary.textContent = `${start.textContent === 'Queue' ? 'Queues after the current work.' : 'Starts immediately.'} ${agent} · ${workspace} · ${LEVEL_LABELS[autonomy.value] ? LEVEL_LABELS[autonomy.value] + ' approvals' : 'Approvals unavailable'}${goal.checked ? ' · Continues toward the goal.' : ''}`;
+      const approvals = LEVEL_LABELS[autonomy.value] ? LEVEL_LABELS[autonomy.value] + ' approvals' : 'Approvals unavailable';
+      const selection = parseChoice(model.value) ?? this.defaultModel;
+      const workspaceLabel = ISOLATIONS.find(([value]) => value === isolation.value)?.[1] ?? 'Auto';
+      const choices = `${agent} · ${selection?.model ?? 'Default model'} · ${workspaceLabel} · ${approvals}`;
+      if (this.selectionSummary.textContent !== choices) this.selectionSummary.textContent = choices;
+      const description = `${start.textContent === 'Queue' ? 'Queues after the current work.' : 'Starts immediately.'} ${workspace}.${goal.checked ? ' Continues toward the goal.' : ''}`;
+      if (this.launchSummary.textContent !== description) this.launchSummary.textContent = description;
     };
     form.addEventListener('change', this.describeLaunch);
-    form.append(heading, text, settings, actions, this.launchSummary);
+    const body = el('div', 'spawn-body');
+    body.append(heading, text, settings, goalLabel, this.launchSummary);
+    form.append(body, actions);
+    this.describeLaunch();
     const submit = async () => {
       const value = text.value.trim();
       if (!value || start.disabled || !autonomy.value) return;
@@ -374,7 +412,7 @@ export class MissionView {
     this.clear = el('button', 'button', 'Clear filter');
     this.clear.addEventListener('click', this.clearFilter);
     this.tools.append(this.filter, this.capacity);
-    // Left rail: the approvals inbox (filled by InboxView); right: new agent and the board.
+    // Approvals and the board scroll above the docked New agent composer.
     this.inboxRoot = el('aside', 'inbox');
     this.inboxRoot.setAttribute('aria-label', 'Needs you');
     const content = el('div', 'mission-main');
@@ -424,8 +462,10 @@ export class MissionView {
     this.autonomy.replaceChildren(...offered.map(level => {
       const option = el('option','',LEVEL_LABELS[level.id]); option.value=level.id; option.title=level.summary; return option;
     }));
-    this.autonomy.value = offered.some(level => level.id === keep) ? keep : 'ask';
+    this.autonomy.value = offered.some(level => level.id === keep) ? keep : offered.some(level => level.id === 'ask') ? 'ask' : '';
     this.autonomy.disabled = !offered.length;
+    this.updateStart();
+    this.describeLaunch();
   }
 
   focus() {
@@ -444,11 +484,13 @@ export class MissionView {
   setModels(models) {
     this.model.hidden = !models || !models.groups.length;
     this.modelLabel.hidden = this.model.hidden;
-    if (!models) return;
+    this.defaultModel = models?.default ?? null;
+    if (!models) { this.describeLaunch(); return; }
     const keep = this.model.value;
     fillModelSelect(this.model, models, null, `Default · ${models.default.model}`);
     // Keep a pick across refreshes while it is still offered.
     if (keep && [...this.model.options].some((o) => o.value === keep)) this.model.value = keep;
+    this.describeLaunch();
   }
 
   /**
@@ -507,9 +549,10 @@ export class MissionView {
       return;
     }
     const focusedOlder = this.more && document.activeElement === this.more;
+    this.more = null;
     const sections = missionSections(columns, this.phone.matches);
     const nodes = sections.filter(section => section.cards.length || ((section.name === 'done' || section.name === 'recent') && olderDone > 0)).map(({ name, title, empty, cards }) => {
-      const column = el('section', `column ${name}`);
+      const column = el('section', `column ${name === 'review' ? 'review-next' : name}`);
       column.setAttribute('aria-label', title);
       const heading = el('h2', 'label', title);
       heading.append(el('span', 'column-count', String(cards.length)));
@@ -529,7 +572,7 @@ export class MissionView {
       return column;
     });
     this.board.replaceChildren(...(nodes.length ? nodes : [el('p', 'meta', columns.needs.length ? 'Matching requests are in Needs you.' : 'No other agents to show.')]));
-    if (focusedOlder) this.more.focus();
+    if (focusedOlder) (this.more ?? this.filter).focus({preventScroll:true});
     if (focusId && focusAction) {
       const card = [...this.board.querySelectorAll('[data-session-id]')].find(node => node.dataset.sessionId === focusId);
       const action = [...(card?.querySelectorAll('[data-card-action]') ?? [])].find(node => node.dataset.cardAction === focusAction && !node.disabled);
@@ -561,14 +604,14 @@ export class MissionView {
       wrapper.append(bar, el('span', 'meta', progress.label));
       open.append(wrapper);
     }
-    if (summary.worktree) open.append(el('p', 'card-worktree', landable(summary) ? 'Worktree ready for review' : 'In its own worktree'));
+    if (summary.worktree) open.append(el('p', 'card-worktree', landable(summary) ? 'Unmerged worktree · inspect changes' : 'In its own worktree'));
     else if (landedLabel(summary.landed)) open.append(el('p', `card-landed ${summary.landed.outcome}`, landedLabel(summary.landed)));
     const activity = cardActivity(card);
     if (activity) open.append(el('p', `card-activity mono${card.column === 'needs' ? ' attention' : ''}`, activity));
-    if (card.column === 'done' && summary.completion_status) {
-      const evidence = verificationSummary(summary.completion_verification);
+    const evidence = !card.queued && cardVerification(summary);
+    if (evidence) {
       const badge = el('p', `card-verification ${evidence.tone}`, evidence.label);
-      badge.title = evidence.detail;
+      badge.title = `Last run · ${evidence.detail}`;
       open.append(badge);
     }
     const foot = el('div', 'card-foot meta');

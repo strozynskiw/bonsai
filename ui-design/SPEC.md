@@ -276,6 +276,9 @@ blocking.
 - **Main area:** populated groups for Review next, Running, Paused · blocked
   and Done. Decisions appear once in the inbox. New agent is docked below
   the scrolling workspace.
+- **New agent:** the editable form scrolls while Start or Queue stays visible
+  below it. The model, workspace and approval choices remain visible in the
+  settings summary when its fields are collapsed.
 
 **Approvals inbox:**
 - Shows every pending interaction across agents, oldest first.
@@ -307,6 +310,15 @@ blocking.
   - **Paused · blocked:** a stopped goal, a goal ready to start, or a run
     that failed, was interrupted, was blocked or ran out of budget.
   - **Done:** the remaining finished sessions.
+- Run completion and verification are separate. Cards say Run finished,
+  Checks passed, or No checks recorded from the corresponding evidence.
+  Stale and failed verification remain explicit, including on stopped runs.
+  An unmerged worktree invites inspection without claiming there is a patch
+  or that merging is safe.
+- Keyboard focus follows a card between populated groups. If it moves to the
+  loaded inbox, focus lands on the request group rather than an approval action.
+  Removed results and history controls return focus to agent filtering, or to
+  Mission control when the filter is hidden.
 - "Show older" includes finished runs from more than 24 hours ago and
   sessions with merged, kept or discarded worktrees. Paused goals and
   worktrees awaiting a decision stay visible. "Hide older" restores the

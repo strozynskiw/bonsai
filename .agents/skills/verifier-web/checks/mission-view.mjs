@@ -12,6 +12,7 @@ class Element extends EventTarget {
   setAttribute(name, value) { this[name] = value; }
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this.children = nodes; }
+  get options() { return this.children.flatMap(node => node.children.length ? node.children : [node]); }
   focus() { document.activeElement = this; }
   click() { this.dispatchEvent(new Event('click')); }
   blur() { document.activeElement = null; }
@@ -52,6 +53,10 @@ assert.equal(view.more['aria-expanded'], 'true');
 assert.equal(document.activeElement, view.more);
 view.more.dispatchEvent(new Event('click'));
 assert.equal(view.more['aria-expanded'], 'false');
+view.more.focus();
+view.render(sessions.slice(0, 2), [], now);
+assert.equal(document.activeElement, view.filter, 'disappearing history controls restore navigation focus');
+view.render(sessions, [], now);
 
 view.filter.typeValue('archive');
 assert.deepEqual(sections(), ['Done']);
@@ -127,4 +132,36 @@ assert.deepEqual(launches, ['new task', 'next task']);
 assert.equal(view.text.value, '');
 assert.equal(view.start.disabled, true);
 assert.equal(view.spawnPanel.open, false);
+
+// The closed settings disclosure follows catalog refreshes without losing an
+// explicit model choice. Losing approval metadata disables launch immediately.
+const models = {
+  default: { provider_id: 'mock', model: 'default-model' },
+  groups: [{ provider_id: 'mock', label: 'Mock', models: ['default-model', 'chosen-model'] }],
+};
+view.setModels(models);
+assert.match(view.selectionSummary.textContent, /default-model/);
+assert.match(view.selectionSummary.textContent, /Ask approvals/);
+view.model.value = JSON.stringify(['mock', 'chosen-model']);
+view.describeLaunch();
+assert.match(view.selectionSummary.textContent, /chosen-model/);
+view.setModels({ ...models, default: { provider_id: 'mock', model: 'new-default' } });
+assert.match(view.selectionSummary.textContent, /chosen-model/);
+view.model.value = '';
+view.describeLaunch();
+assert.match(view.selectionSummary.textContent, /new-default/);
+view.text.typeValue('Check settings');
+assert.equal(view.start.disabled, false);
+view.setAutonomy({ levels: [] });
+assert.equal(view.start.disabled, true);
+assert.match(view.selectionSummary.textContent, /Approvals unavailable/);
+view.setAutonomy({ levels: [{ id: 'ask' }] });
+assert.equal(view.start.disabled, false);
+assert.match(view.selectionSummary.textContent, /Ask approvals/);
+view.setModels(null);
+assert.match(view.selectionSummary.textContent, /Default model/);
+view.filter.value = '';
+phone.matches = false;
+view.render([{ id: 8, updated_at_ms: now, completion_status: 'completed', worktree: { id: 'ready' } }], [], now);
+assert.equal(view.board.children[0].className, 'column review-next', 'the lane must not inherit full-screen Review layout');
 console.log('mission view checks passed');
