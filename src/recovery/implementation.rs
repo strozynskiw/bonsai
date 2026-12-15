@@ -117,30 +117,7 @@ impl RecoveryWorkspace {
         }
 
         let project_path = canonical_path(project_path)?;
-        let project_id = storage.ensure_project(&project_path).await?;
-        let trust =
-            crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), project_id).await?;
-        anyhow::ensure!(
-            trust.state() == crate::workspace_trust::WorkspaceTrust::Trusted,
-            "Recovery isolation requires a trusted workspace. Trust this project in an interactive session first, or use --isolation off to opt out."
-        );
-        let repository_path = match repository_root(&project_path).await {
-            Ok(path) => path,
-            Err(err) if mode == RecoveryMode::Auto => {
-                anyhow::bail!(
-                    "Automatic recovery isolation requires a Git repository: {err}. \
-                     Use --isolation off to run without a recovery boundary."
-                );
-            }
-            Err(err) => return Err(err),
-        };
-        let home_dir = canonical_path(storage.home_dir())?;
-        anyhow::ensure!(
-            !home_dir.starts_with(&repository_path),
-            "Bonsai home {} is inside repository {}. Move BONSAI_HOME outside the repository or use --isolation off.",
-            home_dir.display(),
-            repository_path.display()
-        );
+        let repository_path = Self::trusted_repository(&storage, &project_path, mode).await?;
         let relative_project_path =
             project_path
                 .strip_prefix(&repository_path)
@@ -154,47 +131,14 @@ impl RecoveryWorkspace {
         let id = generated_recovery_id(&repository_path);
         let baseline_ref = format!("{RECOVERY_REF_ROOT}/{id}/baseline");
         let worktree_path = managed_worktree_path(storage.home_dir(), &repository_path, &id);
-        let index_path = managed_index_path(storage.home_dir(), &id, "baseline");
-        let original_head =
-            optional_git_stdout(&repository_path, &["rev-parse", "--verify", "HEAD"]).await?;
-        let source_index_tree = run_git_stdout(&repository_path, &["write-tree"])
-            .await
-            .with_context(
-                || "Cannot create a recovery point while the Git index contains unresolved changes",
-            )?;
-        let baseline_commit = snapshot_commit(
+        let source_index_tree = Self::create_baseline(
+            &storage,
             &repository_path,
-            &index_path,
-            original_head.as_deref(),
+            &id,
             &baseline_ref,
-            &format!("Bonsai recovery {id}: baseline"),
+            &worktree_path,
         )
         .await?;
-
-        if let Some(parent) = worktree_path.parent() {
-            tokio::fs::create_dir_all(parent).await.with_context(|| {
-                format!("Failed to create recovery directory {}", parent.display())
-            })?;
-        }
-        if let Err(err) = run_git(
-            &repository_path,
-            [
-                OsString::from("worktree"),
-                OsString::from("add"),
-                OsString::from("--detach"),
-                worktree_path.as_os_str().to_owned(),
-                OsString::from(&baseline_commit),
-            ],
-            &[],
-        )
-        .await
-        {
-            if let Err(err) = delete_ref(&repository_path, &baseline_ref).await {
-                tracing::warn!(%err, "failed to clean up baseline ref after worktree creation error");
-            }
-            return Err(err.context("Failed to create isolated recovery worktree"));
-        }
-
         let new_point = NewRecoveryPoint {
             id: &id,
             project_path: &project_path,
@@ -227,6 +171,102 @@ impl RecoveryWorkspace {
             point,
             execution_path,
         }))
+    }
+    async fn create_baseline(
+        storage: &Storage,
+        repository_path: &Path,
+        id: &RecoveryId,
+        baseline_ref: &str,
+        worktree_path: &Path,
+    ) -> Result<String> {
+        let index_path = managed_index_path(storage.home_dir(), id, "baseline");
+        let original_head =
+            optional_git_stdout(repository_path, &["rev-parse", "--verify", "HEAD"]).await?;
+        let source_index_tree = run_git_stdout(repository_path, &["write-tree"])
+            .await
+            .with_context(
+                || "Cannot create a recovery point while the Git index contains unresolved changes",
+            )?;
+        let baseline_commit = snapshot_commit(
+            repository_path,
+            &index_path,
+            original_head.as_deref(),
+            baseline_ref,
+            &format!("Bonsai recovery {id}: baseline"),
+        )
+        .await?;
+
+        Self::create_worktree(
+            repository_path,
+            worktree_path,
+            &baseline_commit,
+            baseline_ref,
+        )
+        .await?;
+        Ok(source_index_tree)
+    }
+    async fn trusted_repository(
+        storage: &Storage,
+        project_path: &Path,
+        mode: RecoveryMode,
+    ) -> Result<PathBuf> {
+        let project_id = storage.ensure_project(project_path).await?;
+        let trust =
+            crate::workspace_trust::WorkspaceTrustGate::load(storage.clone(), project_id).await?;
+        anyhow::ensure!(
+            trust.state() == crate::workspace_trust::WorkspaceTrust::Trusted,
+            "Recovery isolation requires a trusted workspace. Trust this project in an interactive session first, or use --isolation off to opt out."
+        );
+        let repository_path = match repository_root(project_path).await {
+            Ok(path) => path,
+            Err(err) if mode == RecoveryMode::Auto => {
+                anyhow::bail!(
+                    "Automatic recovery isolation requires a Git repository: {err}. \
+                     Use --isolation off to run without a recovery boundary."
+                );
+            }
+            Err(err) => return Err(err),
+        };
+        let home_dir = canonical_path(storage.home_dir())?;
+        anyhow::ensure!(
+            !home_dir.starts_with(&repository_path),
+            "Bonsai home {} is inside repository {}. Move BONSAI_HOME outside the repository or use --isolation off.",
+            home_dir.display(),
+            repository_path.display()
+        );
+        Ok(repository_path)
+    }
+    async fn create_worktree(
+        repository_path: &Path,
+        worktree_path: &Path,
+        baseline_commit: &str,
+        baseline_ref: &str,
+    ) -> Result<()> {
+        if let Some(parent) = worktree_path.parent() {
+            tokio::fs::create_dir_all(parent).await.with_context(|| {
+                format!("Failed to create recovery directory {}", parent.display())
+            })?;
+        }
+        if let Err(err) = run_git(
+            repository_path,
+            [
+                OsString::from("worktree"),
+                OsString::from("add"),
+                OsString::from("--detach"),
+                worktree_path.as_os_str().to_owned(),
+                OsString::from(baseline_commit),
+            ],
+            &[],
+        )
+        .await
+        {
+            if let Err(err) = delete_ref(repository_path, baseline_ref).await {
+                tracing::warn!(%err, "failed to clean up baseline ref after worktree creation error");
+            }
+            return Err(err.context("Failed to create isolated recovery worktree"));
+        }
+
+        Ok(())
     }
 
     pub(crate) fn id(&self) -> &RecoveryId {
@@ -453,38 +493,7 @@ pub(crate) async fn run_tui(
         .approval_level()
         .await?
         .unwrap_or(ApprovalLevel::Balanced);
-    let target_session = match (resume, mode) {
-        (_, RecoveryMode::Off) | (None, _) => None,
-        (Some(crate::cli::ResumeTarget::Session(id)), _) => {
-            Some(crate::storage::SessionId::from_raw(id))
-        }
-        (Some(crate::cli::ResumeTarget::Latest), _) => storage
-            .recent_sessions_for_project(&source_path, 1)
-            .await?
-            .first()
-            .map(|session| session.id),
-    };
-    let existing = if let Some(id) = target_session {
-        RecoveryWorkspace::reopen_for_session(storage.clone(), &source_path, id).await?
-    } else {
-        None
-    };
-    let mut recovery = match existing {
-        Some(workspace) => Some(workspace),
-        None => {
-            let workspace =
-                RecoveryWorkspace::prepare(storage.clone(), &source_path, mode, autonomy).await?;
-            if let (Some(workspace), Some(id)) = (&workspace, target_session)
-                && let Some(snapshot) = storage.load_runtime_session_snapshot(id).await?
-                && snapshot.summary.project_path
-                    == crate::storage::canonical_project_path(&source_path)
-                && !storage.is_session_live(id).await?
-            {
-                storage.attach_recovery_session(workspace.id(), id).await?;
-            }
-            workspace
-        }
-    };
+    let mut recovery = select_recovery(&storage, &source_path, resume, mode, autonomy).await?;
     let context = recovery.as_ref().map(|workspace| {
         crate::bootstrap::TuiRunContext::for_recovery(
             workspace.execution_path().to_path_buf(),
@@ -514,6 +523,47 @@ pub(crate) async fn run_tui(
         }
     }
     run_result
+}
+async fn select_recovery(
+    storage: &Storage,
+    source_path: &Path,
+    resume: Option<crate::cli::ResumeTarget>,
+    mode: RecoveryMode,
+    autonomy: ApprovalLevel,
+) -> Result<Option<RecoveryWorkspace>> {
+    let target_session = match (resume, mode) {
+        (_, RecoveryMode::Off) | (None, _) => None,
+        (Some(crate::cli::ResumeTarget::Session(id)), _) => {
+            Some(crate::storage::SessionId::from_raw(id))
+        }
+        (Some(crate::cli::ResumeTarget::Latest), _) => storage
+            .recent_sessions_for_project(source_path, 1)
+            .await?
+            .first()
+            .map(|session| session.id),
+    };
+    let existing = if let Some(id) = target_session {
+        RecoveryWorkspace::reopen_for_session(storage.clone(), source_path, id).await?
+    } else {
+        None
+    };
+    let recovery = match existing {
+        Some(workspace) => Some(workspace),
+        None => {
+            let workspace =
+                RecoveryWorkspace::prepare(storage.clone(), source_path, mode, autonomy).await?;
+            if let (Some(workspace), Some(id)) = (&workspace, target_session)
+                && let Some(snapshot) = storage.load_runtime_session_snapshot(id).await?
+                && snapshot.summary.project_path
+                    == crate::storage::canonical_project_path(source_path)
+                && !storage.is_session_live(id).await?
+            {
+                storage.attach_recovery_session(workspace.id(), id).await?;
+            }
+            workspace
+        }
+    };
+    Ok(recovery)
 }
 
 async fn list(storage: &Storage) -> Result<()> {
@@ -1047,21 +1097,30 @@ pub(crate) async fn preview(storage: &Storage, id: &RecoveryId) -> Result<Worktr
     }
     let index = managed_index_path(storage.home_dir(), id, &format!("preview-source-{call}"));
     let current_tree = snapshot_tree(repository, &index).await?;
-    let merge = if current_tree == baseline_tree {
-        MergeOutlook::Clean
-    } else if current_tree == result_tree {
-        MergeOutlook::Applied
-    } else {
-        match merge_tree(&point, &current_tree, &result_tree).await? {
-            MergeTree::Merged(_) => MergeOutlook::ThreeWay,
-            MergeTree::Conflicts(files) => MergeOutlook::Conflicts(files),
-        }
-    };
+    let merge = merge_outlook(&point, &current_tree, &baseline_tree, &result_tree).await?;
     Ok(WorktreePreview {
         files,
         omitted,
         merge,
     })
+}
+async fn merge_outlook(
+    point: &RecoveryPoint,
+    current_tree: &str,
+    baseline_tree: &str,
+    result_tree: &str,
+) -> Result<MergeOutlook> {
+    let merge = if current_tree == baseline_tree {
+        MergeOutlook::Clean
+    } else if current_tree == result_tree {
+        MergeOutlook::Applied
+    } else {
+        match merge_tree(point, current_tree, result_tree).await? {
+            MergeTree::Merged(_) => MergeOutlook::ThreeWay,
+            MergeTree::Conflicts(files) => MergeOutlook::Conflicts(files),
+        }
+    };
+    Ok(merge)
 }
 
 /// A file's text in `tree`, or None when it is binary or too large to show.

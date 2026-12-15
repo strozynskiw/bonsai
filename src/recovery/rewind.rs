@@ -93,14 +93,7 @@ pub(crate) async fn rewind_session(
                 .all(|checkpoint| checkpoint.workspace == root),
             "These checkpoints belong to a different worktree"
         );
-        let output = rewind_git(root)
-            .args(["rev-parse", "--is-inside-work-tree"])
-            .output()
-            .await?;
-        ensure!(
-            output.status.success() && output.stdout == b"true\n",
-            "Code rewind requires a Git worktree"
-        );
+        require_worktree(root).await?;
         let journals = checkpoints
             .iter_mut()
             .map(|checkpoint| {
@@ -111,30 +104,11 @@ pub(crate) async fn rewind_session(
             })
             .collect::<Result<Vec<_>>>()?;
         let plan = WorkspaceJournal::range_rollback(&journals)?;
-        let lock = storage.acquire_workspace_write_lock(root, session).await?;
-        let restored = lock
-            .run_while_held(async {
-                plan.apply(root)
-                    .await
-                    .map_err(|error| RewindOperationFailure(error).into())
-            })
-            .await
-            .map_err(|error| match error.downcast::<RewindOperationFailure>() {
-                Ok(error) => error.0,
-                Err(error) => error.context(RewindCommitFailure),
-            });
-        lock.release().await.context(RewindCommitFailure)?;
-        Some(restored?)
+        Some(apply_locked(storage, root, session, &plan).await?)
     } else {
         None
     };
-    let message = match restored_paths {
-        Some(paths) if conversation.is_some() => {
-            format!("Rewound conversation and restored {paths} worktree file(s).")
-        }
-        Some(paths) => format!("Rewound code and restored {paths} worktree file(s)."),
-        None => "Rewound the conversation.".into(),
-    };
+    let message = rewind_summary(restored_paths, conversation.is_some());
     let mut transcript = transcript[..limit].to_vec();
     transcript.push(TranscriptItem::CommandOutput {
         kind: CommandOutputKind::Status,
@@ -155,6 +129,47 @@ pub(crate) async fn rewind_session(
         conversation,
         message,
     })
+}
+fn rewind_summary(restored_paths: Option<usize>, conversation_restored: bool) -> String {
+    match restored_paths {
+        Some(paths) if conversation_restored => {
+            format!("Rewound conversation and restored {paths} worktree file(s).")
+        }
+        Some(paths) => format!("Rewound code and restored {paths} worktree file(s)."),
+        None => "Rewound the conversation.".into(),
+    }
+}
+async fn require_worktree(root: &Path) -> Result<()> {
+    let output = rewind_git(root)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .await?;
+    ensure!(
+        output.status.success() && output.stdout == b"true\n",
+        "Code rewind requires a Git worktree"
+    );
+    Ok(())
+}
+async fn apply_locked(
+    storage: &Storage,
+    root: &Path,
+    session: SessionId,
+    plan: &WorkspaceRollback<'_>,
+) -> Result<usize> {
+    let lock = storage.acquire_workspace_write_lock(root, session).await?;
+    let restored = lock
+        .run_while_held(async {
+            plan.apply(root)
+                .await
+                .map_err(|error| RewindOperationFailure(error).into())
+        })
+        .await
+        .map_err(|error| match error.downcast::<RewindOperationFailure>() {
+            Ok(error) => error.0,
+            Err(error) => error.context(RewindCommitFailure),
+        });
+    lock.release().await.context(RewindCommitFailure)?;
+    restored
 }
 
 const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
@@ -520,7 +535,11 @@ impl WorkspaceRollback<'_> {
         if pending == 0 {
             return Ok(0);
         }
-        let diff = rewind_git(tmp.path())
+        Self::apply_patch(tmp.path(), root).await?;
+        Ok(pending)
+    }
+    async fn apply_patch(tmp: &Path, root: &Path) -> Result<()> {
+        let diff = rewind_git(tmp)
             .args([
                 "-c",
                 "core.attributesFile=/dev/null",
@@ -542,7 +561,7 @@ impl WorkspaceRollback<'_> {
             "Could not generate the rewind patch: {}",
             String::from_utf8_lossy(&diff.stderr)
         );
-        let patch = tmp.path().join("rewind.patch");
+        let patch = tmp.join("rewind.patch");
         tokio::fs::write(&patch, diff.stdout).await?;
         let output = rewind_git(root)
             .arg("--work-tree")
@@ -561,7 +580,7 @@ impl WorkspaceRollback<'_> {
             )
             .context(RewindCommitFailure));
         }
-        Ok(pending)
+        Ok(())
     }
 }
 

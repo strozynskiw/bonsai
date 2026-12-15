@@ -133,105 +133,105 @@ fn markdown(summary: &SessionSummary, items: &[Cow<'_, TranscriptItem>]) -> Stri
             out.push_str("\n### Tools\n\n");
         }
         in_tools = tools;
-        match item {
-            TranscriptItem::UserMessage { text } | TranscriptItem::ReviewMessage { text, .. } => {
-                section(&mut out, "You", text)
-            }
-            TranscriptItem::UserImageMessage { text, images } => section(
-                &mut out,
-                "You",
-                &crate::protocol::image_message_text(text, images),
-            ),
-            TranscriptItem::FollowUpMessage(message) => section(
-                &mut out,
-                &format!("You · {}", message.state.label()),
-                &crate::protocol::image_message_text(&message.text, &message.images),
-            ),
-            TranscriptItem::AssistantMessage { text } => section(&mut out, "Assistant", text),
-            TranscriptItem::ReasoningSummary { text } => {
-                out.push('\n');
-                quote(&mut out, &format!("Reasoning: {text}"));
-            }
-            TranscriptItem::ToolActivity(tool) => tool_item(&mut out, tool),
-            TranscriptItem::ExecutionGroup(group) => {
-                group
-                    .tools
-                    .iter()
-                    .for_each(|tool| tool_item(&mut out, tool));
-            }
-            TranscriptItem::CommandOutput { kind, text } => {
-                let label = match kind {
-                    CommandOutputKind::Error => "Error",
-                    CommandOutputKind::Status | CommandOutputKind::CompactionStatus => "Note",
-                };
-                out.push('\n');
-                quote(&mut out, &format!("{label}: {text}"));
-            }
-            TranscriptItem::CompletionReport(report) => {
-                out.push_str("\n### Result\n\n");
-                fenced(&mut out, "", &report.render_compact());
-                if let Some(run) = report
-                    .verification
-                    .as_ref()
-                    .filter(|run| !run.checks.is_empty())
-                {
-                    out.push_str("\nChecks:\n\n");
-                    for check in &run.checks {
-                        let exit = check
-                            .exit_code
-                            .map(|code| format!(", exit {code}"))
-                            .unwrap_or_default();
-                        out.push_str(&format!(
-                            "- {} ({}{exit})\n",
-                            one_line(&check.name),
-                            check.status.label()
-                        ));
-                    }
-                    // `text`, never a shell tag: viewers must not offer to run these.
-                    let commands = run
-                        .checks
-                        .iter()
-                        .map(|check| check.command.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    out.push('\n');
-                    fenced(&mut out, "text", &commands);
-                }
-            }
-            TranscriptItem::Error { error } => {
-                out.push('\n');
-                quote(
-                    &mut out,
-                    &format!("Error: {}\n\n{}", error.title, error.detail),
-                );
-            }
-            TranscriptItem::Edit { text } => {
-                out.push('\n');
-                fenced(&mut out, "", text);
-            }
-            TranscriptItem::TodoUpdate { text } => section(&mut out, "Todos", text),
-            TranscriptItem::WorkLog { text } => {
-                out.push('\n');
-                quote(&mut out, text);
-            }
-            TranscriptItem::PeerMessage {
-                session_id,
-                outgoing,
-                text,
-                ..
-            } => {
-                let heading = if *outgoing {
-                    format!("To session {session_id}")
-                } else {
-                    format!("From session {session_id}")
-                };
-                section(&mut out, &heading, text);
-            }
-            // Never delivered, so not part of the conversation.
-            TranscriptItem::QueuedUserMessage { .. } => {}
-        }
+        markdown_item(&mut out, item);
     }
     out
+}
+fn markdown_item(out: &mut String, item: &TranscriptItem) {
+    match item {
+        TranscriptItem::UserMessage { text } | TranscriptItem::ReviewMessage { text, .. } => {
+            section(out, "You", text)
+        }
+        TranscriptItem::UserImageMessage { text, images } => section(
+            out,
+            "You",
+            &crate::protocol::image_message_text(text, images),
+        ),
+        TranscriptItem::FollowUpMessage(message) => section(
+            out,
+            &format!("You · {}", message.state.label()),
+            &crate::protocol::image_message_text(&message.text, &message.images),
+        ),
+        TranscriptItem::AssistantMessage { text } => section(out, "Assistant", text),
+        TranscriptItem::ReasoningSummary { text } => {
+            out.push('\n');
+            quote(out, &format!("Reasoning: {text}"));
+        }
+        TranscriptItem::ToolActivity(tool) => tool_item(out, tool),
+        TranscriptItem::ExecutionGroup(group) => {
+            group.tools.iter().for_each(|tool| tool_item(out, tool));
+        }
+        TranscriptItem::CommandOutput { kind, text } => {
+            let label = match kind {
+                CommandOutputKind::Error => "Error",
+                CommandOutputKind::Status | CommandOutputKind::CompactionStatus => "Note",
+            };
+            out.push('\n');
+            quote(out, &format!("{label}: {text}"));
+        }
+        TranscriptItem::CompletionReport(report) => {
+            markdown_report(out, report);
+        }
+        TranscriptItem::Error { error } => {
+            out.push('\n');
+            quote(out, &format!("Error: {}\n\n{}", error.title, error.detail));
+        }
+        TranscriptItem::Edit { text } => {
+            out.push('\n');
+            fenced(out, "", text);
+        }
+        TranscriptItem::TodoUpdate { text } => section(out, "Todos", text),
+        TranscriptItem::WorkLog { text } => {
+            out.push('\n');
+            quote(out, text);
+        }
+        TranscriptItem::PeerMessage {
+            session_id,
+            outgoing,
+            text,
+            ..
+        } => {
+            let heading = if *outgoing {
+                format!("To session {session_id}")
+            } else {
+                format!("From session {session_id}")
+            };
+            section(out, &heading, text);
+        }
+        // Never delivered, so not part of the conversation.
+        TranscriptItem::QueuedUserMessage { .. } => {}
+    }
+}
+fn markdown_report(out: &mut String, report: &crate::completion_report::CompletionReport) {
+    out.push_str("\n### Result\n\n");
+    fenced(out, "", &report.render_compact());
+    if let Some(run) = report
+        .verification
+        .as_ref()
+        .filter(|run| !run.checks.is_empty())
+    {
+        out.push_str("\nChecks:\n\n");
+        for check in &run.checks {
+            let exit = check
+                .exit_code
+                .map(|code| format!(", exit {code}"))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "- {} ({}{exit})\n",
+                one_line(&check.name),
+                check.status.label()
+            ));
+        }
+        // `text`, never a shell tag: viewers must not offer to run these.
+        let commands = run
+            .checks
+            .iter()
+            .map(|check| check.command.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        out.push('\n');
+        fenced(out, "text", &commands);
+    }
 }
 
 fn section(out: &mut String, heading: &str, text: &str) {
