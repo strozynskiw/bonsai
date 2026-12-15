@@ -350,42 +350,9 @@ pub(super) fn footer_hints(app: &AppState) -> &'static [(&'static str, &'static 
         ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state }) => {
             agent_composer_hints(state)
         }
-        ModalKind::Detail(DetailModal::PermissionPrompt { .. })
-        | ModalKind::Detail(DetailModal::WebDomainPrompt { .. })
-        | ModalKind::Detail(DetailModal::ExtensionToolPrompt { .. })
-        | ModalKind::Detail(DetailModal::HookTrustPrompt { .. }) => approval_hints(true),
-        ModalKind::Detail(DetailModal::SandboxEscalationPrompt { .. }) => approval_hints(false),
-        ModalKind::Detail(DetailModal::QuestionPrompt { multiple, .. }) => {
-            question_hints(*multiple)
-        }
-        ModalKind::Detail(DetailModal::ApiKeyPrompt { provider_id, .. }) => {
-            api_key_hints(app, provider_id)
-        }
-        ModalKind::Detail(DetailModal::Help) => HELP_KEYS_HINTS,
-        ModalKind::Detail(DetailModal::CommandHelp) => COMMAND_HELP_HINTS,
-        ModalKind::Detail(DetailModal::PerfReport { .. }) => SCROLL_CLOSE,
-        ModalKind::Detail(DetailModal::ToolDetail { tool_id }) => {
-            if app
-                .tool_activity(tool_id)
-                .is_some_and(|activity| activity.diff.is_some())
-            {
-                SCROLL_DIFF_COPY
-            } else {
-                SCROLL_COPY
-            }
-        }
-        ModalKind::Detail(DetailModal::BlockDetail { .. })
-        | ModalKind::Detail(DetailModal::DiffPreview { .. }) => SCROLL_COPY,
-        ModalKind::Detail(DetailModal::PlanFindingDetail { .. }) => {
-            &[("←/→", "finding"), ("Up/Down", "scroll"), ("Esc", "close")]
-        }
-        ModalKind::Detail(DetailModal::Context(_)) => context_hints(app),
-        ModalKind::Detail(DetailModal::Refresh { .. }) => REFRESH_HINTS,
-        ModalKind::Detail(DetailModal::Episodes { .. }) => EPISODE_HINTS,
-        ModalKind::Detail(DetailModal::UsageDashboard { .. }) => USAGE_HINTS,
-        ModalKind::Detail(DetailModal::BusyCommand { .. }) => BUSY_HINTS,
-        ModalKind::Picker(PickerModal::ModelPicker { .. }) => {
-            model_picker_hints(app.model_picker.active_pane)
+        ModalKind::Detail(detail) => detail_hints(app, detail),
+        ModalKind::Picker(PickerModal::ModelPicker { state, .. }) => {
+            model_picker_hints(state.active_pane)
         }
         ModalKind::Picker(PickerModal::SessionPicker { .. }) => SESSION_PICKER_HINTS,
         ModalKind::Picker(PickerModal::PlanPicker { .. }) => PLAN_PICKER_HINTS,
@@ -424,6 +391,39 @@ pub(super) fn footer_hints(app: &AppState) -> &'static [(&'static str, &'static 
         | ModalKind::Confirm(crate::tui::event::ConfirmModal::PlanDiscard { .. })
         | ModalKind::Confirm(crate::tui::event::ConfirmModal::ProviderRemove { .. })
         | ModalKind::Confirm(crate::tui::event::ConfirmModal::AgentDelete { .. }) => YES_NO,
+    }
+}
+fn detail_hints(app: &AppState, detail: &DetailModal) -> &'static [(&'static str, &'static str)] {
+    match detail {
+        DetailModal::PermissionPrompt { .. }
+        | DetailModal::WebDomainPrompt { .. }
+        | DetailModal::ExtensionToolPrompt { .. }
+        | DetailModal::HookTrustPrompt { .. } => approval_hints(true),
+        DetailModal::SandboxEscalationPrompt { .. } => approval_hints(false),
+        DetailModal::QuestionPrompt { multiple, .. } => question_hints(*multiple),
+        DetailModal::ApiKeyPrompt { provider_id, .. } => api_key_hints(app, provider_id),
+        DetailModal::Help => HELP_KEYS_HINTS,
+        DetailModal::CommandHelp => COMMAND_HELP_HINTS,
+        DetailModal::PerfReport { .. } => SCROLL_CLOSE,
+        DetailModal::ToolDetail { tool_id } => {
+            if app
+                .tool_activity(tool_id)
+                .is_some_and(|activity| activity.diff.is_some())
+            {
+                SCROLL_DIFF_COPY
+            } else {
+                SCROLL_COPY
+            }
+        }
+        DetailModal::BlockDetail { .. } | DetailModal::DiffPreview { .. } => SCROLL_COPY,
+        DetailModal::PlanFindingDetail { .. } => {
+            &[("←/→", "finding"), ("Up/Down", "scroll"), ("Esc", "close")]
+        }
+        DetailModal::Context(_) => context_hints(app),
+        DetailModal::Refresh { .. } => REFRESH_HINTS,
+        DetailModal::Episodes { .. } => EPISODE_HINTS,
+        DetailModal::UsageDashboard { .. } => USAGE_HINTS,
+        DetailModal::BusyCommand { .. } => BUSY_HINTS,
     }
 }
 
@@ -540,7 +540,7 @@ pub(super) fn api_key_hints(
 ) -> &'static [(&'static str, &'static str)] {
     if app.provider_uses_endpoint_auth_form(provider_id) {
         API_KEY_ENDPOINT
-    } else if app.provider_auth_form.origins.is_empty() {
+    } else if app.auth_form().is_none_or(|form| form.origins.is_empty()) {
         API_KEY_PLAIN
     } else {
         API_KEY_ORIGIN
@@ -548,7 +548,7 @@ pub(super) fn api_key_hints(
 }
 
 pub(super) fn context_hints(app: &AppState) -> &'static [(&'static str, &'static str)] {
-    match app.context_state.view_mode {
+    match app.context_state().view_mode {
         crate::tui::app::ContextViewMode::Wire => &[
             ("Up/Down", "move"),
             ("Enter", "expand/collapse"),

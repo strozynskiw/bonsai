@@ -15,11 +15,12 @@ fn api_key_header(provider_id: &str, explanation: &str) -> Vec<Line<'static>> {
 }
 
 pub(super) fn render_api_key_prompt(f: &mut Frame, area: Rect, app: &AppState, provider_id: &str) {
+    let Some(form) = app.auth_form() else { return };
     if app.provider_uses_endpoint_auth_form(provider_id) {
         render_openai_compatible_prompt(f, area, app, provider_id);
         return;
     }
-    if !app.provider_auth_form.origins.is_empty() {
+    if !form.origins.is_empty() {
         render_origin_api_key_prompt(f, area, app, provider_id);
         return;
     }
@@ -27,7 +28,7 @@ pub(super) fn render_api_key_prompt(f: &mut Frame, area: Rect, app: &AppState, p
     let inner = theme::frame(String::new(), true).inner(area);
     let (field_lines, (cursor_row, cursor_col)) = wrapped_input_field(
         vec![Span::styled("API key: ", theme::muted())],
-        &"*".repeat(app.provider_auth_form.api_key_input.chars().count()),
+        &"*".repeat(form.api_key_input.chars().count()),
         theme::body(theme::palette().text),
         inner.width,
     );
@@ -40,7 +41,7 @@ pub(super) fn render_api_key_prompt(f: &mut Frame, area: Rect, app: &AppState, p
     body.push(Line::from(""));
     body.push(kv(
         "Store",
-        app.provider_auth_form.credential_persistence.label(),
+        form.credential_persistence.label(),
         theme::palette().text,
     ));
     // This renderer *is* the plain form, so it names its own slice rather than
@@ -69,14 +70,14 @@ pub(super) fn render_api_key_prompt(f: &mut Frame, area: Rect, app: &AppState, p
 }
 
 fn render_origin_api_key_prompt(f: &mut Frame, area: Rect, app: &AppState, provider_id: &str) {
+    let Some(form) = app.auth_form() else { return };
     let block = theme::frame("Authorize Provider", true);
     let inner = block.inner(area);
-    let origin = app
-        .provider_auth_form
+    let origin = form
         .selected_origin()
         .map(|origin| origin.display_name.as_ref())
         .unwrap_or("Default");
-    let masked_api_key = "*".repeat(app.provider_auth_form.api_key_input.chars().count());
+    let masked_api_key = "*".repeat(form.api_key_input.chars().count());
     let fields = [
         (
             ProviderAuthField::Origin,
@@ -90,7 +91,7 @@ fn render_origin_api_key_prompt(f: &mut Frame, area: Rect, app: &AppState, provi
         .map(|(field, label, value)| FormField {
             label,
             value,
-            active: app.provider_auth_form.provider_auth_field == *field,
+            active: form.provider_auth_field == *field,
             caret: FieldCaret::End,
             value_style: theme::body(theme::palette().text),
         })
@@ -106,7 +107,7 @@ fn render_origin_api_key_prompt(f: &mut Frame, area: Rect, app: &AppState, provi
     let header_offset = lines.len() as u16;
     let (field_lines, cursor) = form_field_lines(&form_fields, AUTH_LABEL_PAD, inner.width);
     lines.extend(field_lines);
-    if let Some(origin) = app.provider_auth_form.selected_origin() {
+    if let Some(origin) = form.selected_origin() {
         lines.push(Line::from(Span::styled(
             origin.base_url.to_string(),
             theme::dim(),
@@ -114,7 +115,7 @@ fn render_origin_api_key_prompt(f: &mut Frame, area: Rect, app: &AppState, provi
     }
     lines.push(kv(
         "Store",
-        app.provider_auth_form.credential_persistence.label(),
+        form.credential_persistence.label(),
         theme::palette().text,
     ));
     lines.push(Line::from(""));
@@ -142,6 +143,7 @@ pub(super) fn render_openai_compatible_prompt(
     app: &AppState,
     provider_id: &str,
 ) {
+    let Some(form) = app.auth_form() else { return };
     let block = theme::frame("Authorize Provider", true);
     let inner = block.inner(area);
 
@@ -153,23 +155,23 @@ pub(super) fn render_openai_compatible_prompt(
         Line::from(""),
     ];
 
-    let masked_api_key = "*".repeat(app.provider_auth_form.api_key_input.chars().count());
+    let masked_api_key = "*".repeat(form.api_key_input.chars().count());
     let fields = [
         (
             ProviderAuthField::BaseUrl,
             "Base URL",
-            &app.provider_auth_form.provider_base_url_input,
+            &form.provider_base_url_input,
         ),
         (ProviderAuthField::ApiKey, "API key", &masked_api_key),
         (
             ProviderAuthField::Model,
             "Model",
-            &app.provider_auth_form.provider_model_input,
+            &form.provider_model_input,
         ),
         (
             ProviderAuthField::ContextWindow,
             "Context",
-            &app.provider_auth_form.context_window_input,
+            &form.context_window_input,
         ),
     ];
 
@@ -178,7 +180,7 @@ pub(super) fn render_openai_compatible_prompt(
         .map(|&(field, label, value)| FormField {
             label,
             value: value.as_str(),
-            active: app.provider_auth_form.provider_auth_field == field,
+            active: form.provider_auth_field == field,
             caret: FieldCaret::End,
             value_style: theme::body(theme::palette().text),
         })
@@ -189,7 +191,7 @@ pub(super) fn render_openai_compatible_prompt(
 
     lines.push(kv(
         "Store",
-        app.provider_auth_form.credential_persistence.label(),
+        form.credential_persistence.label(),
         theme::palette().text,
     ));
 
@@ -218,7 +220,14 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     fn app() -> AppState {
-        AppState::new("codex", "gpt-5".to_string(), ".".to_string(), None)
+        let mut app = AppState::new("codex", "gpt-5".to_string(), ".".to_string(), None);
+        app.modal = Some(ModalKind::Detail(
+            crate::tui::event::DetailModal::ApiKeyPrompt {
+                provider_id: "codex".into(),
+                form: Default::default(),
+            },
+        ));
+        app
     }
 
     fn rendered_text(terminal: &Terminal<TestBackend>) -> String {
@@ -235,7 +244,7 @@ mod tests {
     fn api_key_form_renders_provider_key_and_actions() {
         let area = Rect::new(0, 0, 70, 12);
         let mut app = app();
-        app.provider_auth_form.api_key_input = "secret".to_string();
+        app.auth_form_mut().unwrap().api_key_input = "secret".to_string();
         let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
             .expect("test backend should initialize");
         terminal
@@ -253,10 +262,10 @@ mod tests {
     fn compatible_form_renders_all_fields() {
         let area = Rect::new(0, 0, 80, 16);
         let mut app = app();
-        app.provider_auth_form.provider_base_url_input = "http://localhost/v1".to_string();
-        app.provider_auth_form.api_key_input = "secret".to_string();
-        app.provider_auth_form.provider_model_input = "local-model".to_string();
-        app.provider_auth_form.context_window_input = "32768".to_string();
+        app.auth_form_mut().unwrap().provider_base_url_input = "http://localhost/v1".to_string();
+        app.auth_form_mut().unwrap().api_key_input = "secret".to_string();
+        app.auth_form_mut().unwrap().provider_model_input = "local-model".to_string();
+        app.auth_form_mut().unwrap().context_window_input = "32768".to_string();
         let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
             .expect("test backend should initialize");
         terminal
@@ -276,9 +285,9 @@ mod tests {
     fn api_key_form_renders_predefined_origin_selector() {
         let area = Rect::new(0, 0, 80, 14);
         let mut app = app();
-        app.provider_auth_form.api_key_input = "secret".to_string();
-        app.provider_auth_form.provider_auth_field = ProviderAuthField::Origin;
-        app.provider_auth_form.origins = vec![crate::model_catalog::ServiceOrigin {
+        app.auth_form_mut().unwrap().api_key_input = "secret".to_string();
+        app.auth_form_mut().unwrap().provider_auth_field = ProviderAuthField::Origin;
+        app.auth_form_mut().unwrap().origins = vec![crate::model_catalog::ServiceOrigin {
             id: "china".into(),
             display_name: "China (Guangzhou)".into(),
             base_url: "https://tokenhub.tencentmaas.com/v1".into(),
@@ -301,7 +310,7 @@ mod tests {
     #[test]
     fn unauthorize_picker_renders_title_rows_and_footer() {
         let area = Rect::new(0, 0, 62, 12);
-        let app = app();
+        let offset = std::cell::Cell::new(0);
         let providers = vec![ProviderOption {
             provider_id: "opencode".to_string(),
             provider_label: "OpenCode Go".to_string(),
@@ -312,7 +321,9 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
             .expect("test backend should initialize");
         terminal
-            .draw(|frame| render_unauthorize_provider_picker(frame, area, &app, &providers, "", 0))
+            .draw(|frame| {
+                render_unauthorize_provider_picker(frame, area, &offset, &providers, "", 0)
+            })
             .expect("unauthorize picker should render");
         let text = rendered_text(&terminal);
         assert!(text.contains("Unauthorize Provider"));
@@ -323,11 +334,11 @@ mod tests {
     #[test]
     fn unauthorize_picker_shows_empty_state_without_authorized_providers() {
         let area = Rect::new(0, 0, 62, 10);
-        let app = app();
+        let offset = std::cell::Cell::new(0);
         let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
             .expect("test backend should initialize");
         terminal
-            .draw(|frame| render_unauthorize_provider_picker(frame, area, &app, &[], "", 0))
+            .draw(|frame| render_unauthorize_provider_picker(frame, area, &offset, &[], "", 0))
             .expect("unauthorize picker should render");
         let text = rendered_text(&terminal);
         assert!(text.contains("No authorized providers"));
@@ -355,7 +366,7 @@ const UNAUTHORIZED_PROVIDER_MARKER: &str = "○";
 pub(super) fn render_authorize_provider_picker(
     f: &mut Frame,
     area: Rect,
-    app: &AppState,
+    offset: &std::cell::Cell<usize>,
     providers: &[ProviderOption],
     query: &str,
     cursor: usize,
@@ -405,13 +416,8 @@ pub(super) fn render_authorize_provider_picker(
                 .iter()
                 .map(|line| row_line_height(line, body_area.width, 0))
                 .collect::<Vec<_>>();
-            let window = sticky_rows(
-                &heights,
-                cursor,
-                app.authorize_provider_offset.get(),
-                body_area.height as usize,
-            );
-            app.authorize_provider_offset.set(window.start);
+            let window = sticky_rows(&heights, cursor, offset.get(), body_area.height as usize);
+            offset.set(window.start);
             lines[window].to_vec()
         },
     );
@@ -420,7 +426,7 @@ pub(super) fn render_authorize_provider_picker(
 pub(super) fn render_unauthorize_provider_picker(
     f: &mut Frame,
     area: Rect,
-    app: &AppState,
+    offset: &std::cell::Cell<usize>,
     providers: &[ProviderOption],
     query: &str,
     cursor: usize,
@@ -457,13 +463,8 @@ pub(super) fn render_unauthorize_provider_picker(
                 .collect::<Vec<_>>();
             // The two provider pickers are mutually exclusive, so they share the
             // authorize picker's viewport offset cell.
-            let window = sticky_rows(
-                &heights,
-                cursor,
-                app.authorize_provider_offset.get(),
-                body_area.height as usize,
-            );
-            app.authorize_provider_offset.set(window.start);
+            let window = sticky_rows(&heights, cursor, offset.get(), body_area.height as usize);
+            offset.set(window.start);
             lines[window].to_vec()
         },
     );

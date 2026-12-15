@@ -41,7 +41,7 @@ pub(crate) async fn restore(
     if let Some(snapshot) = snapshot {
         todos.lock().await.set_todos(snapshot.todos.clone());
         *plan.lock().await = snapshot.plan.clone();
-        crate::session_persist::restore_agent_state(agent, snapshot).await;
+        crate::persistence::restore_agent_state(agent, snapshot).await;
     }
     Ok(())
 }
@@ -55,10 +55,11 @@ pub(crate) async fn persist(
     plan: &crate::plan::SharedPlanStore,
     transcript: &[TranscriptItem],
 ) -> Result<()> {
-    let state = crate::session_persist::AgentStateSnapshot::capture(agent);
+    let ticket = crate::persistence::SnapshotTicket::new(storage, id);
+    let state = crate::persistence::AgentStateSnapshot::capture(agent);
     let todos = todos.lock().await.todos().to_vec();
     let plan = plan.lock().await.clone();
-    let snapshot = crate::session_persist::SessionSnapshotData {
+    let snapshot = crate::persistence::SessionSnapshotData {
         transcript,
         plan: &plan,
         todos: &todos,
@@ -67,7 +68,13 @@ pub(crate) async fn persist(
         ui_peer_delivery_receipts: &[],
         agent_peer_delivery_receipts: state.peer_delivery_receipts(),
     };
-    crate::session_persist::SessionSnapshotWriter::new(storage, id)
+    let writer = ticket.lock().await.with_context(|| {
+        format!(
+            "Snapshot for session {id} in {:?} was superseded before persistence",
+            storage.db_path()
+        )
+    })?;
+    writer
         .persist(snapshot, Default::default())
         .await
         .with_context(|| {

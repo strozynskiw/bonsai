@@ -189,7 +189,9 @@ pub(crate) fn provider_manager_rows(
     catalog: &ModelCatalog,
 ) -> Vec<ProviderManagerRow> {
     let current_id = session.current_kind_id().to_string();
-    let builtin_ids = ModelCatalog::load_builtin()
+    let builtin = ModelCatalog::load_builtin().ok();
+    let builtin_ids = builtin
+        .as_ref()
         .map(|catalog| {
             catalog
                 .connections()
@@ -241,29 +243,38 @@ pub(crate) fn provider_manager_rows(
         })
         .collect();
 
-    // Disabled built-ins: present in the built-in catalog but filtered from
-    // the live one by a user disable patch.
-    if let Ok(builtin) = ModelCatalog::load_builtin() {
-        for connection in builtin.connections() {
-            if catalog.connection(&connection.id).is_some() {
-                continue;
-            }
-            rows.push(ProviderManagerRow {
-                connection_id: connection.id.to_string(),
-                display_name: connection.display_name.to_string(),
-                origin: ProviderOrigin::BuiltIn,
-                enabled: false,
-                authorized: false,
-                current: false,
-                model_count: 0,
-                discovery: connection.discovery,
-                base_url: connection.default_base_url.to_string(),
-                credential_label: None,
-                auth_hint: None,
-            });
-        }
+    if let Some(builtin) = builtin {
+        append_disabled_providers(&mut rows, catalog, &builtin);
     }
     rows
+}
+
+fn append_disabled_providers(
+    rows: &mut Vec<ProviderManagerRow>,
+    catalog: &ModelCatalog,
+    builtin: &ModelCatalog,
+) {
+    // Disabled built-ins: present in the built-in catalog but filtered from
+    // the live one by a user disable patch.
+
+    for connection in builtin.connections() {
+        if catalog.connection(&connection.id).is_some() {
+            continue;
+        }
+        rows.push(ProviderManagerRow {
+            connection_id: connection.id.to_string(),
+            display_name: connection.display_name.to_string(),
+            origin: ProviderOrigin::BuiltIn,
+            enabled: false,
+            authorized: false,
+            current: false,
+            model_count: 0,
+            discovery: connection.discovery,
+            base_url: connection.default_base_url.to_string(),
+            credential_label: None,
+            auth_hint: None,
+        });
+    }
 }
 
 fn credential_label(source: &CredentialSource) -> Option<String> {

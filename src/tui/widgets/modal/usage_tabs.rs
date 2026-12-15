@@ -128,6 +128,12 @@ fn model_label(model: &ModelUsage) -> String {
 
 fn cost_lines(dashboard: &UsageDashboard, inner_width: usize) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
+    append_cost_summary(&mut lines, dashboard);
+    append_spending_trend(&mut lines, dashboard, inner_width);
+    append_top_sessions(&mut lines, dashboard);
+    lines
+}
+fn append_cost_summary(lines: &mut Vec<Line<'static>>, dashboard: &UsageDashboard) {
     let lifetime = &dashboard.lifetime;
     lines.push(metric_line(
         "Total spend",
@@ -181,7 +187,12 @@ fn cost_lines(dashboard: &UsageDashboard, inner_width: usize) -> Vec<Line<'stati
             format_cost_micros(savings.max(0) as u64)
         ),
     ));
-
+}
+fn append_spending_trend(
+    lines: &mut Vec<Line<'static>>,
+    dashboard: &UsageDashboard,
+    inner_width: usize,
+) {
     lines.push(Line::from(""));
     lines.push(section_line("Spend, last 30 days"));
     let daily_cost = trailing_daily_series(dashboard, 30, |day| day.cost_micros);
@@ -197,7 +208,8 @@ fn cost_lines(dashboard: &UsageDashboard, inner_width: usize) -> Vec<Line<'stati
         format!(" peak {}/day", format_cost_micros(peak.max(0) as u64)),
         theme::dim(),
     )));
-
+}
+fn append_top_sessions(lines: &mut Vec<Line<'static>>, dashboard: &UsageDashboard) {
     lines.push(Line::from(""));
     lines.push(section_line("Most expensive sessions"));
     if dashboard.top_sessions.is_empty() {
@@ -234,7 +246,6 @@ fn cost_lines(dashboard: &UsageDashboard, inner_width: usize) -> Vec<Line<'stati
             ),
         ]));
     }
-    lines
 }
 
 fn session_lines(dashboard: &UsageDashboard) -> Vec<Line<'static>> {

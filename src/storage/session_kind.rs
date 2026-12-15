@@ -356,7 +356,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_kind_idle_snapshot_is_inert_and_user_snapshot_promotes() {
-        use crate::session_persist::{
+        use crate::persistence::{
             SessionSnapshotData, SessionSnapshotSignatures, SessionSnapshotWriter,
         };
         let fixture = TestStorage::new().await;
@@ -466,7 +466,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_kind_failed_configuration_is_retained_without_task_evidence() {
-        use crate::session_persist::{
+        use crate::persistence::{
             SessionSnapshotData, SessionSnapshotSignatures, SessionSnapshotWriter,
         };
         let fixture = TestStorage::new().await;

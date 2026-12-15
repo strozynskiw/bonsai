@@ -4586,9 +4586,9 @@ async fn peer_messages_are_injected_without_status_noise() {
         1,
         "in-memory injection alone must not acknowledge delivery"
     );
-    let snapshot = crate::session_persist::AgentStateSnapshot::capture(&agent);
-    let mut signatures = crate::session_persist::AgentStateSignatures::default();
-    crate::session_persist::persist_agent_state(
+    let snapshot = crate::persistence::AgentStateSnapshot::capture(&agent);
+    let mut signatures = crate::persistence::AgentStateSignatures::default();
+    crate::persistence::persist_agent_state(
         &storage.storage,
         recipient,
         &snapshot,

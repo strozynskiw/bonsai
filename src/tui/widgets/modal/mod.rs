@@ -1,3 +1,4 @@
+use crate::tui::event::{ConfirmModal, DetailModal, ManagerModal, PickerModal, WizardModal};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -134,235 +135,78 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
     f.render_widget(Clear, modal);
 
     match kind {
-        ModalKind::Wizard(crate::tui::event::WizardModal::Onboarding { step, cursor }) => {
+        ModalKind::Wizard(item) => render_wizard(item, f, modal, app),
+        ModalKind::Detail(item) => render_detail(item, f, modal, app),
+        ModalKind::Picker(item) => render_picker(item, f, modal, app),
+        ModalKind::Confirm(item) => render_confirm(item, f, modal, app),
+        ModalKind::Manager(item) => render_manager(item, f, modal, app),
+    }
+}
+
+fn render_wizard(item: &WizardModal, f: &mut Frame, modal: Rect, app: &AppState) {
+    match item {
+        WizardModal::Onboarding { step, cursor } => {
             render_onboarding(f, modal, app, *step, *cursor)
         }
-        ModalKind::Detail(crate::tui::event::DetailModal::Help) => render_help(f, modal, app),
-        ModalKind::Detail(crate::tui::event::DetailModal::CommandHelp) => {
-            render_command_help(f, modal, app)
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::Context(report)) => {
-            render_context(f, modal, app, report)
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::Episodes { report, cursor }) => {
-            render_episodes(f, modal, app, report, *cursor)
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::PerfReport { title, lines }) => {
-            render_perf_report(f, modal, app, title, lines)
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::ToolDetail { tool_id }) => {
-            render_tool_detail(f, modal, app, tool_id)
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::BlockDetail { item_index }) => {
-            render_block_detail(f, modal, app, *item_index)
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::PlanFindingDetail { index }) => {
-            render_plan_finding_detail(f, modal, app, *index)
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::DiffPreview { tool_id }) => {
-            render_diff_preview(f, modal, app, tool_id)
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::ApiKeyPrompt { provider_id, .. }) => {
-            render_api_key_prompt(f, modal, app, provider_id)
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::AuthorizeProviderPicker {
-            providers,
-            query,
-            cursor,
-        }) => render_authorize_provider_picker(f, modal, app, providers, query, *cursor),
-        ModalKind::Picker(crate::tui::event::PickerModal::UnauthorizeProviderPicker {
-            providers,
-            query,
-            cursor,
-        }) => render_unauthorize_provider_picker(f, modal, app, providers, query, *cursor),
-        ModalKind::Confirm(crate::tui::event::ConfirmModal::Unauthorize {
-            display_name, ..
-        }) => render_unauthorize_confirm(f, modal, app, display_name),
-        ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries }) => {
-            render_model_picker(f, modal, app, entries)
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker { sessions, cursor }) => {
-            render_session_picker(f, modal, sessions, *cursor)
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::PlanPicker {
-            plans,
-            query,
-            cursor,
-        }) => render_plan_picker(f, modal, plans, query, *cursor),
-        ModalKind::Picker(crate::tui::event::PickerModal::PlanOpenChoice { plan, cursor }) => {
-            render_plan_open_choice(f, modal, app, plan, *cursor)
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::StartPlanChoice { cursor }) => {
-            render_start_plan_choice(f, modal, app, *cursor)
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::BudgetWarning {
-            usage, cursor, ..
-        }) => render_budget_warning(f, modal, app, *usage, *cursor),
-        ModalKind::Confirm(crate::tui::event::ConfirmModal::PlanDelete { plan }) => {
-            render_plan_delete_confirm(f, modal, app, plan)
-        }
-        ModalKind::Confirm(crate::tui::event::ConfirmModal::SessionDelete { session }) => {
-            render_session_delete_confirm(f, modal, app, session)
-        }
-        ModalKind::Confirm(crate::tui::event::ConfirmModal::PlanDiscard {
-            saved_plan_id,
-            title,
-        }) => render_plan_discard_confirm(f, modal, app, *saved_plan_id, title),
-        ModalKind::Picker(crate::tui::event::PickerModal::ReviewScopePicker { cursor }) => {
-            render_review_scope_picker(f, modal, app, *cursor)
-        }
-        #[cfg(unix)]
-        ModalKind::Picker(crate::tui::event::PickerModal::RewindPicker {
-            checkpoints,
-            cursor,
-        }) => {
-            let layout = rewind_layout(checkpoints, *cursor, decision_inner_width(modal));
-            render_decision_popup(f, modal, app, "Rewind", layout);
-        }
-        ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard { state }) => {
-            render_local_model_wizard(f, modal, state)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::AgentBrowser { rows, cursor }) => {
-            render_agent_browser(f, modal, rows, *cursor)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
-            rows,
-            filter,
-            searching,
-            cursor,
-        }) => render_provider_manager(f, modal, app, rows, filter, *searching, *cursor),
-        ModalKind::Manager(crate::tui::event::ManagerModal::ProviderDetail { detail }) => {
-            render_provider_detail(f, modal, app, detail, app.modal_ui.modal_scroll)
-        }
-        ModalKind::Confirm(crate::tui::event::ConfirmModal::ProviderRemove {
-            display_name,
-            disable_builtin,
-            ..
-        }) => render_provider_remove_confirm(f, modal, display_name, *disable_builtin),
-        ModalKind::Manager(crate::tui::event::ManagerModal::SkillManager { rows, cursor }) => {
-            render_skill_manager(f, modal, app, rows, *cursor)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::MemoryManager { rows, cursor }) => {
-            render_memory_manager(f, modal, app, rows, *cursor)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::PermissionsManager {
-            rows,
-            filter,
-            searching,
-            cursor,
-        }) => render_permissions_manager(f, modal, rows, filter, *searching, *cursor),
-        ModalKind::Wizard(crate::tui::event::WizardModal::MemoryAddWizard { state }) => {
-            render_memory_wizard(f, modal, app, state)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::Settings { rows, cursor }) => {
-            render_settings(f, modal, rows, *cursor)
-        }
-        ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state }) => {
-            render_agent_composer(f, modal, state)
-        }
-        ModalKind::Confirm(crate::tui::event::ConfirmModal::AgentDelete { name, path }) => {
-            render_agent_delete_confirm(f, modal, app, name, path)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::McpServers { rows, cursor }) => {
-            render_mcp_servers(f, modal, app, rows, *cursor)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::SandboxStatus { cursor }) => {
-            render_sandbox_status(f, modal, app, *cursor)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::Doctor { report, cursor }) => {
-            render_doctor(f, modal, report, *cursor)
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::ThemePicker { cursor, .. }) => {
-            render_theme_picker(f, modal, *cursor)
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::ModePicker { rows, cursor }) => {
-            render_mode_picker(f, modal, rows, *cursor)
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::BusyCommand {
-            input,
-            rows,
-            cursor,
-        }) => render_busy_command(f, modal, input, rows, *cursor),
-        ModalKind::Manager(crate::tui::event::ManagerModal::TaskList { tasks, cursor }) => {
-            render_task_list(f, modal, app, tasks, *cursor)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::PeerList { peers, cursor }) => {
-            render_peer_list(f, modal, peers, *cursor)
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::Refresh {
-            sources, cursor, ..
-        }) => render_refresh(f, modal, app, sources, *cursor),
-        ModalKind::Detail(crate::tui::event::DetailModal::UsageDashboard { dashboard, tab }) => {
-            render_usage_dashboard(f, modal, app, dashboard, *tab)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::SubtaskList {
-            subtasks,
-            cursor,
-            pane,
-        }) => render_subtask_list(f, modal, app, subtasks, *cursor, *pane),
-        ModalKind::Detail(crate::tui::event::DetailModal::PermissionPrompt {
-            command,
-            origin,
-            ..
-        }) => render_confirm_prompt(
-            f,
-            modal,
-            app,
-            &permission_prompt(command, origin.as_deref()),
-            app.modal_ui.modal_scroll,
-        ),
-        ModalKind::Detail(crate::tui::event::DetailModal::SandboxEscalationPrompt {
+        WizardModal::LocalModelWizard { state } => render_local_model_wizard(f, modal, state),
+        WizardModal::MemoryAddWizard { state } => render_memory_wizard(f, modal, app, state),
+        WizardModal::AgentComposer { state } => render_agent_composer(f, modal, state),
+    }
+}
+
+/// Layout, scrolling and rendering must measure the same confirmation text.
+fn confirmation(item: &DetailModal) -> Option<ConfirmPrompt> {
+    match item {
+        DetailModal::PermissionPrompt {
+            command, origin, ..
+        } => Some(permission_prompt(command, origin.as_deref())),
+        DetailModal::SandboxEscalationPrompt {
             command,
             origin,
             kind,
             ..
-        }) => render_confirm_prompt(
-            f,
-            modal,
-            app,
-            &sandbox_escalation_prompt(command, origin.as_deref(), *kind),
-            app.modal_ui.modal_scroll,
-        ),
-        ModalKind::Detail(crate::tui::event::DetailModal::WebDomainPrompt {
+        } => Some(sandbox_escalation_prompt(command, origin.as_deref(), *kind)),
+        DetailModal::WebDomainPrompt {
             url,
             host,
             redirected_from,
             origin,
             ..
-        }) => render_confirm_prompt(
-            f,
-            modal,
-            app,
-            &web_domain_prompt(host, url, redirected_from.as_deref(), origin.as_deref()),
-            app.modal_ui.modal_scroll,
-        ),
-        ModalKind::Detail(crate::tui::event::DetailModal::ExtensionToolPrompt {
+        } => Some(web_domain_prompt(
+            host,
+            url,
+            redirected_from.as_deref(),
+            origin.as_deref(),
+        )),
+        DetailModal::ExtensionToolPrompt {
             id,
             server,
             capabilities,
             args_preview,
             ..
-        }) => render_confirm_prompt(
-            f,
-            modal,
-            app,
-            &extension_tool_prompt(id, server, capabilities, args_preview),
-            app.modal_ui.modal_scroll,
-        ),
-        ModalKind::Detail(crate::tui::event::DetailModal::HookTrustPrompt {
+        } => Some(extension_tool_prompt(
+            id,
+            server,
+            capabilities,
+            args_preview,
+        )),
+        DetailModal::HookTrustPrompt {
             name,
             event,
             action_kind,
             action_preview,
             ..
-        }) => render_confirm_prompt(
-            f,
-            modal,
-            app,
-            &hook_trust_prompt(name, event, action_kind, action_preview),
-            app.modal_ui.modal_scroll,
-        ),
-        ModalKind::Detail(crate::tui::event::DetailModal::QuestionPrompt {
+        } => Some(hook_trust_prompt(name, event, action_kind, action_preview)),
+        _ => None,
+    }
+}
+
+fn render_detail_prompt(item: &DetailModal, f: &mut Frame, modal: Rect, app: &AppState) {
+    match item {
+        DetailModal::ApiKeyPrompt { provider_id, .. } => {
+            render_api_key_prompt(f, modal, app, provider_id)
+        }
+        DetailModal::QuestionPrompt {
             prompt,
             header,
             origin,
@@ -371,7 +215,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
             cursor,
             selected,
             ..
-        }) => render_question_prompt(
+        } => render_question_prompt(
             f,
             modal,
             QuestionPromptView {
@@ -385,6 +229,162 @@ pub fn render(f: &mut Frame, area: Rect, app: &AppState) {
             },
             app.modal_ui.modal_scroll,
         ),
+        _ => {
+            if let Some(prompt) = confirmation(item) {
+                render_confirm_prompt(f, modal, app, &prompt, app.modal_ui.modal_scroll)
+            }
+        }
+    }
+}
+
+fn render_detail(item: &DetailModal, f: &mut Frame, modal: Rect, app: &AppState) {
+    match item {
+        DetailModal::Help => render_help(f, modal, app),
+        DetailModal::CommandHelp => render_command_help(f, modal, app),
+        DetailModal::Context(view) => {
+            let report = &view.report;
+            render_context(f, modal, app, report)
+        }
+        DetailModal::Episodes { report, cursor } => render_episodes(f, modal, app, report, *cursor),
+        DetailModal::PerfReport { title, lines } => render_perf_report(f, modal, app, title, lines),
+        DetailModal::ToolDetail { tool_id } => render_tool_detail(f, modal, app, tool_id),
+        DetailModal::BlockDetail { item_index } => render_block_detail(f, modal, app, *item_index),
+        DetailModal::PlanFindingDetail { index } => {
+            render_plan_finding_detail(f, modal, app, *index)
+        }
+        DetailModal::DiffPreview { tool_id } => render_diff_preview(f, modal, app, tool_id),
+        DetailModal::BusyCommand {
+            input,
+            rows,
+            cursor,
+        } => render_busy_command(f, modal, input, rows, *cursor),
+        DetailModal::Refresh {
+            sources, cursor, ..
+        } => render_refresh(f, modal, app, sources, *cursor),
+        DetailModal::UsageDashboard { dashboard, tab } => {
+            render_usage_dashboard(f, modal, app, dashboard, *tab)
+        }
+        DetailModal::ApiKeyPrompt { .. }
+        | DetailModal::PermissionPrompt { .. }
+        | DetailModal::SandboxEscalationPrompt { .. }
+        | DetailModal::WebDomainPrompt { .. }
+        | DetailModal::ExtensionToolPrompt { .. }
+        | DetailModal::HookTrustPrompt { .. }
+        | DetailModal::QuestionPrompt { .. } => render_detail_prompt(item, f, modal, app),
+    }
+}
+
+fn render_picker(item: &PickerModal, f: &mut Frame, modal: Rect, app: &AppState) {
+    match item {
+        PickerModal::AuthorizeProviderPicker {
+            offset,
+            providers,
+            query,
+            cursor,
+        } => render_authorize_provider_picker(f, modal, offset, providers, query, *cursor),
+        PickerModal::UnauthorizeProviderPicker {
+            offset,
+            providers,
+            query,
+            cursor,
+        } => render_unauthorize_provider_picker(f, modal, offset, providers, query, *cursor),
+        PickerModal::ModelPicker { entries, state } => {
+            render_model_picker(f, modal, state, entries)
+        }
+        PickerModal::SessionPicker { sessions, cursor } => {
+            render_session_picker(f, modal, sessions, *cursor)
+        }
+        PickerModal::PlanPicker {
+            plans,
+            query,
+            cursor,
+        } => render_plan_picker(f, modal, plans, query, *cursor),
+        PickerModal::PlanOpenChoice { plan, cursor } => {
+            render_plan_open_choice(f, modal, app, plan, *cursor)
+        }
+        PickerModal::StartPlanChoice { cursor } => render_start_plan_choice(f, modal, app, *cursor),
+        PickerModal::BudgetWarning { usage, cursor, .. } => {
+            render_budget_warning(f, modal, app, *usage, *cursor)
+        }
+        PickerModal::ReviewScopePicker { cursor } => {
+            render_review_scope_picker(f, modal, app, *cursor)
+        }
+        PickerModal::RewindPicker {
+            checkpoints,
+            cursor,
+        } => {
+            let layout = rewind_layout(checkpoints, *cursor, decision_inner_width(modal));
+            render_decision_popup(f, modal, app, "Rewind", layout);
+        }
+        PickerModal::ThemePicker { cursor, .. } => render_theme_picker(f, modal, *cursor),
+        PickerModal::ModePicker { rows, cursor } => render_mode_picker(f, modal, rows, *cursor),
+    }
+}
+
+fn render_confirm(item: &ConfirmModal, f: &mut Frame, modal: Rect, app: &AppState) {
+    match item {
+        ConfirmModal::Unauthorize { display_name, .. } => {
+            render_unauthorize_confirm(f, modal, app, display_name)
+        }
+        ConfirmModal::PlanDelete { plan } => render_plan_delete_confirm(f, modal, app, plan),
+        ConfirmModal::SessionDelete { session } => {
+            render_session_delete_confirm(f, modal, app, session)
+        }
+        ConfirmModal::PlanDiscard {
+            saved_plan_id,
+            title,
+        } => render_plan_discard_confirm(f, modal, app, *saved_plan_id, title),
+        ConfirmModal::ProviderRemove {
+            display_name,
+            disable_builtin,
+            ..
+        } => render_provider_remove_confirm(f, modal, display_name, *disable_builtin),
+        ConfirmModal::AgentDelete { name, path } => {
+            render_agent_delete_confirm(f, modal, app, name, path)
+        }
+    }
+}
+
+fn render_manager(item: &ManagerModal, f: &mut Frame, modal: Rect, app: &AppState) {
+    match item {
+        ManagerModal::AgentBrowser { rows, cursor } => {
+            render_agent_browser(f, modal, rows, *cursor)
+        }
+        ManagerModal::ProviderManager {
+            offset,
+            rows,
+            filter,
+            searching,
+            cursor,
+        } => render_provider_manager(f, modal, offset, rows, filter, *searching, *cursor),
+        ManagerModal::ProviderDetail { detail } => {
+            render_provider_detail(f, modal, app, detail, app.modal_ui.modal_scroll)
+        }
+        ManagerModal::SkillManager { rows, cursor } => {
+            render_skill_manager(f, modal, app, rows, *cursor)
+        }
+        ManagerModal::MemoryManager { rows, cursor } => {
+            render_memory_manager(f, modal, app, rows, *cursor)
+        }
+        ManagerModal::PermissionsManager {
+            rows,
+            filter,
+            searching,
+            cursor,
+        } => render_permissions_manager(f, modal, rows, filter, *searching, *cursor),
+        ManagerModal::Settings { rows, cursor } => render_settings(f, modal, rows, *cursor),
+        ManagerModal::McpServers { rows, cursor } => {
+            render_mcp_servers(f, modal, app, rows, *cursor)
+        }
+        ManagerModal::SandboxStatus { cursor } => render_sandbox_status(f, modal, app, *cursor),
+        ManagerModal::Doctor { report, cursor } => render_doctor(f, modal, report, *cursor),
+        ManagerModal::TaskList { tasks, cursor } => render_task_list(f, modal, app, tasks, *cursor),
+        ManagerModal::PeerList { peers, cursor } => render_peer_list(f, modal, peers, *cursor),
+        ManagerModal::SubtaskList {
+            subtasks,
+            cursor,
+            pane,
+        } => render_subtask_list(f, modal, app, subtasks, *cursor, *pane),
     }
 }
 

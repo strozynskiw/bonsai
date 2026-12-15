@@ -459,8 +459,36 @@ fn composer_chip_meta_spans(app: &AppState) -> Vec<Span<'static>> {
 }
 
 fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'static> {
-    let view = app.view;
+    if let Some((text, style)) = composer_notice(app) {
+        let mut spans = vec![Span::styled("  ".to_string(), theme::composer_meta())];
+        spans.extend(view::status_dot_spans(app));
+        spans.push(Span::styled("  ".to_string(), theme::composer_meta()));
+        spans.push(Span::styled(text, style));
+        truncate_spans(&mut spans, width);
+        return Line::from(spans);
+    }
 
+    let mut left = persona_spans(app);
+    append_model_meta(&mut left, app);
+    append_mode_meta(&mut left, app);
+    let mut right = meta_hints(app, completion_open);
+    let right_used = spans_width(&right);
+    if right_used >= width {
+        truncate_spans(&mut right, width);
+        return Line::from(right);
+    }
+
+    let left_budget = width.saturating_sub(right_used + 2);
+    truncate_spans(&mut left, left_budget);
+    let left_used = spans_width(&left);
+    left.push(Span::styled(
+        " ".repeat(width.saturating_sub(left_used + right_used)),
+        theme::composer_meta(),
+    ));
+    left.extend(right);
+    Line::from(left)
+}
+fn composer_notice(app: &AppState) -> Option<(String, Style)> {
     // A transient notice (the Ctrl+C exit prompt or a clipboard confirmation)
     // takes over the whole meta line: the standing context and the keybind
     // hints are momentarily irrelevant, and collapsing to just the status dot
@@ -470,8 +498,7 @@ fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'stati
     // Precedence: the time-sensitive shutdown prompt wins, then the actionable
     // session hint, then a copy notice, then the low-key resume toast. All are
     // ephemeral — none of these are transcript rows.
-    let notice = app
-        .notices
+    app.notices
         .shutdown
         .as_ref()
         .map(|text| {
@@ -500,16 +527,10 @@ fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'stati
                 .session_toast
                 .as_ref()
                 .map(|toast| (toast.text.clone(), theme::body(theme::palette().muted)))
-        });
-    if let Some((text, style)) = notice {
-        let mut spans = vec![Span::styled("  ".to_string(), theme::composer_meta())];
-        spans.extend(view::status_dot_spans(app));
-        spans.push(Span::styled("  ".to_string(), theme::composer_meta()));
-        spans.push(Span::styled(text, style));
-        truncate_spans(&mut spans, width);
-        return Line::from(spans);
-    }
-
+        })
+}
+fn persona_spans(app: &AppState) -> Vec<Span<'static>> {
+    let view = app.view;
     // Left: status dot (spinner when busy, ● when idle), then the agent that
     // receives the prompt and the model it runs on. The dot is a bare glyph
     // colored from the palette so it reads as the status without a pill
@@ -529,9 +550,10 @@ fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'stati
     // pending switch as `Running → Selected`: the run still executes as
     // `Running`; `Selected` applies when it finishes or is interrupted.
     let pending_switch = app
+        .persona
         .running_persona
         .as_ref()
-        .filter(|running| **running != app.active_persona);
+        .filter(|running| **running != app.persona.active_persona);
     if let Some(running) = pending_switch {
         let running_accent = app
             .persona_color_spec_for(running)
@@ -552,26 +574,29 @@ fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'stati
             .add_modifier(Modifier::BOLD),
     ));
     push_sep(&mut left, " · ");
+    left
+}
+fn append_model_meta(left: &mut Vec<Span<'static>>, app: &AppState) {
     if app.active_provider_needs_authorization() {
         // Keep the warning ahead of the model name so it survives truncation.
         left.push(Span::styled(
             view::UNAUTHORIZED_MODEL_LABEL,
             theme::body(theme::palette().todo),
         ));
-        push_sep(&mut left, " · ");
+        push_sep(left, " · ");
     }
     left.push(Span::styled(
         crate::tui::pickers::short_model_label(&app.model).to_string(),
         theme::composer_meta().add_modifier(Modifier::BOLD),
     ));
-    if app.mcp_loading > 0 {
+    if app.resources.mcp_loading > 0 {
         left.push(view::mcp_loading_span(app));
     }
     if app.task_state.is_busy()
         && let Some(phase) = &app.activity.phase
         && phase.starts_with("Loading MCP ")
     {
-        push_sep(&mut left, " · ");
+        push_sep(left, " · ");
         left.push(Span::styled(phase.clone(), theme::dim()));
     }
     // Reasoning is only worth a token when it deviates from the model default —
@@ -582,33 +607,35 @@ fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'stati
             theme::dim(),
         ));
     }
+}
+fn append_mode_meta(left: &mut Vec<Span<'static>>, app: &AppState) {
     if app.modes.smol_mode {
-        push_sep(&mut left, " · ");
+        push_sep(left, " · ");
         left.push(view::smol_marker_span());
     }
     if app.modes.pure_mode {
-        push_sep(&mut left, " · ");
+        push_sep(left, " · ");
         left.push(view::pure_marker_span());
     }
     if app.modes.serenity_mode {
-        push_sep(&mut left, " · ");
+        push_sep(left, " · ");
         left.push(view::serenity_marker_span());
     }
     // Copy mode: capture is released, so flag that in-app mouse is off.
     if !app.modes.mouse_capture {
-        push_sep(&mut left, " · ");
+        push_sep(left, " · ");
         left.push(view::select_mode_marker_span());
     }
     // Only surface the approval level when it deviates from the quiet `ask`
     // default (the agent label already names the active agent).
     if !app.modes.approval_level.is_ask() {
-        push_sep(&mut left, " · ");
+        push_sep(left, " · ");
         left.push(view::approval_marker_span(app.modes.approval_level));
     }
     // The sandbox is an execution boundary, so show its posture even when it is
     // off or unavailable.
     if let Some(sandbox) = app.sandbox.as_ref() {
-        push_sep(&mut left, " · ");
+        push_sep(left, " · ");
         left.push(view::sandbox_marker_span(sandbox));
     }
     left.extend(composer_chip_meta_spans(app));
@@ -616,13 +643,14 @@ fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'stati
     if app.queue.pending_peer_inbox > 0 {
         // Parked peer messages waiting for the next turn (peers). Blue to match
         // the peer conversation lane; self-heals to 0 once a turn drains them.
-        push_sep(&mut left, "  |  ");
+        push_sep(left, "  |  ");
         left.push(Span::styled(
             format!("⇄ peers waiting: {}", app.queue.pending_peer_inbox),
             Style::default().fg(theme::palette().peer),
         ));
     }
-
+}
+fn meta_hints(app: &AppState, completion_open: bool) -> Vec<Span<'static>> {
     // Right: contextual key hints. Kept terse — the full list is `/keys`. The
     // Tab/Shift+Tab hints live on the main screen, so the default state here just
     // shows the running build; only the transient copy/completion states add keys.
@@ -655,21 +683,7 @@ fn meta_line(app: &AppState, width: usize, completion_open: bool) -> Line<'stati
         right.push(Span::styled(label.to_string(), theme::composer_meta()));
     }
 
-    let right_used = spans_width(&right);
-    if right_used >= width {
-        truncate_spans(&mut right, width);
-        return Line::from(right);
-    }
-
-    let left_budget = width.saturating_sub(right_used + 2);
-    truncate_spans(&mut left, left_budget);
-    let left_used = spans_width(&left);
-    left.push(Span::styled(
-        " ".repeat(width.saturating_sub(left_used + right_used)),
-        theme::composer_meta(),
-    ));
-    left.extend(right);
-    Line::from(left)
+    right
 }
 
 fn spans_width(spans: &[Span<'_>]) -> usize {
@@ -881,6 +895,8 @@ pub fn composer_position_at(
 
 #[cfg(test)]
 mod tests {
+    use crate::tui::event::InputAction;
+
     use super::*;
     use crate::tui::app::{AppState, CopyNotice, CopyNoticeKind};
     use ratatui::Terminal;
@@ -984,10 +1000,10 @@ mod tests {
             "workspace".to_string(),
             None,
         );
-        app.running_persona = Some(crate::agent::ActivePersona::Builtin(
+        app.persona.running_persona = Some(crate::agent::ActivePersona::Builtin(
             crate::agent::AgentMode::Review,
         ));
-        app.active_persona =
+        app.persona.active_persona =
             crate::agent::ActivePersona::Builtin(crate::agent::AgentMode::Planning);
 
         let text = line_text(&meta_line(&app, 120, false));
@@ -997,7 +1013,8 @@ mod tests {
         );
 
         // Same persona running and selected: plain label, no arrow.
-        app.active_persona = crate::agent::ActivePersona::Builtin(crate::agent::AgentMode::Review);
+        app.persona.active_persona =
+            crate::agent::ActivePersona::Builtin(crate::agent::AgentMode::Review);
         let text = line_text(&meta_line(&app, 120, false));
         assert!(
             !text.contains('→'),
@@ -1005,8 +1022,8 @@ mod tests {
         );
 
         // Idle: plain label as before.
-        app.running_persona = None;
-        app.active_persona =
+        app.persona.running_persona = None;
+        app.persona.active_persona =
             crate::agent::ActivePersona::Builtin(crate::agent::AgentMode::Planning);
         let text = line_text(&meta_line(&app, 120, false));
         assert!(
@@ -1142,12 +1159,14 @@ mod tests {
             "workspace".to_string(),
             None,
         );
-        app.reduce(crate::tui::event::AppAction::QueueNextInput {
-            id: 1,
-            text: "queued correction".to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: crate::agent::AgentMode::Coding,
-        });
+        app.reduce(crate::tui::event::AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::QueueNextInput {
+                id: 1,
+                text: "queued correction".to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: crate::agent::AgentMode::Coding,
+            },
+        )));
         app.task_state = crate::tui::event::TaskState::Running;
 
         let text = line_text(&meta_line(&app, 120, false));
@@ -1239,10 +1258,10 @@ mod tests {
             "workspace".into(),
             None,
         );
-        app.mcp_loading = 2;
+        app.resources.mcp_loading = 2;
         assert!(!app.task_state.is_busy());
         assert!(line_text(&meta_line(&app, 130, false)).contains("loading MCP (2)"));
-        app.mcp_loading = 0;
+        app.resources.mcp_loading = 0;
         assert!(!line_text(&meta_line(&app, 130, false)).contains("loading MCP"));
     }
 

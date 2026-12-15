@@ -355,10 +355,10 @@ fn context_wire_mouse_hit_testing_counts_wrapped_rows() {
     let backend = TestBackend::new(area.width, area.height);
     let mut terminal = Terminal::new(backend).expect("test backend should initialize");
     let mut app = AppState::new("codex", "gpt-5".to_string(), ".".to_string(), None);
-    app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-        Box::new(report),
+    app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+        report,
     )));
-    app.context_state.view_mode = ContextViewMode::Wire;
+    app.inspector_mut().unwrap().state.view_mode = ContextViewMode::Wire;
     terminal
         .draw(|frame| {
             render(frame, area, &app);
@@ -393,10 +393,10 @@ fn context_click_inside_the_shell_body_resolves_to_the_row_the_shell_drew() {
     let backend = TestBackend::new(area.width, area.height);
     let mut terminal = Terminal::new(backend).expect("test backend should initialize");
     let mut app = AppState::new("codex", "gpt-5".to_string(), ".".to_string(), None);
-    app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-        Box::new(report),
+    app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+        report,
     )));
-    app.context_state.view_mode = ContextViewMode::Ledger;
+    app.inspector_mut().unwrap().state.view_mode = ContextViewMode::Ledger;
     terminal
         .draw(|frame| {
             render(frame, area, &app);
@@ -1260,6 +1260,7 @@ fn question_prompt_terminal_size_matrix_keeps_selection_and_footer_visible() {
         let mut app = AppState::new("codex", "m".to_string(), ".".to_string(), None);
         app.modal = Some(ModalKind::Detail(
             crate::tui::event::DetailModal::QuestionPrompt {
+                reveal_cursor: false,
                 request_id: 1,
                 prompt: prompt.to_string(),
                 header: Some("Matrix question".to_string()),

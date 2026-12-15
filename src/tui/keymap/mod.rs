@@ -1,3 +1,6 @@
+use crate::tui::event::{
+    CoreAction, ExecutionGroupAction, InputAction, ModalAction, ScrollAction, TranscriptAction,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::tui::app::AppState;
@@ -91,7 +94,7 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
             PickerModal::ReviewScopePicker { .. } => map_review_scope_picker_key(key),
             #[cfg(unix)]
             PickerModal::RewindPicker { .. } => map_rewind_picker_key(key),
-            PickerModal::ModelPicker { .. } => map_model_picker_key(key, app),
+            PickerModal::ModelPicker { state, .. } => map_model_picker_key(key, state),
             PickerModal::SessionPicker { .. } => map_session_picker_key(key),
             PickerModal::PlanPicker { .. } => map_plan_picker_key(key),
             PickerModal::PlanOpenChoice { .. } => map_plan_open_choice_key(key),
@@ -174,28 +177,28 @@ pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
         modifiers: KeyModifiers::ALT,
         label: "Alt+I",
         help: "implement the plan",
-        intent: |_| KeyIntent::Action(AppAction::ImplementPlan),
+        intent: |_| KeyIntent::Action(AppAction::Core(CoreAction::ImplementPlan)),
     },
     GlobalChord {
         codes: &[KeyCode::Char('t'), KeyCode::Char('T')],
         modifiers: KeyModifiers::ALT,
         label: "Alt+T",
         help: "background tasks",
-        intent: |_| KeyIntent::Action(AppAction::OpenTaskList),
+        intent: |_| KeyIntent::Action(AppAction::Modal(ModalAction::OpenTaskList)),
     },
     GlobalChord {
         codes: &[KeyCode::Char('s'), KeyCode::Char('S')],
         modifiers: KeyModifiers::ALT,
         label: "Alt+S",
         help: "subagent tasks",
-        intent: |_| KeyIntent::Action(AppAction::OpenSubtaskList),
+        intent: |_| KeyIntent::Action(AppAction::Modal(ModalAction::OpenSubtaskList)),
     },
     GlobalChord {
         codes: &[KeyCode::Char('m'), KeyCode::Char('M')],
         modifiers: KeyModifiers::ALT,
         label: "Alt+M",
         help: "cycle approval level",
-        intent: |_| KeyIntent::Action(AppAction::CycleApprovalLevel),
+        intent: |_| KeyIntent::Action(AppAction::Core(CoreAction::CycleApprovalLevel)),
     },
     // Copy mode: release mouse capture so the terminal does native text
     // selection (and re-enable it). Ctrl (not Alt) so it sends a clean control
@@ -207,14 +210,14 @@ pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
         modifiers: KeyModifiers::CONTROL,
         label: "Ctrl+G",
         help: "copy mode: native terminal selection (or /select)",
-        intent: |_| KeyIntent::Action(AppAction::ToggleMouseCapture),
+        intent: |_| KeyIntent::Action(AppAction::Core(CoreAction::ToggleMouseCapture)),
     },
     GlobalChord {
         codes: &[KeyCode::Char('t')],
         modifiers: KeyModifiers::CONTROL,
         label: "Ctrl+T",
         help: "cycle focus",
-        intent: |app| KeyIntent::Action(AppAction::SetFocus(next_focus(app))),
+        intent: |app| KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(next_focus(app)))),
     },
     // Jump the transcript back to the latest message from anywhere — most
     // importantly while typing in the composer, where plain End/G edit the
@@ -224,7 +227,7 @@ pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
         modifiers: KeyModifiers::CONTROL,
         label: "Ctrl+End",
         help: "jump to the latest message",
-        intent: |_| KeyIntent::Action(AppAction::ScrollBottom),
+        intent: |_| KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollBottom)),
     },
 ];
 
@@ -235,10 +238,7 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     if let Some(chord) = GLOBAL_CHORDS.iter().find(|chord| chord.matches(&key)) {
         return (chord.intent)(app);
     }
-    if matches!(app.focus, Focus::Input)
-        && completion_open(app)
-        && let Some(intent) = map_completion_popover_key(key, app)
-    {
+    if let Some(intent) = map_active_completion(key, app) {
         return intent;
     }
     if key.code == KeyCode::Esc
@@ -257,6 +257,13 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     focused.unwrap_or_else(|| map_unfocused_key(key, app))
 }
 
+fn map_active_completion(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
+    if app.focus != Focus::Input || !completion_open(app) {
+        return None;
+    }
+    map_completion_popover_key(key, app)
+}
+
 /// Navigation and acceptance while the composer's completion popover is open.
 fn map_completion_popover_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
     let intent = match key {
@@ -264,106 +271,114 @@ fn map_completion_popover_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent
             code: KeyCode::Up,
             modifiers: KeyModifiers::NONE,
             ..
-        } => KeyIntent::Action(AppAction::CompletionMove(-1)),
+        } => KeyIntent::Action(AppAction::Input(InputAction::CompletionMove(-1))),
         KeyEvent {
             code: KeyCode::Down,
             modifiers: KeyModifiers::NONE,
             ..
-        } => KeyIntent::Action(AppAction::CompletionMove(1)),
+        } => KeyIntent::Action(AppAction::Input(InputAction::CompletionMove(1))),
         KeyEvent {
             code: KeyCode::PageUp,
             modifiers: KeyModifiers::NONE,
             ..
-        } => KeyIntent::Action(AppAction::CompletionMove(-COMPLETION_PAGE_SIZE)),
+        } => KeyIntent::Action(AppAction::Input(InputAction::CompletionMove(
+            -COMPLETION_PAGE_SIZE,
+        ))),
         KeyEvent {
             code: KeyCode::PageDown,
             modifiers: KeyModifiers::NONE,
             ..
-        } => KeyIntent::Action(AppAction::CompletionMove(COMPLETION_PAGE_SIZE)),
+        } => KeyIntent::Action(AppAction::Input(InputAction::CompletionMove(
+            COMPLETION_PAGE_SIZE,
+        ))),
         KeyEvent {
             code: KeyCode::Esc, ..
-        } => KeyIntent::Action(AppAction::CompletionDismiss),
+        } => KeyIntent::Action(AppAction::Input(InputAction::CompletionDismiss)),
         KeyEvent {
             code: KeyCode::Tab, ..
-        } => {
-            if app.completion.active
-                && let Some(action) = current_completion_action(app.input(), app)
-            {
-                if current_completion_is_command(app)
-                    && let AppAction::CompleteInputTo(replacement) = action
-                {
-                    return Some(KeyIntent::Action(AppAction::CompleteInputTo(
-                        command_tab_replacement(&replacement),
-                    )));
-                }
-                return Some(KeyIntent::Action(action));
-            }
-            if app.input().starts_with('/') {
-                return Some(complete_slash_command(app));
-            }
-            KeyIntent::Noop
-        }
+        } => completion_tab(app),
         // Enter accepts the highlighted completion when it would change the
         // input (IDE-style picking); once the input matches, Enter submits.
         KeyEvent {
             code: KeyCode::Enter,
             modifiers: KeyModifiers::NONE,
             ..
-        } => {
-            if input_is_model_shortcut_command(app.input()) {
-                return Some(KeyIntent::Submit);
-            }
-            // A fully-typed command name submits as typed, even when the
-            // completion highlight drifted onto a description match while
-            // refining (easy to hit with /bonsai — the app name appears in
-            // many command descriptions). Same "once the input matches,
-            // Enter submits" rule the arms below apply.
-            if crate::commands::command_description(app.input().trim()).is_some() {
-                return Some(KeyIntent::Submit);
-            }
-            match current_completion_action(app.input(), app) {
-                Some(replacement) if current_completion_is_command(app) => {
-                    if let AppAction::CompleteInputTo(replacement) = replacement {
-                        KeyIntent::SubmitReplacement(replacement)
-                    } else {
-                        KeyIntent::Noop
-                    }
-                }
-                Some(AppAction::CompleteInputTo(replacement)) if replacement != app.input() => {
-                    KeyIntent::Action(AppAction::CompleteInputTo(replacement))
-                }
-                Some(AppAction::CompleteInputRange {
-                    start,
-                    end,
-                    replacement,
-                }) => {
-                    if input_range_matches(app.input(), start, end, &replacement) {
-                        KeyIntent::Submit
-                    } else {
-                        KeyIntent::Action(AppAction::CompleteInputRange {
-                            start,
-                            end,
-                            replacement,
-                        })
-                    }
-                }
-                _ => KeyIntent::Submit,
-            }
-        }
+        } => completion_enter(app),
         _ => return None,
     };
     Some(intent)
 }
 
+fn completion_tab(app: &AppState) -> KeyIntent {
+    if app.completion.active
+        && let Some(action) = current_completion_action(app.input(), app)
+    {
+        if current_completion_is_command(app)
+            && let AppAction::Input(InputAction::CompleteInputTo(replacement)) = action
+        {
+            return KeyIntent::Action(AppAction::Input(InputAction::CompleteInputTo(
+                command_tab_replacement(&replacement),
+            )));
+        }
+        return KeyIntent::Action(action);
+    }
+    if app.input().starts_with('/') {
+        return complete_slash_command(app);
+    }
+    KeyIntent::Noop
+}
+fn completion_enter(app: &AppState) -> KeyIntent {
+    if input_is_model_shortcut_command(app.input()) {
+        return KeyIntent::Submit;
+    }
+    // A fully-typed command name submits as typed, even when the
+    // completion highlight drifted onto a description match while
+    // refining (easy to hit with /bonsai — the app name appears in
+    // many command descriptions). Same "once the input matches,
+    // Enter submits" rule the arms below apply.
+    if crate::commands::command_description(app.input().trim()).is_some() {
+        return KeyIntent::Submit;
+    }
+    match current_completion_action(app.input(), app) {
+        Some(replacement) if current_completion_is_command(app) => {
+            if let AppAction::Input(InputAction::CompleteInputTo(replacement)) = replacement {
+                KeyIntent::SubmitReplacement(replacement)
+            } else {
+                KeyIntent::Noop
+            }
+        }
+        Some(AppAction::Input(InputAction::CompleteInputTo(replacement)))
+            if replacement != app.input() =>
+        {
+            KeyIntent::Action(AppAction::Input(InputAction::CompleteInputTo(replacement)))
+        }
+        Some(AppAction::Input(InputAction::CompleteInputRange {
+            start,
+            end,
+            replacement,
+        })) => {
+            if input_range_matches(app.input(), start, end, &replacement) {
+                KeyIntent::Submit
+            } else {
+                KeyIntent::Action(AppAction::Input(InputAction::CompleteInputRange {
+                    start,
+                    end,
+                    replacement,
+                }))
+            }
+        }
+        _ => KeyIntent::Submit,
+    }
+}
 /// Tab on a `/…` draft: complete the argument, else the command name.
 fn complete_slash_command(app: &AppState) -> KeyIntent {
     if let Some(replacement) = complete_command_arg_from_state(app.input(), app) {
-        return KeyIntent::Action(AppAction::CompleteInputTo(replacement));
+        return KeyIntent::Action(AppAction::Input(InputAction::CompleteInputTo(replacement)));
     }
     if let Some(replacement) = crate::commands::complete_command(app.input())
         && replacement != app.input()
     {
-        return KeyIntent::Action(AppAction::CompleteInputTo(replacement));
+        return KeyIntent::Action(AppAction::Input(InputAction::CompleteInputTo(replacement)));
     }
     KeyIntent::Noop
 }
@@ -371,15 +386,15 @@ fn complete_slash_command(app: &AppState) -> KeyIntent {
 /// Composer editing. Arm order matters: modified arrows and word-wise edits
 /// precede the plain movement arms, which match any modifier combination.
 fn map_input_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
-    let action = match key {
+    match key {
         // Esc progressively clears: selection first, then the draft.
         KeyEvent {
             code: KeyCode::Esc, ..
         } => {
             return Some(if app.composer.has_selection() {
-                KeyIntent::Action(AppAction::ClearSelection)
+                KeyIntent::Action(AppAction::Transcript(TranscriptAction::ClearSelection))
             } else if !app.input().is_empty() {
-                KeyIntent::Action(AppAction::ClearInput)
+                KeyIntent::Action(AppAction::Input(InputAction::ClearInput))
             } else {
                 KeyIntent::Noop
             });
@@ -387,22 +402,32 @@ fn map_input_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
         KeyEvent {
             code: KeyCode::Tab, ..
         } if app.input().starts_with('/') => return Some(complete_slash_command(app)),
+        _ => {}
+    }
+    map_modified_edit(key)
+        .or_else(|| map_selection_key(key))
+        .or_else(|| map_cursor_key(key, app))
+        .or_else(|| map_composer_page(key))
+        .or_else(|| map_typing_key(key))
+}
+fn map_modified_edit(key: KeyEvent) -> Option<KeyIntent> {
+    let action = match key {
         // Word-wise editing.
         KeyEvent {
             code: KeyCode::Char('w'),
             modifiers: KeyModifiers::CONTROL,
             ..
-        } => AppAction::DeleteWordBack,
+        } => AppAction::Input(InputAction::DeleteWordBack),
         KeyEvent {
             code: KeyCode::Char('u'),
             modifiers: KeyModifiers::CONTROL,
             ..
-        } => AppAction::DeleteToLineStart,
+        } => AppAction::Input(InputAction::DeleteToLineStart),
         KeyEvent {
             code: KeyCode::Char('k'),
             modifiers: KeyModifiers::CONTROL,
             ..
-        } => AppAction::DeleteToLineEnd,
+        } => AppAction::Input(InputAction::DeleteToLineEnd),
         // Ctrl+V pastes an image from the clipboard (falling back to text) —
         // bracketed paste only carries text, so image paste needs an explicit
         // key. Terminals that swallow Ctrl+V into a bracketed paste still reach
@@ -411,22 +436,22 @@ fn map_input_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
             code: KeyCode::Char('v'),
             modifiers: KeyModifiers::CONTROL,
             ..
-        } => AppAction::PasteFromClipboard,
+        } => AppAction::Input(InputAction::PasteFromClipboard),
         KeyEvent {
             code: KeyCode::Backspace,
             modifiers,
             ..
-        } if word_modifier(modifiers) => AppAction::DeleteWordBack,
+        } if word_modifier(modifiers) => AppAction::Input(InputAction::DeleteWordBack),
         KeyEvent {
             code: KeyCode::Left,
             modifiers,
             ..
-        } if word_modifier(modifiers) => AppAction::CursorWordLeft,
+        } if word_modifier(modifiers) => AppAction::Input(InputAction::CursorWordLeft),
         KeyEvent {
             code: KeyCode::Right,
             modifiers,
             ..
-        } if word_modifier(modifiers) => AppAction::CursorWordRight,
+        } if word_modifier(modifiers) => AppAction::Input(InputAction::CursorWordRight),
         // History navigation. Alt+Up/Down are the IDE-safe primary (VS Code
         // captures Ctrl+P for quick-open); Ctrl+P/N remain below for plain
         // terminals.
@@ -434,12 +459,18 @@ fn map_input_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
             code: KeyCode::Up,
             modifiers: KeyModifiers::ALT,
             ..
-        } => AppAction::HistoryPrev,
+        } => AppAction::Input(InputAction::HistoryPrev),
         KeyEvent {
             code: KeyCode::Down,
             modifiers: KeyModifiers::ALT,
             ..
-        } => AppAction::HistoryNext,
+        } => AppAction::Input(InputAction::HistoryNext),
+        _ => return None,
+    };
+    Some(KeyIntent::Action(action))
+}
+fn map_selection_key(key: KeyEvent) -> Option<KeyIntent> {
+    let action = match key {
         // Shift-extended selection.
         KeyEvent {
             code,
@@ -456,39 +487,47 @@ fn map_input_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
         ) =>
         {
             match code {
-                KeyCode::Left => AppAction::ExtendCursorLeft,
-                KeyCode::Right => AppAction::ExtendCursorRight,
-                KeyCode::Up => AppAction::ExtendCursorUp,
-                KeyCode::Down => AppAction::ExtendCursorDown,
-                KeyCode::Home => AppAction::ExtendCursorStart,
-                _ => AppAction::ExtendCursorEnd,
+                KeyCode::Left => AppAction::Input(InputAction::ExtendCursorLeft),
+                KeyCode::Right => AppAction::Input(InputAction::ExtendCursorRight),
+                KeyCode::Up => AppAction::Input(InputAction::ExtendCursorUp),
+                KeyCode::Down => AppAction::Input(InputAction::ExtendCursorDown),
+                KeyCode::Home => AppAction::Input(InputAction::ExtendCursorStart),
+                _ => AppAction::Input(InputAction::ExtendCursorEnd),
             }
         }
+        _ => return None,
+    };
+    Some(KeyIntent::Action(action))
+}
+fn map_cursor_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
+    let action = match key {
         KeyEvent {
             code: KeyCode::Backspace,
             ..
-        } => AppAction::Backspace,
+        } => AppAction::Input(InputAction::Backspace),
         KeyEvent {
             code: KeyCode::Delete,
             ..
-        } => AppAction::DeleteForward,
+        } => AppAction::Input(InputAction::DeleteForward),
         KeyEvent {
             code: KeyCode::Left,
             ..
-        } => AppAction::CursorLeft,
+        } => AppAction::Input(InputAction::CursorLeft),
         KeyEvent {
             code: KeyCode::Right,
             ..
-        } => AppAction::CursorRight,
+        } => AppAction::Input(InputAction::CursorRight),
         KeyEvent {
             code: KeyCode::Up, ..
         } => {
             if app.input().is_empty() && app.first_queued_input().is_some() {
-                AppAction::WithdrawQueuedInput
+                AppAction::Input(InputAction::Queue(
+                    crate::tui::event::QueueAction::WithdrawQueuedInput,
+                ))
             } else if app.composer.history_cursor.is_some() || app.input().is_empty() {
-                AppAction::HistoryPrev
+                AppAction::Input(InputAction::HistoryPrev)
             } else {
-                AppAction::CursorUp
+                AppAction::Input(InputAction::CursorUp)
             }
         }
         KeyEvent {
@@ -496,21 +535,27 @@ fn map_input_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
             ..
         } => {
             if app.composer.history_cursor.is_some() || app.input().is_empty() {
-                AppAction::HistoryNext
+                AppAction::Input(InputAction::HistoryNext)
             } else {
-                AppAction::CursorDown
+                AppAction::Input(InputAction::CursorDown)
             }
         }
         KeyEvent {
             code: KeyCode::Home,
             modifiers: KeyModifiers::NONE,
             ..
-        } => AppAction::CursorStart,
+        } => AppAction::Input(InputAction::CursorStart),
         KeyEvent {
             code: KeyCode::End,
             modifiers: KeyModifiers::NONE,
             ..
-        } => AppAction::CursorEnd,
+        } => AppAction::Input(InputAction::CursorEnd),
+        _ => return None,
+    };
+    Some(KeyIntent::Action(action))
+}
+fn map_composer_page(key: KeyEvent) -> Option<KeyIntent> {
+    let action = match key {
         // PageUp/PageDown in the composer scroll the body when it overflows.
         // The run loop's clamp path resolves the page delta using the live
         // body height, so the keymap can stay layout-agnostic.
@@ -518,24 +563,24 @@ fn map_input_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
             code: KeyCode::PageUp,
             modifiers: KeyModifiers::NONE,
             ..
-        } => AppAction::ComposerPage(-1),
+        } => AppAction::Scroll(ScrollAction::ComposerPage(-1)),
         KeyEvent {
             code: KeyCode::PageDown,
             modifiers: KeyModifiers::NONE,
             ..
-        } => AppAction::ComposerPage(1),
+        } => AppAction::Scroll(ScrollAction::ComposerPage(1)),
         // Shift+PageUp/PageDown: scroll AND extend the text selection by one
         // page worth of chars (VS Code/JetBrains convention).
         KeyEvent {
             code: KeyCode::PageUp,
             modifiers: KeyModifiers::SHIFT,
             ..
-        } => AppAction::ExtendComposerByPage(-1),
+        } => AppAction::Scroll(ScrollAction::ExtendComposerByPage(-1)),
         KeyEvent {
             code: KeyCode::PageDown,
             modifiers: KeyModifiers::SHIFT,
             ..
-        } => AppAction::ExtendComposerByPage(1),
+        } => AppAction::Scroll(ScrollAction::ExtendComposerByPage(1)),
         // Ctrl+Home: explicit scroll-to-top of the composer overflow. Plain
         // Home/End keep moving the caret. The clamp path pins the offset to
         // the valid range. (Ctrl+End is the global jump-to-latest.)
@@ -543,42 +588,48 @@ fn map_input_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
             code: KeyCode::Home,
             modifiers: KeyModifiers::CONTROL,
             ..
-        } => AppAction::SetComposerScroll(0),
+        } => AppAction::Scroll(ScrollAction::SetComposerScroll(0)),
+        _ => return None,
+    };
+    Some(KeyIntent::Action(action))
+}
+fn map_typing_key(key: KeyEvent) -> Option<KeyIntent> {
+    let action = match key {
         KeyEvent {
             code: KeyCode::Char(ch),
             modifiers: KeyModifiers::CONTROL,
             ..
         } if matches!(ch, 'p' | 'n' | 'b' | 'f' | 'e' | 'd' | 'a') => match ch {
-            'p' => AppAction::HistoryPrev,
-            'n' => AppAction::HistoryNext,
-            'b' => AppAction::CursorLeft,
-            'f' => AppAction::CursorRight,
-            'e' => AppAction::CursorEnd,
-            'd' => AppAction::DeleteForward,
-            _ => AppAction::ComposerSelectAll,
+            'p' => AppAction::Input(InputAction::HistoryPrev),
+            'n' => AppAction::Input(InputAction::HistoryNext),
+            'b' => AppAction::Input(InputAction::CursorLeft),
+            'f' => AppAction::Input(InputAction::CursorRight),
+            'e' => AppAction::Input(InputAction::CursorEnd),
+            'd' => AppAction::Input(InputAction::DeleteForward),
+            _ => AppAction::Input(InputAction::ComposerSelectAll),
         },
         KeyEvent {
             code: KeyCode::Char('z' | 'Z'),
             modifiers,
             ..
         } if modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT) => {
-            AppAction::ComposerRedo
+            AppAction::Input(InputAction::ComposerRedo)
         }
         KeyEvent {
             code: KeyCode::Char('z'),
             modifiers: KeyModifiers::CONTROL,
             ..
-        } => AppAction::ComposerUndo,
+        } => AppAction::Input(InputAction::ComposerUndo),
         KeyEvent {
             code: KeyCode::Char('y'),
             modifiers: KeyModifiers::CONTROL,
             ..
-        } => AppAction::ComposerRedo,
+        } => AppAction::Input(InputAction::ComposerRedo),
         KeyEvent {
             code: KeyCode::Enter,
             modifiers: KeyModifiers::ALT | KeyModifiers::SHIFT,
             ..
-        } => AppAction::InsertNewline,
+        } => AppAction::Input(InputAction::InsertNewline),
         KeyEvent {
             code: KeyCode::Enter,
             ..
@@ -610,12 +661,19 @@ fn word_modifier(modifiers: KeyModifiers) -> bool {
 /// selection inside an expanded execution group); in the Plan view the
 /// transcript is plain chat scrolling, left to [`map_unfocused_key`].
 fn map_transcript_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
+    map_group_key(key, app)
+        .or_else(|| map_transcript_selection(key, app))
+        .or_else(|| map_transcript_navigation(key, app))
+}
+fn map_group_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
     let agent_view = matches!(app.view, View::Agent);
     let group_selection = agent_view && app.selection.group_tool.is_some();
     let action = match key {
         KeyEvent {
             code: KeyCode::Esc, ..
-        } if group_selection => AppAction::ClearExecutionGroupSelection,
+        } if group_selection => {
+            AppAction::ExecutionGroup(ExecutionGroupAction::ClearExecutionGroupSelection)
+        }
         KeyEvent {
             code: KeyCode::Char('d') | KeyCode::Char('D'),
             modifiers: KeyModifiers::NONE,
@@ -626,85 +684,112 @@ fn map_transcript_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
                 .and_then(|activity| activity.diff.as_ref())
                 .is_some() =>
         {
-            AppAction::OpenSelectedExecutionGroupDiff
+            AppAction::ExecutionGroup(ExecutionGroupAction::OpenSelectedExecutionGroupDiff)
         }
         KeyEvent {
             code: KeyCode::Enter,
             modifiers: KeyModifiers::NONE,
             ..
-        } if group_selection => AppAction::OpenSelectedExecutionGroupTool,
+        } if group_selection => {
+            AppAction::ExecutionGroup(ExecutionGroupAction::OpenSelectedExecutionGroupTool)
+        }
         KeyEvent {
             code: KeyCode::Up,
             modifiers: KeyModifiers::NONE,
             ..
-        } if group_selection => AppAction::ExecutionGroupMoveSelection { delta: -1 },
+        } if group_selection => {
+            AppAction::ExecutionGroup(ExecutionGroupAction::ExecutionGroupMoveSelection {
+                delta: -1,
+            })
+        }
         KeyEvent {
             code: KeyCode::Down,
             modifiers: KeyModifiers::NONE,
             ..
-        } if group_selection => AppAction::ExecutionGroupMoveSelection { delta: 1 },
+        } if group_selection => {
+            AppAction::ExecutionGroup(ExecutionGroupAction::ExecutionGroupMoveSelection {
+                delta: 1,
+            })
+        }
+        _ => return None,
+    };
+    Some(KeyIntent::Action(action))
+}
+fn map_transcript_selection(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
+    let action = match key {
         KeyEvent {
             code: KeyCode::Esc, ..
-        } if app.selection.transcript.is_some() => AppAction::ClearSelection,
+        } if app.selection.transcript.is_some() => {
+            AppAction::Transcript(TranscriptAction::ClearSelection)
+        }
         KeyEvent {
             code: KeyCode::Esc, ..
-        } => AppAction::SetFocus(Focus::Input),
+        } => AppAction::Core(CoreAction::SetFocus(Focus::Input)),
         KeyEvent {
             code: KeyCode::Delete,
             ..
-        } => AppAction::CancelFocusedQueuedInput,
+        } => AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::CancelFocusedQueuedInput,
+        )),
         // Selection extension (must precede the plain scroll arms).
         KeyEvent {
             code: KeyCode::Up,
             modifiers: KeyModifiers::SHIFT,
             ..
-        } => AppAction::ExtendTranscriptCursor(-1),
+        } => AppAction::Transcript(TranscriptAction::ExtendTranscriptCursor(-1)),
         KeyEvent {
             code: KeyCode::Down,
             modifiers: KeyModifiers::SHIFT,
             ..
-        } => AppAction::ExtendTranscriptCursor(1),
+        } => AppAction::Transcript(TranscriptAction::ExtendTranscriptCursor(1)),
         KeyEvent {
             code: KeyCode::Home,
             modifiers: KeyModifiers::SHIFT,
             ..
-        } => AppAction::ExtendTranscriptCursor(i16::MIN),
+        } => AppAction::Transcript(TranscriptAction::ExtendTranscriptCursor(i16::MIN)),
         KeyEvent {
             code: KeyCode::End,
             modifiers: KeyModifiers::SHIFT,
             ..
-        } => AppAction::ExtendTranscriptCursor(i16::MAX),
+        } => AppAction::Transcript(TranscriptAction::ExtendTranscriptCursor(i16::MAX)),
         KeyEvent {
             code: KeyCode::Char('a'),
             modifiers: KeyModifiers::CONTROL,
             ..
-        } => AppAction::TranscriptSelectAll,
+        } => AppAction::Transcript(TranscriptAction::TranscriptSelectAll),
+        _ => return None,
+    };
+    Some(KeyIntent::Action(action))
+}
+fn map_transcript_navigation(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
+    let agent_view = matches!(app.view, View::Agent);
+    let action = match key {
         KeyEvent {
             code: KeyCode::Up,
             modifiers: KeyModifiers::NONE,
             ..
-        } if agent_view => AppAction::MoveTranscriptFocus(-1),
+        } if agent_view => AppAction::Transcript(TranscriptAction::MoveTranscriptFocus(-1)),
         KeyEvent {
             code: KeyCode::Down,
             modifiers: KeyModifiers::NONE,
             ..
-        } if agent_view => AppAction::MoveTranscriptFocus(1),
+        } if agent_view => AppAction::Transcript(TranscriptAction::MoveTranscriptFocus(1)),
         KeyEvent {
             code: KeyCode::Home,
             modifiers: KeyModifiers::NONE,
             ..
-        } if agent_view => AppAction::FocusTranscriptFirst,
+        } if agent_view => AppAction::Transcript(TranscriptAction::FocusTranscriptFirst),
         KeyEvent {
             code: KeyCode::End,
             modifiers: KeyModifiers::NONE,
             ..
-        } if agent_view => AppAction::FocusTranscriptLast,
+        } if agent_view => AppAction::Transcript(TranscriptAction::FocusTranscriptLast),
         KeyEvent {
             code: KeyCode::Enter,
             ..
         } if agent_view => {
             return Some(if app.selection.transcript_focus.is_some() {
-                KeyIntent::Action(AppAction::OpenFocusedDetail)
+                KeyIntent::Action(AppAction::Transcript(TranscriptAction::OpenFocusedDetail))
             } else {
                 KeyIntent::Noop
             });
@@ -715,7 +800,7 @@ fn map_transcript_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
         } => {
             return Some(
                 app.latest_tool_id()
-                    .map(AppAction::OpenToolDetail)
+                    .map(|value| AppAction::Transcript(TranscriptAction::OpenToolDetail(value)))
                     .map(KeyIntent::Action)
                     .unwrap_or(KeyIntent::Noop),
             );
@@ -730,7 +815,7 @@ fn map_todo_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
     let action = match key {
         KeyEvent {
             code: KeyCode::Esc, ..
-        } => AppAction::SetFocus(Focus::Input),
+        } => AppAction::Core(CoreAction::SetFocus(Focus::Input)),
         KeyEvent {
             code,
             modifiers: KeyModifiers::NONE,
@@ -740,35 +825,35 @@ fn map_todo_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
             KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
         ) =>
         {
-            AppAction::ScrollSidebar(match code {
+            AppAction::Scroll(ScrollAction::ScrollSidebar(match code {
                 KeyCode::Up => -1,
                 KeyCode::Down => 1,
                 KeyCode::PageUp => -8,
                 _ => 8,
-            })
+            }))
         }
         KeyEvent {
             code: KeyCode::Home,
             modifiers: KeyModifiers::NONE,
             ..
-        } => AppAction::SetSidebarScroll(0),
+        } => AppAction::Scroll(ScrollAction::SetSidebarScroll(0)),
         KeyEvent {
             code: KeyCode::End,
             modifiers: KeyModifiers::NONE,
             ..
-        } => AppAction::SetSidebarScroll(u16::MAX),
+        } => AppAction::Scroll(ScrollAction::SetSidebarScroll(u16::MAX)),
         // Left/Right browse plan phases in the todo card. Only bound for a
         // multi-phase plan, so flat/single-phase/no-plan cases fall through.
         KeyEvent {
             code: KeyCode::Left,
             modifiers: KeyModifiers::NONE,
             ..
-        } if app.plan.phases.len() >= 2 => AppAction::MoveTodoPhase(-1),
+        } if app.plan.phases.len() >= 2 => AppAction::Scroll(ScrollAction::MoveTodoPhase(-1)),
         KeyEvent {
             code: KeyCode::Right,
             modifiers: KeyModifiers::NONE,
             ..
-        } if app.plan.phases.len() >= 2 => AppAction::MoveTodoPhase(1),
+        } if app.plan.phases.len() >= 2 => AppAction::Scroll(ScrollAction::MoveTodoPhase(1)),
         KeyEvent {
             code: KeyCode::Enter,
             ..
@@ -781,11 +866,15 @@ fn map_todo_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
 /// The plan canvas.
 fn map_plan_key(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
     match key.code {
-        KeyCode::Esc => Some(KeyIntent::Action(AppAction::SetFocus(Focus::Input))),
+        KeyCode::Esc => Some(KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(
+            Focus::Input,
+        )))),
         // Enter opens the findings detail modal (which then navigates findings
         // and jumps to evidence in-modal). No-op with none.
         KeyCode::Enter if app.plan.findings.is_empty() => Some(KeyIntent::Noop),
-        KeyCode::Enter => Some(KeyIntent::Action(AppAction::OpenPlanFindings)),
+        KeyCode::Enter => Some(KeyIntent::Action(AppAction::Transcript(
+            TranscriptAction::OpenPlanFindings,
+        ))),
         _ => None,
     }
 }
@@ -798,11 +887,11 @@ fn map_unfocused_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     let action = match key {
         KeyEvent {
             code: KeyCode::Tab, ..
-        } => AppAction::SetFocus(next_focus(app)),
+        } => AppAction::Core(CoreAction::SetFocus(next_focus(app))),
         KeyEvent {
             code: KeyCode::BackTab,
             ..
-        } => AppAction::ToggleView,
+        } => AppAction::Core(CoreAction::ToggleView),
         // Outside the input, scrolling drives the plan canvas in the plan
         // view (the main reading surface there) and the transcript otherwise.
         KeyEvent {
@@ -830,9 +919,9 @@ fn map_unfocused_key(key: KeyEvent, app: &AppState) -> KeyIntent {
             ..
         } if outside_input => {
             if plan_canvas {
-                AppAction::SetPlanScroll(0)
+                AppAction::Scroll(ScrollAction::SetPlanScroll(0))
             } else {
-                AppAction::ScrollTop
+                AppAction::Scroll(ScrollAction::ScrollTop)
             }
         }
         KeyEvent {
@@ -844,16 +933,16 @@ fn map_unfocused_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         } if outside_input => {
             if plan_canvas {
                 // Clamped against the canvas height at draw time.
-                AppAction::SetPlanScroll(u16::MAX)
+                AppAction::Scroll(ScrollAction::SetPlanScroll(u16::MAX))
             } else {
-                AppAction::ScrollBottom
+                AppAction::Scroll(ScrollAction::ScrollBottom)
             }
         }
         KeyEvent {
             code: KeyCode::Char(ch @ '1'..='2'),
             modifiers: KeyModifiers::NONE,
             ..
-        } if outside_input => AppAction::SetView(view_for_digit(ch)),
+        } if outside_input => AppAction::Core(CoreAction::SetView(view_for_digit(ch))),
         _ => return KeyIntent::Noop,
     };
     KeyIntent::Action(action)
@@ -865,11 +954,11 @@ fn input_is_model_shortcut_command(input: &str) -> bool {
 
 fn scroll_action(app: &AppState, delta: i16) -> AppAction {
     if matches!(app.focus, Focus::Todo) {
-        AppAction::ScrollSidebar(delta)
+        AppAction::Scroll(ScrollAction::ScrollSidebar(delta))
     } else if matches!(app.focus, Focus::Plan) {
-        AppAction::ScrollPlan(delta)
+        AppAction::Scroll(ScrollAction::ScrollPlan(delta))
     } else {
-        AppAction::ScrollCurrent(delta)
+        AppAction::Scroll(ScrollAction::ScrollCurrent(delta))
     }
 }
 
@@ -893,6 +982,8 @@ fn next_focus(app: &AppState) -> Focus {
 
 #[cfg(test)]
 mod tests {
+    use crate::tui::event::{ContextAction, EffectAction, ModalControlAction, PickerAction};
+
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::*;
@@ -923,41 +1014,41 @@ mod tests {
             |app: &AppState, code: KeyCode| map_key(KeyEvent::new(code, KeyModifiers::NONE), app);
         assert!(matches!(
             press(&app, KeyCode::Char('a')),
-            KeyIntent::Action(AppAction::PromptDecision {
+            KeyIntent::Action(AppAction::Modal(ModalAction::PromptDecision {
                 family: PromptFamily::WebDomain,
                 decision: PromptDecision::AllowOnce,
-            })
+            }))
         ));
         assert!(matches!(
             press(&app, KeyCode::Enter),
-            KeyIntent::Action(AppAction::PromptDecision {
+            KeyIntent::Action(AppAction::Modal(ModalAction::PromptDecision {
                 family: PromptFamily::WebDomain,
                 decision: PromptDecision::AllowOnce,
-            })
+            }))
         ));
         assert!(matches!(
             press(&app, KeyCode::Char('s')),
-            KeyIntent::Action(AppAction::PromptDecision {
+            KeyIntent::Action(AppAction::Modal(ModalAction::PromptDecision {
                 family: PromptFamily::WebDomain,
                 decision: PromptDecision::AllowSession,
-            })
+            }))
         ));
         assert!(matches!(
             press(&app, KeyCode::Char('p')),
-            KeyIntent::Action(AppAction::PromptDecision {
+            KeyIntent::Action(AppAction::Modal(ModalAction::PromptDecision {
                 family: PromptFamily::WebDomain,
                 decision: PromptDecision::AllowProject,
-            })
+            }))
         ));
         // "Never": the persistent per-project deny, offered wherever `p` is.
         for code in [KeyCode::Char('n'), KeyCode::Char('N')] {
             assert!(
                 matches!(
                     press(&app, code),
-                    KeyIntent::Action(AppAction::PromptDecision {
+                    KeyIntent::Action(AppAction::Modal(ModalAction::PromptDecision {
                         family: PromptFamily::WebDomain,
                         decision: PromptDecision::DenyProject,
-                    })
+                    }))
                 ),
                 "{code:?} should map to a per-project never"
             );
@@ -966,10 +1057,10 @@ mod tests {
             assert!(
                 matches!(
                     press(&app, code),
-                    KeyIntent::Action(AppAction::PromptDecision {
+                    KeyIntent::Action(AppAction::Modal(ModalAction::PromptDecision {
                         family: PromptFamily::WebDomain,
                         decision: PromptDecision::Deny,
-                    })
+                    }))
                 ),
                 "{code:?} should deny"
             );
@@ -977,7 +1068,7 @@ mod tests {
         // Scroll keys still drive the modal viewport.
         assert!(matches!(
             press(&app, KeyCode::Down),
-            KeyIntent::Action(AppAction::ScrollModal(1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(1)))
         ));
     }
 
@@ -997,10 +1088,10 @@ mod tests {
         ));
         assert!(matches!(
             press(&perm, KeyCode::Char('n')),
-            KeyIntent::Action(AppAction::PromptDecision {
+            KeyIntent::Action(AppAction::Modal(ModalAction::PromptDecision {
                 family: PromptFamily::Permission,
                 decision: PromptDecision::DenyProject,
-            })
+            }))
         ));
 
         // Sandbox escapes are never persisted: `n` has no per-project deny to
@@ -1053,31 +1144,36 @@ mod tests {
             |app: &AppState, code: KeyCode| map_key(KeyEvent::new(code, KeyModifiers::NONE), app);
         assert!(matches!(
             press(&app, KeyCode::Tab),
-            KeyIntent::Action(AppAction::UsageDashboardCycleTab(1))
+            KeyIntent::Action(AppAction::Modal(ModalAction::UsageDashboardCycleTab(1)))
         ));
         assert!(matches!(
             press(&app, KeyCode::BackTab),
-            KeyIntent::Action(AppAction::UsageDashboardCycleTab(-1))
+            KeyIntent::Action(AppAction::Modal(ModalAction::UsageDashboardCycleTab(-1)))
         ));
         assert!(matches!(
             press(&app, KeyCode::Char('l')),
-            KeyIntent::Action(AppAction::UsageDashboardCycleTab(1))
+            KeyIntent::Action(AppAction::Modal(ModalAction::UsageDashboardCycleTab(1)))
         ));
         assert!(matches!(
             press(&app, KeyCode::Char('h')),
-            KeyIntent::Action(AppAction::UsageDashboardCycleTab(-1))
+            KeyIntent::Action(AppAction::Modal(ModalAction::UsageDashboardCycleTab(-1)))
         ));
         assert!(matches!(
             press(&app, KeyCode::Char('4')),
-            KeyIntent::Action(AppAction::UsageDashboardSelectTab(UsageTab::Sessions))
+            KeyIntent::Action(AppAction::Modal(ModalAction::UsageDashboardSelectTab(
+                UsageTab::Sessions
+            )))
         ));
         assert!(matches!(
             press(&app, KeyCode::Down),
-            KeyIntent::Action(AppAction::ScrollModal(1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(1)))
         ));
         for code in [KeyCode::Esc, KeyCode::Char('q')] {
             assert!(
-                matches!(press(&app, code), KeyIntent::Action(AppAction::CloseModal)),
+                matches!(
+                    press(&app, code),
+                    KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+                ),
                 "{code:?} should close"
             );
         }
@@ -1221,7 +1317,7 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::ExtendCursorLeft)
+            KeyIntent::Action(AppAction::Input(InputAction::ExtendCursorLeft))
         ));
     }
 
@@ -1233,7 +1329,7 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::CursorWordLeft)
+            KeyIntent::Action(AppAction::Input(InputAction::CursorWordLeft))
         ));
     }
 
@@ -1248,7 +1344,7 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::DeleteWordBack)
+            KeyIntent::Action(AppAction::Input(InputAction::DeleteWordBack))
         ));
     }
 
@@ -1271,8 +1367,14 @@ mod tests {
         let up = map_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &app);
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
 
-        assert!(matches!(up, KeyIntent::Action(AppAction::CursorUp)));
-        assert!(matches!(down, KeyIntent::Action(AppAction::CursorDown)));
+        assert!(matches!(
+            up,
+            KeyIntent::Action(AppAction::Input(InputAction::CursorUp))
+        ));
+        assert!(matches!(
+            down,
+            KeyIntent::Action(AppAction::Input(InputAction::CursorDown))
+        ));
     }
 
     #[test]
@@ -1290,7 +1392,9 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::WithdrawQueuedInput)
+            KeyIntent::Action(AppAction::Input(InputAction::Queue(
+                crate::tui::event::QueueAction::WithdrawQueuedInput
+            )))
         ));
     }
 
@@ -1302,7 +1406,7 @@ mod tests {
         let intent = map_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE), &app);
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetView(View::Plan))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetView(View::Plan)))
         ));
 
         app.focus = Focus::Input;
@@ -1357,6 +1461,7 @@ mod tests {
         // so a forwarded ⌘+Tab must not dismiss the decision either.
         app.modal = Some(ModalKind::Detail(
             crate::tui::event::DetailModal::QuestionPrompt {
+                reveal_cursor: false,
                 request_id: 1,
                 prompt: "Pick one".to_string(),
                 header: None,
@@ -1384,20 +1489,23 @@ mod tests {
         app.focus = Focus::Transcript;
 
         let intent = map_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT), &app);
-        assert!(matches!(intent, KeyIntent::Action(AppAction::ToggleView)));
+        assert!(matches!(
+            intent,
+            KeyIntent::Action(AppAction::Core(CoreAction::ToggleView))
+        ));
 
         app.view = View::Plan;
         app.focus = Focus::Plan;
         let intent = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::ScrollPlan(1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollPlan(1)))
         ));
 
         let intent = map_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::ALT), &app);
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::ImplementPlan)
+            KeyIntent::Action(AppAction::Core(CoreAction::ImplementPlan))
         ));
     }
 
@@ -1408,7 +1516,7 @@ mod tests {
         let intent = map_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::ALT), &app);
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::CycleApprovalLevel)
+            KeyIntent::Action(AppAction::Core(CoreAction::CycleApprovalLevel))
         ));
     }
 
@@ -1418,7 +1526,10 @@ mod tests {
         for code in [KeyCode::Char('g'), KeyCode::Char('G')] {
             let intent = map_key(KeyEvent::new(code, KeyModifiers::CONTROL), &app);
             assert!(
-                matches!(intent, KeyIntent::Action(AppAction::ToggleMouseCapture)),
+                matches!(
+                    intent,
+                    KeyIntent::Action(AppAction::Core(CoreAction::ToggleMouseCapture))
+                ),
                 "{code:?} with Ctrl should toggle mouse capture"
             );
         }
@@ -1434,7 +1545,7 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Transcript))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Transcript)))
         ));
     }
 
@@ -1448,21 +1559,21 @@ mod tests {
         let input = map_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &app);
         assert!(matches!(
             input,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Transcript))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Transcript)))
         ));
 
         app.focus = Focus::Transcript;
         let transcript = map_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &app);
         assert!(matches!(
             transcript,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Todo))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Todo)))
         ));
 
         app.focus = Focus::Todo;
         let todo = map_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &app);
         assert!(matches!(
             todo,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Input))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Input)))
         ));
     }
 
@@ -1477,7 +1588,7 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Input))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Input)))
         ));
     }
 
@@ -1495,7 +1606,7 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Todo))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Todo)))
         ));
     }
 
@@ -1509,37 +1620,45 @@ mod tests {
         let up = map_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &app);
         assert!(matches!(
             up,
-            KeyIntent::Action(AppAction::MoveTranscriptFocus(-1))
+            KeyIntent::Action(AppAction::Transcript(
+                TranscriptAction::MoveTranscriptFocus(-1)
+            ))
         ));
 
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::MoveTranscriptFocus(1))
+            KeyIntent::Action(AppAction::Transcript(
+                TranscriptAction::MoveTranscriptFocus(1)
+            ))
         ));
 
         let home = map_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), &app);
         assert!(matches!(
             home,
-            KeyIntent::Action(AppAction::FocusTranscriptFirst)
+            KeyIntent::Action(AppAction::Transcript(
+                TranscriptAction::FocusTranscriptFirst
+            ))
         ));
 
         let end = map_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &app);
         assert!(matches!(
             end,
-            KeyIntent::Action(AppAction::FocusTranscriptLast)
+            KeyIntent::Action(AppAction::Transcript(TranscriptAction::FocusTranscriptLast))
         ));
 
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::OpenFocusedDetail)
+            KeyIntent::Action(AppAction::Transcript(TranscriptAction::OpenFocusedDetail))
         ));
 
         let delete = map_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE), &app);
         assert!(matches!(
             delete,
-            KeyIntent::Action(AppAction::CancelFocusedQueuedInput)
+            KeyIntent::Action(AppAction::Input(InputAction::Queue(
+                crate::tui::event::QueueAction::CancelFocusedQueuedInput
+            )))
         ));
     }
 
@@ -1600,19 +1719,25 @@ mod tests {
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::ExecutionGroupMoveSelection { delta: 1 })
+            KeyIntent::Action(AppAction::ExecutionGroup(
+                ExecutionGroupAction::ExecutionGroupMoveSelection { delta: 1 }
+            ))
         ));
 
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::OpenSelectedExecutionGroupTool)
+            KeyIntent::Action(AppAction::ExecutionGroup(
+                ExecutionGroupAction::OpenSelectedExecutionGroupTool
+            ))
         ));
 
         let esc = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
         assert!(matches!(
             esc,
-            KeyIntent::Action(AppAction::ClearExecutionGroupSelection)
+            KeyIntent::Action(AppAction::ExecutionGroup(
+                ExecutionGroupAction::ClearExecutionGroupSelection
+            ))
         ));
     }
 
@@ -1657,7 +1782,9 @@ mod tests {
         let preview = map_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE), &app);
         assert!(matches!(
             preview,
-            KeyIntent::Action(AppAction::OpenSelectedExecutionGroupDiff)
+            KeyIntent::Action(AppAction::ExecutionGroup(
+                ExecutionGroupAction::OpenSelectedExecutionGroupDiff
+            ))
         ));
     }
 
@@ -1670,25 +1797,27 @@ mod tests {
         let page_up = map_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE), &app);
         assert!(matches!(
             page_up,
-            KeyIntent::Action(AppAction::ScrollCurrent(-8))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollCurrent(-8)))
         ));
 
         let page_down = map_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &app);
         assert!(matches!(
             page_down,
-            KeyIntent::Action(AppAction::ScrollCurrent(8))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollCurrent(8)))
         ));
 
         let home = map_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), &app);
         assert!(matches!(
             home,
-            KeyIntent::Action(AppAction::FocusTranscriptFirst)
+            KeyIntent::Action(AppAction::Transcript(
+                TranscriptAction::FocusTranscriptFirst
+            ))
         ));
 
         let end = map_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &app);
         assert!(matches!(
             end,
-            KeyIntent::Action(AppAction::FocusTranscriptLast)
+            KeyIntent::Action(AppAction::Transcript(TranscriptAction::FocusTranscriptLast))
         ));
     }
 
@@ -1701,13 +1830,17 @@ mod tests {
         let up = map_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT), &app);
         assert!(matches!(
             up,
-            KeyIntent::Action(AppAction::ExtendTranscriptCursor(-1))
+            KeyIntent::Action(AppAction::Transcript(
+                TranscriptAction::ExtendTranscriptCursor(-1)
+            ))
         ));
 
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::ExtendTranscriptCursor(1))
+            KeyIntent::Action(AppAction::Transcript(
+                TranscriptAction::ExtendTranscriptCursor(1)
+            ))
         ));
     }
 
@@ -1719,19 +1852,28 @@ mod tests {
             let intent = map_key(event, &app);
             assert!(matches!(
                 (expected, intent),
-                ("left", KeyIntent::Action(AppAction::CursorLeft))
-                    | ("right", KeyIntent::Action(AppAction::CursorRight))
-                    | ("end", KeyIntent::Action(AppAction::CursorEnd))
-                    | ("delete", KeyIntent::Action(AppAction::DeleteForward))
+                (
+                    "left",
+                    KeyIntent::Action(AppAction::Input(InputAction::CursorLeft))
+                ) | (
+                    "right",
+                    KeyIntent::Action(AppAction::Input(InputAction::CursorRight))
+                ) | (
+                    "end",
+                    KeyIntent::Action(AppAction::Input(InputAction::CursorEnd))
+                ) | (
+                    "delete",
+                    KeyIntent::Action(AppAction::Input(InputAction::DeleteForward))
+                )
             ));
             app.focus = Focus::Transcript;
             assert!(!matches!(
                 map_key(event, &app),
                 KeyIntent::Action(
-                    AppAction::CursorLeft
-                        | AppAction::CursorRight
-                        | AppAction::CursorEnd
-                        | AppAction::DeleteForward
+                    AppAction::Input(InputAction::CursorLeft)
+                        | AppAction::Input(InputAction::CursorRight)
+                        | AppAction::Input(InputAction::CursorEnd)
+                        | AppAction::Input(InputAction::DeleteForward)
                 )
             ));
             app.focus = Focus::Input;
@@ -1741,7 +1883,7 @@ mod tests {
                 KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
                 &app
             ),
-            KeyIntent::Action(AppAction::ComposerSelectAll)
+            KeyIntent::Action(AppAction::Input(InputAction::ComposerSelectAll))
         ));
     }
 
@@ -1765,11 +1907,17 @@ mod tests {
             &app,
         );
 
-        assert!(matches!(undo, KeyIntent::Action(AppAction::ComposerUndo)));
-        assert!(matches!(ctrl_y, KeyIntent::Action(AppAction::ComposerRedo)));
+        assert!(matches!(
+            undo,
+            KeyIntent::Action(AppAction::Input(InputAction::ComposerUndo))
+        ));
+        assert!(matches!(
+            ctrl_y,
+            KeyIntent::Action(AppAction::Input(InputAction::ComposerRedo))
+        ));
         assert!(matches!(
             ctrl_shift_z,
-            KeyIntent::Action(AppAction::ComposerRedo)
+            KeyIntent::Action(AppAction::Input(InputAction::ComposerRedo))
         ));
     }
 
@@ -1845,20 +1993,26 @@ mod tests {
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::ScrollCurrent(1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollCurrent(1)))
         ));
 
         let page_down = map_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &app);
         assert!(matches!(
             page_down,
-            KeyIntent::Action(AppAction::ScrollCurrent(8))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollCurrent(8)))
         ));
 
         let home = map_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), &app);
-        assert!(matches!(home, KeyIntent::Action(AppAction::ScrollTop)));
+        assert!(matches!(
+            home,
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollTop))
+        ));
 
         let end = map_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &app);
-        assert!(matches!(end, KeyIntent::Action(AppAction::ScrollBottom)));
+        assert!(matches!(
+            end,
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollBottom))
+        ));
     }
 
     #[test]
@@ -1874,7 +2028,7 @@ mod tests {
         );
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Transcript))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Transcript)))
         ));
         app.focus = Focus::Transcript;
 
@@ -1885,7 +2039,7 @@ mod tests {
         );
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Plan))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Plan)))
         ));
         app.focus = Focus::Plan;
 
@@ -1896,7 +2050,7 @@ mod tests {
         );
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Input))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Input)))
         ));
     }
 
@@ -1914,7 +2068,7 @@ mod tests {
         );
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Input))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Input)))
         ));
     }
 
@@ -1927,13 +2081,13 @@ mod tests {
         let intent = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::ScrollPlan(1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollPlan(1)))
         ));
 
         let intent = map_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &app);
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::ScrollPlan(-1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollPlan(-1)))
         ));
     }
 
@@ -1946,7 +2100,7 @@ mod tests {
         let intent = map_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::ALT), &app);
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::ImplementPlan)
+            KeyIntent::Action(AppAction::Core(CoreAction::ImplementPlan))
         ));
     }
 
@@ -1956,7 +2110,10 @@ mod tests {
 
         let intent = map_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::ALT), &app);
 
-        assert!(matches!(intent, KeyIntent::Action(AppAction::OpenTaskList)));
+        assert!(matches!(
+            intent,
+            KeyIntent::Action(AppAction::Modal(ModalAction::OpenTaskList))
+        ));
     }
 
     #[test]
@@ -1972,16 +2129,19 @@ mod tests {
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::TaskListMove(1))
+            KeyIntent::Action(AppAction::Modal(ModalAction::TaskListMove(1)))
         ));
 
         let page = map_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &app);
-        assert!(matches!(page, KeyIntent::Action(AppAction::ScrollModal(8))));
+        assert!(matches!(
+            page,
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8)))
+        ));
 
         let delete = map_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE), &app);
         assert!(matches!(
             delete,
-            KeyIntent::Action(AppAction::TaskListDeleteSelected)
+            KeyIntent::Action(AppAction::Modal(ModalAction::TaskListDeleteSelected))
         ));
     }
 
@@ -1999,19 +2159,21 @@ mod tests {
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::SubtaskListMove(1))
+            KeyIntent::Action(AppAction::Modal(ModalAction::SubtaskListMove(1)))
         ));
 
         let right = map_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), &app);
         assert!(matches!(
             right,
-            KeyIntent::Action(AppAction::SubtaskListSetPane(SubtaskListPane::Detail))
+            KeyIntent::Action(AppAction::Modal(ModalAction::SubtaskListSetPane(
+                SubtaskListPane::Detail
+            )))
         ));
 
         let tab = map_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &app);
         assert!(matches!(
             tab,
-            KeyIntent::Action(AppAction::SubtaskListTogglePane)
+            KeyIntent::Action(AppAction::Modal(ModalAction::SubtaskListTogglePane))
         ));
 
         app.modal = Some(ModalKind::Manager(
@@ -2023,10 +2185,16 @@ mod tests {
         ));
 
         let up = map_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &app);
-        assert!(matches!(up, KeyIntent::Action(AppAction::ScrollModal(-1))));
+        assert!(matches!(
+            up,
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-1)))
+        ));
 
         let page = map_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &app);
-        assert!(matches!(page, KeyIntent::Action(AppAction::ScrollModal(8))));
+        assert!(matches!(
+            page,
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8)))
+        ));
 
         for code in [KeyCode::Char('m'), KeyCode::Char('d')] {
             let intent = map_key(KeyEvent::new(code, KeyModifiers::NONE), &app);
@@ -2036,7 +2204,9 @@ mod tests {
         let left = map_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), &app);
         assert!(matches!(
             left,
-            KeyIntent::Action(AppAction::SubtaskListSetPane(SubtaskListPane::List))
+            KeyIntent::Action(AppAction::Modal(ModalAction::SubtaskListSetPane(
+                SubtaskListPane::List
+            )))
         ));
     }
 
@@ -2054,25 +2224,25 @@ mod tests {
         let input = map_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE), &app);
         assert!(matches!(
             input,
-            KeyIntent::Action(AppAction::PlanPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::PlanPicker(
                 crate::tui::event::PlanPickerAction::InputChar('p')
-            ))
+            )))
         ));
 
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::PlanPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::PlanPicker(
                 crate::tui::event::PlanPickerAction::Submit
-            ))
+            )))
         ));
 
         let delete = map_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE), &app);
         assert!(matches!(
             delete,
-            KeyIntent::Action(AppAction::PlanPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::PlanPicker(
                 crate::tui::event::PlanPickerAction::DeleteSelected
-            ))
+            )))
         ));
     }
 
@@ -2089,7 +2259,7 @@ mod tests {
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::PlanOpenChoiceSubmit)
+            KeyIntent::Action(AppAction::Picker(PickerAction::PlanOpenChoiceSubmit))
         ));
 
         app.modal = Some(ModalKind::Confirm(
@@ -2100,7 +2270,7 @@ mod tests {
         let confirm = map_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE), &app);
         assert!(matches!(
             confirm,
-            KeyIntent::Action(AppAction::PlanDeleteConfirmSubmit)
+            KeyIntent::Action(AppAction::Picker(PickerAction::PlanDeleteConfirmSubmit))
         ));
     }
 
@@ -2114,12 +2284,12 @@ mod tests {
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::StartPlanChoiceSubmit)
+            KeyIntent::Action(AppAction::Picker(PickerAction::StartPlanChoiceSubmit))
         ));
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::StartPlanChoiceMove(1))
+            KeyIntent::Action(AppAction::Picker(PickerAction::StartPlanChoiceMove(1)))
         ));
     }
 
@@ -2136,13 +2306,13 @@ mod tests {
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::SessionPickerSubmit)
+            KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerSubmit))
         ));
 
         let delete = map_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE), &app);
         assert!(matches!(
             delete,
-            KeyIntent::Action(AppAction::SessionPickerDeleteSelected)
+            KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerDeleteSelected))
         ));
     }
 
@@ -2160,7 +2330,7 @@ mod tests {
             assert!(
                 matches!(
                     intent,
-                    KeyIntent::Action(AppAction::SessionDeleteConfirmSubmit)
+                    KeyIntent::Action(AppAction::Picker(PickerAction::SessionDeleteConfirmSubmit))
                 ),
                 "{code:?} should confirm"
             );
@@ -2174,7 +2344,10 @@ mod tests {
         ] {
             let intent = map_key(KeyEvent::new(code, KeyModifiers::NONE), &app);
             assert!(
-                matches!(intent, KeyIntent::Action(AppAction::CloseModal)),
+                matches!(
+                    intent,
+                    KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+                ),
                 "{code:?} should cancel"
             );
         }
@@ -2197,7 +2370,7 @@ mod tests {
             assert!(
                 matches!(
                     intent,
-                    KeyIntent::Action(AppAction::AgentDeleteConfirmSubmit)
+                    KeyIntent::Action(AppAction::Effect(EffectAction::AgentDeleteConfirmSubmit))
                 ),
                 "{code:?} should confirm"
             );
@@ -2213,7 +2386,7 @@ mod tests {
             assert!(
                 matches!(
                     intent,
-                    KeyIntent::Action(AppAction::AgentDeleteConfirmCancel)
+                    KeyIntent::Action(AppAction::Effect(EffectAction::AgentDeleteConfirmCancel))
                 ),
                 "{code:?} should cancel"
             );
@@ -2226,6 +2399,7 @@ mod tests {
         let mut app = app();
         app.modal = Some(ModalKind::Picker(
             crate::tui::event::PickerModal::ModelPicker {
+                state: Default::default(),
                 entries: Vec::new(),
             },
         ));
@@ -2233,16 +2407,16 @@ mod tests {
         let up = map_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE), &app);
         assert!(matches!(
             up,
-            KeyIntent::Action(AppAction::ModelPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(
                 crate::tui::event::ModelPickerAction::Move(-8)
-            ))
+            )))
         ));
         let down = map_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::ModelPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(
                 crate::tui::event::ModelPickerAction::Move(8)
-            ))
+            )))
         ));
     }
 
@@ -2274,25 +2448,25 @@ mod tests {
         let intent = map_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &app);
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetPlanScroll(u16::MAX))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::SetPlanScroll(u16::MAX)))
         ));
 
         let intent = map_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), &app);
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetPlanScroll(0))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::SetPlanScroll(0)))
         ));
 
         let intent = map_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE), &app);
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetPlanScroll(0))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::SetPlanScroll(0)))
         ));
 
         let intent = map_key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE), &app);
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetPlanScroll(u16::MAX))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::SetPlanScroll(u16::MAX)))
         ));
     }
 
@@ -2304,13 +2478,13 @@ mod tests {
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::CompletionMove(1))
+            KeyIntent::Action(AppAction::Input(InputAction::CompletionMove(1)))
         ));
 
         let esc = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
         assert!(matches!(
             esc,
-            KeyIntent::Action(AppAction::CompletionDismiss)
+            KeyIntent::Action(AppAction::Input(InputAction::CompletionDismiss))
         ));
     }
 
@@ -2322,13 +2496,13 @@ mod tests {
         let page_up = map_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE), &app);
         assert!(matches!(
             page_up,
-            KeyIntent::Action(AppAction::CompletionMove(-5))
+            KeyIntent::Action(AppAction::Input(InputAction::CompletionMove(-5)))
         ));
 
         let page_down = map_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &app);
         assert!(matches!(
             page_down,
-            KeyIntent::Action(AppAction::CompletionMove(5))
+            KeyIntent::Action(AppAction::Input(InputAction::CompletionMove(5)))
         ));
     }
 
@@ -2356,7 +2530,7 @@ mod tests {
 
         assert!(matches!(
             tab,
-            KeyIntent::Action(AppAction::CompleteInputTo(replacement)) if replacement == "/ctx"
+            KeyIntent::Action(AppAction::Input(InputAction::CompleteInputTo(replacement))) if replacement == "/ctx"
         ));
     }
 
@@ -2367,12 +2541,13 @@ mod tests {
 
         let tab = map_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &app);
 
-        let KeyIntent::Action(AppAction::CompleteInputTo(replacement)) = tab else {
+        let KeyIntent::Action(AppAction::Input(InputAction::CompleteInputTo(replacement))) = tab
+        else {
             panic!("expected Tab to accept /authorize into the composer");
         };
         assert_eq!(replacement, "/authorize ");
 
-        app.reduce(AppAction::CompleteInputTo(replacement));
+        app.reduce(AppAction::Input(InputAction::CompleteInputTo(replacement)));
 
         assert!(
             app.completion.active,
@@ -2395,12 +2570,13 @@ mod tests {
 
         let tab = map_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &app);
 
-        let KeyIntent::Action(AppAction::CompleteInputTo(replacement)) = tab else {
+        let KeyIntent::Action(AppAction::Input(InputAction::CompleteInputTo(replacement))) = tab
+        else {
             panic!("expected Tab to accept /self-review into the composer");
         };
         assert_eq!(replacement, "/self-review ");
 
-        app.reduce(AppAction::CompleteInputTo(replacement));
+        app.reduce(AppAction::Input(InputAction::CompleteInputTo(replacement)));
 
         assert!(
             app.completion.active,
@@ -2435,12 +2611,13 @@ mod tests {
 
         let tab = map_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &app);
 
-        let KeyIntent::Action(AppAction::CompleteInputTo(replacement)) = tab else {
+        let KeyIntent::Action(AppAction::Input(InputAction::CompleteInputTo(replacement))) = tab
+        else {
             panic!("expected Tab to accept /sandbox into the composer");
         };
         assert_eq!(replacement, "/sandbox ");
 
-        app.reduce(AppAction::CompleteInputTo(replacement));
+        app.reduce(AppAction::Input(InputAction::CompleteInputTo(replacement)));
 
         assert!(
             app.completion.active,
@@ -2510,6 +2687,7 @@ mod tests {
         let mut app = app();
         app.modal = Some(ModalKind::Picker(
             crate::tui::event::PickerModal::AuthorizeProviderPicker {
+                offset: Default::default(),
                 providers: vec![ProviderOption {
                     provider_id: "opencode".to_string(),
                     provider_label: "OpenCode Go".to_string(),
@@ -2527,7 +2705,9 @@ mod tests {
 
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::AuthorizeProviderPickerSubmit)
+            KeyIntent::Action(AppAction::Picker(
+                PickerAction::AuthorizeProviderPickerSubmit
+            ))
         ));
     }
 
@@ -2536,6 +2716,7 @@ mod tests {
         let mut app = app();
         app.modal = Some(ModalKind::Picker(
             crate::tui::event::PickerModal::AuthorizeProviderPicker {
+                offset: Default::default(),
                 providers: Vec::new(),
                 query: String::new(),
                 cursor: 0,
@@ -2547,10 +2728,15 @@ mod tests {
         let typed = map_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE), &app);
         assert!(matches!(
             typed,
-            KeyIntent::Action(AppAction::AuthorizeProviderPickerInputChar('q'))
+            KeyIntent::Action(AppAction::Picker(
+                PickerAction::AuthorizeProviderPickerInputChar('q')
+            ))
         ));
         let esc = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
-        assert!(matches!(esc, KeyIntent::Action(AppAction::CloseModal)));
+        assert!(matches!(
+            esc,
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        ));
     }
 
     #[test]
@@ -2558,6 +2744,7 @@ mod tests {
         let mut app = app();
         app.modal = Some(ModalKind::Picker(
             crate::tui::event::PickerModal::UnauthorizeProviderPicker {
+                offset: Default::default(),
                 providers: vec![ProviderOption {
                     provider_id: "opencode".to_string(),
                     provider_label: "OpenCode Go".to_string(),
@@ -2575,7 +2762,9 @@ mod tests {
 
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::UnauthorizeProviderPickerSubmit)
+            KeyIntent::Action(AppAction::Picker(
+                PickerAction::UnauthorizeProviderPickerSubmit
+            ))
         ));
     }
 
@@ -2584,6 +2773,7 @@ mod tests {
         let mut app = app();
         app.modal = Some(ModalKind::Picker(
             crate::tui::event::PickerModal::UnauthorizeProviderPicker {
+                offset: Default::default(),
                 providers: Vec::new(),
                 query: String::new(),
                 cursor: 0,
@@ -2595,10 +2785,15 @@ mod tests {
         let typed = map_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE), &app);
         assert!(matches!(
             typed,
-            KeyIntent::Action(AppAction::UnauthorizeProviderPickerInputChar('q'))
+            KeyIntent::Action(AppAction::Picker(
+                PickerAction::UnauthorizeProviderPickerInputChar('q')
+            ))
         ));
         let esc = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
-        assert!(matches!(esc, KeyIntent::Action(AppAction::CloseModal)));
+        assert!(matches!(
+            esc,
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        ));
     }
 
     #[test]
@@ -2616,7 +2811,7 @@ mod tests {
             let intent = map_key(KeyEvent::new(code, KeyModifiers::NONE), &app);
             assert!(matches!(
                 intent,
-                KeyIntent::Action(AppAction::UnauthorizeConfirmSubmit)
+                KeyIntent::Action(AppAction::Picker(PickerAction::UnauthorizeConfirmSubmit))
             ));
         }
         for code in [
@@ -2626,7 +2821,10 @@ mod tests {
             KeyCode::Char('q'),
         ] {
             let intent = map_key(KeyEvent::new(code, KeyModifiers::NONE), &app);
-            assert!(matches!(intent, KeyIntent::Action(AppAction::CloseModal)));
+            assert!(matches!(
+                intent,
+                KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+            ));
         }
     }
 
@@ -2636,6 +2834,7 @@ mod tests {
         let manager = |filter: &str, searching: bool| {
             Some(ModalKind::Manager(
                 crate::tui::event::ManagerModal::ProviderManager {
+                    offset: Default::default(),
                     rows: vec![ProviderManagerRow {
                         connection_id: "qwencloud".to_string(),
                         display_name: "Qwen Cloud API".to_string(),
@@ -2662,39 +2861,39 @@ mod tests {
         app.modal = manager("", false);
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::ProviderManager(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ProviderManager(
                 crate::tui::event::ProviderManagerAction::Remove
-            ))
+            )))
         ));
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::ProviderManager(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ProviderManager(
                 crate::tui::event::ProviderManagerAction::BeginSearch
-            ))
+            )))
         ));
 
         // Searching: the same `d` now types into the filter; Esc leaves search.
         app.modal = manager("", true);
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::ProviderManager(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ProviderManager(
                 crate::tui::event::ProviderManagerAction::SearchChar('d')
-            ))
+            )))
         ));
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::ProviderManager(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ProviderManager(
                 crate::tui::event::ProviderManagerAction::SearchExit
-            ))
+            )))
         ));
 
         // Filter applied but not typing: Esc clears it before closing.
         app.modal = manager("qwen", false);
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::ProviderManager(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ProviderManager(
                 crate::tui::event::ProviderManagerAction::ClearFilter
-            ))
+            )))
         ));
     }
 
@@ -2724,39 +2923,39 @@ mod tests {
         app.modal = manager("", false);
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::PermissionsManager(
+            KeyIntent::Action(AppAction::Picker(PickerAction::PermissionsManager(
                 crate::tui::event::PermissionsManagerAction::Delete
-            ))
+            )))
         ));
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::PermissionsManager(
+            KeyIntent::Action(AppAction::Picker(PickerAction::PermissionsManager(
                 crate::tui::event::PermissionsManagerAction::BeginSearch
-            ))
+            )))
         ));
 
         // Searching: the same `d` now types into the filter; Esc leaves search.
         app.modal = manager("", true);
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::PermissionsManager(
+            KeyIntent::Action(AppAction::Picker(PickerAction::PermissionsManager(
                 crate::tui::event::PermissionsManagerAction::SearchChar('d')
-            ))
+            )))
         ));
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::PermissionsManager(
+            KeyIntent::Action(AppAction::Picker(PickerAction::PermissionsManager(
                 crate::tui::event::PermissionsManagerAction::SearchExit
-            ))
+            )))
         ));
 
         // Filter applied but not typing: Esc clears it before closing.
         app.modal = manager("make", false);
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::PermissionsManager(
+            KeyIntent::Action(AppAction::Picker(PickerAction::PermissionsManager(
                 crate::tui::event::PermissionsManagerAction::ClearFilter
-            ))
+            )))
         ));
     }
 
@@ -2777,27 +2976,27 @@ mod tests {
 
         assert!(matches!(
             typed,
-            KeyIntent::Action(AppAction::LocalModelWizard(
+            KeyIntent::Action(AppAction::Picker(PickerAction::LocalModelWizard(
                 crate::tui::event::LocalModelWizardAction::InputChar('q')
-            ))
+            )))
         ));
         assert!(matches!(
             tab,
-            KeyIntent::Action(AppAction::LocalModelWizard(
+            KeyIntent::Action(AppAction::Picker(PickerAction::LocalModelWizard(
                 crate::tui::event::LocalModelWizardAction::MoveField(1)
-            ))
+            )))
         ));
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::LocalModelWizard(
+            KeyIntent::Action(AppAction::Picker(PickerAction::LocalModelWizard(
                 crate::tui::event::LocalModelWizardAction::Submit
-            ))
+            )))
         ));
         assert!(matches!(
             space,
-            KeyIntent::Action(AppAction::LocalModelWizard(
+            KeyIntent::Action(AppAction::Picker(PickerAction::LocalModelWizard(
                 crate::tui::event::LocalModelWizardAction::Toggle
-            ))
+            )))
         ));
     }
 
@@ -2810,7 +3009,7 @@ mod tests {
 
         assert!(matches!(
             tab,
-            KeyIntent::Action(AppAction::CompleteInputTo(replacement))
+            KeyIntent::Action(AppAction::Input(InputAction::CompleteInputTo(replacement)))
                 if replacement == "/authorize opencode"
         ));
     }
@@ -2818,7 +3017,7 @@ mod tests {
     #[test]
     fn tab_accepts_model_completion_with_id() {
         let mut app = input_app_with_text("/model ");
-        app.cached_model_choices = vec![ModelOption {
+        app.choices.cached_model_choices = vec![ModelOption {
             provider_id: "opencode".to_string(),
             connection_id: "opencode".to_string(),
             provider_label: "OpenCode Go".to_string(),
@@ -2838,13 +3037,13 @@ mod tests {
             catalog_drift: Vec::new(),
             unverified: false,
         }];
-        app.reduce(AppAction::InputChar('q'));
+        app.reduce(AppAction::Input(InputAction::InputChar('q')));
 
         let tab = map_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &app);
 
         assert!(matches!(
             tab,
-            KeyIntent::Action(AppAction::CompleteInputTo(replacement))
+            KeyIntent::Action(AppAction::Input(InputAction::CompleteInputTo(replacement)))
                 if replacement == "/model opencode:qwen3.7-max"
         ));
     }
@@ -2876,7 +3075,7 @@ mod tests {
 
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::CompleteInputRange { start: actual_start, end: actual_end, replacement })
+            KeyIntent::Action(AppAction::Input(InputAction::CompleteInputRange { start: actual_start, end: actual_end, replacement }))
                 if actual_start == start && actual_end == end && replacement == "@src/main.rs"
         ));
     }
@@ -2899,7 +3098,10 @@ mod tests {
 
         let intent = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
 
-        assert!(matches!(intent, KeyIntent::Action(AppAction::ClearInput)));
+        assert!(matches!(
+            intent,
+            KeyIntent::Action(AppAction::Input(InputAction::ClearInput))
+        ));
     }
 
     #[test]
@@ -2909,18 +3111,23 @@ mod tests {
 
         let intent = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
 
-        assert!(matches!(intent, KeyIntent::Action(AppAction::ClearInput)));
+        assert!(matches!(
+            intent,
+            KeyIntent::Action(AppAction::Input(InputAction::ClearInput))
+        ));
     }
 
     #[test]
     fn esc_requests_steer_while_agent_runs_with_queued_message() {
         let mut app = input_app_with_text("queued correction");
-        app.reduce(AppAction::QueueNextInput {
-            id: 1,
-            text: "queued correction".to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: crate::agent::AgentMode::Coding,
-        });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::QueueNextInput {
+                id: 1,
+                text: "queued correction".to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: crate::agent::AgentMode::Coding,
+            },
+        )));
         app.task_state = crate::tui::event::TaskState::Running;
 
         let intent = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
@@ -2947,7 +3154,7 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Transcript))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Transcript)))
         ));
     }
 
@@ -2987,7 +3194,7 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Input))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Input)))
         ));
     }
 
@@ -3002,7 +3209,7 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Input))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Input)))
         ));
     }
 
@@ -3016,7 +3223,7 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Input))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Input)))
         ));
     }
 
@@ -3031,7 +3238,7 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Input))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Input)))
         ));
     }
 
@@ -3045,7 +3252,7 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::SetFocus(Focus::Input))
+            KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Input)))
         ));
     }
 
@@ -3076,12 +3283,18 @@ mod tests {
         };
         let left = map_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), &app);
         assert!(
-            matches!(left, KeyIntent::Action(AppAction::MoveTodoPhase(-1))),
+            matches!(
+                left,
+                KeyIntent::Action(AppAction::Scroll(ScrollAction::MoveTodoPhase(-1)))
+            ),
             "{left:?}"
         );
         let right = map_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), &app);
         assert!(
-            matches!(right, KeyIntent::Action(AppAction::MoveTodoPhase(1))),
+            matches!(
+                right,
+                KeyIntent::Action(AppAction::Scroll(ScrollAction::MoveTodoPhase(1)))
+            ),
             "{right:?}"
         );
     }
@@ -3091,6 +3304,7 @@ mod tests {
         let mut app = app();
         app.modal = Some(ModalKind::Detail(
             crate::tui::event::DetailModal::QuestionPrompt {
+                reveal_cursor: false,
                 request_id: 1,
                 prompt: "pick".to_string(),
                 header: None,
@@ -3110,7 +3324,7 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::QuestionCancel)
+            KeyIntent::Action(AppAction::Modal(ModalAction::QuestionCancel))
         ));
     }
 
@@ -3119,12 +3333,15 @@ mod tests {
         let app = input_app_with_text("a multiline\ndraft message\nspanning a few\nrows");
 
         let up = map_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE), &app);
-        assert!(matches!(up, KeyIntent::Action(AppAction::ComposerPage(-1))));
+        assert!(matches!(
+            up,
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ComposerPage(-1)))
+        ));
 
         let down = map_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::ComposerPage(1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ComposerPage(1)))
         ));
     }
 
@@ -3135,13 +3352,13 @@ mod tests {
         let up = map_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::SHIFT), &app);
         assert!(matches!(
             up,
-            KeyIntent::Action(AppAction::ExtendComposerByPage(-1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ExtendComposerByPage(-1)))
         ));
 
         let down = map_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::SHIFT), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::ExtendComposerByPage(1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ExtendComposerByPage(1)))
         ));
     }
 
@@ -3153,13 +3370,16 @@ mod tests {
         let home = map_key(KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL), &app);
         assert!(matches!(
             home,
-            KeyIntent::Action(AppAction::SetComposerScroll(0))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::SetComposerScroll(0)))
         ));
 
         // Ctrl+End is now a global jump-to-latest for the transcript, so it
         // fires even from the composer (where plain End edits the draft).
         let end = map_key(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL), &app);
-        assert!(matches!(end, KeyIntent::Action(AppAction::ScrollBottom)));
+        assert!(matches!(
+            end,
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollBottom))
+        ));
     }
 
     #[test]
@@ -3169,7 +3389,10 @@ mod tests {
             app.focus = focus;
             let end = map_key(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL), &app);
             assert!(
-                matches!(end, KeyIntent::Action(AppAction::ScrollBottom)),
+                matches!(
+                    end,
+                    KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollBottom))
+                ),
                 "Ctrl+End should jump the transcript to latest from {focus:?}"
             );
         }
@@ -3184,37 +3407,40 @@ mod tests {
         // Transcript scroll via scroll_action(-8).
         assert!(matches!(
             up,
-            KeyIntent::Action(AppAction::ScrollCurrent(-8))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollCurrent(-8)))
         ));
 
         let down = map_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::ScrollCurrent(8))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollCurrent(8)))
         ));
     }
 
     #[test]
     fn context_modal_keys_route_to_tree_navigation() {
         let mut app = app();
-        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-            Box::new(context_report()),
+        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+            context_report(),
         )));
         app.focus = Focus::Modal;
 
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
-        assert!(matches!(down, KeyIntent::Action(AppAction::ContextMove(1))));
+        assert!(matches!(
+            down,
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(1)))
+        ));
 
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::ContextToggleSelected)
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextToggleSelected))
         ));
 
         let right = map_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), &app);
         assert!(matches!(
             right,
-            KeyIntent::Action(AppAction::ContextExpandSelected)
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextExpandSelected))
         ));
     }
 
@@ -3232,25 +3458,28 @@ mod tests {
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::EpisodesMove(1))
+            KeyIntent::Action(AppAction::Modal(ModalAction::EpisodesMove(1)))
         ));
 
         let page_down = map_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &app);
         assert!(matches!(
             page_down,
-            KeyIntent::Action(AppAction::ScrollModal(8))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8)))
         ));
 
         let close = map_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE), &app);
-        assert!(matches!(close, KeyIntent::Action(AppAction::CloseModal)));
+        assert!(matches!(
+            close,
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        ));
 
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::EpisodesMove(1))
+            KeyIntent::Action(AppAction::Modal(ModalAction::EpisodesMove(1)))
         ));
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::EpisodesMove(-1))
+            KeyIntent::Action(AppAction::Modal(ModalAction::EpisodesMove(-1)))
         ));
     }
 
@@ -3258,59 +3487,65 @@ mod tests {
     fn provider_detail_uses_arrow_keys_for_scrolling() {
         assert!(matches!(
             map_provider_detail_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
-            KeyIntent::Action(AppAction::ScrollModal(-1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-1)))
         ));
         assert!(matches!(
             map_provider_detail_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
-            KeyIntent::Action(AppAction::ScrollModal(1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(1)))
         ));
         assert!(matches!(
             map_provider_detail_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)),
-            KeyIntent::Action(AppAction::ScrollModal(1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(1)))
         ));
         assert!(matches!(
             map_provider_detail_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE)),
-            KeyIntent::Action(AppAction::ScrollModal(-1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-1)))
         ));
     }
 
     #[test]
     fn context_wire_keys_route_to_modal_scrolling() {
         let mut app = app();
-        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-            Box::new(context_report()),
+        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+            context_report(),
         )));
         app.focus = Focus::Modal;
-        app.context_state.view_mode = ContextViewMode::Wire;
+        app.inspector_mut().unwrap().state.view_mode = ContextViewMode::Wire;
 
         let up = map_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &app);
-        assert!(matches!(up, KeyIntent::Action(AppAction::ContextMove(-1))));
+        assert!(matches!(
+            up,
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(-1)))
+        ));
 
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
-        assert!(matches!(down, KeyIntent::Action(AppAction::ContextMove(1))));
+        assert!(matches!(
+            down,
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(1)))
+        ));
 
         let page_down = map_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &app);
         assert!(matches!(
             page_down,
-            KeyIntent::Action(AppAction::ScrollModal(8))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8)))
         ));
 
         let home = map_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), &app);
         assert!(matches!(
             home,
-            KeyIntent::Action(AppAction::ContextMove(i16::MIN))
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(i16::MIN)))
         ));
 
         let end = map_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &app);
         assert!(matches!(
             end,
-            KeyIntent::Action(AppAction::ContextMove(i16::MAX))
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(i16::MAX)))
         ));
 
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::ContextToggleSelected)
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextToggleSelected))
         ));
 
         let pin = map_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE), &app);
@@ -3320,25 +3555,28 @@ mod tests {
     #[test]
     fn context_turns_keys_route_like_wire() {
         let mut app = app();
-        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-            Box::new(context_report()),
+        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+            context_report(),
         )));
         app.focus = Focus::Modal;
-        app.context_state.view_mode = ContextViewMode::Turns;
+        app.inspector_mut().unwrap().state.view_mode = ContextViewMode::Turns;
 
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
-        assert!(matches!(down, KeyIntent::Action(AppAction::ContextMove(1))));
+        assert!(matches!(
+            down,
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(1)))
+        ));
 
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::ContextToggleSelected)
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextToggleSelected))
         ));
 
         let cycle = map_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &app);
         assert!(matches!(
             cycle,
-            KeyIntent::Action(AppAction::ContextToggleView)
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextToggleView))
         ));
 
         let legacy = map_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE), &app);
@@ -3365,39 +3603,39 @@ mod tests {
         let up = map_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &app);
         assert!(matches!(
             up,
-            KeyIntent::Action(AppAction::Modal(crate::tui::event::ModalAction::Sandbox(
-                crate::tui::event::SandboxAction::Move(-1)
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::Sandbox(crate::tui::event::SandboxAction::Move(-1))
             )))
         ));
 
         let page_down = map_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &app);
         assert!(matches!(
             page_down,
-            KeyIntent::Action(AppAction::Modal(crate::tui::event::ModalAction::Sandbox(
-                crate::tui::event::SandboxAction::Move(8)
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::Sandbox(crate::tui::event::SandboxAction::Move(8))
             )))
         ));
 
         let home = map_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), &app);
         assert!(matches!(
             home,
-            KeyIntent::Action(AppAction::Modal(crate::tui::event::ModalAction::Sandbox(
-                crate::tui::event::SandboxAction::Move(i16::MIN)
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::Sandbox(crate::tui::event::SandboxAction::Move(i16::MIN))
             )))
         ));
 
         let end = map_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &app);
         assert!(matches!(
             end,
-            KeyIntent::Action(AppAction::Modal(crate::tui::event::ModalAction::Sandbox(
-                crate::tui::event::SandboxAction::Move(i16::MAX)
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::Sandbox(crate::tui::event::SandboxAction::Move(i16::MAX))
             )))
         ));
 
         let ctrl_end = map_key(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL), &app);
         assert!(matches!(
             ctrl_end,
-            KeyIntent::Action(AppAction::ScrollBottom)
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollBottom))
         ));
     }
 
@@ -3415,61 +3653,54 @@ mod tests {
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::McpServers(
-                    crate::tui::event::McpServersAction::Move(1)
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::McpServers(crate::tui::event::McpServersAction::Move(1))
+            )))
         ));
 
         let page_down = map_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &app);
         assert!(matches!(
             page_down,
-            KeyIntent::Action(AppAction::ScrollModal(8))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8)))
         ));
 
         let space = map_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE), &app);
         assert!(matches!(
             space,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::McpServers(
-                    crate::tui::event::McpServersAction::Toggle
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::McpServers(crate::tui::event::McpServersAction::Toggle)
+            )))
         ));
 
         let reload = map_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE), &app);
         assert!(matches!(
             reload,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::McpServers(
-                    crate::tui::event::McpServersAction::Reload
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::McpServers(crate::tui::event::McpServersAction::Reload)
+            )))
         ));
 
         let authorize = map_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE), &app);
         assert!(matches!(
             authorize,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::McpServers(
-                    crate::tui::event::McpServersAction::Authorize
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::McpServers(crate::tui::event::McpServersAction::Authorize)
+            )))
         ));
 
         let home = map_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), &app);
         assert!(matches!(
             home,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::McpServers(
-                    crate::tui::event::McpServersAction::Move(i16::MIN)
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::McpServers(crate::tui::event::McpServersAction::Move(i16::MIN))
+            )))
         ));
 
         let esc = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
-        assert!(matches!(esc, KeyIntent::Action(AppAction::CloseModal)));
+        assert!(matches!(
+            esc,
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        ));
     }
 
     #[test]
@@ -3486,35 +3717,38 @@ mod tests {
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::SettingsMove(1))
+            KeyIntent::Action(AppAction::Modal(ModalAction::SettingsMove(1)))
         ));
 
         let left = map_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), &app);
         assert!(matches!(
             left,
-            KeyIntent::Action(AppAction::SettingsCycle(-1))
+            KeyIntent::Action(AppAction::Effect(EffectAction::SettingsCycle(-1)))
         ));
 
         let right = map_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), &app);
         assert!(matches!(
             right,
-            KeyIntent::Action(AppAction::SettingsCycle(1))
+            KeyIntent::Action(AppAction::Effect(EffectAction::SettingsCycle(1)))
         ));
 
         let space = map_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE), &app);
         assert!(matches!(
             space,
-            KeyIntent::Action(AppAction::SettingsActivate)
+            KeyIntent::Action(AppAction::Effect(EffectAction::SettingsActivate))
         ));
 
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::SettingsActivate)
+            KeyIntent::Action(AppAction::Effect(EffectAction::SettingsActivate))
         ));
 
         let esc = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
-        assert!(matches!(esc, KeyIntent::Action(AppAction::CloseModal)));
+        assert!(matches!(
+            esc,
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        ));
     }
 
     #[test]
@@ -3530,20 +3764,20 @@ mod tests {
 
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::OnboardingMove(1))
+            KeyIntent::Action(AppAction::Modal(ModalAction::OnboardingMove(1)))
         ));
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::OnboardingSubmit)
+            KeyIntent::Action(AppAction::Modal(ModalAction::OnboardingSubmit))
         ));
         assert!(matches!(
             map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::CloseModal)
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
         ));
         let skip = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
         assert!(matches!(
             map_key(skip, &app),
-            KeyIntent::Action(AppAction::OnboardingSkip)
+            KeyIntent::Action(AppAction::Effect(EffectAction::OnboardingSkip))
         ));
 
         app.modal = Some(ModalKind::Wizard(
@@ -3569,36 +3803,39 @@ mod tests {
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::SkillManagerMove(1))
+            KeyIntent::Action(AppAction::Picker(PickerAction::SkillManagerMove(1)))
         ));
 
         // PageDown scrolls the detail pane, not the list selection.
         let page_down = map_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &app);
         assert!(matches!(
             page_down,
-            KeyIntent::Action(AppAction::ScrollModal(8))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8)))
         ));
 
         let space = map_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE), &app);
         assert!(matches!(
             space,
-            KeyIntent::Action(AppAction::SkillManagerToggleDisabled)
+            KeyIntent::Action(AppAction::Effect(EffectAction::SkillManagerToggleDisabled))
         ));
 
         let load = map_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), &app);
         assert!(matches!(
             load,
-            KeyIntent::Action(AppAction::SkillManagerToggleLoaded)
+            KeyIntent::Action(AppAction::Effect(EffectAction::SkillManagerToggleLoaded))
         ));
 
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::SkillManagerToggleLoaded)
+            KeyIntent::Action(AppAction::Effect(EffectAction::SkillManagerToggleLoaded))
         ));
 
         let esc = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
-        assert!(matches!(esc, KeyIntent::Action(AppAction::CloseModal)));
+        assert!(matches!(
+            esc,
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        ));
     }
 
     #[test]
@@ -3609,37 +3846,37 @@ mod tests {
         let up = map_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &app);
         assert!(matches!(
             up,
-            KeyIntent::Action(AppAction::ScrollSidebar(-1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollSidebar(-1)))
         ));
 
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::ScrollSidebar(1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollSidebar(1)))
         ));
 
         let page_up = map_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE), &app);
         assert!(matches!(
             page_up,
-            KeyIntent::Action(AppAction::ScrollSidebar(-8))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollSidebar(-8)))
         ));
 
         let page_down = map_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), &app);
         assert!(matches!(
             page_down,
-            KeyIntent::Action(AppAction::ScrollSidebar(8))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollSidebar(8)))
         ));
 
         let home = map_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), &app);
         assert!(matches!(
             home,
-            KeyIntent::Action(AppAction::SetSidebarScroll(0))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::SetSidebarScroll(0)))
         ));
 
         let end = map_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &app);
         assert!(matches!(
             end,
-            KeyIntent::Action(AppAction::SetSidebarScroll(u16::MAX))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::SetSidebarScroll(u16::MAX)))
         ));
     }
 
@@ -3666,7 +3903,10 @@ mod tests {
             &state,
         );
         assert!(
-            matches!(lower, KeyIntent::Action(AppAction::CloseModal)),
+            matches!(
+                lower,
+                KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+            ),
             "expected `q` to close the modal, got {lower:?}",
         );
 
@@ -3675,7 +3915,10 @@ mod tests {
             &state,
         );
         assert!(
-            matches!(upper, KeyIntent::Action(AppAction::CloseModal)),
+            matches!(
+                upper,
+                KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+            ),
             "expected `Q` to close the modal, got {upper:?}",
         );
     }
@@ -3740,8 +3983,8 @@ mod tests {
                 cursor: 0,
             },
         ));
-        assert_q_closes_modal(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-            Box::new(context_report()),
+        assert_q_closes_modal(ModalKind::Detail(crate::tui::event::DetailModal::context(
+            context_report(),
         )));
     }
 
@@ -3757,19 +4000,19 @@ mod tests {
         let intent = |code| map_key(KeyEvent::new(code, KeyModifiers::NONE), &state);
         assert!(matches!(
             intent(KeyCode::Down),
-            KeyIntent::Action(AppAction::PeerListMove(1))
+            KeyIntent::Action(AppAction::Modal(ModalAction::PeerListMove(1)))
         ));
         assert!(matches!(
             intent(KeyCode::Up),
-            KeyIntent::Action(AppAction::PeerListMove(-1))
+            KeyIntent::Action(AppAction::Modal(ModalAction::PeerListMove(-1)))
         ));
         assert!(matches!(
             intent(KeyCode::PageDown),
-            KeyIntent::Action(AppAction::PeerListMove(8))
+            KeyIntent::Action(AppAction::Modal(ModalAction::PeerListMove(8)))
         ));
         assert!(matches!(
             intent(KeyCode::PageUp),
-            KeyIntent::Action(AppAction::PeerListMove(-8))
+            KeyIntent::Action(AppAction::Modal(ModalAction::PeerListMove(-8)))
         ));
     }
 
@@ -3790,10 +4033,10 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::PromptDecision {
+            KeyIntent::Action(AppAction::Modal(ModalAction::PromptDecision {
                 family: PromptFamily::Permission,
                 decision: PromptDecision::Deny,
-            })
+            }))
         ));
     }
 
@@ -3804,6 +4047,7 @@ mod tests {
         let mut app = app();
         app.modal = Some(ModalKind::Detail(
             crate::tui::event::DetailModal::QuestionPrompt {
+                reveal_cursor: false,
                 request_id: 1,
                 prompt: "pick".to_string(),
                 header: None,
@@ -3823,7 +4067,7 @@ mod tests {
 
         assert!(matches!(
             intent,
-            KeyIntent::Action(AppAction::QuestionCancel)
+            KeyIntent::Action(AppAction::Modal(ModalAction::QuestionCancel))
         ));
     }
 
@@ -3833,13 +4077,16 @@ mod tests {
         // modifier. The fallthrough arm matches both cases so the binding
         // works the same regardless of which key the terminal surfaces.
         let mut app = app();
-        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-            Box::new(context_report()),
+        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+            context_report(),
         )));
 
         let intent = map_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT), &app);
 
-        assert!(matches!(intent, KeyIntent::Action(AppAction::CloseModal)));
+        assert!(matches!(
+            intent,
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        ));
     }
 
     #[test]
@@ -3863,7 +4110,7 @@ mod tests {
         api_state.modal = Some(ModalKind::Detail(
             crate::tui::event::DetailModal::ApiKeyPrompt {
                 provider_id: "opencode".to_string(),
-                initial_form: None,
+                form: Default::default(),
             },
         ));
         let api = map_key(
@@ -3872,12 +4119,13 @@ mod tests {
         );
         assert!(matches!(
             api,
-            KeyIntent::Action(AppAction::ApiKeyInputChar('q'))
+            KeyIntent::Action(AppAction::Picker(PickerAction::ApiKeyInputChar('q')))
         ));
 
         let mut model_state = app();
         model_state.modal = Some(ModalKind::Picker(
             crate::tui::event::PickerModal::ModelPicker {
+                state: Default::default(),
                 entries: Vec::new(),
             },
         ));
@@ -3887,9 +4135,9 @@ mod tests {
         );
         assert!(matches!(
             model,
-            KeyIntent::Action(AppAction::ModelPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(
                 crate::tui::event::ModelPickerAction::InputChar('q')
-            ))
+            )))
         ));
 
         let mut plan_state = app();
@@ -3906,9 +4154,9 @@ mod tests {
         );
         assert!(matches!(
             plan,
-            KeyIntent::Action(AppAction::PlanPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::PlanPicker(
                 crate::tui::event::PlanPickerAction::InputChar('q')
-            ))
+            )))
         ));
     }
 
@@ -3927,9 +4175,9 @@ mod tests {
             let intent = map_key(KeyEvent::new(code, KeyModifiers::NONE), &app);
             assert!(matches!(
                 intent,
-                KeyIntent::Action(AppAction::AgentComposer(
+                KeyIntent::Action(AppAction::Picker(PickerAction::AgentComposer(
                     crate::tui::event::AgentComposerAction::OpenModelPicker
-                ))
+                )))
             ));
         }
 
@@ -3939,9 +4187,9 @@ mod tests {
         let tab = map_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &app);
         assert!(matches!(
             tab,
-            KeyIntent::Action(AppAction::AgentComposer(
+            KeyIntent::Action(AppAction::Picker(PickerAction::AgentComposer(
                 crate::tui::event::AgentComposerAction::NextPage
-            ))
+            )))
         ));
     }
 
@@ -3950,30 +4198,31 @@ mod tests {
         let mut app = app();
         app.modal = Some(ModalKind::Picker(
             crate::tui::event::PickerModal::ModelPicker {
+                state: Default::default(),
                 entries: Vec::new(),
             },
         ));
 
         // Default (Model) pane: bare letters type into the filter so common
         // search input keeps working.
-        app.model_picker.active_pane = ModelPickerPane::Model;
+        app.picker_state_mut().unwrap().active_pane = ModelPickerPane::Model;
         for ch in ['c', 'f', 's', 'z'] {
             let intent = map_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE), &app);
             assert!(matches!(
                 intent,
-                KeyIntent::Action(AppAction::ModelPicker(crate::tui::event::ModelPickerAction::InputChar(input))) if input == ch
+                KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(crate::tui::event::ModelPickerAction::InputChar(input)))) if input == ch
             ));
         }
 
         // Reasoning pane: bare letters assign the selected model (plus the
         // reasoning row under the cursor) to that shortcut.
-        app.model_picker.active_pane = ModelPickerPane::Reasoning;
+        app.picker_state_mut().unwrap().active_pane = ModelPickerPane::Reasoning;
         for ch in ['c', 'f', 's', 'z'] {
             let key = crate::model_role::ModelShortcutKey::new(ch).unwrap();
             let intent = map_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE), &app);
             assert!(matches!(
                 intent,
-                KeyIntent::Action(AppAction::ModelPicker(crate::tui::event::ModelPickerAction::AssignShortcut(assigned))) if assigned == key
+                KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(crate::tui::event::ModelPickerAction::AssignShortcut(assigned)))) if assigned == key
             ));
         }
 
@@ -3981,18 +4230,18 @@ mod tests {
         let other = map_key(KeyEvent::new(KeyCode::Char('-'), KeyModifiers::NONE), &app);
         assert!(matches!(
             other,
-            KeyIntent::Action(AppAction::ModelPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(
                 crate::tui::event::ModelPickerAction::InputChar('-')
-            ))
+            )))
         ));
 
         // Alt is not a shortcut modifier: Alt+c is plain filter input everywhere.
         let alt_c = map_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::ALT), &app);
         assert!(matches!(
             alt_c,
-            KeyIntent::Action(AppAction::ModelPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(
                 crate::tui::event::ModelPickerAction::InputChar('c')
-            ))
+            )))
         ));
     }
 
@@ -4001,7 +4250,7 @@ mod tests {
         let mut app = app();
         // Endpoint-form providers are catalog connections now; the form flag
         // rides on the provider choices seeded by `/authorize`.
-        app.provider_choices = vec![crate::tui::pickers::ProviderOption {
+        app.choices.provider_choices = vec![crate::tui::pickers::ProviderOption {
             provider_id: "local-endpoint".to_string(),
             provider_label: "Local Endpoint".to_string(),
             authorized: false,
@@ -4011,30 +4260,30 @@ mod tests {
         app.modal = Some(ModalKind::Detail(
             crate::tui::event::DetailModal::ApiKeyPrompt {
                 provider_id: "local-endpoint".to_string(),
-                initial_form: None,
+                form: Default::default(),
             },
         ));
 
         let tab = map_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &app);
         assert!(matches!(
             tab,
-            KeyIntent::Action(AppAction::ApiKeyInputMoveField(1))
+            KeyIntent::Action(AppAction::Picker(PickerAction::ApiKeyInputMoveField(1)))
         ));
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::ApiKeyInputMoveField(1))
+            KeyIntent::Action(AppAction::Picker(PickerAction::ApiKeyInputMoveField(1)))
         ));
 
         let back_tab = map_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT), &app);
         assert!(matches!(
             back_tab,
-            KeyIntent::Action(AppAction::ApiKeyInputMoveField(-1))
+            KeyIntent::Action(AppAction::Picker(PickerAction::ApiKeyInputMoveField(-1)))
         ));
         let up = map_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &app);
         assert!(matches!(
             up,
-            KeyIntent::Action(AppAction::ApiKeyInputMoveField(-1))
+            KeyIntent::Action(AppAction::Picker(PickerAction::ApiKeyInputMoveField(-1)))
         ));
     }
 
@@ -4047,8 +4296,8 @@ mod tests {
         // bottom match before the modal checks does not silently let
         // Ctrl+q quit out of an open dialog.
         let mut app = app();
-        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-            Box::new(context_report()),
+        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+            context_report(),
         )));
 
         let intent = map_key(
@@ -4056,7 +4305,10 @@ mod tests {
             &app,
         );
 
-        assert!(matches!(intent, KeyIntent::Action(AppAction::CloseModal)));
+        assert!(matches!(
+            intent,
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        ));
     }
 
     #[test]
@@ -4064,66 +4316,67 @@ mod tests {
         let mut app = app();
         app.modal = Some(ModalKind::Picker(
             crate::tui::event::PickerModal::ModelPicker {
+                state: Default::default(),
                 entries: Vec::new(),
             },
         ));
 
         // On the default Model pane, Left/Right move between panes.
-        app.model_picker.active_pane = ModelPickerPane::Model;
+        app.picker_state_mut().unwrap().active_pane = ModelPickerPane::Model;
         let left = map_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), &app);
         let right = map_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), &app);
         assert!(matches!(
             left,
-            KeyIntent::Action(AppAction::ModelPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(
                 crate::tui::event::ModelPickerAction::MovePane(-1)
-            ))
+            )))
         ));
         assert!(matches!(
             right,
-            KeyIntent::Action(AppAction::ModelPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(
                 crate::tui::event::ModelPickerAction::MovePane(1)
-            ))
+            )))
         ));
 
         // On the Reasoning pane, Left/Right also move panes (not cycle reasoning choices);
         // Up/Down handle variant cycling within the pane.
-        app.model_picker.active_pane = ModelPickerPane::Reasoning;
+        app.picker_state_mut().unwrap().active_pane = ModelPickerPane::Reasoning;
         let left = map_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), &app);
         let right = map_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), &app);
         assert!(matches!(
             left,
-            KeyIntent::Action(AppAction::ModelPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(
                 crate::tui::event::ModelPickerAction::MovePane(-1)
-            ))
+            )))
         ));
         assert!(matches!(
             right,
-            KeyIntent::Action(AppAction::ModelPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(
                 crate::tui::event::ModelPickerAction::MovePane(1)
-            ))
+            )))
         ));
         let up = map_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &app);
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             up,
-            KeyIntent::Action(AppAction::ModelPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(
                 crate::tui::event::ModelPickerAction::Move(-1)
-            ))
+            )))
         ));
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::ModelPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(
                 crate::tui::event::ModelPickerAction::Move(1)
-            ))
+            )))
         ));
 
         // Tab still advances panes from the Reasoning pane (wraps to Provider).
         let tab = map_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), &app);
         assert!(matches!(
             tab,
-            KeyIntent::Action(AppAction::ModelPicker(
+            KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(
                 crate::tui::event::ModelPickerAction::MovePane(1)
-            ))
+            )))
         ));
     }
 
@@ -4141,70 +4394,67 @@ mod tests {
         let up = map_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &app);
         assert!(matches!(
             up,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::ModePicker(
-                    crate::tui::event::ModePickerAction::Move(-1)
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::ModePicker(crate::tui::event::ModePickerAction::Move(-1))
+            )))
         ));
 
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::ModePicker(
-                    crate::tui::event::ModePickerAction::Move(1)
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::ModePicker(crate::tui::event::ModePickerAction::Move(1))
+            )))
         ));
 
         let right = map_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), &app);
         assert!(matches!(
             right,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::ModePicker(
-                    crate::tui::event::ModePickerAction::Cycle(1)
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::ModePicker(crate::tui::event::ModePickerAction::Cycle(1))
+            )))
         ));
 
         let left = map_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), &app);
         assert!(matches!(
             left,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::ModePicker(
-                    crate::tui::event::ModePickerAction::Cycle(-1)
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::ModePicker(crate::tui::event::ModePickerAction::Cycle(-1))
+            )))
         ));
 
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);
-        assert!(matches!(enter, KeyIntent::Action(AppAction::CloseModal)));
+        assert!(matches!(
+            enter,
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        ));
 
         let esc = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
-        assert!(matches!(esc, KeyIntent::Action(AppAction::CloseModal)));
+        assert!(matches!(
+            esc,
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        ));
 
         let q = map_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE), &app);
-        assert!(matches!(q, KeyIntent::Action(AppAction::CloseModal)));
+        assert!(matches!(
+            q,
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        ));
 
         let home = map_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), &app);
         assert!(matches!(
             home,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::ModePicker(
-                    crate::tui::event::ModePickerAction::Move(i16::MIN)
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::ModePicker(crate::tui::event::ModePickerAction::Move(i16::MIN))
+            )))
         ));
 
         let end = map_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &app);
         assert!(matches!(
             end,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::ModePicker(
-                    crate::tui::event::ModePickerAction::Move(i16::MAX)
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::ModePicker(crate::tui::event::ModePickerAction::Move(i16::MAX))
+            )))
         ));
     }
 
@@ -4234,51 +4484,41 @@ mod tests {
         let up = map_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &app);
         assert!(matches!(
             up,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::ThemePicker(
-                    crate::tui::event::ThemePickerAction::Move(-1)
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::ThemePicker(crate::tui::event::ThemePickerAction::Move(-1))
+            )))
         ));
 
         let down = map_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &app);
         assert!(matches!(
             down,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::ThemePicker(
-                    crate::tui::event::ThemePickerAction::Move(1)
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::ThemePicker(crate::tui::event::ThemePickerAction::Move(1))
+            )))
         ));
 
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);
         assert!(matches!(
             enter,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::ThemePicker(
-                    crate::tui::event::ThemePickerAction::Submit
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::ThemePicker(crate::tui::event::ThemePickerAction::Submit)
+            )))
         ));
 
         let esc = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
         assert!(matches!(
             esc,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::ThemePicker(
-                    crate::tui::event::ThemePickerAction::Cancel
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::ThemePicker(crate::tui::event::ThemePickerAction::Cancel)
+            )))
         ));
 
         let q = map_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE), &app);
         assert!(matches!(
             q,
-            KeyIntent::Action(AppAction::Modal(
-                crate::tui::event::ModalAction::ThemePicker(
-                    crate::tui::event::ThemePickerAction::Cancel
-                )
-            ))
+            KeyIntent::Action(AppAction::Modal(ModalAction::Controls(
+                ModalControlAction::ThemePicker(crate::tui::event::ThemePickerAction::Cancel)
+            )))
         ));
     }
 }

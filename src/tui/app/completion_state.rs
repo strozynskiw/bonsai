@@ -78,6 +78,8 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use crate::tui::event::InputAction;
+
     use super::*;
     use crate::tui::event::{AppAction, Focus};
 
@@ -94,8 +96,8 @@ mod tests {
     fn completion_cursor_cycles_and_wraps() {
         let mut app = app();
         app.focus = Focus::Input;
-        app.reduce(AppAction::InputChar('/'));
-        app.reduce(AppAction::InputChar('m'));
+        app.reduce(AppAction::Input(InputAction::InputChar('/')));
+        app.reduce(AppAction::Input(InputAction::InputChar('m')));
         assert!(app.completion.active);
         let total = app.completion.candidates.len();
         assert!(total > 1, "expected several slash-command candidates");
@@ -103,14 +105,14 @@ mod tests {
         // starts from a known top-of-list position.
         assert_eq!(app.completion.cursor, 0);
 
-        app.reduce(AppAction::CompletionMove(-1));
+        app.reduce(AppAction::Input(InputAction::CompletionMove(-1)));
         assert_eq!(
             app.completion.cursor,
             total - 1,
             "moving up from the first entry wraps to the last"
         );
 
-        app.reduce(AppAction::CompletionMove(1));
+        app.reduce(AppAction::Input(InputAction::CompletionMove(1)));
         assert_eq!(app.completion.cursor, 0, "moving down wraps back to first");
     }
 
@@ -118,20 +120,20 @@ mod tests {
     fn completion_page_move_clamps_to_menu_bounds() {
         let mut app = app();
         app.focus = Focus::Input;
-        app.reduce(AppAction::InputChar('/'));
+        app.reduce(AppAction::Input(InputAction::InputChar('/')));
         let total = app.completion.candidates.len();
         assert_eq!(
             total, 30,
             "top-level completion should keep a deep scrollable list, capped at 30"
         );
 
-        app.reduce(AppAction::CompletionMove(5));
+        app.reduce(AppAction::Input(InputAction::CompletionMove(5)));
         assert_eq!(app.completion.cursor, 5, "paging scrolls past the window");
 
-        app.reduce(AppAction::CompletionMove(100));
+        app.reduce(AppAction::Input(InputAction::CompletionMove(100)));
         assert_eq!(app.completion.cursor, total - 1, "over-page clamps to last");
 
-        app.reduce(AppAction::CompletionMove(-100));
+        app.reduce(AppAction::Input(InputAction::CompletionMove(-100)));
         assert_eq!(app.completion.cursor, 0);
     }
 
@@ -139,10 +141,12 @@ mod tests {
     fn completion_accept_dismisses_popover() {
         let mut app = app();
         app.focus = Focus::Input;
-        app.reduce(AppAction::InputChar('/'));
+        app.reduce(AppAction::Input(InputAction::InputChar('/')));
         assert!(app.completion.active);
 
-        app.reduce(AppAction::CompleteInputTo("/copy".to_string()));
+        app.reduce(AppAction::Input(InputAction::CompleteInputTo(
+            "/copy".to_string(),
+        )));
 
         assert_eq!(app.input(), "/copy");
         assert!(!app.completion.active);
@@ -152,10 +156,12 @@ mod tests {
     fn submit_input_clears_completion_state() {
         let mut app = app();
         app.focus = Focus::Input;
-        app.reduce(AppAction::InputChar('/'));
+        app.reduce(AppAction::Input(InputAction::InputChar('/')));
         assert!(app.completion.active);
 
-        app.reduce(AppAction::SubmitInput("/copy".to_string()));
+        app.reduce(AppAction::Input(InputAction::SubmitInput(
+            "/copy".to_string(),
+        )));
 
         assert_eq!(app.input(), "");
         assert!(!app.completion.active);
@@ -166,11 +172,11 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "/he".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
         assert!(app.completion.active);
 
-        app.reduce(AppAction::ClearInput);
+        app.reduce(AppAction::Input(InputAction::ClearInput));
 
         assert_eq!(app.composer.text, "");
         assert_eq!(app.input(), "");
@@ -181,9 +187,9 @@ mod tests {
     fn completion_populates_when_typing_slash_command() {
         let mut app = app();
         app.focus = Focus::Input;
-        app.reduce(AppAction::InputChar('/'));
-        app.reduce(AppAction::InputChar('h'));
-        app.reduce(AppAction::InputChar('e'));
+        app.reduce(AppAction::Input(InputAction::InputChar('/')));
+        app.reduce(AppAction::Input(InputAction::InputChar('h')));
+        app.reduce(AppAction::Input(InputAction::InputChar('e')));
         assert!(app.completion.active, "completion should be active");
         assert!(!app.completion.candidates.is_empty());
     }
@@ -193,7 +199,7 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "/sta".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
 
         assert!(app.completion.active, "completion should be active");
@@ -209,7 +215,7 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "/VISUAL".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
 
         assert!(
@@ -226,14 +232,14 @@ mod tests {
     fn completion_cursor_resets_to_top_after_refine() {
         let mut app = app();
         app.focus = Focus::Input;
-        app.reduce(AppAction::InputChar('/'));
+        app.reduce(AppAction::Input(InputAction::InputChar('/')));
         assert!(app.completion.candidates.len() > 1);
         // Move the selection off the first entry...
         app.completion.cursor = 2;
 
         // ...then refine the query by typing: the highlight snaps back to the
         // first (best) match so Enter accepts the top candidate.
-        app.reduce(AppAction::InputChar('a'));
+        app.reduce(AppAction::Input(InputAction::InputChar('a')));
 
         assert!(app.completion.active);
         assert_eq!(app.completion.cursor, 0);
@@ -244,7 +250,7 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "/help ".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
 
         assert!(!app.completion.active);
@@ -254,8 +260,8 @@ mod tests {
     fn completion_clears_for_non_slash_input() {
         let mut app = app();
         app.focus = Focus::Input;
-        app.reduce(AppAction::InputChar('h'));
-        app.reduce(AppAction::InputChar('i'));
+        app.reduce(AppAction::Input(InputAction::InputChar('h')));
+        app.reduce(AppAction::Input(InputAction::InputChar('i')));
         assert!(
             !app.completion.active,
             "non-slash input should not activate completion"

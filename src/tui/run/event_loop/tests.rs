@@ -12,6 +12,11 @@ use crate::tool::{Tool, ToolOutput, ToolRegistry};
 use crate::tui::app::{
     DeferredCommand, DeferredCommandPayload, ModelPickerPane, QueuedInput, ToolActivity, ToolStatus,
 };
+use crate::tui::event::{CommandEvent, PeerEvent, RunEvent};
+use crate::tui::event::{
+    CoreAction, EffectAction, InputAction, ModalAction, ModalControlAction, PickerAction,
+    ScrollAction,
+};
 use async_openai::types::chat::{ChatCompletionRequestMessage, ChatCompletionTool};
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -53,7 +58,7 @@ fn provider_snapshot_tracks_active_authorization_when_another_provider_is_author
         &catalog,
         &mut signature
     ));
-    assert!(app.has_authorized_provider);
+    assert!(app.choices.has_authorized_provider);
     assert!(app.active_provider_needs_authorization());
 
     store
@@ -130,12 +135,14 @@ async fn queued_follow_up_warns_before_starting_after_current_run() {
     let mut app = app();
     app.composer.set_text("queued follow-up".to_string());
     let content = app.composer.content();
-    app.reduce(AppAction::QueueNextInput {
-        id: 1,
-        text: "queued follow-up".to_string(),
-        content,
-        mode: AgentMode::Coding,
-    });
+    app.reduce(AppAction::Input(InputAction::Queue(
+        crate::tui::event::QueueAction::QueueNextInput {
+            id: 1,
+            text: "queued follow-up".to_string(),
+            content,
+            mode: AgentMode::Coding,
+        },
+    )));
     app.task_state = TaskState::Idle;
     let (_map_tx, map_rx) = tokio::sync::watch::channel(None::<String>);
     let mut repo_map = RepoMapInjector::new(map_rx);
@@ -173,7 +180,7 @@ fn budget_warning_safe_default_preserves_submission_and_continue_consumes_it_onc
     let mut app = app();
     app.composer.set_text("keep this prompt".to_string());
     let submission = app.composer.submission();
-    app.reduce(AppAction::OpenModal(ModalKind::Picker(
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::BudgetWarning {
             submission: Box::new(submission.clone()),
             usage: crate::run_budget::SessionBudgetUsage {
@@ -183,13 +190,13 @@ fn budget_warning_safe_default_preserves_submission_and_continue_consumes_it_onc
             },
             cursor: 0,
         },
-    )));
+    ))));
 
     assert_eq!(take_budget_warning_submission(&mut app), None);
     assert_eq!(app.composer.submission(), submission);
     assert!(app.transcript.is_empty());
 
-    app.reduce(AppAction::OpenModal(ModalKind::Picker(
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::BudgetWarning {
             submission: Box::new(submission.clone()),
             usage: crate::run_budget::SessionBudgetUsage {
@@ -199,7 +206,7 @@ fn budget_warning_safe_default_preserves_submission_and_continue_consumes_it_onc
             },
             cursor: 1,
         },
-    )));
+    ))));
     assert_eq!(take_budget_warning_submission(&mut app), Some(submission));
     assert!(take_budget_warning_submission(&mut app).is_none());
 }
@@ -478,32 +485,34 @@ fn provider_command_event() -> RuntimeEvent {
 }
 
 fn provider_command_event_with_generation(generation: Option<u64>) -> RuntimeEvent {
-    RuntimeEvent::CommandFinished(Box::new(CommandOutcomeEvent::Applied {
-        generation,
-        clear_transcript: false,
-        messages: Vec::new(),
-        provider: Some(Box::new(ProviderRunSelection {
-            provider: "codex".to_string(),
-            model: "test-model".to_string(),
-            reasoning: ReasoningSelection::Default,
-        })),
-        context_report: None,
-        quit: false,
-        open_modal: None,
-    }))
+    RuntimeEvent::Command(CommandEvent::Finished(Box::new(
+        CommandOutcomeEvent::Applied {
+            generation,
+            clear_transcript: false,
+            messages: Vec::new(),
+            provider: Some(Box::new(ProviderRunSelection {
+                provider: "codex".to_string(),
+                model: "test-model".to_string(),
+                reasoning: ReasoningSelection::Default,
+            })),
+            context_report: None,
+            quit: false,
+            open_modal: None,
+        },
+    )))
 }
 
 #[test]
 fn first_run_transition_requires_a_submitted_model_selection() {
     let mut app = app();
-    app.first_run_step = Some(crate::onboarding::FirstRunStep::Model);
+    app.onboarding.first_run_step = Some(crate::onboarding::FirstRunStep::Model);
 
     let unrelated = FirstRunRuntimeTransition::capture(&app, &provider_command_event());
     assert!(unrelated.provider_selection_applied);
     assert_eq!(unrelated.model_selection_pending, None);
 
     let generation = app.command_generation();
-    app.first_run_model_selection_pending = Some(generation);
+    app.onboarding.first_run_model_selection_pending = Some(generation);
     let selection = FirstRunRuntimeTransition::capture(
         &app,
         &provider_command_event_with_generation(Some(generation)),
@@ -520,9 +529,9 @@ fn first_run_transition_requires_a_submitted_model_selection() {
 #[test]
 fn first_run_transition_does_not_correlate_an_unrelated_command() {
     let mut app = app();
-    app.first_run_step = Some(crate::onboarding::FirstRunStep::Model);
+    app.onboarding.first_run_step = Some(crate::onboarding::FirstRunStep::Model);
     let generation = app.command_generation();
-    app.first_run_model_selection_pending = Some(generation);
+    app.onboarding.first_run_model_selection_pending = Some(generation);
 
     let unrelated = FirstRunRuntimeTransition::capture(
         &app,
@@ -538,17 +547,21 @@ fn first_run_transition_does_not_correlate_an_unrelated_command() {
 #[test]
 fn first_run_transition_accepts_only_a_completed_initial_prompt() {
     let mut app = app();
-    app.first_run_step = Some(crate::onboarding::FirstRunStep::FirstPrompt);
+    app.onboarding.first_run_step = Some(crate::onboarding::FirstRunStep::FirstPrompt);
 
     let completed = FirstRunRuntimeTransition::capture(
         &app,
-        &RuntimeEvent::AgentFinished(Ok(crate::tui::event::AgentRunOutcome::Completed)),
+        &RuntimeEvent::Run(RunEvent::Finished(Ok(
+            crate::tui::event::AgentRunOutcome::Completed,
+        ))),
     );
     assert!(completed.agent_completed);
 
     let failed = FirstRunRuntimeTransition::capture(
         &app,
-        &RuntimeEvent::AgentFinished(Ok(crate::tui::event::AgentRunOutcome::Failed)),
+        &RuntimeEvent::Run(RunEvent::Finished(Ok(
+            crate::tui::event::AgentRunOutcome::Failed,
+        ))),
     );
     assert!(!failed.agent_completed);
 }
@@ -645,12 +658,13 @@ async fn self_review_set_updates_state_and_confirms_in_transcript() {
     crate::tui::run::commands::apply_self_review_command(
         "/self-review off",
         &mut app,
-        agent.clone(),
-        &session_store,
-        &registry,
-        &catalog,
-        &storage,
-        true,
+        crate::tui::run::commands::SelfReviewContext {
+            idle_agent: Some(&agent),
+            session_store: &session_store,
+            registry: &registry,
+            model_catalog: &catalog,
+            storage: &storage,
+        },
     )
     .await;
 
@@ -882,7 +896,7 @@ async fn clear_rotation_persists_hard_boundary_and_isolates_episode_ledger() {
     let resumed_agent = test_agent(Box::new(CompleteProvider));
     {
         let mut resumed = resumed_agent.lock().await;
-        crate::session_persist::restore_agent_state(&mut resumed, &outgoing_snapshot).await;
+        crate::persistence::restore_agent_state(&mut resumed, &outgoing_snapshot).await;
         assert_eq!(resumed.tool_call_identity_snapshot(), old_identities);
         assert_eq!(resumed.native_replay_snapshot(), old_native_replay);
         assert_eq!(
@@ -1381,12 +1395,14 @@ async fn start_new_plan_save_failure_keeps_coding_and_skips_continuation() {
     let started = maybe_start_new_plan(
         &mut app,
         &mut tasks,
-        agent,
-        Arc::new(NullSink),
-        &mut repo_map,
-        &storage,
-        session_id,
-        plan_store.clone(),
+        NewPlanContext {
+            agent,
+            sink: Arc::new(NullSink),
+            repo_map: &mut repo_map,
+            storage: &storage,
+            current_session_id: session_id,
+            plan_store: plan_store.clone(),
+        },
     )
     .await;
 
@@ -1401,15 +1417,15 @@ async fn start_new_plan_save_failure_keeps_coding_and_skips_continuation() {
     assert_eq!(app.session.saved_plan_id, Some(missing_saved_plan_id));
 }
 
-fn runtime_action_deps<'a>(
-    storage: &'a Storage,
-    project_root: &'a std::path::Path,
+fn runtime_action_deps(
+    storage: &Storage,
+    project_root: &std::path::Path,
     current_session_id: SessionId,
     session_store: Arc<Mutex<SessionStore>>,
     runtime_sender: mpsc::UnboundedSender<RuntimeEvent>,
-) -> RuntimeActionDeps<'a> {
+) -> Arc<RuntimeActionDeps> {
     let (interaction, _interaction_rx) = InteractionService::new();
-    RuntimeActionDeps {
+    Arc::new(RuntimeActionDeps {
         interaction: Arc::new(interaction),
         runtime_sender,
         agent: test_agent(Box::new(CompleteProvider)),
@@ -1420,9 +1436,9 @@ fn runtime_action_deps<'a>(
         domain_permissions: crate::permissions::PermissionManager::memory_only_domains(),
         registry: Arc::new(ProviderRegistry::default_registry()),
         model_catalog: test_model_catalog(),
-        storage,
-        project_root,
-        session_project_root: project_root,
+        storage: storage.clone(),
+        project_root: project_root.to_path_buf(),
+        session_project_root: (project_root).to_path_buf(),
         active_session_id: Arc::new(Mutex::new(Some(current_session_id))),
         todo_store: Arc::new(Mutex::new(crate::todo::TodoStore::new())),
         plan_store: Arc::new(Mutex::new(crate::plan::PlanDoc::default())),
@@ -1430,20 +1446,20 @@ fn runtime_action_deps<'a>(
         background_tasks: Arc::new(BackgroundTaskRegistry::new()),
         terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
         peer_bus: None,
-    }
+    })
 }
 
-fn runtime_action_deps_with_permissions<'a>(
-    storage: &'a Storage,
-    project_root: &'a std::path::Path,
+fn runtime_action_deps_with_permissions(
+    storage: &Storage,
+    project_root: &std::path::Path,
     current_session_id: SessionId,
     session_store: Arc<Mutex<SessionStore>>,
     runtime_sender: mpsc::UnboundedSender<RuntimeEvent>,
     permissions: crate::permissions::PermissionManager,
     domain_permissions: crate::permissions::PermissionManager,
-) -> RuntimeActionDeps<'a> {
+) -> Arc<RuntimeActionDeps> {
     let (interaction, _interaction_rx) = InteractionService::new();
-    RuntimeActionDeps {
+    Arc::new(RuntimeActionDeps {
         interaction: Arc::new(interaction),
         runtime_sender,
         agent: test_agent(Box::new(CompleteProvider)),
@@ -1454,9 +1470,9 @@ fn runtime_action_deps_with_permissions<'a>(
         domain_permissions,
         registry: Arc::new(ProviderRegistry::default_registry()),
         model_catalog: test_model_catalog(),
-        storage,
-        project_root,
-        session_project_root: project_root,
+        storage: storage.clone(),
+        project_root: project_root.to_path_buf(),
+        session_project_root: (project_root).to_path_buf(),
         active_session_id: Arc::new(Mutex::new(Some(current_session_id))),
         todo_store: Arc::new(Mutex::new(crate::todo::TodoStore::new())),
         plan_store: Arc::new(Mutex::new(crate::plan::PlanDoc::default())),
@@ -1464,7 +1480,7 @@ fn runtime_action_deps_with_permissions<'a>(
         background_tasks: Arc::new(BackgroundTaskRegistry::new()),
         terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
         peer_bus: None,
-    }
+    })
 }
 
 #[tokio::test]
@@ -1506,7 +1522,9 @@ async fn permissions_manager_delete_removes_session_rule_and_rebuilds() {
     };
 
     let result = handle_runtime_action(
-        AppAction::PermissionsManager(crate::tui::event::PermissionsManagerAction::Delete),
+        AppAction::Picker(PickerAction::PermissionsManager(
+            crate::tui::event::PermissionsManagerAction::Delete,
+        )),
         &mut app,
         &mut tasks,
         runtime_action_deps_with_permissions(
@@ -1678,9 +1696,9 @@ fn ctrl_c_timeout_clears_armed_prompt() {
         kind: CtrlCExitPromptKind::Exit,
         expires_at: now,
     });
-    app.reduce(AppAction::SetShutdownNotice(Some(
+    app.reduce(AppAction::Core(CoreAction::SetShutdownNotice(Some(
         CtrlCExitPromptKind::Exit.notice().to_string(),
-    )));
+    ))));
 
     clear_expired_ctrl_c_prompt(&mut app, &mut prompt, now + Duration::from_millis(1));
 
@@ -1758,7 +1776,7 @@ fn command_cancellation_filters_only_the_stale_command_event() {
     app.invalidate_pending_commands();
     let (runtime_tx, mut runtime_rx) = mpsc::unbounded_channel();
     runtime_tx
-        .send(RuntimeEvent::CommandFinished(Box::new(
+        .send(RuntimeEvent::Command(CommandEvent::Finished(Box::new(
             CommandOutcomeEvent::Applied {
                 generation: Some(stale_generation),
                 clear_transcript: false,
@@ -1768,16 +1786,18 @@ fn command_cancellation_filters_only_the_stale_command_event() {
                 quit: true,
                 open_modal: None,
             },
-        )))
+        ))))
         .expect("send should succeed");
     runtime_tx
-        .send(RuntimeEvent::PeerInboxChanged(2))
+        .send(RuntimeEvent::Peer(PeerEvent::InboxChanged(2)))
         .expect("send should succeed");
     runtime_tx
-        .send(RuntimeEvent::BackgroundTaskRemovalFinished {
-            task_id: "bg-1".to_string(),
-            error: None,
-        })
+        .send(RuntimeEvent::Command(
+            CommandEvent::BackgroundTaskRemovalFinished {
+                task_id: "bg-1".to_string(),
+                error: None,
+            },
+        ))
         .expect("send should succeed");
 
     let retained = std::iter::from_fn(|| runtime_rx.try_recv().ok())
@@ -1785,10 +1805,13 @@ fn command_cancellation_filters_only_the_stale_command_event() {
         .collect::<Vec<_>>();
 
     assert_eq!(retained.len(), 2);
-    assert!(matches!(retained[0], RuntimeEvent::PeerInboxChanged(2)));
+    assert!(matches!(
+        retained[0],
+        RuntimeEvent::Peer(PeerEvent::InboxChanged(2))
+    ));
     assert!(matches!(
         retained[1],
-        RuntimeEvent::BackgroundTaskRemovalFinished { .. }
+        RuntimeEvent::Command(CommandEvent::BackgroundTaskRemovalFinished { .. })
     ));
 }
 
@@ -1824,13 +1847,13 @@ async fn ui_peer_delivery_persists_transcript_and_ack_in_one_boundary() {
     let message_id = delivery.message.id;
 
     let mut app = app();
-    app.reduce(AppAction::PeerMessage {
+    app.reduce(AppAction::Core(CoreAction::PeerMessage {
         source_message_id: Some(message_id),
         delivery_receipt: Some(delivery.receipt),
         session_id: sender.as_i64(),
         outgoing: false,
         text: delivery.message.body,
-    });
+    }));
     let agent = test_agent(Box::new(CompleteProvider));
     let mut signatures = PersistedSnapshotSignatures::default();
     persist_changed_snapshots(&storage, recipient, &mut app, agent, &mut signatures).await;
@@ -1859,13 +1882,13 @@ async fn ui_peer_delivery_persists_transcript_and_ack_in_one_boundary() {
 
     // A replayed runtime event with the same durable id cannot duplicate the
     // transcript entry even if it arrives before receipt cleanup.
-    app.reduce(AppAction::PeerMessage {
+    app.reduce(AppAction::Core(CoreAction::PeerMessage {
         source_message_id: Some(message_id),
         delivery_receipt: None,
         session_id: sender.as_i64(),
         outgoing: false,
         text: "durable UI handoff".to_string(),
-    });
+    }));
     assert_eq!(app.transcript.len(), 1);
 }
 
@@ -2409,7 +2432,7 @@ async fn running_escape_interrupts_for_queued_message_without_sending_draft() {
     ));
     let finished = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            if let Some(RuntimeEvent::AgentFinished(result)) = runtime_rx.recv().await {
+            if let Some(RuntimeEvent::Run(RunEvent::Finished(result))) = runtime_rx.recv().await {
                 break result;
             }
         }
@@ -2445,15 +2468,17 @@ async fn escape_steer_reduces_old_completion_before_starting_replacement() {
     let (mut tasks, mut runtime_rx) = running_tasks().await;
     let mut app = app();
     app.task_state = TaskState::Running;
-    app.reduce(AppAction::QueueNextInput {
-        id: 1,
-        text: "do this now".to_string(),
-        content: crate::tui::app::ComposerContent {
+    app.reduce(AppAction::Input(InputAction::Queue(
+        crate::tui::event::QueueAction::QueueNextInput {
+            id: 1,
             text: "do this now".to_string(),
-            chips: Vec::new(),
+            content: crate::tui::app::ComposerContent {
+                text: "do this now".to_string(),
+                chips: Vec::new(),
+            },
+            mode: AgentMode::Coding,
         },
-        mode: AgentMode::Coding,
-    });
+    )));
 
     assert!(steer_active_run(&mut app, &tasks));
     tokio::time::timeout(Duration::from_secs(1), async {
@@ -2478,14 +2503,16 @@ async fn escape_steer_reduces_old_completion_before_starting_replacement() {
 
     let old_result = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            if let Some(RuntimeEvent::AgentFinished(result)) = runtime_rx.recv().await {
+            if let Some(RuntimeEvent::Run(RunEvent::Finished(result))) = runtime_rx.recv().await {
                 break result;
             }
         }
     })
     .await
     .expect("old completion event should be queued");
-    app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(old_result)));
+    app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+        RunEvent::Finished(old_result),
+    ))));
 
     let mut repo_map = empty_repo_map_injector();
     assert!(
@@ -2921,14 +2948,14 @@ async fn running_memory_command_without_service_reports_status() {
 
 /// Runtime-action deps with a live memory service, for the manager/wizard
 /// mutation paths that intentionally bypass the agent lock.
-fn runtime_action_deps_with_memory<'a>(
-    storage: &'a Storage,
-    project_root: &'a std::path::Path,
+fn runtime_action_deps_with_memory(
+    storage: &Storage,
+    project_root: &std::path::Path,
     current_session_id: SessionId,
     session_store: Arc<Mutex<SessionStore>>,
     runtime_sender: mpsc::UnboundedSender<RuntimeEvent>,
     memory: Arc<crate::memory::MemoryService>,
-) -> RuntimeActionDeps<'a> {
+) -> Arc<RuntimeActionDeps> {
     let mut deps = runtime_action_deps(
         storage,
         project_root,
@@ -2936,7 +2963,7 @@ fn runtime_action_deps_with_memory<'a>(
         session_store,
         runtime_sender,
     );
-    deps.memory = Some(memory);
+    Arc::make_mut(&mut deps).memory = Some(memory);
     deps
 }
 
@@ -2984,7 +3011,7 @@ async fn memory_manager_edit_updates_entry_in_place() {
     open_memory_manager_modal(&mut app, &memory);
 
     let result = handle_runtime_action(
-        AppAction::MemoryManagerEdit,
+        AppAction::Modal(ModalAction::MemoryManagerEdit),
         &mut app,
         &mut tasks,
         runtime_action_deps_with_memory(
@@ -3023,7 +3050,9 @@ async fn memory_manager_edit_updates_entry_in_place() {
     }
 
     let result = handle_runtime_action(
-        AppAction::MemoryAddWizard(crate::tui::event::MemoryAddWizardAction::Submit),
+        AppAction::Modal(ModalAction::MemoryAddWizard(
+            crate::tui::event::MemoryAddWizardAction::Submit,
+        )),
         &mut app,
         &mut tasks,
         runtime_action_deps_with_memory(
@@ -3099,7 +3128,9 @@ async fn memory_manager_edit_moves_entry_across_tiers() {
     ));
 
     let result = handle_runtime_action(
-        AppAction::MemoryAddWizard(crate::tui::event::MemoryAddWizardAction::Submit),
+        AppAction::Modal(ModalAction::MemoryAddWizard(
+            crate::tui::event::MemoryAddWizardAction::Submit,
+        )),
         &mut app,
         &mut tasks,
         runtime_action_deps_with_memory(
@@ -3189,7 +3220,9 @@ async fn memory_manager_edit_refuses_cross_tier_name_collision() {
     ));
 
     let result = handle_runtime_action(
-        AppAction::MemoryAddWizard(crate::tui::event::MemoryAddWizardAction::Submit),
+        AppAction::Modal(ModalAction::MemoryAddWizard(
+            crate::tui::event::MemoryAddWizardAction::Submit,
+        )),
         &mut app,
         &mut tasks,
         runtime_action_deps_with_memory(
@@ -3344,7 +3377,7 @@ async fn session_picker_delete_end_to_end() {
 
     // Simulate Delete keypress: dispatch SessionPickerDeleteSelected
     let result = handle_runtime_action(
-        AppAction::SessionPickerDeleteSelected,
+        AppAction::Picker(PickerAction::SessionPickerDeleteSelected),
         &mut app,
         &mut tasks,
         runtime_action_deps(
@@ -3373,7 +3406,7 @@ async fn session_picker_delete_end_to_end() {
 
     // Simulate Enter/Y: dispatch SessionDeleteConfirmSubmit
     let result = handle_runtime_action(
-        AppAction::SessionDeleteConfirmSubmit,
+        AppAction::Picker(PickerAction::SessionDeleteConfirmSubmit),
         &mut app,
         &mut tasks,
         runtime_action_deps(
@@ -3881,7 +3914,7 @@ async fn skills_and_agents_modals_open_while_agent_lock_is_held() {
 /// Editing or toggling a built-in subagent from the `/agents` browser must not
 /// take the agent lock: the browser opens mid-run, and a running turn holds
 /// that lock for its whole duration. Both actions read the shared
-/// `app.builtin_subagents` handle instead, so they complete with the lock held —
+/// `app.resources.builtin_subagents` handle instead, so they complete with the lock held —
 /// the old lock-taking path froze the TUI until the turn finished.
 #[tokio::test]
 async fn agent_browser_edit_and_toggle_do_not_block_on_held_agent_lock() {
@@ -3917,7 +3950,7 @@ async fn agent_browser_edit_and_toggle_do_not_block_on_held_agent_lock() {
 
     let mut app = app();
     app.task_state = TaskState::Running;
-    app.builtin_subagents = crate::subagent::SharedBuiltinSubagentSettings::default();
+    app.resources.builtin_subagents = crate::subagent::SharedBuiltinSubagentSettings::default();
     app.modal = Some(ModalKind::Manager(
         crate::tui::event::ManagerModal::AgentBrowser {
             rows: rows.clone(),
@@ -3929,7 +3962,7 @@ async fn agent_browser_edit_and_toggle_do_not_block_on_held_agent_lock() {
     // held-lock agent so a stray `agent.lock().await` would deadlock the test.
     let make_deps = || {
         let (interaction, _interaction_rx) = InteractionService::new();
-        RuntimeActionDeps {
+        Arc::new(RuntimeActionDeps {
             interaction: Arc::new(interaction),
             runtime_sender: runtime_tx.clone(),
             agent: agent.clone(),
@@ -3940,9 +3973,9 @@ async fn agent_browser_edit_and_toggle_do_not_block_on_held_agent_lock() {
             domain_permissions: crate::permissions::PermissionManager::memory_only_domains(),
             registry: Arc::new(ProviderRegistry::default_registry()),
             model_catalog: test_model_catalog(),
-            storage: &storage,
-            project_root: temp_dir.path(),
-            session_project_root: temp_dir.path(),
+            storage: (storage).clone(),
+            project_root: (temp_dir.path()).to_path_buf(),
+            session_project_root: (temp_dir.path()).to_path_buf(),
             active_session_id: Arc::new(Mutex::new(Some(current_id))),
             todo_store: Arc::new(Mutex::new(crate::todo::TodoStore::new())),
             plan_store: Arc::new(Mutex::new(crate::plan::PlanDoc::default())),
@@ -3950,7 +3983,7 @@ async fn agent_browser_edit_and_toggle_do_not_block_on_held_agent_lock() {
             background_tasks: Arc::new(BackgroundTaskRegistry::new()),
             terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
             peer_bus: None,
-        }
+        })
     };
 
     let mut state = PersistenceCommandState {
@@ -3962,7 +3995,7 @@ async fn agent_browser_edit_and_toggle_do_not_block_on_held_agent_lock() {
     tokio::time::timeout(
         Duration::from_secs(5),
         handle_runtime_action(
-            AppAction::AgentBrowserToggleEnabled,
+            AppAction::Effect(EffectAction::AgentBrowserToggleEnabled),
             &mut app,
             &mut tasks,
             make_deps(),
@@ -3972,7 +4005,11 @@ async fn agent_browser_edit_and_toggle_do_not_block_on_held_agent_lock() {
     .await
     .expect("toggling a built-in must not await the held agent lock");
     assert!(
-        !app.builtin_subagents.get(builtin_id).unwrap().enabled,
+        !app.resources
+            .builtin_subagents
+            .get(builtin_id)
+            .unwrap()
+            .enabled,
         "toggle must flip the built-in in the shared handle, off the agent lock"
     );
     assert!(
@@ -3989,7 +4026,7 @@ async fn agent_browser_edit_and_toggle_do_not_block_on_held_agent_lock() {
     tokio::time::timeout(
         Duration::from_secs(5),
         handle_runtime_action(
-            AppAction::AgentBrowserEdit,
+            AppAction::Effect(EffectAction::AgentBrowserEdit),
             &mut app,
             &mut tasks,
             make_deps(),
@@ -4026,7 +4063,9 @@ async fn agent_browser_edit_and_toggle_do_not_block_on_held_agent_lock() {
     tokio::time::timeout(
         Duration::from_secs(5),
         handle_runtime_action(
-            AppAction::AgentComposer(crate::tui::event::AgentComposerAction::Submit),
+            AppAction::Picker(PickerAction::AgentComposer(
+                crate::tui::event::AgentComposerAction::Submit,
+            )),
             &mut app,
             &mut tasks,
             make_deps(),
@@ -4036,7 +4075,7 @@ async fn agent_browser_edit_and_toggle_do_not_block_on_held_agent_lock() {
     .await
     .expect("saving built-in settings must not await the held agent lock");
     assert_eq!(
-        app.builtin_subagents.get(builtin_id).as_ref(),
+        app.resources.builtin_subagents.get(builtin_id).as_ref(),
         Some(&expected_settings),
         "successful persistence must publish the settings to later launches"
     );
@@ -4069,7 +4108,9 @@ async fn agent_browser_edit_and_toggle_do_not_block_on_held_agent_lock() {
     tokio::time::timeout(
         Duration::from_secs(5),
         handle_runtime_action(
-            AppAction::AgentComposer(crate::tui::event::AgentComposerAction::Submit),
+            AppAction::Picker(PickerAction::AgentComposer(
+                crate::tui::event::AgentComposerAction::Submit,
+            )),
             &mut app,
             &mut tasks,
             make_deps(),
@@ -4094,7 +4135,7 @@ async fn cached_model_picker_opens_without_command_task() {
 
     assert_eq!(app.task_state, TaskState::Idle);
     assert!(app.transcript.is_empty());
-    let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries })) =
+    let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries, .. })) =
         &app.modal
     else {
         panic!("model picker should be open");
@@ -4123,7 +4164,7 @@ async fn cached_model_picker_does_not_refresh_provider_models() {
     )
     .await;
 
-    let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries })) =
+    let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries, .. })) =
         &app.modal
     else {
         panic!("model picker should be open");
@@ -4165,14 +4206,16 @@ async fn model_picker_shortcut_key_persists_and_toggles_selection() {
     let mut app = app();
 
     open_cached_model_picker(&mut app, session_store.clone(), registry, model_catalog).await;
-    app.model_picker.active_pane = ModelPickerPane::Reasoning;
+    app.picker_state_mut().unwrap().active_pane = ModelPickerPane::Reasoning;
     let selected_model = {
-        let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries })) =
-            &app.modal
+        let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker {
+            entries, ..
+        })) = &app.modal
         else {
             panic!("model picker should be open");
         };
-        app.model_picker_selected_model(entries)
+        app.picker_state()
+            .selected_model(entries)
             .expect("model picker should select a model")
             .model
             .clone()
@@ -4180,7 +4223,9 @@ async fn model_picker_shortcut_key_persists_and_toggles_selection() {
     let key = crate::model_role::ModelShortcutKey::new('z').unwrap();
 
     let assigned = handle_runtime_action(
-        AppAction::ModelPicker(crate::tui::event::ModelPickerAction::AssignShortcut(key)),
+        AppAction::Picker(PickerAction::ModelPicker(
+            crate::tui::event::ModelPickerAction::AssignShortcut(key),
+        )),
         &mut app,
         &mut tasks,
         runtime_action_deps(
@@ -4203,13 +4248,14 @@ async fn model_picker_shortcut_key_persists_and_toggles_selection() {
         assert_eq!(binding.provider_id.as_str(), "codex");
         assert_eq!(binding.model, selected_model);
     }
-    let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries })) =
+    let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries, .. })) =
         &app.modal
     else {
         panic!("model picker should stay open");
     };
     let entry = app
-        .model_picker_selected_model(entries)
+        .picker_state()
+        .selected_model(entries)
         .expect("model picker should keep a selected model");
     assert!(
         entry
@@ -4219,7 +4265,9 @@ async fn model_picker_shortcut_key_persists_and_toggles_selection() {
     );
 
     let toggled = handle_runtime_action(
-        AppAction::ModelPicker(crate::tui::event::ModelPickerAction::AssignShortcut(key)),
+        AppAction::Picker(PickerAction::ModelPicker(
+            crate::tui::event::ModelPickerAction::AssignShortcut(key),
+        )),
         &mut app,
         &mut tasks,
         runtime_action_deps(
@@ -4241,13 +4289,14 @@ async fn model_picker_shortcut_key_persists_and_toggles_selection() {
             .model_shortcut_binding(key)
             .is_none()
     );
-    let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries })) =
+    let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries, .. })) =
         &app.modal
     else {
         panic!("model picker should stay open");
     };
     let entry = app
-        .model_picker_selected_model(entries)
+        .picker_state()
+        .selected_model(entries)
         .expect("model picker should keep a selected model");
     assert!(
         entry
@@ -4293,13 +4342,15 @@ async fn model_picker_submit_while_running_queues_selected_model() {
     )
     .await;
     let selected_reasoning = {
-        let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries })) =
-            &app.modal
+        let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker {
+            entries, ..
+        })) = &app.modal
         else {
             panic!("model picker should be open");
         };
         let entry = app
-            .model_picker_selected_model(entries)
+            .picker_state()
+            .selected_model(entries)
             .expect("model picker should select a model");
         let choices = AppState::model_picker_reasoning_choices(entry);
         let reasoning = choices
@@ -4307,7 +4358,7 @@ async fn model_picker_submit_while_running_queues_selected_model() {
             .copied()
             .find(|candidate| *candidate != ReasoningSelection::default())
             .expect("selected model should expose a non-default reasoning option");
-        app.model_picker.reasoning_cursor = choices
+        app.picker_state_mut().unwrap().reasoning_cursor = choices
             .iter()
             .position(|candidate| *candidate == reasoning)
             .unwrap_or(0);
@@ -4316,10 +4367,12 @@ async fn model_picker_submit_while_running_queues_selected_model() {
     let (interaction, _interaction_rx) = InteractionService::new();
 
     let result = handle_runtime_action(
-        AppAction::ModelPicker(crate::tui::event::ModelPickerAction::Submit),
+        AppAction::Picker(PickerAction::ModelPicker(
+            crate::tui::event::ModelPickerAction::Submit,
+        )),
         &mut app,
         &mut tasks,
-        RuntimeActionDeps {
+        Arc::new(RuntimeActionDeps {
             interaction: Arc::new(interaction),
             runtime_sender: runtime_tx,
             agent: test_agent(Box::new(CompleteProvider)),
@@ -4330,9 +4383,9 @@ async fn model_picker_submit_while_running_queues_selected_model() {
             domain_permissions: crate::permissions::PermissionManager::memory_only_domains(),
             registry,
             model_catalog,
-            storage: &storage,
-            project_root: temp_dir.path(),
-            session_project_root: temp_dir.path(),
+            storage: (storage).clone(),
+            project_root: (temp_dir.path()).to_path_buf(),
+            session_project_root: (temp_dir.path()).to_path_buf(),
             active_session_id: Arc::new(Mutex::new(Some(current_id))),
             todo_store: Arc::new(Mutex::new(crate::todo::TodoStore::new())),
             plan_store: Arc::new(Mutex::new(crate::plan::PlanDoc::default())),
@@ -4340,7 +4393,7 @@ async fn model_picker_submit_while_running_queues_selected_model() {
             background_tasks: Arc::new(BackgroundTaskRegistry::new()),
             terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
             peer_bus: None,
-        },
+        }),
         &mut state,
     )
     .await;
@@ -4385,17 +4438,17 @@ async fn theme_picker_move_previews_and_cancel_restores_original_theme() {
     let session_store = Arc::new(Mutex::new(SessionStore::default()));
     crate::tui::theme::set_theme("forest");
     let mut app = app();
-    app.reduce(AppAction::OpenModal(ModalKind::Picker(
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::ThemePicker {
             cursor: 0,
             original_theme: "forest".to_string(),
         },
-    )));
+    ))));
 
     let result = handle_runtime_action(
-        AppAction::Modal(crate::tui::event::ModalAction::ThemePicker(
+        AppAction::Modal(ModalAction::Controls(ModalControlAction::ThemePicker(
             crate::tui::event::ThemePickerAction::Move(1),
-        )),
+        ))),
         &mut app,
         &mut tasks,
         runtime_action_deps(
@@ -4419,9 +4472,9 @@ async fn theme_picker_move_previews_and_cancel_restores_original_theme() {
     ));
 
     let result = handle_runtime_action(
-        AppAction::Modal(crate::tui::event::ModalAction::ThemePicker(
+        AppAction::Modal(ModalAction::Controls(ModalControlAction::ThemePicker(
             crate::tui::event::ThemePickerAction::Cancel,
-        )),
+        ))),
         &mut app,
         &mut tasks,
         runtime_action_deps(
@@ -4468,17 +4521,17 @@ async fn theme_picker_submit_persists_selected_theme() {
     };
     crate::tui::theme::set_theme("forest");
     let mut app = app();
-    app.reduce(AppAction::OpenModal(ModalKind::Picker(
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::ThemePicker {
             cursor: 2,
             original_theme: "forest".to_string(),
         },
-    )));
+    ))));
 
     let result = handle_runtime_action(
-        AppAction::Modal(crate::tui::event::ModalAction::ThemePicker(
+        AppAction::Modal(ModalAction::Controls(ModalControlAction::ThemePicker(
             crate::tui::event::ThemePickerAction::Submit,
-        )),
+        ))),
         &mut app,
         &mut tasks,
         runtime_action_deps(
@@ -4524,12 +4577,12 @@ async fn settings_cycle_persists_serenity_preference() {
         .iter()
         .position(|row| row.id() == Some(crate::tui::event::SettingId::Serenity))
         .expect("settings should include the serenity row");
-    app.reduce(AppAction::OpenModal(ModalKind::Manager(
-        crate::tui::event::ManagerModal::Settings { rows, cursor },
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(
+        ModalKind::Manager(crate::tui::event::ManagerModal::Settings { rows, cursor }),
     )));
 
     let result = handle_runtime_action(
-        AppAction::SettingsCycle(1),
+        AppAction::Effect(EffectAction::SettingsCycle(1)),
         &mut app,
         &mut tasks,
         runtime_action_deps(
@@ -4570,12 +4623,12 @@ async fn settings_cycle_persists_explicit_smol_preference() {
         .iter()
         .position(|row| row.id() == Some(crate::tui::event::SettingId::Smol))
         .expect("settings should include the SMOL row");
-    app.reduce(AppAction::OpenModal(ModalKind::Manager(
-        crate::tui::event::ManagerModal::Settings { rows, cursor },
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(
+        ModalKind::Manager(crate::tui::event::ManagerModal::Settings { rows, cursor }),
     )));
 
     let result = handle_runtime_action(
-        AppAction::SettingsCycle(1),
+        AppAction::Effect(EffectAction::SettingsCycle(1)),
         &mut app,
         &mut tasks,
         runtime_action_deps(
@@ -4625,21 +4678,21 @@ async fn settings_cycle_opts_into_and_persists_a_run_budget() {
             )
         })
         .expect("budgets section");
-    app.reduce(AppAction::OpenModal(ModalKind::Manager(
-        ManagerModal::Settings {
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(
+        ModalKind::Manager(ManagerModal::Settings {
             rows,
             cursor: budgets,
-        },
+        }),
     )));
-    app.reduce(AppAction::SettingsMove(1));
+    app.reduce(AppAction::Modal(ModalAction::SettingsMove(1)));
     assert!(matches!(
         &app.modal,
         Some(ModalKind::Manager(ManagerModal::Settings { rows, cursor }))
             if matches!(rows[*cursor], SettingsRow::Section { label: "Session alerts", .. })
     ));
-    app.reduce(AppAction::SettingsMove(-1));
+    app.reduce(AppAction::Modal(ModalAction::SettingsMove(-1)));
     handle_runtime_action(
-        AppAction::SettingsActivate,
+        AppAction::Effect(EffectAction::SettingsActivate),
         &mut app,
         &mut tasks,
         runtime_action_deps(
@@ -4652,10 +4705,10 @@ async fn settings_cycle_opts_into_and_persists_a_run_budget() {
         &mut state,
     )
     .await;
-    app.reduce(AppAction::SettingsMove(1));
+    app.reduce(AppAction::Modal(ModalAction::SettingsMove(1)));
 
     let result = handle_runtime_action(
-        AppAction::SettingsCycle(1),
+        AppAction::Effect(EffectAction::SettingsCycle(1)),
         &mut app,
         &mut tasks,
         runtime_action_deps(
@@ -4699,12 +4752,12 @@ async fn settings_cycle_opts_into_and_persists_a_session_alert() {
         .iter()
         .position(|row| row.id() == Some(crate::tui::event::SettingId::AlertSessionBilledTokens))
         .expect("settings should include the billed-token alert row");
-    app.reduce(AppAction::OpenModal(ModalKind::Manager(
-        crate::tui::event::ManagerModal::Settings { rows, cursor },
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(
+        ModalKind::Manager(crate::tui::event::ManagerModal::Settings { rows, cursor }),
     )));
 
     let result = handle_runtime_action(
-        AppAction::SettingsCycle(1),
+        AppAction::Effect(EffectAction::SettingsCycle(1)),
         &mut app,
         &mut tasks,
         runtime_action_deps(
@@ -4824,7 +4877,7 @@ async fn model_picker_selection_preserves_agent_context() {
         .await
         .unwrap()
         .expect("model switch should send a runtime event");
-    app.reduce(AppAction::Runtime(event));
+    app.reduce(AppAction::Core(CoreAction::Runtime(event)));
 
     assert_eq!(app.task_state, TaskState::Idle);
     assert_eq!(app.provider, "anthropic");
@@ -5072,7 +5125,7 @@ async fn task_list_includes_interactive_terminals() {
     let mut app = app();
 
     refresh_background_task_list(&mut app, &registry, &terminals).await;
-    app.reduce(AppAction::OpenTaskList);
+    app.reduce(AppAction::Modal(ModalAction::OpenTaskList));
 
     assert!(matches!(
         app.modal,
@@ -5094,7 +5147,7 @@ async fn deleting_selected_running_task_stops_then_removes_it() {
         .unwrap();
     let mut app = app();
     refresh_background_task_list(&mut app, &registry, &terminals).await;
-    app.reduce(AppAction::OpenTaskList);
+    app.reduce(AppAction::Modal(ModalAction::OpenTaskList));
 
     start_delete_selected_background_task(
         &mut app,
@@ -5114,10 +5167,10 @@ async fn deleting_selected_running_task_stops_then_removes_it() {
         .expect("runtime event should be sent");
     assert!(matches!(
         &event,
-        RuntimeEvent::BackgroundTaskRemovalFinished { task_id, error: None }
+        RuntimeEvent::Command(CommandEvent::BackgroundTaskRemovalFinished { task_id, error: None })
             if task_id == &task.id
     ));
-    app.reduce(AppAction::Runtime(event));
+    app.reduce(AppAction::Core(CoreAction::Runtime(event)));
     refresh_background_task_list(&mut app, &registry, &terminals).await;
 
     assert!(registry.list().await.is_empty());
@@ -5155,13 +5208,13 @@ fn background_task_events_request_task_modal_refresh() {
 fn background_task_finished_event_updates_attached_tool_and_refreshes_tasks() {
     let mut app = app();
     let now = Instant::now();
-    app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
         id: "call-1".to_string(),
         name: "bash".to_string(),
         arguments: r#"{"command":"sleep 1","run_in_background":true}"#.to_string(),
         started_at: now,
         started_at_ms: crate::util::time::now_ms(),
-    }));
+    })));
 
     let refresh = apply_background_task_event(
         &mut app,
@@ -5218,13 +5271,13 @@ fn stopped_background_task_finish_does_not_request_wake() {
 #[test]
 fn terminal_wait_and_finish_update_attached_bash_tool() {
     let mut app = app();
-    app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
         id: "call-pty".to_string(),
         name: "bash".to_string(),
         arguments: r#"{"command":"read answer","interactive":true}"#.to_string(),
         started_at: Instant::now(),
         started_at_ms: crate::util::time::now_ms(),
-    }));
+    })));
 
     let waiting = apply_terminal_event(
         &mut app,
@@ -5299,21 +5352,21 @@ fn resume_marks_process_local_interactive_terminal_as_lost() {
 fn shutdown_background_task_snapshot_finishes_attached_tool_before_persistence() {
     let mut app = app();
     let started_at = Instant::now();
-    app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
         id: "call-1".to_string(),
         name: "bash".to_string(),
         arguments: r#"{"command":"sleep 30","run_in_background":true}"#.to_string(),
         started_at,
         started_at_ms: crate::util::time::now_ms(),
-    }));
-    app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-        crate::tui::event::AgentRunOutcome::Completed,
+    })));
+    app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+        RunEvent::Finished(Ok(crate::tui::event::AgentRunOutcome::Completed)),
     ))));
     assert!(matches!(
         app.tool_activity("call-1").map(|activity| activity.status),
         Some(ToolStatus::Running)
     ));
-    let group_id = app.active_execution_group_id;
+    let group_id = app.stream.active_execution_group_id;
     app.task_state = TaskState::Exiting;
 
     let effect = apply_background_task_snapshot(
@@ -5339,7 +5392,7 @@ fn shutdown_background_task_snapshot_finishes_attached_tool_before_persistence()
     assert!(result.contains("stopped"), "result: {result}");
     assert!(result.contains("partial output"), "result: {result}");
     assert!(app.activity.active_tools.is_empty());
-    assert!(app.active_execution_group_id.is_none());
+    assert!(app.stream.active_execution_group_id.is_none());
     let group = app
         .execution_group(group_id.expect("background group stays active until shutdown cleanup"))
         .expect("group remains in transcript");
@@ -5350,13 +5403,13 @@ fn shutdown_background_task_snapshot_finishes_attached_tool_before_persistence()
 fn snapshot_completions_carry_their_actual_finish_clock() {
     let mut app = app();
     let now = Instant::now();
-    app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
         id: "call-bg".to_string(),
         name: "bash".to_string(),
         arguments: r#"{"command":"sleep 30","run_in_background":true}"#.to_string(),
         started_at: now,
         started_at_ms: crate::util::time::now_ms(),
-    }));
+    })));
     app.task_state = TaskState::Exiting;
 
     // The task finished while the UI was busy: the persisted completion time
@@ -5379,13 +5432,13 @@ fn snapshot_completions_carry_their_actual_finish_clock() {
     );
 
     // Same contract for an interactive terminal's completion.
-    app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
         id: "call-pty".to_string(),
         name: "bash".to_string(),
         arguments: r#"{"command":"repl","interactive":true}"#.to_string(),
         started_at: now,
         started_at_ms: crate::util::time::now_ms(),
-    }));
+    })));
     let terminal = TerminalSnapshot {
         id: "pty-1".to_string(),
         incarnation: "inc".to_string(),
@@ -5421,14 +5474,14 @@ fn snapshot_completions_carry_their_actual_finish_clock() {
 fn completed_detached_subagent_finishes_attached_agent_tool() {
     let mut app = app();
     let started_at = Instant::now();
-    app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
         id: "call-1".to_string(),
         name: "agent".to_string(),
         arguments: r#"{"agent":"explore","prompt":"Review area","run_in_background":true}"#
             .to_string(),
         started_at,
         started_at_ms: crate::util::time::now_ms(),
-    }));
+    })));
     assert!(matches!(
         app.tool_activity("call-1").map(|activity| activity.status),
         Some(ToolStatus::Running)
@@ -5484,14 +5537,14 @@ fn completed_subagent_reconciles_after_late_tool_started_event() {
     );
 
     assert!(!apply_completed_subagent_tool_calls(&mut app, &subagents));
-    app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
         id: "call-1".to_string(),
         name: "agent".to_string(),
         arguments: r#"{"agent":"explore","prompt":"Review area","run_in_background":true}"#
             .to_string(),
         started_at: Instant::now(),
         started_at_ms: crate::util::time::now_ms(),
-    }));
+    })));
 
     assert!(apply_completed_subagent_tool_calls(&mut app, &subagents));
     assert_eq!(
@@ -5715,7 +5768,7 @@ async fn background_wake_resumes_under_the_active_persona_mode() {
     let agent = test_agent(Box::new(provider));
     agent.lock().await.set_background_tasks(registry.clone());
     let mut app = app();
-    app.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Planning);
+    app.persona.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Planning);
     let mut pending = Some(Instant::now() - Duration::from_millis(1));
     let subagents = Arc::new(crate::subagent::SubagentRegistry::new());
     let terminals = Arc::new(crate::terminal::TerminalRegistry::new());
@@ -6186,15 +6239,23 @@ async fn cancel_queued_action_removes_message_from_active_task_queue() {
                 input: crate::agent::UserInput::from_text(text),
             })
             .expect("queued message should send to active task");
-        app.reduce(AppAction::SteerInput {
-            id,
-            text: text.to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: AgentMode::Coding,
-        });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id,
+                text: text.to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: AgentMode::Coding,
+            },
+        )));
     }
 
-    apply_action_with_task_side_effects(AppAction::CancelQueuedInput { id: 1 }, &mut app, &tasks);
+    apply_action_with_task_side_effects(
+        AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::CancelQueuedInput { id: 1 },
+        )),
+        &mut app,
+        &tasks,
+    );
     drop(agent_guard);
 
     tokio::time::timeout(Duration::from_secs(1), async {
@@ -6246,18 +6307,26 @@ async fn withdraw_queued_action_cancels_and_restores_most_recent_message() {
                 input: crate::agent::UserInput::from_text(text),
             })
             .expect("queued message should send to active task");
-        app.reduce(AppAction::SteerInput {
-            id,
-            text: text.to_string(),
-            content: crate::tui::app::ComposerContent {
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id,
                 text: text.to_string(),
-                chips: Vec::new(),
+                content: crate::tui::app::ComposerContent {
+                    text: text.to_string(),
+                    chips: Vec::new(),
+                },
+                mode: AgentMode::Coding,
             },
-            mode: AgentMode::Coding,
-        });
+        )));
     }
 
-    apply_action_with_task_side_effects(AppAction::WithdrawQueuedInput, &mut app, &tasks);
+    apply_action_with_task_side_effects(
+        AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::WithdrawQueuedInput,
+        )),
+        &mut app,
+        &tasks,
+    );
     drop(agent_guard);
 
     tokio::time::timeout(Duration::from_secs(1), async {
@@ -6289,13 +6358,15 @@ async fn pending_queued_input_dispatches_when_idle() {
     let (runtime_tx, _runtime_rx) = mpsc::unbounded_channel();
     let mut tasks = TaskController::new(runtime_tx);
     let mut app = app();
-    app.reduce(AppAction::QueueNextInput {
-        id: 3,
-        text: "run me next".to_string(),
-        content: crate::tui::app::ComposerContent::default(),
-        mode: AgentMode::Planning,
-    });
-    app.reduce(AppAction::SetTaskState(TaskState::Idle));
+    app.reduce(AppAction::Input(InputAction::Queue(
+        crate::tui::event::QueueAction::QueueNextInput {
+            id: 3,
+            text: "run me next".to_string(),
+            content: crate::tui::app::ComposerContent::default(),
+            mode: AgentMode::Planning,
+        },
+    )));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(TaskState::Idle)));
     let mut repo_map = empty_repo_map_injector();
 
     start_pending_queued_run_if_idle(
@@ -6337,17 +6408,19 @@ async fn pending_queued_run_does_not_resend_primary_message() {
     let mut tasks = TaskController::new(runtime_tx);
     let mut app = app();
     for (id, text) in [(1, "primary"), (2, "follow-up")] {
-        app.reduce(AppAction::QueueNextInput {
-            id,
-            text: text.to_string(),
-            content: crate::tui::app::ComposerContent {
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::QueueNextInput {
+                id,
                 text: text.to_string(),
-                chips: Vec::new(),
+                content: crate::tui::app::ComposerContent {
+                    text: text.to_string(),
+                    chips: Vec::new(),
+                },
+                mode: AgentMode::Coding,
             },
-            mode: AgentMode::Coding,
-        });
+        )));
     }
-    app.reduce(AppAction::SetTaskState(TaskState::Idle));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(TaskState::Idle)));
     let mut repo_map = empty_repo_map_injector();
     let (provider, requests) = CapturingProvider::new();
 
@@ -6391,25 +6464,29 @@ async fn pending_steer_dispatches_all_queued_messages_in_one_run() {
     let (runtime_tx, _runtime_rx) = mpsc::unbounded_channel();
     let mut tasks = TaskController::new(runtime_tx);
     let mut app = app();
-    app.reduce(AppAction::QueueNextInput {
-        id: 1,
-        text: "later work".to_string(),
-        content: crate::tui::app::ComposerContent {
+    app.reduce(AppAction::Input(InputAction::Queue(
+        crate::tui::event::QueueAction::QueueNextInput {
+            id: 1,
             text: "later work".to_string(),
-            chips: Vec::new(),
+            content: crate::tui::app::ComposerContent {
+                text: "later work".to_string(),
+                chips: Vec::new(),
+            },
+            mode: AgentMode::Coding,
         },
-        mode: AgentMode::Coding,
-    });
-    app.reduce(AppAction::SteerInput {
-        id: 2,
-        text: "urgent correction".to_string(),
-        content: crate::tui::app::ComposerContent {
+    )));
+    app.reduce(AppAction::Input(InputAction::Queue(
+        crate::tui::event::QueueAction::SteerInput {
+            id: 2,
             text: "urgent correction".to_string(),
-            chips: Vec::new(),
+            content: crate::tui::app::ComposerContent {
+                text: "urgent correction".to_string(),
+                chips: Vec::new(),
+            },
+            mode: AgentMode::Coding,
         },
-        mode: AgentMode::Coding,
-    });
-    app.reduce(AppAction::SetTaskState(TaskState::Idle));
+    )));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(TaskState::Idle)));
     let mut repo_map = empty_repo_map_injector();
     let (provider, requests) = CapturingProvider::new();
 
@@ -6478,13 +6555,15 @@ async fn pending_queued_image_is_rechecked_before_idle_run() {
     let mut app = app();
     app.provider = "nonvision".to_string();
     app.model = "text-only".to_string();
-    app.reduce(AppAction::SteerInput {
-        id: 9,
-        text: display_text,
-        content,
-        mode: AgentMode::Coding,
-    });
-    app.reduce(AppAction::SetTaskState(TaskState::Idle));
+    app.reduce(AppAction::Input(InputAction::Queue(
+        crate::tui::event::QueueAction::SteerInput {
+            id: 9,
+            text: display_text,
+            content,
+            mode: AgentMode::Coding,
+        },
+    )));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(TaskState::Idle)));
     let mut repo_map = empty_repo_map_injector();
     let registry = ProviderRegistry::default_registry();
     let model_catalog = test_model_catalog();
@@ -6527,10 +6606,12 @@ async fn deferred_model_command_applies_after_idle_drain() {
     let mut app = app();
     app.model = "before-run".to_string();
     app.task_state = TaskState::Running;
-    app.reduce(AppAction::QueueDeferredCommand {
-        input: "/model codex:openai/gpt-5.5".to_string(),
-        label: "/model codex:openai/gpt-5.5".to_string(),
-    });
+    app.reduce(AppAction::Input(InputAction::Queue(
+        crate::tui::event::QueueAction::QueueDeferredCommand {
+            input: "/model codex:openai/gpt-5.5".to_string(),
+            label: "/model codex:openai/gpt-5.5".to_string(),
+        },
+    )));
 
     assert_eq!(app.model, "before-run");
     assert_eq!(app.queue.deferred_commands.len(), 1);
@@ -6559,7 +6640,7 @@ async fn deferred_model_command_applies_after_idle_drain() {
         .await
         .expect("deferred command should send a runtime event")
         .expect("runtime event should be present");
-    app.reduce(AppAction::Runtime(event));
+    app.reduce(AppAction::Core(CoreAction::Runtime(event)));
 
     assert_eq!(app.task_state, TaskState::Idle);
     assert_eq!(app.provider, "codex");
@@ -6577,10 +6658,12 @@ async fn deferred_command_waits_for_fresh_plan_transition() {
     let agent = test_agent(Box::new(CompleteProvider));
     let mut app = app();
     app.plan_run.pending_start_new_plan = true;
-    app.reduce(AppAction::QueueDeferredCommand {
-        input: "/new-plan".to_string(),
-        label: "/new-plan".to_string(),
-    });
+    app.reduce(AppAction::Input(InputAction::Queue(
+        crate::tui::event::QueueAction::QueueDeferredCommand {
+            input: "/new-plan".to_string(),
+            label: "/new-plan".to_string(),
+        },
+    )));
 
     let started_deferred = start_next_deferred_command_if_idle(
         &mut app,
@@ -6605,12 +6688,14 @@ async fn deferred_command_waits_for_fresh_plan_transition() {
     let started_new_plan = maybe_start_new_plan(
         &mut app,
         &mut tasks,
-        agent,
-        Arc::new(NullSink),
-        &mut repo_map,
-        &storage,
-        session_id,
-        plan_store,
+        NewPlanContext {
+            agent,
+            sink: Arc::new(NullSink),
+            repo_map: &mut repo_map,
+            storage: &storage,
+            current_session_id: session_id,
+            plan_store,
+        },
     )
     .await;
 
@@ -6701,19 +6786,21 @@ async fn deferred_model_selection_preserves_reasoning_after_idle_drain() {
     let model_catalog = test_model_catalog();
     let mut app = app();
     app.reasoning = ReasoningSelection::default();
-    app.reduce(AppAction::QueueDeferredModelSelection {
-        input: "/model codex:gpt-5.5".to_string(),
-        label: "/model codex:gpt-5.5".to_string(),
-        selection: ModelSelection {
-            provider_id: "codex".to_string(),
-            connection_id: "codex".to_string(),
-            model_id: Some("openai/gpt-5.5".to_string()),
-            model: "gpt-5.5".to_string(),
-            selection_input: Some("codex:gpt-5.5".to_string()),
-            reasoning: ReasoningSelection::High,
+    app.reduce(AppAction::Input(InputAction::Queue(
+        crate::tui::event::QueueAction::QueueDeferredModelSelection {
+            input: "/model codex:gpt-5.5".to_string(),
+            label: "/model codex:gpt-5.5".to_string(),
+            selection: ModelSelection {
+                provider_id: "codex".to_string(),
+                connection_id: "codex".to_string(),
+                model_id: Some("openai/gpt-5.5".to_string()),
+                model: "gpt-5.5".to_string(),
+                selection_input: Some("codex:gpt-5.5".to_string()),
+                reasoning: ReasoningSelection::High,
+            },
         },
-    });
-    app.reduce(AppAction::SetTaskState(TaskState::Idle));
+    )));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(TaskState::Idle)));
 
     let started = start_next_deferred_command_if_idle(
         &mut app,
@@ -6738,7 +6825,7 @@ async fn deferred_model_selection_preserves_reasoning_after_idle_drain() {
         .await
         .expect("deferred model selection should send a runtime event")
         .expect("runtime event should be present");
-    app.reduce(AppAction::Runtime(event));
+    app.reduce(AppAction::Core(CoreAction::Runtime(event)));
 
     assert_eq!(app.task_state, TaskState::Idle);
     assert_eq!(app.provider, "codex");
@@ -6762,22 +6849,24 @@ async fn command_provider_selection_persists_active_session_model() {
         .await
         .unwrap();
     let mut app = app();
-    let event = RuntimeEvent::CommandFinished(Box::new(CommandOutcomeEvent::Applied {
-        generation: None,
-        clear_transcript: false,
-        messages: Vec::new(),
-        provider: Some(Box::new(ProviderRunSelection {
-            provider: "anthropic".to_string(),
-            model: "claude-sonnet-4-5".to_string(),
-            reasoning: ReasoningSelection::High,
-        })),
-        context_report: None,
-        quit: false,
-        open_modal: None,
-    }));
+    let event = RuntimeEvent::Command(CommandEvent::Finished(Box::new(
+        CommandOutcomeEvent::Applied {
+            generation: None,
+            clear_transcript: false,
+            messages: Vec::new(),
+            provider: Some(Box::new(ProviderRunSelection {
+                provider: "anthropic".to_string(),
+                model: "claude-sonnet-4-5".to_string(),
+                reasoning: ReasoningSelection::High,
+            })),
+            context_report: None,
+            quit: false,
+            open_modal: None,
+        },
+    )));
 
     let selection = provider_selection_to_persist(&app, &event);
-    app.reduce(AppAction::Runtime(event));
+    app.reduce(AppAction::Core(CoreAction::Runtime(event)));
     persist_provider_selection(&storage, session_id, selection).await;
 
     let summary = storage.session_summary(session_id).await.unwrap().unwrap();
@@ -6803,22 +6892,24 @@ async fn stale_provider_selection_does_not_persist_active_session_model() {
         .unwrap();
     let mut app = app();
     let stale_generation = app.command_generation().wrapping_add(1);
-    let event = RuntimeEvent::CommandFinished(Box::new(CommandOutcomeEvent::Applied {
-        generation: Some(stale_generation),
-        clear_transcript: false,
-        messages: Vec::new(),
-        provider: Some(Box::new(ProviderRunSelection {
-            provider: "anthropic".to_string(),
-            model: "claude-sonnet-4-5".to_string(),
-            reasoning: ReasoningSelection::High,
-        })),
-        context_report: None,
-        quit: false,
-        open_modal: None,
-    }));
+    let event = RuntimeEvent::Command(CommandEvent::Finished(Box::new(
+        CommandOutcomeEvent::Applied {
+            generation: Some(stale_generation),
+            clear_transcript: false,
+            messages: Vec::new(),
+            provider: Some(Box::new(ProviderRunSelection {
+                provider: "anthropic".to_string(),
+                model: "claude-sonnet-4-5".to_string(),
+                reasoning: ReasoningSelection::High,
+            })),
+            context_report: None,
+            quit: false,
+            open_modal: None,
+        },
+    )));
 
     let selection = provider_selection_to_persist(&app, &event);
-    app.reduce(AppAction::Runtime(event));
+    app.reduce(AppAction::Core(CoreAction::Runtime(event)));
     persist_provider_selection(&storage, session_id, selection).await;
 
     let summary = storage.session_summary(session_id).await.unwrap().unwrap();
@@ -6833,17 +6924,21 @@ async fn deferred_command_drains_before_queued_user_message() {
     let (runtime_tx, _runtime_rx) = mpsc::unbounded_channel();
     let mut tasks = TaskController::new(runtime_tx);
     let mut app = app();
-    app.reduce(AppAction::QueueDeferredCommand {
-        input: "/model codex:openai/gpt-5.5".to_string(),
-        label: "/model codex:openai/gpt-5.5".to_string(),
-    });
-    app.reduce(AppAction::SteerInput {
-        id: 7,
-        text: "queued user prompt".to_string(),
-        content: crate::tui::app::ComposerContent::default(),
-        mode: AgentMode::Coding,
-    });
-    app.reduce(AppAction::SetTaskState(TaskState::Idle));
+    app.reduce(AppAction::Input(InputAction::Queue(
+        crate::tui::event::QueueAction::QueueDeferredCommand {
+            input: "/model codex:openai/gpt-5.5".to_string(),
+            label: "/model codex:openai/gpt-5.5".to_string(),
+        },
+    )));
+    app.reduce(AppAction::Input(InputAction::Queue(
+        crate::tui::event::QueueAction::SteerInput {
+            id: 7,
+            text: "queued user prompt".to_string(),
+            content: crate::tui::app::ComposerContent::default(),
+            mode: AgentMode::Coding,
+        },
+    )));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(TaskState::Idle)));
 
     let started = start_next_deferred_command_if_idle(
         &mut app,
@@ -6880,11 +6975,13 @@ async fn deferred_command_drains_before_phase_auto_advance() {
     app.plan = two_phase_plan();
     app.plan_run.plan_execution = Some(PlanExecution { phase_index: 0 });
     app.plan_run.phase_advance = Some(PhaseAdvance::Continue);
-    app.reduce(AppAction::QueueDeferredCommand {
-        input: "/model codex:openai/gpt-5.5".to_string(),
-        label: "/model codex:openai/gpt-5.5".to_string(),
-    });
-    app.reduce(AppAction::SetTaskState(TaskState::Idle));
+    app.reduce(AppAction::Input(InputAction::Queue(
+        crate::tui::event::QueueAction::QueueDeferredCommand {
+            input: "/model codex:openai/gpt-5.5".to_string(),
+            label: "/model codex:openai/gpt-5.5".to_string(),
+        },
+    )));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(TaskState::Idle)));
 
     let started = start_next_deferred_command_if_idle(
         &mut app,
@@ -6927,16 +7024,18 @@ async fn authorize_command_task_opens_provider_picker() {
             "/authorize".to_string(),
             Vec::new(),
             0,
-            CommandTaskDeps::new(
-                test_agent(Box::new(CompleteProvider)),
+            CommandTaskDeps {
+                agent: test_agent(Box::new(CompleteProvider)),
                 session_store,
-                temp_dir.path().to_path_buf(),
+                project_root: temp_dir.path().to_path_buf(),
                 registry,
-                Arc::new(crate::model_catalog::ModelCatalog::load_builtin().unwrap()),
-                None,
-                crate::session::CredentialPersistence::File,
-                Some(crate::agent::AgentMode::Coding),
-            ),
+                model_catalog: Arc::new(
+                    crate::model_catalog::ModelCatalog::load_builtin().unwrap(),
+                ),
+                storage: None,
+                credential_persistence: crate::session::CredentialPersistence::File,
+                active_mode: Some(crate::agent::AgentMode::Coding),
+            },
         )
         .expect("command should start");
 
@@ -6944,7 +7043,7 @@ async fn authorize_command_task_opens_provider_picker() {
         .await
         .expect("command should produce an event")
         .expect("runtime event should be present");
-    let RuntimeEvent::CommandFinished(event) = event else {
+    let RuntimeEvent::Command(CommandEvent::Finished(event)) = event else {
         panic!("expected authorize provider picker event");
     };
     let CommandOutcomeEvent::Applied {
@@ -6983,16 +7082,18 @@ async fn authorize_command_task_opens_key_prompt_without_status_message() {
             "/authorize opencode".to_string(),
             Vec::new(),
             0,
-            CommandTaskDeps::new(
-                test_agent(Box::new(CompleteProvider)),
+            CommandTaskDeps {
+                agent: test_agent(Box::new(CompleteProvider)),
                 session_store,
-                temp_dir.path().to_path_buf(),
+                project_root: temp_dir.path().to_path_buf(),
                 registry,
-                Arc::new(crate::model_catalog::ModelCatalog::load_builtin().unwrap()),
-                None,
-                crate::session::CredentialPersistence::File,
-                Some(crate::agent::AgentMode::Coding),
-            ),
+                model_catalog: Arc::new(
+                    crate::model_catalog::ModelCatalog::load_builtin().unwrap(),
+                ),
+                storage: None,
+                credential_persistence: crate::session::CredentialPersistence::File,
+                active_mode: Some(crate::agent::AgentMode::Coding),
+            },
         )
         .expect("command should start");
 
@@ -7000,7 +7101,7 @@ async fn authorize_command_task_opens_key_prompt_without_status_message() {
         .await
         .expect("command should produce an event")
         .expect("runtime event should be present");
-    let RuntimeEvent::CommandFinished(event) = event else {
+    let RuntimeEvent::Command(CommandEvent::Finished(event)) = event else {
         panic!("expected authorize key prompt event");
     };
     let CommandOutcomeEvent::Applied {
@@ -7008,7 +7109,7 @@ async fn authorize_command_task_opens_key_prompt_without_status_message() {
         open_modal:
             Some(ModalKind::Detail(crate::tui::event::DetailModal::ApiKeyPrompt {
                 provider_id,
-                initial_form: Some(initial_form),
+                form: initial_form,
             })),
         ..
     } = *event
@@ -7035,16 +7136,18 @@ async fn perf_command_task_opens_report_modal_without_status_message() {
             "/perf".to_string(),
             Vec::new(),
             0,
-            CommandTaskDeps::new(
-                test_agent(Box::new(CompleteProvider)),
+            CommandTaskDeps {
+                agent: test_agent(Box::new(CompleteProvider)),
                 session_store,
-                temp_dir.path().to_path_buf(),
+                project_root: temp_dir.path().to_path_buf(),
                 registry,
-                Arc::new(crate::model_catalog::ModelCatalog::load_builtin().unwrap()),
-                None,
-                crate::session::CredentialPersistence::File,
-                Some(crate::agent::AgentMode::Coding),
-            ),
+                model_catalog: Arc::new(
+                    crate::model_catalog::ModelCatalog::load_builtin().unwrap(),
+                ),
+                storage: None,
+                credential_persistence: crate::session::CredentialPersistence::File,
+                active_mode: Some(crate::agent::AgentMode::Coding),
+            },
         )
         .expect("command should start");
 
@@ -7052,7 +7155,7 @@ async fn perf_command_task_opens_report_modal_without_status_message() {
         .await
         .expect("command should produce an event")
         .expect("runtime event should be present");
-    let RuntimeEvent::CommandFinished(event) = event else {
+    let RuntimeEvent::Command(CommandEvent::Finished(event)) = event else {
         panic!("expected performance report event");
     };
     let CommandOutcomeEvent::Applied {
@@ -7355,7 +7458,7 @@ async fn isolated_export_writes_to_workspace_but_uses_source_session_identity() 
     let mut app = app();
     app.view = View::Plan;
     app.plan = sample_plan("Isolated export");
-    app.project_root = workspace_root.clone();
+    app.workspace.project_root = workspace_root.clone();
 
     apply_persistence_command(
         PersistenceCommand::ExportPlan("plans/current.md"),
@@ -8240,6 +8343,21 @@ async fn resume_session_provider_preparation_failure_preserves_runtime_state() {
     .unwrap_err();
 
     assert!(format!("{error:#}").contains("Unknown provider 'missing-provider'"));
+    let outgoing = storage
+        .load_session_snapshot(current_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        outgoing.transcript.is_empty(),
+        "invalid targets must not flush the outgoing transcript"
+    );
+    assert!(
+        outgoing.context_messages.is_empty(),
+        "invalid targets must not flush the outgoing context"
+    );
+    assert_eq!(*state.signatures, PersistedSnapshotSignatures::default());
+
     assert_eq!(*state.current_session_id, current_id);
     assert_eq!(*active_session_id.lock().await, Some(current_id));
     assert_eq!(app.session.id, Some(current_id));
@@ -8560,6 +8678,7 @@ fn question_move_keeps_selected_option_visible_in_compact_modal() {
         .collect::<Vec<_>>();
     app.modal = Some(ModalKind::Detail(
         crate::tui::event::DetailModal::QuestionPrompt {
+            reveal_cursor: false,
             request_id: 1,
             prompt: "Pick one".to_string(),
             header: Some("Need input".to_string()),
@@ -8572,9 +8691,9 @@ fn question_move_keeps_selected_option_visible_in_compact_modal() {
     ));
 
     for _ in 0..12 {
-        app.reduce(AppAction::QuestionMove(1));
+        app.reduce(AppAction::Modal(ModalAction::QuestionMove(1)));
     }
-    assert!(app.pending_question_visibility);
+    assert!(app.question_visibility_pending());
 
     let area = Rect::new(0, 0, 80, 18);
     clamp_scrolls(&mut app, area);
@@ -8583,7 +8702,7 @@ fn question_move_keeps_selected_option_visible_in_compact_modal() {
         app.modal_ui.modal_scroll > 0,
         "moving to a lower option should scroll the compact question body"
     );
-    assert!(!app.pending_question_visibility);
+    assert!(!app.question_visibility_pending());
 
     let Some(ModalKind::Detail(crate::tui::event::DetailModal::QuestionPrompt {
         prompt,
@@ -8633,6 +8752,7 @@ fn question_move_keeps_last_option_visible_in_tiny_modal() {
         .collect::<Vec<_>>();
     app.modal = Some(ModalKind::Detail(
         crate::tui::event::DetailModal::QuestionPrompt {
+            reveal_cursor: false,
             request_id: 1,
             prompt: "Pick one".to_string(),
             header: Some("Need input".to_string()),
@@ -8646,9 +8766,9 @@ fn question_move_keeps_last_option_visible_in_tiny_modal() {
 
     // Move all the way to the last option in a very short terminal.
     for _ in 0..19 {
-        app.reduce(AppAction::QuestionMove(1));
+        app.reduce(AppAction::Modal(ModalAction::QuestionMove(1)));
     }
-    assert!(app.pending_question_visibility);
+    assert!(app.question_visibility_pending());
 
     let area = Rect::new(0, 0, 60, 10);
     clamp_scrolls(&mut app, area);
@@ -8699,11 +8819,11 @@ fn question_move_keeps_last_option_visible_in_tiny_modal() {
 #[test]
 fn clamp_scrolls_keeps_context_cursor_visible_below_header_lines() {
     let mut app = app();
-    app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-        Box::new(context_report_with_ledger_rows(48)),
+    app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+        context_report_with_ledger_rows(48),
     )));
     app.focus = Focus::Modal;
-    app.context_state.cursor = 42;
+    app.inspector_mut().unwrap().state.cursor = 42;
 
     let area = Rect::new(0, 0, 90, 18);
     clamp_scrolls(&mut app, area);
@@ -8727,20 +8847,20 @@ fn clamp_scrolls_keeps_context_cursor_visible_below_header_lines() {
 #[test]
 fn clamp_scrolls_preserves_manual_context_modal_page_scroll() {
     let mut app = app();
-    app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-        Box::new(context_report_with_ledger_rows(48)),
+    app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+        context_report_with_ledger_rows(48),
     )));
     app.focus = Focus::Modal;
-    app.context_state.cursor = 0;
+    app.inspector_mut().unwrap().state.cursor = 0;
 
-    app.reduce(AppAction::ScrollModal(8));
+    app.reduce(AppAction::Scroll(ScrollAction::ScrollModal(8)));
     let manual_scroll = app.modal_ui.modal_scroll;
     assert!(manual_scroll > 0, "fixture should scroll manually");
 
     clamp_scrolls(&mut app, Rect::new(0, 0, 90, 18));
 
     assert_eq!(app.modal_ui.modal_scroll, manual_scroll);
-    assert!(app.context_state.manual_scroll);
+    assert!(app.context_state().manual_scroll);
 }
 
 #[test]
@@ -8832,7 +8952,7 @@ fn tool_detail_modal_scroll_is_clamped_to_rendered_content() {
     ));
 
     for _ in 0..20 {
-        app.reduce(AppAction::ScrollModal(8));
+        app.reduce(AppAction::Scroll(ScrollAction::ScrollModal(8)));
     }
 
     let area = Rect::new(0, 0, 80, 18);
@@ -9095,8 +9215,8 @@ async fn self_review_delivery_barrier_precedes_parent_finalization() {
         Some("Major: deterministic finding")
     );
 
-    app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-        crate::tui::event::AgentRunOutcome::Completed,
+    app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+        RunEvent::Finished(Ok(crate::tui::event::AgentRunOutcome::Completed)),
     ))));
     let activity = app
         .tool_activity("self-review-race")
@@ -9186,11 +9306,11 @@ fn toggle_view_cycles_personas_and_syncs_view() {
     assert_eq!(app.view, View::Agent);
     assert_eq!(app.active_mode(), AgentMode::Coding);
 
-    app.reduce(AppAction::ToggleView);
+    app.reduce(AppAction::Core(CoreAction::ToggleView));
     assert_eq!(app.active_mode(), AgentMode::Planning);
     assert_eq!(app.view, View::Plan);
 
-    app.reduce(AppAction::ToggleView);
+    app.reduce(AppAction::Core(CoreAction::ToggleView));
     assert_eq!(app.active_mode(), AgentMode::Coding);
     assert_eq!(app.view, View::Agent);
 }
@@ -9198,10 +9318,10 @@ fn toggle_view_cycles_personas_and_syncs_view() {
 #[test]
 fn set_view_syncs_active_mode() {
     let mut app = app();
-    app.reduce(AppAction::SetView(View::Plan));
+    app.reduce(AppAction::Core(CoreAction::SetView(View::Plan)));
     assert_eq!(app.active_mode(), AgentMode::Planning);
 
-    app.reduce(AppAction::SetView(View::Agent));
+    app.reduce(AppAction::Core(CoreAction::SetView(View::Agent)));
     assert_eq!(app.active_mode(), AgentMode::Coding);
 }
 
@@ -9224,7 +9344,7 @@ fn sync_plan_store_snapshot_auto_opens_new_review_findings() {
     let mut app = app();
     app.view = View::Agent;
     app.focus = Focus::Input;
-    app.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Review);
+    app.persona.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Review);
     app.task_state = TaskState::Running;
 
     let mut plan = app.plan.clone();
@@ -9244,7 +9364,7 @@ fn sync_plan_store_snapshot_auto_opens_new_review_findings() {
 fn auto_opened_findings_keep_review_run_busy_while_planning_is_next_idle_mode() {
     let mut app = app();
     app.view = View::Agent;
-    app.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Review);
+    app.persona.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Review);
     app.task_state = TaskState::Running;
 
     let mut plan = app.plan.clone();
@@ -9275,8 +9395,8 @@ fn sync_plan_store_snapshot_ignores_non_finding_plan_edits() {
 #[test]
 fn sync_plan_store_snapshot_ignores_findings_when_already_in_plan() {
     let mut app = app();
-    app.reduce(AppAction::SetView(View::Plan));
-    app.reduce(AppAction::SetFocus(Focus::Input));
+    app.reduce(AppAction::Core(CoreAction::SetView(View::Plan)));
+    app.reduce(AppAction::Core(CoreAction::SetFocus(Focus::Input)));
 
     let mut plan = app.plan.clone();
     plan.edit().add_finding(review_finding("bug"));
@@ -9291,7 +9411,7 @@ fn sync_plan_store_snapshot_ignores_findings_when_already_in_plan() {
 #[test]
 fn finished_planning_run_snaps_plan_canvas_to_top() {
     let mut app = app();
-    app.reduce(AppAction::SetView(View::Plan));
+    app.reduce(AppAction::Core(CoreAction::SetView(View::Plan)));
     let mut edited = false;
 
     // The planner's edits auto-follow to the bottom while the run is live.
@@ -9314,7 +9434,7 @@ fn finished_planning_run_snaps_plan_canvas_to_top() {
     assert!(!edited, "the arm is consumed");
 
     // Later idle frames must not fight a manual scroll.
-    app.reduce(AppAction::SetPlanScroll(12));
+    app.reduce(AppAction::Scroll(ScrollAction::SetPlanScroll(12)));
     assert!(!show_plan_top_when_ready(
         &mut app,
         None,
@@ -9329,7 +9449,7 @@ fn finished_planning_run_snaps_plan_canvas_to_top() {
 #[test]
 fn finished_planning_run_snaps_top_from_the_agent_view() {
     let mut app = app();
-    app.reduce(AppAction::SetView(View::Agent));
+    app.reduce(AppAction::Core(CoreAction::SetView(View::Agent)));
     let mut edited = false;
 
     let mut plan = app.plan.clone();
@@ -9344,7 +9464,7 @@ fn finished_planning_run_snaps_top_from_the_agent_view() {
 #[test]
 fn finished_non_planning_run_keeps_plan_scroll() {
     let mut app = app();
-    app.reduce(AppAction::SetView(View::Agent));
+    app.reduce(AppAction::Core(CoreAction::SetView(View::Agent)));
     app.plan = sample_plan("Implementation plan");
     app.scroll.plan_scroll = 9;
 
@@ -9367,7 +9487,7 @@ fn finished_non_planning_run_keeps_plan_scroll() {
 // parked by hand.
 fn planning_run_without_plan_edits_keeps_plan_scroll() {
     let mut app = app();
-    app.reduce(AppAction::SetView(View::Plan));
+    app.reduce(AppAction::Core(CoreAction::SetView(View::Plan)));
     app.plan = sample_plan("Parked plan");
     app.scroll.plan_scroll = 7;
 
@@ -9393,7 +9513,7 @@ fn planning_run_without_plan_edits_keeps_plan_scroll() {
 #[test]
 fn follow_on_coding_run_drops_a_stale_plan_ready_arm() {
     let mut app = app();
-    app.reduce(AppAction::SetView(View::Plan));
+    app.reduce(AppAction::Core(CoreAction::SetView(View::Plan)));
     let mut edited = false;
 
     let mut plan = app.plan.clone();
@@ -9455,7 +9575,7 @@ async fn sync_agent_mode_and_refresh_updates_latest_report() {
     let agent = agent_with_distinct_registries();
 
     app.view = View::Agent;
-    app.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Coding);
+    app.persona.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Coding);
     sync_agent_mode_and_refresh(&mut app, agent.clone()).await;
     let coding_report = app
         .latest_context_report
@@ -9470,7 +9590,7 @@ async fn sync_agent_mode_and_refresh_updates_latest_report() {
     );
 
     app.view = View::Plan;
-    app.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Planning);
+    app.persona.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Planning);
     sync_agent_mode_and_refresh(&mut app, agent.clone()).await;
     let planning_report = app
         .latest_context_report
@@ -9494,10 +9614,12 @@ async fn sync_agent_mode_and_refresh_skips_when_busy() {
     let mut app = app();
     let agent = agent_with_distinct_registries();
     app.view = View::Plan;
-    app.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Planning);
+    app.persona.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Planning);
     app.latest_context_report = Some(context_report());
 
-    app.reduce(AppAction::SetTaskState(TaskState::Running));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Running,
+    )));
     sync_agent_mode_and_refresh(&mut app, agent.clone()).await;
 
     let stored = app
@@ -9576,13 +9698,15 @@ async fn sync_agent_mode_and_refresh_applies_selection_after_run_ends() {
     let agent = agent_with_distinct_registries();
 
     // Mid-run: selection changes, but the busy guard leaves the agent alone.
-    app.reduce(AppAction::SetTaskState(TaskState::Running));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Running,
+    )));
     app.view = View::Plan;
-    app.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Planning);
+    app.persona.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Planning);
     sync_agent_mode_and_refresh(&mut app, agent.clone()).await;
 
     // Run finished (completed or interrupted): the selection lands.
-    app.reduce(AppAction::SetTaskState(TaskState::Idle));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(TaskState::Idle)));
     sync_agent_mode_and_refresh(&mut app, agent.clone()).await;
     assert_eq!(
         agent.lock().await.active_persona(),
@@ -9977,10 +10101,10 @@ async fn discard_confirm_deletes_saved_record_and_clears_canvas() {
 
     let (interaction, _interaction_rx) = InteractionService::new();
     let result = handle_runtime_action(
-        AppAction::PlanDiscardConfirmSubmit,
+        AppAction::Effect(EffectAction::PlanDiscardConfirmSubmit),
         &mut app,
         &mut tasks,
-        RuntimeActionDeps {
+        Arc::new(RuntimeActionDeps {
             interaction: Arc::new(interaction),
             runtime_sender: runtime_tx,
             agent: test_agent(Box::new(CompleteProvider)),
@@ -9991,9 +10115,9 @@ async fn discard_confirm_deletes_saved_record_and_clears_canvas() {
             domain_permissions: crate::permissions::PermissionManager::memory_only_domains(),
             registry: Arc::new(ProviderRegistry::default_registry()),
             model_catalog: test_model_catalog(),
-            storage: &storage,
-            project_root: temp_dir.path(),
-            session_project_root: temp_dir.path(),
+            storage: (storage).clone(),
+            project_root: (temp_dir.path()).to_path_buf(),
+            session_project_root: (temp_dir.path()).to_path_buf(),
             active_session_id: Arc::new(Mutex::new(Some(session_id))),
             todo_store: Arc::new(Mutex::new(crate::todo::TodoStore::new())),
             plan_store: Arc::new(Mutex::new(crate::plan::PlanDoc::default())),
@@ -10001,7 +10125,7 @@ async fn discard_confirm_deletes_saved_record_and_clears_canvas() {
             background_tasks: Arc::new(BackgroundTaskRegistry::new()),
             terminals: Arc::new(crate::terminal::TerminalRegistry::new()),
             peer_bus: None,
-        },
+        }),
         &mut state,
     )
     .await;
@@ -10221,7 +10345,9 @@ fn peer_wait_recheck_tracks_only_the_current_parked_subscription() {
 
     update_peer_wait_recheck(
         &mut pending,
-        &RuntimeEvent::AgentFinished(Ok(AgentRunOutcome::Waiting(WaitReason::Peer(first)))),
+        &RuntimeEvent::Run(RunEvent::Finished(Ok(AgentRunOutcome::Waiting(
+            WaitReason::Peer(first),
+        )))),
         now,
     );
     let scheduled = pending.expect("peer park schedules a recheck");
@@ -10230,7 +10356,9 @@ fn peer_wait_recheck_tracks_only_the_current_parked_subscription() {
 
     update_peer_wait_recheck(
         &mut pending,
-        &RuntimeEvent::AgentFinished(Ok(AgentRunOutcome::Waiting(WaitReason::Peer(second)))),
+        &RuntimeEvent::Run(RunEvent::Finished(Ok(AgentRunOutcome::Waiting(
+            WaitReason::Peer(second),
+        )))),
         now,
     );
     assert_eq!(
@@ -10239,7 +10367,7 @@ fn peer_wait_recheck_tracks_only_the_current_parked_subscription() {
         "a later park must replace the old subscription identity"
     );
 
-    update_peer_wait_recheck(&mut pending, &RuntimeEvent::AgentStarted, now);
+    update_peer_wait_recheck(&mut pending, &RuntimeEvent::Run(RunEvent::Started), now);
     assert!(
         pending.is_none(),
         "starting another run abandons the parked wait timer"
@@ -10492,13 +10620,13 @@ async fn shutdown_drain_stays_bounded_when_a_spawn_ignores_cancellation() {
 #[test]
 fn background_output_is_sanitized_before_transcript_capture() {
     let mut app = app();
-    app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
         id: "attached".to_string(),
         name: "bash".to_string(),
         arguments: r#"{"command":"echo output","run_in_background":true}"#.to_string(),
         started_at: Instant::now(),
         started_at_ms: crate::util::time::now_ms(),
-    }));
+    })));
     let token = format!("ghp_{}", "a".repeat(40));
     let raw = format!("{}\x1b[31m{}", &token[..12], &token[12..]);
     for tail in [&raw[..8], raw.as_str()] {
@@ -10617,4 +10745,190 @@ async fn export_session_command_flushes_and_matches_the_cli_render() {
     .await
     .unwrap();
     assert_eq!(written, cli);
+}
+
+/// The real submit path must keep registry-backed manager views available while
+/// a running turn owns the agent mutex.
+#[tokio::test]
+async fn registered_submit_views_open_while_the_agent_lock_is_held() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let storage = Storage::open_at(temp_dir.path().join("bonsai.db"))
+        .await
+        .unwrap();
+    let current_id = storage
+        .start_session(
+            temp_dir.path(),
+            "codex",
+            "gpt-5",
+            crate::provider::ReasoningSelection::default(),
+        )
+        .await
+        .unwrap();
+    let mut current_session_id = current_id;
+    let mut signatures = zero_signatures();
+    let (runtime_tx, _runtime_rx) = mpsc::unbounded_channel();
+    let mut tasks = TaskController::new(runtime_tx.clone());
+    let agent = test_agent(Box::new(BlockingProvider));
+    let _running_turn_guard = agent.lock().await;
+    let subagents = crate::subagent::SubagentRegistry::new();
+    let peer_bus = crate::peer::PeerBus::new(
+        storage.clone(),
+        Arc::new(Mutex::new(Some(current_id))),
+        temp_dir.path().to_path_buf(),
+    );
+    let update_config = crate::config::UpdateConfig::default();
+    let goal = crate::goal::GoalService::default();
+    let mut app = app();
+    app.task_state = TaskState::Running;
+
+    for input in ["/skills", "/agents", "/tasks", "/subtasks"] {
+        app.modal = None;
+        let mut deps = runtime_action_deps(
+            &storage,
+            temp_dir.path(),
+            current_id,
+            Arc::new(Mutex::new(authorized_codex_store())),
+            runtime_tx.clone(),
+        );
+        Arc::make_mut(&mut deps).agent = agent.clone();
+        let mut state = PersistenceCommandState {
+            current_session_id: &mut current_session_id,
+            signatures: &mut signatures,
+        };
+        let handled = tokio::time::timeout(
+            Duration::from_secs(5),
+            handle_toplevel_submit_command(
+                input,
+                &mut app,
+                &mut tasks,
+                deps,
+                &mut state,
+                ToplevelCommandCtx {
+                    subagents: &subagents,
+                    peer_bus: &peer_bus,
+                    update_config: &update_config,
+                    goal: &goal,
+                },
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{input} must not await the held agent lock"));
+        assert!(handled);
+        let Some(ModalKind::Manager(modal)) = &app.modal else {
+            panic!("{input} did not open a manager view");
+        };
+        use crate::tui::event::ManagerModal;
+        assert!(
+            match input {
+                "/skills" => matches!(modal, ManagerModal::SkillManager { .. }),
+                "/agents" => matches!(modal, ManagerModal::AgentBrowser { .. }),
+                "/tasks" => matches!(modal, ManagerModal::TaskList { .. }),
+                "/subtasks" => matches!(modal, ManagerModal::SubtaskList { .. }),
+                _ => false,
+            },
+            "{input} opened the wrong manager view"
+        );
+        assert_eq!(app.task_state, TaskState::Running);
+        assert!(!tasks.is_busy(), "{input} must not start a command task");
+    }
+}
+
+/// Exercise the registered handler, including init usage fallback, without a
+/// provider call or an agent mutex acquisition.
+#[tokio::test]
+async fn registered_idle_local_handlers_dispatch_the_selected_modal_and_usage() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let storage = Storage::open_at(temp_dir.path().join("bonsai.db"))
+        .await
+        .unwrap();
+    let current_id = storage
+        .start_session(
+            temp_dir.path(),
+            "codex",
+            "gpt-5",
+            crate::provider::ReasoningSelection::default(),
+        )
+        .await
+        .unwrap();
+    let mut current_session_id = current_id;
+    let mut signatures = zero_signatures();
+    let (runtime_tx, _runtime_rx) = mpsc::unbounded_channel();
+    let mut tasks = TaskController::new(runtime_tx.clone());
+    let agent = test_agent(Box::new(BlockingProvider));
+    let _agent_guard = agent.lock().await;
+    let mut app = app();
+    for input in ["/agents new", "/mode", "/initfoo"] {
+        app.modal = None;
+        let selected = idle_slash_command(input).unwrap();
+        assert!(!selected.dispatches_model_work());
+        let mut deps = runtime_action_deps(
+            &storage,
+            temp_dir.path(),
+            current_id,
+            Arc::new(Mutex::new(authorized_codex_store())),
+            runtime_tx.clone(),
+        );
+        Arc::make_mut(&mut deps).agent = agent.clone();
+        let mut state = PersistenceCommandState {
+            current_session_id: &mut current_session_id,
+            signatures: &mut signatures,
+        };
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            handle_idle_slash_command(selected, input, &mut app, &mut tasks, deps, &mut state),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{input} must not acquire the held agent lock"));
+        match input {
+            "/agents new" => assert!(matches!(
+                app.modal,
+                Some(ModalKind::Wizard(
+                    crate::tui::event::WizardModal::AgentComposer { .. }
+                ))
+            )),
+            "/mode" => assert!(matches!(
+                app.modal,
+                Some(ModalKind::Picker(
+                    crate::tui::event::PickerModal::ModePicker { .. }
+                ))
+            )),
+            _ => assert!(app.transcript.iter().any(|item| matches!(item,
+                TranscriptItem::CommandOutput { kind: CommandOutputKind::Error, text, .. }
+                    if text == "Usage: /init"))),
+        }
+        assert!(!tasks.is_busy(), "{input} must not start model work");
+        assert_eq!(app.task_state, TaskState::Idle);
+    }
+}
+
+#[tokio::test]
+async fn runtime_action_catalog_replacement_preserves_inflight_dependencies() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let storage = Storage::open_at(temp_dir.path().join("bonsai.db"))
+        .await
+        .unwrap();
+    let (sender, _receiver) = mpsc::unbounded_channel();
+    let mut current = runtime_action_deps(
+        &storage,
+        temp_dir.path(),
+        SessionId::from_raw(1),
+        Arc::new(Mutex::new(authorized_codex_store())),
+        sender,
+    );
+    let in_flight = current.clone();
+    let previous_registry = in_flight.registry.clone();
+    let previous_catalog = in_flight.model_catalog.clone();
+    let registry = Arc::new(ProviderRegistry::default_registry());
+    let catalog = Arc::new(crate::model_catalog::ModelCatalog::load_builtin().unwrap());
+    RuntimeActionDeps::replace_catalog(&mut current, registry.clone(), catalog.clone());
+    assert!(!Arc::ptr_eq(&current, &in_flight));
+    assert!(Arc::ptr_eq(&current.registry, &registry));
+    assert!(Arc::ptr_eq(&current.model_catalog, &catalog));
+    assert!(Arc::ptr_eq(&in_flight.registry, &previous_registry));
+    assert!(Arc::ptr_eq(&in_flight.model_catalog, &previous_catalog));
+    assert!(Arc::ptr_eq(&current.agent, &in_flight.agent));
+    assert!(Arc::ptr_eq(
+        &current.active_session_id,
+        &in_flight.active_session_id
+    ));
 }

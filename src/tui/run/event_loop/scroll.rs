@@ -39,13 +39,14 @@ fn reconcile_model_picker_offsets(app: &mut AppState, area: Rect) {
     let Some(kind) = app.modal.as_ref() else {
         return;
     };
-    let ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries }) = kind else {
+    let ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries, state }) = kind
+    else {
         return;
     };
     let modal_area = crate::tui::widgets::modal::modal_area(area, kind);
     let capacities = crate::tui::widgets::modal::model_picker_capacities(modal_area);
     let (provider_len, model_len, reasoning_len) = {
-        let view = app.model_picker_view(entries);
+        let view = state.view(entries);
         let reasoning_len = view
             .selected_model
             .map(AppState::model_picker_reasoning_choices)
@@ -56,7 +57,10 @@ fn reconcile_model_picker_offsets(app: &mut AppState, area: Rect) {
             reasoning_len,
         )
     };
-    app.model_picker.reconcile_offsets(
+    let Some(picker) = app.picker_state_mut() else {
+        return;
+    };
+    picker.reconcile_offsets(
         provider_len,
         capacities.0,
         model_len,
@@ -69,12 +73,15 @@ fn reconcile_model_picker_offsets(app: &mut AppState, area: Rect) {
 fn resolve_context_scroll(app: &mut AppState, area: Rect) {
     // One-shot; taken unconditionally so it can't linger and fire against a
     // stale selection on a later frame.
-    let reveal_expanded = std::mem::take(&mut app.context_state.reveal_expanded);
+    let Some(view) = app.inspector_mut() else {
+        return;
+    };
+    let reveal_expanded = std::mem::take(&mut view.state.reveal_expanded);
     let Some(metrics) = crate::tui::widgets::modal::context_modal_metrics(app, area) else {
         return;
     };
     app.modal_ui.modal_scroll = app.modal_ui.modal_scroll.min(metrics.max_scroll);
-    if app.context_state.manual_scroll {
+    if app.context_state().manual_scroll {
         return;
     }
     let Some(selected_line) = metrics.selected_line else {
@@ -146,10 +153,10 @@ fn resolve_question_scroll(app: &mut AppState, area: Rect) {
         options,
         multiple,
         cursor,
+        reveal_cursor,
         ..
-    })) = app.modal.as_ref()
+    })) = app.modal.as_mut()
     else {
-        app.pending_question_visibility = false;
         return;
     };
 
@@ -168,8 +175,7 @@ fn resolve_question_scroll(app: &mut AppState, area: Rect) {
         *multiple,
         *cursor,
     );
-    if app.pending_question_visibility {
-        app.pending_question_visibility = false;
+    if std::mem::take(reveal_cursor) {
         let current = app.modal_ui.modal_scroll;
         app.modal_ui.modal_scroll = if metrics.selected_start < current {
             metrics.selected_start

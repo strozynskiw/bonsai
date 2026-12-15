@@ -6,6 +6,7 @@ use super::{AdmittedRun, FinishedRun, RunFailure, persistence_failed};
 use crate::completion_report::CompletionReport;
 use crate::run_budget::{RunBudgetExhaustion, refresh_session_time_exhaustion};
 use crate::storage::TaskTerminalReasonCode;
+use crate::tui::event::RunEvent;
 use crate::tui::event::{AgentRunOutcome, RuntimeEvent, UiError};
 
 impl AdmittedRun {
@@ -139,6 +140,8 @@ impl AdmittedRun {
         let _ = self
             .context
             .sender
-            .send(RuntimeEvent::CompletionReport(Box::new(report)));
+            .send(RuntimeEvent::Run(RunEvent::CompletionReport(Box::new(
+                report,
+            ))));
     }
 }

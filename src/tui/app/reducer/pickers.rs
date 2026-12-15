@@ -1,348 +1,398 @@
+use crate::tui::event::{
+    AgentComposerAction, LocalModelWizardAction, ModalAction, ModelPickerAction,
+    PermissionsManagerAction, PickerAction, PlanPickerAction, ProviderManagerAction,
+};
 use crate::tui::event::{AppAction, ModalKind};
 
 use super::super::{AppState, ModelPickerPane, move_index, step_cursor};
-use super::ActionResult;
 
-pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
+pub(super) fn handle(app: &mut AppState, action: PickerAction) {
     match action {
-        AppAction::ApiKeyInputChar(ch) => {
-            if let Some(input) = app.active_auth_input_mut() {
-                input.push(ch);
+        PickerAction::ApiKeyInputChar(ch) => api_key_input_char(app, ch),
+        PickerAction::ApiKeyInputBackspace => api_key_input_backspace(app),
+        PickerAction::ApiKeyInputPaste(text) => api_key_input_paste(app, text),
+        PickerAction::ApiKeyInputMoveField(delta) => api_key_input_move_field(app, delta),
+        PickerAction::ApiKeyOriginCycle(delta) => {
+            if let Some(form) = app.auth_form_mut() {
+                form.cycle_origin(delta);
             }
         }
-        AppAction::ApiKeyInputBackspace => {
-            if let Some(input) = app.active_auth_input_mut() {
-                input.pop();
+        PickerAction::ApiKeyPersistenceToggle => {
+            if let Some(form) = app.auth_form_mut() {
+                form.credential_persistence = form.credential_persistence.cycled();
             }
         }
-        AppAction::ApiKeyInputPaste(text) => {
-            let cleaned = text.replace("\r\n", "\n").replace('\r', "\n");
-            for line in cleaned.split('\n') {
-                let trimmed = line.trim();
-                if !trimmed.is_empty()
-                    && let Some(input) = app.active_auth_input_mut()
-                {
-                    input.push_str(trimmed);
-                }
+        PickerAction::AuthorizeProviderPickerMove(delta) => {
+            authorize_provider_picker_move(app, delta)
+        }
+        PickerAction::AuthorizeProviderPickerInputChar(ch) => {
+            authorize_provider_picker_input_char(app, ch)
+        }
+        PickerAction::AuthorizeProviderPickerInputBackspace => {
+            authorize_provider_picker_input_backspace(app)
+        }
+        PickerAction::UnauthorizeProviderPickerMove(delta) => {
+            unauthorize_provider_picker_move(app, delta)
+        }
+        PickerAction::UnauthorizeProviderPickerInputChar(ch) => {
+            unauthorize_provider_picker_input_char(app, ch)
+        }
+        PickerAction::UnauthorizeProviderPickerInputBackspace => {
+            unauthorize_provider_picker_input_backspace(app)
+        }
+        PickerAction::ReviewScopePickerMove(delta) => review_scope_picker_move(app, delta),
+        PickerAction::LocalModelWizard(action) => local_model_wizard(app, action),
+
+        PickerAction::ModelPicker(action) => model_picker(app, action),
+
+        PickerAction::SessionPickerMove(delta) => session_picker_move(app, delta),
+        PickerAction::PlanPicker(action) => plan_picker(app, action),
+
+        PickerAction::PlanOpenChoiceMove(delta) => plan_open_choice_move(app, delta),
+        PickerAction::StartPlanChoiceMove(delta) => start_plan_choice_move(app, delta),
+        PickerAction::BudgetWarningMove(delta) => budget_warning_move(app, delta),
+        // The runtime owns the storage and execution effects.
+        PickerAction::ApiKeyInputSubmit
+        | PickerAction::AuthorizeProviderPickerSubmit
+        | PickerAction::UnauthorizeProviderPickerSubmit
+        | PickerAction::UnauthorizeConfirmSubmit
+        | PickerAction::ReviewScopePickerSubmit
+        | PickerAction::SessionPickerSubmit
+        | PickerAction::SessionPickerDeleteSelected
+        | PickerAction::PlanOpenChoiceSubmit
+        | PickerAction::StartPlanChoiceSubmit
+        | PickerAction::BudgetWarningSubmit
+        | PickerAction::PlanDeleteConfirmSubmit
+        | PickerAction::SessionDeleteConfirmSubmit => {}
+        PickerAction::SetActiveSavedPlan(plan_id) => {
+            app.session.saved_plan_id = plan_id;
+        }
+        PickerAction::AgentComposer(action) => agent_composer(app, action),
+
+        PickerAction::AgentBrowserMove(delta) => agent_browser_move(app, delta),
+        PickerAction::ProviderManager(action) => provider_manager(app, action),
+
+        PickerAction::PermissionsManager(action) => permissions_manager(app, action),
+
+        PickerAction::ProviderDetailBack => provider_detail_back(app),
+        PickerAction::SkillManagerMove(delta) => skill_manager_move(app, delta),
+    }
+}
+
+fn api_key_input_char(app: &mut AppState, ch: char) {
+    if let Some(input) = app.active_auth_input_mut() {
+        input.push(ch);
+    }
+}
+
+fn api_key_input_backspace(app: &mut AppState) {
+    if let Some(input) = app.active_auth_input_mut() {
+        input.pop();
+    }
+}
+
+fn api_key_input_paste(app: &mut AppState, text: String) {
+    let cleaned = text.replace("\r\n", "\n").replace('\r', "\n");
+    for line in cleaned.split('\n') {
+        let trimmed = line.trim();
+        if !trimmed.is_empty()
+            && let Some(input) = app.active_auth_input_mut()
+        {
+            input.push_str(trimmed);
+        }
+    }
+}
+
+fn api_key_input_move_field(app: &mut AppState, delta: i16) {
+    if app.uses_structured_auth_form() {
+        let endpoint_form = app.uses_endpoint_auth_form();
+        let Some(form) = app.auth_form_mut() else {
+            return;
+        };
+        let has_origins = !form.origins.is_empty();
+        form.provider_auth_field =
+            form.provider_auth_field
+                .moved(delta, endpoint_form, has_origins);
+    }
+}
+
+fn authorize_provider_picker_move(app: &mut AppState, delta: i16) {
+    if let Some(ModalKind::Picker(crate::tui::event::PickerModal::AuthorizeProviderPicker {
+        providers,
+        query,
+        cursor,
+        ..
+    })) = &mut app.modal
+    {
+        let max = crate::tui::pickers::filter_authorize_providers(providers, query)
+            .len()
+            .saturating_sub(1);
+        *cursor = move_index(*cursor, delta, max);
+    }
+}
+
+fn authorize_provider_picker_input_char(app: &mut AppState, ch: char) {
+    if let Some(ModalKind::Picker(crate::tui::event::PickerModal::AuthorizeProviderPicker {
+        query,
+        cursor,
+        ..
+    })) = &mut app.modal
+    {
+        query.push(ch);
+        *cursor = 0;
+    }
+}
+
+fn authorize_provider_picker_input_backspace(app: &mut AppState) {
+    if let Some(ModalKind::Picker(crate::tui::event::PickerModal::AuthorizeProviderPicker {
+        query,
+        cursor,
+        ..
+    })) = &mut app.modal
+    {
+        query.pop();
+        *cursor = 0;
+    }
+}
+
+fn unauthorize_provider_picker_move(app: &mut AppState, delta: i16) {
+    if let Some(ModalKind::Picker(crate::tui::event::PickerModal::UnauthorizeProviderPicker {
+        providers,
+        query,
+        cursor,
+        ..
+    })) = &mut app.modal
+    {
+        let max = crate::tui::pickers::filter_authorize_providers(providers, query)
+            .len()
+            .saturating_sub(1);
+        *cursor = move_index(*cursor, delta, max);
+    }
+}
+
+fn unauthorize_provider_picker_input_char(app: &mut AppState, ch: char) {
+    if let Some(ModalKind::Picker(crate::tui::event::PickerModal::UnauthorizeProviderPicker {
+        query,
+        cursor,
+        ..
+    })) = &mut app.modal
+    {
+        query.push(ch);
+        *cursor = 0;
+    }
+}
+
+fn unauthorize_provider_picker_input_backspace(app: &mut AppState) {
+    if let Some(ModalKind::Picker(crate::tui::event::PickerModal::UnauthorizeProviderPicker {
+        query,
+        cursor,
+        ..
+    })) = &mut app.modal
+    {
+        query.pop();
+        *cursor = 0;
+    }
+}
+
+fn review_scope_picker_move(app: &mut AppState, delta: i16) {
+    if let Some(ModalKind::Picker(crate::tui::event::PickerModal::ReviewScopePicker { cursor })) =
+        &mut app.modal
+    {
+        step_cursor(cursor, delta, crate::agent::ReviewScope::all().len());
+    }
+}
+
+fn session_picker_move(app: &mut AppState, delta: i16) {
+    if let Some(ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker {
+        sessions,
+        cursor,
+    })) = &mut app.modal
+    {
+        step_cursor(cursor, delta, sessions.len());
+    }
+}
+
+fn plan_open_choice_move(app: &mut AppState, delta: i16) {
+    if let Some(ModalKind::Picker(crate::tui::event::PickerModal::PlanOpenChoice {
+        cursor, ..
+    })) = &mut app.modal
+    {
+        *cursor = move_index(*cursor, delta, 1);
+    }
+}
+
+fn start_plan_choice_move(app: &mut AppState, delta: i16) {
+    if let Some(ModalKind::Picker(crate::tui::event::PickerModal::StartPlanChoice { cursor })) =
+        &mut app.modal
+    {
+        *cursor = move_index(*cursor, delta, 1);
+    }
+}
+
+fn budget_warning_move(app: &mut AppState, delta: i16) {
+    if let Some(ModalKind::Picker(crate::tui::event::PickerModal::BudgetWarning {
+        cursor, ..
+    })) = &mut app.modal
+    {
+        *cursor = move_index(*cursor, delta, 1);
+    }
+}
+
+fn agent_browser_move(app: &mut AppState, delta: i16) {
+    if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::AgentBrowser {
+        rows,
+        cursor,
+    })) = &mut app.modal
+    {
+        step_cursor(cursor, delta, rows.len());
+    }
+}
+
+fn provider_detail_back(app: &mut AppState) {
+    if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderDetail { detail })) =
+        app.modal.take()
+    {
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(
+            ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
+                offset: Default::default(),
+                rows: detail.return_rows,
+                filter: detail.return_filter,
+                // Return to the narrowed list with shortcuts live, not mid-type.
+                searching: false,
+                cursor: detail.return_cursor,
+            }),
+        )));
+    }
+}
+
+fn skill_manager_move(app: &mut AppState, delta: i16) {
+    if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::SkillManager {
+        rows,
+        cursor,
+    })) = &mut app.modal
+    {
+        step_cursor(cursor, delta, rows.len());
+        // Changing selection resets the detail pane to the top.
+        app.modal_ui.modal_scroll = 0;
+    }
+}
+
+fn local_model_wizard(app: &mut AppState, action: LocalModelWizardAction) {
+    let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard { state })) =
+        &mut app.modal
+    else {
+        return;
+    };
+    if state.loading {
+        return;
+    }
+    match action {
+        LocalModelWizardAction::InputChar(ch) => {
+            state.input_char(ch);
+        }
+        LocalModelWizardAction::MoveTextCursor(delta) => {
+            state.move_text_cursor(delta);
+        }
+        LocalModelWizardAction::Backspace => {
+            state.backspace();
+        }
+        LocalModelWizardAction::Paste(text) => {
+            state.paste(&text);
+        }
+        LocalModelWizardAction::MoveField(delta) => {
+            state.move_field(delta);
+        }
+        LocalModelWizardAction::MoveModel(delta) => {
+            state.move_model(delta);
+        }
+        LocalModelWizardAction::CycleChoice(delta) => {
+            state.cycle_setup_choice(delta);
+        }
+        LocalModelWizardAction::Toggle => match state.step {
+            crate::tui::local_model_wizard::LocalModelWizardStep::Setup => {
+                state.toggle_setup_choice();
             }
-        }
-        AppAction::ApiKeyInputMoveField(delta) => {
-            if app.uses_structured_auth_form() {
-                let endpoint_form = app.uses_endpoint_auth_form();
-                let has_origins = !app.provider_auth_form.origins.is_empty();
-                app.provider_auth_form.provider_auth_field = app
-                    .provider_auth_form
-                    .provider_auth_field
-                    .moved(delta, endpoint_form, has_origins);
+            crate::tui::local_model_wizard::LocalModelWizardStep::SelectModels => {
+                state.toggle_selected_model();
             }
+            crate::tui::local_model_wizard::LocalModelWizardStep::Metadata => {
+                state.toggle_tool_calls();
+            }
+            crate::tui::local_model_wizard::LocalModelWizardStep::Review => {}
+        },
+        LocalModelWizardAction::Submit => match state.step {
+            crate::tui::local_model_wizard::LocalModelWizardStep::SelectModels => {
+                state.submit_selection();
+            }
+            crate::tui::local_model_wizard::LocalModelWizardStep::Metadata => {
+                state.submit_metadata();
+            }
+            crate::tui::local_model_wizard::LocalModelWizardStep::Setup
+            | crate::tui::local_model_wizard::LocalModelWizardStep::Review => {}
+        },
+        LocalModelWizardAction::Back => {
+            state.back();
         }
-        AppAction::ApiKeyOriginCycle(delta) => app.provider_auth_form.cycle_origin(delta),
-        AppAction::ApiKeyPersistenceToggle => {
-            app.provider_auth_form.credential_persistence =
-                app.provider_auth_form.credential_persistence.cycled();
+    }
+}
+
+fn model_picker(app: &mut AppState, action: ModelPickerAction) {
+    let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker {
+        entries,
+        state: picker,
+    })) = &mut app.modal
+    else {
+        return;
+    };
+    match action {
+        ModelPickerAction::InputChar(ch) => {
+            picker.filter.push(ch);
+            reset_filtered_models(picker, entries);
         }
-        AppAction::ApiKeyInputSubmit => {
-            // Runtime effect: `tui::runtime_actions` validates input,
-            // authorizes the provider, and updates the running agent.
+        ModelPickerAction::InputBackspace => {
+            picker.filter.pop();
+            reset_filtered_models(picker, entries);
         }
-        AppAction::AuthorizeProviderPickerMove(delta) => {
-            if let Some(ModalKind::Picker(
-                crate::tui::event::PickerModal::AuthorizeProviderPicker {
-                    providers,
-                    query,
-                    cursor,
-                },
-            )) = &mut app.modal
-            {
-                let max = crate::tui::pickers::filter_authorize_providers(providers, query)
+        ModelPickerAction::Move(delta) => match picker.active_pane {
+            ModelPickerPane::Provider => {
+                let max = AppState::model_picker_provider_rows(entries)
                     .len()
                     .saturating_sub(1);
-                *cursor = move_index(*cursor, delta, max);
+                picker.provider_cursor = move_index(picker.provider_cursor, delta, max);
+                picker.cursor = picker.first_model_row(entries);
+                picker.model_offset = 0;
+                picker.reasoning_offset = 0;
+                picker.sync_reasoning_cursor(entries);
             }
-        }
-        AppAction::AuthorizeProviderPickerInputChar(ch) => {
-            if let Some(ModalKind::Picker(
-                crate::tui::event::PickerModal::AuthorizeProviderPicker { query, cursor, .. },
-            )) = &mut app.modal
-            {
-                query.push(ch);
-                *cursor = 0;
+            ModelPickerPane::Model => {
+                let max = picker.model_row_count(entries).saturating_sub(1);
+                picker.cursor = move_index(picker.cursor, delta, max);
+                picker.sync_reasoning_cursor(entries);
             }
-        }
-        AppAction::AuthorizeProviderPickerInputBackspace => {
-            if let Some(ModalKind::Picker(
-                crate::tui::event::PickerModal::AuthorizeProviderPicker { query, cursor, .. },
-            )) = &mut app.modal
-            {
-                query.pop();
-                *cursor = 0;
-            }
-        }
-        AppAction::AuthorizeProviderPickerSubmit => {
-            // Runtime effect: `tui::runtime_actions` dispatches the selected
-            // provider through the normal /authorize path.
-        }
-        AppAction::UnauthorizeProviderPickerMove(delta) => {
-            if let Some(ModalKind::Picker(
-                crate::tui::event::PickerModal::UnauthorizeProviderPicker {
-                    providers,
-                    query,
-                    cursor,
-                },
-            )) = &mut app.modal
-            {
-                let max = crate::tui::pickers::filter_authorize_providers(providers, query)
-                    .len()
-                    .saturating_sub(1);
-                *cursor = move_index(*cursor, delta, max);
-            }
-        }
-        AppAction::UnauthorizeProviderPickerInputChar(ch) => {
-            if let Some(ModalKind::Picker(
-                crate::tui::event::PickerModal::UnauthorizeProviderPicker { query, cursor, .. },
-            )) = &mut app.modal
-            {
-                query.push(ch);
-                *cursor = 0;
-            }
-        }
-        AppAction::UnauthorizeProviderPickerInputBackspace => {
-            if let Some(ModalKind::Picker(
-                crate::tui::event::PickerModal::UnauthorizeProviderPicker { query, cursor, .. },
-            )) = &mut app.modal
-            {
-                query.pop();
-                *cursor = 0;
-            }
-        }
-        AppAction::UnauthorizeProviderPickerSubmit => {
-            // Runtime effect: `tui::runtime_actions` opens the confirm modal
-            // for the selected provider.
-        }
-        AppAction::UnauthorizeConfirmSubmit => {
-            // Runtime effect: `tui::runtime_actions` runs the normal
-            // /unauthorize <provider> command path.
-        }
-        AppAction::ReviewScopePickerMove(delta) => {
-            if let Some(ModalKind::Picker(crate::tui::event::PickerModal::ReviewScopePicker {
-                cursor,
-            })) = &mut app.modal
-            {
-                step_cursor(cursor, delta, crate::agent::ReviewScope::all().len());
-            }
-        }
-        AppAction::ReviewScopePickerSubmit => {
-            // Runtime effect: `tui::runtime_actions` starts the review run.
-        }
-        AppAction::LocalModelWizard(crate::tui::event::LocalModelWizardAction::InputChar(ch)) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard {
-                state,
-            })) = &mut app.modal
-                && !state.loading
-            {
-                state.input_char(ch);
-            }
-        }
-        AppAction::LocalModelWizard(crate::tui::event::LocalModelWizardAction::MoveTextCursor(
-            delta,
-        )) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard {
-                state,
-            })) = &mut app.modal
-                && !state.loading
-            {
-                state.move_text_cursor(delta);
-            }
-        }
-        AppAction::LocalModelWizard(crate::tui::event::LocalModelWizardAction::Backspace) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard {
-                state,
-            })) = &mut app.modal
-                && !state.loading
-            {
-                state.backspace();
-            }
-        }
-        AppAction::LocalModelWizard(crate::tui::event::LocalModelWizardAction::Paste(text)) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard {
-                state,
-            })) = &mut app.modal
-                && !state.loading
-            {
-                state.paste(&text);
-            }
-        }
-        AppAction::LocalModelWizard(crate::tui::event::LocalModelWizardAction::MoveField(
-            delta,
-        )) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard {
-                state,
-            })) = &mut app.modal
-                && !state.loading
-            {
-                state.move_field(delta);
-            }
-        }
-        AppAction::LocalModelWizard(crate::tui::event::LocalModelWizardAction::MoveModel(
-            delta,
-        )) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard {
-                state,
-            })) = &mut app.modal
-                && !state.loading
-            {
-                state.move_model(delta);
-            }
-        }
-        AppAction::LocalModelWizard(crate::tui::event::LocalModelWizardAction::CycleChoice(
-            delta,
-        )) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard {
-                state,
-            })) = &mut app.modal
-                && !state.loading
-            {
-                state.cycle_setup_choice(delta);
-            }
-        }
-        AppAction::LocalModelWizard(crate::tui::event::LocalModelWizardAction::Toggle) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard {
-                state,
-            })) = &mut app.modal
-                && !state.loading
-            {
-                match state.step {
-                    crate::tui::local_model_wizard::LocalModelWizardStep::Setup => {
-                        state.toggle_setup_choice();
-                    }
-                    crate::tui::local_model_wizard::LocalModelWizardStep::SelectModels => {
-                        state.toggle_selected_model();
-                    }
-                    crate::tui::local_model_wizard::LocalModelWizardStep::Metadata => {
-                        state.toggle_tool_calls();
-                    }
-                    crate::tui::local_model_wizard::LocalModelWizardStep::Review => {}
+            ModelPickerPane::Reasoning => {
+                if let Some(entry) = picker.selected_model(entries) {
+                    let choices = AppState::model_picker_reasoning_choices(entry);
+                    let max = choices.len().saturating_sub(1);
+                    picker.reasoning_cursor = move_index(picker.reasoning_cursor, delta, max);
                 }
             }
+        },
+        ModelPickerAction::MovePane(delta) => {
+            picker.active_pane = picker.active_pane.moved(delta);
         }
-        AppAction::LocalModelWizard(crate::tui::event::LocalModelWizardAction::Submit) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard {
-                state,
-            })) = &mut app.modal
-                && !state.loading
-            {
-                match state.step {
-                    crate::tui::local_model_wizard::LocalModelWizardStep::SelectModels => {
-                        state.submit_selection();
-                    }
-                    crate::tui::local_model_wizard::LocalModelWizardStep::Metadata => {
-                        state.submit_metadata();
-                    }
-                    crate::tui::local_model_wizard::LocalModelWizardStep::Setup
-                    | crate::tui::local_model_wizard::LocalModelWizardStep::Review => {}
-                }
-            }
-        }
-        AppAction::LocalModelWizard(crate::tui::event::LocalModelWizardAction::Back) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard {
-                state,
-            })) = &mut app.modal
-                && !state.loading
-            {
-                state.back();
-            }
-        }
-        AppAction::ModelPicker(crate::tui::event::ModelPickerAction::InputChar(ch)) => {
-            app.model_picker.filter.push(ch);
-            app.model_picker.active_pane = ModelPickerPane::Model;
-            app.model_picker.model_offset = 0;
-            app.model_picker.reasoning_offset = 0;
-            // Move the modal out rather than cloning its `entries` Vec on every
-            // keystroke; restore it once the cursor sync is done.
-            let modal = app.modal.take();
-            if let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker {
-                entries,
-            })) = &modal
-            {
-                app.model_picker.cursor = app.model_picker_first_model_row(entries);
-                app.sync_model_picker_reasoning_cursor(entries);
-            }
-            app.modal = modal;
-        }
-        AppAction::ModelPicker(crate::tui::event::ModelPickerAction::InputBackspace) => {
-            app.model_picker.filter.pop();
-            app.model_picker.active_pane = ModelPickerPane::Model;
-            app.model_picker.model_offset = 0;
-            app.model_picker.reasoning_offset = 0;
-            let modal = app.modal.take();
-            if let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker {
-                entries,
-            })) = &modal
-            {
-                app.model_picker.cursor = app.model_picker_first_model_row(entries);
-                app.sync_model_picker_reasoning_cursor(entries);
-            }
-            app.modal = modal;
-        }
-        AppAction::ModelPicker(crate::tui::event::ModelPickerAction::Move(delta)) => {
-            let modal = app.modal.take();
-            if let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker {
-                entries,
-            })) = &modal
-            {
-                match app.model_picker.active_pane {
-                    ModelPickerPane::Provider => {
-                        let max = AppState::model_picker_provider_rows(entries)
-                            .len()
-                            .saturating_sub(1);
-                        app.model_picker.provider_cursor =
-                            move_index(app.model_picker.provider_cursor, delta, max);
-                        app.model_picker.cursor = app.model_picker_first_model_row(entries);
-                        app.model_picker.model_offset = 0;
-                        app.model_picker.reasoning_offset = 0;
-                        app.sync_model_picker_reasoning_cursor(entries);
-                    }
-                    ModelPickerPane::Model => {
-                        let max = app.model_picker_model_row_count(entries).saturating_sub(1);
-                        app.model_picker.cursor = move_index(app.model_picker.cursor, delta, max);
-                        app.sync_model_picker_reasoning_cursor(entries);
-                    }
-                    ModelPickerPane::Reasoning => {
-                        if let Some(entry) = app.model_picker_selected_model(entries) {
-                            let choices = AppState::model_picker_reasoning_choices(entry);
-                            let max = choices.len().saturating_sub(1);
-                            app.model_picker.reasoning_cursor =
-                                move_index(app.model_picker.reasoning_cursor, delta, max);
-                        }
-                    }
-                }
-            }
-            app.modal = modal;
-        }
-        AppAction::ModelPicker(crate::tui::event::ModelPickerAction::MovePane(delta)) => {
-            app.model_picker.active_pane = app.model_picker.active_pane.moved(delta);
-        }
-        AppAction::ModelPicker(crate::tui::event::ModelPickerAction::AssignShortcut(_key)) => {
+        ModelPickerAction::AssignShortcut(_key) => {
             // Runtime effect: persist the selected model/reasoning as a shortcut binding.
         }
-        AppAction::ModelPicker(crate::tui::event::ModelPickerAction::Submit) => {
+        ModelPickerAction::Submit => {
             // Runtime effect: `tui::runtime_actions` resolves the filtered
             // selection and switches provider/model.
         }
-        AppAction::SessionPickerMove(delta) => {
-            if let Some(ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker {
-                sessions,
-                cursor,
-            })) = &mut app.modal
-            {
-                step_cursor(cursor, delta, sessions.len());
-            }
-        }
-        AppAction::SessionPickerSubmit | AppAction::SessionPickerDeleteSelected => {
-            // Runtime effect: `tui::runtime_actions` owns storage-backed
-            // session picker transitions.
-        }
-        AppAction::PlanPicker(crate::tui::event::PlanPickerAction::InputChar(ch)) => {
+    }
+}
+
+fn plan_picker(app: &mut AppState, action: PlanPickerAction) {
+    match action {
+        PlanPickerAction::InputChar(ch) => {
             if let Some(ModalKind::Picker(crate::tui::event::PickerModal::PlanPicker {
                 query,
                 cursor,
@@ -353,7 +403,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 *cursor = 0;
             }
         }
-        AppAction::PlanPicker(crate::tui::event::PlanPickerAction::InputBackspace) => {
+        PlanPickerAction::InputBackspace => {
             if let Some(ModalKind::Picker(crate::tui::event::PickerModal::PlanPicker {
                 query,
                 cursor,
@@ -364,7 +414,7 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 *cursor = 0;
             }
         }
-        AppAction::PlanPicker(crate::tui::event::PlanPickerAction::Move(delta)) => {
+        PlanPickerAction::Move(delta) => {
             if let Some(ModalKind::Picker(crate::tui::event::PickerModal::PlanPicker {
                 plans,
                 query,
@@ -377,333 +427,165 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 *cursor = move_index(*cursor, delta, max);
             }
         }
-        AppAction::PlanPicker(crate::tui::event::PlanPickerAction::Submit)
-        | AppAction::PlanPicker(crate::tui::event::PlanPickerAction::DeleteSelected) => {
+        PlanPickerAction::Submit | PlanPickerAction::DeleteSelected => {
             // Runtime effect: `tui::runtime_actions` owns storage-backed
             // plan picker transitions.
         }
-        AppAction::PlanOpenChoiceMove(delta) => {
-            if let Some(ModalKind::Picker(crate::tui::event::PickerModal::PlanOpenChoice {
-                cursor,
-                ..
-            })) = &mut app.modal
-            {
-                *cursor = move_index(*cursor, delta, 1);
-            }
+    }
+}
+
+fn agent_composer(app: &mut AppState, action: AgentComposerAction) {
+    let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =
+        &mut app.modal
+    else {
+        return;
+    };
+    if state.generating {
+        return;
+    }
+    match action {
+        AgentComposerAction::InputChar(ch) => {
+            state.input_char(ch);
         }
-        AppAction::StartPlanChoiceMove(delta) => {
-            if let Some(ModalKind::Picker(crate::tui::event::PickerModal::StartPlanChoice {
-                cursor,
-            })) = &mut app.modal
-            {
-                *cursor = move_index(*cursor, delta, 1);
-            }
+        AgentComposerAction::Backspace => {
+            state.backspace();
         }
-        AppAction::BudgetWarningMove(delta) => {
-            if let Some(ModalKind::Picker(crate::tui::event::PickerModal::BudgetWarning {
-                cursor,
-                ..
-            })) = &mut app.modal
-            {
-                *cursor = move_index(*cursor, delta, 1);
-            }
+        AgentComposerAction::Paste(text) => {
+            state.paste(&text);
         }
-        AppAction::PlanOpenChoiceSubmit
-        | AppAction::StartPlanChoiceSubmit
-        | AppAction::BudgetWarningSubmit
-        | AppAction::PlanDeleteConfirmSubmit
-        | AppAction::SessionDeleteConfirmSubmit => {
-            // Runtime effect: `tui::runtime_actions` owns storage-backed
-            // plan open/delete operations.
+        AgentComposerAction::Move(delta) => {
+            state.move_selection(delta);
         }
-        AppAction::SetActiveSavedPlan(plan_id) => {
-            app.session.saved_plan_id = plan_id;
+        AgentComposerAction::Toggle(delta) => {
+            state.toggle(delta);
         }
-        AppAction::AgentComposer(crate::tui::event::AgentComposerAction::InputChar(ch)) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =
-                &mut app.modal
-                && !state.generating
-            {
-                state.input_char(ch);
-            }
+        AgentComposerAction::DeleteModel => {
+            state.clear_focused_model();
         }
-        AppAction::AgentComposer(crate::tui::event::AgentComposerAction::Backspace) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =
-                &mut app.modal
-                && !state.generating
-            {
-                state.backspace();
-            }
+        AgentComposerAction::Back => {
+            state.back();
         }
-        AppAction::AgentComposer(crate::tui::event::AgentComposerAction::Paste(text)) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =
-                &mut app.modal
-                && !state.generating
-            {
-                state.paste(&text);
-            }
+        AgentComposerAction::NextPage => {
+            state.next_page();
         }
-        AppAction::AgentComposer(crate::tui::event::AgentComposerAction::Move(delta)) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =
-                &mut app.modal
-                && !state.generating
-            {
-                state.move_selection(delta);
-            }
-        }
-        AppAction::AgentComposer(crate::tui::event::AgentComposerAction::Toggle(delta)) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =
-                &mut app.modal
-                && !state.generating
-            {
-                state.toggle(delta);
-            }
-        }
-        AppAction::AgentComposer(crate::tui::event::AgentComposerAction::DeleteModel) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =
-                &mut app.modal
-                && !state.generating
-            {
-                state.clear_focused_model();
-            }
-        }
-        AppAction::AgentComposer(crate::tui::event::AgentComposerAction::Back) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =
-                &mut app.modal
-                && !state.generating
-            {
-                state.back();
-            }
-        }
-        AppAction::AgentComposer(crate::tui::event::AgentComposerAction::NextPage) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =
-                &mut app.modal
-                && !state.generating
-            {
-                state.next_page();
-            }
-        }
-        AppAction::AgentComposer(crate::tui::event::AgentComposerAction::Submit) => {
+        AgentComposerAction::Submit => {
             // Runtime handles the terminal `Review` step (writes the file); for the
             // earlier steps it returns `Unhandled`, so advance the state here.
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =
-                &mut app.modal
-                && !state.generating
-            {
-                state.submit();
-            }
+            state.submit();
         }
-        AppAction::AgentComposer(crate::tui::event::AgentComposerAction::Cursor(motion)) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =
-                &mut app.modal
-                && !state.generating
-            {
-                state.cursor(motion);
-            }
+        AgentComposerAction::Cursor(motion) => {
+            state.cursor(motion);
         }
-        AppAction::AgentComposer(crate::tui::event::AgentComposerAction::DeleteForward) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =
-                &mut app.modal
-                && !state.generating
-            {
-                state.delete_forward();
-            }
+        AgentComposerAction::DeleteForward => {
+            state.delete_forward();
         }
-        AppAction::AgentComposer(crate::tui::event::AgentComposerAction::InsertNewline) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =
-                &mut app.modal
-                && !state.generating
-            {
-                state.insert_newline();
-            }
+        AgentComposerAction::InsertNewline => {
+            state.insert_newline();
         }
-        AppAction::AgentBrowserMove(delta) => {
-            if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::AgentBrowser {
-                rows,
-                cursor,
-            })) = &mut app.modal
-            {
-                step_cursor(cursor, delta, rows.len());
-            }
-        }
-        AppAction::ProviderManager(crate::tui::event::ProviderManagerAction::Move(delta)) => {
-            if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
-                rows,
-                filter,
-                cursor,
-                ..
-            })) = &mut app.modal
-            {
-                let max = crate::tui::provider_manager::provider_manager_filtered(rows, filter)
-                    .len()
-                    .saturating_sub(1);
-                *cursor = move_index(*cursor, delta, max);
-            }
-        }
-        AppAction::ProviderManager(crate::tui::event::ProviderManagerAction::BeginSearch) => {
-            if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
-                searching,
-                ..
-            })) = &mut app.modal
-            {
-                *searching = true;
-            }
-        }
-        AppAction::ProviderManager(crate::tui::event::ProviderManagerAction::SearchChar(ch)) => {
-            if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
-                filter,
-                searching,
-                cursor,
-                ..
-            })) = &mut app.modal
-                && *searching
-            {
-                filter.push(ch);
-                *cursor = 0;
-            }
-        }
-        AppAction::ProviderManager(crate::tui::event::ProviderManagerAction::SearchBackspace) => {
-            if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
-                filter,
-                searching,
-                cursor,
-                ..
-            })) = &mut app.modal
-                && *searching
-            {
-                filter.pop();
-                *cursor = 0;
-            }
-        }
-        AppAction::ProviderManager(crate::tui::event::ProviderManagerAction::SearchExit) => {
-            if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
-                searching,
-                ..
-            })) = &mut app.modal
-            {
-                *searching = false;
-            }
-        }
-        AppAction::ProviderManager(crate::tui::event::ProviderManagerAction::ClearFilter) => {
-            if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
-                filter,
-                searching,
-                cursor,
-                ..
-            })) = &mut app.modal
-            {
-                filter.clear();
-                *searching = false;
-                *cursor = 0;
-            }
-        }
-        AppAction::PermissionsManager(crate::tui::event::PermissionsManagerAction::Move(delta)) => {
-            if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::PermissionsManager {
-                rows,
-                filter,
-                cursor,
-                ..
-            })) = &mut app.modal
-            {
-                let max =
-                    crate::tui::permissions_manager::permission_manager_filtered(rows, filter)
-                        .len()
-                        .saturating_sub(1);
-                *cursor = move_index(*cursor, delta, max);
-            }
-        }
-        AppAction::PermissionsManager(crate::tui::event::PermissionsManagerAction::BeginSearch) => {
-            if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::PermissionsManager {
-                searching,
-                ..
-            })) = &mut app.modal
-            {
-                *searching = true;
-            }
-        }
-        AppAction::PermissionsManager(crate::tui::event::PermissionsManagerAction::SearchChar(
-            ch,
-        )) => {
-            if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::PermissionsManager {
-                filter,
-                searching,
-                cursor,
-                ..
-            })) = &mut app.modal
-                && *searching
-            {
-                filter.push(ch);
-                *cursor = 0;
-            }
-        }
-        AppAction::PermissionsManager(
-            crate::tui::event::PermissionsManagerAction::SearchBackspace,
-        ) => {
-            if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::PermissionsManager {
-                filter,
-                searching,
-                cursor,
-                ..
-            })) = &mut app.modal
-                && *searching
-            {
-                filter.pop();
-                *cursor = 0;
-            }
-        }
-        AppAction::PermissionsManager(crate::tui::event::PermissionsManagerAction::SearchExit) => {
-            if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::PermissionsManager {
-                searching,
-                ..
-            })) = &mut app.modal
-            {
-                *searching = false;
-            }
-        }
-        AppAction::PermissionsManager(crate::tui::event::PermissionsManagerAction::ClearFilter) => {
-            if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::PermissionsManager {
-                filter,
-                searching,
-                cursor,
-                ..
-            })) = &mut app.modal
-            {
-                filter.clear();
-                *searching = false;
-                *cursor = 0;
-            }
-        }
-        // The delete effect (storage/memory removal + list rebuild) is
-        // runtime-owned; see `tui::runtime_actions`.
-        AppAction::PermissionsManager(crate::tui::event::PermissionsManagerAction::Delete) => {}
-        AppAction::ProviderDetailBack => {
-            if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderDetail {
-                detail,
-            })) = app.modal.take()
-            {
-                app.reduce(AppAction::OpenModal(ModalKind::Manager(
-                    crate::tui::event::ManagerModal::ProviderManager {
-                        rows: detail.return_rows,
-                        filter: detail.return_filter,
-                        // Return to the narrowed list with shortcuts live, not mid-type.
-                        searching: false,
-                        cursor: detail.return_cursor,
-                    },
-                )));
-            }
-        }
-        AppAction::SkillManagerMove(delta) => {
-            if let Some(ModalKind::Manager(crate::tui::event::ManagerModal::SkillManager {
-                rows,
-                cursor,
-            })) = &mut app.modal
-            {
-                step_cursor(cursor, delta, rows.len());
-                // Changing selection resets the detail pane to the top.
-                app.modal_ui.modal_scroll = 0;
-            }
-        }
-        action => return ActionResult::unhandled(action),
+        AgentComposerAction::ExtendDescription | AgentComposerAction::OpenModelPicker => {}
     }
-    ActionResult::Handled
+}
+
+fn provider_manager(app: &mut AppState, action: ProviderManagerAction) {
+    let Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
+        rows,
+        filter,
+        searching,
+        cursor,
+        ..
+    })) = &mut app.modal
+    else {
+        return;
+    };
+    match action {
+        ProviderManagerAction::Move(delta) => {
+            let max = crate::tui::provider_manager::provider_manager_filtered(rows, filter)
+                .len()
+                .saturating_sub(1);
+            *cursor = move_index(*cursor, delta, max);
+        }
+        ProviderManagerAction::BeginSearch => {
+            *searching = true;
+        }
+        ProviderManagerAction::SearchChar(ch) => {
+            if *searching {
+                filter.push(ch);
+                *cursor = 0;
+            }
+        }
+        ProviderManagerAction::SearchBackspace => {
+            if *searching {
+                filter.pop();
+                *cursor = 0;
+            }
+        }
+        ProviderManagerAction::SearchExit => {
+            *searching = false;
+        }
+        ProviderManagerAction::ClearFilter => {
+            filter.clear();
+            *searching = false;
+            *cursor = 0;
+        }
+        ProviderManagerAction::Add
+        | ProviderManagerAction::Edit
+        | ProviderManagerAction::ShowDetail
+        | ProviderManagerAction::Remove => {}
+    }
+}
+
+fn permissions_manager(app: &mut AppState, action: PermissionsManagerAction) {
+    let Some(ModalKind::Manager(crate::tui::event::ManagerModal::PermissionsManager {
+        rows,
+        filter,
+        searching,
+        cursor,
+        ..
+    })) = &mut app.modal
+    else {
+        return;
+    };
+    match action {
+        PermissionsManagerAction::Move(delta) => {
+            let max = crate::tui::permissions_manager::permission_manager_filtered(rows, filter)
+                .len()
+                .saturating_sub(1);
+            *cursor = move_index(*cursor, delta, max);
+        }
+        PermissionsManagerAction::BeginSearch => {
+            *searching = true;
+        }
+        PermissionsManagerAction::SearchChar(ch) => {
+            if *searching {
+                filter.push(ch);
+                *cursor = 0;
+            }
+        }
+        PermissionsManagerAction::SearchBackspace => {
+            if *searching {
+                filter.pop();
+                *cursor = 0;
+            }
+        }
+        PermissionsManagerAction::SearchExit => {
+            *searching = false;
+        }
+        PermissionsManagerAction::ClearFilter => {
+            filter.clear();
+            *searching = false;
+            *cursor = 0;
+        }
+        PermissionsManagerAction::Delete => {}
+    }
+}
+
+fn reset_filtered_models(
+    picker: &mut crate::tui::app::ModelPickerState,
+    entries: &[crate::tui::pickers::ModelOption],
+) {
+    picker.active_pane = ModelPickerPane::Model;
+    picker.model_offset = 0;
+    picker.reasoning_offset = 0;
+    picker.cursor = picker.first_model_row(entries);
+    picker.sync_reasoning_cursor(entries);
 }

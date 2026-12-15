@@ -1,3 +1,4 @@
+use crate::tui::event::RunEvent;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -55,6 +56,7 @@ enum ReviewWorkflow {
 }
 
 mod agent_run;
+mod command_task;
 
 struct TuiExecution {
     agent: Arc<tokio::sync::Mutex<Agent>>,
@@ -116,45 +118,16 @@ struct CompletionRunContext {
 /// Runtime services required to execute a slash command task.
 #[derive(Clone)]
 pub(crate) struct CommandTaskDeps {
-    agent: Arc<tokio::sync::Mutex<Agent>>,
-    session_store: Arc<tokio::sync::Mutex<SessionStore>>,
-    project_root: PathBuf,
-    registry: Arc<ProviderRegistry>,
-    model_catalog: Arc<ModelCatalog>,
-    storage: Option<Storage>,
-    credential_persistence: CredentialPersistence,
+    pub(in crate::tui) agent: Arc<tokio::sync::Mutex<Agent>>,
+    pub(in crate::tui) session_store: Arc<tokio::sync::Mutex<SessionStore>>,
+    pub(in crate::tui) project_root: PathBuf,
+    pub(in crate::tui) registry: Arc<ProviderRegistry>,
+    pub(in crate::tui) model_catalog: Arc<ModelCatalog>,
+    pub(in crate::tui) storage: Option<Storage>,
+    pub(in crate::tui) credential_persistence: CredentialPersistence,
     /// The built-in mode active at dispatch, so `/model` in the command task
     /// records the selection against that mode's per-mode model entry.
-    active_mode: Option<crate::agent::AgentMode>,
-}
-
-impl CommandTaskDeps {
-    /// Bind a command task to one coherent runtime snapshot.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "constructor for the command-task dependency set; each field is a distinct shared handle"
-    )]
-    pub(crate) fn new(
-        agent: Arc<tokio::sync::Mutex<Agent>>,
-        session_store: Arc<tokio::sync::Mutex<SessionStore>>,
-        project_root: PathBuf,
-        registry: Arc<ProviderRegistry>,
-        model_catalog: Arc<ModelCatalog>,
-        storage: Option<Storage>,
-        credential_persistence: CredentialPersistence,
-        active_mode: Option<crate::agent::AgentMode>,
-    ) -> Self {
-        Self {
-            agent,
-            session_store,
-            project_root,
-            registry,
-            model_catalog,
-            storage,
-            credential_persistence,
-            active_mode,
-        }
-    }
+    pub(in crate::tui) active_mode: Option<crate::agent::AgentMode>,
 }
 
 impl std::fmt::Debug for CommandTaskDeps {
@@ -427,7 +400,7 @@ impl TaskController {
             queue: queue_receiver,
             run,
         };
-        let _ = self.sender.send(RuntimeEvent::AgentStarted);
+        let _ = self.sender.send(RuntimeEvent::Run(RunEvent::Started));
         let handle = tokio::spawn(job.run_to_end());
 
         self.active = Some(ActiveTask {
@@ -779,241 +752,15 @@ impl TaskController {
             ));
         }
 
-        let CommandTaskDeps {
-            agent,
-            session_store,
-            project_root,
-            registry,
-            model_catalog,
-            storage,
-            credential_persistence,
-            active_mode,
-        } = deps;
+        let job = command_task::CommandJob {
+            input,
+            transcript,
+            generation,
+            deps,
+            runtime: self.session_runtime_budget.clone(),
+        };
         let sender = self.sender.clone();
-        let session_runtime = self.session_runtime_budget.clone();
-        let handle = tokio::spawn(async move {
-            let result = async {
-                if matches!(
-                    input.split_whitespace().next(),
-                    Some("/authorize" | "/unauthorize" | "/model" | "/provider" | "/refresh")
-                ) && let Some(runtime) = session_runtime.as_ref()
-                    && let Some(session_id) = *runtime.active_session_id.lock().await
-                {
-                    runtime.storage.record_provider_probe(session_id).await?;
-                }
-                // Canonical lock order: session_store before agent. Every site
-                // that holds both locks acquires in this order so a concurrent
-                // command (e.g. an orphaned `/authorize` spawn) can't form an
-                // agent↔session deadlock cycle. (This path previously locked
-                // agent first — the lone inversion.)
-                let mut session_guard = session_store.lock().await;
-                let mut agent_guard = agent.lock().await;
-                if let Some(hub) = agent_guard.mcp_hub() {
-                    hub.set_credential_persistence(credential_persistence);
-                }
-                let outcome = handle_command_with_catalog(
-                    &input,
-                    &mut agent_guard,
-                    &mut session_guard,
-                    &project_root,
-                    &transcript,
-                    registry.clone(),
-                    crate::commands::CommandRuntimeContext {
-                        catalog: Some(&model_catalog),
-                        storage: storage.as_ref(),
-                        active_mode,
-                    },
-                )
-                .await?;
-                let context_report = agent_guard.context_report();
-                let memory_modal = agent_guard
-                    .memory()
-                    .and_then(|memory| memory_command_modal(&input, memory));
-                Ok::<_, anyhow::Error>((outcome, context_report, memory_modal))
-            }
-            .await;
-
-            let mut mcp_draft = None;
-            let event = match result {
-                Ok((outcome, context_report, memory_modal)) => {
-                    let session = session_store.lock().await;
-                    let provider = Some(Box::new(ProviderRunSelection {
-                        provider: session.provider_label().to_string(),
-                        model: session.current_session().model.clone(),
-                        reasoning: session.current_session().reasoning,
-                    }));
-                    let mut model_entries = Vec::new();
-                    for (provider_id, provider_session) in &session.providers {
-                        let Some(factory) = registry.lookup(provider_id.as_str()) else {
-                            continue;
-                        };
-                        if !factory.is_authorized(provider_session) {
-                            continue;
-                        }
-                        let metadata = factory.metadata();
-                        let provider_label = metadata.display_name.to_string();
-                        let models = crate::model_catalog::available_model_ids_for_provider(
-                            Some(&model_catalog),
-                            provider_id.as_str(),
-                            metadata,
-                            &provider_session.model,
-                        );
-                        for model in models {
-                            model_entries.push(ModelOption::from_provider_model(
-                                Some(&model_catalog),
-                                provider_id.as_str(),
-                                &provider_label,
-                                &session,
-                                metadata,
-                                model,
-                            ));
-                        }
-                    }
-                    mcp_draft = outcome.mcp_prompt_draft.clone();
-                    let perf_report_title = perf_report_title(&input);
-                    let perf_report = perf_report_title.and_then(|title| {
-                        outcome
-                            .messages
-                            .iter()
-                            .find(|message| matches!(message.kind, CommandMessageKind::Status))
-                            .map(|message| ModalKind::perf_report(title, &message.text))
-                    });
-                    let opens_api_key_prompt = matches!(
-                        &outcome.modal,
-                        Some(CommandModalRequest::ApiKeyPrompt { .. })
-                    );
-                    let opens_episodes =
-                        matches!(&outcome.modal, Some(CommandModalRequest::Episodes(_)));
-                    let memory_modal_open = memory_modal.is_some();
-                    let open_modal = memory_modal.or(perf_report).or_else(|| {
-                        outcome.modal.map(|modal| match modal {
-                            CommandModalRequest::CommandHelp => {
-                                ModalKind::Detail(crate::tui::event::DetailModal::CommandHelp)
-                            }
-                            CommandModalRequest::Keys => {
-                                ModalKind::Detail(crate::tui::event::DetailModal::Help)
-                            }
-                            CommandModalRequest::ContextReport(report) => {
-                                ModalKind::Detail(crate::tui::event::DetailModal::Context(report))
-                            }
-                            CommandModalRequest::Episodes(report) => {
-                                ModalKind::Detail(crate::tui::event::DetailModal::Episodes {
-                                    report,
-                                    cursor: 0,
-                                })
-                            }
-                            CommandModalRequest::ModelPicker => {
-                                ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker {
-                                    entries: model_entries,
-                                })
-                            }
-                            CommandModalRequest::AuthorizeProviderPicker { providers } => {
-                                ModalKind::Picker(
-                                    crate::tui::event::PickerModal::AuthorizeProviderPicker {
-                                        providers,
-                                        query: String::new(),
-                                        cursor: 0,
-                                    },
-                                )
-                            }
-                            CommandModalRequest::UnauthorizeProviderPicker { providers } => {
-                                ModalKind::Picker(
-                                    crate::tui::event::PickerModal::UnauthorizeProviderPicker {
-                                        providers,
-                                        query: String::new(),
-                                        cursor: 0,
-                                    },
-                                )
-                            }
-                            CommandModalRequest::ApiKeyPrompt { provider_id } => {
-                                let endpoint_form =
-                                    registry.lookup(&provider_id).is_some_and(|factory| {
-                                        factory.metadata().auth_requirement.uses_endpoint_setup()
-                                    });
-                                let origins = provider_id
-                                    .parse::<crate::model_catalog::ConnectionId>()
-                                    .ok()
-                                    .and_then(|id| model_catalog.connection(&id))
-                                    .map(|connection| connection.origins.clone())
-                                    .unwrap_or_default();
-                                let initial_form =
-                                    Some(crate::tui::app::ProviderAuthForm::from_provider_session(
-                                        session.session(&provider_id),
-                                        credential_persistence,
-                                        origins,
-                                        endpoint_form,
-                                    ));
-                                ModalKind::Detail(crate::tui::event::DetailModal::ApiKeyPrompt {
-                                    provider_id,
-                                    initial_form,
-                                })
-                            }
-                            CommandModalRequest::McpServers { rows } => {
-                                ModalKind::Manager(crate::tui::event::ManagerModal::McpServers {
-                                    rows,
-                                    cursor: 0,
-                                })
-                            }
-                            CommandModalRequest::SandboxStatus => {
-                                ModalKind::Manager(crate::tui::event::ManagerModal::SandboxStatus {
-                                    cursor: 0,
-                                })
-                            }
-                            CommandModalRequest::Doctor(report) => {
-                                ModalKind::Manager(crate::tui::event::ManagerModal::Doctor {
-                                    report,
-                                    cursor: 0,
-                                })
-                            }
-                        })
-                    });
-                    let messages = if perf_report_title.is_some()
-                        || opens_api_key_prompt
-                        || opens_episodes
-                        || memory_modal_open
-                    {
-                        Vec::new()
-                    } else {
-                        outcome
-                            .messages
-                            .into_iter()
-                            .filter(|message| !suppress_redundant_tui_status(&input, message))
-                            .map(|message| CommandOutputEvent {
-                                kind: match message.kind {
-                                    CommandMessageKind::Status => {
-                                        crate::tui::event::CommandOutputKind::Status
-                                    }
-                                    CommandMessageKind::Error => {
-                                        crate::tui::event::CommandOutputKind::Error
-                                    }
-                                },
-                                text: message.text,
-                            })
-                            .collect()
-                    };
-
-                    RuntimeEvent::CommandFinished(Box::new(CommandOutcomeEvent::Applied {
-                        // Aborting a task cannot retract an event it enqueued
-                        // just before cancellation. The generation lets the
-                        // event loop discard only that stale command outcome.
-                        generation: Some(generation),
-                        clear_transcript: outcome.clear_transcript,
-                        messages,
-                        provider,
-                        context_report: Some(Box::new(context_report)),
-                        quit: outcome.quit,
-                        open_modal,
-                    }))
-                }
-                Err(err) => {
-                    RuntimeEvent::TaskPanicked(UiError::new("Task panicked", format!("{:#}", err)))
-                }
-            };
-            let _ = sender.send(event);
-            if let Some(text) = mcp_draft {
-                let _ = sender.send(RuntimeEvent::McpPromptDraft { generation, text });
-            }
-        });
+        let handle = tokio::spawn(job.run(sender));
 
         self.active = Some(ActiveTask {
             started_at: Instant::now(),
@@ -1858,7 +1605,7 @@ mod tests {
         }
     }
 
-    fn completion_context() -> (CompletionRunContext, SharedSink) {
+    pub(super) fn completion_context() -> (CompletionRunContext, SharedSink) {
         let fixture = crate::tool::test_utils::TestFixture::new();
         let agent = Agent::new(
             Box::new(NoopProvider),
@@ -1976,13 +1723,13 @@ mod tests {
 
         assert!(matches!(
             receiver.recv().await,
-            Some(RuntimeEvent::AgentStarted)
+            Some(RuntimeEvent::Run(RunEvent::Started))
         ));
         assert!(matches!(
             receiver.recv().await,
-            Some(RuntimeEvent::AgentFinished(Ok(
+            Some(RuntimeEvent::Run(RunEvent::Finished(Ok(
                 crate::tui::event::AgentRunOutcome::Completed
-            )))
+            ))))
         ));
         let session = fixture
             .storage
@@ -2082,7 +1829,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             receiver.recv().await,
-            Some(RuntimeEvent::AgentStarted)
+            Some(RuntimeEvent::Run(RunEvent::Started))
         ));
         let active = tokio::time::timeout(Duration::from_secs(1), async {
             loop {
@@ -2138,11 +1885,11 @@ mod tests {
 
         assert!(matches!(
             receiver.recv().await,
-            Some(RuntimeEvent::AgentStarted)
+            Some(RuntimeEvent::Run(RunEvent::Started))
         ));
         assert!(matches!(
             receiver.recv().await,
-            Some(RuntimeEvent::AgentFinished(Err(_)))
+            Some(RuntimeEvent::Run(RunEvent::Finished(Err(_))))
         ));
         let task = fixture
             .storage
@@ -2183,7 +1930,7 @@ mod tests {
 
         assert!(matches!(
             receiver.recv().await,
-            Some(RuntimeEvent::AgentStarted)
+            Some(RuntimeEvent::Run(RunEvent::Started))
         ));
         tasks.interrupt_foreground();
         assert!(
@@ -2200,9 +1947,9 @@ mod tests {
             .unwrap();
         assert!(matches!(
             receiver.recv().await,
-            Some(RuntimeEvent::AgentFinished(Ok(
+            Some(RuntimeEvent::Run(RunEvent::Finished(Ok(
                 crate::tui::event::AgentRunOutcome::Interrupted
-            )))
+            ))))
         ));
     }
 
@@ -2229,12 +1976,12 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(matches!(started, RuntimeEvent::AgentStarted));
+        assert!(matches!(started, RuntimeEvent::Run(RunEvent::Started)));
         let report_event = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
             .await
             .unwrap()
             .unwrap();
-        let RuntimeEvent::CompletionReport(report) = report_event else {
+        let RuntimeEvent::Run(RunEvent::CompletionReport(report)) = report_event else {
             panic!("expected completion report before terminal event");
         };
         assert_eq!(
@@ -2252,8 +1999,10 @@ mod tests {
             .unwrap();
         assert!(matches!(
             event,
-            RuntimeEvent::AgentFinished(Ok(crate::tui::event::AgentRunOutcome::BudgetExhausted(
-                crate::run_budget::RunBudgetExhaustion::RunTime { .. }
+            RuntimeEvent::Run(RunEvent::Finished(Ok(
+                crate::tui::event::AgentRunOutcome::BudgetExhausted(
+                    crate::run_budget::RunBudgetExhaustion::RunTime { .. }
+                )
             )))
         ));
     }
@@ -2288,9 +2037,10 @@ mod tests {
 
         assert!(matches!(
             receiver.recv().await,
-            Some(RuntimeEvent::AgentStarted)
+            Some(RuntimeEvent::Run(RunEvent::Started))
         ));
-        let Some(RuntimeEvent::CompletionReport(report)) = receiver.recv().await else {
+        let Some(RuntimeEvent::Run(RunEvent::CompletionReport(report))) = receiver.recv().await
+        else {
             panic!("expected typed completion report");
         };
         assert_eq!(
@@ -2300,9 +2050,9 @@ mod tests {
         assert!(report.caveats.iter().any(|caveat| caveat.contains("tool")));
         assert!(matches!(
             receiver.recv().await,
-            Some(RuntimeEvent::AgentFinished(Ok(
+            Some(RuntimeEvent::Run(RunEvent::Finished(Ok(
                 crate::tui::event::AgentRunOutcome::Failed
-            )))
+            ))))
         ));
     }
 
@@ -2336,9 +2086,10 @@ mod tests {
             .unwrap();
         assert!(matches!(
             receiver.recv().await,
-            Some(RuntimeEvent::AgentStarted)
+            Some(RuntimeEvent::Run(RunEvent::Started))
         ));
-        let Some(RuntimeEvent::CompletionReport(report)) = receiver.recv().await else {
+        let Some(RuntimeEvent::Run(RunEvent::CompletionReport(report))) = receiver.recv().await
+        else {
             panic!("expected completion report");
         };
         assert_eq!(report.status, CompletionStatus::Failed);
@@ -2348,9 +2099,9 @@ mod tests {
         );
         assert!(matches!(
             receiver.recv().await,
-            Some(RuntimeEvent::AgentFinished(Ok(
+            Some(RuntimeEvent::Run(RunEvent::Finished(Ok(
                 crate::tui::event::AgentRunOutcome::Failed
-            )))
+            ))))
         ));
     }
 
@@ -2371,9 +2122,10 @@ mod tests {
 
         assert!(matches!(
             receiver.recv().await,
-            Some(RuntimeEvent::AgentStarted)
+            Some(RuntimeEvent::Run(RunEvent::Started))
         ));
-        let Some(RuntimeEvent::CompletionReport(report)) = receiver.recv().await else {
+        let Some(RuntimeEvent::Run(RunEvent::CompletionReport(report))) = receiver.recv().await
+        else {
             panic!("expected typed completion report");
         };
         assert_eq!(report.status, CompletionStatus::Interrupted);
@@ -2383,9 +2135,9 @@ mod tests {
         );
         assert!(matches!(
             receiver.recv().await,
-            Some(RuntimeEvent::AgentFinished(Ok(
+            Some(RuntimeEvent::Run(RunEvent::Finished(Ok(
                 crate::tui::event::AgentRunOutcome::Interrupted
-            )))
+            ))))
         ));
     }
 
@@ -2451,7 +2203,7 @@ mod tests {
 
         assert!(matches!(
             receiver.recv().await,
-            Some(RuntimeEvent::AgentStarted)
+            Some(RuntimeEvent::Run(RunEvent::Started))
         ));
         let event = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
             .await
@@ -2459,8 +2211,10 @@ mod tests {
             .unwrap();
         assert!(matches!(
             event,
-            RuntimeEvent::AgentFinished(Ok(crate::tui::event::AgentRunOutcome::BudgetExhausted(
-                crate::run_budget::RunBudgetExhaustion::SessionTime { .. }
+            RuntimeEvent::Run(RunEvent::Finished(Ok(
+                crate::tui::event::AgentRunOutcome::BudgetExhausted(
+                    crate::run_budget::RunBudgetExhaustion::SessionTime { .. }
+                )
             )))
         ));
         assert!(!invoked.load(Ordering::Acquire));
@@ -2667,7 +2421,7 @@ mod tests {
 
         assert!(matches!(
             receiver.recv().await,
-            Some(RuntimeEvent::AgentStarted)
+            Some(RuntimeEvent::Run(RunEvent::Started))
         ));
         let event = tokio::time::timeout(Duration::from_secs(1), receiver.recv())
             .await
@@ -2676,9 +2430,9 @@ mod tests {
         assert!(
             !matches!(
                 event,
-                RuntimeEvent::AgentFinished(Ok(
+                RuntimeEvent::Run(RunEvent::Finished(Ok(
                     crate::tui::event::AgentRunOutcome::BudgetExhausted(_)
-                ))
+                )))
             ),
             "wall time already spent must not preflight-block a compute budget"
         );

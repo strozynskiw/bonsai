@@ -1,10 +1,11 @@
 use super::picker_common::*;
 use super::*;
+use crate::tui::app::{ModelPickerState, ModelPickerView};
 
 pub(super) fn render_model_picker(
     f: &mut Frame,
     area: Rect,
-    app: &AppState,
+    picker: &ModelPickerState,
     entries: &[ModelOption],
 ) {
     let panel = theme::frame("Models", true).style(theme::panel());
@@ -13,45 +14,41 @@ pub(super) fn render_model_picker(
 
     // Shape the whole picker once; the three panes read from this view instead
     // of re-deriving provider rows and the filtered list per pane.
-    let view = app.model_picker_view(entries);
-    let provider_rows = &view.provider_rows;
-    let provider_cursor = app
-        .model_picker
-        .provider_cursor
-        .min(provider_rows.len().saturating_sub(1));
-    let model_rows = &view.filtered_models;
-    let model_row_count = model_rows.len() + usize::from(view.reset_label.is_some());
-    let model_cursor = app
-        .model_picker
-        .cursor
-        .min(model_row_count.saturating_sub(1));
-    let selected_model = view.selected_model;
-    let reasoning_choices = selected_model
-        .map(AppState::model_picker_reasoning_choices)
-        .unwrap_or_default();
-    // Every pane takes the full body height: the price and the shortcut cue live
-    // in the footer, so no pane reserves a bottom row of its own.
-    let provider_capacity = pane_line_budget(layout.panes[MODEL_PICKER_PANE_PROVIDER]);
-    let model_capacity = pane_line_budget(layout.panes[MODEL_PICKER_PANE_MODEL]);
-    let reasoning_capacity = pane_line_budget(layout.panes[MODEL_PICKER_PANE_REASONING]);
-
+    let view = picker.view(entries);
     f.render_widget(
         Paragraph::new(model_picker_filter_line(
-            &app.model_picker.filter,
+            &picker.filter,
             layout.filter.width as usize,
         )),
         layout.filter,
     );
 
+    render_provider_pane(f, layout.panes[MODEL_PICKER_PANE_PROVIDER], picker, &view);
+    render_model_pane(f, layout.panes[MODEL_PICKER_PANE_MODEL], picker, &view);
+    render_reasoning_pane(f, layout.panes[MODEL_PICKER_PANE_REASONING], picker, &view);
+    render_model_footer(f, &layout, picker, &view);
+}
+
+fn render_provider_pane(
+    f: &mut Frame,
+    area: Rect,
+    picker: &ModelPickerState,
+    view: &ModelPickerView<'_>,
+) {
+    let provider_capacity = pane_line_budget(area);
+    let provider_rows = &view.provider_rows;
+    let provider_cursor = picker
+        .provider_cursor
+        .min(provider_rows.len().saturating_sub(1));
     render_picker_column(
         f,
-        layout.panes[MODEL_PICKER_PANE_PROVIDER],
+        area,
         "Provider",
-        app.model_picker.active_pane == ModelPickerPane::Provider,
+        picker.active_pane == ModelPickerPane::Provider,
         picker_viewport_rows(
             provider_rows.len(),
             provider_cursor,
-            app.model_picker.provider_offset,
+            picker.provider_offset,
             provider_capacity,
         )
         .map(|idx| {
@@ -65,7 +62,18 @@ pub(super) fn render_model_picker(
         })
         .collect(),
     );
+}
 
+fn render_model_pane(
+    f: &mut Frame,
+    area: Rect,
+    picker: &ModelPickerState,
+    view: &ModelPickerView<'_>,
+) {
+    let model_capacity = pane_line_budget(area);
+    let model_rows = &view.filtered_models;
+    let model_row_count = model_rows.len() + usize::from(view.reset_label.is_some());
+    let model_cursor = picker.cursor.min(model_row_count.saturating_sub(1));
     let model_lines = if model_rows.is_empty() {
         let mut lines = view
             .reset_label
@@ -79,7 +87,7 @@ pub(super) fn render_model_picker(
             })
             .into_iter()
             .collect::<Vec<_>>();
-        let empty_message = if provider_rows.is_empty() {
+        let empty_message = if view.provider_rows.is_empty() {
             "Run /authorize <provider>"
         } else {
             "No matching models"
@@ -87,13 +95,11 @@ pub(super) fn render_model_picker(
         lines.push(Line::from(Span::styled(empty_message, theme::dim())));
         lines
     } else {
-        let inner_width = layout.panes[MODEL_PICKER_PANE_MODEL]
-            .width
-            .saturating_sub(2) as usize;
+        let inner_width = area.width.saturating_sub(2) as usize;
         picker_viewport_rows(
             model_row_count,
             model_cursor,
-            app.model_picker.model_offset,
+            picker.model_offset,
             model_capacity,
         )
         .map(|idx| {
@@ -114,25 +120,37 @@ pub(super) fn render_model_picker(
     };
     render_picker_column(
         f,
-        layout.panes[MODEL_PICKER_PANE_MODEL],
+        area,
         "Model",
-        app.model_picker.active_pane == ModelPickerPane::Model,
+        picker.active_pane == ModelPickerPane::Model,
         model_lines,
     );
+}
 
+fn render_reasoning_pane(
+    f: &mut Frame,
+    area: Rect,
+    picker: &ModelPickerState,
+    view: &ModelPickerView<'_>,
+) {
+    let reasoning_capacity = pane_line_budget(area);
+    let selected_model = view.selected_model;
+    let reasoning_choices = selected_model
+        .map(AppState::model_picker_reasoning_choices)
+        .unwrap_or_default();
     let effort_lines = selected_model
         .map(|entry| {
             picker_viewport_rows(
                 reasoning_choices.len(),
-                app.model_picker.reasoning_cursor,
-                app.model_picker.reasoning_offset,
+                picker.reasoning_cursor,
+                picker.reasoning_offset,
                 reasoning_capacity,
             )
             .map(|idx| {
                 let reasoning = reasoning_choices[idx];
                 let detail = reasoning_picker_detail(entry, reasoning);
                 row_line(
-                    idx == app.model_picker.reasoning_cursor,
+                    idx == picker.reasoning_cursor,
                     reasoning.to_string(),
                     detail,
                     true,
@@ -143,24 +161,31 @@ pub(super) fn render_model_picker(
         .unwrap_or_else(|| vec![Line::from(Span::styled("default", theme::dim()))]);
     render_picker_column(
         f,
-        layout.panes[MODEL_PICKER_PANE_REASONING],
+        area,
         "Reasoning",
-        app.model_picker.active_pane == ModelPickerPane::Reasoning,
+        picker.active_pane == ModelPickerPane::Reasoning,
         effort_lines,
     );
+}
 
+fn render_model_footer(
+    f: &mut Frame,
+    layout: &ModelPickerLayout,
+    picker: &ModelPickerState,
+    view: &ModelPickerView<'_>,
+) {
+    let selected_model = view.selected_model;
     let footer_width = layout.footer.width as usize;
     let summary = view
         .reset_label
         .filter(|_| view.reset_selected)
         .map(|label| format!("{label} · omit this model-chain override"))
         .or_else(|| {
-            selected_model.map(|entry| {
-                selected_model_summary(entry, app.model_picker_selected_reasoning(entry))
-            })
+            selected_model
+                .map(|entry| selected_model_summary(entry, picker.selected_reasoning(entry)))
         })
         .unwrap_or_else(|| {
-            if provider_rows.is_empty() {
+            if view.provider_rows.is_empty() {
                 "No authorized models — run /authorize <provider>; reset remains available"
             } else {
                 "No models match the current filter"
@@ -175,7 +200,7 @@ pub(super) fn render_model_picker(
         .unwrap_or_default();
     // Only the active pane assigns shortcuts with a bare letter, so the cue belongs to
     // that pane rather than to a row the Reasoning list has to reserve.
-    let mut hints = footer_hint_line(model_picker_hints(app.model_picker.active_pane));
+    let mut hints = footer_hint_line(model_picker_hints(picker.active_pane));
     // The hint row never wraps, so the Reasoning-only cue is what yields when it would
     // push `Esc` past the footer's edge.
     if hints.width() > footer_width {
@@ -643,13 +668,17 @@ mod tests {
     #[test]
     fn composer_reset_and_authorization_guidance_render_without_models() {
         let area = Rect::new(0, 0, 90, 18);
-        let mut app = AppState::new("codex", "model".to_string(), ".".to_string(), None);
-        app.model_picker.target = crate::tui::app::ModelPickerTarget::ComposerPrimary;
+        let picker = crate::tui::app::ModelPickerState {
+            target: crate::tui::app::ModelPickerTarget::ComposerPrimary(Box::new(
+                crate::tui::agent_composer::AgentComposerState::new(),
+            )),
+            ..Default::default()
+        };
         let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
             .expect("test backend should initialize");
 
         terminal
-            .draw(|frame| render_model_picker(frame, area, &app, &[]))
+            .draw(|frame| render_model_picker(frame, area, &picker, &[]))
             .expect("picker should render");
         let text = terminal
             .backend()
@@ -705,11 +734,11 @@ mod tests {
             crate::tui::test_utils::model_option("opencode", "OpenCode Go", "glm-5.2"),
             crate::tui::test_utils::model_option("opencode", "OpenCode Go", "kimi-k2"),
         ];
-        let app = AppState::new("codex", "model".to_string(), ".".to_string(), None);
+        let picker = crate::tui::app::ModelPickerState::default();
         let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
             .expect("test backend should initialize");
         terminal
-            .draw(|frame| render_model_picker(frame, area, &app, &entries))
+            .draw(|frame| render_model_picker(frame, area, &picker, &entries))
             .expect("picker should render");
         let buffer = terminal.backend().buffer();
         let text = buffer

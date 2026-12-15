@@ -1021,6 +1021,92 @@ async fn every_listed_command_is_dispatched() {
 }
 
 #[tokio::test]
+async fn shared_dispatch_preserves_canonical_case_and_legacy_alias_case() {
+    let mut agent = agent();
+    let mut store = session_store();
+    let dir = tempdir().unwrap();
+    let upper = handle_command("/HELP", &mut agent, &mut store, dir.path(), &[], registry())
+        .await
+        .unwrap();
+    assert!(
+        upper
+            .messages
+            .iter()
+            .any(|message| message.kind == CommandMessageKind::Error
+                && message.text == "Unknown command: /HELP")
+    );
+    let canonical = handle_command("/help", &mut agent, &mut store, dir.path(), &[], registry())
+        .await
+        .unwrap();
+    assert!(canonical.opens_command_help());
+    let legacy = handle_command(
+        "/SUBTASKS extra",
+        &mut agent,
+        &mut store,
+        dir.path(),
+        &[],
+        registry(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        legacy
+            .messages
+            .iter()
+            .any(|message| message.kind == CommandMessageKind::Error
+                && message.text == "Usage: /subagents")
+    );
+}
+
+#[tokio::test]
+async fn shared_episode_handler_precedes_the_legacy_interactive_fallback() {
+    let mut agent = agent();
+    let mut store = session_store();
+    let dir = tempdir().unwrap();
+    let exact = handle_command(
+        "/episodes extra",
+        &mut agent,
+        &mut store,
+        dir.path(),
+        &[],
+        registry(),
+    )
+    .await
+    .unwrap();
+    assert!(exact.opens_episodes());
+    assert!(
+        exact
+            .messages
+            .iter()
+            .any(|message| message.kind == CommandMessageKind::Status)
+    );
+    assert!(
+        !exact
+            .messages
+            .iter()
+            .any(|message| message.kind == CommandMessageKind::Error)
+    );
+    let fallback = handle_command(
+        "/EPISODES extra",
+        &mut agent,
+        &mut store,
+        dir.path(),
+        &[],
+        registry(),
+    )
+    .await
+    .unwrap();
+    assert!(!fallback.opens_episodes());
+    assert!(
+        fallback
+            .messages
+            .iter()
+            .any(|message| message.kind == CommandMessageKind::Error
+                && message.text == "Usage: /EPISODES")
+    );
+}
+
+#[tokio::test]
 async fn doctor_json_returns_versioned_redacted_report() {
     let mut agent = agent();
     let mut store = session_store();

@@ -1,3 +1,4 @@
+use crate::tui::event::RunEvent;
 use std::sync::Arc;
 
 use super::super::{
@@ -24,7 +25,9 @@ impl RunContext {
         {
             let _ = self
                 .sender
-                .send(RuntimeEvent::PersonaModelApplied(Box::new(selection)));
+                .send(RuntimeEvent::Run(RunEvent::PersonaModelApplied(Box::new(
+                    selection,
+                ))));
         }
     }
 

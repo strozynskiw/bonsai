@@ -8,10 +8,8 @@ use crate::completion_report::{
     classify_completion_status,
 };
 use crate::permissions::{Permission, PermissionManager};
+use crate::persistence::{SessionSnapshotData, SessionSnapshotSignatures, SessionSnapshotWriter};
 use crate::run_budget::{RunBudgetExhaustion, select_budget_timeout};
-use crate::session_persist::{
-    SessionSnapshotData, SessionSnapshotSignatures, SessionSnapshotWriter,
-};
 use crate::tool::ApprovalLevel;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

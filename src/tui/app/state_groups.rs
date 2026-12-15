@@ -1,6 +1,7 @@
 //! Grouped sub-state of [`AppState`](super::AppState).
 
-use std::collections::{BTreeMap, VecDeque};
+use crate::tui::pickers::{ModelOption, ProviderOption};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::storage::{SavedPlanId, SessionId, SessionStatus};
@@ -61,6 +62,7 @@ pub(crate) struct QueueState {
 }
 
 /// Phased plan execution state and one-shot plan hand-off flags.
+#[derive(Default)]
 pub(crate) struct PlanRunState {
     /// When a phased plan is being implemented, which phase is currently
     /// running. `None` for flat plans or when no plan run is in flight.
@@ -95,6 +97,7 @@ pub(crate) struct PlanRunState {
 }
 
 /// Modal body state: scroll, selection, render caches and picker hand-offs.
+#[derive(Default)]
 pub(crate) struct ModalUiState {
     pub(crate) modal_return_focus: Option<Focus>,
     pub(crate) modal_scroll: u16,
@@ -110,17 +113,6 @@ pub(crate) struct ModalUiState {
     /// instead of recomputing the layout (which would need the exact
     /// header/footer line counts that only the renderer knows).
     pub(crate) modal_body_rect: std::cell::Cell<Option<ratatui::layout::Rect>>,
-    /// The agent name awaiting a model-picker selection (set when the user presses
-    /// `m` on a `/subagents` row, consumed by the picker submit).
-    pub(crate) pending_agent_model_override: Option<String>,
-    /// Set while the `/self-review model` picker is open. On submit the choice is
-    /// persisted under `BuiltinSubagentId::SelfReview` (not the live name-keyed
-    /// override map) so the pinned reviewer model survives a restart.
-    pub(crate) pending_self_review_model: bool,
-    /// The agent composer, stashed while the `/model` picker is open on its behalf.
-    /// The picker submit writes the chosen model into it and reopens; picker cancel
-    /// (`CloseModal`) reopens it unchanged.
-    pub(crate) pending_composer_state: Option<Box<crate::tui::agent_composer::AgentComposerState>>,
 }
 
 /// Session-scoped presentation/policy flags mirrored from the agent or settings.
@@ -152,6 +144,7 @@ pub(crate) struct ModeFlags {
 }
 
 /// Timing and progress of the current (or last finished) agent run.
+#[derive(Default)]
 pub(crate) struct RunActivity {
     pub(crate) started_at: Option<Instant>,
     pub(crate) completed_elapsed: Option<Duration>,
@@ -170,6 +163,7 @@ pub(crate) struct RunActivity {
 }
 
 /// Transient status-line notices, toasts and hints (never persisted).
+#[derive(Default)]
 pub(crate) struct Notices {
     pub(crate) task_list_status: Option<String>,
     pub(crate) shutdown: Option<String>,
@@ -203,6 +197,7 @@ pub(crate) struct SessionInfo {
 }
 
 /// Transcript/plan selections, focused transcript item and pointer gesture state.
+#[derive(Default)]
 pub(crate) struct SelectionState {
     pub(crate) plan: Option<PlanSelection>,
     pub(crate) transcript: Option<TranscriptSelection>,
@@ -214,4 +209,242 @@ pub(crate) struct SelectionState {
     /// mouse-ups — e.g. after clicking a tool card — don't re-copy a stale
     /// selection.
     pub(crate) pointer_selecting: bool,
+}
+
+/// Registries shared by the runtime and UI, with pending refresh state.
+pub(crate) struct AgentResources {
+    /// Shared custom-agent registry, so the reducer/renderer can resolve a custom
+    /// persona's view / color / name live (the composer hot-swaps it).
+    pub(crate) custom_agents: crate::resource::agent::SharedAgentRegistry,
+    /// Shared skill registry handle, so `/skills` can snapshot rows without the
+    /// agent lock — a running turn holds that lock for its entire duration.
+    pub(crate) skills: crate::resource::skill::SharedSkillRegistry,
+    /// Custom slash commands (`.bonsai/commands/*.md`). Re-scanned on every
+    /// slash submit and `/help`, so edited files apply without a restart.
+    pub(crate) custom_commands: crate::resource::command::SharedCommandRegistry,
+    /// Shared built-in subagent settings, so `/agents` browser rows build
+    /// without the agent lock (same hot-swap handle the resolver reads).
+    pub(crate) builtin_subagents: crate::subagent::SharedBuiltinSubagentSettings,
+    /// Mirror of the agent's loaded-skills set (see [`super::AppState::refresh_agent_mirrors`]):
+    /// read by the lock-free `/skills` row builders. A skill the running turn
+    /// loads via the `skill` tool shows up at the next turn boundary.
+    pub(crate) loaded_skills: std::collections::BTreeSet<String>,
+    /// A skill enable/disable happened while a run held the agent lock: the
+    /// shared registry is already swapped (the `skill` tool sees it live), but
+    /// the prompt's Skills index still needs `Agent::reload_skills` at the next
+    /// lock boundary.
+    pub(crate) skills_index_refresh_pending: bool,
+    /// Same deferral for the prompt's Subagents index after a mid-run agent
+    /// edit (`Agent::refresh_agents_index` at the next lock boundary).
+    pub(crate) agents_index_refresh_pending: bool,
+    /// Live per-agent subagent model overrides (set from `/subagents`). Shared with
+    /// the provider factory: written here by the model picker, read there when a
+    /// subagent is minted. Also read by the `/subagents` renderer for the badge.
+    pub(crate) subagent_model_overrides: crate::subagent::SubagentModelOverrides,
+    pub(crate) extensions: Option<std::sync::Arc<crate::extension::status::ExtensionRegistry>>,
+    pub(crate) mcp_loading: usize,
+    pub(crate) mcp_hub: Option<std::sync::Arc<crate::mcp::McpHub>>,
+}
+
+/// Streaming attempt boundaries and execution groups.
+#[derive(Debug)]
+pub(crate) struct StreamState {
+    /// Transcript index where the currently streaming provider attempt's
+    /// cells begin (set by `UiEvent::AttemptStarted`). Bounds the removal on
+    /// `UiEvent::AttemptDiscarded` so retraction can never eat committed
+    /// cells from an earlier model call.
+    pub(crate) attempt_stream_floor: Option<usize>,
+    /// Forces the next streamed reasoning/assistant delta to open a fresh
+    /// transcript cell instead of merging into a trailing cell left by an
+    /// earlier (committed) model call, so a retraction removes whole cells.
+    pub(crate) stream_cell_break: bool,
+    pub(crate) expanded_execution_groups: HashSet<u64>,
+    pub(crate) next_execution_group_id: u64,
+    pub(crate) active_execution_group_id: Option<u64>,
+}
+
+/// Location displayed by the current workspace.
+#[derive(Debug)]
+pub(crate) struct WorkspaceInfo {
+    pub(crate) cwd: String,
+    /// Absolute project root, set by the run loop after construction. Used to
+    /// display tool paths under it as root-relative (`src/foo.rs`) instead of the
+    /// full absolute path. Empty until set (e.g. in tests) — paths show as-is.
+    pub(crate) project_root: std::path::PathBuf,
+    pub(crate) branch: Option<String>,
+}
+
+/// Lookup rows available without acquiring the agent lock.
+#[derive(Debug)]
+pub(crate) struct CachedChoices {
+    /// Whether at least one provider is authorized, refreshed with the provider
+    /// choices to drive the welcome screen's authorize-first guidance.
+    pub(crate) has_authorized_provider: bool,
+    /// Provider metadata and authorization from the latest session snapshot.
+    pub(crate) provider_choices: Vec<ProviderOption>,
+    /// Mirror of cached models across all authorized providers, used by the keymap.
+    pub(crate) cached_model_choices: Vec<ModelOption>,
+    /// Recent non-active persisted sessions for synchronous command completion.
+    pub(crate) session_choices: Vec<crate::storage::SessionSummary>,
+}
+
+/// Guided setup and its outstanding command.
+#[derive(Debug, Default)]
+pub(crate) struct OnboardingState {
+    /// Active guided-setup checkpoint, retained while provider/model submodals
+    /// temporarily replace the onboarding modal.
+    pub(crate) first_run_step: Option<crate::onboarding::FirstRunStep>,
+    /// Generation of the session-model command submitted from first-run setup.
+    /// Only its matching outcome may advance or clear the Model checkpoint.
+    pub(crate) first_run_model_selection_pending: Option<u64>,
+}
+
+/// Subagent rows and model selections mirrored from live tasks.
+#[derive(Debug, Default)]
+pub(crate) struct DelegationState {
+    /// Cached snapshot of subagent runs, refreshed from the registry by
+    /// the run loop so the `/subagents` modal renders without an async lock.
+    pub(crate) subtasks: Vec<crate::subagent::SubagentSnapshot>,
+    /// Latest effective delegated model by launching `agent` call id. Retained
+    /// when registry publication races ahead of the tool-start UI event.
+    pub(crate) delegated_models: std::collections::HashMap<String, String>,
+}
+
+/// Selected and currently running personas.
+#[derive(Debug, Default)]
+pub(crate) struct PersonaState {
+    /// The persona the agent will use on the next dispatch: a built-in mode or an
+    /// enabled custom agent. Cycled by Shift+Tab (`ToggleView`) and set by `SetView` /
+    /// `/review`. Single source of truth — read `active_mode()` for the built-in
+    /// mode (custom personas map to a neutral built-in for view/keymap purposes).
+    pub(crate) active_persona: crate::agent::ActivePersona,
+    /// Mirror of the persona the in-flight run was dispatched with (see
+    /// [`TaskController::active_agent_persona`]), refreshed once per frame by
+    /// the event loop. `None` while idle. When it differs from
+    /// `active_persona`, the composer meta line renders the transition
+    /// (`Running → Selected`) so a mid-run mode switch reads as "next run",
+    /// never as an interruption of the current one.
+    pub(crate) running_persona: Option<crate::agent::ActivePersona>,
+}
+
+impl std::fmt::Debug for AgentResources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentResources")
+            .field("loaded_skill_count", &self.loaded_skills.len())
+            .field("mcp_loading", &self.mcp_loading)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for AgentResources {
+    fn default() -> Self {
+        Self {
+            custom_agents: crate::resource::agent::shared_registry(
+                crate::resource::agent::AgentRegistry::empty(),
+            ),
+            skills: crate::resource::skill::shared_registry(
+                crate::resource::skill::SkillRegistry::empty(),
+            ),
+            custom_commands: crate::resource::command::SharedCommandRegistry::empty(),
+            builtin_subagents: crate::subagent::SharedBuiltinSubagentSettings::default(),
+            loaded_skills: std::collections::BTreeSet::new(),
+            skills_index_refresh_pending: false,
+            agents_index_refresh_pending: false,
+            subagent_model_overrides: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
+            extensions: None,
+            mcp_loading: 0,
+            mcp_hub: None,
+        }
+    }
+}
+
+impl Default for StreamState {
+    fn default() -> Self {
+        Self {
+            attempt_stream_floor: None,
+            stream_cell_break: false,
+            expanded_execution_groups: HashSet::new(),
+            next_execution_group_id: 1,
+            active_execution_group_id: None,
+        }
+    }
+}
+
+impl Default for ModeFlags {
+    fn default() -> Self {
+        Self {
+            smol_mode: false,
+            pure_mode: false,
+            serenity_mode: false,
+            support_log_enabled: false,
+            reduced_motion: false,
+            screen_reader_mode: false,
+            mouse_capture: true,
+            self_review_mode: crate::self_review::SelfReviewMode::default(),
+            approval_level: crate::tool::ApprovalLevel::default(),
+        }
+    }
+}
+
+impl Default for ScrollState {
+    fn default() -> Self {
+        Self {
+            transcript_scroll: 0,
+            sidebar_scroll: 0,
+            plan_scroll: 0,
+            composer_scroll: 0,
+            composer_follow: true,
+            pending_composer_page: None,
+            pending_composer_extend: None,
+            transcript_autoscroll: true,
+            transcript_seen_messages: 0,
+            scroll_transcript_focus_into_view: false,
+            scroll_todo_in_progress_into_view: false,
+        }
+    }
+}
+
+impl Default for QueueState {
+    fn default() -> Self {
+        Self {
+            queued_inputs: Vec::new(),
+            removed_queued_input_ids: VecDeque::new(),
+            next_queued_input_id: 1,
+            deferred_commands: Vec::new(),
+            next_deferred_command_id: 1,
+            pending_peer_inbox: 0,
+            pending_peer_delivery_receipts: BTreeMap::new(),
+            waiting_for_peer: None,
+            waiting_for_background_work: None,
+        }
+    }
+}
+
+impl Default for CachedChoices {
+    fn default() -> Self {
+        Self {
+            // Optimistic default: tests and most sessions have a provider; the
+            // TUI bootstrap overwrites this from the session store before the
+            // first frame.
+            has_authorized_provider: true,
+            provider_choices: Vec::new(),
+            cached_model_choices: Vec::new(),
+            session_choices: Vec::new(),
+        }
+    }
+}
+
+impl Default for SessionInfo {
+    fn default() -> Self {
+        Self {
+            id: None,
+            status: SessionStatus::Active,
+            terminal_reason: None,
+            name: String::new(),
+            summary: String::new(),
+            saved_plan_id: None,
+        }
+    }
 }

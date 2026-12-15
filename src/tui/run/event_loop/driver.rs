@@ -1,37 +1,9 @@
 //! The interactive TUI frame loop, split out of `run` so the loop's state is a
 //! named struct instead of ~60 locals.
 
-use super::*;
+use crate::tui::event::{CoreAction, InputAction, ModalAction, PickerAction, ScrollAction};
 
-/// Assembles `RuntimeActionDeps` from the loop's handles. A macro rather than a
-/// `&self` method: the dispatch sites also hold `&mut self.app`, and a method
-/// would borrow the whole loop; the expansion borrows only the named fields.
-macro_rules! runtime_action_deps {
-    ($s:ident) => {
-        RuntimeActionDeps {
-            interaction: $s.interaction.clone(),
-            runtime_sender: $s.runtime_sender.clone(),
-            agent: $s.agent.clone(),
-            memory: $s.memory.clone(),
-            yolo_mode: $s.yolo_mode.clone(),
-            session_store: $s.session_store.clone(),
-            permissions: $s.permissions.clone(),
-            domain_permissions: $s.domain_permissions.clone(),
-            registry: $s.registry.clone(),
-            model_catalog: $s.model_catalog.clone(),
-            storage: &$s.storage,
-            project_root: &$s.project_root,
-            session_project_root: &$s.session_project_root,
-            active_session_id: $s.active_session_id.clone(),
-            todo_store: $s.todo_store.clone(),
-            plan_store: $s.plan_store.clone(),
-            sink: $s.sink.clone(),
-            background_tasks: $s.background_tasks.clone(),
-            terminals: $s.terminals.clone(),
-            peer_bus: Some($s.peer_bus.clone()),
-        }
-    };
-}
+use super::*;
 
 /// Why a frame ended.
 pub(super) enum Flow {
@@ -66,6 +38,7 @@ impl Frame {
 
 /// Every handle and per-loop mutable value one frame needs.
 pub(super) struct TuiLoop {
+    pub(super) action_deps: Arc<RuntimeActionDeps>,
     pub(super) agent: Arc<Mutex<Agent>>,
     pub(super) session_store: Arc<Mutex<SessionStore>>,
     pub(super) registry: Arc<ProviderRegistry>,
@@ -85,7 +58,6 @@ pub(super) struct TuiLoop {
     pub(super) terminal: TerminalSession,
     pub(super) ui_receiver: mpsc::UnboundedReceiver<UiEvent>,
     pub(super) runtime_receiver: mpsc::UnboundedReceiver<RuntimeEvent>,
-    pub(super) runtime_sender: mpsc::UnboundedSender<RuntimeEvent>,
     pub(super) background_spawns: tokio::task::JoinSet<()>,
     pub(super) update_config: crate::config::UpdateConfig,
     pub(super) app: AppState,
@@ -96,9 +68,6 @@ pub(super) struct TuiLoop {
     pub(super) memory: Option<Arc<crate::memory::MemoryService>>,
     pub(super) sink: SharedSink,
     pub(super) tasks: TaskController,
-    pub(super) yolo_mode: crate::yolo::YoloMode,
-    pub(super) permissions: crate::permissions::PermissionManager,
-    pub(super) domain_permissions: crate::permissions::PermissionManager,
     pub(super) termination_requested: Arc<AtomicBool>,
     pub(super) background_events: tokio::sync::broadcast::Receiver<BackgroundTaskEvent>,
     pub(super) terminal_events: tokio::sync::broadcast::Receiver<TerminalEvent>,
@@ -205,7 +174,8 @@ impl TuiLoop {
                     "terminal raw mode was reset and could not be restored; disabled mouse capture"
                 );
                 if self.app.modes.mouse_capture {
-                    self.app.reduce(AppAction::ToggleMouseCapture);
+                    self.app
+                        .reduce(AppAction::Core(CoreAction::ToggleMouseCapture));
                 }
             }
         }
@@ -272,6 +242,23 @@ impl TuiLoop {
 
     /// Drains UI, peer, background, terminal, subagent and runtime channels into the app state.
     async fn drain_inputs(&mut self, frame: &mut Frame) -> Result<Option<Flow>> {
+        self.drain_ui_and_echoes(frame);
+        self.drain_task_events(frame).await;
+        self.drain_runtime(frame).await;
+        // Exit the loop as soon as a runtime event (e.g. a CommandFinished
+        // with quit:true from /quit, or the runtime-reducer arm) flips us to
+        // Exiting, so we skip one final draw before breaking below.
+        if matches!(self.app.task_state, TaskState::Exiting) {
+            tracing::info!(
+                pending_task = self.tasks.is_busy(),
+                "TUI exiting; run loop broken"
+            );
+            return Ok(Some(Flow::Exit));
+        }
+        Ok(None)
+    }
+
+    fn drain_ui_and_echoes(&mut self, frame: &mut Frame) {
         let mut changed_files = Vec::new();
         frame.needs_redraw |= apply_ui_events_for_frame(
             &mut self.app,
@@ -307,15 +294,17 @@ impl TuiLoop {
             frame.needs_redraw = true;
         }
         for echo in peer_echoes {
-            self.app.reduce(AppAction::PeerMessage {
+            self.app.reduce(AppAction::Core(CoreAction::PeerMessage {
                 source_message_id: None,
                 delivery_receipt: None,
                 session_id: echo.to_session_id.as_i64(),
                 outgoing: true,
                 text: echo.body,
-            });
+            }));
         }
+    }
 
+    async fn drain_task_events(&mut self, frame: &mut Frame) {
         frame.needs_redraw |= drain_background_and_terminal_channels(
             &mut self.background_events,
             &mut self.terminal_events,
@@ -351,7 +340,9 @@ impl TuiLoop {
             &self.subagents,
             &mut self.pending_background_wake,
         );
+    }
 
+    async fn drain_runtime(&mut self, frame: &mut Frame) {
         let registry_before_drain = Arc::as_ptr(&self.registry);
         let catalog_before_drain = Arc::as_ptr(&self.model_catalog);
         frame.needs_redraw |= drain_runtime_events_for_frame(
@@ -389,13 +380,18 @@ impl TuiLoop {
         if Arc::as_ptr(&self.registry) != registry_before_drain
             || Arc::as_ptr(&self.model_catalog) != catalog_before_drain
         {
+            RuntimeActionDeps::replace_catalog(
+                &mut self.action_deps,
+                self.registry.clone(),
+                self.model_catalog.clone(),
+            );
             self.tasks
                 .set_persona_model_deps(crate::tui::task::PersonaModelDeps {
                     agent: self.agent.clone(),
                     session_store: self.session_store.clone(),
                     registry: self.registry.clone(),
                     model_catalog: self.model_catalog.clone(),
-                    custom_agents: self.app.custom_agents.clone(),
+                    custom_agents: self.app.resources.custom_agents.clone(),
                 });
         }
         // ToolStarted and SubagentEvent travel over separate channels. Reconcile
@@ -407,21 +403,51 @@ impl TuiLoop {
             self.app.latest_context_report = Some(report);
             frame.needs_redraw = true;
         }
-        // Exit the loop as soon as a runtime event (e.g. a CommandFinished
-        // with quit:true from /quit, or the runtime-reducer arm) flips us to
-        // Exiting, so we skip one final draw before breaking below.
-        if matches!(self.app.task_state, TaskState::Exiting) {
-            tracing::info!(
-                pending_task = self.tasks.is_busy(),
-                "TUI exiting; run loop broken"
-            );
-            return Ok(Some(Flow::Exit));
-        }
-        Ok(None)
     }
 
     /// Starts queued plans, deferred commands, wakes, interaction prompts and goals when the agent is free.
     async fn drive_deferred_work(&mut self, frame: &mut Frame) -> Result<Option<Flow>> {
+        self.drive_plan_and_queue(frame).await;
+        self.drive_wakes(frame).await;
+        if let Some(ModalKind::Detail(crate::tui::event::DetailModal::QuestionPrompt {
+            request_id,
+            ..
+        })) = self.app.modal.as_ref()
+            && !self.interaction.is_pending(*request_id).await
+        {
+            self.app.dismiss_modal();
+            push_command_message(
+                &mut self.app,
+                CommandOutputKind::Status,
+                "Question resolved; work continues. Use /questions for pending questions.",
+            );
+            frame.needs_redraw = true;
+        }
+        frame.needs_redraw |= apply_interaction_request(&mut self.app, &mut self.interaction_rx);
+        frame.needs_redraw |= super::goal::maybe_start_goal(
+            &mut self.app,
+            &mut self.tasks,
+            &self.goal_service,
+            &self.agent,
+            &self.sink,
+        )
+        .await;
+
+        if Instant::now() >= self.next_goal_refresh_at {
+            frame.needs_redraw |= super::goal::sync_goal_snapshot(
+                &mut self.app,
+                &self.tasks,
+                &self.goal_service,
+                &self.storage,
+            )
+            .await;
+            self.next_goal_refresh_at = Instant::now() + Duration::from_secs(1);
+        }
+
+        Ok(None)
+    }
+
+    async fn drive_plan_and_queue(&mut self, frame: &mut Frame) {
         // Drive phase auto-advance from this unconditional per-frame site, not
         // only the poll_finished site. The AgentFinished reducer sets
         // phase_advance + Idle at the top-of-loop drain, which can land a frame
@@ -437,12 +463,14 @@ impl TuiLoop {
         let started_new_plan = maybe_start_new_plan(
             &mut self.app,
             &mut self.tasks,
-            self.agent.clone(),
-            self.sink.clone(),
-            &mut self.repo_map,
-            &self.storage,
-            self.current_session_id,
-            self.plan_store.clone(),
+            NewPlanContext {
+                agent: self.agent.clone(),
+                sink: self.sink.clone(),
+                repo_map: &mut self.repo_map,
+                storage: &self.storage,
+                current_session_id: self.current_session_id,
+                plan_store: self.plan_store.clone(),
+            },
         )
         .await;
         frame.needs_redraw |= started_new_plan;
@@ -488,6 +516,9 @@ impl TuiLoop {
                 .await;
             }
         }
+    }
+
+    async fn drive_wakes(&mut self, frame: &mut Frame) {
         frame.needs_redraw |= maybe_start_background_wake(
             &mut self.pending_background_wake,
             &mut self.app,
@@ -518,52 +549,15 @@ impl TuiLoop {
             &self.peer_bus,
         )
         .await;
-
-        if let Some(ModalKind::Detail(crate::tui::event::DetailModal::QuestionPrompt {
-            request_id,
-            ..
-        })) = self.app.modal.as_ref()
-            && !self.interaction.is_pending(*request_id).await
-        {
-            self.app.dismiss_modal();
-            push_command_message(
-                &mut self.app,
-                CommandOutputKind::Status,
-                "Question resolved; work continues. Use /questions for pending questions.",
-            );
-            frame.needs_redraw = true;
-        }
-        frame.needs_redraw |= apply_interaction_request(&mut self.app, &mut self.interaction_rx);
-        frame.needs_redraw |= super::goal::maybe_start_goal(
-            &mut self.app,
-            &mut self.tasks,
-            &self.goal_service,
-            &self.agent,
-            &self.sink,
-        )
-        .await;
-
-        if Instant::now() >= self.next_goal_refresh_at {
-            frame.needs_redraw |= super::goal::sync_goal_snapshot(
-                &mut self.app,
-                &self.tasks,
-                &self.goal_service,
-                &self.storage,
-            )
-            .await;
-            self.next_goal_refresh_at = Instant::now() + Duration::from_secs(1);
-        }
-
-        Ok(None)
     }
 
     /// Ticks animations, syncs todo/plan snapshots, flushes persistence and refreshes derived status.
     async fn refresh_snapshots(&mut self, frame: &mut Frame) -> Result<Option<Flow>> {
-        self.app.reduce(AppAction::Tick);
-        if let Some(extensions) = &self.app.extensions {
+        self.app.reduce(AppAction::Core(CoreAction::Tick));
+        if let Some(extensions) = &self.app.resources.extensions {
             let loading = extensions.loading_mcp_count();
-            frame.needs_redraw |= loading != self.app.mcp_loading || loading > 0;
-            self.app.mcp_loading = loading;
+            frame.needs_redraw |= loading != self.app.resources.mcp_loading || loading > 0;
+            self.app.resources.mcp_loading = loading;
             if let Some(crate::tui::event::ModalKind::Manager(
                 crate::tui::event::ManagerModal::McpServers { rows, .. },
             )) = &mut self.app.modal
@@ -603,6 +597,16 @@ impl TuiLoop {
             &mut self.last_model_cache_signature,
         );
 
+        self.schedule_snapshot_flush(frame);
+        self.reconcile_activity(frame).await?;
+        if mirror_run_status(&mut self.app, &self.tasks, &self.subagents, &self.busy_flag) {
+            self.redraw_requested = true;
+        }
+
+        Ok(None)
+    }
+
+    fn schedule_snapshot_flush(&mut self, frame: &mut Frame) {
         let now = Instant::now();
         if now >= self.next_persistence_flush && self.pending_snapshot_flush.is_none() {
             // `is_busy` covers a run holding the agent lock (agent state can
@@ -625,7 +629,9 @@ impl TuiLoop {
             }
             self.next_persistence_flush = now + PERSISTENCE_FLUSH_INTERVAL;
         }
+    }
 
+    async fn reconcile_activity(&mut self, frame: &mut Frame) -> Result<()> {
         let activity = self.tasks.reconcile_session_activity().await?;
         if let Some(activity) = activity {
             if activity.active
@@ -659,11 +665,7 @@ impl TuiLoop {
             self.app.activity.session_clock_label = session_clock;
             frame.needs_redraw = true;
         }
-        if mirror_run_status(&mut self.app, &self.tasks, &self.subagents, &self.busy_flag) {
-            self.redraw_requested = true;
-        }
-
-        Ok(None)
+        Ok(())
     }
 
     /// Draws when due, then checks exit, terminal hangup and the slow-frame watchdog.
@@ -854,7 +856,9 @@ impl TuiLoop {
             KeyIntent::Quit => {
                 self.tasks.abort();
                 clear_ctrl_c_prompt(&mut self.app, &mut self.ctrl_c_prompt);
-                self.app.reduce(AppAction::SetTaskState(TaskState::Exiting));
+                self.app.reduce(AppAction::Core(CoreAction::SetTaskState(
+                    TaskState::Exiting,
+                )));
                 return Ok(Some(Flow::Exit));
             }
             KeyIntent::CancelOrQuit => {
@@ -878,7 +882,9 @@ impl TuiLoop {
                     return Ok(Some(flow));
                 }
             }
-            KeyIntent::Insert(ch) => self.app.reduce(AppAction::InputChar(ch)),
+            KeyIntent::Insert(ch) => self
+                .app
+                .reduce(AppAction::Input(InputAction::InputChar(ch))),
             KeyIntent::Noop => {}
         }
         Ok(None)
@@ -887,58 +893,10 @@ impl TuiLoop {
     /// Dispatches a keybound [`AppAction`]: budget-warning submit, the
     /// `/subagents` refresh, then the runtime action table.
     async fn on_key_action(&mut self, action: AppAction) -> Result<Option<Flow>> {
-        if matches!(action, AppAction::BudgetWarningSubmit) {
+        if matches!(action, AppAction::Picker(PickerAction::BudgetWarningSubmit)) {
             if let Some(submission) = take_budget_warning_submission(&mut self.app) {
                 let input = super::goal::command_input(&submission);
-                let mut persistence = PersistenceCommandState {
-                    current_session_id: &mut self.current_session_id,
-                    signatures: &mut self.persisted_signatures,
-                };
-                if handle_toplevel_submit_command(
-                    &input,
-                    &mut self.app,
-                    &mut self.tasks,
-                    runtime_action_deps!(self),
-                    &mut persistence,
-                    ToplevelCommandCtx {
-                        subagents: &self.subagents,
-                        peer_bus: &self.peer_bus,
-                        update_config: &self.update_config,
-                        goal: &self.goal_service,
-                    },
-                )
-                .await
-                {
-                    return Ok(Some(Flow::Continue));
-                }
-                if let Some(command) = idle_slash_command(&input) {
-                    self.app.reduce(AppAction::ScrollBottom);
-                    self.app
-                        .reduce(AppAction::SubmitCommandInput(input.clone()));
-                    let mut persistence = PersistenceCommandState {
-                        current_session_id: &mut self.current_session_id,
-                        signatures: &mut self.persisted_signatures,
-                    };
-                    handle_idle_slash_command(
-                        command,
-                        &input,
-                        &mut self.app,
-                        &mut self.tasks,
-                        runtime_action_deps!(self),
-                        &mut persistence,
-                    )
-                    .await;
-                } else {
-                    let _ = submit_and_start_run(
-                        submission,
-                        &input,
-                        &mut self.app,
-                        &mut self.tasks,
-                        runtime_action_deps!(self),
-                        &mut self.repo_map,
-                    )
-                    .await;
-                }
+                self.dispatch_submission(submission, input).await?;
             }
             return Ok(Some(Flow::Continue));
         }
@@ -946,10 +904,11 @@ impl TuiLoop {
         // snapshot; refresh it first so the modal opens to
         // current data even though live refresh (above) is
         // gated on the modal being open.
-        if matches!(action, AppAction::OpenSubtaskList) {
-            self.app.reduce(AppAction::RefreshSubtaskList {
-                subtasks: self.subagents.list(),
-            });
+        if matches!(action, AppAction::Modal(ModalAction::OpenSubtaskList)) {
+            self.app
+                .reduce(AppAction::Modal(ModalAction::RefreshSubtaskList {
+                    subtasks: self.subagents.list(),
+                }));
         }
         let mut persistence = PersistenceCommandState {
             current_session_id: &mut self.current_session_id,
@@ -959,7 +918,7 @@ impl TuiLoop {
             action,
             &mut self.app,
             &mut self.tasks,
-            runtime_action_deps!(self),
+            self.action_deps.clone(),
             &mut persistence,
         )
         .await;
@@ -974,7 +933,9 @@ impl TuiLoop {
     async fn on_submit(&mut self, intent: KeyIntent) -> Result<Option<Flow>> {
         if let KeyIntent::SubmitReplacement(replacement) = &intent {
             self.app
-                .reduce(AppAction::CompleteInputTo(replacement.clone()));
+                .reduce(AppAction::Input(InputAction::CompleteInputTo(
+                    replacement.clone(),
+                )));
         }
         // Snapshot the composer once: `input` is the
         // placeholder display text used for slash-command
@@ -1014,6 +975,13 @@ impl TuiLoop {
         {
             return Ok(Some(Flow::Continue));
         }
+        self.dispatch_submission(submission, input).await
+    }
+    async fn dispatch_submission(
+        &mut self,
+        submission: crate::tui::app::ComposerSubmission,
+        input: String,
+    ) -> Result<Option<Flow>> {
         let mut persistence = PersistenceCommandState {
             current_session_id: &mut self.current_session_id,
             signatures: &mut self.persisted_signatures,
@@ -1022,7 +990,7 @@ impl TuiLoop {
             &input,
             &mut self.app,
             &mut self.tasks,
-            runtime_action_deps!(self),
+            self.action_deps.clone(),
             &mut persistence,
             ToplevelCommandCtx {
                 subagents: &self.subagents,
@@ -1039,9 +1007,12 @@ impl TuiLoop {
             // Every inline command echoes into the
             // transcript the same way; the arms below do
             // only their distinctive work.
-            self.app.reduce(AppAction::ScrollBottom);
             self.app
-                .reduce(AppAction::SubmitCommandInput(input.clone()));
+                .reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
+            self.app
+                .reduce(AppAction::Input(InputAction::SubmitCommandInput(
+                    input.clone(),
+                )));
             let mut persistence = PersistenceCommandState {
                 current_session_id: &mut self.current_session_id,
                 signatures: &mut self.persisted_signatures,
@@ -1051,7 +1022,7 @@ impl TuiLoop {
                 &input,
                 &mut self.app,
                 &mut self.tasks,
-                runtime_action_deps!(self),
+                self.action_deps.clone(),
                 &mut persistence,
             )
             .await;
@@ -1063,7 +1034,7 @@ impl TuiLoop {
             &input,
             &mut self.app,
             &mut self.tasks,
-            runtime_action_deps!(self),
+            self.action_deps.clone(),
             &mut self.repo_map,
         )
         .await
@@ -1136,8 +1107,8 @@ impl TuiLoop {
         // block applies the selection once the run ends, and every dispatch
         // path sets its persona explicitly, so the next user-sent run always
         // starts under the newly selected persona.
-        if self.app.active_persona != self.last_active_persona {
-            self.last_active_persona = self.app.active_persona.clone();
+        if self.app.persona.active_persona != self.last_active_persona {
+            self.last_active_persona = self.app.persona.active_persona.clone();
             sync_agent_mode_and_refresh(&mut self.app, self.agent.clone()).await;
             // Idle persona switch: apply the new persona's model right away so
             // the meta line names the model the next run will actually use.

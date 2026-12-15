@@ -1053,6 +1053,8 @@ fn normalize_paste(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::tui::event::InputAction;
+
     use super::super::AppState;
     use crate::tui::event::{AppAction, Focus};
     use crate::tui::transcript::SelectionKind;
@@ -1079,12 +1081,12 @@ mod tests {
         app.composer.extend_selection_to(0); // click at offset 0 on empty input
         assert!(!app.composer.has_selection());
 
-        app.reduce(AppAction::InputChar('/'));
+        app.reduce(AppAction::Input(InputAction::InputChar('/')));
         assert!(
             !app.composer.has_selection(),
             "insert must collapse the stale click anchor"
         );
-        app.reduce(AppAction::InputChar('b'));
+        app.reduce(AppAction::Input(InputAction::InputChar('b')));
 
         assert_eq!(app.composer.text, "/b");
         assert_eq!(app.input(), "/b");
@@ -1094,9 +1096,9 @@ mod tests {
     fn composer_insert_newline_appends_lf() {
         let mut app = app();
         app.focus = Focus::Input;
-        app.reduce(AppAction::InputChar('a'));
-        app.reduce(AppAction::InsertNewline);
-        app.reduce(AppAction::InputChar('b'));
+        app.reduce(AppAction::Input(InputAction::InputChar('a')));
+        app.reduce(AppAction::Input(InputAction::InsertNewline));
+        app.reduce(AppAction::Input(InputAction::InputChar('b')));
 
         assert_eq!(app.composer.text, "a\nb");
         assert_eq!(app.input(), "a\nb");
@@ -1106,17 +1108,21 @@ mod tests {
     fn composer_history_navigation_preserves_draft() {
         let mut app = app();
         app.focus = Focus::Input;
-        app.reduce(AppAction::SubmitInput("first".to_string()));
-        app.reduce(AppAction::SubmitInput("second".to_string()));
-        app.reduce(AppAction::InputChar('d'));
-        app.reduce(AppAction::HistoryPrev);
+        app.reduce(AppAction::Input(InputAction::SubmitInput(
+            "first".to_string(),
+        )));
+        app.reduce(AppAction::Input(InputAction::SubmitInput(
+            "second".to_string(),
+        )));
+        app.reduce(AppAction::Input(InputAction::InputChar('d')));
+        app.reduce(AppAction::Input(InputAction::HistoryPrev));
         assert_eq!(app.composer.text, "second");
-        app.reduce(AppAction::HistoryPrev);
+        app.reduce(AppAction::Input(InputAction::HistoryPrev));
         assert_eq!(app.composer.text, "first");
-        app.reduce(AppAction::HistoryPrev);
+        app.reduce(AppAction::Input(InputAction::HistoryPrev));
         assert_eq!(app.composer.text, "first");
-        app.reduce(AppAction::HistoryNext);
-        app.reduce(AppAction::HistoryNext);
+        app.reduce(AppAction::Input(InputAction::HistoryNext));
+        app.reduce(AppAction::Input(InputAction::HistoryNext));
         assert_eq!(app.composer.text, "d");
     }
 
@@ -1124,7 +1130,9 @@ mod tests {
     fn composer_paste_normalizes_crlf() {
         let mut app = app();
         app.focus = Focus::Input;
-        app.reduce(AppAction::PasteText("line1\r\nline2\rline3".to_string()));
+        app.reduce(AppAction::Input(InputAction::PasteText(
+            "line1\r\nline2\rline3".to_string(),
+        )));
         assert_eq!(app.composer.text, "line1\nline2\nline3");
     }
 
@@ -1132,7 +1140,9 @@ mod tests {
     fn composer_short_paste_inserts_inline() {
         let mut app = app();
         app.focus = Focus::Input;
-        app.reduce(AppAction::PasteText("just a short paste".to_string()));
+        app.reduce(AppAction::Input(InputAction::PasteText(
+            "just a short paste".to_string(),
+        )));
         assert_eq!(app.composer.text, "just a short paste");
         assert!(app.composer.chips.is_empty());
     }
@@ -1142,7 +1152,7 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         let long = "line\n".repeat(10);
-        app.reduce(AppAction::PasteText(long.clone()));
+        app.reduce(AppAction::Input(InputAction::PasteText(long.clone())));
         assert_eq!(app.composer.chips.len(), 1);
         assert_eq!(app.composer.text, super::CHIP_SENTINEL.to_string());
         // The full payload survives for the model.
@@ -1159,7 +1169,7 @@ mod tests {
         // Over the line threshold AND contains a live-looking AWS key: the
         // secret gate must win, creating no chip and inserting nothing.
         let payload = "a\nb\nc\nd\nAKIAIOSFODNN7EXAMPLE\n".to_string();
-        app.reduce(AppAction::PasteText(payload));
+        app.reduce(AppAction::Input(InputAction::PasteText(payload)));
         assert!(app.composer.chips.is_empty());
         assert_eq!(app.composer.text, "");
     }
@@ -1168,11 +1178,13 @@ mod tests {
     fn composer_paste_starting_with_combining_mark_positions_cursor() {
         let mut app = app();
         app.focus = Focus::Input;
-        app.reduce(AppAction::InputChar('a'));
+        app.reduce(AppAction::Input(InputAction::InputChar('a')));
         // A pasted combining acute accent merges with the preceding 'a' into a
         // single grapheme "á"; the caret must land after that one grapheme, not
         // overshoot by the pasted text's grapheme count.
-        app.reduce(AppAction::PasteText("\u{301}".to_string()));
+        app.reduce(AppAction::Input(InputAction::PasteText(
+            "\u{301}".to_string(),
+        )));
         assert_eq!(app.composer.text, "a\u{301}");
         assert_eq!(app.composer.cursor, 1);
     }
@@ -1181,17 +1193,19 @@ mod tests {
     fn composer_backspace_does_not_affect_history_draft() {
         let mut app = app();
         app.focus = Focus::Input;
-        app.reduce(AppAction::SubmitInput("hello".to_string()));
-        app.reduce(AppAction::HistoryPrev);
+        app.reduce(AppAction::Input(InputAction::SubmitInput(
+            "hello".to_string(),
+        )));
+        app.reduce(AppAction::Input(InputAction::HistoryPrev));
         assert_eq!(app.composer.text, "hello");
-        app.reduce(AppAction::Backspace);
+        app.reduce(AppAction::Input(InputAction::Backspace));
         assert_eq!(app.composer.text, "hell");
-        app.reduce(AppAction::Backspace);
-        app.reduce(AppAction::Backspace);
-        app.reduce(AppAction::Backspace);
-        app.reduce(AppAction::Backspace);
+        app.reduce(AppAction::Input(InputAction::Backspace));
+        app.reduce(AppAction::Input(InputAction::Backspace));
+        app.reduce(AppAction::Input(InputAction::Backspace));
+        app.reduce(AppAction::Input(InputAction::Backspace));
         assert_eq!(app.composer.text, "");
-        app.reduce(AppAction::HistoryNext);
+        app.reduce(AppAction::Input(InputAction::HistoryNext));
         assert_eq!(app.composer.text, "");
     }
 
@@ -1200,18 +1214,18 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "abc\ndef".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
         assert_eq!(app.composer.cursor, 7);
-        app.reduce(AppAction::CursorUp);
+        app.reduce(AppAction::Input(InputAction::CursorUp));
         assert_eq!(app.composer.cursor, 3);
-        app.reduce(AppAction::CursorLeft);
+        app.reduce(AppAction::Input(InputAction::CursorLeft));
         assert_eq!(app.composer.cursor, 2);
-        app.reduce(AppAction::CursorRight);
+        app.reduce(AppAction::Input(InputAction::CursorRight));
         assert_eq!(app.composer.cursor, 3);
-        app.reduce(AppAction::CursorEnd);
+        app.reduce(AppAction::Input(InputAction::CursorEnd));
         assert_eq!(app.composer.cursor, 3);
-        app.reduce(AppAction::CursorStart);
+        app.reduce(AppAction::Input(InputAction::CursorStart));
         assert_eq!(app.composer.cursor, 0);
     }
 
@@ -1222,23 +1236,23 @@ mod tests {
         app.composer.set_text("first\nsecond\nthird".to_string());
         app.composer.cursor = 0;
 
-        app.reduce(AppAction::CursorDown);
+        app.reduce(AppAction::Input(InputAction::CursorDown));
         assert_eq!(app.composer.cursor, 6);
-        app.reduce(AppAction::CursorUp);
+        app.reduce(AppAction::Input(InputAction::CursorUp));
         assert_eq!(app.composer.cursor, 0, "cursor clamps at the first row");
 
         app.composer.cursor = 16;
-        app.reduce(AppAction::CursorUp);
+        app.reduce(AppAction::Input(InputAction::CursorUp));
         assert_eq!(app.composer.cursor, 9);
-        app.reduce(AppAction::CursorUp);
+        app.reduce(AppAction::Input(InputAction::CursorUp));
         assert_eq!(app.composer.cursor, 3);
-        app.reduce(AppAction::CursorDown);
+        app.reduce(AppAction::Input(InputAction::CursorDown));
         assert_eq!(app.composer.cursor, 9);
-        app.reduce(AppAction::CursorDown);
+        app.reduce(AppAction::Input(InputAction::CursorDown));
         assert_eq!(app.composer.cursor, 16);
 
         app.composer.cursor = app.composer.text.chars().count();
-        app.reduce(AppAction::CursorDown);
+        app.reduce(AppAction::Input(InputAction::CursorDown));
         assert_eq!(app.composer.cursor, 18, "cursor clamps at the final row");
     }
 
@@ -1247,12 +1261,12 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "abc".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
         for _ in 0..3 {
-            app.reduce(AppAction::CursorLeft);
+            app.reduce(AppAction::Input(InputAction::CursorLeft));
         }
-        app.reduce(AppAction::InputChar('X'));
+        app.reduce(AppAction::Input(InputAction::InputChar('X')));
         assert_eq!(app.composer.text, "Xabc");
         assert_eq!(app.composer.cursor, 1);
     }
@@ -1262,10 +1276,10 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "abc".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
-        app.reduce(AppAction::CursorStart);
-        app.reduce(AppAction::DeleteForward);
+        app.reduce(AppAction::Input(InputAction::CursorStart));
+        app.reduce(AppAction::Input(InputAction::DeleteForward));
         assert_eq!(app.composer.text, "bc");
         assert_eq!(app.composer.cursor, 0);
     }
@@ -1275,17 +1289,17 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "hello world".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
-        app.reduce(AppAction::CursorStart);
-        app.reduce(AppAction::ExtendCursorRight);
-        app.reduce(AppAction::ExtendCursorRight);
-        app.reduce(AppAction::ExtendCursorRight);
-        app.reduce(AppAction::ExtendCursorRight);
-        app.reduce(AppAction::ExtendCursorRight);
+        app.reduce(AppAction::Input(InputAction::CursorStart));
+        app.reduce(AppAction::Input(InputAction::ExtendCursorRight));
+        app.reduce(AppAction::Input(InputAction::ExtendCursorRight));
+        app.reduce(AppAction::Input(InputAction::ExtendCursorRight));
+        app.reduce(AppAction::Input(InputAction::ExtendCursorRight));
+        app.reduce(AppAction::Input(InputAction::ExtendCursorRight));
         assert!(app.composer.has_selection());
         assert_eq!(app.composer.selected_text().as_deref(), Some("hello"));
-        app.reduce(AppAction::InputChar('H'));
+        app.reduce(AppAction::Input(InputAction::InputChar('H')));
         assert_eq!(app.composer.text, "H world");
         assert_eq!(app.composer.cursor, 1);
         assert!(!app.composer.has_selection());
@@ -1296,12 +1310,12 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "abc".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
-        app.reduce(AppAction::CursorStart);
-        app.reduce(AppAction::ExtendCursorRight);
-        app.reduce(AppAction::ExtendCursorRight);
-        app.reduce(AppAction::Backspace);
+        app.reduce(AppAction::Input(InputAction::CursorStart));
+        app.reduce(AppAction::Input(InputAction::ExtendCursorRight));
+        app.reduce(AppAction::Input(InputAction::ExtendCursorRight));
+        app.reduce(AppAction::Input(InputAction::Backspace));
         assert_eq!(app.composer.text, "c");
         assert_eq!(app.composer.cursor, 0);
     }
@@ -1311,12 +1325,12 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "abc".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
-        app.reduce(AppAction::CursorStart);
-        app.reduce(AppAction::ExtendCursorRight);
-        app.reduce(AppAction::ExtendCursorRight);
-        app.reduce(AppAction::DeleteForward);
+        app.reduce(AppAction::Input(InputAction::CursorStart));
+        app.reduce(AppAction::Input(InputAction::ExtendCursorRight));
+        app.reduce(AppAction::Input(InputAction::ExtendCursorRight));
+        app.reduce(AppAction::Input(InputAction::DeleteForward));
         assert_eq!(app.composer.text, "c");
         assert_eq!(app.composer.cursor, 0);
     }
@@ -1326,13 +1340,13 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "abc".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
-        app.reduce(AppAction::CursorStart);
-        app.reduce(AppAction::ExtendCursorRight);
-        app.reduce(AppAction::ExtendCursorRight);
+        app.reduce(AppAction::Input(InputAction::CursorStart));
+        app.reduce(AppAction::Input(InputAction::ExtendCursorRight));
+        app.reduce(AppAction::Input(InputAction::ExtendCursorRight));
         assert!(app.composer.has_selection());
-        app.reduce(AppAction::CursorLeft);
+        app.reduce(AppAction::Input(InputAction::CursorLeft));
         assert!(!app.composer.has_selection());
         assert_eq!(app.composer.cursor, 0);
     }
@@ -1342,12 +1356,12 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "abc".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
-        app.reduce(AppAction::CursorStart);
-        app.reduce(AppAction::ExtendCursorRight);
-        app.reduce(AppAction::ExtendCursorRight);
-        app.reduce(AppAction::CursorRight);
+        app.reduce(AppAction::Input(InputAction::CursorStart));
+        app.reduce(AppAction::Input(InputAction::ExtendCursorRight));
+        app.reduce(AppAction::Input(InputAction::ExtendCursorRight));
+        app.reduce(AppAction::Input(InputAction::CursorRight));
         assert!(!app.composer.has_selection());
         assert_eq!(app.composer.cursor, 2);
     }
@@ -1357,12 +1371,12 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "abc".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
-        app.reduce(AppAction::ComposerSelectAll);
+        app.reduce(AppAction::Input(InputAction::ComposerSelectAll));
         assert!(app.composer.has_selection());
         assert_eq!(app.composer.selected_text().as_deref(), Some("abc"));
-        app.reduce(AppAction::InputChar('Z'));
+        app.reduce(AppAction::Input(InputAction::InputChar('Z')));
         assert_eq!(app.composer.text, "Z");
         assert_eq!(app.composer.cursor, 1);
     }
@@ -1372,15 +1386,15 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "hello".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
-        app.reduce(AppAction::ComposerSelectAll);
-        app.reduce(AppAction::ComposerClick {
+        app.reduce(AppAction::Input(InputAction::ComposerSelectAll));
+        app.reduce(AppAction::Input(InputAction::ComposerClick {
             char_index: 2,
             kind: SelectionKind::Position,
             column: 0,
             row: 0,
-        });
+        }));
         assert_eq!(app.composer.cursor, 2);
         assert!(!app.composer.has_selection());
     }
@@ -1390,14 +1404,14 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "hello world".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
-        app.reduce(AppAction::ComposerClick {
+        app.reduce(AppAction::Input(InputAction::ComposerClick {
             char_index: 7,
             kind: SelectionKind::Word,
             column: 0,
             row: 0,
-        });
+        }));
         assert_eq!(app.composer.selected_text().as_deref(), Some("world"));
     }
 
@@ -1406,13 +1420,13 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "e\u{301}".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
 
         assert_eq!(app.composer.text, "e\u{301}");
         assert_eq!(app.composer.cursor, 1);
 
-        app.reduce(AppAction::Backspace);
+        app.reduce(AppAction::Input(InputAction::Backspace));
         assert_eq!(app.composer.text, "");
         assert_eq!(app.composer.cursor, 0);
     }
@@ -1422,14 +1436,14 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "abc\ndef\nghi".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
-        app.reduce(AppAction::ComposerClick {
+        app.reduce(AppAction::Input(InputAction::ComposerClick {
             char_index: 6,
             kind: SelectionKind::Line,
             column: 0,
             row: 0,
-        });
+        }));
         assert_eq!(app.composer.selected_text().as_deref(), Some("def"));
     }
 
@@ -1438,10 +1452,12 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "hello world".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
-        app.reduce(AppAction::CursorStart);
-        app.reduce(AppAction::ComposerDrag { char_index: 5 });
+        app.reduce(AppAction::Input(InputAction::CursorStart));
+        app.reduce(AppAction::Input(InputAction::ComposerDrag {
+            char_index: 5,
+        }));
         assert_eq!(app.composer.selected_text().as_deref(), Some("hello"));
     }
 
@@ -1450,17 +1466,17 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "alpha beta gamma".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
 
-        app.reduce(AppAction::CursorWordLeft);
+        app.reduce(AppAction::Input(InputAction::CursorWordLeft));
         assert_eq!(app.composer.cursor, 11, "cursor lands at start of 'gamma'");
-        app.reduce(AppAction::CursorWordLeft);
+        app.reduce(AppAction::Input(InputAction::CursorWordLeft));
         assert_eq!(app.composer.cursor, 6, "cursor lands at start of 'beta'");
-        app.reduce(AppAction::CursorWordRight);
+        app.reduce(AppAction::Input(InputAction::CursorWordRight));
         assert_eq!(app.composer.cursor, 11, "cursor lands at start of 'gamma'");
 
-        app.reduce(AppAction::DeleteWordBack);
+        app.reduce(AppAction::Input(InputAction::DeleteWordBack));
         assert_eq!(app.composer.text, "alpha gamma");
         assert_eq!(app.composer.cursor, 6);
     }
@@ -1470,16 +1486,16 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "abc def".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
         for _ in 0..3 {
-            app.reduce(AppAction::CursorLeft);
+            app.reduce(AppAction::Input(InputAction::CursorLeft));
         }
 
-        app.reduce(AppAction::DeleteToLineEnd);
+        app.reduce(AppAction::Input(InputAction::DeleteToLineEnd));
         assert_eq!(app.composer.text, "abc ");
 
-        app.reduce(AppAction::DeleteToLineStart);
+        app.reduce(AppAction::Input(InputAction::DeleteToLineStart));
         assert_eq!(app.composer.text, "");
         assert_eq!(app.composer.cursor, 0);
     }
@@ -1745,20 +1761,24 @@ mod tests {
         let mut queued = Composer::default();
         queued.insert_text_chip("queued payload");
         let content = queued.content();
-        app.reduce(AppAction::SteerInput {
-            id: 7,
-            text: "[Text 1]".to_string(),
-            content,
-            mode: AgentMode::Coding,
-        });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 7,
+                text: "[Text 1]".to_string(),
+                content,
+                mode: AgentMode::Coding,
+            },
+        )));
 
-        app.reduce(AppAction::WithdrawQueuedInput);
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::WithdrawQueuedInput,
+        )));
         assert_eq!(app.composer.chips.len(), 1);
-        app.reduce(AppAction::InputChar('!'));
-        app.reduce(AppAction::ComposerUndo);
+        app.reduce(AppAction::Input(InputAction::InputChar('!')));
+        app.reduce(AppAction::Input(InputAction::ComposerUndo));
         assert_eq!(app.composer.text, super::CHIP_SENTINEL.to_string());
         assert_eq!(app.composer.chips.len(), 1);
-        app.reduce(AppAction::ComposerRedo);
+        app.reduce(AppAction::Input(InputAction::ComposerRedo));
         assert_eq!(app.composer.text, format!("{}!", super::CHIP_SENTINEL));
     }
 

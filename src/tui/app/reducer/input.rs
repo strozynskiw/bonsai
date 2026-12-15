@@ -1,10 +1,12 @@
-use crate::tui::event::{AppAction, Focus};
+use crate::tui::app::Composer;
+use crate::tui::event::Focus;
+use crate::tui::event::InputAction;
+use crate::tui::event::QueueAction;
 
 use super::super::{
     AppState, CompletionState, CopyNoticeKind, DeferredCommand, DeferredCommandPayload,
     FollowUpDelivery, MouseArea, TranscriptItem, next_mouse_click,
 };
-use super::ActionResult;
 
 /// A paste longer than this many lines collapses into a `[Text N]` chip.
 const PASTE_CHIP_MIN_LINES: usize = 3;
@@ -18,417 +20,424 @@ fn should_chip_paste(text: &str) -> bool {
     text.lines().count() > PASTE_CHIP_MIN_LINES || text.chars().count() > PASTE_CHIP_MIN_CHARS
 }
 
-pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
+pub(super) fn handle(app: &mut AppState, action: InputAction) {
     match action {
-        AppAction::InputChar(ch) => {
-            if app.focus == Focus::Input {
-                app.composer.reset_navigation();
-                app.composer.insert_char(ch);
-                app.scroll.composer_follow = true;
-                app.recompute_completion();
-            }
+        InputAction::InputChar(ch) => input_char(app, ch),
+        InputAction::InsertNewline => insert_newline(app),
+        InputAction::PasteText(text) => paste_text(app, text),
+        InputAction::PasteImage {
+            base64,
+            byte_len,
+            width,
+            height,
+        } => paste_image(app, base64, byte_len, width, height),
+        InputAction::PasteFromClipboard => {
+            // Handled in the event loop, which has clipboard + catalog access.
         }
-        AppAction::InsertNewline => {
-            if app.focus == Focus::Input {
-                app.composer.reset_navigation();
-                app.composer.insert_newline();
-                app.scroll.composer_follow = true;
-                app.recompute_completion();
-            }
+        InputAction::Backspace => backspace(app),
+        InputAction::DeleteForward => delete_forward(app),
+        InputAction::ComposerUndo => composer_undo(app),
+        InputAction::ComposerRedo => composer_redo(app),
+        InputAction::CursorLeft => move_cursor(app, Composer::move_left),
+        InputAction::CursorRight => move_cursor(app, Composer::move_right),
+        InputAction::CursorUp => move_cursor(app, Composer::move_up),
+        InputAction::CursorDown => move_cursor(app, Composer::move_down),
+        InputAction::CursorStart => move_cursor(app, Composer::move_to_start),
+        InputAction::CursorEnd => move_cursor(app, Composer::move_to_end),
+        InputAction::CursorWordLeft => move_cursor(app, Composer::move_word_left),
+        InputAction::CursorWordRight => move_cursor(app, Composer::move_word_right),
+        InputAction::DeleteWordBack => delete_word_back(app),
+        InputAction::DeleteToLineStart => delete_to_line_start(app),
+        InputAction::DeleteToLineEnd => delete_to_line_end(app),
+        InputAction::CompletionMove(delta) => completion_move(app, delta),
+        InputAction::CompletionDismiss => {
+            app.completion = CompletionState::default();
         }
-        AppAction::PasteText(text) => {
-            if app.focus == Focus::Input {
-                // Refuse to absorb a pasted live credential into the composer.
-                // The /authorize key-entry modal uses a separate paste path, so
-                // legitimately pasting an API key there is unaffected. Scans the
-                // FULL payload before the chip-or-inline decision below.
-                if let Some(kind) = crate::redact::first_secret(&text) {
-                    app.set_copy_notice(
+        InputAction::ExtendCursorLeft => extend_selection(app, Composer::extend_left),
+        InputAction::ExtendCursorRight => extend_selection(app, Composer::extend_right),
+        InputAction::ExtendCursorUp => extend_selection(app, Composer::extend_up),
+        InputAction::ExtendCursorDown => extend_selection(app, Composer::extend_down),
+        InputAction::ExtendCursorStart => extend_selection(app, Composer::extend_to_start),
+        InputAction::ExtendCursorEnd => extend_selection(app, Composer::extend_to_end),
+        InputAction::ComposerClick {
+            char_index,
+            kind,
+            column,
+            row,
+        } => composer_click(app, char_index, kind, column, row),
+        InputAction::ComposerDrag { char_index } => composer_drag(app, char_index),
+        InputAction::ComposerSelectAll => extend_selection(app, Composer::select_all),
+        InputAction::ClearInput => clear_input(app),
+        InputAction::SubmitInput(text) => submit_input(app, text),
+        InputAction::SubmitCommandInput(text) => app.finish_input_submission(text),
+        InputAction::Queue(action) => handle_queue(app, action),
+        InputAction::HistoryPrev => history_prev(app),
+        InputAction::HistoryNext => history_next(app),
+        InputAction::CompleteInputTo(replacement) => complete_input_to(app, replacement),
+        InputAction::CompleteInputRange {
+            start,
+            end,
+            replacement,
+        } => complete_input_range(app, start, end, replacement),
+    }
+}
+
+fn input_char(app: &mut AppState, ch: char) {
+    if app.focus == Focus::Input {
+        app.composer.reset_navigation();
+        app.composer.insert_char(ch);
+        app.scroll.composer_follow = true;
+        app.recompute_completion();
+    }
+}
+
+fn insert_newline(app: &mut AppState) {
+    if app.focus == Focus::Input {
+        app.composer.reset_navigation();
+        app.composer.insert_newline();
+        app.scroll.composer_follow = true;
+        app.recompute_completion();
+    }
+}
+
+fn paste_text(app: &mut AppState, text: String) {
+    if app.focus == Focus::Input {
+        // Refuse to absorb a pasted live credential into the composer.
+        // The /authorize key-entry modal uses a separate paste path, so
+        // legitimately pasting an API key there is unaffected. Scans the
+        // FULL payload before the chip-or-inline decision below.
+        if let Some(kind) = crate::redact::first_secret(&text) {
+            app.set_copy_notice(
                         format!(
                             "Refused paste: looks like a live {}. Use an env var or file reference instead.",
                             kind.label()
                         ),
                         CopyNoticeKind::Error,
                     );
-                } else {
-                    app.composer.reset_navigation();
-                    // A long paste collapses into a `[Text N]` chip so it can't
-                    // flood the composer; short pastes insert inline as before.
-                    if should_chip_paste(&text) {
-                        if !app.composer.insert_text_chip(&text) {
-                            app.set_copy_notice(
-                                "Paste is too large to attach.".to_string(),
-                                CopyNoticeKind::Error,
-                            );
-                        }
-                    } else {
-                        app.composer.insert_text(&text);
-                    }
-                    app.scroll.composer_follow = true;
-                    app.recompute_completion();
-                }
-            }
-        }
-        AppAction::PasteImage {
-            base64,
-            byte_len,
-            width,
-            height,
-        } => {
-            if app.focus == Focus::Input {
-                app.composer.reset_navigation();
-                app.composer
-                    .insert_image_chip(crate::tui::image_paste::EncodedImage {
-                        base64,
-                        byte_len,
-                        width,
-                        height,
-                    });
-                app.scroll.composer_follow = true;
-                app.recompute_completion();
-            }
-        }
-        AppAction::PasteFromClipboard => {
-            // Handled in the event loop, which has clipboard + catalog access.
-            return ActionResult::unhandled(AppAction::PasteFromClipboard);
-        }
-        AppAction::Backspace => {
-            if app.focus == Focus::Input {
-                app.composer.reset_navigation();
-                app.composer.backspace();
-                app.scroll.composer_follow = true;
-                app.recompute_completion();
-            }
-        }
-        AppAction::DeleteForward => {
-            if app.focus == Focus::Input {
-                app.composer.reset_navigation();
-                app.composer.delete_forward();
-                app.scroll.composer_follow = true;
-                app.recompute_completion();
-            }
-        }
-        AppAction::ComposerUndo => {
-            if app.focus == Focus::Input {
-                app.composer.undo();
-                app.scroll.composer_follow = true;
-                app.recompute_completion();
-            }
-        }
-        AppAction::ComposerRedo => {
-            if app.focus == Focus::Input {
-                app.composer.redo();
-                app.scroll.composer_follow = true;
-                app.recompute_completion();
-            }
-        }
-        AppAction::CursorLeft => {
-            if app.focus == Focus::Input {
-                app.composer.move_left();
-                app.recompute_completion();
-            }
-        }
-        AppAction::CursorRight => {
-            if app.focus == Focus::Input {
-                app.composer.move_right();
-                app.recompute_completion();
-            }
-        }
-        AppAction::CursorUp => {
-            if app.focus == Focus::Input {
-                app.composer.move_up();
-                app.recompute_completion();
-            }
-        }
-        AppAction::CursorDown => {
-            if app.focus == Focus::Input {
-                app.composer.move_down();
-                app.recompute_completion();
-            }
-        }
-        AppAction::CursorStart => {
-            if app.focus == Focus::Input {
-                app.composer.move_to_start();
-                app.recompute_completion();
-            }
-        }
-        AppAction::CursorEnd => {
-            if app.focus == Focus::Input {
-                app.composer.move_to_end();
-                app.recompute_completion();
-            }
-        }
-        AppAction::CursorWordLeft => {
-            if app.focus == Focus::Input {
-                app.composer.move_word_left();
-                app.recompute_completion();
-            }
-        }
-        AppAction::CursorWordRight => {
-            if app.focus == Focus::Input {
-                app.composer.move_word_right();
-                app.recompute_completion();
-            }
-        }
-        AppAction::DeleteWordBack => {
-            if app.focus == Focus::Input {
-                app.composer.reset_navigation();
-                app.composer.delete_word_back();
-                app.scroll.composer_follow = true;
-                app.recompute_completion();
-            }
-        }
-        AppAction::DeleteToLineStart => {
-            if app.focus == Focus::Input {
-                app.composer.reset_navigation();
-                app.composer.delete_to_line_start();
-                app.scroll.composer_follow = true;
-                app.recompute_completion();
-            }
-        }
-        AppAction::DeleteToLineEnd => {
-            if app.focus == Focus::Input {
-                app.composer.reset_navigation();
-                app.composer.delete_to_line_end();
-                app.scroll.composer_follow = true;
-                app.recompute_completion();
-            }
-        }
-        AppAction::CompletionMove(delta) => {
-            let len = app.completion.candidates.len();
-            if app.completion.active && len > 0 {
-                let len = len as i32;
-                let current = app.completion.cursor as i32;
-                let delta = delta as i32;
-                let next = if delta.abs() <= 1 {
-                    (current + delta).rem_euclid(len)
-                } else {
-                    (current + delta).clamp(0, len - 1)
-                };
-                app.completion.cursor = next as usize;
-            }
-        }
-        AppAction::CompletionDismiss => {
-            app.completion = CompletionState::default();
-        }
-        AppAction::ExtendCursorLeft => {
-            if app.focus == Focus::Input {
-                app.composer.extend_left();
-                app.auto_copy_text_selection();
-            }
-        }
-        AppAction::ExtendCursorRight => {
-            if app.focus == Focus::Input {
-                app.composer.extend_right();
-                app.auto_copy_text_selection();
-            }
-        }
-        AppAction::ExtendCursorUp => {
-            if app.focus == Focus::Input {
-                app.composer.extend_up();
-                app.auto_copy_text_selection();
-            }
-        }
-        AppAction::ExtendCursorDown => {
-            if app.focus == Focus::Input {
-                app.composer.extend_down();
-                app.auto_copy_text_selection();
-            }
-        }
-        AppAction::ExtendCursorStart => {
-            if app.focus == Focus::Input {
-                app.composer.extend_to_start();
-                app.auto_copy_text_selection();
-            }
-        }
-        AppAction::ExtendCursorEnd => {
-            if app.focus == Focus::Input {
-                app.composer.extend_to_end();
-                app.auto_copy_text_selection();
-            }
-        }
-        AppAction::ComposerClick {
-            char_index,
-            kind,
-            column,
-            row,
-        } => {
-            app.selection.transcript = None;
-            app.selection.transcript_focus = None;
-            app.scroll.scroll_transcript_focus_into_view = false;
-            app.selection.group_tool = None;
-            app.focus = Focus::Input;
-            app.apply_composer_click(char_index, kind);
-            // Copy happens on release (PointerSelectionEnd), not per drag tick.
-            app.selection.pointer_selecting = true;
-            app.selection.last_click = Some(next_mouse_click(
-                app.selection.last_click,
-                MouseArea::Composer,
-                column,
-                row,
-            ));
-        }
-        AppAction::ComposerDrag { char_index } => {
-            if app.focus == Focus::Input {
-                app.composer.extend_selection_to(char_index);
-                app.selection.pointer_selecting = true;
-            }
-        }
-        AppAction::ComposerSelectAll => {
-            if app.focus == Focus::Input {
-                app.composer.select_all();
-                app.auto_copy_text_selection();
-            }
-        }
-        AppAction::ClearInput => {
-            app.composer.clear_content();
+        } else {
             app.composer.reset_navigation();
-            app.reset_composer_scroll();
+            // A long paste collapses into a `[Text N]` chip so it can't
+            // flood the composer; short pastes insert inline as before.
+            if should_chip_paste(&text) {
+                if !app.composer.insert_text_chip(&text) {
+                    app.set_copy_notice(
+                        "Paste is too large to attach.".to_string(),
+                        CopyNoticeKind::Error,
+                    );
+                }
+            } else {
+                app.composer.insert_text(&text);
+            }
+            app.scroll.composer_follow = true;
             app.recompute_completion();
         }
-        AppAction::SubmitInput(text) => {
-            // The user has engaged with the new session, so retire the startup
-            // interrupted-session hint (an ephemeral banner, never persisted).
-            app.notices.session_hint = None;
-            app.finish_input_submission(text.clone());
-            app.push_transcript_item(TranscriptItem::UserMessage { text });
+    }
+}
+
+fn paste_image(app: &mut AppState, base64: String, byte_len: usize, width: u32, height: u32) {
+    if app.focus == Focus::Input {
+        app.composer.reset_navigation();
+        app.composer
+            .insert_image_chip(crate::tui::image_paste::EncodedImage {
+                base64,
+                byte_len,
+                width,
+                height,
+            });
+        app.scroll.composer_follow = true;
+        app.recompute_completion();
+    }
+}
+
+fn backspace(app: &mut AppState) {
+    if app.focus == Focus::Input {
+        app.composer.reset_navigation();
+        app.composer.backspace();
+        app.scroll.composer_follow = true;
+        app.recompute_completion();
+    }
+}
+
+fn delete_forward(app: &mut AppState) {
+    if app.focus == Focus::Input {
+        app.composer.reset_navigation();
+        app.composer.delete_forward();
+        app.scroll.composer_follow = true;
+        app.recompute_completion();
+    }
+}
+
+fn composer_undo(app: &mut AppState) {
+    if app.focus == Focus::Input {
+        app.composer.undo();
+        app.scroll.composer_follow = true;
+        app.recompute_completion();
+    }
+}
+
+fn composer_redo(app: &mut AppState) {
+    if app.focus == Focus::Input {
+        app.composer.redo();
+        app.scroll.composer_follow = true;
+        app.recompute_completion();
+    }
+}
+
+fn delete_word_back(app: &mut AppState) {
+    if app.focus == Focus::Input {
+        app.composer.reset_navigation();
+        app.composer.delete_word_back();
+        app.scroll.composer_follow = true;
+        app.recompute_completion();
+    }
+}
+
+fn delete_to_line_start(app: &mut AppState) {
+    if app.focus == Focus::Input {
+        app.composer.reset_navigation();
+        app.composer.delete_to_line_start();
+        app.scroll.composer_follow = true;
+        app.recompute_completion();
+    }
+}
+
+fn delete_to_line_end(app: &mut AppState) {
+    if app.focus == Focus::Input {
+        app.composer.reset_navigation();
+        app.composer.delete_to_line_end();
+        app.scroll.composer_follow = true;
+        app.recompute_completion();
+    }
+}
+
+fn completion_move(app: &mut AppState, delta: i16) {
+    let len = app.completion.candidates.len();
+    if app.completion.active && len > 0 {
+        let len = len as i32;
+        let current = app.completion.cursor as i32;
+        let delta = delta as i32;
+        let next = if delta.abs() <= 1 {
+            (current + delta).rem_euclid(len)
+        } else {
+            (current + delta).clamp(0, len - 1)
+        };
+        app.completion.cursor = next as usize;
+    }
+}
+
+fn composer_click(
+    app: &mut AppState,
+    char_index: usize,
+    kind: crate::tui::app::SelectionKind,
+    column: u16,
+    row: u16,
+) {
+    app.selection.transcript = None;
+    app.selection.transcript_focus = None;
+    app.scroll.scroll_transcript_focus_into_view = false;
+    app.selection.group_tool = None;
+    app.focus = Focus::Input;
+    app.apply_composer_click(char_index, kind);
+    // Copy happens on release (PointerSelectionEnd), not per drag tick.
+    app.selection.pointer_selecting = true;
+    app.selection.last_click = Some(next_mouse_click(
+        app.selection.last_click,
+        MouseArea::Composer,
+        column,
+        row,
+    ));
+}
+
+fn composer_drag(app: &mut AppState, char_index: usize) {
+    if app.focus == Focus::Input {
+        app.composer.extend_selection_to(char_index);
+        app.selection.pointer_selecting = true;
+    }
+}
+
+fn clear_input(app: &mut AppState) {
+    app.composer.clear_content();
+    app.composer.reset_navigation();
+    app.reset_composer_scroll();
+    app.recompute_completion();
+}
+
+fn submit_input(app: &mut AppState, text: String) {
+    // The user has engaged with the new session, so retire the startup
+    // interrupted-session hint (an ephemeral banner, never persisted).
+    app.notices.session_hint = None;
+    app.finish_input_submission(text.clone());
+    app.push_transcript_item(TranscriptItem::UserMessage { text });
+}
+
+fn queue_deferred_command(app: &mut AppState, input: String, label: String) {
+    let id = app.next_deferred_command_id();
+    app.queue.deferred_commands.push(DeferredCommand {
+        id,
+        input,
+        label: label.clone(),
+        payload: DeferredCommandPayload::SlashCommand,
+    });
+    app.push_transcript_item(TranscriptItem::CommandOutput {
+        kind: crate::tui::event::CommandOutputKind::Status,
+        text: format!("Queued {label} for after the current run."),
+    });
+    app.maybe_scroll_to_bottom_current();
+}
+
+fn queue_deferred_model_selection(
+    app: &mut AppState,
+    input: String,
+    label: String,
+    selection: crate::tui::pickers::ModelSelection,
+) {
+    let id = app.next_deferred_command_id();
+    app.queue.deferred_commands.push(DeferredCommand {
+        id,
+        input,
+        label: label.clone(),
+        payload: DeferredCommandPayload::ModelSelection(selection),
+    });
+    app.push_transcript_item(TranscriptItem::CommandOutput {
+        kind: crate::tui::event::CommandOutputKind::Status,
+        text: format!("Queued {label} for after the current run."),
+    });
+    app.maybe_scroll_to_bottom_current();
+}
+
+fn remove_deferred_command(app: &mut AppState, id: u64) {
+    app.queue
+        .deferred_commands
+        .retain(|command| command.id != id);
+}
+
+fn cancel_focused_queued_input(app: &mut AppState) {
+    if let Some(id) = app.focused_queued_input_id() {
+        app.remove_queued_input(id);
+    }
+}
+
+fn withdraw_queued_input(app: &mut AppState) {
+    if app.focus == Focus::Input
+        && app.input().is_empty()
+        && let Some(queued) = app.queue.queued_inputs.last().cloned()
+    {
+        app.remove_queued_input(queued.id);
+        // Restore the exact draft, chips included, not just the display
+        // text — a withdrawn message must be editable as it was.
+        app.composer.restore_content(queued.content);
+        app.scroll.composer_follow = true;
+        app.recompute_completion();
+    }
+}
+
+fn drop_queued_input(app: &mut AppState) {
+    if !app.queue.queued_inputs.is_empty() {
+        app.queue.queued_inputs.clear();
+        app.transcript
+            .retain(|item| !matches!(item, TranscriptItem::QueuedUserMessage { .. }));
+        if let Some(index) = app.selection.transcript_focus {
+            app.selection.transcript_focus = if app.transcript.is_empty() {
+                None
+            } else {
+                Some(index.min(app.transcript.len().saturating_sub(1)))
+            };
         }
-        AppAction::SubmitCommandInput(text) => app.finish_input_submission(text),
-        AppAction::SteerInput {
+        app.maybe_scroll_to_bottom_current();
+    }
+}
+
+fn history_prev(app: &mut AppState) {
+    if app.focus == Focus::Input {
+        app.composer.history_prev();
+        app.scroll.composer_follow = true;
+        app.recompute_completion();
+    }
+}
+
+fn history_next(app: &mut AppState) {
+    if app.focus == Focus::Input {
+        app.composer.history_next();
+        app.scroll.composer_follow = true;
+        app.recompute_completion();
+    }
+}
+
+fn complete_input_to(app: &mut AppState, replacement: String) {
+    if app.focus == Focus::Input {
+        if replacement != app.composer.text {
+            app.composer.reset_navigation();
+            app.composer.replace_text_keep_chips(replacement);
+            app.scroll.composer_follow = true;
+        }
+        if app
+            .composer
+            .text
+            .chars()
+            .next_back()
+            .is_some_and(char::is_whitespace)
+        {
+            app.recompute_completion();
+        } else {
+            app.completion = CompletionState::default();
+        }
+    }
+}
+
+fn complete_input_range(app: &mut AppState, start: usize, end: usize, replacement: String) {
+    if app.focus == Focus::Input {
+        app.composer.reset_navigation();
+        app.composer.replace_range(start, end, &replacement);
+        app.scroll.composer_follow = true;
+        app.recompute_completion();
+    }
+}
+
+fn move_cursor(app: &mut AppState, change: impl FnOnce(&mut Composer)) {
+    if app.focus == Focus::Input {
+        change(&mut app.composer);
+        app.recompute_completion();
+    }
+}
+
+fn extend_selection(app: &mut AppState, change: impl FnOnce(&mut Composer)) {
+    if app.focus == Focus::Input {
+        change(&mut app.composer);
+        app.auto_copy_text_selection();
+    }
+}
+
+fn handle_queue(app: &mut AppState, action: QueueAction) {
+    match action {
+        QueueAction::SteerInput {
             id,
             text,
             content,
             mode,
         } => app.enqueue_follow_up(id, text, content, mode, FollowUpDelivery::Steer),
-        AppAction::QueueNextInput {
+        QueueAction::QueueNextInput {
             id,
             text,
             content,
             mode,
         } => app.enqueue_follow_up(id, text, content, mode, FollowUpDelivery::Queue),
-        AppAction::PromoteQueuedInputToSteer { id } => {
+        QueueAction::PromoteQueuedInputToSteer { id } => {
             app.promote_queued_input_to_steer(id);
         }
-        AppAction::QueueDeferredCommand { input, label } => {
-            let id = app.next_deferred_command_id();
-            app.queue.deferred_commands.push(DeferredCommand {
-                id,
-                input,
-                label: label.clone(),
-                payload: DeferredCommandPayload::SlashCommand,
-            });
-            app.push_transcript_item(TranscriptItem::CommandOutput {
-                kind: crate::tui::event::CommandOutputKind::Status,
-                text: format!("Queued {label} for after the current run."),
-            });
-            app.maybe_scroll_to_bottom_current();
+        QueueAction::QueueDeferredCommand { input, label } => {
+            queue_deferred_command(app, input, label)
         }
-        AppAction::QueueDeferredModelSelection {
+        QueueAction::QueueDeferredModelSelection {
             input,
             label,
             selection,
-        } => {
-            let id = app.next_deferred_command_id();
-            app.queue.deferred_commands.push(DeferredCommand {
-                id,
-                input,
-                label: label.clone(),
-                payload: DeferredCommandPayload::ModelSelection(selection),
-            });
-            app.push_transcript_item(TranscriptItem::CommandOutput {
-                kind: crate::tui::event::CommandOutputKind::Status,
-                text: format!("Queued {label} for after the current run."),
-            });
-            app.maybe_scroll_to_bottom_current();
-        }
-        AppAction::RemoveDeferredCommand { id } => {
-            app.queue
-                .deferred_commands
-                .retain(|command| command.id != id);
-        }
-        AppAction::CancelQueuedInput { id } => {
+        } => queue_deferred_model_selection(app, input, label, selection),
+        QueueAction::RemoveDeferredCommand { id } => remove_deferred_command(app, id),
+        QueueAction::CancelQueuedInput { id } => {
             app.remove_queued_input(id);
         }
-        AppAction::CancelFocusedQueuedInput => {
-            if let Some(id) = app.focused_queued_input_id() {
-                app.remove_queued_input(id);
-            }
-        }
-        AppAction::WithdrawQueuedInput => {
-            if app.focus == Focus::Input
-                && app.input().is_empty()
-                && let Some(queued) = app.queue.queued_inputs.last().cloned()
-            {
-                app.remove_queued_input(queued.id);
-                // Restore the exact draft, chips included, not just the display
-                // text — a withdrawn message must be editable as it was.
-                app.composer.restore_content(queued.content);
-                app.scroll.composer_follow = true;
-                app.recompute_completion();
-            }
-        }
-        AppAction::DropQueuedInput => {
-            if !app.queue.queued_inputs.is_empty() {
-                app.queue.queued_inputs.clear();
-                app.transcript
-                    .retain(|item| !matches!(item, TranscriptItem::QueuedUserMessage { .. }));
-                if let Some(index) = app.selection.transcript_focus {
-                    app.selection.transcript_focus = if app.transcript.is_empty() {
-                        None
-                    } else {
-                        Some(index.min(app.transcript.len().saturating_sub(1)))
-                    };
-                }
-                app.maybe_scroll_to_bottom_current();
-            }
-        }
-        AppAction::HistoryPrev => {
-            if app.focus == Focus::Input {
-                app.composer.history_prev();
-                app.scroll.composer_follow = true;
-                app.recompute_completion();
-            }
-        }
-        AppAction::HistoryNext => {
-            if app.focus == Focus::Input {
-                app.composer.history_next();
-                app.scroll.composer_follow = true;
-                app.recompute_completion();
-            }
-        }
-        AppAction::CompleteInputTo(replacement) => {
-            if app.focus == Focus::Input {
-                if replacement != app.composer.text {
-                    app.composer.reset_navigation();
-                    app.composer.replace_text_keep_chips(replacement);
-                    app.scroll.composer_follow = true;
-                }
-                if app
-                    .composer
-                    .text
-                    .chars()
-                    .next_back()
-                    .is_some_and(char::is_whitespace)
-                {
-                    app.recompute_completion();
-                } else {
-                    app.completion = CompletionState::default();
-                }
-            }
-        }
-        AppAction::CompleteInputRange {
-            start,
-            end,
-            replacement,
-        } => {
-            if app.focus == Focus::Input {
-                app.composer.reset_navigation();
-                app.composer.replace_range(start, end, &replacement);
-                app.scroll.composer_follow = true;
-                app.recompute_completion();
-            }
-        }
-        action => return ActionResult::unhandled(action),
+        QueueAction::CancelFocusedQueuedInput => cancel_focused_queued_input(app),
+        QueueAction::WithdrawQueuedInput => withdraw_queued_input(app),
+        QueueAction::DropQueuedInput => drop_queued_input(app),
     }
-    ActionResult::Handled
 }

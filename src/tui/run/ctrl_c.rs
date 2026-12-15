@@ -1,3 +1,4 @@
+use crate::tui::event::CoreAction;
 use std::time::{Duration, Instant};
 
 use crate::tui::app::AppState;
@@ -67,14 +68,14 @@ pub(super) fn set_ctrl_c_prompt(
         kind,
         expires_at: now + CTRL_C_EXIT_WINDOW,
     });
-    app.reduce(AppAction::SetShutdownNotice(Some(
+    app.reduce(AppAction::Core(CoreAction::SetShutdownNotice(Some(
         kind.notice().to_string(),
-    )));
+    ))));
 }
 
 pub(super) fn clear_ctrl_c_prompt(app: &mut AppState, prompt: &mut Option<CtrlCExitPrompt>) {
     if prompt.take().is_some() || app.notices.shutdown.is_some() {
-        app.reduce(AppAction::SetShutdownNotice(None));
+        app.reduce(AppAction::Core(CoreAction::SetShutdownNotice(None)));
     }
 }
 

@@ -236,8 +236,14 @@ fn inspection_line(stats: &crate::storage::InspectionBatchingStats) -> Line<'sta
 }
 
 fn activity_lines(dashboard: &UsageDashboard, inner_width: usize) -> Vec<Line<'static>> {
+    let mut lines = vec![activity_summary(dashboard)];
+    append_runtime_metrics(&mut lines, dashboard);
+    append_heatmap(&mut lines, dashboard, inner_width);
+    lines
+}
+
+fn activity_summary(dashboard: &UsageDashboard) -> Line<'static> {
     let palette = theme::palette();
-    let mut lines = Vec::new();
 
     let mut stats = vec![
         Span::styled(" Lifetime ", theme::muted()),
@@ -272,7 +278,10 @@ fn activity_lines(dashboard: &UsageDashboard, inner_width: usize) -> Vec<Line<'s
             theme::label(palette.text),
         ));
     }
-    lines.push(Line::from(stats));
+    Line::from(stats)
+}
+fn append_runtime_metrics(lines: &mut Vec<Line<'static>>, dashboard: &UsageDashboard) {
+    let palette = theme::palette();
     if dashboard.runtime.has_data() {
         lines.extend(runtime_lines(&dashboard.runtime));
     }
@@ -314,7 +323,8 @@ fn activity_lines(dashboard: &UsageDashboard, inner_width: usize) -> Vec<Line<'s
         )));
     }
     lines.push(Line::from(""));
-
+}
+fn append_heatmap(lines: &mut Vec<Line<'static>>, dashboard: &UsageDashboard, inner_width: usize) {
     let layout = heatmap_layout(&dashboard.days, &dashboard.today, inner_width);
 
     // Month labels, positioned over their week columns.
@@ -355,7 +365,6 @@ fn activity_lines(dashboard: &UsageDashboard, inner_width: usize) -> Vec<Line<'s
         ),
         theme::dim(),
     )));
-    lines
 }
 
 fn quality_evidence_warning(integrity: crate::storage::QualityEvidenceIntegrity) -> Option<String> {

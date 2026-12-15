@@ -733,7 +733,7 @@ fn serenity_expanded_execution_group_shows_nested_rows() {
         .collect::<Vec<_>>();
     let mut app = AppState::new("opencode", "test-model".to_string(), ".".to_string(), None);
     app.modes.serenity_mode = true;
-    app.expanded_execution_groups.insert(1);
+    app.stream.expanded_execution_groups.insert(1);
     app.transcript
         .push(TranscriptItem::ExecutionGroup(execution_group(
             1,

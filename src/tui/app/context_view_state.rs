@@ -18,10 +18,6 @@ fn context_wire_row_ids(
     ids
 }
 
-fn default_context_wire_expanded_ids(_report: &crate::agent::ContextReport) -> HashSet<String> {
-    HashSet::new()
-}
-
 fn collect_context_wire_row_ids(
     section: &crate::provider::ProviderWireSection,
     expanded: &HashSet<String>,
@@ -36,109 +32,102 @@ fn collect_context_wire_row_ids(
 }
 
 impl AppState {
+    pub(crate) fn inspector(&self) -> Option<&ContextInspector> {
+        match &self.modal {
+            Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(view))) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn inspector_mut(&mut self) -> Option<&mut ContextInspector> {
+        match &mut self.modal {
+            Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(view))) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn context_state(&self) -> &ContextModalState {
+        static EMPTY: std::sync::LazyLock<ContextModalState> =
+            std::sync::LazyLock::new(ContextModalState::default);
+        self.inspector().map_or(&EMPTY, |view| &view.state)
+    }
+}
+
+impl ContextInspector {
+    pub(crate) fn new(report: crate::agent::ContextReport) -> Self {
+        let expanded = report.default_expanded_node_ids();
+        Self {
+            report,
+            state: ContextModalState {
+                expanded,
+                ..Default::default()
+            },
+        }
+    }
     pub(crate) fn visible_context_node_ids(&self) -> Vec<String> {
-        let Some(report) = self.active_context_report() else {
-            return Vec::new();
-        };
-        report.visible_node_ids(&self.context_state.expanded)
+        let report = &self.report;
+        report.visible_node_ids(&self.state.expanded)
     }
 
     pub(crate) fn visible_context_wire_row_ids(&self) -> Vec<String> {
-        let Some(report) = self.active_context_report() else {
-            return Vec::new();
-        };
-        context_wire_row_ids(report, &self.context_state.wire_expanded)
+        let report = &self.report;
+        context_wire_row_ids(report, &self.state.wire_expanded)
     }
 
     /// Turn `seq`s selectable in the Turns view, oldest first, capped to the
     /// most recent [`CONTEXT_TURNS_ROW_LIMIT`]. The renderer must derive its
     /// turn rows from the same window or cursor and display drift apart.
     pub(crate) fn visible_context_turn_seqs(&self) -> Vec<usize> {
-        let Some(report) = self.active_context_report() else {
-            return Vec::new();
-        };
+        let report = &self.report;
         visible_context_turn_seqs(report)
-    }
-
-    fn active_context_report(&self) -> Option<&crate::agent::ContextReport> {
-        if let Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(report))) =
-            self.modal.as_ref()
-        {
-            Some(report.as_ref())
-        } else {
-            self.latest_context_report.as_ref()
-        }
     }
 
     pub(crate) fn selected_context_node_id(&self) -> Option<String> {
         let ids = self.visible_context_node_ids();
-        ids.get(self.context_state.cursor.min(ids.len().saturating_sub(1)))
+        ids.get(self.state.cursor.min(ids.len().saturating_sub(1)))
             .cloned()
     }
 
     pub(crate) fn selected_context_wire_row_id(&self) -> Option<String> {
         let ids = self.visible_context_wire_row_ids();
-        ids.get(
-            self.context_state
-                .wire_cursor
-                .min(ids.len().saturating_sub(1)),
-        )
-        .cloned()
+        ids.get(self.state.wire_cursor.min(ids.len().saturating_sub(1)))
+            .cloned()
     }
 
     pub(crate) fn selected_context_turn_seq(&self) -> Option<usize> {
         let seqs = self.visible_context_turn_seqs();
-        seqs.get(
-            self.context_state
-                .turns_cursor
-                .min(seqs.len().saturating_sub(1)),
-        )
-        .copied()
-    }
-
-    /// Reset the context inspector's per-view cursor/expansion state for a
-    /// freshly opened or refreshed report. Shared by the three open paths so
-    /// they cannot drift.
-    pub(crate) fn init_context_view_state(&mut self, report: &crate::agent::ContextReport) {
-        self.context_state.cursor = 0;
-        self.context_state.expanded = report.default_expanded_node_ids();
-        self.context_state.wire_cursor = 0;
-        self.context_state.wire_expanded = default_context_wire_expanded_ids(report);
-        self.context_state.turns_cursor = 0;
-        self.context_state.turns_expanded = HashSet::new();
-        self.context_state.manual_scroll = false;
-        self.context_state.reveal_expanded = false;
-        self.context_state.view_mode = ContextViewMode::Ledger;
+        seqs.get(self.state.turns_cursor.min(seqs.len().saturating_sub(1)))
+            .copied()
     }
 
     pub(super) fn move_context_cursor(&mut self, delta: i16) {
         let max = self.visible_context_node_ids().len().saturating_sub(1);
-        self.context_state.cursor = move_index(self.context_state.cursor, delta, max);
+        self.state.cursor = move_index(self.state.cursor, delta, max);
     }
 
     pub(super) fn move_context_wire_cursor(&mut self, delta: i16) {
         let max = self.visible_context_wire_row_ids().len().saturating_sub(1);
-        self.context_state.wire_cursor = move_index(self.context_state.wire_cursor, delta, max);
+        self.state.wire_cursor = move_index(self.state.wire_cursor, delta, max);
     }
 
     pub(super) fn clamp_context_cursor(&mut self) {
         let max = self.visible_context_node_ids().len().saturating_sub(1);
-        self.context_state.cursor = self.context_state.cursor.min(max);
+        self.state.cursor = self.state.cursor.min(max);
     }
 
     pub(super) fn clamp_context_wire_cursor(&mut self) {
         let max = self.visible_context_wire_row_ids().len().saturating_sub(1);
-        self.context_state.wire_cursor = self.context_state.wire_cursor.min(max);
+        self.state.wire_cursor = self.state.wire_cursor.min(max);
     }
 
     pub(super) fn move_context_turns_cursor(&mut self, delta: i16) {
         let max = self.visible_context_turn_seqs().len().saturating_sub(1);
-        self.context_state.turns_cursor = move_index(self.context_state.turns_cursor, delta, max);
+        self.state.turns_cursor = move_index(self.state.turns_cursor, delta, max);
     }
 
     pub(super) fn clamp_context_turns_cursor(&mut self) {
         let max = self.visible_context_turn_seqs().len().saturating_sub(1);
-        self.context_state.turns_cursor = self.context_state.turns_cursor.min(max);
+        self.state.turns_cursor = self.state.turns_cursor.min(max);
     }
 }
 

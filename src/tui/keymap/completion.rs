@@ -5,6 +5,8 @@
 //! functions over [`AppState`]; the key dispatch that calls them lives in the
 //! parent module.
 
+use crate::tui::event::InputAction;
+
 use crate::tui::app::AppState;
 use crate::tui::event::AppAction;
 
@@ -15,27 +17,31 @@ pub(super) fn completion_open(app: &AppState) -> bool {
 pub(super) fn current_completion_action(buffer: &str, app: &AppState) -> Option<AppAction> {
     let candidate = app.completion.candidates.get(app.completion.cursor)?;
     match candidate {
-        crate::tui::app::CompletionCandidate::Command { label, .. } => {
-            Some(AppAction::CompleteInputTo(label.clone()))
-        }
+        crate::tui::app::CompletionCandidate::Command { label, .. } => Some(AppAction::Input(
+            InputAction::CompleteInputTo(label.clone()),
+        )),
         crate::tui::app::CompletionCandidate::Provider { id, .. } => {
             let (cmd, _arg) = buffer.split_once(char::is_whitespace)?;
-            Some(AppAction::CompleteInputTo(format!("{cmd} {id}")))
+            Some(AppAction::Input(InputAction::CompleteInputTo(format!(
+                "{cmd} {id}"
+            ))))
         }
         crate::tui::app::CompletionCandidate::Model { replacement, .. } => {
             let (cmd, _arg) = buffer.split_once(char::is_whitespace)?;
-            Some(AppAction::CompleteInputTo(format!("{cmd} {replacement}")))
+            Some(AppAction::Input(InputAction::CompleteInputTo(format!(
+                "{cmd} {replacement}"
+            ))))
         }
-        crate::tui::app::CompletionCandidate::Argument { replacement, .. } => {
-            Some(AppAction::CompleteInputTo(replacement.clone()))
-        }
+        crate::tui::app::CompletionCandidate::Argument { replacement, .. } => Some(
+            AppAction::Input(InputAction::CompleteInputTo(replacement.clone())),
+        ),
         crate::tui::app::CompletionCandidate::Path { path, kind } => {
             let (start, end) = app.completion.replacement_range?;
-            Some(AppAction::CompleteInputRange {
+            Some(AppAction::Input(InputAction::CompleteInputRange {
                 start,
                 end,
                 replacement: crate::tui::completion::path_replacement(path, *kind),
-            })
+            }))
         }
     }
 }
@@ -84,7 +90,8 @@ pub(super) fn complete_command_arg_from_state(buffer: &str, app: &AppState) -> O
     let matches: Vec<String> = match cmd {
         "/authorize" | "/unauthorize" => {
             let lower = arg.to_lowercase();
-            app.provider_choices
+            app.choices
+                .provider_choices
                 .iter()
                 .filter(|choice| {
                     choice.provider_id.to_lowercase().starts_with(&lower)
@@ -106,7 +113,8 @@ pub(super) fn complete_command_arg_from_state(buffer: &str, app: &AppState) -> O
         }
         "/model" => {
             let lower = arg.to_lowercase();
-            app.cached_model_choices
+            app.choices
+                .cached_model_choices
                 .iter()
                 .filter(|choice| choice.starts_with_filter(&lower))
                 .map(|choice| choice.display_model().to_string())

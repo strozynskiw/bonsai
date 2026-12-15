@@ -1,5 +1,6 @@
 use super::*;
 use crate::goal::{GoalCommand, GoalService, GoalState};
+use crate::tui::event::{CoreAction, InputAction};
 
 /// Refresh the render-only goal mirror without taking the running agent lock.
 pub(super) async fn sync_goal_snapshot(
@@ -84,47 +85,7 @@ pub(super) async fn handle_goal_command(
 ) -> Result<()> {
     match command {
         GoalCommand::Status => {
-            let text = match goal.snapshot().await {
-                None => "No session goal. Use /goal <objective>.".to_string(),
-                Some(record) => {
-                    let progress = app.latest_context_report.as_ref().map(|report| format!(
-                        "\nSession usage: {} input + {} output tokens; cost {}.\nProgress: {} pending todo item(s). See /ctx, /cost and /tasks for evidence and limits.",
-                        report.session_prompt_tokens, report.session_completion_tokens,
-                        crate::tui::widgets::sidebar::optional_cost_micros(report.session_cost_micros),
-                        app.todo.iter().filter(|item| !matches!(item.status, crate::todo::TodoStatus::Completed | crate::todo::TodoStatus::Cancelled)).count(),
-                    )).unwrap_or_default();
-                    let budget = app.run_budget;
-                    let limit = |value: Option<u64>| {
-                        value.map_or_else(|| "none".to_string(), |value| value.to_string())
-                    };
-                    let limits = format!(
-                        "\nLimits: run turns {}; run time {}s; session turns {}; tokens {}; time {}s; cost {} µUSD.",
-                        budget
-                            .max_turns
-                            .map_or_else(|| "default".into(), |value| value.to_string()),
-                        limit(budget.max_run_seconds),
-                        limit(budget.max_session_turns.map(|value| value as u64)),
-                        limit(budget.max_session_billed_tokens),
-                        limit(budget.max_session_active_seconds),
-                        limit(budget.max_session_cost_micros)
-                    );
-                    format!(
-                        "Goal {} · {}\n{}{}{}{}\nPursuing: {}\nQuestion timeout: {}s; /questions reopens pending questions.",
-                        record.id,
-                        record.state.label(),
-                        record.objective,
-                        record
-                            .reason
-                            .as_ref()
-                            .map(|reason| format!("\nStop reason: {reason}"))
-                            .unwrap_or_default(),
-                        progress,
-                        limits,
-                        AppState::format_elapsed_label(app.activity.goal_elapsed),
-                        record.question_timeout_seconds,
-                    )
-                }
-            };
+            let text = goal_status(app, goal).await;
             push_command_message(app, CommandOutputKind::Status, &text);
         }
         GoalCommand::Set(objective) => {
@@ -192,6 +153,49 @@ pub(super) async fn handle_goal_command(
     app.session_goal = record;
     Ok(())
 }
+async fn goal_status(app: &AppState, goal: &GoalService) -> String {
+    match goal.snapshot().await {
+        None => "No session goal. Use /goal <objective>.".to_string(),
+        Some(record) => {
+            let progress = app.latest_context_report.as_ref().map(|report| format!(
+                        "\nSession usage: {} input + {} output tokens; cost {}.\nProgress: {} pending todo item(s). See /ctx, /cost and /tasks for evidence and limits.",
+                        report.session_prompt_tokens, report.session_completion_tokens,
+                        crate::tui::widgets::sidebar::optional_cost_micros(report.session_cost_micros),
+                        app.todo.iter().filter(|item| !matches!(item.status, crate::todo::TodoStatus::Completed | crate::todo::TodoStatus::Cancelled)).count(),
+                    )).unwrap_or_default();
+            let budget = app.run_budget;
+            let limit = |value: Option<u64>| {
+                value.map_or_else(|| "none".to_string(), |value| value.to_string())
+            };
+            let limits = format!(
+                "\nLimits: run turns {}; run time {}s; session turns {}; tokens {}; time {}s; cost {} µUSD.",
+                budget
+                    .max_turns
+                    .map_or_else(|| "default".into(), |value| value.to_string()),
+                limit(budget.max_run_seconds),
+                limit(budget.max_session_turns.map(|value| value as u64)),
+                limit(budget.max_session_billed_tokens),
+                limit(budget.max_session_active_seconds),
+                limit(budget.max_session_cost_micros)
+            );
+            format!(
+                "Goal {} · {}\n{}{}{}{}\nPursuing: {}\nQuestion timeout: {}s; /questions reopens pending questions.",
+                record.id,
+                record.state.label(),
+                record.objective,
+                record
+                    .reason
+                    .as_ref()
+                    .map(|reason| format!("\nStop reason: {reason}"))
+                    .unwrap_or_default(),
+                progress,
+                limits,
+                AppState::format_elapsed_label(app.activity.goal_elapsed),
+                record.question_timeout_seconds,
+            )
+        }
+    }
+}
 
 fn retire_queued_goal_input(app: &mut AppState, tasks: &TaskController) {
     let queued = app
@@ -202,7 +206,9 @@ fn retire_queued_goal_input(app: &mut AppState, tasks: &TaskController) {
         .collect::<Vec<_>>();
     for (id, text) in queued {
         let _ = tasks.cancel_agent_message(id);
-        app.reduce(AppAction::CancelQueuedInput { id });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::CancelQueuedInput { id },
+        )));
         push_command_message(
             app,
             CommandOutputKind::Status,
@@ -226,11 +232,13 @@ pub(super) async fn maybe_start_goal(
     let Some(record) = goal.take_requested_start().await else {
         return false;
     };
-    app.reduce(AppAction::SetTaskState(TaskState::Running));
-    app.mark_run_started(std::time::Instant::now());
-    app.reduce(AppAction::Agent(UiEvent::Thinking(
-        "Working toward session goal".into(),
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Running,
     )));
+    app.mark_run_started(std::time::Instant::now());
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+        "Working toward session goal".into(),
+    ))));
     let queued = app
         .queue
         .queued_inputs
@@ -249,10 +257,12 @@ pub(super) async fn maybe_start_goal(
         agent.clone(),
         crate::agent::UserInput::from_text(&record.objective),
         sink.clone(),
-        app.active_persona.clone(),
+        app.persona.active_persona.clone(),
         queued,
     ) {
-        app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(error)));
+        app.reduce(AppAction::Core(CoreAction::Runtime(
+            RuntimeEvent::TaskPanicked(error),
+        )));
     }
     true
 }

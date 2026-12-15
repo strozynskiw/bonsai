@@ -941,24 +941,24 @@ async fn snapshot_capture_gates_on_wired_store_and_signature_tracks_mutations() 
     )
     .build()
     .unwrap();
-    let snapshot = crate::session_persist::AgentStateSnapshot::capture(&unwired);
+    let snapshot = crate::persistence::AgentStateSnapshot::capture(&unwired);
     assert!(
         snapshot.episodes().is_none(),
         "unwired agents must not touch episode persistence"
     );
     assert_eq!(
-        crate::session_persist::agent_state_signatures(&snapshot).episodes,
+        crate::persistence::agent_state_signatures(&snapshot).episodes,
         0
     );
 
     let (mut agent, _store, _fixture2) = episode_agent();
-    let empty = crate::session_persist::AgentStateSnapshot::capture(&agent);
+    let empty = crate::persistence::AgentStateSnapshot::capture(&agent);
     assert!(empty.episodes().is_some());
-    let empty_signature = crate::session_persist::agent_state_signatures(&empty).episodes;
+    let empty_signature = crate::persistence::agent_state_signatures(&empty).episodes;
 
     push_user_turn(&mut agent, "task");
-    let opened = crate::session_persist::AgentStateSnapshot::capture(&agent);
-    let opened_signature = crate::session_persist::agent_state_signatures(&opened).episodes;
+    let opened = crate::persistence::AgentStateSnapshot::capture(&agent);
+    let opened_signature = crate::persistence::agent_state_signatures(&opened).episodes;
     assert_ne!(empty_signature, opened_signature);
 
     // A recall-counter-only mutation must still flush.
@@ -978,16 +978,16 @@ async fn snapshot_capture_gates_on_wired_store_and_signature_tracks_mutations() 
             }],
         }]));
     }
-    let archived = crate::session_persist::AgentStateSnapshot::capture(&agent);
-    let archived_signature = crate::session_persist::agent_state_signatures(&archived).episodes;
+    let archived = crate::persistence::AgentStateSnapshot::capture(&agent);
+    let archived_signature = crate::persistence::agent_state_signatures(&archived).episodes;
     agent
         .episode_ledger()
         .expect("episode ledger wired")
         .record_recall(1);
-    let recalled = crate::session_persist::AgentStateSnapshot::capture(&agent);
+    let recalled = crate::persistence::AgentStateSnapshot::capture(&agent);
     assert_ne!(
         archived_signature,
-        crate::session_persist::agent_state_signatures(&recalled).episodes
+        crate::persistence::agent_state_signatures(&recalled).episodes
     );
 }
 
@@ -2098,9 +2098,9 @@ async fn clean_resume_preserves_lifecycle_links_and_closed_episode_evictability(
 
     let fixture = crate::storage::test_utils::TestStorage::new().await;
     let session_id = fixture.start_session().await;
-    let snapshot = crate::session_persist::AgentStateSnapshot::capture(&agent);
-    let mut signatures = crate::session_persist::AgentStateSignatures::default();
-    crate::session_persist::persist_agent_state(
+    let snapshot = crate::persistence::AgentStateSnapshot::capture(&agent);
+    let mut signatures = crate::persistence::AgentStateSignatures::default();
+    crate::persistence::persist_agent_state(
         &fixture.storage,
         session_id,
         &snapshot,
@@ -2118,7 +2118,7 @@ async fn clean_resume_preserves_lifecycle_links_and_closed_episode_evictability(
     let (mut resumed, resumed_store, _fixture) = episode_agent_with_responses(vec![card_response(
         "## Episode card\n- Goal: closed task\n- Outcome: done\n- Decisions: -\n- Files touched: src/current.rs\n- Gotchas: -",
     )]);
-    crate::session_persist::restore_agent_state(&mut resumed, &persisted).await;
+    crate::persistence::restore_agent_state(&mut resumed, &persisted).await;
     let restored = episodes_of(&resumed_store);
     assert_eq!(restored, episodes);
     assert!(restored.iter().all(|episode| {

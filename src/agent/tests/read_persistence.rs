@@ -326,7 +326,7 @@ async fn resume_restores_typed_reuse_target_without_parsing_pointer_text() {
             ..crate::context_view::ContextControlState::default()
         },
     );
-    crate::session_persist::restore_agent_state(&mut agent, &snapshot).await;
+    crate::persistence::restore_agent_state(&mut agent, &snapshot).await;
 
     for id in ["msg-1", "msg-2", "msg-3", "msg-4", "tool-call-read-2"] {
         assert!(

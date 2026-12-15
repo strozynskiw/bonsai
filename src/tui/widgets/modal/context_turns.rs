@@ -87,7 +87,7 @@ pub(super) fn context_turns_layout(
         let height = match kind {
             ContextTurnRowKind::Turn { turn_index } => {
                 let turn = &report.usage_turns[turn_index];
-                if app.context_state.turns_expanded.contains(&turn.seq) {
+                if app.context_state().turns_expanded.contains(&turn.seq) {
                     1 + context_turn_detail_lines(turn, &diagnoses[turn_index]).len()
                 } else {
                     1
@@ -154,7 +154,7 @@ pub(super) fn context_turns_lines(app: &AppState, report: &ContextReport) -> Vec
     let diagnoses = diagnose_turns(report);
     let layout = context_turns_layout(app, report);
     let selected = app
-        .context_state
+        .context_state()
         .turns_cursor
         .min(turn_row_count(&layout).saturating_sub(1));
     let mut turn_ordinal = 0usize;
@@ -169,7 +169,7 @@ pub(super) fn context_turns_lines(app: &AppState, report: &ContextReport) -> Vec
                     diagnosis,
                     turn_ordinal == selected,
                 ));
-                if app.context_state.turns_expanded.contains(&turn.seq) {
+                if app.context_state().turns_expanded.contains(&turn.seq) {
                     lines.extend(context_turn_detail_lines(turn, diagnosis));
                 }
                 turn_ordinal += 1;
@@ -211,7 +211,7 @@ fn context_turn_row_line(
 ) -> Line<'static> {
     let p = theme::palette();
     let selector = if selected { ">" } else { " " };
-    let expand = if app.context_state.turns_expanded.contains(&turn.seq) {
+    let expand = if app.context_state().turns_expanded.contains(&turn.seq) {
         "-"
     } else {
         "+"
@@ -599,7 +599,7 @@ pub(super) fn context_turns_selected_span(
 ) -> Option<(usize, usize)> {
     let layout = context_turns_layout(app, report);
     let selected = app
-        .context_state
+        .context_state()
         .turns_cursor
         .min(turn_row_count(&layout).saturating_sub(1));
     let header = context_header_line_count(app, report);

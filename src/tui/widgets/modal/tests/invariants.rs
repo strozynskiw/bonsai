@@ -98,6 +98,7 @@ fn fixture_kinds() -> Vec<ModalKind> {
             cursor: 0,
         }),
         ModalKind::Picker(PickerModal::AuthorizeProviderPicker {
+            offset: Default::default(),
             providers: vec![ProviderOption {
                 provider_id: "codex".to_string(),
                 provider_label: "Codex".to_string(),
@@ -109,6 +110,7 @@ fn fixture_kinds() -> Vec<ModalKind> {
             cursor: 0,
         }),
         ModalKind::Picker(PickerModal::ModelPicker {
+            state: Default::default(),
             entries: vec![model_picker_entry("codex", "Codex", "gpt-5")],
         }),
         ModalKind::Manager(ManagerModal::TaskList {
@@ -120,6 +122,7 @@ fn fixture_kinds() -> Vec<ModalKind> {
             cursor: 0,
         }),
         ModalKind::Detail(DetailModal::QuestionPrompt {
+            reveal_cursor: false,
             request_id: 1,
             prompt: "Which cache strategy should this goal select?".to_string(),
             header: Some("Questions".to_string()),
@@ -143,14 +146,14 @@ fn fixture_kinds() -> Vec<ModalKind> {
         }),
         ModalKind::Detail(DetailModal::Help),
         ModalKind::Detail(DetailModal::CommandHelp),
-        ModalKind::Detail(DetailModal::Context(Box::new(context_report_with_rows(6)))),
+        ModalKind::Detail(DetailModal::context(context_report_with_rows(6))),
         ModalKind::Detail(DetailModal::Episodes {
             report: Box::new(context_report_with_rows(3)),
             cursor: 0,
         }),
         ModalKind::Detail(DetailModal::ApiKeyPrompt {
             provider_id: "codex".to_string(),
-            initial_form: None,
+            form: Default::default(),
         }),
         ModalKind::Detail(DetailModal::PerfReport {
             title: "/perf".to_string(),

@@ -4,6 +4,7 @@
 //! Admission, execution and completion retain their shared context while
 //! [`AgentRunJob::run_to_end`] reports the outcome exactly once.
 
+use crate::tui::event::RunEvent;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -78,7 +79,7 @@ where
     pub(super) async fn run_to_end(self) {
         let sender = self.sender.clone();
         let finished = self.execute().await;
-        let _ = sender.send(RuntimeEvent::AgentFinished(finished));
+        let _ = sender.send(RuntimeEvent::Run(RunEvent::Finished(finished)));
     }
 
     async fn execute(self) -> Result<AgentRunOutcome, UiError> {

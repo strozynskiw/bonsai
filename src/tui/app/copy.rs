@@ -223,6 +223,8 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use crate::tui::event::{CoreAction, InputAction, TranscriptAction};
+
     use super::super::{
         AppState, CopyNotice, CopyNoticeKind, ExecutionGroup, InlineToolSelection, PlanPosition,
         SelectionKind, ToolActivity, ToolStatus, TranscriptItem, TranscriptPosition,
@@ -284,7 +286,7 @@ mod tests {
         });
         app.focus = Focus::Input;
 
-        app.reduce(AppAction::TranscriptClick {
+        app.reduce(AppAction::Transcript(TranscriptAction::TranscriptClick {
             position: TranscriptPosition {
                 item: 0,
                 grapheme: 0,
@@ -294,22 +296,22 @@ mod tests {
             extend: false,
             column: 0,
             row: 0,
-        });
-        app.reduce(AppAction::TranscriptDrag {
+        }));
+        app.reduce(AppAction::Transcript(TranscriptAction::TranscriptDrag {
             position: TranscriptPosition {
                 item: 0,
                 grapheme: 5,
                 width: 80,
             },
             scroll_delta: 0,
-        });
+        }));
 
         // Nothing is copied mid-drag: the clipboard and notice stay untouched
         // until the button is released.
         assert_eq!(copied_text(&copied), None);
         assert!(app.notices.copy.is_none());
 
-        app.reduce(AppAction::PointerSelectionEnd);
+        app.reduce(AppAction::Transcript(TranscriptAction::PointerSelectionEnd));
 
         assert_eq!(copied_text(&copied).as_deref(), Some("hello"));
         assert_eq!(app.transcript.len(), 1);
@@ -332,7 +334,7 @@ mod tests {
             text: "hello world".to_string(),
         });
 
-        app.reduce(AppAction::TranscriptClick {
+        app.reduce(AppAction::Transcript(TranscriptAction::TranscriptClick {
             position: TranscriptPosition {
                 item: 0,
                 grapheme: 6,
@@ -342,8 +344,8 @@ mod tests {
             extend: false,
             column: 0,
             row: 0,
-        });
-        app.reduce(AppAction::PointerSelectionEnd);
+        }));
+        app.reduce(AppAction::Transcript(TranscriptAction::PointerSelectionEnd));
 
         assert_eq!(copied_text(&copied).as_deref(), Some("world"));
     }
@@ -355,7 +357,7 @@ mod tests {
         app.set_clipboard(clipboard);
         app.plan.edit().add_task("copy this task");
 
-        app.reduce(AppAction::PlanClick {
+        app.reduce(AppAction::Transcript(TranscriptAction::PlanClick {
             position: PlanPosition {
                 line: 1,
                 grapheme: 8,
@@ -364,16 +366,16 @@ mod tests {
             kind: SelectionKind::Position,
             column: 0,
             row: 0,
-        });
-        app.reduce(AppAction::PlanDrag {
+        }));
+        app.reduce(AppAction::Transcript(TranscriptAction::PlanDrag {
             position: PlanPosition {
                 line: 1,
                 grapheme: 12,
                 width: 80,
             },
             scroll_delta: 0,
-        });
-        app.reduce(AppAction::PointerSelectionEnd);
+        }));
+        app.reduce(AppAction::Transcript(TranscriptAction::PointerSelectionEnd));
 
         assert_eq!(copied_text(&copied).as_deref(), Some("copy"));
         assert!(matches!(
@@ -393,7 +395,7 @@ mod tests {
         app.set_clipboard(clipboard);
         app.plan.edit().add_task("copy this task");
 
-        app.reduce(AppAction::PlanClick {
+        app.reduce(AppAction::Transcript(TranscriptAction::PlanClick {
             position: PlanPosition {
                 line: 1,
                 grapheme: 14,
@@ -402,8 +404,8 @@ mod tests {
             kind: SelectionKind::Word,
             column: 0,
             row: 0,
-        });
-        app.reduce(AppAction::PointerSelectionEnd);
+        }));
+        app.reduce(AppAction::Transcript(TranscriptAction::PointerSelectionEnd));
 
         assert_eq!(copied_text(&copied).as_deref(), Some("this"));
     }
@@ -417,7 +419,7 @@ mod tests {
             text: "hello world".to_string(),
         });
 
-        app.reduce(AppAction::TranscriptClick {
+        app.reduce(AppAction::Transcript(TranscriptAction::TranscriptClick {
             position: TranscriptPosition {
                 item: 0,
                 grapheme: 2,
@@ -427,7 +429,7 @@ mod tests {
             extend: false,
             column: 0,
             row: 0,
-        });
+        }));
         assert!(app.handle_copy_command("/copy"));
 
         assert_eq!(copied_text(&copied).as_deref(), Some("hello world"));
@@ -449,14 +451,16 @@ mod tests {
         app.set_clipboard(clipboard);
         app.focus = Focus::Input;
         app.composer.set_text("hello world".to_string());
-        app.reduce(AppAction::ComposerClick {
+        app.reduce(AppAction::Input(InputAction::ComposerClick {
             char_index: 0,
             kind: SelectionKind::Position,
             column: 0,
             row: 0,
-        });
-        app.reduce(AppAction::ComposerDrag { char_index: 5 });
-        app.reduce(AppAction::PointerSelectionEnd);
+        }));
+        app.reduce(AppAction::Input(InputAction::ComposerDrag {
+            char_index: 5,
+        }));
+        app.reduce(AppAction::Transcript(TranscriptAction::PointerSelectionEnd));
 
         assert_eq!(copied_text(&copied).as_deref(), Some("hello"));
         assert!(matches!(
@@ -480,7 +484,7 @@ mod tests {
             text: "hello world".to_string(),
         });
 
-        app.reduce(AppAction::TranscriptClick {
+        app.reduce(AppAction::Transcript(TranscriptAction::TranscriptClick {
             position: TranscriptPosition {
                 item: 0,
                 grapheme: 3,
@@ -490,8 +494,8 @@ mod tests {
             extend: false,
             column: 0,
             row: 0,
-        });
-        app.reduce(AppAction::PointerSelectionEnd);
+        }));
+        app.reduce(AppAction::Transcript(TranscriptAction::PointerSelectionEnd));
 
         assert_eq!(copied_text(&copied), None);
         assert!(app.notices.copy.is_none());
@@ -656,7 +660,7 @@ mod tests {
         assert!(app.notices.copy.is_some());
 
         for _ in 0..COPY_NOTICE_TICKS {
-            app.reduce(AppAction::Tick);
+            app.reduce(AppAction::Core(CoreAction::Tick));
         }
 
         assert!(app.notices.copy.is_none());
@@ -679,7 +683,7 @@ mod tests {
         assert!(app.transcript.is_empty());
 
         for _ in 0..SESSION_TOAST_TICKS {
-            app.reduce(AppAction::Tick);
+            app.reduce(AppAction::Core(CoreAction::Tick));
         }
 
         assert!(app.notices.session_toast.is_none());
@@ -694,7 +698,9 @@ mod tests {
         assert!(app.transcript.is_empty());
 
         // Engaging with the new session (submitting a prompt) retires the hint.
-        app.reduce(AppAction::SubmitInput("hello".to_string()));
+        app.reduce(AppAction::Input(InputAction::SubmitInput(
+            "hello".to_string(),
+        )));
         assert!(app.notices.session_hint.is_none());
     }
 
@@ -713,7 +719,7 @@ mod tests {
         assert!(app.transcript.is_empty());
 
         for _ in 0..SESSION_HINT_TICKS {
-            app.reduce(AppAction::Tick);
+            app.reduce(AppAction::Core(CoreAction::Tick));
         }
 
         assert!(app.notices.session_hint.is_none());

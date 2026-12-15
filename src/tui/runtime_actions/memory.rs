@@ -1,6 +1,9 @@
 //! Memory-manager runtime actions.
 
+use crate::tui::event::ModalAction;
+
 use super::*;
+use crate::memory::MemoryWrite;
 
 fn selected_memory_identity(app: &AppState) -> Option<(MemoryTier, String)> {
     let Some(ModalKind::Manager(crate::tui::event::ManagerModal::MemoryManager { rows, cursor })) =
@@ -32,17 +35,17 @@ fn open_memory_manager(
         })
         .unwrap_or(0)
         .min(rows.len().saturating_sub(1));
-    app.reduce(AppAction::OpenModal(ModalKind::Manager(
-        crate::tui::event::ManagerModal::MemoryManager { rows, cursor },
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(
+        ModalKind::Manager(crate::tui::event::ManagerModal::MemoryManager { rows, cursor }),
     )));
 }
 
 pub(super) async fn open_memory_add_wizard(app: &mut AppState) {
-    app.reduce(AppAction::OpenModal(ModalKind::Wizard(
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Wizard(
         crate::tui::event::WizardModal::MemoryAddWizard {
             state: Box::new(crate::tui::memory_manager::MemoryAddWizardState::default()),
         },
-    )));
+    ))));
 }
 
 /// Reopen the wizard in edit mode, prefilled from the selected manager row
@@ -57,18 +60,45 @@ pub(super) fn open_memory_edit_wizard(app: &mut AppState) {
         return;
     };
     let state = crate::tui::memory_manager::MemoryAddWizardState::for_edit(entry);
-    app.reduce(AppAction::OpenModal(ModalKind::Wizard(
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Wizard(
         crate::tui::event::WizardModal::MemoryAddWizard {
             state: Box::new(state),
         },
-    )));
+    ))));
 }
 
-pub(super) async fn submit_memory_add_wizard(app: &mut AppState, deps: RuntimeActionDeps<'_>) {
+pub(super) async fn submit_memory_add_wizard(app: &mut AppState, deps: Arc<RuntimeActionDeps>) {
+    let Some(request) = prepare_memory_write(app) else {
+        return;
+    };
+    // A run holds the agent lock, so use the independent service handle.
+    let Some(memory) = deps.memory.as_ref() else {
+        wizard_error(app, "Memory is unavailable in this session.".into());
+        return;
+    };
+    match memory.save_entry(request).await {
+        Ok(written) => open_memory_manager(
+            app,
+            memory.store().entries(),
+            Some((written.entry.tier, written.entry.name)),
+        ),
+        Err(err) => wizard_error(app, format!("Could not save memory: {err:#}")),
+    }
+}
+
+fn wizard_error(app: &mut AppState, message: String) {
+    if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::MemoryAddWizard { state })) =
+        app.modal.as_mut()
+    {
+        state.error = Some(message);
+    }
+}
+
+fn prepare_memory_write(app: &mut AppState) -> Option<MemoryWrite> {
     let Some(ModalKind::Wizard(crate::tui::event::WizardModal::MemoryAddWizard { state })) =
         app.modal.as_ref()
     else {
-        return;
+        return None;
     };
     if !matches!(
         state.step,
@@ -77,10 +107,10 @@ pub(super) async fn submit_memory_add_wizard(app: &mut AppState, deps: RuntimeAc
         // Pre-review, Submit advances the wizard step — reducer-owned. This
         // handler consumes the action (Handled), so the step change must be
         // re-dispatched to the reducer or Tab/Enter is dead on Details/Body.
-        app.reduce(AppAction::MemoryAddWizard(
+        app.reduce(AppAction::Modal(ModalAction::MemoryAddWizard(
             crate::tui::event::MemoryAddWizardAction::Submit,
-        ));
-        return;
+        )));
+        return None;
     }
     let tier = state.tier;
     let entry_type = state.entry_type;
@@ -90,79 +120,20 @@ pub(super) async fn submit_memory_add_wizard(app: &mut AppState, deps: RuntimeAc
     let editing = state.editing.clone();
 
     if description.is_empty() || body.is_empty() {
-        if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::MemoryAddWizard { state })) =
-            app.modal.as_mut()
-        {
-            state.error = Some("Description and body are required.".to_string());
-        }
-        return;
+        wizard_error(app, "Description and body are required.".into());
+        return None;
     }
-
-    // deps.memory, not the agent's handle: the agent lock is held for a whole
-    // run, and the wizard must stay usable while the agent is busy.
-    let Some(memory) = deps.memory.clone() else {
-        if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::MemoryAddWizard { state })) =
-            app.modal.as_mut()
-        {
-            state.error = Some("Memory is unavailable in this session.".to_string());
-        }
-        return;
-    };
-    let result = match &editing {
-        // Create: slug from the description, suffixing on collisions.
-        None => {
-            memory
-                .write(tier, entry_type, None, &description, &body, Some(enabled))
-                .await
-        }
-        // Edit in place: same tier and name, `created` preserved.
-        Some((orig_tier, orig_name)) if *orig_tier == tier => {
-            memory
-                .write(
-                    tier,
-                    entry_type,
-                    Some(orig_name),
-                    &description,
-                    &body,
-                    Some(enabled),
-                )
-                .await
-        }
-        // Tier move: `write` with an explicit name updates in place, so an
-        // unrelated same-name entry in the target tier must be refused rather
-        // than clobbered. Write-first ordering: a failure between the two
-        // steps leaves a duplicate, never a lost entry.
-        Some((orig_tier, orig_name)) => {
-            memory
-                .move_entry(
-                    *orig_tier,
-                    tier,
-                    orig_name,
-                    entry_type,
-                    &description,
-                    &body,
-                    enabled,
-                )
-                .await
-        }
-    };
-    match result {
-        Ok(written) => {
-            let rows = memory.store().entries();
-            open_memory_manager(app, rows, Some((written.entry.tier, written.entry.name)));
-        }
-        Err(err) => {
-            if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::MemoryAddWizard {
-                state,
-            })) = app.modal.as_mut()
-            {
-                state.error = Some(format!("Could not save memory: {err:#}"));
-            }
-        }
-    }
+    Some(MemoryWrite {
+        tier,
+        entry_type,
+        enabled,
+        description,
+        body,
+        editing,
+    })
 }
 
-pub(super) async fn toggle_selected_memory(app: &mut AppState, deps: RuntimeActionDeps<'_>) {
+pub(super) async fn toggle_selected_memory(app: &mut AppState, deps: Arc<RuntimeActionDeps>) {
     let Some((tier, name)) = selected_memory_identity(app) else {
         return;
     };
@@ -188,7 +159,7 @@ pub(super) async fn toggle_selected_memory(app: &mut AppState, deps: RuntimeActi
     open_memory_manager(app, rows, Some((tier, name)));
 }
 
-pub(super) async fn delete_selected_memory(app: &mut AppState, deps: RuntimeActionDeps<'_>) {
+pub(super) async fn delete_selected_memory(app: &mut AppState, deps: Arc<RuntimeActionDeps>) {
     let Some((tier, name)) = selected_memory_identity(app) else {
         return;
     };
@@ -209,4 +180,33 @@ pub(super) async fn delete_selected_memory(app: &mut AppState, deps: RuntimeActi
         .get(cursor.min(rows.len().saturating_sub(1)))
         .map(|row| (row.tier, row.name.clone()));
     open_memory_manager(app, rows, selection);
+}
+
+pub(super) async fn dispatch(
+    action: AppAction,
+    context: &mut ActionContext<'_, '_>,
+) -> ControlFlow<(), AppAction> {
+    let app = &mut *context.app;
+    let deps = &context.deps;
+    match action {
+        AppAction::Modal(ModalAction::MemoryManagerToggleEnabled) => {
+            toggle_selected_memory(app, deps.clone()).await;
+        }
+        AppAction::Modal(ModalAction::MemoryManagerDelete) => {
+            delete_selected_memory(app, deps.clone()).await;
+        }
+        AppAction::Modal(ModalAction::MemoryManagerAdd) => {
+            open_memory_add_wizard(app).await;
+        }
+        AppAction::Modal(ModalAction::MemoryManagerEdit) => {
+            open_memory_edit_wizard(app);
+        }
+        AppAction::Modal(ModalAction::MemoryAddWizard(
+            crate::tui::event::MemoryAddWizardAction::Submit,
+        )) => {
+            submit_memory_add_wizard(app, deps.clone()).await;
+        }
+        action => return ControlFlow::Continue(action),
+    }
+    ControlFlow::Break(())
 }

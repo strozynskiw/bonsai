@@ -17,6 +17,7 @@ mod handlers {
 mod authorize;
 mod autonomy;
 pub(crate) mod bug;
+mod busy;
 mod config_cmd;
 mod hooks_cmd;
 mod mcp_cmd;
@@ -27,6 +28,7 @@ pub(crate) mod permissions;
 pub(crate) mod providers;
 mod providers_manage;
 mod pure;
+pub(crate) mod registry;
 pub(crate) mod retry;
 mod sandbox;
 mod self_review;

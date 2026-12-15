@@ -5,19 +5,24 @@
 //! routes to these. Self-contained: they depend only on the event types and
 //! `KeyIntent`, never on the parent's primary-key/completion helpers.
 
+use crate::tui::event::{
+    ContextAction, EffectAction, ModalAction, PickerAction, ScrollAction, TranscriptAction,
+};
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::tui::app::{AppState, ModelPickerPane};
 use crate::tui::event::{
-    AppAction, BusyCommandModalAction, McpServersAction, ModalAction, ModalKind, ModePickerAction,
-    PromptDecision, PromptFamily, SandboxAction, SubtaskListPane, ThemePickerAction, UsageTab,
+    AppAction, BusyCommandModalAction, McpServersAction, ModalControlAction, ModalKind,
+    ModePickerAction, PromptDecision, PromptFamily, SandboxAction, SubtaskListPane,
+    ThemePickerAction, UsageTab,
 };
 use crate::tui::memory_manager::{MemoryWizardField, MemoryWizardStep};
 
 use super::KeyIntent;
 
-fn modal_action(action: impl Into<ModalAction>) -> KeyIntent {
-    KeyIntent::Action(AppAction::Modal(action.into()))
+fn modal_action(action: impl Into<ModalControlAction>) -> KeyIntent {
+    KeyIntent::Action(AppAction::Modal(ModalAction::Controls(action.into())))
 }
 
 /// Per-family key differences for the shared approval-prompt keymap. Only two
@@ -59,7 +64,12 @@ const fn prompt_key_spec(family: PromptFamily) -> PromptKeySpec {
 /// silently and leave the requesting tool call hung on the interaction.
 pub(super) fn map_prompt_decision_key(family: PromptFamily, key: KeyEvent) -> KeyIntent {
     let spec = prompt_key_spec(family);
-    let decide = |decision| KeyIntent::Action(AppAction::PromptDecision { family, decision });
+    let decide = |decision| {
+        KeyIntent::Action(AppAction::Modal(ModalAction::PromptDecision {
+            family,
+            decision,
+        }))
+    };
     match key.code {
         KeyCode::Char('a') | KeyCode::Char('A') | KeyCode::Enter => {
             decide(PromptDecision::AllowOnce)
@@ -81,70 +91,76 @@ pub(super) fn map_prompt_decision_key(family: PromptFamily, key: KeyEvent) -> Ke
         KeyCode::Char('q') | KeyCode::Char('Q') => decide(PromptDecision::Deny),
         // Scroll the (possibly long) command/URL body when it wraps past the
         // viewport. The action hints stay pinned at the bottom.
-        KeyCode::Up | KeyCode::PageUp => {
-            KeyIntent::Action(AppAction::ScrollModal(if matches!(key.code, KeyCode::Up) {
+        KeyCode::Up | KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(
+            ScrollAction::ScrollModal(if matches!(key.code, KeyCode::Up) {
                 -1
             } else {
                 -8
-            }))
-        }
-        KeyCode::Down | KeyCode::PageDown => KeyIntent::Action(AppAction::ScrollModal(
-            if matches!(key.code, KeyCode::Down) {
+            }),
+        )),
+        KeyCode::Down | KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(
+            ScrollAction::ScrollModal(if matches!(key.code, KeyCode::Down) {
                 1
             } else {
                 8
-            },
+            }),
         )),
-        KeyCode::Home => KeyIntent::Action(AppAction::ScrollModal(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::ScrollModal(i16::MAX)),
+        KeyCode::Home => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MIN))),
+        KeyCode::End => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MAX))),
         _ => KeyIntent::Noop,
     }
 }
 
 pub(super) fn map_question_prompt_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Tab => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Tab => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             KeyIntent::CancelOrQuit
         }
-        KeyCode::Esc => KeyIntent::Action(AppAction::QuestionCancel),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::QuestionCancel)),
         // q mirrors Esc — cancel the multi-select question rather than
         // closing the modal silently and leaving the request unanswered.
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::QuestionCancel),
-        KeyCode::Enter => KeyIntent::Action(AppAction::QuestionSubmit),
-        KeyCode::Char(' ') => KeyIntent::Action(AppAction::QuestionToggle),
-        KeyCode::Up => KeyIntent::Action(AppAction::QuestionMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::QuestionMove(1)),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::QuestionCancel))
+        }
+        KeyCode::Enter => KeyIntent::Action(AppAction::Modal(ModalAction::QuestionSubmit)),
+        KeyCode::Char(' ') => KeyIntent::Action(AppAction::Modal(ModalAction::QuestionToggle)),
+        KeyCode::Up => KeyIntent::Action(AppAction::Modal(ModalAction::QuestionMove(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Modal(ModalAction::QuestionMove(1))),
         // Scroll the question body when it overflows the viewport.
-        KeyCode::PageUp => KeyIntent::Action(AppAction::ScrollModal(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::ScrollModal(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::ScrollModal(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::ScrollModal(i16::MAX)),
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
+        KeyCode::Home => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MIN))),
+        KeyCode::End => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MAX))),
         _ => KeyIntent::Noop,
     }
 }
 
 pub(super) fn map_api_key_prompt_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            KeyIntent::Action(AppAction::ApiKeyPersistenceToggle)
+            KeyIntent::Action(AppAction::Picker(PickerAction::ApiKeyPersistenceToggle))
         }
-        KeyCode::Enter => KeyIntent::Action(AppAction::ApiKeyInputSubmit),
+        KeyCode::Enter => KeyIntent::Action(AppAction::Picker(PickerAction::ApiKeyInputSubmit)),
         KeyCode::Left if app.origin_auth_field_active() => {
-            KeyIntent::Action(AppAction::ApiKeyOriginCycle(-1))
+            KeyIntent::Action(AppAction::Picker(PickerAction::ApiKeyOriginCycle(-1)))
         }
         KeyCode::Right | KeyCode::Char(' ') if app.origin_auth_field_active() => {
-            KeyIntent::Action(AppAction::ApiKeyOriginCycle(1))
+            KeyIntent::Action(AppAction::Picker(PickerAction::ApiKeyOriginCycle(1)))
         }
         KeyCode::Down | KeyCode::Tab if app.uses_structured_auth_form() => {
-            KeyIntent::Action(AppAction::ApiKeyInputMoveField(1))
+            KeyIntent::Action(AppAction::Picker(PickerAction::ApiKeyInputMoveField(1)))
         }
         KeyCode::Up | KeyCode::BackTab if app.uses_structured_auth_form() => {
-            KeyIntent::Action(AppAction::ApiKeyInputMoveField(-1))
+            KeyIntent::Action(AppAction::Picker(PickerAction::ApiKeyInputMoveField(-1)))
         }
-        KeyCode::Backspace => KeyIntent::Action(AppAction::ApiKeyInputBackspace),
-        KeyCode::Char(ch) => KeyIntent::Action(AppAction::ApiKeyInputChar(ch)),
+        KeyCode::Backspace => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::ApiKeyInputBackspace))
+        }
+        KeyCode::Char(ch) => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::ApiKeyInputChar(ch)))
+        }
         _ => KeyIntent::Noop,
     }
 }
@@ -153,16 +169,34 @@ pub(super) fn map_authorize_provider_picker_key(key: KeyEvent) -> KeyIntent {
     // Type-to-filter, like the plan picker: printable keys build the search
     // query, so Esc (not `q`) is the close key.
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Enter => KeyIntent::Action(AppAction::AuthorizeProviderPickerSubmit),
-        KeyCode::Backspace => KeyIntent::Action(AppAction::AuthorizeProviderPickerInputBackspace),
-        KeyCode::Up => KeyIntent::Action(AppAction::AuthorizeProviderPickerMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::AuthorizeProviderPickerMove(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::AuthorizeProviderPickerMove(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::AuthorizeProviderPickerMove(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::AuthorizeProviderPickerMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::AuthorizeProviderPickerMove(i16::MAX)),
-        KeyCode::Char(ch) => KeyIntent::Action(AppAction::AuthorizeProviderPickerInputChar(ch)),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
+        KeyCode::Enter => KeyIntent::Action(AppAction::Picker(
+            PickerAction::AuthorizeProviderPickerSubmit,
+        )),
+        KeyCode::Backspace => KeyIntent::Action(AppAction::Picker(
+            PickerAction::AuthorizeProviderPickerInputBackspace,
+        )),
+        KeyCode::Up => KeyIntent::Action(AppAction::Picker(
+            PickerAction::AuthorizeProviderPickerMove(-1),
+        )),
+        KeyCode::Down => KeyIntent::Action(AppAction::Picker(
+            PickerAction::AuthorizeProviderPickerMove(1),
+        )),
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Picker(
+            PickerAction::AuthorizeProviderPickerMove(-8),
+        )),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Picker(
+            PickerAction::AuthorizeProviderPickerMove(8),
+        )),
+        KeyCode::Home => KeyIntent::Action(AppAction::Picker(
+            PickerAction::AuthorizeProviderPickerMove(i16::MIN),
+        )),
+        KeyCode::End => KeyIntent::Action(AppAction::Picker(
+            PickerAction::AuthorizeProviderPickerMove(i16::MAX),
+        )),
+        KeyCode::Char(ch) => KeyIntent::Action(AppAction::Picker(
+            PickerAction::AuthorizeProviderPickerInputChar(ch),
+        )),
         _ => KeyIntent::Noop,
     }
 }
@@ -171,16 +205,34 @@ pub(super) fn map_unauthorize_provider_picker_key(key: KeyEvent) -> KeyIntent {
     // Type-to-filter, mirroring the authorize picker: printable keys build the
     // search query, so Esc (not `q`) is the close key.
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Enter => KeyIntent::Action(AppAction::UnauthorizeProviderPickerSubmit),
-        KeyCode::Backspace => KeyIntent::Action(AppAction::UnauthorizeProviderPickerInputBackspace),
-        KeyCode::Up => KeyIntent::Action(AppAction::UnauthorizeProviderPickerMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::UnauthorizeProviderPickerMove(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::UnauthorizeProviderPickerMove(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::UnauthorizeProviderPickerMove(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::UnauthorizeProviderPickerMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::UnauthorizeProviderPickerMove(i16::MAX)),
-        KeyCode::Char(ch) => KeyIntent::Action(AppAction::UnauthorizeProviderPickerInputChar(ch)),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
+        KeyCode::Enter => KeyIntent::Action(AppAction::Picker(
+            PickerAction::UnauthorizeProviderPickerSubmit,
+        )),
+        KeyCode::Backspace => KeyIntent::Action(AppAction::Picker(
+            PickerAction::UnauthorizeProviderPickerInputBackspace,
+        )),
+        KeyCode::Up => KeyIntent::Action(AppAction::Picker(
+            PickerAction::UnauthorizeProviderPickerMove(-1),
+        )),
+        KeyCode::Down => KeyIntent::Action(AppAction::Picker(
+            PickerAction::UnauthorizeProviderPickerMove(1),
+        )),
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Picker(
+            PickerAction::UnauthorizeProviderPickerMove(-8),
+        )),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Picker(
+            PickerAction::UnauthorizeProviderPickerMove(8),
+        )),
+        KeyCode::Home => KeyIntent::Action(AppAction::Picker(
+            PickerAction::UnauthorizeProviderPickerMove(i16::MIN),
+        )),
+        KeyCode::End => KeyIntent::Action(AppAction::Picker(
+            PickerAction::UnauthorizeProviderPickerMove(i16::MAX),
+        )),
+        KeyCode::Char(ch) => KeyIntent::Action(AppAction::Picker(
+            PickerAction::UnauthorizeProviderPickerInputChar(ch),
+        )),
         _ => KeyIntent::Noop,
     }
 }
@@ -188,12 +240,14 @@ pub(super) fn map_unauthorize_provider_picker_key(key: KeyEvent) -> KeyIntent {
 pub(super) fn map_unauthorize_confirm_key(key: KeyEvent) -> KeyIntent {
     match key.code {
         KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
-            KeyIntent::Action(AppAction::CloseModal)
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
         }
         // q mirrors Esc — close the confirm prompt without unauthorizing.
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
         KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
-            KeyIntent::Action(AppAction::UnauthorizeConfirmSubmit)
+            KeyIntent::Action(AppAction::Picker(PickerAction::UnauthorizeConfirmSubmit))
         }
         _ => KeyIntent::Noop,
     }
@@ -201,16 +255,32 @@ pub(super) fn map_unauthorize_confirm_key(key: KeyEvent) -> KeyIntent {
 
 pub(super) fn map_review_scope_picker_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         // q mirrors Esc — close the picker without submitting a scope.
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Enter => KeyIntent::Action(AppAction::ReviewScopePickerSubmit),
-        KeyCode::Up => KeyIntent::Action(AppAction::ReviewScopePickerMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::ReviewScopePickerMove(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::ReviewScopePickerMove(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::ReviewScopePickerMove(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::ReviewScopePickerMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::ReviewScopePickerMove(i16::MAX)),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
+        KeyCode::Enter => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::ReviewScopePickerSubmit))
+        }
+        KeyCode::Up => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::ReviewScopePickerMove(-1)))
+        }
+        KeyCode::Down => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::ReviewScopePickerMove(1)))
+        }
+        KeyCode::PageUp => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::ReviewScopePickerMove(-8)))
+        }
+        KeyCode::PageDown => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::ReviewScopePickerMove(8)))
+        }
+        KeyCode::Home => KeyIntent::Action(AppAction::Picker(PickerAction::ReviewScopePickerMove(
+            i16::MIN,
+        ))),
+        KeyCode::End => KeyIntent::Action(AppAction::Picker(PickerAction::ReviewScopePickerMove(
+            i16::MAX,
+        ))),
         _ => KeyIntent::Noop,
     }
 }
@@ -223,6 +293,10 @@ fn wizard_choice_field_active(app: &AppState) -> bool {
 }
 
 pub(super) fn map_local_model_wizard_key(key: KeyEvent, app: &AppState) -> KeyIntent {
+    use crate::tui::event::LocalModelWizardAction as Action;
+    let dispatch =
+        |action| KeyIntent::Action(AppAction::Picker(PickerAction::LocalModelWizard(action)));
+
     let setup_text = matches!(&app.modal,
         Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard { state }))
         if state.step == crate::tui::local_model_wizard::LocalModelWizardStep::Setup && !state.setup_field_is_choice());
@@ -235,49 +309,31 @@ pub(super) fn map_local_model_wizard_key(key: KeyEvent, app: &AppState) -> KeyIn
             _ => None,
         };
         if let Some(delta) = delta {
-            return KeyIntent::Action(AppAction::LocalModelWizard(
-                crate::tui::event::LocalModelWizardAction::MoveTextCursor(delta),
-            ));
+            return dispatch(Action::MoveTextCursor(delta));
         }
         if key.code == KeyCode::Char(' ') {
-            return KeyIntent::Action(AppAction::LocalModelWizard(
-                crate::tui::event::LocalModelWizardAction::InputChar(' '),
-            ));
+            return dispatch(Action::InputChar(' '));
         }
     }
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Enter => KeyIntent::Action(AppAction::LocalModelWizard(
-            crate::tui::event::LocalModelWizardAction::Submit,
-        )),
-        KeyCode::Tab => KeyIntent::Action(AppAction::LocalModelWizard(
-            crate::tui::event::LocalModelWizardAction::MoveField(1),
-        )),
-        KeyCode::BackTab => KeyIntent::Action(AppAction::LocalModelWizard(
-            crate::tui::event::LocalModelWizardAction::MoveField(-1),
-        )),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
+        KeyCode::Enter => dispatch(Action::Submit),
+        KeyCode::Tab => dispatch(Action::MoveField(1)),
+        KeyCode::BackTab => dispatch(Action::MoveField(-1)),
         // On a Setup choice field (Server preset, Store key) the horizontal
         // arrows cycle the options; elsewhere they keep their step semantics.
         KeyCode::Left => {
             if wizard_choice_field_active(app) {
-                KeyIntent::Action(AppAction::LocalModelWizard(
-                    crate::tui::event::LocalModelWizardAction::CycleChoice(-1),
-                ))
+                dispatch(Action::CycleChoice(-1))
             } else {
-                KeyIntent::Action(AppAction::LocalModelWizard(
-                    crate::tui::event::LocalModelWizardAction::Back,
-                ))
+                dispatch(Action::Back)
             }
         }
         KeyCode::Right => {
             if wizard_choice_field_active(app) {
-                KeyIntent::Action(AppAction::LocalModelWizard(
-                    crate::tui::event::LocalModelWizardAction::CycleChoice(1),
-                ))
+                dispatch(Action::CycleChoice(1))
             } else {
-                KeyIntent::Action(AppAction::LocalModelWizard(
-                    crate::tui::event::LocalModelWizardAction::MoveField(1),
-                ))
+                dispatch(Action::MoveField(1))
             }
         }
         KeyCode::Up => {
@@ -286,13 +342,9 @@ pub(super) fn map_local_model_wizard_key(key: KeyEvent, app: &AppState) -> KeyIn
                 Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard { ref state }))
                     if matches!(state.step, crate::tui::local_model_wizard::LocalModelWizardStep::Setup)
             ) {
-                KeyIntent::Action(AppAction::LocalModelWizard(
-                    crate::tui::event::LocalModelWizardAction::MoveField(-1),
-                ))
+                dispatch(Action::MoveField(-1))
             } else {
-                KeyIntent::Action(AppAction::LocalModelWizard(
-                    crate::tui::event::LocalModelWizardAction::MoveModel(-1),
-                ))
+                dispatch(Action::MoveModel(-1))
             }
         }
         KeyCode::Down => {
@@ -301,60 +353,56 @@ pub(super) fn map_local_model_wizard_key(key: KeyEvent, app: &AppState) -> KeyIn
                 Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard { ref state }))
                     if matches!(state.step, crate::tui::local_model_wizard::LocalModelWizardStep::Setup)
             ) {
-                KeyIntent::Action(AppAction::LocalModelWizard(
-                    crate::tui::event::LocalModelWizardAction::MoveField(1),
-                ))
+                dispatch(Action::MoveField(1))
             } else {
-                KeyIntent::Action(AppAction::LocalModelWizard(
-                    crate::tui::event::LocalModelWizardAction::MoveModel(1),
-                ))
+                dispatch(Action::MoveModel(1))
             }
         }
-        KeyCode::PageUp => KeyIntent::Action(AppAction::LocalModelWizard(
-            crate::tui::event::LocalModelWizardAction::MoveModel(-8),
-        )),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::LocalModelWizard(
-            crate::tui::event::LocalModelWizardAction::MoveModel(8),
-        )),
-        KeyCode::Home => KeyIntent::Action(AppAction::LocalModelWizard(
-            crate::tui::event::LocalModelWizardAction::MoveModel(i16::MIN),
-        )),
-        KeyCode::End => KeyIntent::Action(AppAction::LocalModelWizard(
-            crate::tui::event::LocalModelWizardAction::MoveModel(i16::MAX),
-        )),
-        KeyCode::Backspace => KeyIntent::Action(AppAction::LocalModelWizard(
-            crate::tui::event::LocalModelWizardAction::Backspace,
-        )),
-        KeyCode::Char(' ') => KeyIntent::Action(AppAction::LocalModelWizard(
-            crate::tui::event::LocalModelWizardAction::Toggle,
-        )),
-        KeyCode::Char(ch) => KeyIntent::Action(AppAction::LocalModelWizard(
-            crate::tui::event::LocalModelWizardAction::InputChar(ch),
-        )),
+        KeyCode::PageUp => dispatch(Action::MoveModel(-8)),
+        KeyCode::PageDown => dispatch(Action::MoveModel(8)),
+        KeyCode::Home => dispatch(Action::MoveModel(i16::MIN)),
+        KeyCode::End => dispatch(Action::MoveModel(i16::MAX)),
+        KeyCode::Backspace => dispatch(Action::Backspace),
+        KeyCode::Char(' ') => dispatch(Action::Toggle),
+        KeyCode::Char(ch) => dispatch(Action::InputChar(ch)),
         _ => KeyIntent::Noop,
     }
 }
 
 pub(super) fn map_agent_browser_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Up => KeyIntent::Action(AppAction::AgentBrowserMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::AgentBrowserMove(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::AgentBrowserMove(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::AgentBrowserMove(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::AgentBrowserMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::AgentBrowserMove(i16::MAX)),
-        KeyCode::Char('a') => KeyIntent::Action(AppAction::AgentBrowserAdd),
-        KeyCode::Char('e') | KeyCode::Enter => KeyIntent::Action(AppAction::AgentBrowserEdit),
-        KeyCode::Char('d') | KeyCode::Delete => KeyIntent::Action(AppAction::AgentBrowserDelete),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
+        KeyCode::Up => KeyIntent::Action(AppAction::Picker(PickerAction::AgentBrowserMove(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Picker(PickerAction::AgentBrowserMove(1))),
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Picker(PickerAction::AgentBrowserMove(-8))),
+        KeyCode::PageDown => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::AgentBrowserMove(8)))
+        }
+        KeyCode::Home => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::AgentBrowserMove(i16::MIN)))
+        }
+        KeyCode::End => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::AgentBrowserMove(i16::MAX)))
+        }
+        KeyCode::Char('a') => KeyIntent::Action(AppAction::Effect(EffectAction::AgentBrowserAdd)),
+        KeyCode::Char('e') | KeyCode::Enter => {
+            KeyIntent::Action(AppAction::Effect(EffectAction::AgentBrowserEdit))
+        }
+        KeyCode::Char('d') | KeyCode::Delete => {
+            KeyIntent::Action(AppAction::Effect(EffectAction::AgentBrowserDelete))
+        }
         KeyCode::Char(' ') | KeyCode::Char('t') => {
-            KeyIntent::Action(AppAction::AgentBrowserToggleEnabled)
+            KeyIntent::Action(AppAction::Effect(EffectAction::AgentBrowserToggleEnabled))
         }
         _ => KeyIntent::Noop,
     }
 }
 
 pub(super) fn map_provider_manager_key(key: KeyEvent, app: &AppState) -> KeyIntent {
+    use crate::tui::event::ProviderManagerAction as Action;
+    let dispatch =
+        |action| KeyIntent::Action(AppAction::Picker(PickerAction::ProviderManager(action)));
+
     let (searching, filter_active) = match &app.modal {
         Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
             searching,
@@ -369,79 +417,37 @@ pub(super) fn map_provider_manager_key(key: KeyEvent, app: &AppState) -> KeyInte
     // filter applied) rather than closing.
     if searching {
         return match key.code {
-            KeyCode::Esc => KeyIntent::Action(AppAction::ProviderManager(
-                crate::tui::event::ProviderManagerAction::SearchExit,
-            )),
-            KeyCode::Enter => KeyIntent::Action(AppAction::ProviderManager(
-                crate::tui::event::ProviderManagerAction::ShowDetail,
-            )),
-            KeyCode::Backspace => KeyIntent::Action(AppAction::ProviderManager(
-                crate::tui::event::ProviderManagerAction::SearchBackspace,
-            )),
-            KeyCode::Up => KeyIntent::Action(AppAction::ProviderManager(
-                crate::tui::event::ProviderManagerAction::Move(-1),
-            )),
-            KeyCode::Down => KeyIntent::Action(AppAction::ProviderManager(
-                crate::tui::event::ProviderManagerAction::Move(1),
-            )),
-            KeyCode::PageUp => KeyIntent::Action(AppAction::ProviderManager(
-                crate::tui::event::ProviderManagerAction::Move(-8),
-            )),
-            KeyCode::PageDown => KeyIntent::Action(AppAction::ProviderManager(
-                crate::tui::event::ProviderManagerAction::Move(8),
-            )),
-            KeyCode::Home => KeyIntent::Action(AppAction::ProviderManager(
-                crate::tui::event::ProviderManagerAction::Move(i16::MIN),
-            )),
-            KeyCode::End => KeyIntent::Action(AppAction::ProviderManager(
-                crate::tui::event::ProviderManagerAction::Move(i16::MAX),
-            )),
-            KeyCode::Char(ch) => KeyIntent::Action(AppAction::ProviderManager(
-                crate::tui::event::ProviderManagerAction::SearchChar(ch),
-            )),
+            KeyCode::Esc => dispatch(Action::SearchExit),
+            KeyCode::Enter => dispatch(Action::ShowDetail),
+            KeyCode::Backspace => dispatch(Action::SearchBackspace),
+            KeyCode::Up => dispatch(Action::Move(-1)),
+            KeyCode::Down => dispatch(Action::Move(1)),
+            KeyCode::PageUp => dispatch(Action::Move(-8)),
+            KeyCode::PageDown => dispatch(Action::Move(8)),
+            KeyCode::Home => dispatch(Action::Move(i16::MIN)),
+            KeyCode::End => dispatch(Action::Move(i16::MAX)),
+            KeyCode::Char(ch) => dispatch(Action::SearchChar(ch)),
             _ => KeyIntent::Noop,
         };
     }
 
     match key.code {
         // Three-step Esc: clear an applied filter first, then close.
-        KeyCode::Esc if filter_active => KeyIntent::Action(AppAction::ProviderManager(
-            crate::tui::event::ProviderManagerAction::ClearFilter,
-        )),
-        KeyCode::Esc | KeyCode::Char('q') => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Char('/') => KeyIntent::Action(AppAction::ProviderManager(
-            crate::tui::event::ProviderManagerAction::BeginSearch,
-        )),
-        KeyCode::Up => KeyIntent::Action(AppAction::ProviderManager(
-            crate::tui::event::ProviderManagerAction::Move(-1),
-        )),
-        KeyCode::Down => KeyIntent::Action(AppAction::ProviderManager(
-            crate::tui::event::ProviderManagerAction::Move(1),
-        )),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::ProviderManager(
-            crate::tui::event::ProviderManagerAction::Move(-8),
-        )),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::ProviderManager(
-            crate::tui::event::ProviderManagerAction::Move(8),
-        )),
-        KeyCode::Home => KeyIntent::Action(AppAction::ProviderManager(
-            crate::tui::event::ProviderManagerAction::Move(i16::MIN),
-        )),
-        KeyCode::End => KeyIntent::Action(AppAction::ProviderManager(
-            crate::tui::event::ProviderManagerAction::Move(i16::MAX),
-        )),
-        KeyCode::Char('a') => KeyIntent::Action(AppAction::ProviderManager(
-            crate::tui::event::ProviderManagerAction::Add,
-        )),
-        KeyCode::Enter => KeyIntent::Action(AppAction::ProviderManager(
-            crate::tui::event::ProviderManagerAction::ShowDetail,
-        )),
-        KeyCode::Char('e') => KeyIntent::Action(AppAction::ProviderManager(
-            crate::tui::event::ProviderManagerAction::Edit,
-        )),
-        KeyCode::Char('d') | KeyCode::Delete => KeyIntent::Action(AppAction::ProviderManager(
-            crate::tui::event::ProviderManagerAction::Remove,
-        )),
+        KeyCode::Esc if filter_active => dispatch(Action::ClearFilter),
+        KeyCode::Esc | KeyCode::Char('q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
+        KeyCode::Char('/') => dispatch(Action::BeginSearch),
+        KeyCode::Up => dispatch(Action::Move(-1)),
+        KeyCode::Down => dispatch(Action::Move(1)),
+        KeyCode::PageUp => dispatch(Action::Move(-8)),
+        KeyCode::PageDown => dispatch(Action::Move(8)),
+        KeyCode::Home => dispatch(Action::Move(i16::MIN)),
+        KeyCode::End => dispatch(Action::Move(i16::MAX)),
+        KeyCode::Char('a') => dispatch(Action::Add),
+        KeyCode::Enter => dispatch(Action::ShowDetail),
+        KeyCode::Char('e') => dispatch(Action::Edit),
+        KeyCode::Char('d') | KeyCode::Delete => dispatch(Action::Remove),
         _ => KeyIntent::Noop,
     }
 }
@@ -452,6 +458,10 @@ pub(super) fn map_provider_manager_key(key: KeyEvent, app: &AppState) -> KeyInte
 /// search, `d`/Delete removes the selected rule and the three-step Esc clears an
 /// applied filter before closing.
 pub(super) fn map_permissions_manager_key(key: KeyEvent, app: &AppState) -> KeyIntent {
+    use crate::tui::event::PermissionsManagerAction as Action;
+    let dispatch =
+        |action| KeyIntent::Action(AppAction::Picker(PickerAction::PermissionsManager(action)));
+
     let (searching, filter_active) = match &app.modal {
         Some(ModalKind::Manager(crate::tui::event::ManagerModal::PermissionsManager {
             searching,
@@ -465,81 +475,53 @@ pub(super) fn map_permissions_manager_key(key: KeyEvent, app: &AppState) -> KeyI
         return match key.code {
             // Esc/Enter both commit the query and drop back to shortcut mode,
             // keeping the filter applied (there is no per-row detail to open).
-            KeyCode::Esc | KeyCode::Enter => KeyIntent::Action(AppAction::PermissionsManager(
-                crate::tui::event::PermissionsManagerAction::SearchExit,
-            )),
-            KeyCode::Backspace => KeyIntent::Action(AppAction::PermissionsManager(
-                crate::tui::event::PermissionsManagerAction::SearchBackspace,
-            )),
-            KeyCode::Up => KeyIntent::Action(AppAction::PermissionsManager(
-                crate::tui::event::PermissionsManagerAction::Move(-1),
-            )),
-            KeyCode::Down => KeyIntent::Action(AppAction::PermissionsManager(
-                crate::tui::event::PermissionsManagerAction::Move(1),
-            )),
-            KeyCode::PageUp => KeyIntent::Action(AppAction::PermissionsManager(
-                crate::tui::event::PermissionsManagerAction::Move(-8),
-            )),
-            KeyCode::PageDown => KeyIntent::Action(AppAction::PermissionsManager(
-                crate::tui::event::PermissionsManagerAction::Move(8),
-            )),
-            KeyCode::Home => KeyIntent::Action(AppAction::PermissionsManager(
-                crate::tui::event::PermissionsManagerAction::Move(i16::MIN),
-            )),
-            KeyCode::End => KeyIntent::Action(AppAction::PermissionsManager(
-                crate::tui::event::PermissionsManagerAction::Move(i16::MAX),
-            )),
-            KeyCode::Char(ch) => KeyIntent::Action(AppAction::PermissionsManager(
-                crate::tui::event::PermissionsManagerAction::SearchChar(ch),
-            )),
+            KeyCode::Esc | KeyCode::Enter => dispatch(Action::SearchExit),
+            KeyCode::Backspace => dispatch(Action::SearchBackspace),
+            KeyCode::Up => dispatch(Action::Move(-1)),
+            KeyCode::Down => dispatch(Action::Move(1)),
+            KeyCode::PageUp => dispatch(Action::Move(-8)),
+            KeyCode::PageDown => dispatch(Action::Move(8)),
+            KeyCode::Home => dispatch(Action::Move(i16::MIN)),
+            KeyCode::End => dispatch(Action::Move(i16::MAX)),
+            KeyCode::Char(ch) => dispatch(Action::SearchChar(ch)),
             _ => KeyIntent::Noop,
         };
     }
 
     match key.code {
         // Three-step Esc: clear an applied filter first, then close.
-        KeyCode::Esc if filter_active => KeyIntent::Action(AppAction::PermissionsManager(
-            crate::tui::event::PermissionsManagerAction::ClearFilter,
-        )),
-        KeyCode::Esc | KeyCode::Char('q') => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Char('/') => KeyIntent::Action(AppAction::PermissionsManager(
-            crate::tui::event::PermissionsManagerAction::BeginSearch,
-        )),
-        KeyCode::Up => KeyIntent::Action(AppAction::PermissionsManager(
-            crate::tui::event::PermissionsManagerAction::Move(-1),
-        )),
-        KeyCode::Down => KeyIntent::Action(AppAction::PermissionsManager(
-            crate::tui::event::PermissionsManagerAction::Move(1),
-        )),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::PermissionsManager(
-            crate::tui::event::PermissionsManagerAction::Move(-8),
-        )),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::PermissionsManager(
-            crate::tui::event::PermissionsManagerAction::Move(8),
-        )),
-        KeyCode::Home => KeyIntent::Action(AppAction::PermissionsManager(
-            crate::tui::event::PermissionsManagerAction::Move(i16::MIN),
-        )),
-        KeyCode::End => KeyIntent::Action(AppAction::PermissionsManager(
-            crate::tui::event::PermissionsManagerAction::Move(i16::MAX),
-        )),
-        KeyCode::Char('d') | KeyCode::Char('D') | KeyCode::Delete => KeyIntent::Action(
-            AppAction::PermissionsManager(crate::tui::event::PermissionsManagerAction::Delete),
-        ),
+        KeyCode::Esc if filter_active => dispatch(Action::ClearFilter),
+        KeyCode::Esc | KeyCode::Char('q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
+        KeyCode::Char('/') => dispatch(Action::BeginSearch),
+        KeyCode::Up => dispatch(Action::Move(-1)),
+        KeyCode::Down => dispatch(Action::Move(1)),
+        KeyCode::PageUp => dispatch(Action::Move(-8)),
+        KeyCode::PageDown => dispatch(Action::Move(8)),
+        KeyCode::Home => dispatch(Action::Move(i16::MIN)),
+        KeyCode::End => dispatch(Action::Move(i16::MAX)),
+        KeyCode::Char('d') | KeyCode::Char('D') | KeyCode::Delete => dispatch(Action::Delete),
         _ => KeyIntent::Noop,
     }
 }
 
 pub(super) fn map_provider_detail_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Esc | KeyCode::Char('q') => KeyIntent::Action(AppAction::ProviderDetailBack),
+        KeyCode::Esc | KeyCode::Char('q') => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::ProviderDetailBack))
+        }
         // The detail body scrolls; there is no list selection to move here.
-        KeyCode::Up | KeyCode::Char('k') => KeyIntent::Action(AppAction::ScrollModal(-1)),
-        KeyCode::Down | KeyCode::Char('j') => KeyIntent::Action(AppAction::ScrollModal(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::ScrollModal(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::ScrollModal(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::ScrollModal(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::ScrollModal(i16::MAX)),
+        KeyCode::Up | KeyCode::Char('k') => {
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-1)))
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(1)))
+        }
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
+        KeyCode::Home => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MIN))),
+        KeyCode::End => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MAX))),
         _ => KeyIntent::Noop,
     }
 }
@@ -549,13 +531,13 @@ pub(super) fn map_provider_remove_confirm_key(key: KeyEvent) -> KeyIntent {
     // Esc/n/N/q cancel.
     match key.code {
         KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
-            KeyIntent::Action(AppAction::ProviderRemoveConfirmSubmit)
+            KeyIntent::Action(AppAction::Effect(EffectAction::ProviderRemoveConfirmSubmit))
         }
         KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
-            KeyIntent::Action(AppAction::ProviderRemoveConfirmCancel)
+            KeyIntent::Action(AppAction::Effect(EffectAction::ProviderRemoveConfirmCancel))
         }
         KeyCode::Char('q') | KeyCode::Char('Q') => {
-            KeyIntent::Action(AppAction::ProviderRemoveConfirmCancel)
+            KeyIntent::Action(AppAction::Effect(EffectAction::ProviderRemoveConfirmCancel))
         }
         _ => KeyIntent::Noop,
     }
@@ -563,17 +545,25 @@ pub(super) fn map_provider_remove_confirm_key(key: KeyEvent) -> KeyIntent {
 
 pub(super) fn map_skill_manager_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Esc | KeyCode::Char('q') => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc | KeyCode::Char('q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
         // Up/Down move the list selection; the detail pane scrolls with PageUp/Down.
-        KeyCode::Up => KeyIntent::Action(AppAction::SkillManagerMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::SkillManagerMove(1)),
-        KeyCode::Home => KeyIntent::Action(AppAction::SkillManagerMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::SkillManagerMove(i16::MAX)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::ScrollModal(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::ScrollModal(8)),
-        KeyCode::Char(' ') => KeyIntent::Action(AppAction::SkillManagerToggleDisabled),
+        KeyCode::Up => KeyIntent::Action(AppAction::Picker(PickerAction::SkillManagerMove(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Picker(PickerAction::SkillManagerMove(1))),
+        KeyCode::Home => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::SkillManagerMove(i16::MIN)))
+        }
+        KeyCode::End => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::SkillManagerMove(i16::MAX)))
+        }
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
+        KeyCode::Char(' ') => {
+            KeyIntent::Action(AppAction::Effect(EffectAction::SkillManagerToggleDisabled))
+        }
         KeyCode::Char('l') | KeyCode::Enter => {
-            KeyIntent::Action(AppAction::SkillManagerToggleLoaded)
+            KeyIntent::Action(AppAction::Effect(EffectAction::SkillManagerToggleLoaded))
         }
         _ => KeyIntent::Noop,
     }
@@ -581,66 +571,70 @@ pub(super) fn map_skill_manager_key(key: KeyEvent) -> KeyIntent {
 
 pub(super) fn map_memory_manager_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Esc | KeyCode::Char('q') => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Up => KeyIntent::Action(AppAction::MemoryManagerMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::MemoryManagerMove(1)),
-        KeyCode::Home => KeyIntent::Action(AppAction::MemoryManagerMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::MemoryManagerMove(i16::MAX)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::ScrollModal(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::ScrollModal(8)),
-        KeyCode::Char(' ') => KeyIntent::Action(AppAction::MemoryManagerToggleEnabled),
-        KeyCode::Char('a') => KeyIntent::Action(AppAction::MemoryManagerAdd),
-        KeyCode::Char('e') | KeyCode::Enter => KeyIntent::Action(AppAction::MemoryManagerEdit),
-        KeyCode::Char('d') | KeyCode::Delete => KeyIntent::Action(AppAction::MemoryManagerDelete),
+        KeyCode::Esc | KeyCode::Char('q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
+        KeyCode::Up => KeyIntent::Action(AppAction::Modal(ModalAction::MemoryManagerMove(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Modal(ModalAction::MemoryManagerMove(1))),
+        KeyCode::Home => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::MemoryManagerMove(i16::MIN)))
+        }
+        KeyCode::End => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::MemoryManagerMove(i16::MAX)))
+        }
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
+        KeyCode::Char(' ') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::MemoryManagerToggleEnabled))
+        }
+        KeyCode::Char('a') => KeyIntent::Action(AppAction::Modal(ModalAction::MemoryManagerAdd)),
+        KeyCode::Char('e') | KeyCode::Enter => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::MemoryManagerEdit))
+        }
+        KeyCode::Char('d') | KeyCode::Delete => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::MemoryManagerDelete))
+        }
         _ => KeyIntent::Noop,
     }
 }
 
 pub(super) fn map_memory_add_wizard_key(key: KeyEvent, app: &AppState) -> KeyIntent {
+    use crate::tui::event::MemoryAddWizardAction as Action;
+    let dispatch =
+        |action| KeyIntent::Action(AppAction::Modal(ModalAction::MemoryAddWizard(action)));
+
     let Some(ModalKind::Wizard(crate::tui::event::WizardModal::MemoryAddWizard { state })) =
         &app.modal
     else {
         return KeyIntent::Noop;
     };
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::BackTab => KeyIntent::Action(AppAction::MemoryAddWizard(
-            crate::tui::event::MemoryAddWizardAction::Back,
-        )),
-        KeyCode::Tab => KeyIntent::Action(AppAction::MemoryAddWizard(
-            crate::tui::event::MemoryAddWizardAction::Submit,
-        )),
-        KeyCode::Enter if matches!(state.step, MemoryWizardStep::Body) => KeyIntent::Action(
-            AppAction::MemoryAddWizard(crate::tui::event::MemoryAddWizardAction::InputChar('\n')),
-        ),
-        KeyCode::Enter => KeyIntent::Action(AppAction::MemoryAddWizard(
-            crate::tui::event::MemoryAddWizardAction::Submit,
-        )),
-        KeyCode::Up if matches!(state.step, MemoryWizardStep::Details) => KeyIntent::Action(
-            AppAction::MemoryAddWizard(crate::tui::event::MemoryAddWizardAction::MoveField(-1)),
-        ),
-        KeyCode::Down if matches!(state.step, MemoryWizardStep::Details) => KeyIntent::Action(
-            AppAction::MemoryAddWizard(crate::tui::event::MemoryAddWizardAction::MoveField(1)),
-        ),
-        KeyCode::Left if matches!(state.step, MemoryWizardStep::Details) => KeyIntent::Action(
-            AppAction::MemoryAddWizard(crate::tui::event::MemoryAddWizardAction::CycleValue(-1)),
-        ),
-        KeyCode::Right if matches!(state.step, MemoryWizardStep::Details) => KeyIntent::Action(
-            AppAction::MemoryAddWizard(crate::tui::event::MemoryAddWizardAction::CycleValue(1)),
-        ),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
+        KeyCode::BackTab => dispatch(Action::Back),
+        KeyCode::Tab => dispatch(Action::Submit),
+        KeyCode::Enter if matches!(state.step, MemoryWizardStep::Body) => {
+            dispatch(Action::InputChar('\n'))
+        }
+        KeyCode::Enter => dispatch(Action::Submit),
+        KeyCode::Up if matches!(state.step, MemoryWizardStep::Details) => {
+            dispatch(Action::MoveField(-1))
+        }
+        KeyCode::Down if matches!(state.step, MemoryWizardStep::Details) => {
+            dispatch(Action::MoveField(1))
+        }
+        KeyCode::Left if matches!(state.step, MemoryWizardStep::Details) => {
+            dispatch(Action::CycleValue(-1))
+        }
+        KeyCode::Right if matches!(state.step, MemoryWizardStep::Details) => {
+            dispatch(Action::CycleValue(1))
+        }
         KeyCode::Char(' ') if matches!(state.step, MemoryWizardStep::Details) => {
             match state.field {
-                MemoryWizardField::Enabled => KeyIntent::Action(AppAction::MemoryAddWizard(
-                    crate::tui::event::MemoryAddWizardAction::ToggleValue,
-                )),
+                MemoryWizardField::Enabled => dispatch(Action::ToggleValue),
                 MemoryWizardField::Tier | MemoryWizardField::Type => {
-                    KeyIntent::Action(AppAction::MemoryAddWizard(
-                        crate::tui::event::MemoryAddWizardAction::CycleValue(1),
-                    ))
+                    dispatch(Action::CycleValue(1))
                 }
-                MemoryWizardField::Description => KeyIntent::Action(AppAction::MemoryAddWizard(
-                    crate::tui::event::MemoryAddWizardAction::InputChar(' '),
-                )),
+                MemoryWizardField::Description => dispatch(Action::InputChar(' ')),
             }
         }
         KeyCode::Char(ch)
@@ -648,22 +642,22 @@ pub(super) fn map_memory_add_wizard_key(key: KeyEvent, app: &AppState) -> KeyInt
                 && (matches!(state.step, MemoryWizardStep::Body)
                     || matches!(state.field, MemoryWizardField::Description)) =>
         {
-            KeyIntent::Action(AppAction::MemoryAddWizard(
-                crate::tui::event::MemoryAddWizardAction::InputChar(ch),
-            ))
+            dispatch(Action::InputChar(ch))
         }
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Backspace => KeyIntent::Action(AppAction::MemoryAddWizard(
-            crate::tui::event::MemoryAddWizardAction::Backspace,
-        )),
-        KeyCode::Char(ch) => KeyIntent::Action(AppAction::MemoryAddWizard(
-            crate::tui::event::MemoryAddWizardAction::InputChar(ch),
-        )),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
+        KeyCode::Backspace => dispatch(Action::Backspace),
+        KeyCode::Char(ch) => dispatch(Action::InputChar(ch)),
         _ => KeyIntent::Noop,
     }
 }
 
 pub(super) fn map_agent_composer_key(key: KeyEvent, app: &AppState) -> KeyIntent {
+    use crate::tui::event::AgentComposerAction as Action;
+    let dispatch =
+        |action| KeyIntent::Action(AppAction::Picker(PickerAction::AgentComposer(action)));
+
     use crate::tui::agent_composer::{AgentComposerField, AgentComposerStep, CursorMotion};
 
     let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =
@@ -673,9 +667,7 @@ pub(super) fn map_agent_composer_key(key: KeyEvent, app: &AppState) -> KeyIntent
     };
     // Ctrl+G extends the description with the selected model (runtime guards the step).
     if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('g')) {
-        return KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::ExtendDescription,
-        ));
+        return dispatch(Action::ExtendDescription);
     }
 
     // Which editing context the focused field is in.
@@ -691,86 +683,46 @@ pub(super) fn map_agent_composer_key(key: KeyEvent, app: &AppState) -> KeyIntent
             AgentComposerField::Model | AgentComposerField::BackupModel
         );
 
-    let cursor = |motion| {
-        KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::Cursor(motion),
-        ))
-    };
+    let cursor = |motion| dispatch(Action::Cursor(motion));
 
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         // The Prompt is a multi-line editor: Enter inserts a newline there.
         // Everywhere else Enter advances the stage, and on the Review preview it
         // saves the agent.
-        KeyCode::Enter if is_prompt => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::InsertNewline,
-        )),
-        KeyCode::Enter if on_model => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::OpenModelPicker,
-        )),
-        KeyCode::Enter => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::Submit,
-        )),
+        KeyCode::Enter if is_prompt => dispatch(Action::InsertNewline),
+        KeyCode::Enter if on_model => dispatch(Action::OpenModelPicker),
+        KeyCode::Enter => dispatch(Action::Submit),
         // Tab / Shift+Tab move between stages; fields navigate with Up/Down. The
         // final stage (Review) has nowhere to advance — Enter saves it.
         KeyCode::Tab if matches!(state.step, AgentComposerStep::Review) => KeyIntent::Noop,
-        KeyCode::Tab => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::NextPage,
-        )),
-        KeyCode::BackTab => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::Back,
-        )),
+        KeyCode::Tab => dispatch(Action::NextPage),
+        KeyCode::BackTab => dispatch(Action::Back),
         // Space mirrors Enter on a model row.
-        KeyCode::Char(' ') if on_model => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::OpenModelPicker,
-        )),
+        KeyCode::Char(' ') if on_model => dispatch(Action::OpenModelPicker),
         // `d` clears the focused model-chain slot (primary -> inherit parent,
         // backup -> no backup / failover disabled).
-        KeyCode::Char('d') if on_model => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::DeleteModel,
-        )),
+        KeyCode::Char('d') if on_model => dispatch(Action::DeleteModel),
         // In a text field the caret moves; on a value field Left/Right cycle.
         KeyCode::Left if is_text => cursor(CursorMotion::Left),
         KeyCode::Right if is_text => cursor(CursorMotion::Right),
-        KeyCode::Left if on_value => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::Toggle(-1),
-        )),
-        KeyCode::Right if on_value => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::Toggle(1),
-        )),
+        KeyCode::Left if on_value => dispatch(Action::Toggle(-1)),
+        KeyCode::Right if on_value => dispatch(Action::Toggle(1)),
         // Up/Down: caret rows in the Prompt; field / tool navigation elsewhere.
         KeyCode::Up if is_prompt => cursor(CursorMotion::Up),
         KeyCode::Down if is_prompt => cursor(CursorMotion::Down),
-        KeyCode::Up if is_details || is_tools => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::Move(-1),
-        )),
-        KeyCode::Down if is_details || is_tools => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::Move(1),
-        )),
-        KeyCode::PageUp if is_tools => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::Move(-8),
-        )),
-        KeyCode::PageDown if is_tools => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::Move(8),
-        )),
+        KeyCode::Up if is_details || is_tools => dispatch(Action::Move(-1)),
+        KeyCode::Down if is_details || is_tools => dispatch(Action::Move(1)),
+        KeyCode::PageUp if is_tools => dispatch(Action::Move(-8)),
+        KeyCode::PageDown if is_tools => dispatch(Action::Move(8)),
         KeyCode::Home if is_text => cursor(CursorMotion::Home),
         KeyCode::End if is_text => cursor(CursorMotion::End),
-        KeyCode::Backspace => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::Backspace,
-        )),
-        KeyCode::Delete if is_text => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::DeleteForward,
-        )),
+        KeyCode::Backspace => dispatch(Action::Backspace),
+        KeyCode::Delete if is_text => dispatch(Action::DeleteForward),
         // Space toggles a tool row / cycles a value field, or types in text.
-        KeyCode::Char(' ') if is_text => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::InputChar(' '),
-        )),
-        KeyCode::Char(' ') if on_value || is_tools => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::Toggle(1),
-        )),
-        KeyCode::Char(ch) if is_text => KeyIntent::Action(AppAction::AgentComposer(
-            crate::tui::event::AgentComposerAction::InputChar(ch),
-        )),
+        KeyCode::Char(' ') if is_text => dispatch(Action::InputChar(' ')),
+        KeyCode::Char(' ') if on_value || is_tools => dispatch(Action::Toggle(1)),
+        KeyCode::Char(ch) if is_text => dispatch(Action::InputChar(ch)),
         _ => KeyIntent::Noop,
     }
 }
@@ -780,140 +732,123 @@ pub(super) fn map_agent_delete_confirm_key(key: KeyEvent) -> KeyIntent {
     // Esc/n/N cancel, q/Q mirrors Esc.
     match key.code {
         KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
-            KeyIntent::Action(AppAction::AgentDeleteConfirmSubmit)
+            KeyIntent::Action(AppAction::Effect(EffectAction::AgentDeleteConfirmSubmit))
         }
         KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
-            KeyIntent::Action(AppAction::AgentDeleteConfirmCancel)
+            KeyIntent::Action(AppAction::Effect(EffectAction::AgentDeleteConfirmCancel))
         }
         KeyCode::Char('q') | KeyCode::Char('Q') => {
-            KeyIntent::Action(AppAction::AgentDeleteConfirmCancel)
+            KeyIntent::Action(AppAction::Effect(EffectAction::AgentDeleteConfirmCancel))
         }
         _ => KeyIntent::Noop,
     }
 }
 
-pub(super) fn map_model_picker_key(key: KeyEvent, app: &AppState) -> KeyIntent {
+pub(super) fn map_model_picker_key(
+    key: KeyEvent,
+    picker: &crate::tui::app::ModelPickerState,
+) -> KeyIntent {
+    use crate::tui::event::ModelPickerAction as Action;
+    let dispatch = |action| KeyIntent::Action(AppAction::Picker(PickerAction::ModelPicker(action)));
+
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Enter => KeyIntent::Action(AppAction::ModelPicker(
-            crate::tui::event::ModelPickerAction::Submit,
-        )),
-        KeyCode::Backspace => KeyIntent::Action(AppAction::ModelPicker(
-            crate::tui::event::ModelPickerAction::InputBackspace,
-        )),
-        KeyCode::Up => KeyIntent::Action(AppAction::ModelPicker(
-            crate::tui::event::ModelPickerAction::Move(-1),
-        )),
-        KeyCode::Down => KeyIntent::Action(AppAction::ModelPicker(
-            crate::tui::event::ModelPickerAction::Move(1),
-        )),
-        KeyCode::Left => KeyIntent::Action(AppAction::ModelPicker(
-            crate::tui::event::ModelPickerAction::MovePane(-1),
-        )),
-        KeyCode::Right | KeyCode::Tab => KeyIntent::Action(AppAction::ModelPicker(
-            crate::tui::event::ModelPickerAction::MovePane(1),
-        )),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::ModelPicker(
-            crate::tui::event::ModelPickerAction::Move(-8),
-        )),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::ModelPicker(
-            crate::tui::event::ModelPickerAction::Move(8),
-        )),
-        KeyCode::Home => KeyIntent::Action(AppAction::ModelPicker(
-            crate::tui::event::ModelPickerAction::Move(i16::MIN),
-        )),
-        KeyCode::End => KeyIntent::Action(AppAction::ModelPicker(
-            crate::tui::event::ModelPickerAction::Move(i16::MAX),
-        )),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
+        KeyCode::Enter => dispatch(Action::Submit),
+        KeyCode::Backspace => dispatch(Action::InputBackspace),
+        KeyCode::Up => dispatch(Action::Move(-1)),
+        KeyCode::Down => dispatch(Action::Move(1)),
+        KeyCode::Left => dispatch(Action::MovePane(-1)),
+        KeyCode::Right | KeyCode::Tab => dispatch(Action::MovePane(1)),
+        KeyCode::PageUp => dispatch(Action::Move(-8)),
+        KeyCode::PageDown => dispatch(Action::Move(8)),
+        KeyCode::Home => dispatch(Action::Move(i16::MIN)),
+        KeyCode::End => dispatch(Action::Move(i16::MAX)),
         // With the Reasoning pane focused, bare letters assign model shortcuts
         // instead of typing into the filter. In every other pane they stay
         // filter input, so common letters keep working as search.
         KeyCode::Char(ch)
-            if app.model_picker.active_pane == ModelPickerPane::Reasoning
+            if picker.active_pane == ModelPickerPane::Reasoning
                 && !key.modifiers.intersects(
                     KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SUPER,
                 ) =>
         {
             match crate::model_role::ModelShortcutKey::new(ch) {
-                Some(key) => KeyIntent::Action(AppAction::ModelPicker(
-                    crate::tui::event::ModelPickerAction::AssignShortcut(key),
-                )),
-                None => KeyIntent::Action(AppAction::ModelPicker(
-                    crate::tui::event::ModelPickerAction::InputChar(ch),
-                )),
+                Some(key) => dispatch(Action::AssignShortcut(key)),
+                None => dispatch(Action::InputChar(ch)),
             }
         }
-        KeyCode::Char(ch) => KeyIntent::Action(AppAction::ModelPicker(
-            crate::tui::event::ModelPickerAction::InputChar(ch),
-        )),
+        KeyCode::Char(ch) => dispatch(Action::InputChar(ch)),
         _ => KeyIntent::Noop,
     }
 }
 
 pub(super) fn map_session_picker_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         // q mirrors Esc — close the picker without selecting a session.
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Enter => KeyIntent::Action(AppAction::SessionPickerSubmit),
-        KeyCode::Delete => KeyIntent::Action(AppAction::SessionPickerDeleteSelected),
-        KeyCode::Up => KeyIntent::Action(AppAction::SessionPickerMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::SessionPickerMove(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::SessionPickerMove(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::SessionPickerMove(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::SessionPickerMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::SessionPickerMove(i16::MAX)),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
+        KeyCode::Enter => KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerSubmit)),
+        KeyCode::Delete => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerDeleteSelected))
+        }
+        KeyCode::Up => KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerMove(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerMove(1))),
+        KeyCode::PageUp => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerMove(-8)))
+        }
+        KeyCode::PageDown => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerMove(8)))
+        }
+        KeyCode::Home => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerMove(i16::MIN)))
+        }
+        KeyCode::End => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerMove(i16::MAX)))
+        }
         _ => KeyIntent::Noop,
     }
 }
 
 pub(super) fn map_plan_picker_key(key: KeyEvent) -> KeyIntent {
+    use crate::tui::event::PlanPickerAction as Action;
+    let dispatch = |action| KeyIntent::Action(AppAction::Picker(PickerAction::PlanPicker(action)));
+
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Enter => KeyIntent::Action(AppAction::PlanPicker(
-            crate::tui::event::PlanPickerAction::Submit,
-        )),
-        KeyCode::Backspace => KeyIntent::Action(AppAction::PlanPicker(
-            crate::tui::event::PlanPickerAction::InputBackspace,
-        )),
-        KeyCode::Delete => KeyIntent::Action(AppAction::PlanPicker(
-            crate::tui::event::PlanPickerAction::DeleteSelected,
-        )),
-        KeyCode::Up => KeyIntent::Action(AppAction::PlanPicker(
-            crate::tui::event::PlanPickerAction::Move(-1),
-        )),
-        KeyCode::Down => KeyIntent::Action(AppAction::PlanPicker(
-            crate::tui::event::PlanPickerAction::Move(1),
-        )),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::PlanPicker(
-            crate::tui::event::PlanPickerAction::Move(-8),
-        )),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::PlanPicker(
-            crate::tui::event::PlanPickerAction::Move(8),
-        )),
-        KeyCode::Home => KeyIntent::Action(AppAction::PlanPicker(
-            crate::tui::event::PlanPickerAction::Move(i16::MIN),
-        )),
-        KeyCode::End => KeyIntent::Action(AppAction::PlanPicker(
-            crate::tui::event::PlanPickerAction::Move(i16::MAX),
-        )),
-        KeyCode::Char(ch) => KeyIntent::Action(AppAction::PlanPicker(
-            crate::tui::event::PlanPickerAction::InputChar(ch),
-        )),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
+        KeyCode::Enter => dispatch(Action::Submit),
+        KeyCode::Backspace => dispatch(Action::InputBackspace),
+        KeyCode::Delete => dispatch(Action::DeleteSelected),
+        KeyCode::Up => dispatch(Action::Move(-1)),
+        KeyCode::Down => dispatch(Action::Move(1)),
+        KeyCode::PageUp => dispatch(Action::Move(-8)),
+        KeyCode::PageDown => dispatch(Action::Move(8)),
+        KeyCode::Home => dispatch(Action::Move(i16::MIN)),
+        KeyCode::End => dispatch(Action::Move(i16::MAX)),
+        KeyCode::Char(ch) => dispatch(Action::InputChar(ch)),
         _ => KeyIntent::Noop,
     }
 }
 
 pub(super) fn map_plan_open_choice_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         // q mirrors Esc — close the choice prompt without opening a plan.
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Enter => KeyIntent::Action(AppAction::PlanOpenChoiceSubmit),
-        KeyCode::Up => KeyIntent::Action(AppAction::PlanOpenChoiceMove(-1)),
-        KeyCode::Down | KeyCode::Tab => KeyIntent::Action(AppAction::PlanOpenChoiceMove(1)),
-        KeyCode::Home => KeyIntent::Action(AppAction::PlanOpenChoiceMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::PlanOpenChoiceMove(i16::MAX)),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
+        KeyCode::Enter => KeyIntent::Action(AppAction::Picker(PickerAction::PlanOpenChoiceSubmit)),
+        KeyCode::Up => KeyIntent::Action(AppAction::Picker(PickerAction::PlanOpenChoiceMove(-1))),
+        KeyCode::Down | KeyCode::Tab => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::PlanOpenChoiceMove(1)))
+        }
+        KeyCode::Home => KeyIntent::Action(AppAction::Picker(PickerAction::PlanOpenChoiceMove(
+            i16::MIN,
+        ))),
+        KeyCode::End => KeyIntent::Action(AppAction::Picker(PickerAction::PlanOpenChoiceMove(
+            i16::MAX,
+        ))),
         _ => KeyIntent::Noop,
     }
 }
@@ -921,13 +856,19 @@ pub(super) fn map_plan_open_choice_key(key: KeyEvent) -> KeyIntent {
 pub(super) fn map_start_plan_choice_key(key: KeyEvent) -> KeyIntent {
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
-            KeyIntent::Action(AppAction::CloseModal)
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
         }
-        KeyCode::Enter => KeyIntent::Action(AppAction::StartPlanChoiceSubmit),
-        KeyCode::Up => KeyIntent::Action(AppAction::StartPlanChoiceMove(-1)),
-        KeyCode::Down | KeyCode::Tab => KeyIntent::Action(AppAction::StartPlanChoiceMove(1)),
-        KeyCode::Home => KeyIntent::Action(AppAction::StartPlanChoiceMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::StartPlanChoiceMove(i16::MAX)),
+        KeyCode::Enter => KeyIntent::Action(AppAction::Picker(PickerAction::StartPlanChoiceSubmit)),
+        KeyCode::Up => KeyIntent::Action(AppAction::Picker(PickerAction::StartPlanChoiceMove(-1))),
+        KeyCode::Down | KeyCode::Tab => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::StartPlanChoiceMove(1)))
+        }
+        KeyCode::Home => KeyIntent::Action(AppAction::Picker(PickerAction::StartPlanChoiceMove(
+            i16::MIN,
+        ))),
+        KeyCode::End => KeyIntent::Action(AppAction::Picker(PickerAction::StartPlanChoiceMove(
+            i16::MAX,
+        ))),
         _ => KeyIntent::Noop,
     }
 }
@@ -935,13 +876,19 @@ pub(super) fn map_start_plan_choice_key(key: KeyEvent) -> KeyIntent {
 pub(super) fn map_budget_warning_key(key: KeyEvent) -> KeyIntent {
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
-            KeyIntent::Action(AppAction::CloseModal)
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
         }
-        KeyCode::Enter => KeyIntent::Action(AppAction::BudgetWarningSubmit),
-        KeyCode::Up => KeyIntent::Action(AppAction::BudgetWarningMove(-1)),
-        KeyCode::Down | KeyCode::Tab => KeyIntent::Action(AppAction::BudgetWarningMove(1)),
-        KeyCode::Home => KeyIntent::Action(AppAction::BudgetWarningMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::BudgetWarningMove(i16::MAX)),
+        KeyCode::Enter => KeyIntent::Action(AppAction::Picker(PickerAction::BudgetWarningSubmit)),
+        KeyCode::Up => KeyIntent::Action(AppAction::Picker(PickerAction::BudgetWarningMove(-1))),
+        KeyCode::Down | KeyCode::Tab => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::BudgetWarningMove(1)))
+        }
+        KeyCode::Home => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::BudgetWarningMove(i16::MIN)))
+        }
+        KeyCode::End => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::BudgetWarningMove(i16::MAX)))
+        }
         _ => KeyIntent::Noop,
     }
 }
@@ -949,12 +896,14 @@ pub(super) fn map_budget_warning_key(key: KeyEvent) -> KeyIntent {
 pub(super) fn map_plan_delete_confirm_key(key: KeyEvent) -> KeyIntent {
     match key.code {
         KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
-            KeyIntent::Action(AppAction::CloseModal)
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
         }
         // q mirrors Esc — close the confirm prompt without deleting the plan.
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
         KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
-            KeyIntent::Action(AppAction::PlanDeleteConfirmSubmit)
+            KeyIntent::Action(AppAction::Picker(PickerAction::PlanDeleteConfirmSubmit))
         }
         _ => KeyIntent::Noop,
     }
@@ -963,12 +912,14 @@ pub(super) fn map_plan_delete_confirm_key(key: KeyEvent) -> KeyIntent {
 pub(super) fn map_session_delete_confirm_key(key: KeyEvent) -> KeyIntent {
     match key.code {
         KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
-            KeyIntent::Action(AppAction::CloseModal)
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
         }
         // q mirrors Esc — close the confirm prompt without deleting the session.
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
         KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
-            KeyIntent::Action(AppAction::SessionDeleteConfirmSubmit)
+            KeyIntent::Action(AppAction::Picker(PickerAction::SessionDeleteConfirmSubmit))
         }
         _ => KeyIntent::Noop,
     }
@@ -977,12 +928,14 @@ pub(super) fn map_session_delete_confirm_key(key: KeyEvent) -> KeyIntent {
 pub(super) fn map_plan_discard_confirm_key(key: KeyEvent) -> KeyIntent {
     match key.code {
         KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
-            KeyIntent::Action(AppAction::CloseModal)
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
         }
         // q mirrors Esc — close the confirm prompt without discarding the plan.
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
         KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
-            KeyIntent::Action(AppAction::PlanDiscardConfirmSubmit)
+            KeyIntent::Action(AppAction::Effect(EffectAction::PlanDiscardConfirmSubmit))
         }
         _ => KeyIntent::Noop,
     }
@@ -990,16 +943,18 @@ pub(super) fn map_plan_discard_confirm_key(key: KeyEvent) -> KeyIntent {
 
 pub(super) fn map_task_list_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         // q mirrors Esc — close the task list without taking action.
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Up => KeyIntent::Action(AppAction::TaskListMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::TaskListMove(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::ScrollModal(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::ScrollModal(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::TaskListMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::TaskListMove(i16::MAX)),
-        KeyCode::Delete => KeyIntent::Action(AppAction::TaskListDeleteSelected),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
+        KeyCode::Up => KeyIntent::Action(AppAction::Modal(ModalAction::TaskListMove(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Modal(ModalAction::TaskListMove(1))),
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
+        KeyCode::Home => KeyIntent::Action(AppAction::Modal(ModalAction::TaskListMove(i16::MIN))),
+        KeyCode::End => KeyIntent::Action(AppAction::Modal(ModalAction::TaskListMove(i16::MAX))),
+        KeyCode::Delete => KeyIntent::Action(AppAction::Modal(ModalAction::TaskListDeleteSelected)),
         _ => KeyIntent::Noop,
     }
 }
@@ -1008,15 +963,17 @@ pub(super) fn map_task_list_key(key: KeyEvent) -> KeyIntent {
 /// shared close keys — no per-row action.
 pub(super) fn map_peer_list_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         // q mirrors Esc — the /peers view is read-only.
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Up => KeyIntent::Action(AppAction::PeerListMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::PeerListMove(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::PeerListMove(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::PeerListMove(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::PeerListMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::PeerListMove(i16::MAX)),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
+        KeyCode::Up => KeyIntent::Action(AppAction::Modal(ModalAction::PeerListMove(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Modal(ModalAction::PeerListMove(1))),
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Modal(ModalAction::PeerListMove(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Modal(ModalAction::PeerListMove(8))),
+        KeyCode::Home => KeyIntent::Action(AppAction::Modal(ModalAction::PeerListMove(i16::MIN))),
+        KeyCode::End => KeyIntent::Action(AppAction::Modal(ModalAction::PeerListMove(i16::MAX))),
         _ => KeyIntent::Noop,
     }
 }
@@ -1025,14 +982,18 @@ pub(super) fn map_peer_list_key(key: KeyEvent) -> KeyIntent {
 /// shared close keys — Enter also closes since there is no per-row action.
 pub(super) fn map_doctor_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Esc | KeyCode::Enter => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Up => KeyIntent::Action(AppAction::DoctorMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::DoctorMove(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::DoctorMove(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::DoctorMove(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::DoctorMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::DoctorMove(i16::MAX)),
+        KeyCode::Esc | KeyCode::Enter => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
+        KeyCode::Up => KeyIntent::Action(AppAction::Modal(ModalAction::DoctorMove(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Modal(ModalAction::DoctorMove(1))),
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Modal(ModalAction::DoctorMove(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Modal(ModalAction::DoctorMove(8))),
+        KeyCode::Home => KeyIntent::Action(AppAction::Modal(ModalAction::DoctorMove(i16::MIN))),
+        KeyCode::End => KeyIntent::Action(AppAction::Modal(ModalAction::DoctorMove(i16::MAX))),
         _ => KeyIntent::Noop,
     }
 }
@@ -1041,14 +1002,18 @@ pub(super) fn map_doctor_key(key: KeyEvent) -> KeyIntent {
 /// Esc/Enter/q close; Up/Down move the selection.
 pub(super) fn map_refresh_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Esc | KeyCode::Enter => KeyIntent::Action(AppAction::RefreshClose),
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::RefreshClose),
-        KeyCode::Up => KeyIntent::Action(AppAction::RefreshMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::RefreshMove(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::RefreshMove(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::RefreshMove(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::RefreshMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::RefreshMove(i16::MAX)),
+        KeyCode::Esc | KeyCode::Enter => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::RefreshClose))
+        }
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::RefreshClose))
+        }
+        KeyCode::Up => KeyIntent::Action(AppAction::Modal(ModalAction::RefreshMove(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Modal(ModalAction::RefreshMove(1))),
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Modal(ModalAction::RefreshMove(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Modal(ModalAction::RefreshMove(8))),
+        KeyCode::Home => KeyIntent::Action(AppAction::Modal(ModalAction::RefreshMove(i16::MIN))),
+        KeyCode::End => KeyIntent::Action(AppAction::Modal(ModalAction::RefreshMove(i16::MAX))),
         _ => KeyIntent::Noop,
     }
 }
@@ -1058,14 +1023,18 @@ pub(super) fn map_refresh_key(key: KeyEvent) -> KeyIntent {
 pub(super) fn map_episodes_key(key: KeyEvent) -> KeyIntent {
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
-            KeyIntent::Action(AppAction::CloseModal)
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
         }
-        KeyCode::Up | KeyCode::Char('k') => KeyIntent::Action(AppAction::EpisodesMove(-1)),
-        KeyCode::Down | KeyCode::Char('j') => KeyIntent::Action(AppAction::EpisodesMove(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::ScrollModal(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::ScrollModal(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::EpisodesMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::EpisodesMove(i16::MAX)),
+        KeyCode::Up | KeyCode::Char('k') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::EpisodesMove(-1)))
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::EpisodesMove(1)))
+        }
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
+        KeyCode::Home => KeyIntent::Action(AppAction::Modal(ModalAction::EpisodesMove(i16::MIN))),
+        KeyCode::End => KeyIntent::Action(AppAction::Modal(ModalAction::EpisodesMove(i16::MAX))),
         _ => KeyIntent::Noop,
     }
 }
@@ -1073,25 +1042,29 @@ pub(super) fn map_episodes_key(key: KeyEvent) -> KeyIntent {
 /// The `/usage` dashboard keymap: tab switching plus generic scroll/close.
 pub(super) fn map_usage_dashboard_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         // q mirrors Esc — the dashboard is read-only.
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
         KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => {
-            KeyIntent::Action(AppAction::UsageDashboardCycleTab(1))
+            KeyIntent::Action(AppAction::Modal(ModalAction::UsageDashboardCycleTab(1)))
         }
         KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => {
-            KeyIntent::Action(AppAction::UsageDashboardCycleTab(-1))
+            KeyIntent::Action(AppAction::Modal(ModalAction::UsageDashboardCycleTab(-1)))
         }
         KeyCode::Char(digit @ '1'..='6') => {
             let index = digit as usize - '1' as usize;
-            KeyIntent::Action(AppAction::UsageDashboardSelectTab(UsageTab::ALL[index]))
+            KeyIntent::Action(AppAction::Modal(ModalAction::UsageDashboardSelectTab(
+                UsageTab::ALL[index],
+            )))
         }
-        KeyCode::Up => KeyIntent::Action(AppAction::ScrollModal(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::ScrollModal(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::ScrollModal(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::ScrollModal(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::ScrollModal(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::ScrollModal(i16::MAX)),
+        KeyCode::Up => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(1))),
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
+        KeyCode::Home => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MIN))),
+        KeyCode::End => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MAX))),
         _ => KeyIntent::Noop,
     }
 }
@@ -1105,48 +1078,54 @@ pub(super) fn map_subtask_list_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     };
 
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         // q mirrors Esc — close the subtask list without taking action.
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Tab | KeyCode::BackTab => KeyIntent::Action(AppAction::SubtaskListTogglePane),
-        KeyCode::Enter | KeyCode::Right if pane == SubtaskListPane::List => {
-            KeyIntent::Action(AppAction::SubtaskListSetPane(SubtaskListPane::Detail))
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
         }
-        KeyCode::Left if pane == SubtaskListPane::Detail => {
-            KeyIntent::Action(AppAction::SubtaskListSetPane(SubtaskListPane::List))
+        KeyCode::Tab | KeyCode::BackTab => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::SubtaskListTogglePane))
         }
+        KeyCode::Enter | KeyCode::Right if pane == SubtaskListPane::List => KeyIntent::Action(
+            AppAction::Modal(ModalAction::SubtaskListSetPane(SubtaskListPane::Detail)),
+        ),
+        KeyCode::Left if pane == SubtaskListPane::Detail => KeyIntent::Action(AppAction::Modal(
+            ModalAction::SubtaskListSetPane(SubtaskListPane::List),
+        )),
         KeyCode::Up if pane == SubtaskListPane::Detail => {
-            KeyIntent::Action(AppAction::ScrollModal(-1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-1)))
         }
         KeyCode::Down if pane == SubtaskListPane::Detail => {
-            KeyIntent::Action(AppAction::ScrollModal(1))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(1)))
         }
         KeyCode::PageUp if pane == SubtaskListPane::Detail => {
-            KeyIntent::Action(AppAction::ScrollModal(-8))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8)))
         }
         KeyCode::PageDown if pane == SubtaskListPane::Detail => {
-            KeyIntent::Action(AppAction::ScrollModal(8))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8)))
         }
         KeyCode::Home if pane == SubtaskListPane::Detail => {
-            KeyIntent::Action(AppAction::ScrollModal(i16::MIN))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MIN)))
         }
         KeyCode::End if pane == SubtaskListPane::Detail => {
-            KeyIntent::Action(AppAction::ScrollModal(i16::MAX))
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MAX)))
         }
         // `m` overrides the selected agent's model/effort for future runs.
         KeyCode::Char('m') | KeyCode::Char('M') if pane == SubtaskListPane::List => {
-            KeyIntent::Action(AppAction::SubtaskOverrideModel)
+            KeyIntent::Action(AppAction::Effect(EffectAction::SubtaskOverrideModel))
         }
         // `d` clears that override — back to the default (inherited) model.
         KeyCode::Char('d') | KeyCode::Char('D') if pane == SubtaskListPane::List => {
-            KeyIntent::Action(AppAction::SubtaskClearModelOverride)
+            KeyIntent::Action(AppAction::Modal(ModalAction::SubtaskClearModelOverride))
         }
-        KeyCode::Up => KeyIntent::Action(AppAction::SubtaskListMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::SubtaskListMove(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::SubtaskListMove(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::SubtaskListMove(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::SubtaskListMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::SubtaskListMove(i16::MAX)),
+        KeyCode::Up => KeyIntent::Action(AppAction::Modal(ModalAction::SubtaskListMove(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Modal(ModalAction::SubtaskListMove(1))),
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Modal(ModalAction::SubtaskListMove(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Modal(ModalAction::SubtaskListMove(8))),
+        KeyCode::Home => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::SubtaskListMove(i16::MIN)))
+        }
+        KeyCode::End => KeyIntent::Action(AppAction::Modal(ModalAction::SubtaskListMove(i16::MAX))),
         _ => KeyIntent::Noop,
     }
 }
@@ -1154,50 +1133,78 @@ pub(super) fn map_subtask_list_key(key: KeyEvent, app: &AppState) -> KeyIntent {
 pub(super) fn map_context_modal_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     // Wire and Turns are read-only views: p/d/s/r context controls stay
     // ledger-only, everything else routes identically.
-    if !app.context_state.view_mode.is_ledger() {
+    if !app.context_state().view_mode.is_ledger() {
         return match key.code {
-            KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
+            KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
             // q mirrors Esc — close the context inspector without toggling
             // any node in the tree.
-            KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
-            KeyCode::Tab | KeyCode::BackTab => KeyIntent::Action(AppAction::ContextToggleView),
-            KeyCode::Enter => KeyIntent::Action(AppAction::ContextToggleSelected),
-            KeyCode::Right => KeyIntent::Action(AppAction::ContextExpandSelected),
-            KeyCode::Left => KeyIntent::Action(AppAction::ContextCollapseSelected),
-            KeyCode::Up => KeyIntent::Action(AppAction::ContextMove(-1)),
-            KeyCode::Down => KeyIntent::Action(AppAction::ContextMove(1)),
-            KeyCode::PageUp => KeyIntent::Action(AppAction::ScrollModal(-8)),
-            KeyCode::PageDown => KeyIntent::Action(AppAction::ScrollModal(8)),
-            KeyCode::Home => KeyIntent::Action(AppAction::ContextMove(i16::MIN)),
-            KeyCode::End => KeyIntent::Action(AppAction::ContextMove(i16::MAX)),
+            KeyCode::Char('q') | KeyCode::Char('Q') => {
+                KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+            }
+            KeyCode::Tab | KeyCode::BackTab => {
+                KeyIntent::Action(AppAction::Context(ContextAction::ContextToggleView))
+            }
+            KeyCode::Enter => {
+                KeyIntent::Action(AppAction::Context(ContextAction::ContextToggleSelected))
+            }
+            KeyCode::Right => {
+                KeyIntent::Action(AppAction::Context(ContextAction::ContextExpandSelected))
+            }
+            KeyCode::Left => {
+                KeyIntent::Action(AppAction::Context(ContextAction::ContextCollapseSelected))
+            }
+            KeyCode::Up => KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(-1))),
+            KeyCode::Down => KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(1))),
+            KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8))),
+            KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
+            KeyCode::Home => {
+                KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(i16::MIN)))
+            }
+            KeyCode::End => {
+                KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(i16::MAX)))
+            }
             _ => KeyIntent::Noop,
         };
     }
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         // q mirrors Esc — close the context inspector without toggling
         // any node in the tree.
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Char('p') | KeyCode::Char('P') => KeyIntent::Action(AppAction::ContextPinSelected),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
+        KeyCode::Char('p') | KeyCode::Char('P') => {
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextPinSelected))
+        }
         KeyCode::Char('d') | KeyCode::Char('D') => {
-            KeyIntent::Action(AppAction::ContextDropSelected)
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextDropSelected))
         }
         KeyCode::Char('s') | KeyCode::Char('S') => {
-            KeyIntent::Action(AppAction::ContextStubSelected)
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextStubSelected))
         }
         KeyCode::Char('r') | KeyCode::Char('R') => {
-            KeyIntent::Action(AppAction::ContextRestoreSelected)
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextRestoreSelected))
         }
-        KeyCode::Tab | KeyCode::BackTab => KeyIntent::Action(AppAction::ContextToggleView),
-        KeyCode::Enter => KeyIntent::Action(AppAction::ContextToggleSelected),
-        KeyCode::Right => KeyIntent::Action(AppAction::ContextExpandSelected),
-        KeyCode::Left => KeyIntent::Action(AppAction::ContextCollapseSelected),
-        KeyCode::Up => KeyIntent::Action(AppAction::ContextMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::ContextMove(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::ScrollModal(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::ScrollModal(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::ContextMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::ContextMove(i16::MAX)),
+        KeyCode::Tab | KeyCode::BackTab => {
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextToggleView))
+        }
+        KeyCode::Enter => {
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextToggleSelected))
+        }
+        KeyCode::Right => {
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextExpandSelected))
+        }
+        KeyCode::Left => {
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextCollapseSelected))
+        }
+        KeyCode::Up => KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(1))),
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
+        KeyCode::Home => {
+            KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(i16::MIN)))
+        }
+        KeyCode::End => KeyIntent::Action(AppAction::Context(ContextAction::ContextMove(i16::MAX))),
         _ => KeyIntent::Noop,
     }
 }
@@ -1205,10 +1212,12 @@ pub(super) fn map_context_modal_key(key: KeyEvent, app: &AppState) -> KeyIntent 
 pub(super) fn map_sandbox_modal_key(key: KeyEvent) -> KeyIntent {
     match key.code {
         KeyCode::End if key.modifiers == KeyModifiers::CONTROL => {
-            KeyIntent::Action(AppAction::ScrollBottom)
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollBottom))
         }
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
         KeyCode::Up => modal_action(SandboxAction::Move(-1)),
         KeyCode::Down => modal_action(SandboxAction::Move(1)),
         KeyCode::PageUp => modal_action(SandboxAction::Move(-8)),
@@ -1222,8 +1231,10 @@ pub(super) fn map_sandbox_modal_key(key: KeyEvent) -> KeyIntent {
 
 pub(super) fn map_mcp_servers_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
         KeyCode::Char(' ') => modal_action(McpServersAction::Toggle),
         KeyCode::Char('r') | KeyCode::Char('R') => modal_action(McpServersAction::Reload),
         KeyCode::Char('a') | KeyCode::Char('A') => modal_action(McpServersAction::Authorize),
@@ -1231,8 +1242,8 @@ pub(super) fn map_mcp_servers_key(key: KeyEvent) -> KeyIntent {
         KeyCode::Down => modal_action(McpServersAction::Move(1)),
         KeyCode::Home => modal_action(McpServersAction::Move(i16::MIN)),
         KeyCode::End => modal_action(McpServersAction::Move(i16::MAX)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::ScrollModal(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::ScrollModal(8)),
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
         _ => KeyIntent::Noop,
     }
 }
@@ -1258,9 +1269,11 @@ pub(super) fn map_theme_picker_key(key: KeyEvent) -> KeyIntent {
 /// is no separate "apply" step. Esc/q close.
 pub(super) fn map_mode_picker_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         // q mirrors Esc — close the picker without changing any axis.
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
         KeyCode::Up => modal_action(ModePickerAction::Move(-1)),
         KeyCode::Down => modal_action(ModePickerAction::Move(1)),
         KeyCode::PageUp => modal_action(ModePickerAction::Move(-8)),
@@ -1270,7 +1283,7 @@ pub(super) fn map_mode_picker_key(key: KeyEvent) -> KeyIntent {
         // Left cycles backward and Right advances the focused value.
         KeyCode::Left => modal_action(ModePickerAction::Cycle(-1)),
         KeyCode::Right => modal_action(ModePickerAction::Cycle(1)),
-        KeyCode::Enter => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Enter => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         _ => KeyIntent::Noop,
     }
 }
@@ -1278,19 +1291,21 @@ pub(super) fn map_mode_picker_key(key: KeyEvent) -> KeyIntent {
 pub(super) fn map_settings_key(key: KeyEvent) -> KeyIntent {
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
-            KeyIntent::Action(AppAction::CloseModal)
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
         }
-        KeyCode::Up => KeyIntent::Action(AppAction::SettingsMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::SettingsMove(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::SettingsMove(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::SettingsMove(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::SettingsMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::SettingsMove(i16::MAX)),
+        KeyCode::Up => KeyIntent::Action(AppAction::Modal(ModalAction::SettingsMove(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Modal(ModalAction::SettingsMove(1))),
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Modal(ModalAction::SettingsMove(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Modal(ModalAction::SettingsMove(8))),
+        KeyCode::Home => KeyIntent::Action(AppAction::Modal(ModalAction::SettingsMove(i16::MIN))),
+        KeyCode::End => KeyIntent::Action(AppAction::Modal(ModalAction::SettingsMove(i16::MAX))),
         // Left/Right cycle a Choice; Space and Enter activate the row (cycle a
         // Choice forward, or open the picker for a Model/Theme Action).
-        KeyCode::Left => KeyIntent::Action(AppAction::SettingsCycle(-1)),
-        KeyCode::Right => KeyIntent::Action(AppAction::SettingsCycle(1)),
-        KeyCode::Char(' ') | KeyCode::Enter => KeyIntent::Action(AppAction::SettingsActivate),
+        KeyCode::Left => KeyIntent::Action(AppAction::Effect(EffectAction::SettingsCycle(-1))),
+        KeyCode::Right => KeyIntent::Action(AppAction::Effect(EffectAction::SettingsCycle(1))),
+        KeyCode::Char(' ') | KeyCode::Enter => {
+            KeyIntent::Action(AppAction::Effect(EffectAction::SettingsActivate))
+        }
         _ => KeyIntent::Noop,
     }
 }
@@ -1300,19 +1315,19 @@ pub(super) fn map_onboarding_key(
     step: crate::onboarding::FirstRunStep,
 ) -> KeyIntent {
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Up => KeyIntent::Action(AppAction::OnboardingMove(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::OnboardingMove(1)),
-        KeyCode::Home => KeyIntent::Action(AppAction::OnboardingMove(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::OnboardingMove(i16::MAX)),
-        KeyCode::Enter => KeyIntent::Action(AppAction::OnboardingSubmit),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
+        KeyCode::Up => KeyIntent::Action(AppAction::Modal(ModalAction::OnboardingMove(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Modal(ModalAction::OnboardingMove(1))),
+        KeyCode::Home => KeyIntent::Action(AppAction::Modal(ModalAction::OnboardingMove(i16::MIN))),
+        KeyCode::End => KeyIntent::Action(AppAction::Modal(ModalAction::OnboardingMove(i16::MAX))),
+        KeyCode::Enter => KeyIntent::Action(AppAction::Modal(ModalAction::OnboardingSubmit)),
         KeyCode::Char('s' | 'S')
             if step == crate::onboarding::FirstRunStep::CredentialStorage
                 && !key
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
         {
-            KeyIntent::Action(AppAction::OnboardingSkip)
+            KeyIntent::Action(AppAction::Effect(EffectAction::OnboardingSkip))
         }
         _ => KeyIntent::Noop,
     }
@@ -1320,8 +1335,10 @@ pub(super) fn map_onboarding_key(
 
 pub(super) fn map_busy_command_key(key: KeyEvent) -> KeyIntent {
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
         KeyCode::Enter => modal_action(BusyCommandModalAction::Submit),
         KeyCode::Up => modal_action(BusyCommandModalAction::Move(-1)),
         KeyCode::Down => modal_action(BusyCommandModalAction::Move(1)),
@@ -1337,13 +1354,15 @@ pub(super) fn map_busy_command_key(key: KeyEvent) -> KeyIntent {
 pub(super) fn map_rewind_picker_key(key: KeyEvent) -> KeyIntent {
     use crate::recovery::rewind::RewindMode;
     let action = match key.code {
-        KeyCode::Up => AppAction::RewindMove(-1),
-        KeyCode::Down => AppAction::RewindMove(1),
-        KeyCode::Esc => AppAction::CloseModal,
-        KeyCode::Enter => AppAction::RewindSubmit(RewindMode::Both),
-        KeyCode::Char('c') if key.modifiers.is_empty() => AppAction::RewindSubmit(RewindMode::Code),
+        KeyCode::Up => AppAction::Effect(EffectAction::RewindMove(-1)),
+        KeyCode::Down => AppAction::Effect(EffectAction::RewindMove(1)),
+        KeyCode::Esc => AppAction::Modal(ModalAction::CloseModal),
+        KeyCode::Enter => AppAction::Effect(EffectAction::RewindSubmit(RewindMode::Both)),
+        KeyCode::Char('c') if key.modifiers.is_empty() => {
+            AppAction::Effect(EffectAction::RewindSubmit(RewindMode::Code))
+        }
         KeyCode::Char('v') if key.modifiers.is_empty() => {
-            AppAction::RewindSubmit(RewindMode::Conversation)
+            AppAction::Effect(EffectAction::RewindSubmit(RewindMode::Conversation))
         }
         _ => return KeyIntent::Noop,
     };
@@ -1356,23 +1375,27 @@ pub(super) fn map_rewind_picker_key(key: KeyEvent) -> KeyIntent {
 pub(super) fn map_plan_finding_detail_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
-            KeyIntent::Action(AppAction::CloseModal)
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
         }
-        KeyCode::Left | KeyCode::Char('[') => KeyIntent::Action(AppAction::CyclePlanFinding(-1)),
-        KeyCode::Right | KeyCode::Char(']') => KeyIntent::Action(AppAction::CyclePlanFinding(1)),
+        KeyCode::Left | KeyCode::Char('[') => KeyIntent::Action(AppAction::Transcript(
+            TranscriptAction::CyclePlanFinding(-1),
+        )),
+        KeyCode::Right | KeyCode::Char(']') => {
+            KeyIntent::Action(AppAction::Transcript(TranscriptAction::CyclePlanFinding(1)))
+        }
         KeyCode::Enter => {
             if focused_finding_has_resolvable_evidence(app) {
-                KeyIntent::Action(AppAction::OpenFindingEvidence)
+                KeyIntent::Action(AppAction::Transcript(TranscriptAction::OpenFindingEvidence))
             } else {
-                KeyIntent::Action(AppAction::CloseModal)
+                KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
             }
         }
-        KeyCode::Up => KeyIntent::Action(AppAction::ScrollModal(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::ScrollModal(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::ScrollModal(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::ScrollModal(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::ScrollModal(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::ScrollModal(i16::MAX)),
+        KeyCode::Up => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(1))),
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
+        KeyCode::Home => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MIN))),
+        KeyCode::End => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MAX))),
         _ => KeyIntent::Noop,
     }
 }
@@ -1407,28 +1430,34 @@ pub(super) fn map_generic_modal_key(key: KeyEvent, app: &AppState) -> KeyIntent 
         && let Some(ModalKind::Detail(crate::tui::event::DetailModal::ToolDetail { tool_id })) =
             app.modal.clone()
     {
-        return KeyIntent::Action(AppAction::OpenDiffPreview(tool_id));
+        return KeyIntent::Action(AppAction::Transcript(TranscriptAction::OpenDiffPreview(
+            tool_id,
+        )));
     }
     match key.code {
-        KeyCode::Esc => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Enter => KeyIntent::Action(AppAction::CloseModal),
+        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
+        KeyCode::Enter => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         // q mirrors Esc — close the modal (Help, ToolDetail, BlockDetail,
         // DiffPreview, Confirm). Modals that handle `q` themselves
         // (PermissionPrompt, QuestionPrompt, text-input pickers) intercept
         // the key before this fallthrough fires.
-        KeyCode::Char('q') | KeyCode::Char('Q') => KeyIntent::Action(AppAction::CloseModal),
-        KeyCode::Up => KeyIntent::Action(AppAction::ScrollModal(-1)),
-        KeyCode::Down => KeyIntent::Action(AppAction::ScrollModal(1)),
-        KeyCode::PageUp => KeyIntent::Action(AppAction::ScrollModal(-8)),
-        KeyCode::PageDown => KeyIntent::Action(AppAction::ScrollModal(8)),
-        KeyCode::Home => KeyIntent::Action(AppAction::ScrollModal(i16::MIN)),
-        KeyCode::End => KeyIntent::Action(AppAction::ScrollModal(i16::MAX)),
+        KeyCode::Char('q') | KeyCode::Char('Q') => {
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
+        }
+        KeyCode::Up => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-1))),
+        KeyCode::Down => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(1))),
+        KeyCode::PageUp => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(-8))),
+        KeyCode::PageDown => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(8))),
+        KeyCode::Home => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MIN))),
+        KeyCode::End => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MAX))),
         _ => KeyIntent::Noop,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::tui::event::ModalAction;
+
     use super::*;
     use crate::tui::memory_manager::{MemoryAddWizardState, MemoryWizardField, MemoryWizardStep};
 
@@ -1454,9 +1483,9 @@ mod tests {
                 KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
                 &body_app
             ),
-            KeyIntent::Action(AppAction::MemoryAddWizard(
+            KeyIntent::Action(AppAction::Modal(ModalAction::MemoryAddWizard(
                 crate::tui::event::MemoryAddWizardAction::InputChar('q')
-            ))
+            )))
         ));
 
         let details_app = wizard_app(MemoryWizardStep::Details, MemoryWizardField::Description);
@@ -1465,9 +1494,9 @@ mod tests {
                 KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
                 &details_app
             ),
-            KeyIntent::Action(AppAction::MemoryAddWizard(
+            KeyIntent::Action(AppAction::Modal(ModalAction::MemoryAddWizard(
                 crate::tui::event::MemoryAddWizardAction::InputChar('q')
-            ))
+            )))
         ));
     }
 
@@ -1476,7 +1505,7 @@ mod tests {
         let app = wizard_app(MemoryWizardStep::Details, MemoryWizardField::Tier);
         assert!(matches!(
             map_memory_add_wizard_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE), &app),
-            KeyIntent::Action(AppAction::CloseModal)
+            KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
         ));
     }
 
@@ -1485,7 +1514,7 @@ mod tests {
         for code in [KeyCode::Char('e'), KeyCode::Enter] {
             assert!(matches!(
                 map_memory_manager_key(KeyEvent::new(code, KeyModifiers::NONE)),
-                KeyIntent::Action(AppAction::MemoryManagerEdit)
+                KeyIntent::Action(AppAction::Modal(ModalAction::MemoryManagerEdit))
             ));
         }
     }

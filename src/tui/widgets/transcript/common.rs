@@ -54,7 +54,7 @@ pub(super) fn fill(text: &str, width: usize) -> String {
 /// ways to get one instead of generic controls.
 pub(super) fn empty_state(app: &AppState) -> Vec<Line<'static>> {
     match app.view {
-        View::Agent if !app.has_authorized_provider => no_provider_welcome(),
+        View::Agent if !app.choices.has_authorized_provider => no_provider_welcome(),
         View::Agent => agent_welcome(),
         View::Plan => plan_welcome(),
     }

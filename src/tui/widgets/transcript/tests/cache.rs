@@ -177,7 +177,7 @@ fn group_expansion_and_inline_selection_are_item_precise() {
     app.transcript.push(assistant("done"));
     fill(&app, 80);
 
-    app.expanded_execution_groups.insert(1);
+    app.stream.expanded_execution_groups.insert(1);
     assert_eq!(fill(&app, 80), 1, "expansion re-renders only that group");
 
     app.selection.group_tool = Some(InlineToolSelection {

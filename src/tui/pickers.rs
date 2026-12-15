@@ -133,6 +133,24 @@ impl ModelOption {
             };
         }
 
+        Self::from_live_model(
+            catalog,
+            provider_id,
+            provider_label,
+            session_store,
+            metadata,
+            model,
+        )
+    }
+    fn from_live_model(
+        catalog: Option<&ModelCatalog>,
+        provider_id: &str,
+        provider_label: &str,
+        session_store: &SessionStore,
+        metadata: &ProviderMetadata,
+        model: String,
+    ) -> Self {
+        let provider_session = session_store.session(provider_id);
         let shortcut_bindings = session_store.model_shortcuts_for_selection(
             &provider_id
                 .parse()

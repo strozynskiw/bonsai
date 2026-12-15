@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::event::ScrollAction;
 use crate::tui::widgets::transcript::diff_card::diff_line;
 use crate::tui::widgets::transcript::tool_card::arg_summary_lines;
 
@@ -683,7 +684,7 @@ fn short_transcript_starts_at_welcome_heading_and_can_scroll_down() {
         .collect();
     assert!(text.contains("Welcome to bonsai"), "{text}");
 
-    app.reduce(AppAction::ScrollCurrent(i16::MAX));
+    app.reduce(AppAction::Scroll(ScrollAction::ScrollCurrent(i16::MAX)));
     clamp_transcript_scroll(&mut app, area);
     assert_eq!(app.current_scroll(), max_scroll);
     assert_eq!(jump_to_bottom_pill(&app, area), None);
@@ -692,7 +693,7 @@ fn short_transcript_starts_at_welcome_heading_and_can_scroll_down() {
 #[test]
 fn no_provider_welcome_focuses_on_getting_a_provider() {
     let mut app = AppState::new("opencode", "test-model".to_string(), ".".to_string(), None);
-    app.has_authorized_provider = false;
+    app.choices.has_authorized_provider = false;
     let text = welcome_text_for(&app);
 
     assert!(
@@ -713,7 +714,7 @@ fn no_provider_welcome_focuses_on_getting_a_provider() {
 
     // Once a provider is authorized the regular welcome returns, which keeps
     // the local-model hints so adding a second provider stays discoverable.
-    app.has_authorized_provider = true;
+    app.choices.has_authorized_provider = true;
     let text = welcome_text_for(&app);
     assert!(text.iter().any(|line| line.contains("token-efficient")));
     assert!(

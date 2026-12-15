@@ -1,52 +1,52 @@
-use crate::tui::event::{AppAction, Focus, ModalKind};
+use crate::tui::event::Focus;
+use crate::tui::event::ScrollAction;
 
 use super::super::{AppState, move_index};
-use super::ActionResult;
 
-pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
+pub(super) fn handle(app: &mut AppState, action: ScrollAction) {
     match action {
-        AppAction::ComposerPage(delta) => {
+        ScrollAction::ComposerPage(delta) => {
             if app.focus == Focus::Input {
                 app.scroll.composer_follow = false;
                 app.scroll.pending_composer_page = Some(delta);
             }
         }
-        AppAction::SetComposerScroll(scroll) => {
+        ScrollAction::SetComposerScroll(scroll) => {
             if app.focus == Focus::Input {
                 app.scroll.composer_scroll = scroll;
                 app.scroll.composer_follow = false;
             }
         }
-        AppAction::ExtendComposerByPage(delta) => {
+        ScrollAction::ExtendComposerByPage(delta) => {
             if app.focus == Focus::Input {
                 app.scroll.composer_follow = false;
                 app.scroll.pending_composer_page = Some(delta);
                 app.scroll.pending_composer_extend = Some(delta);
             }
         }
-        AppAction::ScrollCurrent(delta) => {
+        ScrollAction::ScrollCurrent(delta) => {
             app.scroll.transcript_autoscroll = false;
             app.scroll.transcript_scroll =
                 clamped_scroll_usize(app.scroll.transcript_scroll, delta);
         }
-        AppAction::SetCurrentScroll(scroll) => {
+        ScrollAction::SetCurrentScroll(scroll) => {
             app.scroll.transcript_scroll = scroll;
             app.scroll.transcript_autoscroll = false;
         }
-        AppAction::ScrollTop => {
+        ScrollAction::ScrollTop => {
             app.scroll.transcript_scroll = 0;
             app.scroll.transcript_autoscroll = false;
         }
-        AppAction::ScrollBottom => {
+        ScrollAction::ScrollBottom => {
             app.scroll.transcript_autoscroll = true;
         }
-        AppAction::ScrollSidebar(delta) => {
+        ScrollAction::ScrollSidebar(delta) => {
             app.scroll.sidebar_scroll = clamped_scroll(app.scroll.sidebar_scroll, delta);
         }
-        AppAction::SetSidebarScroll(scroll) => {
+        ScrollAction::SetSidebarScroll(scroll) => {
             app.scroll.sidebar_scroll = scroll;
         }
-        AppAction::MoveTodoPhase(delta) => {
+        ScrollAction::MoveTodoPhase(delta) => {
             let total = app.plan.phases.len();
             if total > 1 {
                 let current = app.resolved_todo_phase().unwrap_or(0);
@@ -56,29 +56,22 @@ pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
                 app.scroll.scroll_todo_in_progress_into_view = true;
             }
         }
-        AppAction::ScrollPlan(delta) => {
+        ScrollAction::ScrollPlan(delta) => {
             app.scroll.plan_scroll = clamped_scroll(app.scroll.plan_scroll, delta);
         }
-        AppAction::SetPlanScroll(scroll) => {
+        ScrollAction::SetPlanScroll(scroll) => {
             app.scroll.plan_scroll = scroll;
         }
-        AppAction::ScrollModal(delta) => {
+        ScrollAction::ScrollModal(delta) => {
             app.modal_ui.modal_scroll = clamped_scroll(app.modal_ui.modal_scroll, delta);
             if delta != 0 {
                 app.modal_ui.modal_selection = None;
-                if matches!(
-                    app.modal,
-                    Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-                        _
-                    )))
-                ) {
-                    app.context_state.manual_scroll = true;
+                if let Some(view) = app.inspector_mut() {
+                    view.state.manual_scroll = true;
                 }
             }
         }
-        action => return ActionResult::unhandled(action),
     }
-    ActionResult::Handled
 }
 
 pub(crate) fn clamped_scroll(current: u16, delta: i16) -> u16 {
@@ -99,6 +92,7 @@ pub(crate) fn clamped_scroll_usize(current: usize, delta: i16) -> usize {
 mod tests {
     use super::*;
     use crate::plan::{PlanDoc, PlanPhase};
+    use crate::tui::event::AppAction;
 
     fn app_with_phases(count: usize) -> AppState {
         let mut app = AppState::new("codex", "model".to_string(), "ws".to_string(), None);
@@ -119,27 +113,27 @@ mod tests {
         let mut app = app_with_phases(3);
         app.focus = Focus::Todo;
 
-        app.reduce(AppAction::MoveTodoPhase(1));
+        app.reduce(AppAction::Scroll(ScrollAction::MoveTodoPhase(1)));
         assert_eq!(app.plan_run.todo_phase_view, Some(1));
         assert!(app.scroll.scroll_todo_in_progress_into_view);
 
         // Jump to last, then no wrap past the end.
-        app.reduce(AppAction::MoveTodoPhase(i16::MAX));
+        app.reduce(AppAction::Scroll(ScrollAction::MoveTodoPhase(i16::MAX)));
         assert_eq!(app.plan_run.todo_phase_view, Some(2));
-        app.reduce(AppAction::MoveTodoPhase(1));
+        app.reduce(AppAction::Scroll(ScrollAction::MoveTodoPhase(1)));
         assert_eq!(app.plan_run.todo_phase_view, Some(2));
 
         // Jump to first, then no wrap before the start.
-        app.reduce(AppAction::MoveTodoPhase(i16::MIN));
+        app.reduce(AppAction::Scroll(ScrollAction::MoveTodoPhase(i16::MIN)));
         assert_eq!(app.plan_run.todo_phase_view, Some(0));
-        app.reduce(AppAction::MoveTodoPhase(-1));
+        app.reduce(AppAction::Scroll(ScrollAction::MoveTodoPhase(-1)));
         assert_eq!(app.plan_run.todo_phase_view, Some(0));
     }
 
     #[test]
     fn move_todo_phase_inert_for_flat_plan() {
         let mut app = AppState::new("codex", "model".to_string(), "ws".to_string(), None);
-        app.reduce(AppAction::MoveTodoPhase(1));
+        app.reduce(AppAction::Scroll(ScrollAction::MoveTodoPhase(1)));
         assert_eq!(app.plan_run.todo_phase_view, None);
         assert!(!app.scroll.scroll_todo_in_progress_into_view);
     }

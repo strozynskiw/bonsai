@@ -1,3 +1,5 @@
+use crate::tui::event::CommandEvent;
+use crate::tui::event::{CoreAction, InputAction, ModalAction};
 fn sanitize_background_output(text: &str) -> String {
     let stripped = crate::util::ansi::strip_terminal_controls(text);
     crate::redact::redact(stripped.as_ref()).into_owned()
@@ -39,11 +41,11 @@ pub(super) fn apply_background_task_event(
             tool_call_id: Some(id),
             tail,
             ..
-        } => app.reduce(AppAction::Agent(UiEvent::ToolOutput {
+        } => app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolOutput {
             id,
             output: sanitize_background_output(&tail),
             updated_at: Instant::now(),
-        })),
+        }))),
         BackgroundTaskEvent::Finished {
             tool_call_id: Some(id),
             status,
@@ -53,7 +55,7 @@ pub(super) fn apply_background_task_event(
             ..
         } => {
             effect.wake_candidate = !matches!(status, BackgroundTaskStatus::Stopped);
-            app.reduce(AppAction::Agent(deferred_tool_result(
+            app.reduce(AppAction::Core(CoreAction::Agent(deferred_tool_result(
                 id,
                 sanitize_background_output(&summary),
                 if matches!(status, BackgroundTaskStatus::Stopped) {
@@ -64,7 +66,7 @@ pub(super) fn apply_background_task_event(
                     crate::output::ToolExecutionStatus::Failed
                 },
                 finished_at_ms,
-            )));
+            ))));
         }
         BackgroundTaskEvent::Output { .. }
         | BackgroundTaskEvent::Finished { .. }
@@ -87,16 +89,16 @@ pub(super) fn apply_background_task_snapshot(
     };
 
     if !task.tail.is_empty() {
-        app.reduce(AppAction::Agent(UiEvent::ToolOutput {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolOutput {
             id: tool_call_id.clone(),
             output: sanitize_background_output(&task.tail),
             updated_at: Instant::now(),
-        }));
+        })));
     }
 
     if task.status.is_finished() {
         effect.wake_candidate = !matches!(task.status, BackgroundTaskStatus::Stopped);
-        app.reduce(AppAction::Agent(deferred_tool_result(
+        app.reduce(AppAction::Core(CoreAction::Agent(deferred_tool_result(
             tool_call_id.clone(),
             sanitize_background_output(&task.detail()),
             if matches!(task.status, BackgroundTaskStatus::Stopped) {
@@ -110,7 +112,7 @@ pub(super) fn apply_background_task_snapshot(
             // this UI pass observed it (#166).
             task.finished_at
                 .and_then(crate::util::time::system_time_to_ms),
-        )));
+        ))));
     }
 
     effect
@@ -132,22 +134,22 @@ pub(super) fn apply_terminal_event(
             output,
             semantic_changed: true,
             ..
-        } => app.reduce(AppAction::Agent(UiEvent::ToolOutput {
+        } => app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolOutput {
             id,
             output,
             updated_at: Instant::now(),
-        })),
+        }))),
         TerminalEvent::WaitingForInput {
             tool_call_id: Some(id),
             summary,
             ..
         } => {
             effect.wake_candidate = true;
-            app.reduce(AppAction::Agent(UiEvent::ToolOutput {
+            app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolOutput {
                 id,
                 output: summary,
                 updated_at: Instant::now(),
-            }));
+            })));
         }
         TerminalEvent::Finished {
             tool_call_id: Some(id),
@@ -158,7 +160,7 @@ pub(super) fn apply_terminal_event(
             ..
         } => {
             effect.wake_candidate = !matches!(status, TerminalStatus::Stopped);
-            app.reduce(AppAction::Agent(deferred_tool_result(
+            app.reduce(AppAction::Core(CoreAction::Agent(deferred_tool_result(
                 id,
                 sanitize_background_output(&summary),
                 if matches!(status, TerminalStatus::Stopped) {
@@ -169,7 +171,7 @@ pub(super) fn apply_terminal_event(
                     crate::output::ToolExecutionStatus::Failed
                 },
                 finished_at_ms,
-            )));
+            ))));
         }
         TerminalEvent::Output { .. }
         | TerminalEvent::WaitingForInput { .. }
@@ -262,9 +264,9 @@ pub(super) fn drain_subagent_channel(
         // run's activity) is still only taken while /subagents is open.
         changed |= app.adopt_subagent_models(&subagents.tool_call_models());
         if app.is_subtask_list_open() {
-            app.reduce(AppAction::RefreshSubtaskList {
+            app.reduce(AppAction::Modal(ModalAction::RefreshSubtaskList {
                 subtasks: subagents.list(),
-            });
+            }));
         }
     }
     if subagent_wake_candidate && subagents.agent_wake_ready() {
@@ -285,15 +287,15 @@ pub(super) fn apply_terminal_snapshot(
         return effect;
     };
     if !terminal.tail.is_empty() {
-        app.reduce(AppAction::Agent(UiEvent::ToolOutput {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolOutput {
             id: tool_call_id.clone(),
             output: terminal.tail.clone(),
             updated_at: Instant::now(),
-        }));
+        })));
     }
     if terminal.status.is_finished() {
         effect.wake_candidate = !matches!(terminal.status, TerminalStatus::Stopped);
-        app.reduce(AppAction::Agent(deferred_tool_result(
+        app.reduce(AppAction::Core(CoreAction::Agent(deferred_tool_result(
             tool_call_id.clone(),
             terminal.detail(),
             if matches!(terminal.status, TerminalStatus::Stopped) {
@@ -308,7 +310,7 @@ pub(super) fn apply_terminal_snapshot(
             terminal
                 .finished_at
                 .and_then(crate::util::time::system_time_to_ms),
-        )));
+        ))));
     }
     effect
 }
@@ -370,23 +372,29 @@ pub(super) async fn drain_background_work_wakes(
         }
     }
     handles.agent.lock().await.push_background_work_wake(&wake);
-    app.reduce(AppAction::SetTaskState(TaskState::Running));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Running,
+    )));
     app.mark_run_started(Instant::now());
     let truncation = if wake.output_truncated {
         "\n(Output delta was truncated.)"
     } else {
         ""
     };
-    app.reduce(AppAction::Agent(UiEvent::Thinking(format!(
-        "{} woke at version {} ({}){}",
-        wake.wait.target_id, wake.wake_version, wake.reason, truncation
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+        format!(
+            "{} woke at version {} ({}){}",
+            wake.wait.target_id, wake.wake_version, wake.reason, truncation
+        ),
     ))));
     if let Err(error) = tasks.start_agent_resume(
         handles.agent.clone(),
         handles.sink.clone(),
         app.active_mode(),
     ) {
-        app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(error)));
+        app.reduce(AppAction::Core(CoreAction::Runtime(
+            RuntimeEvent::TaskPanicked(error),
+        )));
     }
     true
 }
@@ -405,7 +413,7 @@ pub(super) fn apply_completed_subagent_tool_calls(
             continue;
         }
 
-        app.reduce(AppAction::Agent(deferred_tool_result(
+        app.reduce(AppAction::Core(CoreAction::Agent(deferred_tool_result(
             completion.tool_call_id,
             completed_subagent_tool_result(&completion.snapshot),
             match completion.snapshot.status {
@@ -425,7 +433,7 @@ pub(super) fn apply_completed_subagent_tool_calls(
                 .snapshot
                 .finished_at
                 .and_then(crate::util::time::system_time_to_ms),
-        )));
+        ))));
         changed = true;
     }
     changed
@@ -502,11 +510,13 @@ pub(super) async fn maybe_start_background_wake(
     // A background-task wake is not a peer hop — reset the anti-loop chain so
     // sends from this turn count as fresh (peers P3).
     handles.peer_bus.begin_turn(crate::peer::TurnOrigin::Human);
-    app.reduce(AppAction::SetTaskState(TaskState::Running));
-    app.mark_run_started(Instant::now());
-    app.reduce(AppAction::Agent(UiEvent::Thinking(
-        "Background work finished; resuming agent".to_string(),
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Running,
     )));
+    app.mark_run_started(Instant::now());
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+        "Background work finished; resuming agent".to_string(),
+    ))));
     // Resume under the session's live persona, not a hardcoded Coding. A
     // hardcoded mode let a detached subagent finishing in Plan view resume the
     // read-only planner AS the coding agent (`start_agent_resume` calls
@@ -514,7 +524,9 @@ pub(super) async fn maybe_start_background_wake(
     // `/start` — bypassing phased todo seeding and canvas progress entirely
     // (observed live: a whole multi-phase plan ran outside the runner).
     if let Err(err) = tasks.start_agent_resume(handles.agent, handles.sink, app.active_mode()) {
-        app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(err)));
+        app.reduce(AppAction::Core(CoreAction::Runtime(
+            RuntimeEvent::TaskPanicked(err),
+        )));
     }
     true
 }
@@ -528,7 +540,9 @@ pub(super) async fn open_tasks_command_if_exact(
     if input.trim() != "/tasks" {
         return false;
     }
-    app.reduce(AppAction::SubmitCommandInput(input.trim().to_string()));
+    app.reduce(AppAction::Input(InputAction::SubmitCommandInput(
+        input.trim().to_string(),
+    )));
     open_background_task_list(app, background_tasks, terminals).await;
     true
 }
@@ -539,7 +553,7 @@ pub(in crate::tui) async fn open_background_task_list(
     terminals: &Arc<TerminalRegistry>,
 ) {
     refresh_background_task_list(app, background_tasks, terminals).await;
-    app.reduce(AppAction::OpenTaskList);
+    app.reduce(AppAction::Modal(ModalAction::OpenTaskList));
 }
 
 pub(super) async fn refresh_background_task_list(
@@ -549,7 +563,7 @@ pub(super) async fn refresh_background_task_list(
 ) {
     let (mut tasks, terminal_tasks) = tokio::join!(background_tasks.list(), terminals.list());
     tasks.extend(terminal_tasks.iter().map(terminal_as_background_snapshot));
-    app.reduce(AppAction::RefreshTaskList { tasks });
+    app.reduce(AppAction::Modal(ModalAction::RefreshTaskList { tasks }));
 }
 
 pub(in crate::tui) fn start_delete_selected_background_task(
@@ -565,14 +579,12 @@ pub(in crate::tui) fn start_delete_selected_background_task(
         task.status,
         crate::background::BackgroundTaskStatus::Running
     ) {
-        app.reduce(AppAction::SetTaskListStatus(Some(format!(
-            "Stopping {}...",
-            task.id
+        app.reduce(AppAction::Modal(ModalAction::SetTaskListStatus(Some(
+            format!("Stopping {}...", task.id),
         ))));
     } else {
-        app.reduce(AppAction::SetTaskListStatus(Some(format!(
-            "Removing {}...",
-            task.id
+        app.reduce(AppAction::Modal(ModalAction::SetTaskListStatus(Some(
+            format!("Removing {}...", task.id),
         ))));
     }
     let task_id = task.id.clone();
@@ -586,7 +598,9 @@ pub(in crate::tui) fn start_delete_selected_background_task(
             let error = result
                 .err()
                 .map(|err| UiError::new("Background task removal failed", format!("{err:#}")));
-            let _ = sender.send(RuntimeEvent::BackgroundTaskRemovalFinished { task_id, error });
+            let _ = sender.send(RuntimeEvent::Command(
+                CommandEvent::BackgroundTaskRemovalFinished { task_id, error },
+            ));
         })
         .catch_unwind()
         .await

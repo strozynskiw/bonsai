@@ -38,6 +38,42 @@ use crate::resource::agent::AgentRegistry;
 use crate::resource::skill::{SkillRegistry, SkillScope};
 use crate::tool::ApprovalLevel;
 
+/// Resources borrowed for one shared slash-command invocation.
+pub(in crate::commands) struct SharedCommandContext<'a> {
+    input: &'a str,
+    parsed: ParsedCommand<'a>,
+    agent: &'a mut Agent,
+    session_store: &'a mut SessionStore,
+    project_root: &'a Path,
+    registry: Arc<ProviderRegistry>,
+    runtime: CommandRuntimeContext<'a>,
+}
+
+impl std::fmt::Debug for SharedCommandContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedCommandContext")
+            .field("project_root", &self.project_root)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(in crate::commands) type CommandFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<CommandOutcome>> + Send + 'a>>;
+pub(in crate::commands) type SharedCommandHandler =
+    for<'a> fn(SharedCommandContext<'a>) -> CommandFuture<'a>;
+
+pub(in crate::commands) mod context;
+pub(in crate::commands) mod memory;
+pub(in crate::commands) mod posture;
+pub(in crate::commands) mod providers;
+pub(in crate::commands) mod resources;
+pub(in crate::commands) mod session;
+pub(in crate::commands) mod system;
+
+/// Dispatch a shared slash command through its registered implementation.
+///
+/// # Errors
+/// Returns command execution, provider/model and persistence errors unchanged.
 pub(crate) async fn handle_command_with_catalog(
     input: &str,
     agent: &mut Agent,
@@ -47,632 +83,50 @@ pub(crate) async fn handle_command_with_catalog(
     registry: Arc<ProviderRegistry>,
     runtime: CommandRuntimeContext<'_>,
 ) -> Result<CommandOutcome> {
-    let catalog = runtime.catalog;
-    let storage = runtime.storage;
-    if input.trim_start().starts_with("/mcp:") {
-        let mut outcome = CommandOutcome::default();
-        match agent.mcp_hub() {
-            Some(hub) => {
-                match hub.prompt_draft(input).await {
-                    Ok(draft) => {
-                        outcome.messages.push(status(format!("MCP prompt prepared for review; press Enter to submit the draft.\n{draft}")));
-                        outcome.mcp_prompt_draft = Some(draft);
-                    }
-                    Err(error) => outcome.messages.push(super::super::error(
-                        crate::redact::redact(&format!("{error:#}")).into_owned(),
-                    )),
-                }
-            }
-            None => outcome
-                .messages
-                .push(super::super::error("MCP is unavailable in this session.")),
-        }
-        return Ok(outcome);
+    let context = SharedCommandContext {
+        input,
+        parsed: parse_command(input),
+        agent,
+        session_store,
+        project_root,
+        registry,
+        runtime,
+    };
+    if let Some(handler) = crate::commands::registry::namespace_handler(input) {
+        return handler(context).await;
     }
-    let parsed = parse_command(input);
-    let parts = parsed.parts;
-    let arg = parsed.arg;
-    let mut outcome = CommandOutcome::default();
-
-    match parts
-        .first()
-        .copied()
-        .map(super::super::metadata::canonical_command_name)
+    let Some(command) = context.parsed.parts.first().copied() else {
+        return Ok(CommandOutcome::default());
+    };
+    if let Some(spec) = crate::commands::registry::dispatch_spec(command)
+        && let Some(handler) = spec.shared_handler()
     {
-        Some("/help") => {
-            outcome.modal = Some(CommandModalRequest::CommandHelp);
-        }
-        Some("/keys") => {
-            outcome.modal = Some(CommandModalRequest::Keys);
-        }
-        Some("/ctx") => {
-            agent.refresh_read_evidence_freshness().await;
-            outcome.modal = Some(CommandModalRequest::ContextReport(Box::new(
-                agent.context_report(),
-            )));
-        }
-        Some("/perf") | Some("/cost") => {
-            outcome.messages.push(status(agent.perf_report_text()));
-        }
-        Some("/episodes") => {
-            agent.refresh_read_evidence_freshness().await;
-            outcome.modal = Some(CommandModalRequest::Episodes(Box::new(
-                agent.context_report(),
-            )));
-            // Headless callers ignore modal requests; keep the text report as
-            // their command result. The TUI suppresses this duplicate status
-            // when it opens the richer Episodes modal.
-            outcome
-                .messages
-                .push(status(agent.episodes_command_report()));
-        }
-        Some("/compact") => match parse_compaction_request(&parts) {
-            Ok(request) => match agent.compact_context(request).await {
-                Ok(report) => {
-                    outcome
-                        .messages
-                        .push(status(format_compaction_report(&report)));
-                }
-                Err(err) => outcome
-                    .messages
-                    .push(error(format!("Context compaction failed: {err:#}"))),
-            },
-            Err(message) => outcome.messages.push(error(message)),
-        },
-        Some("/autonomy") => match parse_autonomy_command(input) {
-            Ok(AutonomyCommandRequest::Set(level)) => {
-                agent.set_approval_level(level);
-                outcome.messages.push(status(autonomy_set_message(level)));
-            }
-            Ok(AutonomyCommandRequest::Status) => {
-                outcome
-                    .messages
-                    .push(status(autonomy_status_message(agent.approval_level())));
-            }
-            Err(message) => outcome.messages.push(error(message)),
-        },
-        Some("/self-review") => match parse_self_review_command(input) {
-            Ok(SelfReviewCommandRequest::Set(mode)) => {
-                agent.set_self_review_mode(mode);
-                outcome.messages.push(status(self_review_set_message(
-                    mode,
-                    agent.approval_level(),
-                )));
-            }
-            Ok(SelfReviewCommandRequest::Status) => {
-                outcome.messages.push(status(self_review_status_message(
-                    agent.self_review_mode(),
-                    agent.approval_level(),
-                )));
-            }
-            // The reviewer-model picker is a TUI modal; this shared/headless
-            // path has no modal or catalog handles. Point the user at the TUI.
-            Ok(
-                SelfReviewCommandRequest::OpenModelPicker | SelfReviewCommandRequest::ClearModel,
-            ) => {
-                outcome.messages.push(error(
-                    "`/self-review model` is available in the TUI.".to_string(),
-                ));
-            }
-            Err(message) => outcome.messages.push(error(message)),
-        },
-        Some("/pure") => match parse_pure_command(input) {
-            Ok(request) => {
-                let target = match request {
-                    PureCommandRequest::Toggle => {
-                        if agent.pure_mode() {
-                            PureTarget::Off
-                        } else {
-                            PureTarget::On
-                        }
-                    }
-                    PureCommandRequest::Set(target) => target,
-                    PureCommandRequest::Status => {
-                        outcome
-                            .messages
-                            .push(status(pure_status_message(agent.pure_mode())));
-                        return Ok(outcome);
-                    }
-                };
-                if agent.set_pure_mode(matches!(target, PureTarget::On)) {
-                    outcome.messages.push(status(pure_set_message(target)));
-                }
-            }
-            Err(message) => outcome.messages.push(error(message)),
-        },
-        Some("/smol") => match parse_smol_command(input) {
-            Ok(request) => match request.target_preference(agent.smol_profile()) {
-                Some(preference) => {
-                    agent.set_smol_preference(preference);
-                    outcome
-                        .messages
-                        .push(status(smol_set_message(agent.smol_profile())));
-                }
-                None => {
-                    outcome
-                        .messages
-                        .push(status(smol_status_message(agent.smol_profile())));
-                }
-            },
-            Err(message) => outcome.messages.push(error(message)),
-        },
-        Some("/remember") => match parse_remember_command(input) {
-            Ok(request) => match agent.memory().cloned() {
-                Some(memory) => {
-                    // `/remember` is deliberate: the fact is both description
-                    // (index line) and body. Tier picks the matching type.
-                    let entry_type = match request.tier {
-                        MemoryTier::User => MemoryEntryType::Preference,
-                        MemoryTier::Project => MemoryEntryType::Project,
-                    };
-                    match memory
-                        .write(
-                            request.tier,
-                            entry_type,
-                            None,
-                            &request.fact,
-                            &request.fact,
-                            None,
-                        )
-                        .await
-                    {
-                        Ok(written) => outcome.messages.push(status(format!(
-                            "remembered: {} ({}) — indexed next session",
-                            written.entry.description,
-                            written.entry.path.display()
-                        ))),
-                        Err(err) => outcome
-                            .messages
-                            .push(error(format!("Could not save memory: {err:#}"))),
-                    }
-                }
-                None => outcome
-                    .messages
-                    .push(error("Memory is unavailable in this session.")),
-            },
-            Err(message) => outcome.messages.push(error(message)),
-        },
-        Some("/memory") => match parse_memory_command(input) {
-            Ok(request) => match agent.memory().cloned() {
-                Some(memory) => match request {
-                    MemoryCommandRequest::List => {
-                        let store = memory.store();
-                        outcome.messages.push(status(format_memory_list(
-                            &store.entries(),
-                            store.dir(MemoryTier::User),
-                            store.dir(MemoryTier::Project),
-                        )));
-                    }
-                    MemoryCommandRequest::View { name } => match memory.store().get(&name) {
-                        Some(entry) => outcome.messages.push(status(format_memory_view(&entry))),
-                        None => outcome.messages.push(error(unknown_memory_entry_message(
-                            &name,
-                            &memory.store().entries(),
-                        ))),
-                    },
-                    MemoryCommandRequest::Forget { name } => {
-                        if memory.store().get(&name).is_none() {
-                            outcome.messages.push(error(unknown_memory_entry_message(
-                                &name,
-                                &memory.store().entries(),
-                            )));
-                        } else {
-                            match memory.forget(&name).await {
-                                Ok(path) => outcome.messages.push(status(format!(
-                                    "Forgot memory entry {name} ({})",
-                                    path.display()
-                                ))),
-                                Err(err) => outcome
-                                    .messages
-                                    .push(error(format!("Could not forget {name}: {err:#}"))),
-                            }
-                        }
-                    }
-                },
-                None => outcome
-                    .messages
-                    .push(error("Memory is unavailable in this session.")),
-            },
-            Err(message) => outcome.messages.push(error(message)),
-        },
-        Some("/yolo") => match parse_yolo_command(input) {
-            Ok(YoloCommandRequest::Set(on)) => {
-                let level = if on {
-                    ApprovalLevel::Yolo
-                } else {
-                    ApprovalLevel::Ask
-                };
-                agent.set_approval_level(level);
-                outcome.messages.push(status(autonomy_set_message(level)));
-            }
-            Ok(YoloCommandRequest::Toggle) => {
-                let level = if agent.approval_level() == ApprovalLevel::Yolo {
-                    ApprovalLevel::Ask
-                } else {
-                    ApprovalLevel::Yolo
-                };
-                agent.set_approval_level(level);
-                outcome.messages.push(status(autonomy_set_message(level)));
-            }
-            Ok(YoloCommandRequest::Status) => {
-                outcome
-                    .messages
-                    .push(status(autonomy_status_message(agent.approval_level())));
-            }
-            Err(message) => outcome.messages.push(error(message)),
-        },
-        Some("/sandbox") => match parse_sandbox_command(input) {
-            Ok(SandboxCommandRequest::Set(on)) => {
-                let sandbox = agent.sandbox();
-                if on && !sandbox.backend().is_available() {
-                    outcome.messages.push(error(sandbox_unavailable_message()));
-                } else {
-                    sandbox.set_enabled(on);
-                    outcome
-                        .messages
-                        .push(status(sandbox_set_message(on, &sandbox)));
-                }
-            }
-            Ok(SandboxCommandRequest::SetNet(on)) => {
-                let sandbox = agent.sandbox();
-                sandbox.set_deny_network(on);
-                outcome
-                    .messages
-                    .push(status(sandbox_net_message(on, &sandbox)));
-            }
-            Ok(SandboxCommandRequest::Status) => {
-                outcome.modal = Some(CommandModalRequest::SandboxStatus);
-            }
-            Err(message) => outcome.messages.push(error(message)),
-        },
-        Some("/config") => match parse_config_command(input) {
-            Ok(ConfigCommandRequest::View) => {
-                outcome
-                    .messages
-                    .push(status(format_config_view(agent.config())));
-            }
-            Ok(ConfigCommandRequest::Validate) => {
-                let layers = &agent.config().layers;
-                let reloaded = crate::config::load(&layers.project_root, &layers.bonsai_home);
-                outcome
-                    .messages
-                    .push(status(format_config_diagnostics(&reloaded.diagnostics)));
-            }
-            Ok(ConfigCommandRequest::Edit(scope)) => {
-                outcome
-                    .messages
-                    .push(status(config_edit_message(agent.config(), scope)));
-            }
-            Err(message) => outcome.messages.push(error(message)),
-        },
-        Some("/bug") => {
-            let description = arg.unwrap_or_default().trim().to_string();
-            if description.is_empty() {
-                outcome.messages.push(error(
-                    "Usage: /bug <description of the problem>".to_string(),
-                ));
-            } else {
-                match crate::commands::bug::run_bug_flow(
-                    &description,
-                    agent,
-                    storage,
-                    catalog,
-                    session_store,
-                    &registry,
-                    project_root,
-                )
-                .await
-                {
-                    Ok(message) => outcome.messages.push(status(message)),
-                    Err(message) => outcome.messages.push(error(message)),
-                }
-            }
-        }
-        Some("/doctor") => {
-            match crate::doctor::DoctorRequest::parse_slash_args(arg.unwrap_or_default()) {
-                Ok(request) => {
-                    let sandbox = agent.sandbox();
-                    let (mcp_reachability, release_status) =
-                        if request.network == crate::doctor::DoctorNetworkMode::Online {
-                            let release = crate::release::check();
-                            match agent.mcp_hub().cloned() {
-                                Some(hub) => {
-                                    let (mcp, release) =
-                                        tokio::join!(hub.probe_reachability(), release);
-                                    (Some(mcp), Some(release))
-                                }
-                                None => (None, Some(release.await)),
-                            }
-                        } else {
-                            (None, None)
-                        };
-                    let release_status = match release_status {
-                        Some(status) => Some(
-                            crate::update::refine_release_status(
-                                status,
-                                &agent.config().layers.bonsai_home,
-                            )
-                            .await,
-                        ),
-                        None => None,
-                    };
-                    let report = crate::doctor::collect(crate::doctor::DoctorContext {
-                        project_root,
-                        storage,
-                        catalog,
-                        catalog_loaded_cleanly: catalog.is_some(),
-                        config: agent.config(),
-                        session_store: Some(session_store),
-                        registry: Some(&registry),
-                        sandbox: &sandbox,
-                        network_mode: request.network,
-                        disabled_mcp_servers: agent.extensions().disabled_mcp_servers(),
-                        mcp_reachability: mcp_reachability.as_ref(),
-                        release_status: release_status.as_ref(),
-                    })
-                    .await;
-                    // Text mode opens the summary modal; `json` stays a
-                    // transcript dump for the machine-readable support form.
-                    match request.format {
-                        crate::doctor::DoctorOutputFormat::Json => {
-                            match report.render(crate::doctor::DoctorOutputFormat::Json) {
-                                Ok(report) => outcome.messages.push(status(report)),
-                                Err(_) => outcome.messages.push(error(
-                                    "Doctor report could not be serialized. Rerun `/doctor` without `json`."
-                                        .to_string(),
-                                )),
-                            }
-                        }
-                        crate::doctor::DoctorOutputFormat::Text => {
-                            outcome.modal = Some(CommandModalRequest::Doctor(Box::new(report)));
-                        }
-                    }
-                }
-                Err(message) => outcome.messages.push(error(message)),
-            }
-        }
-        Some("/lsp") => {
-            let args = arg.unwrap_or_default().trim();
-            let path = args.strip_prefix("restart ").map(str::trim);
-            match path {
-                Some(path) if !path.is_empty() => match agent.lsp_hub() {
-                    Some(hub) => match hub.restart_for_path(path).await {
-                        Ok(message) => outcome.messages.push(status(message)),
-                        Err(err) => outcome
-                            .messages
-                            .push(error(format!("Failed to restart language server: {err}"))),
-                    },
-                    None => outcome
-                        .messages
-                        .push(error("LSP is unavailable in this session.".to_string())),
-                },
-                _ => outcome
-                    .messages
-                    .push(error("Usage: /lsp restart <path>".to_string())),
-            }
-        }
-        Some("/mcp") => match parse_mcp_command(input) {
-            Ok(McpCommandRequest::View) => {
-                outcome.modal = Some(CommandModalRequest::McpServers {
-                    rows: crate::tui::mcp::mcp_server_rows(agent.extensions()),
-                });
-            }
-            Ok(request) => {
-                let hub = agent.mcp_hub().map(std::sync::Arc::as_ref);
-                let surface = crate::commands::McpSurface {
-                    hub,
-                    extensions: agent.extensions(),
-                    layers: &agent.config().layers,
-                };
-                match apply_mcp_command(request, surface).await {
-                    Ok(message) => outcome.messages.push(status(message)),
-                    Err(message) => outcome.messages.push(error(message)),
-                }
-            }
-            Err(message) => outcome.messages.push(error(message)),
-        },
-        Some("/hooks") => match parse_hooks_command(input) {
-            Ok(request) => {
-                match apply_hooks_command(request, agent.hooks(), agent.extensions()).await {
-                    Ok(message) => outcome.messages.push(status(message)),
-                    Err(message) => outcome.messages.push(error(message)),
-                }
-            }
-            Err(message) => outcome.messages.push(error(message)),
-        },
-        Some("/tasks") => match parts.get(1).copied() {
-            None => {
-                outcome
-                    .messages
-                    .push(status(agent.background_tasks_report().await));
-            }
-            Some("stop") => {
-                let Some(task_id) = parts.get(2).copied() else {
-                    outcome
-                        .messages
-                        .push(error("Usage: /tasks stop <id>".to_string()));
-                    return Ok(outcome);
-                };
-                match agent.stop_background_task(task_id).await {
-                    Ok(report) => outcome.messages.push(status(report)),
-                    Err(err) => outcome
-                        .messages
-                        .push(error(format!("Failed to stop {task_id}: {err:#}"))),
-                }
-            }
-            Some(_) => outcome
-                .messages
-                .push(error("Usage: /tasks or /tasks stop <id>".to_string())),
-        },
-        Some("/skills") => match (parts.get(1).copied(), parts.get(2).copied()) {
-            (None, _) => {
-                outcome
-                    .messages
-                    .push(status(format_skills_list(&agent.skills())));
-            }
-            (Some(action @ ("disable" | "enable")), _) => {
-                let disable = action == "disable";
-                let bonsai_home = agent.config().layers.bonsai_home.clone();
-                outcome.messages.push(toggle_skill_message(
-                    agent,
-                    project_root,
-                    &bonsai_home,
-                    arg.and_then(|tail| tail.strip_prefix(action))
-                        .map(str::trim)
-                        .filter(|name| !name.is_empty()),
-                    disable,
-                ));
-            }
-            (Some(other), _) => {
-                outcome.messages.push(error(format!(
-                    "Unknown /skills subcommand '{other}'. Use /skills, /skills disable <name>, or /skills enable <name>."
-                )));
-            }
-        },
-        Some("/skill") => {
-            let Some(name) = arg.filter(|value| !value.is_empty()) else {
-                outcome
-                    .messages
-                    .push(error("Usage: /skill <name>".to_string()));
-                return Ok(outcome);
-            };
-            // Resolve the body under an immutable borrow, then inject under a
-            // mutable one.
-            let loaded = agent
-                .skills()
-                .get(name)
-                .map(|skill| (skill.name.clone(), skill.render_for_context()));
-            match loaded {
-                Some((skill_name, body)) => {
-                    agent.push_user_context_note(&body);
-                    agent.mark_skill_loaded(&skill_name);
-                    outcome
-                        .messages
-                        .push(status(format!("Loaded skill '{skill_name}' into context.")));
-                }
-                None => {
-                    outcome.messages.push(error(format!(
-                        "Unknown skill '{name}'.{}",
-                        available_skills_hint(&agent.skills())
-                    )));
-                }
-            }
-        }
-        Some("/agents") => match parts.get(1).copied() {
-            Some("init") => {
-                let path = project_root.join(".bonsai/agents/example.md");
-                if path.exists() {
-                    outcome.messages.push(status(format!(
-                        "{} already exists — not overwriting. Edit it directly.",
-                        path.display()
-                    )));
-                } else {
-                    let write = std::fs::create_dir_all(path.parent().unwrap())
-                        .and_then(|()| std::fs::write(&path, example_agent_md()));
-                    match write {
-                        Ok(()) => outcome.messages.push(status(format!(
-                            "Created {} — a disabled example. Edit it, set `enabled: true`, and relaunch.",
-                            path.display()
-                        ))),
-                        Err(err) => outcome
-                            .messages
-                            .push(error(format!("Failed to write example agent: {err}"))),
-                    }
-                }
-            }
-            Some(other) => outcome.messages.push(error(format!(
-                "Unknown /agents subcommand '{other}'. Usage: /agents or /agents init"
-            ))),
-            None => outcome.messages.push(status(format_agents_list(
-                &agent.custom_agents(),
-                &agent.builtin_subagent_settings(),
-                &|name| agent.declared_agent_tool_resolves(name),
-            ))),
-        },
-        Some("/authorize") => {
-            handle_authorize(arg, agent, session_store, &registry, catalog, &mut outcome).await?;
-        }
-        Some("/unauthorize") => {
-            handle_unauthorize(arg, agent, session_store, &registry, catalog, &mut outcome).await?;
-        }
-        Some("/model") => {
-            handle_model(
-                arg,
-                agent,
-                session_store,
-                &registry,
-                catalog,
-                runtime.active_mode,
-                &mut outcome,
-            )
-            .await?;
-        }
-        Some(command) if parts.len() == 1 && ModelShortcutKey::from_command(command).is_some() => {
-            let key = ModelShortcutKey::from_command(command)
-                .expect("guard ensures command is a valid model shortcut");
-            apply_shortcut_command(
-                key,
-                agent,
-                session_store,
-                &registry,
-                catalog,
-                runtime.active_mode,
-                &mut outcome,
-            )
-            .await?;
-        }
-        Some("/providers") => {
-            let messages = crate::commands::providers_manage::providers_command_messages(
-                &parts[1..],
-                session_store,
-                &registry,
-                catalog,
-            )
-            .await;
-            outcome.messages.extend(messages);
-        }
-        Some("/refresh") => {
-            let Some(catalog) = catalog else {
-                outcome.messages.push(error(
-                    "Refresh failed: model catalog is unavailable".to_string(),
-                ));
-                return Ok(outcome);
-            };
-            match refresh_all_provider_models(&registry, session_store, catalog).await {
-                Ok(report) => outcome.messages.push(status(report)),
-                Err(err) => outcome
-                    .messages
-                    .push(error(format!("Refresh failed: {err:#}"))),
-            }
-        }
-        #[cfg(unix)]
-        Some("/rewind") => {
-            outcome.messages.push(error(
-                "Use /rewind without arguments in the idle TUI, or run bonsai -p '/rewind'."
-                    .to_string(),
-            ));
-        }
-        Some("/clear") | Some("/new") => {
-            agent.clear_for_session_rotation().await;
-            outcome.clear_transcript = true;
-            let message = if parts.first() == Some(&"/new") {
-                "Started new session"
-            } else {
-                "Conversation cleared"
-            };
-            outcome.messages.push(status(message.to_string()));
-        }
-        Some("/quit") => {
-            outcome.quit = true;
-            outcome.messages.push(status("Goodbye!".to_string()));
-        }
-        None => {}
-        Some(command) => match command_surface(command) {
+        return handler(context).await;
+    }
+    if context.parsed.parts.len() == 1
+        && let Some(key) = ModelShortcutKey::from_command(command)
+    {
+        return shortcut(context, key).await;
+    }
+    fallback(context).await
+}
+
+pub(in crate::commands) fn fallback<'a>(context: SharedCommandContext<'a>) -> CommandFuture<'a> {
+    Box::pin(async move {
+        let mut outcome = CommandOutcome::default();
+        let command = context
+            .parsed
+            .parts
+            .first()
+            .copied()
+            .map(crate::commands::metadata::canonical_command_name)
+            .unwrap_or_default();
+        match command_surface(command) {
             Some(CommandSurface::TuiOnly {
                 headless_message,
                 strict_args,
             }) => {
-                if *strict_args && parts.len() > 1 {
+                if *strict_args && context.parsed.parts.len() > 1 {
                     outcome.messages.push(error(format!("Usage: {command}")));
                 } else {
                     outcome
@@ -683,9 +137,26 @@ pub(crate) async fn handle_command_with_catalog(
             _ => outcome
                 .messages
                 .push(error(format!("Unknown command: {command}"))),
-        },
-    }
+        }
+        Ok(outcome)
+    })
+}
 
+async fn shortcut(
+    context: SharedCommandContext<'_>,
+    key: ModelShortcutKey,
+) -> Result<CommandOutcome> {
+    let mut outcome = CommandOutcome::default();
+    apply_shortcut_command(
+        key,
+        context.agent,
+        context.session_store,
+        &context.registry,
+        context.runtime.catalog,
+        context.runtime.active_mode,
+        &mut outcome,
+    )
+    .await?;
     Ok(outcome)
 }
 
@@ -697,22 +168,16 @@ async fn handle_authorize(
     catalog: Option<&ModelCatalog>,
     outcome: &mut CommandOutcome,
 ) -> Result<()> {
-    if arg.is_none_or(|value| value.is_empty()) {
+    let Some(target_id) = arg.filter(|value| !value.is_empty()) else {
         outcome.modal = Some(CommandModalRequest::AuthorizeProviderPicker {
             providers: authorize_provider_choices(registry, session_store),
         });
         return Ok(());
-    }
-
-    let target_id = arg
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| session_store.current_kind_id().to_string());
-
-    let Some(factory) = resolve_provider(registry, &target_id) else {
+    };
+    let Some(factory) = resolve_provider(registry, target_id) else {
         outcome
             .messages
-            .push(unknown_provider_error(&target_id, registry));
+            .push(unknown_provider_error(target_id, registry));
         return Ok(());
     };
 
@@ -745,10 +210,9 @@ async fn handle_authorize(
                 );
             }
             Err(err) => {
-                let detail = format!("{:#}", err);
-                if detail.to_lowercase().contains("codex login")
-                    || detail.to_lowercase().contains("auth.json")
-                {
+                let detail = format!("{err:#}");
+                let lower = detail.to_lowercase();
+                if lower.contains("codex login") || lower.contains("auth.json") {
                     outcome.messages.push(error(format!(
                         "Codex login required. Run `codex login` in another terminal, then `/authorize codex` again.\n{detail}"
                     )));
@@ -763,17 +227,12 @@ async fn handle_authorize(
         outcome.modal = Some(CommandModalRequest::ApiKeyPrompt {
             provider_id: target_id,
         });
-        let prompt = if factory.metadata().auth_requirement.uses_endpoint_setup() {
-            format!(
-                "Opening endpoint setup for {}...",
-                factory.metadata().display_name
-            )
+        let setup = if factory.metadata().auth_requirement.uses_endpoint_setup() {
+            "endpoint setup"
         } else {
-            format!(
-                "Opening API key prompt for {}...",
-                factory.metadata().display_name
-            )
+            "API key prompt"
         };
+        let prompt = format!("Opening {setup} for {}...", factory.metadata().display_name);
         outcome.messages.push(status(prompt));
     }
     Ok(())

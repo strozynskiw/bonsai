@@ -36,6 +36,20 @@ pub(crate) fn seed_settings_rows(
 ) -> Vec<SettingsRow> {
     let mut rows = Vec::new();
 
+    append_model_settings(&mut rows, app, smol_profile);
+    append_display_settings(&mut rows, app);
+    append_run_limits(&mut rows, app);
+    append_session_limits(&mut rows, app);
+    append_session_alerts(&mut rows, app);
+    append_sandbox_settings(&mut rows, app);
+    rows
+}
+
+fn append_model_settings(
+    rows: &mut Vec<SettingsRow>,
+    app: &AppState,
+    smol_profile: crate::smol::SmolProfile,
+) {
     rows.push(SettingsRow::Header("Model"));
     rows.push(SettingsRow::Action {
         id: SettingId::Model,
@@ -82,7 +96,9 @@ pub(crate) fn seed_settings_rows(
         current: index_of(CREDENTIAL_VALUES, app.credential_persistence.as_str()),
         note: Some("each authorization can override".to_string()),
     });
+}
 
+fn append_display_settings(rows: &mut Vec<SettingsRow>, app: &AppState) {
     rows.push(SettingsRow::Header("Appearance"));
     rows.push(SettingsRow::Choice {
         id: SettingId::Serenity,
@@ -105,7 +121,9 @@ pub(crate) fn seed_settings_rows(
         current: usize::from(app.modes.support_log_enabled),
         note: Some("redacted lifecycle log for /bug bundles".to_string()),
     });
+}
 
+fn append_run_limits(rows: &mut Vec<SettingsRow>, app: &AppState) {
     rows.push(SettingsRow::Section {
         label: "Budgets",
         expanded: false,
@@ -148,6 +166,9 @@ pub(crate) fn seed_settings_rows(
         current: duration_index(BUDGET_TOOL_TIME_VALUES, app.run_budget.max_tool_seconds),
         note: Some("per tool call".to_string()),
     });
+}
+
+fn append_session_limits(rows: &mut Vec<SettingsRow>, app: &AppState) {
     rows.push(SettingsRow::Choice {
         id: SettingId::BudgetSessionBilledTokens,
         key: "session tokens",
@@ -194,7 +215,9 @@ pub(crate) fn seed_settings_rows(
         current: session_cost_index(app.run_budget.max_session_cost_micros),
         note: Some("exact priced usage, across resumes".to_string()),
     });
+}
 
+fn append_session_alerts(rows: &mut Vec<SettingsRow>, app: &AppState) {
     rows.push(SettingsRow::Section {
         label: "Session alerts",
         expanded: false,
@@ -230,7 +253,9 @@ pub(crate) fn seed_settings_rows(
         current: session_cost_index(app.run_budget.alert_session_cost_micros),
         note: Some("warn before submit; disabled if unpriced".to_string()),
     });
+}
 
+fn append_sandbox_settings(rows: &mut Vec<SettingsRow>, app: &AppState) {
     rows.push(SettingsRow::Header("Sandbox"));
     let confinement_on = app.sandbox.as_ref().is_some_and(|s| s.is_enabled());
     rows.push(SettingsRow::Choice {
@@ -248,8 +273,6 @@ pub(crate) fn seed_settings_rows(
         current: usize::from(deny_network),
         note: sandbox_network_note(app),
     });
-
-    rows
 }
 
 /// The first selectable row index, so a freshly opened screen never rests on a

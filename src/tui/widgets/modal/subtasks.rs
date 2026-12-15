@@ -138,6 +138,7 @@ pub(super) fn subtask_detail_lines_full(
     };
     let mut lines = subtask_detail_lines(sub, wrap_width);
     if let Some(over) = app
+        .resources
         .subagent_model_overrides
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())

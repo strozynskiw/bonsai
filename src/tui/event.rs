@@ -30,16 +30,21 @@ use crate::tui::pickers::{ModelOption, ProviderOption};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickerModal {
     AuthorizeProviderPicker {
+        /// First visible row, reconciled against the rendered height.
+        offset: std::cell::Cell<usize>,
         providers: Vec<ProviderOption>,
         query: String,
         cursor: usize,
     },
     UnauthorizeProviderPicker {
+        /// First visible row, reconciled against the rendered height.
+        offset: std::cell::Cell<usize>,
         providers: Vec<ProviderOption>,
         query: String,
         cursor: usize,
     },
     ModelPicker {
+        state: crate::tui::app::ModelPickerState,
         entries: Vec<ModelOption>,
     },
     SessionPicker {
@@ -87,6 +92,8 @@ pub enum ManagerModal {
         cursor: usize,
     },
     ProviderManager {
+        /// First visible row, reconciled against the rendered height.
+        offset: std::cell::Cell<usize>,
         rows: Vec<crate::tui::provider_manager::ProviderManagerRow>,
         filter: String,
         searching: bool,
@@ -198,7 +205,7 @@ pub enum DetailModal {
     },
     ApiKeyPrompt {
         provider_id: String,
-        initial_form: Option<crate::tui::app::ProviderAuthForm>,
+        form: crate::tui::app::ProviderAuthForm,
     },
     BusyCommand {
         input: String,
@@ -245,9 +252,10 @@ pub enum DetailModal {
         multiple: bool,
         origin: Option<String>,
         cursor: usize,
+        reveal_cursor: bool,
         selected: Vec<bool>,
     },
-    Context(Box<crate::agent::ContextReport>),
+    Context(Box<crate::tui::app::ContextInspector>),
     Episodes {
         report: Box<crate::agent::ContextReport>,
         cursor: usize,
@@ -799,7 +807,7 @@ pub enum UiEvent {
     Interrupted,
 }
 
-/// How an agent run ended, carried on [`RuntimeEvent::AgentFinished`]. An
+/// How an agent run ended, carried on [`RunEvent::Finished`]. An
 /// interrupted run must be distinguishable from a clean finish *from the event
 /// itself*: inferring it from UI state raced with `UiEvent::Interrupted`
 /// (which resets the state to Idle first), making Ctrl+C on a phased run look
@@ -871,26 +879,39 @@ impl AgentRunOutcome {
     }
 }
 
+/// Notifications from asynchronous tasks, grouped by the state they update.
 #[derive(Debug, Clone)]
 pub enum RuntimeEvent {
+    Run(RunEvent),
+    Command(CommandEvent),
+    Modal(ModalEvent),
+    Peer(PeerEvent),
+    Workspace(WorkspaceEvent),
+    Update(UpdateEvent),
+    TaskPanicked(UiError),
+}
+
+/// Lifecycle and model selection for a foreground agent run.
+#[derive(Debug, Clone)]
+pub enum RunEvent {
+    Started,
+    CompletionReport(Box<crate::completion_report::CompletionReport>),
+    Finished(Result<AgentRunOutcome, UiError>),
+    /// A run dispatch applied the persona's own model (per-mode `/model` entry
+    /// or a custom agent's `model:`); update the provider/model/reasoning
+    /// mirrors so the composer meta line names the model actually serving the
+    /// run.
+    PersonaModelApplied(Box<ProviderRunSelection>),
+}
+
+/// Command results and changes to the shared catalog or task list.
+#[derive(Debug, Clone)]
+pub enum CommandEvent {
     McpPromptDraft {
         generation: u64,
         text: String,
     },
-    AgentStarted,
-    CompletionReport(Box<crate::completion_report::CompletionReport>),
-    AgentFinished(Result<AgentRunOutcome, UiError>),
-    CommandFinished(Box<CommandOutcomeEvent>),
-    LocalModelWizardFetchFinished {
-        request_id: u64,
-        result: Result<crate::tui::local_model_wizard::WizardFetchOutcome, UiError>,
-    },
-    /// A background agent-composer description-extension call finished. Guarded by
-    /// `request_id` against a stale reply landing in a reused modal.
-    AgentComposerDescriptionExtended {
-        request_id: u64,
-        result: Result<String, UiError>,
-    },
+    Finished(Box<CommandOutcomeEvent>),
     CatalogReloaded {
         model_catalog: Arc<crate::model_catalog::ModelCatalog>,
         registry: Arc<crate::provider::ProviderRegistry>,
@@ -900,39 +921,21 @@ pub enum RuntimeEvent {
         task_id: String,
         error: Option<UiError>,
     },
-    /// The async repository-map build finished; inject it into the agent's
-    /// context. Carries the rendered, non-empty map.
-    RepoMapReady(String),
-    /// The git branch changed since the last poll (e.g. the user ran
-    /// `git checkout` in another terminal). Carries the new branch, or `None`
-    /// when the working copy left a branch (detached HEAD) or the repo went
-    /// away. Only emitted on an actual change.
-    BranchChanged(Option<String>),
-    /// The startup self-update task staged a new binary or found an update it
-    /// could not install. Rendered as a persistent composer-meta hint; sent at
-    /// most once per session.
-    UpdateNotice(String),
-    /// A run dispatch applied the persona's own model (per-mode `/model` entry
-    /// or a custom agent's `model:`); update the provider/model/reasoning
-    /// mirrors so the composer meta line names the model actually serving the
-    /// run.
-    PersonaModelApplied(Box<ProviderRunSelection>),
-    /// A `/update` background run finished; render the outcome as a transcript
-    /// status/error row. `staged_notice` additionally arms the persistent
-    /// composer-meta hint (the same surface as the startup check) when a
-    /// binary was staged or an update exists that could not be installed.
-    UpdateCommandFinished {
-        message: String,
-        kind: CommandOutputKind,
-        staged_notice: Option<String>,
+}
+
+/// Asynchronous replies scoped to an open modal and its request generation.
+#[derive(Debug, Clone)]
+pub enum ModalEvent {
+    WizardFetchFinished {
+        request_id: u64,
+        result: Result<crate::tui::local_model_wizard::WizardFetchOutcome, UiError>,
     },
-    /// The peer watcher claimed inter-agent messages addressed to this session
-    /// (peers P2); render them as blue chat messages. Only emitted non-empty.
-    PeerMessagesArrived(Vec<crate::storage::LeasedPeerMessage>),
-    /// The live-peer set/claims/changed-files changed since the last poll
-    /// (peers P5); refresh the `/peers` view if it is open. Only emitted on an
-    /// actual change.
-    PeersChanged(Vec<crate::peer::PeerOverview>),
+    /// A background agent-composer description-extension call finished. Guarded by
+    /// `request_id` against a stale reply landing in a reused modal.
+    ComposerDescriptionExtended {
+        request_id: u64,
+        result: Result<String, UiError>,
+    },
     /// One source in a `/refresh` cycle finished. `generation` must match the
     /// open `ModalKind::Refresh` generation; stale events are dropped.
     RefreshSourceCompleted {
@@ -942,15 +945,55 @@ pub enum RuntimeEvent {
     },
     /// Every source in a `/refresh` cycle has settled; the modal can mark the
     /// refresh as finished if its generation still matches.
-    RefreshAllSourcesCompleted {
-        generation: u64,
-    },
+    RefreshAllSourcesCompleted { generation: u64 },
+}
+
+/// Peer deliveries and live status changes consumed by the event loop.
+#[derive(Debug, Clone)]
+pub enum PeerEvent {
+    /// The peer watcher claimed inter-agent messages addressed to this session
+    /// (peers P2); render them as blue chat messages. Only emitted non-empty.
+    MessagesArrived(Vec<crate::storage::LeasedPeerMessage>),
+    /// The live-peer set/claims/changed-files changed since the last poll
+    /// (peers P5); refresh the `/peers` view if it is open. Only emitted on an
+    /// actual change.
+    OverviewChanged(Vec<crate::peer::PeerOverview>),
     /// The count of peer messages that have arrived but not yet been injected
     /// into the agent (parked, awaiting the next turn) changed. Drives the
     /// composer "peers waiting" badge; self-heals to 0 once a turn drains them.
     /// Only emitted on an actual change.
-    PeerInboxChanged(usize),
-    TaskPanicked(UiError),
+    InboxChanged(usize),
+}
+
+/// Repository observations from background watchers.
+#[derive(Debug, Clone)]
+pub enum WorkspaceEvent {
+    /// The async repository-map build finished; inject it into the agent's
+    /// context. Carries the rendered, non-empty map.
+    RepoMapReady(String),
+    /// The git branch changed since the last poll (e.g. the user ran
+    /// `git checkout` in another terminal). Carries the new branch, or `None`
+    /// when the working copy left a branch (detached HEAD) or the repo went
+    /// away. Only emitted on an actual change.
+    BranchChanged(Option<String>),
+}
+
+/// Startup notices and explicit self-update results.
+#[derive(Debug, Clone)]
+pub enum UpdateEvent {
+    /// The startup self-update task staged a new binary or found an update it
+    /// could not install. Rendered as a persistent composer-meta hint; sent at
+    /// most once per session.
+    Notice(String),
+    /// A `/update` background run finished; render the outcome as a transcript
+    /// status/error row. `staged_notice` additionally arms the persistent
+    /// composer-meta hint (the same surface as the startup check) when a
+    /// binary was staged or an update exists that could not be installed.
+    CommandFinished {
+        message: String,
+        kind: CommandOutputKind,
+        staged_notice: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1078,7 +1121,7 @@ pub enum MemoryAddWizardAction {
 /// top-level action avoids expanding `AppAction` for every key in a modal that
 /// has its own state and runtime effects.
 #[derive(Debug, Clone)]
-pub enum ModalAction {
+pub enum ModalControlAction {
     McpServers(McpServersAction),
     Sandbox(SandboxAction),
     ThemePicker(ThemePickerAction),
@@ -1125,31 +1168,31 @@ pub enum ModePickerAction {
     Cycle(i16),
 }
 
-impl From<McpServersAction> for ModalAction {
+impl From<McpServersAction> for ModalControlAction {
     fn from(action: McpServersAction) -> Self {
         Self::McpServers(action)
     }
 }
 
-impl From<SandboxAction> for ModalAction {
+impl From<SandboxAction> for ModalControlAction {
     fn from(action: SandboxAction) -> Self {
         Self::Sandbox(action)
     }
 }
 
-impl From<ThemePickerAction> for ModalAction {
+impl From<ThemePickerAction> for ModalControlAction {
     fn from(action: ThemePickerAction) -> Self {
         Self::ThemePicker(action)
     }
 }
 
-impl From<BusyCommandModalAction> for ModalAction {
+impl From<BusyCommandModalAction> for ModalControlAction {
     fn from(action: BusyCommandModalAction) -> Self {
         Self::BusyCommand(action)
     }
 }
 
-impl From<ModePickerAction> for ModalAction {
+impl From<ModePickerAction> for ModalControlAction {
     fn from(action: ModePickerAction) -> Self {
         Self::ModePicker(action)
     }
@@ -1157,6 +1200,20 @@ impl From<ModePickerAction> for ModalAction {
 
 #[derive(Debug, Clone)]
 pub enum AppAction {
+    Core(CoreAction),
+    Input(InputAction),
+    Scroll(ScrollAction),
+    Transcript(TranscriptAction),
+    Context(ContextAction),
+    Modal(ModalAction),
+    Effect(EffectAction),
+    ExecutionGroup(ExecutionGroupAction),
+    Picker(PickerAction),
+}
+
+/// Actions handled by the core reducer.
+#[derive(Debug, Clone)]
+pub enum CoreAction {
     Tick,
     /// `/bonsai` — reseed and regrow the decorative trees (welcome screen and
     /// todo sidebar).
@@ -1165,61 +1222,6 @@ pub enum AppAction {
     /// click-drag text selection, or re-enable in-app mouse (scroll/click). The
     /// run loop reconciles the terminal to `AppState::mouse_capture`.
     ToggleMouseCapture,
-    InputChar(char),
-    Backspace,
-    ComposerUndo,
-    ComposerRedo,
-    ClearInput,
-    SubmitInput(String),
-    SubmitCommandInput(String),
-    SteerInput {
-        id: u64,
-        /// Placeholder text shown in the transcript's queued row.
-        text: String,
-        /// Composer snapshot (buffer + chip payloads) for withdraw-restore.
-        content: crate::tui::app::ComposerContent,
-        mode: crate::agent::AgentMode,
-    },
-    QueueNextInput {
-        id: u64,
-        /// Placeholder text shown in the transcript's queued row.
-        text: String,
-        /// Composer snapshot (buffer + chip payloads) for withdraw-restore.
-        content: crate::tui::app::ComposerContent,
-        mode: crate::agent::AgentMode,
-    },
-    /// Turn an already-queued message into the foreground replacement.
-    PromoteQueuedInputToSteer {
-        id: u64,
-    },
-    QueueDeferredCommand {
-        input: String,
-        label: String,
-    },
-    QueueDeferredModelSelection {
-        input: String,
-        label: String,
-        selection: crate::tui::pickers::ModelSelection,
-    },
-    RemoveDeferredCommand {
-        id: u64,
-    },
-    CancelQueuedInput {
-        id: u64,
-    },
-    CancelFocusedQueuedInput,
-    WithdrawQueuedInput,
-    DropQueuedInput,
-    /// Page-scroll the composer. The sign is interpreted as up/down; the
-    /// body height is resolved in the reducer so the keymap doesn't have
-    /// to know the live layout (completion popover changes the body).
-    ComposerPage(i16),
-    /// Set the composer scroll to an absolute visual row. Used by
-    /// Ctrl+Home/Ctrl+End and the (future) mouse-wheel "jump" path.
-    SetComposerScroll(u16),
-    /// Shift+PageUp/PageDown: scroll one page AND extend the text selection
-    /// by moving the cursor one page. The sign is up/down.
-    ExtendComposerByPage(i16),
     ToggleView,
     SetView(View),
     /// Cycle the approval level along the confined ladder (Alt+M). The shared
@@ -1235,114 +1237,8 @@ pub enum AppAction {
     SetPureMode(bool),
     /// Toggle the TUI-only calm transcript presentation.
     SetSerenityMode(bool),
-    ScrollCurrent(i16),
-    SetCurrentScroll(usize),
-    ScrollTop,
-    ScrollBottom,
-    ScrollSidebar(i16),
-    SetSidebarScroll(u16),
-    /// Browse phases in the todo card while it has focus. Sign = direction;
-    /// `i16::MIN`/`MAX` jump to the first/last phase. No wrap; inert unless the
-    /// plan has multiple phases.
-    MoveTodoPhase(i16),
-    ScrollPlan(i16),
-    SetPlanScroll(u16),
     ImplementPlan,
-    ScrollModal(i16),
-    MoveTranscriptFocus(i16),
-    FocusTranscriptFirst,
-    FocusTranscriptLast,
-    OpenFocusedDetail,
-    OpenToolDetail(String),
-    /// Open the findings detail modal at the most-severe finding.
-    OpenPlanFindings,
-    /// Move between findings within the open findings modal (clamped).
-    CyclePlanFinding(i16),
-    /// From the findings modal, jump to the focused finding's source tool card
-    /// if its evidence id still resolves in the transcript; no-op otherwise.
-    OpenFindingEvidence,
-    OpenDiffPreview(String),
-    OpenContextModal,
-    OpenEpisodesModal,
-    OpenContextPreviewModal(crate::agent::ContextReport),
-    RefreshContextModal(crate::agent::ContextReport),
-    ContextMove(i16),
-    ContextToggleSelected,
-    ContextPinSelected,
-    ContextDropSelected,
-    ContextStubSelected,
-    ContextRestoreSelected,
-    ContextToggleView,
-    ContextClick {
-        row_index: usize,
-    },
-    ContextExpandSelected,
-    ContextCollapseSelected,
-    EpisodesMove(i16),
-    OpenTaskList,
-    RefreshTaskList {
-        tasks: Vec<crate::background::BackgroundTaskSnapshot>,
-    },
-    TaskListMove(i16),
-    TaskListDeleteSelected,
-    SetTaskListStatus(Option<String>),
-    OpenPeerList {
-        peers: Vec<crate::peer::PeerOverview>,
-    },
-    RefreshPeerList {
-        peers: Vec<crate::peer::PeerOverview>,
-    },
-    PeerListMove(i16),
-    DoctorMove(i16),
-    OpenUsageDashboard {
-        dashboard: Box<crate::storage::UsageDashboard>,
-    },
-    /// `/refresh` — open the live refresh-status modal and spawn the async
-    /// driver. Runtime handler (`runtime_actions`) owns the spawn.
-    StartRefresh,
-    /// Move the selection in the `/refresh` modal.
-    RefreshMove(i16),
-    /// Close the `/refresh` modal.
-    RefreshClose,
-    /// Replace the source at `index` in the open `/refresh` modal. Stale iff
-    /// `generation` doesn't match the modal's generation.
-    RefreshSourceUpdate {
-        generation: u64,
-        index: usize,
-        source: crate::commands::RefreshSourceState,
-    },
-    /// Mark the `/refresh` modal as finished (every source settled).
-    RefreshFinished {
-        generation: u64,
-    },
-    /// Cycle the `/usage` tab by the given step (wraps both ways).
-    UsageDashboardCycleTab(i8),
-    UsageDashboardSelectTab(UsageTab),
-    OpenSubtaskList,
-    RefreshSubtaskList {
-        subtasks: Vec<crate::subagent::SubagentSnapshot>,
-    },
-    SubtaskListMove(i16),
-    SubtaskListSetPane(SubtaskListPane),
-    SubtaskListTogglePane,
-    /// Open the model picker to override the selected `/subagents` agent's model.
-    SubtaskOverrideModel,
-    /// Clear the selected `/subagents` agent's model override so its next run
-    /// inherits the default (session) model again.
-    SubtaskClearModelOverride,
     SetShutdownNotice(Option<String>),
-    OpenExecutionGroup {
-        group_id: u64,
-    },
-    ToggleExecutionGroup {
-        group_id: u64,
-    },
-    ExecutionGroupMoveSelection {
-        delta: i16,
-    },
-    ClearExecutionGroupSelection,
-    OpenSelectedExecutionGroupTool,
-    OpenSelectedExecutionGroupDiff,
     SetTaskState(TaskState),
     CommandOutput {
         kind: CommandOutputKind,
@@ -1370,118 +1266,22 @@ pub enum AppAction {
         reasoning: ReasoningSelection,
     },
     SetFocus(Focus),
-    OpenModal(ModalKind),
-    CloseModal,
-    OnboardingMove(i16),
-    OnboardingSubmit,
-    OnboardingSkip,
-    ApiKeyInputChar(char),
-    ApiKeyInputBackspace,
-    ApiKeyInputSubmit,
-    ApiKeyInputPaste(String),
-    ApiKeyInputMoveField(i16),
-    ApiKeyOriginCycle(i16),
-    ApiKeyPersistenceToggle,
-    AuthorizeProviderPickerMove(i16),
-    /// Append a typed character to the authorize picker's filter (resets cursor).
-    AuthorizeProviderPickerInputChar(char),
-    /// Delete the last character of the authorize picker's filter.
-    AuthorizeProviderPickerInputBackspace,
-    AuthorizeProviderPickerSubmit,
-    UnauthorizeProviderPickerMove(i16),
-    /// Append a typed character to the unauthorize picker's filter (resets cursor).
-    UnauthorizeProviderPickerInputChar(char),
-    /// Delete the last character of the unauthorize picker's filter.
-    UnauthorizeProviderPickerInputBackspace,
-    UnauthorizeProviderPickerSubmit,
-    UnauthorizeConfirmSubmit,
-    ModelPicker(ModelPickerAction),
-    SessionPickerMove(i16),
-    SessionPickerSubmit,
-    SessionPickerDeleteSelected,
-    SessionDeleteConfirmSubmit,
-    PlanPicker(PlanPickerAction),
-    PlanOpenChoiceMove(i16),
-    PlanOpenChoiceSubmit,
-    StartPlanChoiceMove(i16),
-    StartPlanChoiceSubmit,
-    BudgetWarningMove(i16),
-    BudgetWarningSubmit,
-    PlanDeleteConfirmSubmit,
-    PlanDiscardConfirmSubmit,
-    ReviewScopePickerMove(i16),
-    ReviewScopePickerSubmit,
-    #[cfg(unix)]
-    RewindMove(i16),
-    #[cfg(unix)]
-    RewindSubmit(crate::recovery::rewind::RewindMode),
-    LocalModelWizard(LocalModelWizardAction),
-    AgentBrowserMove(i16),
-    AgentBrowserAdd,
-    AgentBrowserEdit,
-    AgentBrowserDelete,
-    AgentBrowserToggleEnabled,
-    /// `/providers` manager: move the list selection.
-    ProviderManager(ProviderManagerAction),
-    /// Close the provider detail view and return to the manager list.
-    ProviderDetailBack,
-    /// Remove the selected custom provider / disable the selected built-in
-    /// (or re-enable a disabled built-in directly).
-    ProviderRemoveConfirmSubmit,
-    ProviderRemoveConfirmCancel,
-    /// Skills manager (`/skills`): move the list selection (resets detail scroll).
-    SkillManagerMove(i16),
-    /// Enable/disable the selected built-in skill (writes `.disabled`, reloads).
-    SkillManagerToggleDisabled,
-    /// Load the selected skill's body into the conversation, or unload it if it
-    /// is already loaded.
-    SkillManagerToggleLoaded,
-    /// `/memory`: move the exact-row selection.
-    MemoryManagerMove(i16),
-    /// Toggle the selected memory entry enabled/disabled.
-    MemoryManagerToggleEnabled,
-    /// Delete the selected memory entry.
-    MemoryManagerDelete,
-    /// Open the add-memory wizard from the manager.
-    MemoryManagerAdd,
-    /// Edit the selected memory entry in the wizard (prefilled, identity kept).
-    MemoryManagerEdit,
-    /// `/permissions`: move the selection over the filtered rule list.
-    PermissionsManager(PermissionsManagerAction),
-    /// Move between wizard fields.
-    MemoryAddWizard(MemoryAddWizardAction),
-    /// `/settings`: move the cursor between selectable rows (skips headers).
-    SettingsMove(i16),
-    /// Cycle the selected `Choice` setting by `delta` and apply it live.
-    SettingsCycle(i16),
-    /// Activate the selected row: open the model/theme picker for an `Action`,
-    /// or cycle forward for a `Choice`.
-    SettingsActivate,
-    AgentComposer(AgentComposerAction),
-    AgentDeleteConfirmSubmit,
-    AgentDeleteConfirmCancel,
-    SetActiveSavedPlan(Option<SavedPlanId>),
-    /// A decision on one of the approval prompts (permission, sandbox
-    /// escalation, web domain, extension tool, hook trust). The five prompt
-    /// families share the AllowOnce / AllowSession / AllowProject / Deny
-    /// shape; `family` names the prompt and `decision` names the tier.
-    /// `tui::runtime_actions` maps the tier onto the family's outcome type
-    /// (`PermissionDecision`, or `EscalationDecision` for sandbox escapes).
-    PromptDecision {
-        family: PromptFamily,
-        decision: PromptDecision,
-    },
-    ResetPermissionToolTimer {
-        command: String,
-        /// Supplied by the caller so the reducer stays a pure, clock-free
-        /// state transition.
-        at: std::time::Instant,
-    },
-    QuestionMove(i16),
-    QuestionToggle,
-    QuestionSubmit,
-    QuestionCancel,
-    Modal(ModalAction),
+
+    Agent(UiEvent),
+    Runtime(RuntimeEvent),
+}
+
+/// Actions handled by the input reducer.
+#[derive(Debug, Clone)]
+pub enum InputAction {
+    InputChar(char),
+    Backspace,
+    ComposerUndo,
+    ComposerRedo,
+    ClearInput,
+    SubmitInput(String),
+    SubmitCommandInput(String),
+    Queue(QueueAction),
     InsertNewline,
     PasteText(String),
     /// Read the system clipboard and paste its image (preferred) or text into
@@ -1533,6 +1333,95 @@ pub enum AppAction {
         char_index: usize,
     },
     ComposerSelectAll,
+}
+
+/// Changes to follow-up inputs and deferred commands.
+#[derive(Debug, Clone)]
+pub enum QueueAction {
+    SteerInput {
+        id: u64,
+        /// Placeholder text shown in the transcript's queued row.
+        text: String,
+        /// Composer snapshot (buffer + chip payloads) for withdraw-restore.
+        content: crate::tui::app::ComposerContent,
+        mode: crate::agent::AgentMode,
+    },
+    QueueNextInput {
+        id: u64,
+        /// Placeholder text shown in the transcript's queued row.
+        text: String,
+        /// Composer snapshot (buffer + chip payloads) for withdraw-restore.
+        content: crate::tui::app::ComposerContent,
+        mode: crate::agent::AgentMode,
+    },
+    /// Turn an already-queued message into the foreground replacement.
+    PromoteQueuedInputToSteer {
+        id: u64,
+    },
+    QueueDeferredCommand {
+        input: String,
+        label: String,
+    },
+    QueueDeferredModelSelection {
+        input: String,
+        label: String,
+        selection: crate::tui::pickers::ModelSelection,
+    },
+    RemoveDeferredCommand {
+        id: u64,
+    },
+    CancelQueuedInput {
+        id: u64,
+    },
+    CancelFocusedQueuedInput,
+    WithdrawQueuedInput,
+    DropQueuedInput,
+}
+
+/// Actions handled by the scroll reducer.
+#[derive(Debug, Clone)]
+pub enum ScrollAction {
+    /// Page-scroll the composer. The sign is interpreted as up/down; the
+    /// body height is resolved in the reducer so the keymap doesn't have
+    /// to know the live layout (completion popover changes the body).
+    ComposerPage(i16),
+    /// Set the composer scroll to an absolute visual row. Used by
+    /// Ctrl+Home/Ctrl+End and the (future) mouse-wheel "jump" path.
+    SetComposerScroll(u16),
+    /// Shift+PageUp/PageDown: scroll one page AND extend the text selection
+    /// by moving the cursor one page. The sign is up/down.
+    ExtendComposerByPage(i16),
+    ScrollCurrent(i16),
+    SetCurrentScroll(usize),
+    ScrollTop,
+    ScrollBottom,
+    ScrollSidebar(i16),
+    SetSidebarScroll(u16),
+    /// Browse phases in the todo card while it has focus. Sign = direction;
+    /// `i16::MIN`/`MAX` jump to the first/last phase. No wrap; inert unless the
+    /// plan has multiple phases.
+    MoveTodoPhase(i16),
+    ScrollPlan(i16),
+    SetPlanScroll(u16),
+    ScrollModal(i16),
+}
+
+/// Actions handled by the transcript reducer.
+#[derive(Debug, Clone)]
+pub enum TranscriptAction {
+    MoveTranscriptFocus(i16),
+    FocusTranscriptFirst,
+    FocusTranscriptLast,
+    OpenFocusedDetail,
+    OpenToolDetail(String),
+    /// Open the findings detail modal at the most-severe finding.
+    OpenPlanFindings,
+    /// Move between findings within the open findings modal (clamped).
+    CyclePlanFinding(i16),
+    /// From the findings modal, jump to the focused finding's source tool card
+    /// if its evidence id still resolves in the transcript; no-op otherwise.
+    OpenFindingEvidence,
+    OpenDiffPreview(String),
     TranscriptClick {
         position: crate::tui::app::TranscriptPosition,
         kind: crate::tui::app::SelectionKind,
@@ -1576,8 +1465,215 @@ pub enum AppAction {
     ModalDrag {
         offset: usize,
     },
-    Agent(UiEvent),
-    Runtime(RuntimeEvent),
+}
+
+/// Actions handled by the context reducer.
+#[derive(Debug, Clone)]
+pub enum ContextAction {
+    OpenContextModal,
+    OpenEpisodesModal,
+    OpenContextPreviewModal(Box<crate::agent::ContextReport>),
+    RefreshContextModal(Box<crate::agent::ContextReport>),
+    ContextMove(i16),
+    ContextToggleSelected,
+    ContextPinSelected,
+    ContextDropSelected,
+    ContextStubSelected,
+    ContextRestoreSelected,
+    ContextToggleView,
+    ContextClick { row_index: usize },
+    ContextExpandSelected,
+    ContextCollapseSelected,
+}
+
+/// Actions handled by the modal reducer.
+#[derive(Debug, Clone)]
+pub enum ModalAction {
+    EpisodesMove(i16),
+    OpenTaskList,
+    RefreshTaskList {
+        tasks: Vec<crate::background::BackgroundTaskSnapshot>,
+    },
+    TaskListMove(i16),
+    TaskListDeleteSelected,
+    SetTaskListStatus(Option<String>),
+    OpenPeerList {
+        peers: Vec<crate::peer::PeerOverview>,
+    },
+    RefreshPeerList {
+        peers: Vec<crate::peer::PeerOverview>,
+    },
+    PeerListMove(i16),
+    DoctorMove(i16),
+    OpenUsageDashboard {
+        dashboard: Box<crate::storage::UsageDashboard>,
+    },
+    /// Move the selection in the `/refresh` modal.
+    RefreshMove(i16),
+    /// Close the `/refresh` modal.
+    RefreshClose,
+    /// Replace the source at `index` in the open `/refresh` modal. Stale iff
+    /// `generation` doesn't match the modal's generation.
+    RefreshSourceUpdate {
+        generation: u64,
+        index: usize,
+        source: crate::commands::RefreshSourceState,
+    },
+    /// Mark the `/refresh` modal as finished (every source settled).
+    RefreshFinished {
+        generation: u64,
+    },
+    /// Cycle the `/usage` tab by the given step (wraps both ways).
+    UsageDashboardCycleTab(i8),
+    UsageDashboardSelectTab(UsageTab),
+    OpenSubtaskList,
+    RefreshSubtaskList {
+        subtasks: Vec<crate::subagent::SubagentSnapshot>,
+    },
+    SubtaskListMove(i16),
+    SubtaskListSetPane(SubtaskListPane),
+    SubtaskListTogglePane,
+    /// Clear the selected `/subagents` agent's model override so its next run
+    /// inherits the default (session) model again.
+    SubtaskClearModelOverride,
+    OpenModal(ModalKind),
+    CloseModal,
+    OnboardingMove(i16),
+    OnboardingSubmit,
+    /// `/memory`: move the exact-row selection.
+    MemoryManagerMove(i16),
+    /// Toggle the selected memory entry enabled/disabled.
+    MemoryManagerToggleEnabled,
+    /// Delete the selected memory entry.
+    MemoryManagerDelete,
+    /// Open the add-memory wizard from the manager.
+    MemoryManagerAdd,
+    /// Edit the selected memory entry in the wizard (prefilled, identity kept).
+    MemoryManagerEdit,
+    /// Move between wizard fields.
+    MemoryAddWizard(MemoryAddWizardAction),
+    /// `/settings`: move the cursor between selectable rows (skips headers).
+    SettingsMove(i16),
+    /// A decision on one of the approval prompts (permission, sandbox
+    /// escalation, web domain, extension tool, hook trust). The five prompt
+    /// families share the AllowOnce / AllowSession / AllowProject / Deny
+    /// shape; `family` names the prompt and `decision` names the tier.
+    /// `tui::runtime_actions` maps the tier onto the family's outcome type
+    /// (`PermissionDecision`, or `EscalationDecision` for sandbox escapes).
+    PromptDecision {
+        family: PromptFamily,
+        decision: PromptDecision,
+    },
+    ResetPermissionToolTimer {
+        command: String,
+        /// Supplied by the caller so the reducer stays a pure, clock-free
+        /// state transition.
+        at: std::time::Instant,
+    },
+    QuestionMove(i16),
+    QuestionToggle,
+    QuestionSubmit,
+    QuestionCancel,
+    Controls(ModalControlAction),
+}
+
+/// Runtime-only requests consumed before reduction.
+#[derive(Debug, Clone)]
+pub enum EffectAction {
+    /// `/refresh` — open the live refresh-status modal and spawn the async
+    /// driver. Runtime handler (`runtime_actions`) owns the spawn.
+    StartRefresh,
+    /// Open the model picker to override the selected `/subagents` agent's model.
+    SubtaskOverrideModel,
+    OnboardingSkip,
+    PlanDiscardConfirmSubmit,
+    #[cfg(unix)]
+    RewindMove(i16),
+    #[cfg(unix)]
+    RewindSubmit(crate::recovery::rewind::RewindMode),
+    AgentBrowserAdd,
+    AgentBrowserEdit,
+    AgentBrowserDelete,
+    AgentBrowserToggleEnabled,
+    /// Remove the selected custom provider / disable the selected built-in
+    /// (or re-enable a disabled built-in directly).
+    ProviderRemoveConfirmSubmit,
+    ProviderRemoveConfirmCancel,
+    /// Enable/disable the selected built-in skill (writes `.disabled`, reloads).
+    SkillManagerToggleDisabled,
+    /// Load the selected skill's body into the conversation, or unload it if it
+    /// is already loaded.
+    SkillManagerToggleLoaded,
+    /// Cycle the selected `Choice` setting by `delta` and apply it live.
+    SettingsCycle(i16),
+    /// Activate the selected row: open the model/theme picker for an `Action`,
+    /// or cycle forward for a `Choice`.
+    SettingsActivate,
+    AgentDeleteConfirmSubmit,
+    AgentDeleteConfirmCancel,
+}
+
+/// Actions handled by the execution group reducer.
+#[derive(Debug, Clone)]
+pub enum ExecutionGroupAction {
+    OpenExecutionGroup { group_id: u64 },
+    ToggleExecutionGroup { group_id: u64 },
+    ExecutionGroupMoveSelection { delta: i16 },
+    ClearExecutionGroupSelection,
+    OpenSelectedExecutionGroupTool,
+    OpenSelectedExecutionGroupDiff,
+}
+
+/// Actions handled by the picker reducer.
+#[derive(Debug, Clone)]
+pub enum PickerAction {
+    ApiKeyInputChar(char),
+    ApiKeyInputBackspace,
+    ApiKeyInputSubmit,
+    ApiKeyInputPaste(String),
+    ApiKeyInputMoveField(i16),
+    ApiKeyOriginCycle(i16),
+    ApiKeyPersistenceToggle,
+    AuthorizeProviderPickerMove(i16),
+    /// Append a typed character to the authorize picker's filter (resets cursor).
+    AuthorizeProviderPickerInputChar(char),
+    /// Delete the last character of the authorize picker's filter.
+    AuthorizeProviderPickerInputBackspace,
+    AuthorizeProviderPickerSubmit,
+    UnauthorizeProviderPickerMove(i16),
+    /// Append a typed character to the unauthorize picker's filter (resets cursor).
+    UnauthorizeProviderPickerInputChar(char),
+    /// Delete the last character of the unauthorize picker's filter.
+    UnauthorizeProviderPickerInputBackspace,
+    UnauthorizeProviderPickerSubmit,
+    UnauthorizeConfirmSubmit,
+    ModelPicker(ModelPickerAction),
+    SessionPickerMove(i16),
+    SessionPickerSubmit,
+    SessionPickerDeleteSelected,
+    SessionDeleteConfirmSubmit,
+    PlanPicker(PlanPickerAction),
+    PlanOpenChoiceMove(i16),
+    PlanOpenChoiceSubmit,
+    StartPlanChoiceMove(i16),
+    StartPlanChoiceSubmit,
+    BudgetWarningMove(i16),
+    BudgetWarningSubmit,
+    PlanDeleteConfirmSubmit,
+    ReviewScopePickerMove(i16),
+    ReviewScopePickerSubmit,
+    LocalModelWizard(LocalModelWizardAction),
+    AgentBrowserMove(i16),
+    /// `/providers` manager: move the list selection.
+    ProviderManager(ProviderManagerAction),
+    /// Close the provider detail view and return to the manager list.
+    ProviderDetailBack,
+    /// Skills manager (`/skills`): move the list selection (resets detail scroll).
+    SkillManagerMove(i16),
+    /// `/permissions`: move the selection over the filtered rule list.
+    PermissionsManager(PermissionsManagerAction),
+    AgentComposer(AgentComposerAction),
+    SetActiveSavedPlan(Option<SavedPlanId>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1636,6 +1732,12 @@ impl CommandOutputKind {
             Self::Error => "command error",
             Self::CompactionStatus => "context compacted",
         }
+    }
+}
+
+impl DetailModal {
+    pub(crate) fn context(report: crate::agent::ContextReport) -> Self {
+        Self::Context(Box::new(crate::tui::app::ContextInspector::new(report)))
     }
 }
 

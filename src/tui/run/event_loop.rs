@@ -4,6 +4,11 @@ use super::ctrl_c::{
     CtrlCAction, CtrlCExitPrompt, CtrlCExitPromptKind, clear_ctrl_c_prompt,
     clear_expired_ctrl_c_prompt, clears_ctrl_c_prompt, next_ctrl_c_action, set_ctrl_c_prompt,
 };
+use crate::tui::event::{CommandEvent, PeerEvent, RunEvent, UpdateEvent, WorkspaceEvent};
+use crate::tui::event::{
+    ContextAction, CoreAction, InputAction, ModalAction, PickerAction, ScrollAction,
+    TranscriptAction,
+};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -325,7 +330,7 @@ fn redraw_interval(active_work: bool) -> Duration {
 /// interactive terminals keep animating spinners and elapsed timers on screen
 /// while the agent is idle, and at the idle cadence those tick only once a
 /// second (visibly janky). The app-side mirrors of these (`app.background_tasks`
-/// / `app.subtasks`) are refreshed only while their modal is open, so the live
+/// / `app.delegation.subtasks`) are refreshed only while their modal is open, so the live
 /// answer has to come from the registries. Called at most once per drawn frame
 /// (≤10×/sec); each registry lock is short-held and uncontended.
 async fn any_task_active(
@@ -336,7 +341,7 @@ async fn any_task_active(
     terminals: &TerminalRegistry,
 ) -> bool {
     app.task_state.is_busy()
-        || app.mcp_loading > 0
+        || app.resources.mcp_loading > 0
         || tasks.is_busy()
         || subagents.has_active_detached()
         || background_tasks.has_running().await
@@ -402,11 +407,12 @@ async fn apply_idle_persona_model(
     let Some(deps) = tasks.persona_model_deps() else {
         return;
     };
-    if let Some(selection) = crate::tui::task::apply_persona_model(deps, &app.active_persona).await
+    if let Some(selection) =
+        crate::tui::task::apply_persona_model(deps, &app.persona.active_persona).await
     {
-        app.reduce(AppAction::Runtime(RuntimeEvent::PersonaModelApplied(
-            Box::new(selection),
-        )));
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::PersonaModelApplied(Box::new(selection)),
+        ))));
         *redraw_requested = true;
     }
 }
@@ -438,11 +444,11 @@ fn sync_plan_store_snapshot(
     // Plan content changed (new task, new section, etc.) — follow it to the
     // bottom so the user always sees the latest edit. The render path clamps
     // this against the viewport's max_scroll, so over-shooting is safe.
-    app.reduce(AppAction::SetPlanScroll(u16::MAX));
+    app.reduce(AppAction::Scroll(ScrollAction::SetPlanScroll(u16::MAX)));
 
     if auto_open_findings {
-        app.reduce(AppAction::SetView(View::Plan));
-        app.reduce(AppAction::SetFocus(Focus::Plan));
+        app.reduce(AppAction::Core(CoreAction::SetView(View::Plan)));
+        app.reduce(AppAction::Core(CoreAction::SetFocus(Focus::Plan)));
     }
     true
 }
@@ -479,7 +485,7 @@ fn show_plan_top_when_ready(
     if !std::mem::take(plan_edited) || app.plan.is_empty() || app.scroll.plan_scroll == 0 {
         return false;
     }
-    app.reduce(AppAction::SetPlanScroll(0));
+    app.reduce(AppAction::Scroll(ScrollAction::SetPlanScroll(0)));
     true
 }
 
@@ -546,8 +552,8 @@ fn mirror_run_status(
         std::sync::atomic::Ordering::Relaxed,
     );
     let running_persona = tasks.active_agent_persona().cloned();
-    if app.running_persona != running_persona {
-        app.running_persona = running_persona;
+    if app.persona.running_persona != running_persona {
+        app.persona.running_persona = running_persona;
         return true;
     }
     false
@@ -572,7 +578,7 @@ async fn handle_mouse_event(
     };
     let selection_scroll_before = selection_auto_scroll_surface(&action)
         .map(|surface| (surface, selection_surface_scroll(app, surface)));
-    if matches!(action, AppAction::OpenContextModal) {
+    if matches!(action, AppAction::Context(ContextAction::OpenContextModal)) {
         open_context_modal_with_preview(app, agent.clone(), tasks.is_busy(), true).await;
     } else {
         apply_action_with_task_side_effects(action, app, tasks);
@@ -590,10 +596,14 @@ enum SelectionAutoScrollSurface {
 
 fn selection_auto_scroll_surface(action: &AppAction) -> Option<SelectionAutoScrollSurface> {
     match action {
-        AppAction::TranscriptDrag { scroll_delta, .. } if *scroll_delta != 0 => {
+        AppAction::Transcript(TranscriptAction::TranscriptDrag { scroll_delta, .. })
+            if *scroll_delta != 0 =>
+        {
             Some(SelectionAutoScrollSurface::Transcript)
         }
-        AppAction::PlanDrag { scroll_delta, .. } if *scroll_delta != 0 => {
+        AppAction::Transcript(TranscriptAction::PlanDrag { scroll_delta, .. })
+            if *scroll_delta != 0 =>
+        {
             Some(SelectionAutoScrollSurface::Plan)
         }
         _ => None,
@@ -609,35 +619,37 @@ fn selection_surface_scroll(app: &AppState, surface: SelectionAutoScrollSurface)
 
 #[cfg(test)]
 mod selection_auto_scroll_tests {
+    use crate::tui::event::TranscriptAction;
+
     use super::*;
     use crate::tui::app::{PlanPosition, TranscriptPosition};
 
     #[test]
     fn identifies_only_edge_drag_actions() {
-        let transcript_edge = AppAction::TranscriptDrag {
+        let transcript_edge = AppAction::Transcript(TranscriptAction::TranscriptDrag {
             position: TranscriptPosition {
                 item: 0,
                 grapheme: 0,
                 width: 80,
             },
             scroll_delta: 1,
-        };
-        let transcript_in_view = AppAction::TranscriptDrag {
+        });
+        let transcript_in_view = AppAction::Transcript(TranscriptAction::TranscriptDrag {
             position: TranscriptPosition {
                 item: 0,
                 grapheme: 0,
                 width: 80,
             },
             scroll_delta: 0,
-        };
-        let plan_edge = AppAction::PlanDrag {
+        });
+        let plan_edge = AppAction::Transcript(TranscriptAction::PlanDrag {
             position: PlanPosition {
                 line: 0,
                 grapheme: 0,
                 width: 80,
             },
             scroll_delta: -1,
-        };
+        });
 
         assert!(matches!(
             selection_auto_scroll_surface(&transcript_edge),
@@ -669,32 +681,32 @@ fn handle_paste_event(
             crate::tui::event::DetailModal::ApiKeyPrompt { .. }
         ))
     ) {
-        app.reduce(AppAction::ApiKeyInputPaste(text));
+        app.reduce(AppAction::Picker(PickerAction::ApiKeyInputPaste(text)));
     } else if matches!(
         app.modal,
         Some(ModalKind::Wizard(
             crate::tui::event::WizardModal::LocalModelWizard { .. }
         ))
     ) {
-        app.reduce(AppAction::LocalModelWizard(
+        app.reduce(AppAction::Picker(PickerAction::LocalModelWizard(
             crate::tui::event::LocalModelWizardAction::Paste(text),
-        ));
+        )));
     } else if matches!(
         app.modal,
         Some(ModalKind::Wizard(
             crate::tui::event::WizardModal::AgentComposer { .. }
         ))
     ) {
-        app.reduce(AppAction::AgentComposer(
+        app.reduce(AppAction::Picker(PickerAction::AgentComposer(
             crate::tui::event::AgentComposerAction::Paste(text),
-        ));
+        )));
     } else if matches!(app.focus, Focus::Input) && text.trim().is_empty() {
         // Some terminals deliver an empty bracketed paste when the clipboard
         // holds only an image; recover it via the clipboard-image path rather
         // than inserting nothing.
         crate::tui::runtime_actions::paste_from_clipboard(app, registry, Some(model_catalog));
     } else {
-        app.reduce(AppAction::PasteText(text));
+        app.reduce(AppAction::Input(InputAction::PasteText(text)));
     }
 }
 
@@ -709,10 +721,14 @@ fn steer_active_run(app: &mut AppState, tasks: &TaskController) -> bool {
     let Some(queued_id) = app.last_queued_input().map(|queued| queued.id) else {
         return false;
     };
-    app.reduce(AppAction::PromoteQueuedInputToSteer { id: queued_id });
+    app.reduce(AppAction::Input(InputAction::Queue(
+        crate::tui::event::QueueAction::PromoteQueuedInputToSteer { id: queued_id },
+    )));
 
     tasks.interrupt_foreground();
-    app.reduce(AppAction::SetTaskState(TaskState::Cancelling));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Cancelling,
+    )));
     push_transient_notice(
         app,
         "Steering with all queued messages; background subagents continue",
@@ -732,7 +748,7 @@ async fn reap_finished_task(app: &mut AppState, tasks: &mut TaskController) -> b
         return false;
     }
     if matches!(app.task_state, TaskState::Cancelling) {
-        app.reduce(AppAction::Agent(UiEvent::Interrupted));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Interrupted)));
     }
     app.mark_run_finished(Instant::now());
     true
@@ -763,18 +779,24 @@ async fn handle_ctrl_c(
             tasks.abort();
             clear_ctrl_c_prompt(app, ctrl_c_prompt);
             app.clear_run_timer();
-            app.reduce(AppAction::SetTaskState(TaskState::Exiting));
+            app.reduce(AppAction::Core(CoreAction::SetTaskState(
+                TaskState::Exiting,
+            )));
             return true;
         }
         CtrlCAction::CancelRunAndArm => {
             let queued_ids = app.queued_input_ids();
             if let Err(err) = tasks.cancel_agent_messages(&queued_ids) {
-                app.reduce(AppAction::Agent(UiEvent::Error(err)));
+                app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Error(err))));
             }
-            app.reduce(AppAction::DropQueuedInput);
+            app.reduce(AppAction::Input(InputAction::Queue(
+                crate::tui::event::QueueAction::DropQueuedInput,
+            )));
             tasks.cancel();
             tracing::info!("ctrl+c: cancelling running task; exit armed");
-            app.reduce(AppAction::SetTaskState(TaskState::Cancelling));
+            app.reduce(AppAction::Core(CoreAction::SetTaskState(
+                TaskState::Cancelling,
+            )));
             set_ctrl_c_prompt(app, ctrl_c_prompt, CtrlCExitPromptKind::Cancelling, now);
         }
         CtrlCAction::CancelSubagentsAndArm => {
@@ -791,7 +813,7 @@ async fn handle_ctrl_c(
             // letting it flip provider/model after we go idle.
             app.invalidate_pending_commands();
             app.clear_run_timer();
-            app.reduce(AppAction::SetTaskState(TaskState::Idle));
+            app.reduce(AppAction::Core(CoreAction::SetTaskState(TaskState::Idle)));
             set_ctrl_c_prompt(app, ctrl_c_prompt, CtrlCExitPromptKind::Exit, now);
         }
         CtrlCAction::ArmExit => {
@@ -813,11 +835,11 @@ async fn submit_and_start_run(
     input: &str,
     app: &mut AppState,
     tasks: &mut TaskController,
-    deps: RuntimeActionDeps<'_>,
+    deps: Arc<RuntimeActionDeps>,
     repo_map: &mut RepoMapInjector,
 ) -> bool {
     if app.queue.waiting_for_peer.is_some() {
-        if let Some(peer_bus) = deps.peer_bus
+        if let Some(peer_bus) = deps.peer_bus.as_ref()
             && let Err(err) = peer_bus.cancel_own_wake_subscriptions().await
         {
             tracing::warn!(%err, "failed to cancel peer wait before a new turn");
@@ -850,26 +872,32 @@ async fn submit_and_start_run(
         }
     }
     if input.starts_with('/') {
-        app.reduce(AppAction::ScrollBottom);
-        app.reduce(AppAction::SubmitCommandInput(input.to_string()));
-        app.reduce(AppAction::SetTaskState(TaskState::Command));
-        let command_deps = CommandTaskDeps::new(
-            deps.agent.clone(),
-            deps.session_store.clone(),
-            deps.project_root.to_path_buf(),
-            deps.registry.clone(),
-            deps.model_catalog.clone(),
-            Some(deps.storage.clone()),
-            app.credential_persistence,
-            app.active_persona.builtin(),
-        );
+        app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
+        app.reduce(AppAction::Input(InputAction::SubmitCommandInput(
+            input.to_string(),
+        )));
+        app.reduce(AppAction::Core(CoreAction::SetTaskState(
+            TaskState::Command,
+        )));
+        let command_deps = CommandTaskDeps {
+            agent: deps.agent.clone(),
+            session_store: deps.session_store.clone(),
+            project_root: deps.project_root.to_path_buf(),
+            registry: deps.registry.clone(),
+            model_catalog: deps.model_catalog.clone(),
+            storage: Some(deps.storage.clone()),
+            credential_persistence: app.credential_persistence,
+            active_mode: app.persona.active_persona.builtin(),
+        };
         if let Err(err) = tasks.start_command(
             input.to_string(),
             app.transcript.to_vec(),
             app.command_generation(),
             command_deps,
         ) {
-            app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(err)));
+            app.reduce(AppAction::Core(CoreAction::Runtime(
+                RuntimeEvent::TaskPanicked(err),
+            )));
         }
         return false;
     }
@@ -892,10 +920,12 @@ async fn submit_and_start_run(
     }
     // Plan view routes prompts to the planning agent; the agent view talks to the
     // coding agent.
-    let persona = app.active_persona.clone();
-    app.reduce(AppAction::SetTaskState(TaskState::Running));
+    let persona = app.persona.active_persona.clone();
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Running,
+    )));
     app.mark_run_started(std::time::Instant::now());
-    app.reduce(AppAction::ScrollBottom);
+    app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
     // The transcript (and recall history) get the paste-expanded text — the chat
     // shows what was pasted, not the `[Text N]` placeholder. The compact `input`
     // keeps labeling the status line.
@@ -906,13 +936,14 @@ async fn submit_and_start_run(
             .filter(|item| item.counts_toward_checkpoint())
             .count(),
     );
-    app.reduce(AppAction::SubmitInput(transcript_text.clone()));
+    app.reduce(AppAction::Input(InputAction::SubmitInput(
+        transcript_text.clone(),
+    )));
     let phase = app.active_mode().run_status_label();
-    app.reduce(AppAction::Agent(UiEvent::Thinking(format!(
-        "{phase}: {}",
-        summarize_input(input)
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+        format!("{phase}: {}", summarize_input(input)),
     ))));
-    maybe_seed_session_title(app, deps.storage, &transcript_text).await;
+    maybe_seed_session_title(app, &deps.storage, &transcript_text).await;
     sync_agent_self_review_mode(app.modes.self_review_mode, &deps.agent).await;
     if let Some(report) = repo_map.apply_before_turn(&deps.agent).await {
         app.latest_context_report = Some(report);
@@ -923,7 +954,9 @@ async fn submit_and_start_run(
         deps.sink.clone(),
         persona,
     ) {
-        app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(err)));
+        app.reduce(AppAction::Core(CoreAction::Runtime(
+            RuntimeEvent::TaskPanicked(err),
+        )));
     }
     false
 }
@@ -999,13 +1032,13 @@ async fn open_budget_warning_if_reached(
     if !usage.has_reached_alert() {
         return false;
     }
-    app.reduce(AppAction::OpenModal(ModalKind::Picker(
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::BudgetWarning {
             submission: Box::new(submission),
             usage,
             cursor: 0,
         },
-    )));
+    ))));
     true
 }
 
@@ -1020,7 +1053,7 @@ fn take_budget_warning_submission(
         })) => Some((**submission).clone()),
         _ => None,
     };
-    app.reduce(AppAction::CloseModal);
+    app.reduce(AppAction::Modal(ModalAction::CloseModal));
     submission
 }
 
@@ -1040,7 +1073,7 @@ fn provider_selection_to_persist(
     app: &AppState,
     event: &RuntimeEvent,
 ) -> Option<ProviderRunSelection> {
-    let RuntimeEvent::CommandFinished(command) = event else {
+    let RuntimeEvent::Command(CommandEvent::Finished(command)) = event else {
         return None;
     };
     let CommandOutcomeEvent::Applied {
@@ -1067,8 +1100,10 @@ struct FirstRunRuntimeTransition {
 impl FirstRunRuntimeTransition {
     fn capture(app: &AppState, event: &RuntimeEvent) -> Self {
         let command = match event {
-            RuntimeEvent::CommandFinished(outcome)
-            | RuntimeEvent::CatalogReloaded { outcome, .. } => Some(outcome.as_ref()),
+            RuntimeEvent::Command(CommandEvent::Finished(outcome))
+            | RuntimeEvent::Command(CommandEvent::CatalogReloaded { outcome, .. }) => {
+                Some(outcome.as_ref())
+            }
             _ => None,
         };
         let provider_selection_applied = command.is_some_and(|command| {
@@ -1084,14 +1119,16 @@ impl FirstRunRuntimeTransition {
             CommandOutcomeEvent::Applied { generation, .. } => *generation,
         });
         Self {
-            step: app.first_run_step,
+            step: app.onboarding.first_run_step,
             command_finished: command.is_some(),
             command_generation,
             provider_selection_applied,
-            model_selection_pending: app.first_run_model_selection_pending,
+            model_selection_pending: app.onboarding.first_run_model_selection_pending,
             agent_completed: matches!(
                 event,
-                RuntimeEvent::AgentFinished(Ok(crate::tui::event::AgentRunOutcome::Completed))
+                RuntimeEvent::Run(RunEvent::Finished(Ok(
+                    crate::tui::event::AgentRunOutcome::Completed
+                )))
             ),
         }
     }
@@ -1107,7 +1144,7 @@ async fn apply_first_run_runtime_transition(
     let matching_model_command = transition.model_selection_pending.is_some()
         && transition.model_selection_pending == transition.command_generation;
     if matching_model_command {
-        app.first_run_model_selection_pending = None;
+        app.onboarding.first_run_model_selection_pending = None;
     }
 
     match transition.step {
@@ -1155,7 +1192,7 @@ async fn apply_first_run_runtime_transition(
                 .await
             {
                 Ok(()) => {
-                    app.first_run_step = None;
+                    app.onboarding.first_run_step = None;
                     push_command_message(
                         app,
                         CommandOutputKind::Status,
@@ -1175,9 +1212,8 @@ async fn apply_first_run_runtime_transition(
 
 fn runtime_event_is_stale_command(app: &AppState, event: &RuntimeEvent) -> bool {
     let outcome = match event {
-        RuntimeEvent::CommandFinished(outcome) | RuntimeEvent::CatalogReloaded { outcome, .. } => {
-            outcome
-        }
+        RuntimeEvent::Command(CommandEvent::Finished(outcome))
+        | RuntimeEvent::Command(CommandEvent::CatalogReloaded { outcome, .. }) => outcome,
         _ => return false,
     };
     let CommandOutcomeEvent::Applied { generation, .. } = outcome.as_ref();
@@ -1216,7 +1252,7 @@ async fn persist_provider_selection(
 
 /// Build the repository map on a blocking thread (tree walk + tree-sitter) and
 /// hand it back through `runtime_sender` so startup is never blocked on it. A
-/// non-empty map arrives as `RuntimeEvent::RepoMapReady`; an empty map (no Rust
+/// non-empty map arrives as `WorkspaceEvent::RepoMapReady`; an empty map (no Rust
 /// sources) or a build failure is silently dropped from the event path.
 ///
 /// The returned watch resolves to `Some` for *every* outcome — empty maps and
@@ -1236,7 +1272,8 @@ fn spawn_repo_map_build(
                 Ok(map) => {
                     let _ = map_sender.send(Some(map.clone()));
                     if !map.is_empty() {
-                        let _ = runtime_sender.send(RuntimeEvent::RepoMapReady(map));
+                        let _ = runtime_sender
+                            .send(RuntimeEvent::Workspace(WorkspaceEvent::RepoMapReady(map)));
                     }
                 }
                 Err(err) => {
@@ -1255,12 +1292,12 @@ fn spawn_repo_map_build(
 }
 
 /// Hands the async-built repo map to the agent. The map is stashed from
-/// `RuntimeEvent::RepoMapReady` and normally applied from the per-frame idle
+/// `WorkspaceEvent::RepoMapReady` and normally applied from the per-frame idle
 /// poll; turn-start sites drain it deterministically so a ready map lands in
 /// the cacheable prefix *before* the request that could cache it, instead of
 /// shifting the prefix between turns.
 struct RepoMapInjector {
-    /// Map stashed from `RuntimeEvent::RepoMapReady` until the agent is free.
+    /// Map stashed from `WorkspaceEvent::RepoMapReady` until the agent is free.
     pending: Option<String>,
     /// Resolves to `Some` when the async build settles (see
     /// [`spawn_repo_map_build`]).
@@ -1282,7 +1319,7 @@ impl RepoMapInjector {
         }
     }
 
-    /// Stash a map from `RuntimeEvent::RepoMapReady`; applied below via
+    /// Stash a map from `WorkspaceEvent::RepoMapReady`; applied below via
     /// try_lock so a running turn never blocks the loop on the agent mutex.
     fn stash(&mut self, map: String) {
         self.pending = Some(map);
@@ -1341,7 +1378,7 @@ impl RepoMapInjector {
 }
 
 /// Poll the current git branch on an interval and push *changes* back through
-/// `runtime_sender` as `RuntimeEvent::BranchChanged`. The branch is read once at
+/// `runtime_sender` as `WorkspaceEvent::BranchChanged`. The branch is read once at
 /// startup, but the user can `git checkout`/`switch` from another terminal mid
 /// session — without this, the header would show a stale branch for the rest of
 /// the run. `git_branch()` is a blocking `Command`, so each poll runs on the
@@ -1372,7 +1409,7 @@ fn spawn_branch_watcher(
             if next != current {
                 current = next.clone();
                 if runtime_sender
-                    .send(RuntimeEvent::BranchChanged(next))
+                    .send(RuntimeEvent::Workspace(WorkspaceEvent::BranchChanged(next)))
                     .is_err()
                 {
                     break;
@@ -1383,7 +1420,7 @@ fn spawn_branch_watcher(
 }
 
 /// Poll the shared store for inter-agent messages addressed to this session
-/// and emit them as [`RuntimeEvent::PeerMessagesArrived`]. The claim
+/// and emit them as [`PeerEvent::MessagesArrived`]. The claim
 /// is exactly-once (`delivered_ui_at_ms` guard), so a message renders a single
 /// blue chat message no matter how pollers race. Interval matches the branch
 /// watcher; ends when the receiver is gone.
@@ -1498,7 +1535,7 @@ fn spawn_peer_watcher(
             match peer_bus.claim_ui_undelivered().await {
                 Ok(messages) if !messages.is_empty() => {
                     if runtime_sender
-                        .send(RuntimeEvent::PeerMessagesArrived(messages))
+                        .send(RuntimeEvent::Peer(PeerEvent::MessagesArrived(messages)))
                         .is_err()
                     {
                         break;
@@ -1515,7 +1552,7 @@ fn spawn_peer_watcher(
             {
                 last_overview = Some(overview.clone());
                 if runtime_sender
-                    .send(RuntimeEvent::PeersChanged(overview))
+                    .send(RuntimeEvent::Peer(PeerEvent::OverviewChanged(overview)))
                     .is_err()
                 {
                     break;
@@ -1528,7 +1565,7 @@ fn spawn_peer_watcher(
                 if last_pending != Some(pending) {
                     last_pending = Some(pending);
                     if runtime_sender
-                        .send(RuntimeEvent::PeerInboxChanged(pending))
+                        .send(RuntimeEvent::Peer(PeerEvent::InboxChanged(pending)))
                         .is_err()
                     {
                         break;
@@ -1582,10 +1619,12 @@ fn update_peer_wait_recheck(
     now: Instant,
 ) {
     match event {
-        RuntimeEvent::AgentFinished(Ok(crate::tui::event::AgentRunOutcome::Waiting(
+        RuntimeEvent::Run(RunEvent::Finished(Ok(crate::tui::event::AgentRunOutcome::Waiting(
             crate::agent::WaitReason::Peer(wait),
-        ))) => *pending = Some(PendingPeerWaitRecheck::new(*wait, now)),
-        RuntimeEvent::AgentStarted | RuntimeEvent::AgentFinished(_) => *pending = None,
+        )))) => *pending = Some(PendingPeerWaitRecheck::new(*wait, now)),
+        RuntimeEvent::Run(RunEvent::Started) | RuntimeEvent::Run(RunEvent::Finished(_)) => {
+            *pending = None
+        }
         _ => {}
     }
 }
@@ -1699,16 +1738,20 @@ async fn maybe_start_peer_wake(
     }
     app.queue.waiting_for_peer = None;
     peer_bus.begin_turn(crate::peer::TurnOrigin::PeerWake { hop: pending_hop });
-    app.reduce(AppAction::SetTaskState(TaskState::Running));
-    app.mark_run_started(Instant::now());
-    app.reduce(AppAction::Agent(UiEvent::Thinking(
-        "Peer messages arrived; resuming agent".to_string(),
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Running,
     )));
+    app.mark_run_started(Instant::now());
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+        "Peer messages arrived; resuming agent".to_string(),
+    ))));
     // Resume under the session's live persona (see the background-wake site):
     // a hardcoded Coding here would flip a plan-view session into a mutating
     // coding run on a mere peer message.
     if let Err(err) = tasks.start_agent_resume(agent, sink, app.active_mode()) {
-        app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(err)));
+        app.reduce(AppAction::Core(CoreAction::Runtime(
+            RuntimeEvent::TaskPanicked(err),
+        )));
     }
     true
 }
@@ -1755,9 +1798,11 @@ async fn rotate_persisted_session_on_clear(
         return;
     }
     if tasks.session_activity_is_active().await {
-        app.reduce(AppAction::Agent(UiEvent::Error(UiError::new(
-            "Session still active",
-            "Wait for running subagents to finish or cancel them before rotating the session.",
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Error(
+            UiError::new(
+                "Session still active",
+                "Wait for running subagents to finish or cancel them before rotating the session.",
+            ),
         ))));
         return;
     }
@@ -1814,7 +1859,7 @@ async fn rotate_persisted_session_on_clear(
         plan.edit().clear();
         app.plan = plan.clone();
     }
-    app.reduce(AppAction::SetActiveSavedPlan(None));
+    app.reduce(AppAction::Picker(PickerAction::SetActiveSavedPlan(None)));
     match rotate_persisted_session(storage, *current_session_id, project_root, &*app).await {
         Ok(next_id) => {
             *current_session_id = next_id;
@@ -1838,7 +1883,7 @@ async fn rotate_persisted_session_on_clear(
             }
             if let Err(err) = async {
                 storage
-                    .register_peer_execution_root(next_id, &app.project_root)
+                    .register_peer_execution_root(next_id, &app.workspace.project_root)
                     .await?;
                 crate::storage::activate_session_heartbeat(storage, active_session_id, next_id)
                     .await
@@ -1852,7 +1897,7 @@ async fn rotate_persisted_session_on_clear(
                 );
             }
             if let Err(err) = storage
-                .attach_recovery_workspace_session(&app.project_root, next_id)
+                .attach_recovery_workspace_session(&app.workspace.project_root, next_id)
                 .await
             {
                 tracing::warn!(
@@ -1880,9 +1925,8 @@ async fn rotate_persisted_session_on_clear(
                 &app.todo,
             );
         }
-        Err(err) => app.reduce(AppAction::Agent(UiEvent::Error(UiError::new(
-            "Persistence failed",
-            format!("{err:#}"),
+        Err(err) => app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Error(
+            UiError::new("Persistence failed", format!("{err:#}")),
         )))),
     }
 }
@@ -1895,12 +1939,12 @@ async fn rotate_persisted_session_on_clear(
 /// mirrors.
 async fn sync_agent_state_at_lock_boundary(app: &mut AppState, agent: &Arc<Mutex<Agent>>) {
     let mut agent = agent.lock().await;
-    if app.skills_index_refresh_pending {
-        app.skills_index_refresh_pending = false;
+    if app.resources.skills_index_refresh_pending {
+        app.resources.skills_index_refresh_pending = false;
         agent.refresh_skills_index();
     }
-    if app.agents_index_refresh_pending {
-        app.agents_index_refresh_pending = false;
+    if app.resources.agents_index_refresh_pending {
+        app.resources.agents_index_refresh_pending = false;
         agent.refresh_agents_index();
     }
     app.refresh_agent_mirrors(&agent);
@@ -1969,7 +2013,7 @@ async fn drain_runtime_events_for_frame(
         changed = true;
         // /clear and /new reset the conversation and rotate to a fresh
         // persisted session; the plan canvas belongs to it.
-        if let RuntimeEvent::CommandFinished(command) = &event {
+        if let RuntimeEvent::Command(CommandEvent::Finished(command)) = &event {
             rotate_persisted_session_on_clear(
                 command,
                 tasks,
@@ -1980,16 +2024,130 @@ async fn drain_runtime_events_for_frame(
             )
             .await;
         }
-        if matches!(event, RuntimeEvent::AgentStarted) {
+        if matches!(event, RuntimeEvent::Run(RunEvent::Started)) {
             // The task controller opens the durable active-time segment before
             // invoking the agent, so timeout selection sees canonical usage.
             continue;
         }
-        if let RuntimeEvent::RepoMapReady(map) = event {
+        if let RuntimeEvent::Workspace(WorkspaceEvent::RepoMapReady(map)) = event {
             state.repo_map.stash(map);
             continue;
         }
-        if let RuntimeEvent::PeerMessagesArrived(messages) = event {
+        if let RuntimeEvent::Peer(event) = event {
+            apply_peer_event(app, event, deps.memory, state.pending_peer_wake);
+            continue;
+        }
+        if matches!(&event, RuntimeEvent::Run(RunEvent::Finished(_))) {
+            // Wake-on-done: this session's run just finished; if
+            // no queued input immediately continues the work, notify every
+            // subscriber. Single-shot claims make a double fire impossible.
+            if app.queue.queued_inputs.is_empty() {
+                let bus = deps.peer_bus.clone();
+                state.background_spawns.spawn(async move {
+                    match bus.fire_own_wake_subscriptions().await {
+                        Ok(requesters) if !requesters.is_empty() => {
+                            tracing::debug!(
+                                count = requesters.len(),
+                                "fired peer wake subscriptions"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::debug!(%err, "wake-subscription firing failed");
+                        }
+                    }
+                });
+            }
+            // Fall through: AgentFinished still drives the normal reducer path.
+        }
+        let refresh_after_task_removal = matches!(
+            event,
+            RuntimeEvent::Command(CommandEvent::BackgroundTaskRemovalFinished { .. })
+        );
+        if let RuntimeEvent::Command(CommandEvent::CatalogReloaded {
+            model_catalog: next_model_catalog,
+            registry: next_registry,
+            outcome,
+        }) = event
+        {
+            *state.model_catalog = next_model_catalog;
+            *state.registry = next_registry;
+            *state.last_model_cache_signature = None;
+            refresh_cached_model_choices(
+                app,
+                deps.session_store,
+                state.registry,
+                state.model_catalog,
+                state.last_model_cache_signature,
+            );
+            let event = RuntimeEvent::Command(CommandEvent::Finished(outcome));
+            // A catalog-reload outcome that clears the transcript must rotate
+            // the persisted session on the same path as a bare
+            // CommandFinished — otherwise it would clear the in-app transcript
+            // without flushing/rotating and strand the outgoing edits.
+            if let RuntimeEvent::Command(CommandEvent::Finished(command)) = &event {
+                rotate_persisted_session_on_clear(
+                    command,
+                    tasks,
+                    deps.rotation(),
+                    app,
+                    state.current_session_id,
+                    state.persisted_signatures,
+                )
+                .await;
+            }
+            let provider_selection = provider_selection_to_persist(app, &event);
+            app.reduce(AppAction::Core(CoreAction::Runtime(event)));
+            sync_agent_state_at_lock_boundary(app, deps.agent).await;
+            persist_provider_selection(deps.storage, *state.current_session_id, provider_selection)
+                .await;
+            apply_first_run_runtime_transition(
+                app,
+                first_run_transition,
+                deps.storage,
+                state.registry,
+                deps.session_store,
+            )
+            .await;
+            continue;
+        }
+        let provider_selection = provider_selection_to_persist(app, &event);
+        // Command completion and turn end are the two moments agent-owned
+        // state can have changed behind the mirrors' back.
+        let sync_mirrors = matches!(
+            event,
+            RuntimeEvent::Command(CommandEvent::Finished(_))
+                | RuntimeEvent::Run(RunEvent::Finished(_))
+        );
+        app.reduce(AppAction::Core(CoreAction::Runtime(event)));
+        if sync_mirrors {
+            sync_agent_state_at_lock_boundary(app, deps.agent).await;
+        }
+        persist_provider_selection(deps.storage, *state.current_session_id, provider_selection)
+            .await;
+        apply_first_run_runtime_transition(
+            app,
+            first_run_transition,
+            deps.storage,
+            state.registry,
+            deps.session_store,
+        )
+        .await;
+        if refresh_after_task_removal && app.is_task_list_open() {
+            refresh_background_task_list(app, deps.background_tasks, deps.terminals).await;
+        }
+    }
+    changed
+}
+
+fn apply_peer_event(
+    app: &mut AppState,
+    event: PeerEvent,
+    memory: &Option<Arc<crate::memory::MemoryService>>,
+    pending_peer_wake: &mut Option<PendingPeerWake>,
+) {
+    match event {
+        PeerEvent::MessagesArrived(messages) => {
             // Inter-agent chat: each claimed message renders as
             // a blue incoming message in the conversation flow. Agent-side
             // injection is a separate claim at the loop top of the next
@@ -2014,7 +2172,7 @@ async fn drain_runtime_events_for_frame(
                 .collect::<Vec<_>>();
             for delivery in messages {
                 if delivery.message.kind == crate::storage::PeerMessageKind::MemoryRefresh {
-                    if let Some(memory) = deps.memory {
+                    if let Some(memory) = memory {
                         memory.apply_refresh(delivery.message.id);
                         if let Some(ModalKind::Manager(
                             crate::tui::event::ManagerModal::MemoryManager { rows, cursor },
@@ -2040,135 +2198,35 @@ async fn drain_runtime_events_for_frame(
                 }
                 let mut text = delivery.message.body;
                 crate::redact::redact_in_place(&mut text);
-                app.reduce(AppAction::PeerMessage {
+                app.reduce(AppAction::Core(CoreAction::PeerMessage {
                     source_message_id: Some(delivery.message.id),
                     delivery_receipt: Some(delivery.receipt),
                     session_id: delivery.message.from_session_id.as_i64(),
                     outgoing: false,
                     text,
-                });
+                }));
             }
             if !wake_worthy_messages.is_empty() {
                 // Arm the gated auto-wake: the debounce gives a
                 // burst of messages one wake instead of several.
-                if let Some(pending) = state.pending_peer_wake.as_mut() {
+                if let Some(pending) = pending_peer_wake.as_mut() {
                     pending.merge(wake_worthy_messages);
                 } else {
-                    *state.pending_peer_wake = PendingPeerWake::from_messages(wake_worthy_messages);
+                    *pending_peer_wake = PendingPeerWake::from_messages(wake_worthy_messages);
                 }
             }
-            continue;
         }
-        if let RuntimeEvent::PeersChanged(peers) = event {
+        PeerEvent::OverviewChanged(peers) => {
             // Live-refresh the `/peers` view if it is open.
             if app.is_peer_list_open() {
-                app.reduce(AppAction::RefreshPeerList { peers });
+                app.reduce(AppAction::Modal(ModalAction::RefreshPeerList { peers }));
             }
-            continue;
         }
-        if let RuntimeEvent::PeerInboxChanged(count) = event {
+        PeerEvent::InboxChanged(count) => {
             // Surface the parked-inbox badge in the composer meta line.
-            app.reduce(AppAction::PeerInboxChanged { count });
-            continue;
-        }
-        if matches!(&event, RuntimeEvent::AgentFinished(_)) {
-            // Wake-on-done: this session's run just finished; if
-            // no queued input immediately continues the work, notify every
-            // subscriber. Single-shot claims make a double fire impossible.
-            if app.queue.queued_inputs.is_empty() {
-                let bus = deps.peer_bus.clone();
-                state.background_spawns.spawn(async move {
-                    match bus.fire_own_wake_subscriptions().await {
-                        Ok(requesters) if !requesters.is_empty() => {
-                            tracing::debug!(
-                                count = requesters.len(),
-                                "fired peer wake subscriptions"
-                            );
-                        }
-                        Ok(_) => {}
-                        Err(err) => {
-                            tracing::debug!(%err, "wake-subscription firing failed");
-                        }
-                    }
-                });
-            }
-            // Fall through: AgentFinished still drives the normal reducer path.
-        }
-        let refresh_after_task_removal =
-            matches!(event, RuntimeEvent::BackgroundTaskRemovalFinished { .. });
-        if let RuntimeEvent::CatalogReloaded {
-            model_catalog: next_model_catalog,
-            registry: next_registry,
-            outcome,
-        } = event
-        {
-            *state.model_catalog = next_model_catalog;
-            *state.registry = next_registry;
-            *state.last_model_cache_signature = None;
-            refresh_cached_model_choices(
-                app,
-                deps.session_store,
-                state.registry,
-                state.model_catalog,
-                state.last_model_cache_signature,
-            );
-            let event = RuntimeEvent::CommandFinished(outcome);
-            // A catalog-reload outcome that clears the transcript must rotate
-            // the persisted session on the same path as a bare
-            // CommandFinished — otherwise it would clear the in-app transcript
-            // without flushing/rotating and strand the outgoing edits.
-            if let RuntimeEvent::CommandFinished(command) = &event {
-                rotate_persisted_session_on_clear(
-                    command,
-                    tasks,
-                    deps.rotation(),
-                    app,
-                    state.current_session_id,
-                    state.persisted_signatures,
-                )
-                .await;
-            }
-            let provider_selection = provider_selection_to_persist(app, &event);
-            app.reduce(AppAction::Runtime(event));
-            sync_agent_state_at_lock_boundary(app, deps.agent).await;
-            persist_provider_selection(deps.storage, *state.current_session_id, provider_selection)
-                .await;
-            apply_first_run_runtime_transition(
-                app,
-                first_run_transition,
-                deps.storage,
-                state.registry,
-                deps.session_store,
-            )
-            .await;
-            continue;
-        }
-        let provider_selection = provider_selection_to_persist(app, &event);
-        // Command completion and turn end are the two moments agent-owned
-        // state can have changed behind the mirrors' back.
-        let sync_mirrors = matches!(
-            event,
-            RuntimeEvent::CommandFinished(_) | RuntimeEvent::AgentFinished(_)
-        );
-        app.reduce(AppAction::Runtime(event));
-        if sync_mirrors {
-            sync_agent_state_at_lock_boundary(app, deps.agent).await;
-        }
-        persist_provider_selection(deps.storage, *state.current_session_id, provider_selection)
-            .await;
-        apply_first_run_runtime_transition(
-            app,
-            first_run_transition,
-            deps.storage,
-            state.registry,
-            deps.session_store,
-        )
-        .await;
-        if refresh_after_task_removal && app.is_task_list_open() {
-            refresh_background_task_list(app, deps.background_tasks, deps.terminals).await;
+            app.reduce(AppAction::Core(CoreAction::PeerInboxChanged { count }));
         }
     }
-    changed
 }
 
 /// Starts the long-lived background watchers and one-shot startup tasks.
@@ -2214,7 +2272,7 @@ fn spawn_startup_background_tasks(
             let outcome = crate::update::run_startup_update(&bonsai_home, &update_config).await;
             tracing::debug!(?outcome, "startup self-update finished");
             if let Some(notice) = crate::update::startup_notice(&outcome) {
-                let _ = update_sender.send(RuntimeEvent::UpdateNotice(notice));
+                let _ = update_sender.send(RuntimeEvent::Update(UpdateEvent::Notice(notice)));
             }
         });
     }
@@ -2367,7 +2425,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
     let mut background_spawns = tokio::task::JoinSet::new();
     // Build the repository map off the startup path: a large repo's tree walk
     // must never block the first frame. It is injected into the agent's context
-    // via `RuntimeEvent::RepoMapReady` once ready.
+    // via `WorkspaceEvent::RepoMapReady` once ready.
     let repo_map_watch = spawn_repo_map_build(project_root.clone(), runtime_sender.clone());
     let update_config = agent.config().update.clone();
     spawn_startup_background_tasks(
@@ -2425,30 +2483,32 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         app.modes.mouse_capture = terminal.mouse_capture();
         app.run_budget = run_budget;
         app.credential_persistence = credential_persistence;
-        app.provider_auth_form.credential_persistence = credential_persistence;
-        app.subagent_model_overrides = subagent_model_overrides;
+        if let Some(form) = app.auth_form_mut() {
+            form.credential_persistence = credential_persistence;
+        }
+        app.resources.subagent_model_overrides = subagent_model_overrides;
         // Share the agent's live custom-agent registry so the persona cycle + composer
         // label resolve custom personas (composer edits hot-swap it).
-        app.custom_agents = agent.custom_agents_handle();
+        app.resources.custom_agents = agent.custom_agents_handle();
         // Hot-swap handles for `/skills` and `/agents`: both must open mid-run,
         // and a running turn holds the agent lock for its entire duration, so
         // their rows build from these instead of locking the agent.
-        app.skills = agent.skills_handle();
-        app.custom_commands = commands;
-        app.builtin_subagents = agent.builtin_subagent_settings_handle();
+        app.resources.skills = agent.skills_handle();
+        app.resources.custom_commands = commands;
+        app.resources.builtin_subagents = agent.builtin_subagent_settings_handle();
         app
     };
     // Canonicalized so it matches the resolved absolute paths tools emit, letting
     // tool cards render project paths root-relative (`src/foo.rs`).
-    app.project_root = project_root
+    app.workspace.project_root = project_root
         .canonicalize()
         .unwrap_or_else(|_| project_root.clone());
     if let Some(path_search) = path_search {
         app.set_path_search(path_search);
     }
     if let Some(step) = first_run_step {
-        app.first_run_step = Some(step);
-        app.reduce(AppAction::OpenModal(ModalKind::Wizard(
+        app.onboarding.first_run_step = Some(step);
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Wizard(
             crate::tui::event::WizardModal::Onboarding {
                 step,
                 cursor: if step == crate::onboarding::FirstRunStep::CredentialStorage {
@@ -2460,7 +2520,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
                     step.default_choice()
                 },
             },
-        )));
+        ))));
     } else {
         workspace_trust.prompt_after_startup(interaction.clone(), &session_project_root);
     }
@@ -2492,7 +2552,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         "session attached to this process log"
     );
     storage
-        .register_peer_execution_root(current_session_id, &app.project_root)
+        .register_peer_execution_root(current_session_id, &app.workspace.project_root)
         .await?;
     crate::storage::activate_session_heartbeat(&storage, &active_session_id, current_session_id)
         .await?;
@@ -2546,9 +2606,9 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
                 .attach_recovery_session(recovery_id, current_session_id)
                 .await?;
         }
-        app.reduce(AppAction::Agent(UiEvent::Status(format!(
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Status(format!(
             "Working in a separate copy of the project. Your files change only when you apply it: `bonsai recovery inspect {recovery_id}`."
-        ))));
+        )))));
     }
     tracing::info!(
         session_id = %current_session_id,
@@ -2590,7 +2650,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         session_store: session_store.clone(),
         registry: registry.clone(),
         model_catalog: model_catalog.clone(),
-        custom_agents: app.custom_agents.clone(),
+        custom_agents: app.resources.custom_agents.clone(),
     });
     let termination_requested = install_termination_signal_handler(&mut background_spawns);
     TtyHangupWatch::spawn_watchdog_thread();
@@ -2621,7 +2681,7 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
     // Armed by `sync_plan_store_snapshot` when a planning run edits the canvas,
     // so its finish can snap the plan back to the summary at the top.
     let plan_edited_pending = false;
-    let last_active_persona = app.active_persona.clone();
+    let last_active_persona = app.persona.active_persona.clone();
     let mut persisted_signatures = PersistedSnapshotSignatures {
         transcript: transcript_signature(app.transcript.as_slice()),
         plan: plan_signature(&app.plan),
@@ -2685,7 +2745,30 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
 
     push_startup_notices(&mut app, &registry, &session_store, &agent).await;
 
+    let action_deps = Arc::new(RuntimeActionDeps {
+        interaction: interaction.clone(),
+        runtime_sender: runtime_sender.clone(),
+        agent: agent.clone(),
+        memory: memory.clone(),
+        yolo_mode: yolo_mode.clone(),
+        session_store: session_store.clone(),
+        permissions: permissions.clone(),
+        domain_permissions: domain_permissions.clone(),
+        registry: registry.clone(),
+        model_catalog: model_catalog.clone(),
+        storage: storage.clone(),
+        project_root: project_root.clone(),
+        session_project_root: session_project_root.clone(),
+        active_session_id: active_session_id.clone(),
+        todo_store: todo_store.clone(),
+        plan_store: plan_store.clone(),
+        sink: sink.clone(),
+        background_tasks: background_tasks.clone(),
+        terminals: terminals.clone(),
+        peer_bus: Some(peer_bus.clone()),
+    });
     let mut frame_loop = driver::TuiLoop {
+        action_deps,
         agent,
         session_store,
         registry,
@@ -2705,7 +2788,6 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         terminal,
         ui_receiver,
         runtime_receiver,
-        runtime_sender,
         background_spawns,
         update_config,
         app,
@@ -2716,9 +2798,6 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         memory,
         sink,
         tasks,
-        yolo_mode,
-        permissions,
-        domain_permissions,
         termination_requested,
         background_events,
         terminal_events,
@@ -2808,7 +2887,7 @@ fn apply_ui_events_for_frame(
     if let Some(event) = deferred_ui_event.take() {
         saw_tool_start = is_tool_start(&event);
         collect_changed_file(&event, changed_files);
-        app.reduce(AppAction::Agent(event));
+        app.reduce(AppAction::Core(CoreAction::Agent(event)));
         changed = true;
     }
 
@@ -2819,7 +2898,7 @@ fn apply_ui_events_for_frame(
             break;
         }
         collect_changed_file(&event, changed_files);
-        app.reduce(AppAction::Agent(event));
+        app.reduce(AppAction::Core(CoreAction::Agent(event)));
         changed = true;
         saw_tool_start |= is_tool_start;
     }
@@ -2863,10 +2942,10 @@ fn apply_interaction_request(
                 }),
                 crate::tui::app::ModalReturn::Caller,
             );
-            app.reduce(AppAction::ResetPermissionToolTimer {
+            app.reduce(AppAction::Modal(ModalAction::ResetPermissionToolTimer {
                 command,
                 at: std::time::Instant::now(),
-            });
+            }));
         }
         InteractionRequest::SandboxEscalation {
             request_id,
@@ -2901,10 +2980,10 @@ fn apply_interaction_request(
                 }),
                 crate::tui::app::ModalReturn::Caller,
             );
-            app.reduce(AppAction::ResetPermissionToolTimer {
+            app.reduce(AppAction::Modal(ModalAction::ResetPermissionToolTimer {
                 command: url,
                 at: std::time::Instant::now(),
-            });
+            }));
         }
         InteractionRequest::ExtensionTool {
             request_id,
@@ -2923,10 +3002,10 @@ fn apply_interaction_request(
                 }),
                 crate::tui::app::ModalReturn::Caller,
             );
-            app.reduce(AppAction::ResetPermissionToolTimer {
+            app.reduce(AppAction::Modal(ModalAction::ResetPermissionToolTimer {
                 command: id,
                 at: std::time::Instant::now(),
-            });
+            }));
         }
         InteractionRequest::HookTrust {
             request_id,
@@ -2945,10 +3024,10 @@ fn apply_interaction_request(
                 }),
                 crate::tui::app::ModalReturn::Caller,
             );
-            app.reduce(AppAction::ResetPermissionToolTimer {
+            app.reduce(AppAction::Modal(ModalAction::ResetPermissionToolTimer {
                 command: name,
                 at: std::time::Instant::now(),
-            });
+            }));
         }
         InteractionRequest::Question {
             request_id,
@@ -2964,6 +3043,7 @@ fn apply_interaction_request(
             let selected = options.iter().map(|option| option.preselected).collect();
             app.open_modal(
                 ModalKind::Detail(crate::tui::event::DetailModal::QuestionPrompt {
+                    reveal_cursor: false,
                     request_id,
                     prompt,
                     header,
@@ -2986,26 +3066,38 @@ fn apply_action_with_task_side_effects(
     tasks: &TaskController,
 ) {
     match action {
-        AppAction::CancelQueuedInput { id } => {
+        AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::CancelQueuedInput { id },
+        )) => {
             if let Err(err) = tasks.cancel_agent_message(id) {
-                app.reduce(AppAction::Agent(UiEvent::Error(err)));
+                app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Error(err))));
             }
-            app.reduce(AppAction::CancelQueuedInput { id });
+            app.reduce(AppAction::Input(InputAction::Queue(
+                crate::tui::event::QueueAction::CancelQueuedInput { id },
+            )));
         }
-        AppAction::CancelFocusedQueuedInput => {
+        AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::CancelFocusedQueuedInput,
+        )) => {
             if let Some(id) = app.focused_queued_input_id() {
                 if let Err(err) = tasks.cancel_agent_message(id) {
-                    app.reduce(AppAction::Agent(UiEvent::Error(err)));
+                    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Error(err))));
                 }
-                app.reduce(AppAction::CancelQueuedInput { id });
+                app.reduce(AppAction::Input(InputAction::Queue(
+                    crate::tui::event::QueueAction::CancelQueuedInput { id },
+                )));
             }
         }
-        AppAction::WithdrawQueuedInput => {
+        AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::WithdrawQueuedInput,
+        )) => {
             if let Some(id) = app.last_queued_input().map(|queued| queued.id) {
                 if let Err(err) = tasks.cancel_agent_message(id) {
-                    app.reduce(AppAction::Agent(UiEvent::Error(err)));
+                    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Error(err))));
                 }
-                app.reduce(AppAction::WithdrawQueuedInput);
+                app.reduce(AppAction::Input(InputAction::Queue(
+                    crate::tui::event::QueueAction::WithdrawQueuedInput,
+                )));
             }
         }
         other => app.reduce(other),
@@ -3042,27 +3134,33 @@ async fn start_next_deferred_command_if_idle(
     match command.payload.clone() {
         crate::tui::app::DeferredCommandPayload::SlashCommand => {
             let input = command.input.clone();
-            app.reduce(AppAction::SetTaskState(TaskState::Command));
-            let command_deps = CommandTaskDeps::new(
+            app.reduce(AppAction::Core(CoreAction::SetTaskState(
+                TaskState::Command,
+            )));
+            let command_deps = CommandTaskDeps {
                 agent,
                 session_store,
-                project_root.to_path_buf(),
-                deps.registry,
-                deps.model_catalog,
-                deps.storage.cloned(),
-                app.credential_persistence,
-                app.active_persona.builtin(),
-            );
+                project_root: project_root.to_path_buf(),
+                registry: deps.registry,
+                model_catalog: deps.model_catalog,
+                storage: deps.storage.cloned(),
+                credential_persistence: app.credential_persistence,
+                active_mode: app.persona.active_persona.builtin(),
+            };
             if let Err(err) = tasks.start_command(
                 input,
                 app.transcript.to_vec(),
                 app.command_generation(),
                 command_deps,
             ) {
-                app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(err)));
+                app.reduce(AppAction::Core(CoreAction::Runtime(
+                    RuntimeEvent::TaskPanicked(err),
+                )));
                 return false;
             }
-            app.reduce(AppAction::RemoveDeferredCommand { id: command.id });
+            app.reduce(AppAction::Input(InputAction::Queue(
+                crate::tui::event::QueueAction::RemoveDeferredCommand { id: command.id },
+            )));
         }
         crate::tui::app::DeferredCommandPayload::ModelSelection(selection) => {
             switch_model_selection(
@@ -3074,7 +3172,9 @@ async fn start_next_deferred_command_if_idle(
                 deps.model_catalog,
                 tasks.runtime_sender(),
             );
-            app.reduce(AppAction::RemoveDeferredCommand { id: command.id });
+            app.reduce(AppAction::Input(InputAction::Queue(
+                crate::tui::event::QueueAction::RemoveDeferredCommand { id: command.id },
+            )));
         }
     }
     true
@@ -3153,11 +3253,11 @@ async fn maybe_advance_plan_phase(
             app.plan = plan;
         }
         app.clear_plan_execution();
-        app.reduce(AppAction::CommandOutput {
+        app.reduce(AppAction::Core(CoreAction::CommandOutput {
             kind: CommandOutputKind::Status,
             text: "Phase execution halted — type /continue to resume from the first pending phase."
                 .to_string(),
-        });
+        }));
         return false;
     }
 
@@ -3199,11 +3299,13 @@ async fn maybe_advance_plan_phase(
         .get(next)
         .map(|phase| phase.name.clone())
         .unwrap_or_default();
-    app.reduce(AppAction::ScrollBottom);
-    app.reduce(AppAction::SetTaskState(TaskState::Running));
+    app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Running,
+    )));
     app.mark_run_started(std::time::Instant::now());
-    app.reduce(AppAction::Agent(UiEvent::Thinking(format!(
-        "Implementing {next_name}"
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+        format!("Implementing {next_name}"),
     ))));
     sync_agent_self_review_mode(app.modes.self_review_mode, &agent).await;
     if let Some(report) = repo_map.apply_before_turn(&agent).await {
@@ -3216,30 +3318,40 @@ async fn maybe_advance_plan_phase(
         Some(next),
         crate::agent::PlanContextMode::Keep,
     ) {
-        app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(err)));
+        app.reduce(AppAction::Core(CoreAction::Runtime(
+            RuntimeEvent::TaskPanicked(err),
+        )));
         app.plan_run.plan_execution = None;
         return false;
     }
     true
 }
 
+struct NewPlanContext<'a> {
+    agent: Arc<Mutex<Agent>>,
+    sink: SharedSink,
+    repo_map: &'a mut RepoMapInjector,
+    storage: &'a Storage,
+    current_session_id: SessionId,
+    plan_store: SharedPlanStore,
+}
+
 /// Consume a confirmed fresh-plan transition while idle. Saving happens before
 /// clearing, so validation or storage failures leave the previous canvas and
 /// coding persona intact; the deferred continuation is then discarded.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the event-loop transition needs its owned runtime dependencies"
-)]
 async fn maybe_start_new_plan(
     app: &mut AppState,
     tasks: &mut TaskController,
-    agent: Arc<Mutex<Agent>>,
-    sink: SharedSink,
-    repo_map: &mut RepoMapInjector,
-    storage: &Storage,
-    current_session_id: SessionId,
-    plan_store: SharedPlanStore,
+    context: NewPlanContext<'_>,
 ) -> bool {
+    let NewPlanContext {
+        agent,
+        sink,
+        repo_map,
+        storage,
+        current_session_id,
+        plan_store,
+    } = context;
     if !matches!(app.task_state, TaskState::Idle)
         || tasks.is_busy()
         || !app.plan_run.pending_start_new_plan
@@ -3251,30 +3363,36 @@ async fn maybe_start_new_plan(
     match protect_canvas_before_new_plan(app, storage, current_session_id, &plan_store).await {
         Ok(()) => {
             app.plan_run.fresh_plan_awaiting_draft = true;
-            app.reduce(AppAction::SetView(crate::tui::event::View::Plan));
-            let persona = app.active_persona.clone();
-            app.reduce(AppAction::ScrollBottom);
-            app.reduce(AppAction::SetTaskState(TaskState::Running));
-            app.mark_run_started(std::time::Instant::now());
-            app.reduce(AppAction::Agent(UiEvent::Thinking(
-                "Starting a new plan on the canvas".to_string(),
+            app.reduce(AppAction::Core(CoreAction::SetView(
+                crate::tui::event::View::Plan,
             )));
+            let persona = app.persona.active_persona.clone();
+            app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
+            app.reduce(AppAction::Core(CoreAction::SetTaskState(
+                TaskState::Running,
+            )));
+            app.mark_run_started(std::time::Instant::now());
+            app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+                "Starting a new plan on the canvas".to_string(),
+            ))));
             sync_agent_self_review_mode(app.modes.self_review_mode, &agent).await;
             if let Some(report) = repo_map.apply_before_turn(&agent).await {
                 app.latest_context_report = Some(report);
             }
             if let Err(err) = tasks.start_persona_switch_continuation(agent, sink, persona) {
                 app.plan_run.fresh_plan_awaiting_draft = false;
-                app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(err)));
+                app.reduce(AppAction::Core(CoreAction::Runtime(
+                    RuntimeEvent::TaskPanicked(err),
+                )));
                 return false;
             }
             true
         }
         Err(err) => {
-            app.reduce(AppAction::CommandOutput {
+            app.reduce(AppAction::Core(CoreAction::CommandOutput {
                 kind: CommandOutputKind::Error,
                 text: format!("Could not save the current plan before starting a new one: {err:#}"),
-            });
+            }));
             false
         }
     }
@@ -3318,14 +3436,14 @@ async fn maybe_report_empty_fresh_plan(
         return false;
     }
 
-    app.reduce(AppAction::CommandOutput {
+    app.reduce(AppAction::Core(CoreAction::CommandOutput {
         kind: CommandOutputKind::Status,
         text: "The plan turn ended without writing to the canvas — it is still empty. \
                Any earlier plan was saved to the plan library (/plans). Ask for the draft again, \
                or check that the plan agent is the one running (Shift+Tab shows its name in the \
                meta line)."
             .to_string(),
-    });
+    }));
     true
 }
 
@@ -3384,7 +3502,9 @@ async fn start_pending_queued_run_if_idle(
     if let Some((id, submission)) = warning_submission
         && open_budget_warning_if_reached(app, tasks, &agent, submission).await
     {
-        app.reduce(AppAction::CancelQueuedInput { id });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::CancelQueuedInput { id },
+        )));
         return false;
     }
 
@@ -3426,7 +3546,9 @@ async fn start_pending_queued_run_if_idle(
             .collect::<Vec<_>>();
         if !blocked_ids.is_empty() {
             for id in &blocked_ids {
-                app.reduce(AppAction::CancelQueuedInput { id: *id });
+                app.reduce(AppAction::Input(InputAction::Queue(
+                    crate::tui::event::QueueAction::CancelQueuedInput { id: *id },
+                )));
             }
             push_command_message(
                 app,
@@ -3445,17 +3567,20 @@ async fn start_pending_queued_run_if_idle(
     // transcript row + duplicate model input).
     let queued = queued_messages.remove(0);
 
-    app.reduce(AppAction::Agent(UiEvent::QueuedUserMessageSent {
-        id: queued.id,
-        text: queued.transcript_text.clone(),
-    }));
-    app.reduce(AppAction::SetTaskState(TaskState::Running));
+    app.reduce(AppAction::Core(CoreAction::Agent(
+        UiEvent::QueuedUserMessageSent {
+            id: queued.id,
+            text: queued.transcript_text.clone(),
+        },
+    )));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Running,
+    )));
     app.mark_run_started(std::time::Instant::now());
-    let persona = app.active_persona.clone();
+    let persona = app.persona.active_persona.clone();
     let phase = app.active_mode().run_status_label();
-    app.reduce(AppAction::Agent(UiEvent::Thinking(format!(
-        "{phase}: {}",
-        summarize_input(&queued.display_text)
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+        format!("{phase}: {}", summarize_input(&queued.display_text)),
     ))));
     // The first queued message is the run's opening turn; expand its snapshot to
     // the model payload (chips spliced in, images attached).
@@ -3467,7 +3592,9 @@ async fn start_pending_queued_run_if_idle(
     if let Err(err) =
         tasks.start_agent_run_with_queued(agent, primary_input, sink, persona, queued_messages)
     {
-        app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(err)));
+        app.reduce(AppAction::Core(CoreAction::Runtime(
+            RuntimeEvent::TaskPanicked(err),
+        )));
     }
     true
 }
@@ -3516,6 +3643,7 @@ mod driver;
 mod scroll;
 mod shutdown;
 mod slash;
+pub(crate) use slash::{idle as idle_commands, submit as submit_commands};
 
 #[cfg(test)]
 use shutdown::drain_background_spawns;

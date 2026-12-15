@@ -1,6 +1,8 @@
 //! Clean TUI shutdown: final persistence, background drain, exit stats and
 //! termination-signal handling.
 
+use crate::tui::event::CoreAction;
+
 use super::*;
 
 pub(super) fn prepare_termination_shutdown(app: &mut AppState) {
@@ -8,7 +10,9 @@ pub(super) fn prepare_termination_shutdown(app: &mut AppState) {
         app.session.status = SessionStatus::Interrupted;
         app.session.terminal_reason = None;
     }
-    app.reduce(AppAction::SetTaskState(TaskState::Exiting));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Exiting,
+    )));
 }
 
 /// Drain the background spawn set after `abort_all` during shutdown.
@@ -77,7 +81,62 @@ pub(super) async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
         ..
     } = frame_loop;
     let shutdown_started_at = Instant::now();
-    let app_stats = shutdown_app_stats(&app);
+    log_shutdown_stats(current_session_id, &app);
+    // Drain all long-lived background spawns before touching any shared
+    // state they might still access (terminal, session, peer bus).
+    background_spawns.abort_all();
+    drain_background_spawns(&mut background_spawns).await;
+
+    run_session_end_hooks(current_session_id, &agent).await;
+    let session_end_summary = shutdown_summary(current_session_id, &app, &agent);
+    stop_background_work(current_session_id, &mut app, &background_tasks, &terminals).await;
+    // A quitting session can never fire its wake subscriptions again — notify
+    // waiters now so none stays parked on a session that cleanly exited (the
+    // requester-side sweep would catch it anyway, but only after the liveness
+    // threshold).
+    if let Err(err) = peer_bus.fire_own_wake_subscriptions().await {
+        tracing::warn!(
+            session_id = %current_session_id,
+            error = %format!("{err:#}"),
+            "failed to fire peer wake subscriptions on quit"
+        );
+    }
+
+    record_session_exit(current_session_id, &app, &storage).await;
+    let terminal_started_at = Instant::now();
+    terminal.restore()?;
+    tracing::info!(
+        session_id = %current_session_id,
+        elapsed_ms = elapsed_ms(terminal_started_at),
+        "TUI terminal restore completed"
+    );
+    if let Some(summary) = session_end_summary {
+        println!("{summary}");
+        println!("{}", format_resume_hint(current_session_id));
+    }
+
+    finish_periodic_flush(
+        current_session_id,
+        &mut app,
+        &agent,
+        &mut persisted_signatures,
+        pending_snapshot_flush,
+    )
+    .await;
+    persist_final_state(
+        current_session_id,
+        &mut app,
+        &agent,
+        &mut persisted_signatures,
+        &storage,
+    )
+    .await;
+    release_resources(current_session_id, app, agent, storage, shutdown_started_at).await;
+    Ok(())
+}
+
+fn log_shutdown_stats(current_session_id: SessionId, app: &AppState) {
+    let app_stats = shutdown_app_stats(app);
     tracing::info!(
         session_id = %current_session_id,
         transcript_items = app_stats.transcript_items,
@@ -92,12 +151,9 @@ pub(super) async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
         todos = app_stats.todos,
         "TUI shutdown started"
     );
+}
 
-    // Drain all long-lived background spawns before touching any shared
-    // state they might still access (terminal, session, peer bus).
-    background_spawns.abort_all();
-    drain_background_spawns(&mut background_spawns).await;
-
+async fn run_session_end_hooks(current_session_id: SessionId, agent: &Mutex<Agent>) {
     // SessionEnd: capped independently of any hook's own configured
     // timeout — shutdown must never hang on a misbehaving hook.
     const SESSION_END_HOOK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -130,43 +186,60 @@ pub(super) async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
         elapsed_ms = elapsed_ms(hook_started_at),
         "TUI SessionEnd hooks completed"
     );
+}
 
+fn shutdown_summary(
+    current_session_id: SessionId,
+    app: &AppState,
+    agent: &Mutex<Agent>,
+) -> Option<String> {
     let context_started_at = Instant::now();
-    let context_report = app
-        .latest_context_report
-        .clone()
-        .or_else(|| agent.try_lock().ok().map(|agent| agent.context_report()));
-    let session_end_summary = context_report.as_ref().and_then(|report| {
+    let snapshot = if app.latest_context_report.is_none() {
+        agent.try_lock().ok().map(|agent| agent.context_report())
+    } else {
+        None
+    };
+    let context_report = app.latest_context_report.as_ref().or(snapshot.as_ref());
+    let session_end_summary = context_report.and_then(|report| {
         session_end_usage_summary(current_session_id, &app.provider, &app.model, report)
     });
     tracing::info!(
         session_id = %current_session_id,
         elapsed_ms = elapsed_ms(context_started_at),
-        context_entries = context_report.as_ref().map_or(0, |report| report.entries.len()),
-        prompt_estimate_tokens = context_report.as_ref().map_or(0, |report| report.prompt_estimate_tokens),
-        summary_sources = context_report.as_ref().map_or(0, |report| report.summary_sources.len()),
-        compaction_events = context_report.as_ref().map_or(0, |report| report.compaction_events.len()),
-        usage_turns = context_report.as_ref().map_or(0, |report| report.usage_turns.len()),
+        context_entries = context_report.map_or(0, |report| report.entries.len()),
+        prompt_estimate_tokens = context_report.map_or(0, |report| report.prompt_estimate_tokens),
+        summary_sources = context_report.map_or(0, |report| report.summary_sources.len()),
+        compaction_events = context_report.map_or(0, |report| report.compaction_events.len()),
+        usage_turns = context_report.map_or(0, |report| report.usage_turns.len()),
         "TUI shutdown context snapshot completed"
     );
 
+    session_end_summary
+}
+
+async fn stop_background_work(
+    current_session_id: SessionId,
+    app: &mut AppState,
+    background_tasks: &Arc<BackgroundTaskRegistry>,
+    terminals: &Arc<TerminalRegistry>,
+) {
     let background_shutdown_started_at = Instant::now();
     let stopped_background_tasks = background_tasks
         .stop_all_running(BACKGROUND_TASK_SHUTDOWN_TIMEOUT)
         .await;
     for task in &stopped_background_tasks {
-        let _ = apply_background_task_snapshot(&mut app, task);
+        let _ = apply_background_task_snapshot(app, task);
     }
     let stopped_terminals = terminals
         .stop_all_running(BACKGROUND_TASK_SHUTDOWN_TIMEOUT)
         .await;
     for terminal in &stopped_terminals {
-        let _ = apply_terminal_snapshot(&mut app, terminal);
+        let _ = apply_terminal_snapshot(app, terminal);
     }
     if (!stopped_background_tasks.is_empty() || !stopped_terminals.is_empty())
         && app.is_task_list_open()
     {
-        refresh_background_task_list(&mut app, &background_tasks, &terminals).await;
+        refresh_background_task_list(app, background_tasks, terminals).await;
     }
     let still_running = stopped_background_tasks
         .iter()
@@ -189,19 +262,9 @@ pub(super) async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
         elapsed_ms = elapsed_ms(background_shutdown_started_at),
         "TUI background task shutdown completed"
     );
+}
 
-    // A quitting session can never fire its wake subscriptions again — notify
-    // waiters now so none stays parked on a session that cleanly exited (the
-    // requester-side sweep would catch it anyway, but only after the liveness
-    // threshold).
-    if let Err(err) = peer_bus.fire_own_wake_subscriptions().await {
-        tracing::warn!(
-            session_id = %current_session_id,
-            error = %format!("{err:#}"),
-            "failed to fire peer wake subscriptions on quit"
-        );
-    }
-
+async fn record_session_exit(current_session_id: SessionId, app: &AppState, storage: &Storage) {
     // Record the clean exit *first* — it's a single cheap row update, and it
     // must never be starved by the (potentially slow) snapshot persistence
     // below or skipped by an early return from `terminal.restore()?`. Ordered
@@ -249,27 +312,23 @@ pub(super) async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
             "failed to mark persisted session complete"
         );
     }
+}
 
-    let terminal_started_at = Instant::now();
-    terminal.restore()?;
-    tracing::info!(
-        session_id = %current_session_id,
-        elapsed_ms = elapsed_ms(terminal_started_at),
-        "TUI terminal restore completed"
-    );
-    if let Some(summary) = session_end_summary {
-        println!("{summary}");
-        println!("{}", format_resume_hint(current_session_id));
-    }
-
+async fn finish_periodic_flush(
+    current_session_id: SessionId,
+    app: &mut AppState,
+    agent: &Arc<Mutex<Agent>>,
+    persisted_signatures: &mut PersistedSnapshotSignatures,
+    pending_snapshot_flush: Option<tokio::task::JoinHandle<PersistenceFlushResult>>,
+) {
     if let Some(mut pending) = pending_snapshot_flush {
         match tokio::time::timeout(FINAL_PERSISTENCE_TIMEOUT, &mut pending).await {
             Ok(Ok(flush)) => apply_persistence_flush_result(
                 flush,
                 current_session_id,
-                &mut app,
-                &agent,
-                &mut persisted_signatures,
+                app,
+                agent,
+                persisted_signatures,
             ),
             Ok(Err(error)) => tracing::warn!(
                 session_id = %current_session_id,
@@ -286,14 +345,22 @@ pub(super) async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
             }
         }
     }
+}
 
+async fn persist_final_state(
+    current_session_id: SessionId,
+    app: &mut AppState,
+    agent: &Arc<Mutex<Agent>>,
+    persisted_signatures: &mut PersistedSnapshotSignatures,
+    storage: &Storage,
+) {
     let persistence_started_at = Instant::now();
     let final_persistence = persist_changed_snapshots(
-        &storage,
+        storage,
         current_session_id,
-        &mut app,
+        app,
         agent.clone(),
-        &mut persisted_signatures,
+        persisted_signatures,
     );
     if tokio::time::timeout(FINAL_PERSISTENCE_TIMEOUT, final_persistence)
         .await
@@ -319,7 +386,15 @@ pub(super) async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
         tracing::warn!(session_id = %current_session_id, error = %err,
             "failed to retire unused session identity");
     }
+}
 
+async fn release_resources(
+    current_session_id: SessionId,
+    app: AppState,
+    agent: Arc<Mutex<Agent>>,
+    storage: Storage,
+    shutdown_started_at: Instant,
+) {
     let app_drop_started_at = Instant::now();
     drop(app);
     tracing::info!(
@@ -351,7 +426,6 @@ pub(super) async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
         total_elapsed_ms = elapsed_ms(shutdown_started_at),
         "TUI storage pool closed"
     );
-    Ok(())
 }
 
 fn elapsed_ms(started_at: Instant) -> u64 {

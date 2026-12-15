@@ -1,144 +1,22 @@
 use super::*;
+use crate::tui::event::{CommandEvent, UpdateEvent};
+use crate::tui::event::{ContextAction, CoreAction, InputAction, ModalAction, ScrollAction};
 
-/// Returns the argument of a `/theme` invocation, or None when the input is
-/// some other command. An empty argument means "open the picker".
-pub(in crate::tui::run) fn theme_command_arg(input: &str) -> Option<&str> {
-    let rest = input.trim().strip_prefix("/theme")?;
-    if rest.is_empty() {
-        Some("")
-    } else if rest.starts_with(char::is_whitespace) {
-        Some(rest.trim())
-    } else {
-        None
-    }
-}
-
-/// A slash command the idle Submit arm handles inline (rather than deferring
-/// to the generic background command task). Parsed up front so the Submit arm
-/// echoes the command into the transcript in exactly one place and dispatches
-/// through one match, instead of a copy-pasted
-/// `if input == "/foo" { echo; handle; continue }` block per command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::tui::run) enum IdleSlashCommand<'a> {
-    /// `/theme [name]` — an empty argument opens the picker.
-    Theme(&'a str),
-    Start,
-    Continue,
-    Test,
-    Build,
-    Retry,
-    Commit,
-    /// `/init` generates concise, evidence-based project steering.
-    Init,
-    /// `/init` accepts no arguments.
-    InitWithArgs,
-    PullRequest,
-    Review,
-    #[cfg(unix)]
-    Rewind,
-    SecurityReview,
-    Mode,
-    Settings,
-    Wizard,
-    /// `/providers [subcommand]` — the provider manager; the argument grammar
-    /// lives in `runtime_actions::handle_providers_command`.
-    Providers(&'a str),
-    Skills,
-    AgentBrowser,
-    AgentComposer,
-    Model,
-    Ctx,
-    /// `/episodes` — opens the Episodes modal (TUI-only), reusing the cached
-    /// context-report snapshot.
-    Episodes,
-    Autonomy,
-    SelfReview,
-    Pure,
-    Smol,
-    Serenity,
-    Sandbox,
-    Persistence(PersistenceCommand<'a>),
-}
-
-impl IdleSlashCommand<'_> {
-    pub(in crate::tui::run) const fn dispatches_model_work(self) -> bool {
-        matches!(
-            self,
-            Self::Start
-                | Self::Continue
-                | Self::Test
-                | Self::Build
-                | Self::Retry
-                | Self::Commit
-                | Self::Init
-                | Self::PullRequest
-                | Self::Review
-                | Self::SecurityReview
-        )
-    }
-}
-
-pub(in crate::tui::run) fn idle_slash_command(input: &str) -> Option<IdleSlashCommand<'_>> {
-    if let Some(arg) = theme_command_arg(input) {
-        return Some(IdleSlashCommand::Theme(arg));
-    }
-    // Exact-form commands: given arguments they fall through to the generic
-    // command task instead (e.g. `/model sonnet` switches models there; only
-    // a bare `/model` opens the picker inline).
-    match crate::commands::metadata::canonical_command_name(input) {
-        "/start" => return Some(IdleSlashCommand::Start),
-        "/continue" => return Some(IdleSlashCommand::Continue),
-        "/test" => return Some(IdleSlashCommand::Test),
-        "/build" => return Some(IdleSlashCommand::Build),
-        "/commit" => return Some(IdleSlashCommand::Commit),
-        "/init" => return Some(IdleSlashCommand::Init),
-        "/pr" => return Some(IdleSlashCommand::PullRequest),
-        "/review" => return Some(IdleSlashCommand::Review),
-        #[cfg(unix)]
-        "/rewind" => return Some(IdleSlashCommand::Rewind),
-        "/security-review" => return Some(IdleSlashCommand::SecurityReview),
-        "/mode" => return Some(IdleSlashCommand::Mode),
-        "/settings" => return Some(IdleSlashCommand::Settings),
-        "/skills" => return Some(IdleSlashCommand::Skills),
-        "/agents" => return Some(IdleSlashCommand::AgentBrowser),
-        "/agents new" => return Some(IdleSlashCommand::AgentComposer),
-        "/model" => return Some(IdleSlashCommand::Model),
-        "/ctx" => return Some(IdleSlashCommand::Ctx),
-        "/episodes" => return Some(IdleSlashCommand::Episodes),
-        _ => {}
-    }
-    if input == "/wizard" || input.starts_with("/wizard ") {
-        return Some(IdleSlashCommand::Wizard);
-    }
-    if input == "/providers" {
-        return Some(IdleSlashCommand::Providers(""));
-    }
-    if let Some(rest) = input.strip_prefix("/retry")
-        && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-    {
-        return Some(IdleSlashCommand::Retry);
-    }
-    // `/init` is deliberately bare-only: reject every prefixed form here so a
-    // typo such as `/initfoo` cannot become an ordinary coding-agent prompt.
-    if input.starts_with("/init") {
-        return Some(IdleSlashCommand::InitWithArgs);
-    }
-    if let Some(rest) = input.strip_prefix("/providers ") {
-        return Some(IdleSlashCommand::Providers(rest.trim()));
-    }
-    // Token-form commands: their argument grammar lives in their `apply_*`
-    // handler's parser, so any argument list routes to the handler.
-    match input.split_whitespace().next() {
-        Some("/autonomy") | Some("/yolo") => return Some(IdleSlashCommand::Autonomy),
-        Some("/self-review") => return Some(IdleSlashCommand::SelfReview),
-        Some("/pure") => return Some(IdleSlashCommand::Pure),
-        Some("/smol") => return Some(IdleSlashCommand::Smol),
-        Some("/serenity") => return Some(IdleSlashCommand::Serenity),
-        Some("/sandbox") => return Some(IdleSlashCommand::Sandbox),
-        _ => {}
-    }
-    persistence_command(input).map(IdleSlashCommand::Persistence)
-}
+pub(in crate::tui::run) use crate::commands::registry::{
+    IdleCommand as IdleSlashCommand, idle_command as idle_slash_command,
+};
+pub(crate) mod busy;
+mod persistence;
+#[cfg(test)]
+pub(in crate::tui::run) use persistence::open_saved_plan_clean;
+pub(in crate::tui) use persistence::{
+    PersistenceCommandDeps, PersistenceCommandState, ReviewCanvasPreflightDeps, clear_canvas_plan,
+    delete_saved_plan_from_picker, open_saved_plan, protect_canvas_before_new_plan,
+    protect_canvas_before_review,
+};
+pub(in crate::tui::run) use persistence::{apply_persistence_command, persistence_command};
+pub(crate) mod persistence_input;
+pub(crate) use persistence_input::PersistenceCommand;
 
 /// `/update`: force a signed-release check + install in a detached background
 /// task and report the outcome to the transcript when it finishes. Works in
@@ -155,7 +33,7 @@ pub(in crate::tui::run) fn spawn_update_command(
         let outcome = crate::update::run_forced_update(&bonsai_home, &config, false).await;
         tracing::debug!(?outcome, "/update finished");
         let (message, is_error) = crate::update::forced_outcome_message(&outcome);
-        let _ = sender.send(RuntimeEvent::UpdateCommandFinished {
+        let _ = sender.send(RuntimeEvent::Update(UpdateEvent::CommandFinished {
             message,
             kind: if is_error {
                 CommandOutputKind::Error
@@ -165,19 +43,19 @@ pub(in crate::tui::run) fn spawn_update_command(
             // Reuse the startup hint mapping so a staged (or install-blocked)
             // update also arms the persistent "restart to apply" meta line.
             staged_notice: crate::update::startup_notice(&outcome),
-        });
+        }));
     });
 }
 
 pub(in crate::tui) fn open_theme_picker(app: &mut AppState) {
     rescan_themes_and_report(app);
     let original_theme = crate::tui::theme::current_theme_name().to_string();
-    app.reduce(AppAction::OpenModal(ModalKind::Picker(
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::ThemePicker {
             cursor: crate::tui::theme::current_theme_index(),
             original_theme,
         },
-    )));
+    ))));
 }
 
 /// Rescans custom theme files (picking up newly added or edited ones) and
@@ -187,10 +65,10 @@ pub(in crate::tui) fn open_theme_picker(app: &mut AppState) {
 fn rescan_themes_and_report(app: &mut AppState) {
     let errors = crate::tui::theme::rescan_themes();
     if !errors.is_empty() {
-        app.reduce(AppAction::CommandOutput {
+        app.reduce(AppAction::Core(CoreAction::CommandOutput {
             kind: CommandOutputKind::Error,
             text: errors.join("\n"),
-        });
+        }));
     }
 }
 
@@ -238,16 +116,16 @@ pub(in crate::tui::run) async fn apply_theme_command(
     if result.is_ok()
         && let Err(err) = persist_current_theme(session_store).await
     {
-        app.reduce(AppAction::CommandOutput {
+        app.reduce(AppAction::Core(CoreAction::CommandOutput {
             kind: CommandOutputKind::Error,
             text: format!("Theme applied but could not be saved: {err:#}"),
-        });
+        }));
     }
     if let Err(text) = result {
-        app.reduce(AppAction::CommandOutput {
+        app.reduce(AppAction::Core(CoreAction::CommandOutput {
             kind: CommandOutputKind::Error,
             text,
-        });
+        }));
     }
 }
 
@@ -320,7 +198,7 @@ async fn set_level(
     level: crate::tool::ApprovalLevel,
 ) {
     yolo_mode.set_level(level);
-    app.reduce(AppAction::SetApprovalLevel(level));
+    app.reduce(AppAction::Core(CoreAction::SetApprovalLevel(level)));
     if let Err(error) = storage.set_approval_level(level).await {
         push_command_message(
             app,
@@ -427,35 +305,50 @@ pub(in crate::tui::run) async fn apply_sandbox_command(
             }
         }
         Ok(SandboxCommandRequest::Status) => {
-            app.reduce(AppAction::OpenModal(ModalKind::Manager(
-                crate::tui::event::ManagerModal::SandboxStatus { cursor: 0 },
+            app.reduce(AppAction::Modal(ModalAction::OpenModal(
+                ModalKind::Manager(crate::tui::event::ManagerModal::SandboxStatus { cursor: 0 }),
             )));
         }
         Err(message) => push_command_message(app, CommandOutputKind::Error, &message),
     }
 }
 
+/// Busy commands omit the agent so a running turn never blocks the UI.
+pub(in crate::tui::run) struct SelfReviewContext<'a> {
+    pub(in crate::tui::run) idle_agent: Option<&'a Mutex<Agent>>,
+    pub(in crate::tui::run) session_store: &'a Mutex<SessionStore>,
+    pub(in crate::tui::run) registry: &'a crate::provider::ProviderRegistry,
+    pub(in crate::tui::run) model_catalog: &'a crate::model_catalog::ModelCatalog,
+    pub(in crate::tui::run) storage: &'a Storage,
+}
+
+impl std::fmt::Debug for SelfReviewContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SelfReviewContext")
+            .field("idle", &self.idle_agent.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Apply a `/self-review` invocation against the live agent and mirror it into
 /// view state so reopening `/mode` shows the latest policy.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "command handler whose arguments are distinct shared handles resolved by the caller"
-)]
 pub(in crate::tui::run) async fn apply_self_review_command(
     input: &str,
     app: &mut AppState,
-    agent: Arc<Mutex<Agent>>,
-    session_store: &Arc<Mutex<SessionStore>>,
-    registry: &Arc<crate::provider::ProviderRegistry>,
-    model_catalog: &Arc<crate::model_catalog::ModelCatalog>,
-    storage: &crate::storage::Storage,
-    sync_agent: bool,
+    context: SelfReviewContext<'_>,
 ) {
+    let SelfReviewContext {
+        idle_agent,
+        session_store,
+        registry,
+        model_catalog,
+        storage,
+    } = context;
     use crate::commands::SelfReviewCommandRequest;
 
     match crate::commands::parse_self_review_command(input) {
         Ok(SelfReviewCommandRequest::Set(mode)) => {
-            if sync_agent {
+            if let Some(agent) = idle_agent {
                 agent.lock().await.set_self_review_mode(mode);
             }
             app.modes.self_review_mode = mode;
@@ -475,7 +368,7 @@ pub(in crate::tui::run) async fn apply_self_review_command(
             let entries = {
                 let session = session_store.lock().await;
                 app.sync_cached_model_choices(&session, registry, Some(model_catalog));
-                app.cached_model_choices.clone()
+                app.choices.cached_model_choices.clone()
             };
             if entries.is_empty() {
                 push_command_message(
@@ -485,36 +378,42 @@ pub(in crate::tui::run) async fn apply_self_review_command(
                 );
                 return;
             }
-            app.modal_ui.pending_self_review_model = true;
-            app.reduce(AppAction::OpenModal(ModalKind::Picker(
-                crate::tui::event::PickerModal::ModelPicker { entries },
-            )));
+            app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+                crate::tui::event::PickerModal::ModelPicker {
+                    entries,
+                    state: crate::tui::app::ModelPickerState {
+                        target: crate::tui::app::ModelPickerTarget::SelfReview,
+                        ..Default::default()
+                    },
+                },
+            ))));
         }
         Ok(SelfReviewCommandRequest::ClearModel) => {
-            let settings = crate::subagent::BuiltinSubagentSettings::default();
-            if let Err(err) = storage
-                .upsert_builtin_subagent_settings(
-                    crate::subagent::BuiltinSubagentId::SelfReview,
-                    &settings,
-                )
-                .await
-            {
-                push_command_message(
-                    app,
-                    CommandOutputKind::Error,
-                    &format!("Failed to clear self-review model: {err:#}"),
-                );
-                return;
-            }
-            app.builtin_subagents
-                .upsert(crate::subagent::BuiltinSubagentId::SelfReview, settings);
-            push_transient_notice(
-                app,
-                "Self-review model cleared — the reviewer uses the parent model.",
-            );
+            clear_review_model(app, storage).await;
         }
         Err(message) => push_command_message(app, CommandOutputKind::Error, &message),
     }
+}
+async fn clear_review_model(app: &mut AppState, storage: &crate::storage::Storage) {
+    let settings = crate::subagent::BuiltinSubagentSettings::default();
+    if let Err(err) = storage
+        .upsert_builtin_subagent_settings(crate::subagent::BuiltinSubagentId::SelfReview, &settings)
+        .await
+    {
+        push_command_message(
+            app,
+            CommandOutputKind::Error,
+            &format!("Failed to clear self-review model: {err:#}"),
+        );
+        return;
+    }
+    app.resources
+        .builtin_subagents
+        .upsert(crate::subagent::BuiltinSubagentId::SelfReview, settings);
+    push_transient_notice(
+        app,
+        "Self-review model cleared — the reviewer uses the parent model.",
+    );
 }
 
 pub(in crate::tui::run) async fn sync_agent_self_review_mode(
@@ -538,57 +437,8 @@ pub(in crate::tui::run) async fn apply_smol_command(
             return;
         }
     };
-    // `sync_agent: false` — the caller is mid-run and the running turn holds
-    // the agent lock, so nothing here may `agent.lock().await` inline. The
-    // set still applies for real: the preference is persisted and mirrored
-    // into app state now, and a background task pushes it onto the agent the
-    // moment the run releases the lock (the tokio mutex is FIFO, so a later
-    // idle `/smol` can't be overtaken by this deferred sync).
     if !sync_agent {
-        let mirrored_preference = if app.modes.smol_mode {
-            crate::smol::SmolPreference::On
-        } else {
-            crate::smol::SmolPreference::Off
-        };
-        // Toggle resolution only needs the effective on/off state, which app
-        // state mirrors; the context-window tokens are irrelevant here.
-        let mirror = crate::smol::SmolProfile::resolve(mirrored_preference, 0);
-        match request.target_preference(mirror) {
-            Some(preference) => {
-                if let Err(error) = storage.set_smol_preference(preference).await {
-                    push_command_message(
-                        app,
-                        CommandOutputKind::Error,
-                        &format!("Failed to save SMOL preference: {error:#}"),
-                    );
-                    return;
-                }
-                app.reduce(AppAction::SetSmolMode(preference.is_effective()));
-                if preference.is_effective() {
-                    app.reduce(AppAction::SetPureMode(false));
-                }
-                let agent = agent.clone();
-                tokio::spawn(async move {
-                    agent.lock().await.set_smol_preference(preference);
-                });
-                push_transient_notice(
-                    app,
-                    &format!(
-                        "SMOL preference set to {}; the running agent picks it up when the current run finishes.",
-                        preference.as_str()
-                    ),
-                );
-            }
-            None => push_transient_notice(
-                app,
-                if app.modes.smol_mode {
-                    "SMOL effective profile: on. Preference details are available while idle."
-                } else {
-                    "SMOL effective profile: off. Preference details are available while idle."
-                },
-            ),
-        }
-        return;
+        return apply_busy_smol(request, app, agent, storage).await;
     }
     let current = agent.lock().await.smol_profile();
     match request.target_preference(current) {
@@ -607,9 +457,9 @@ pub(in crate::tui::run) async fn apply_smol_command(
                 (agent.smol_profile(), agent.context_report())
             };
             app.latest_context_report = Some(context_report);
-            app.reduce(AppAction::SetSmolMode(profile.enabled));
+            app.reduce(AppAction::Core(CoreAction::SetSmolMode(profile.enabled)));
             if profile.enabled {
-                app.reduce(AppAction::SetPureMode(false));
+                app.reduce(AppAction::Core(CoreAction::SetPureMode(false)));
             }
             push_transient_notice(app, &crate::commands::smol_set_message(profile));
         }
@@ -617,6 +467,64 @@ pub(in crate::tui::run) async fn apply_smol_command(
             let profile = agent.lock().await.smol_profile();
             push_transient_notice(app, &crate::commands::smol_status_message(profile));
         }
+    }
+}
+// `sync_agent: false` — the caller is mid-run and the running turn holds
+// the agent lock, so nothing here may `agent.lock().await` inline. The
+// set still applies for real: the preference is persisted and mirrored
+// into app state now, and a background task pushes it onto the agent the
+// moment the run releases the lock (the tokio mutex is FIFO, so a later
+// idle `/smol` can't be overtaken by this deferred sync).
+async fn apply_busy_smol(
+    request: crate::commands::SmolCommandRequest,
+    app: &mut AppState,
+    agent: Arc<Mutex<Agent>>,
+    storage: &crate::storage::Storage,
+) {
+    let mirrored_preference = if app.modes.smol_mode {
+        crate::smol::SmolPreference::On
+    } else {
+        crate::smol::SmolPreference::Off
+    };
+    // Toggle resolution only needs the effective on/off state, which app
+    // state mirrors; the context-window tokens are irrelevant here.
+    let mirror = crate::smol::SmolProfile::resolve(mirrored_preference, 0);
+    match request.target_preference(mirror) {
+        Some(preference) => {
+            if let Err(error) = storage.set_smol_preference(preference).await {
+                push_command_message(
+                    app,
+                    CommandOutputKind::Error,
+                    &format!("Failed to save SMOL preference: {error:#}"),
+                );
+                return;
+            }
+            app.reduce(AppAction::Core(CoreAction::SetSmolMode(
+                preference.is_effective(),
+            )));
+            if preference.is_effective() {
+                app.reduce(AppAction::Core(CoreAction::SetPureMode(false)));
+            }
+
+            tokio::spawn(async move {
+                agent.lock().await.set_smol_preference(preference);
+            });
+            push_transient_notice(
+                app,
+                &format!(
+                    "SMOL preference set to {}; the running agent picks it up when the current run finishes.",
+                    preference.as_str()
+                ),
+            );
+        }
+        None => push_transient_notice(
+            app,
+            if app.modes.smol_mode {
+                "SMOL effective profile: on. Preference details are available while idle."
+            } else {
+                "SMOL effective profile: off. Preference details are available while idle."
+            },
+        ),
     }
 }
 
@@ -651,9 +559,9 @@ pub(in crate::tui::run) async fn apply_pure_command(
     let enabled = matches!(target, crate::commands::PureTarget::On);
     // Pure mode is intentionally ephemeral — scoped to this session, not
     // persisted across restarts (unlike smol which is a global preference).
-    app.reduce(AppAction::SetPureMode(enabled));
+    app.reduce(AppAction::Core(CoreAction::SetPureMode(enabled)));
     if enabled {
-        app.reduce(AppAction::SetSmolMode(false));
+        app.reduce(AppAction::Core(CoreAction::SetSmolMode(false)));
     }
     if !sync_agent {
         let agent = agent.clone();
@@ -679,7 +587,7 @@ pub(in crate::tui::run) async fn apply_serenity_command(
     match crate::commands::serenity::parse_serenity_command(input) {
         Ok(request) => match request.target_state(app.modes.serenity_mode) {
             Some(on) => {
-                app.reduce(AppAction::SetSerenityMode(on));
+                app.reduce(AppAction::Core(CoreAction::SetSerenityMode(on)));
                 // Global preference like the theme: the toggle survives
                 // restarts. `status` requests never reach this branch.
                 if let Err(error) = storage.set_serenity_mode(on).await {
@@ -826,129 +734,16 @@ pub(in crate::tui) async fn apply_non_idle_read_only_command(
     deps: PersistenceCommandDeps<'_>,
     state: &mut PersistenceCommandState<'_>,
 ) {
-    let command_name = slash_command_name(input).unwrap_or_default();
-    match crate::commands::metadata::canonical_command_name(command_name) {
-        // `/ctx` and `/episodes` reuse the last emitted report mid-run: the
-        // fresh preview needs the agent lock, so only the idle dispatcher
-        // regenerates it (`open_context_modal_with_preview`).
-        "/ctx" => {
-            if app.latest_context_report.is_some() {
-                app.reduce(AppAction::OpenContextModal);
-            } else {
-                push_command_message(app, CommandOutputKind::Status, CTX_UNAVAILABLE_WHILE_BUSY);
-            }
-        }
-        "/episodes" => {
-            if app.latest_context_report.is_some() {
-                app.reduce(AppAction::OpenEpisodesModal);
-            } else {
-                push_command_message(app, CommandOutputKind::Status, CTX_UNAVAILABLE_WHILE_BUSY);
-            }
-        }
-        "/keys" => app.reduce(AppAction::OpenModal(ModalKind::Detail(
-            crate::tui::event::DetailModal::Help,
-        ))),
-        "/help" => app.reduce(AppAction::OpenModal(ModalKind::Detail(
-            crate::tui::event::DetailModal::CommandHelp,
-        ))),
-        "/perf" | "/cost" => open_cached_usage_report_modal(app),
-        "/model" => {
-            open_cached_model_picker(
-                app,
-                deps.session_store.clone(),
-                deps.registry.clone(),
-                deps.model_catalog.clone(),
-            )
-            .await;
-        }
-        "/memory" => match deps.memory.as_deref() {
-            // The manager works off the file store directly — no agent lock,
-            // which a running turn holds until it finishes.
-            Some(memory) => {
-                if let Some(modal) = crate::tui::task::memory_command_modal(input, memory) {
-                    app.reduce(AppAction::OpenModal(modal));
-                } else {
-                    push_command_message(
-                        app,
-                        CommandOutputKind::Error,
-                        crate::commands::memory::MEMORY_USAGE,
-                    );
-                }
-            }
-            None => push_command_message(
-                app,
-                CommandOutputKind::Status,
-                "Memory is unavailable in this session.",
-            ),
-        },
-        "/sandbox" => apply_sandbox_command(input, app, deps.storage).await,
-        "/self-review" => {
-            apply_self_review_command(
-                input,
-                app,
-                deps.agent.clone(),
-                &deps.session_store,
-                &deps.registry,
-                &deps.model_catalog,
-                deps.storage,
-                false,
-            )
-            .await
-        }
-        "/smol" => apply_smol_command(input, app, deps.agent.clone(), deps.storage, false).await,
-        "/pure" => apply_pure_command(input, app, deps.agent.clone(), false).await,
-        "/serenity" => apply_serenity_command(input, app, deps.storage).await,
-        "/sessions" => {
-            if let Some(command) = persistence_command(input)
-                && let Err(err) = apply_persistence_command(command, app, deps, state).await
-            {
-                push_command_message(app, CommandOutputKind::Error, &format!("{err:#}"));
-            }
-        }
-        "/tasks" => {}
-        // Defense-in-depth: these are normally caught by the any-task-state
-        // block in event_loop.rs before reaching here, but handle them in
-        // case the dispatch order ever changes.
-        "/agents" => {
-            let rows = crate::tui::agent_composer::browser_rows_with_settings(
-                &crate::resource::agent::snapshot(&app.custom_agents),
-                &app.builtin_subagents.snapshot(),
-            );
-            app.reduce(AppAction::OpenModal(ModalKind::Manager(
-                crate::tui::event::ManagerModal::AgentBrowser { rows, cursor: 0 },
-            )));
-        }
-        "/skills" => {
-            let rows = crate::tui::skill_manager::skill_rows(
-                &crate::resource::skill::snapshot(&app.skills),
-                &app.loaded_skills,
-            );
-            app.reduce(AppAction::OpenModal(ModalKind::Manager(
-                crate::tui::event::ManagerModal::SkillManager { rows, cursor: 0 },
-            )));
-        }
-        "/providers" => {
-            // Defense-in-depth: `/providers` is normally caught by the
-            // any-task-state block in event_loop.rs, which opens the real
-            // provider manager with full RuntimeActionDeps.
-            // DEFERRED: this path only carries PersistenceCommandDeps — the
-            // manager also needs InteractionService, the runtime sender, and
-            // the background-task registry, none of which are threaded here.
-            // Until they are, fall back to the cached model picker and say so.
-            push_command_message(
-                app,
-                CommandOutputKind::Status,
-                "The full provider manager is unavailable on this path; showing the cached model picker instead.",
-            );
-            open_cached_model_picker(
-                app,
-                deps.session_store.clone(),
-                deps.registry.clone(),
-                deps.model_catalog.clone(),
-            )
-            .await;
-        }
-        _ => open_busy_command_modal(app, input, crate::commands::BusyCommandBehavior::Block),
+    if let Some(handler) = crate::commands::registry::busy_read_handler(input) {
+        handler(busy::BusyContext {
+            input,
+            app,
+            deps,
+            state,
+        })
+        .await;
+    } else {
+        open_busy_command_modal(app, input, crate::commands::BusyCommandBehavior::Block);
     }
 }
 
@@ -972,82 +767,25 @@ async fn apply_non_idle_immediate_command(
     yolo_mode: &YoloMode,
     state: &mut PersistenceCommandState<'_>,
 ) {
-    let command_name = slash_command_name(input).unwrap_or_default();
-    match command_name {
-        "/yolo" | "/autonomy" => {
-            apply_autonomy_command(input, app, yolo_mode, deps.storage).await;
-        }
-        "/serenity" => apply_serenity_command(input, app, deps.storage).await,
-        // Setting toggles mutate lock-free holders (sandbox handle, storage,
-        // app mirrors), so they apply for real mid-run — answering
-        // `/sandbox off` with a status modal was the audited drift.
-        "/sandbox" => apply_sandbox_command(input, app, deps.storage).await,
-        // `sync_agent: false`: the running turn holds the agent lock; the app
-        // mirror is authoritative and every run start pushes it to the agent
-        // via `sync_agent_self_review_mode`, so the set still sticks.
-        "/self-review" => {
-            apply_self_review_command(
-                input,
-                app,
-                deps.agent.clone(),
-                &deps.session_store,
-                &deps.registry,
-                &deps.model_catalog,
-                deps.storage,
-                false,
-            )
-            .await
-        }
-        "/smol" => apply_smol_command(input, app, deps.agent.clone(), deps.storage, false).await,
-        "/pure" => apply_pure_command(input, app, deps.agent.clone(), false).await,
-        // Memory writes go to the file store, never the live conversation, so
-        // they are declared safe mid-run — but they need an arm here (the
-        // generic command task can't start while a run holds the task slot).
-        "/remember" => apply_remember_command(input, app, deps.memory.as_deref()).await,
-        "/memory" => apply_memory_forget_command(input, app, deps.memory.as_deref()).await,
-        "/mode" => {
-            app.reduce(AppAction::OpenModal(ModalKind::Picker(
-                crate::tui::event::PickerModal::ModePicker {
-                    rows: Vec::new(),
-                    cursor: 0,
+    if let Some(handler) = crate::commands::registry::busy_immediate_handler(input) {
+        handler
+            .execute(
+                busy::BusyContext {
+                    input,
+                    app,
+                    deps,
+                    state,
                 },
-            )));
-        }
-        "/theme" => {
-            let arg = theme_command_arg(input).unwrap_or("");
-            if arg.is_empty() {
-                open_theme_picker(app);
-            } else {
-                apply_theme_command(arg, app, deps.project_root, deps.session_store.clone()).await;
-            }
-        }
-        "/review" => {
-            app.reduce(AppAction::OpenModal(ModalKind::Picker(
-                crate::tui::event::PickerModal::ReviewScopePicker { cursor: 0 },
-            )));
-        }
-        "/authorize" => {
-            push_command_message(
-                app,
-                CommandOutputKind::Status,
-                "Use /authorize when the agent is idle to open the provider picker.",
-            );
-        }
-        _ => match persistence_command(input) {
-            Some(command) => {
-                if let Err(err) = apply_persistence_command(command, app, deps, state).await {
-                    push_command_message(app, CommandOutputKind::Error, &format!("{err:#}"));
-                }
-            }
-            // Declared `RunNow` but no executor arm: report it instead of
-            // silently swallowing the input (the pre-H1 `/settings` failure
-            // mode). Reaching this line is a table/executor mismatch bug.
-            None => push_command_message(
-                app,
-                CommandOutputKind::Error,
-                &format!("{command_name} is not wired to run while the agent is busy."),
-            ),
-        },
+                yolo_mode,
+            )
+            .await;
+    } else {
+        let command_name = slash_command_name(input).unwrap_or_default();
+        push_command_message(
+            app,
+            CommandOutputKind::Error,
+            &format!("{command_name} is not wired to run while the agent is busy."),
+        );
     }
 }
 
@@ -1175,7 +913,9 @@ pub(in crate::tui) fn cached_usage_report_text(
 }
 
 fn open_perf_report_modal(app: &mut AppState, title: &str, text: &str) {
-    app.reduce(AppAction::OpenModal(ModalKind::perf_report(title, text)));
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(
+        ModalKind::perf_report(title, text),
+    )));
 }
 
 pub(in crate::tui) fn open_cached_usage_report_modal(app: &mut AppState) {
@@ -1189,13 +929,13 @@ fn open_busy_command_modal(
     behavior: crate::commands::BusyCommandBehavior,
 ) {
     let rows = busy_command_rows(behavior);
-    app.reduce(AppAction::OpenModal(ModalKind::Detail(
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Detail(
         crate::tui::event::DetailModal::BusyCommand {
             input: input.trim().to_string(),
             rows,
             cursor: 0,
         },
-    )));
+    ))));
 }
 
 pub(in crate::tui::run) fn busy_command_rows(
@@ -1242,10 +982,12 @@ pub(in crate::tui) async fn open_context_modal_with_preview(
         let mut agent = agent.lock().await;
         agent.refresh_read_evidence_freshness().await;
         let report = agent.context_report_with_preview(preview).await;
-        app.reduce(AppAction::OpenContextPreviewModal(report));
+        app.reduce(AppAction::Context(ContextAction::OpenContextPreviewModal(
+            Box::new(report),
+        )));
         return;
     }
-    app.reduce(AppAction::OpenContextModal);
+    app.reduce(AppAction::Context(ContextAction::OpenContextModal));
 }
 
 pub(in crate::tui) async fn apply_context_control_action(
@@ -1253,10 +995,13 @@ pub(in crate::tui) async fn apply_context_control_action(
     agent: Arc<Mutex<Agent>>,
     action: ContextControlAction,
 ) {
-    if !app.context_state.view_mode.is_ledger() {
+    if !app.context_state().view_mode.is_ledger() {
         return;
     }
-    let Some(node_id) = app.selected_context_node_id() else {
+    let Some(node_id) = app
+        .inspector()
+        .and_then(|view| view.selected_context_node_id())
+    else {
         return;
     };
     let preview = context_preview_input(app, true);
@@ -1266,7 +1011,9 @@ pub(in crate::tui) async fn apply_context_control_action(
     }
     agent.refresh_read_evidence_freshness().await;
     let report = agent.context_report_with_preview(preview).await;
-    app.reduce(AppAction::RefreshContextModal(report));
+    app.reduce(AppAction::Context(ContextAction::RefreshContextModal(
+        Box::new(report),
+    )));
 }
 
 fn context_preview_input(app: &AppState, include_draft: bool) -> ContextPreviewInput {
@@ -1321,13 +1068,15 @@ pub(in crate::tui::run) async fn sync_agent_mode_and_refresh(
     // (built-in same-mode is already a no-op in `set_mode`). This runs both on
     // persona-change frames and unconditionally after every run finishes, so
     // it must be idempotent.
-    if guard.active_persona() != &app.active_persona {
-        guard.set_persona(app.active_persona.clone());
+    if guard.active_persona() != &app.persona.active_persona {
+        guard.set_persona(app.persona.active_persona.clone());
     }
     app.refresh_agent_mirrors(&guard);
     let report = guard.context_report();
     drop(guard);
-    app.reduce(AppAction::RefreshContextModal(report));
+    app.reduce(AppAction::Context(ContextAction::RefreshContextModal(
+        Box::new(report),
+    )));
 }
 
 /// The persona `/ctx` should preview: the active persona's built-in mode (a
@@ -1378,7 +1127,7 @@ pub(in crate::tui::run) fn resolve_custom_command_submit(
     };
     // Re-scan on every slash submit (cheap: a handful of directory reads), so
     // `/help` and a just-written command file reflect the disk immediately.
-    let registry = app.custom_commands.reload();
+    let registry = app.resources.custom_commands.reload();
     if crate::commands::is_builtin_command(name) {
         return CustomCommandSubmit::NotCustom;
     }
@@ -1406,8 +1155,10 @@ pub(in crate::tui::run) fn resolve_custom_command_submit(
 }
 
 fn submit_running_command(app: &mut AppState, input: &str) {
-    app.reduce(AppAction::ScrollBottom);
-    app.reduce(AppAction::SubmitCommandInput(input.trim().to_string()));
+    app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
+    app.reduce(AppAction::Input(InputAction::SubmitCommandInput(
+        input.trim().to_string(),
+    )));
 }
 
 pub(in crate::tui::run) fn enqueue_running_follow_up(
@@ -1458,18 +1209,22 @@ pub(in crate::tui::run) fn enqueue_running_follow_up(
         .active_agent_mode()
         .unwrap_or_else(|| app.active_mode());
     let action = match delivery {
-        FollowUpDelivery::Steer => AppAction::SteerInput {
-            id,
-            text: display,
-            content,
-            mode,
-        },
-        FollowUpDelivery::Queue => AppAction::QueueNextInput {
-            id,
-            text: display,
-            content,
-            mode,
-        },
+        FollowUpDelivery::Steer => AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id,
+                text: display,
+                content,
+                mode,
+            },
+        )),
+        FollowUpDelivery::Queue => AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::QueueNextInput {
+                id,
+                text: display,
+                content,
+                mode,
+            },
+        )),
     };
     app.reduce(action);
     if delivery == FollowUpDelivery::Queue {
@@ -1483,10 +1238,10 @@ pub(in crate::tui) fn push_command_message(
     kind: CommandOutputKind,
     text: &str,
 ) {
-    app.reduce(AppAction::CommandOutput {
+    app.reduce(AppAction::Core(CoreAction::CommandOutput {
         kind,
         text: text.to_string(),
-    });
+    }));
 }
 
 pub(in crate::tui) fn push_transient_notice(app: &mut AppState, text: &str) {
@@ -1517,9 +1272,12 @@ pub(in crate::tui) async fn open_cached_model_picker(
         return;
     }
 
-    app.reduce(AppAction::OpenModal(ModalKind::Picker(
-        crate::tui::event::PickerModal::ModelPicker { entries },
-    )));
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+        crate::tui::event::PickerModal::ModelPicker {
+            entries,
+            state: Default::default(),
+        },
+    ))));
 }
 
 fn cached_model_picker_entries(
@@ -1616,14 +1374,20 @@ async fn start_focused_coding_workflow(
         return false;
     }
 
-    app.reduce(AppAction::SetView(View::Agent));
-    app.reduce(AppAction::ScrollBottom);
-    app.reduce(AppAction::SetTaskState(TaskState::Running));
+    app.reduce(AppAction::Core(CoreAction::SetView(View::Agent)));
+    app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Running,
+    )));
     app.mark_run_started(std::time::Instant::now());
-    app.reduce(AppAction::Agent(UiEvent::Thinking(status.to_string())));
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+        status.to_string(),
+    ))));
     sync_agent_self_review_mode(app.modes.self_review_mode, &agent).await;
     if let Err(err) = tasks.start_focused_coding_run(agent, prompt, completion_contract, sink) {
-        app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(err)));
+        app.reduce(AppAction::Core(CoreAction::Runtime(
+            RuntimeEvent::TaskPanicked(err),
+        )));
         return false;
     }
     true
@@ -1701,17 +1465,20 @@ async fn run_verification_profile(
     if app.task_state.is_busy() {
         return false;
     }
-    app.reduce(AppAction::SetView(View::Agent));
-    app.reduce(AppAction::ScrollBottom);
-    app.reduce(AppAction::SetTaskState(TaskState::Running));
+    app.reduce(AppAction::Core(CoreAction::SetView(View::Agent)));
+    app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Running,
+    )));
     app.mark_run_started(std::time::Instant::now());
-    app.reduce(AppAction::Agent(UiEvent::Thinking(format!(
-        "Running {} verification",
-        kind.label()
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+        format!("Running {} verification", kind.label()),
     ))));
     sync_agent_self_review_mode(app.modes.self_review_mode, &agent).await;
     if let Err(err) = tasks.start_verification_run(agent, workflow, sink) {
-        app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(err)));
+        app.reduce(AppAction::Core(CoreAction::Runtime(
+            RuntimeEvent::TaskPanicked(err),
+        )));
         return false;
     }
     true
@@ -1812,16 +1579,20 @@ pub(in crate::tui::run) async fn retry_last_turn(
         );
     }
 
-    app.reduce(AppAction::ScrollBottom);
-    app.reduce(AppAction::SetTaskState(TaskState::Running));
-    app.mark_run_started(std::time::Instant::now());
-    app.reduce(AppAction::Agent(UiEvent::Thinking(
-        "Retrying latest turn".to_string(),
+    app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Running,
     )));
+    app.mark_run_started(std::time::Instant::now());
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+        "Retrying latest turn".to_string(),
+    ))));
     sync_agent_self_review_mode(app.modes.self_review_mode, &deps.agent).await;
-    let persona = app.active_persona.clone();
+    let persona = app.persona.active_persona.clone();
     if let Err(err) = tasks.start_agent_retry(deps.agent, deps.sink, persona) {
-        app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(err)));
+        app.reduce(AppAction::Core(CoreAction::Runtime(
+            RuntimeEvent::TaskPanicked(err),
+        )));
         return false;
     }
     true
@@ -1831,7 +1602,7 @@ async fn switch_retry_model(
     shortcut: crate::model_role::ModelShortcutKey,
     deps: &RetryCommandDeps<'_>,
 ) -> Result<ProviderRunSelection, String> {
-    let (session_snapshot, selection, provider, context_window, prompt_estimator) = {
+    let (selection, prepared) = {
         let mut session = deps.session_store.lock().await;
         let original_session = session.clone();
         let Some(shortcut_selection) = crate::model_role::resolve_model_shortcut(
@@ -1863,35 +1634,13 @@ async fn switch_retry_model(
             *session = original_session;
             return Err(format!("Failed to save retry model: {err:#}"));
         }
+
         (
-            session.clone(),
             selection,
-            build_provider(&deps.registry, &session, Some(&deps.model_catalog)),
-            context_window_for_current_model_with_catalog(
-                &deps.registry,
-                &session,
-                Some(&deps.model_catalog),
-            ) as usize,
-            prompt_estimator_for_current_model_with_catalog(
-                &deps.registry,
-                &session,
-                Some(&deps.model_catalog),
-            ),
+            PreparedModel::new(&session, &deps.registry, &deps.model_catalog),
         )
     };
-    {
-        let mut agent = deps.agent.lock().await;
-        agent.set_provider(
-            provider,
-            context_window,
-            prompt_estimator,
-            crate::model_resolution::active_model_identity(&session_snapshot),
-        );
-        agent.set_project_info_provider(crate::model_resolution::project_info_provider_state(
-            &deps.registry,
-            &session_snapshot,
-        ));
-    }
+    prepared.install(&mut *deps.agent.lock().await, &deps.registry);
     if let Err(err) = deps
         .storage
         .set_session_run_selection(
@@ -1908,6 +1657,39 @@ async fn switch_retry_model(
         );
     }
     Ok(selection)
+}
+struct PreparedModel {
+    session: SessionStore,
+    provider: Box<dyn crate::provider::Provider>,
+    window: usize,
+    estimator: crate::provider::PromptEstimator,
+}
+impl PreparedModel {
+    fn new(session: &SessionStore, registry: &ProviderRegistry, catalog: &ModelCatalog) -> Self {
+        Self {
+            session: session.clone(),
+            provider: build_provider(registry, session, Some(catalog)),
+            window: context_window_for_current_model_with_catalog(registry, session, Some(catalog))
+                as usize,
+            estimator: prompt_estimator_for_current_model_with_catalog(
+                registry,
+                session,
+                Some(catalog),
+            ),
+        }
+    }
+    fn install(self, agent: &mut Agent, registry: &ProviderRegistry) {
+        agent.set_provider(
+            self.provider,
+            self.window,
+            self.estimator,
+            crate::model_resolution::active_model_identity(&self.session),
+        );
+        agent.set_project_info_provider(crate::model_resolution::project_info_provider_state(
+            registry,
+            &self.session,
+        ));
+    }
 }
 
 /// Starts a focused coding-agent workflow that creates or reuses a pull request
@@ -1965,23 +1747,23 @@ pub(in crate::tui) async fn open_start_plan_choice(
         &app.plan
     };
     if plan.is_empty() {
-        app.reduce(AppAction::CommandOutput {
+        app.reduce(AppAction::Core(CoreAction::CommandOutput {
             kind: CommandOutputKind::Status,
             text: "The plan canvas is empty — press Shift+Tab to switch to the plan agent and draft it first, then type /start."
                 .to_string(),
-        });
+        }));
         return;
     }
     if plan.is_phased() && plan.next_phase_with_pending(None).is_none() {
-        app.reduce(AppAction::CommandOutput {
+        app.reduce(AppAction::Core(CoreAction::CommandOutput {
             kind: CommandOutputKind::Status,
             text: "Every phase is already complete — nothing to implement.".to_string(),
-        });
+        }));
         return;
     }
-    app.reduce(AppAction::OpenModal(ModalKind::Picker(
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
         crate::tui::event::PickerModal::StartPlanChoice { cursor: 0 },
-    )));
+    ))));
 }
 
 pub(in crate::tui) async fn implement_plan_with_context(
@@ -1997,6 +1779,42 @@ pub(in crate::tui) async fn implement_plan_with_context(
         return false;
     }
 
+    let Some((plan, phase)) = pending_plan(app, &plan_store).await else {
+        return false;
+    };
+    seed_plan_todos(app, &todo_store, &plan, phase).await;
+    app.reduce(AppAction::Core(CoreAction::SetView(View::Agent)));
+    if !plan.title.trim().is_empty() {
+        app.session.summary = plan.title.clone();
+    }
+    app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Running,
+    )));
+    app.mark_run_started(std::time::Instant::now());
+    let thinking = match phase.and_then(|index| plan.phases.get(index)) {
+        Some(plan_phase) => format!("Implementing {}", plan_phase.name),
+        None => "Implementing the plan".to_string(),
+    };
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+        thinking,
+    ))));
+    sync_agent_self_review_mode(app.modes.self_review_mode, &agent).await;
+    if let Err(err) =
+        tasks.start_implement_plan_with_context(agent, plan, sink, phase, context_mode)
+    {
+        app.reduce(AppAction::Core(CoreAction::Runtime(
+            RuntimeEvent::TaskPanicked(err),
+        )));
+        app.plan_run.plan_execution = None;
+        return false;
+    }
+    true
+}
+async fn pending_plan(
+    app: &mut AppState,
+    plan_store: &SharedPlanStore,
+) -> Option<(crate::plan::PlanDoc, Option<usize>)> {
     let shared_plan = plan_store.lock().await.clone();
     let plan = if shared_plan.is_empty() {
         app.plan.clone()
@@ -2006,12 +1824,12 @@ pub(in crate::tui) async fn implement_plan_with_context(
     };
 
     if plan.is_empty() {
-        app.reduce(AppAction::CommandOutput {
+        app.reduce(AppAction::Core(CoreAction::CommandOutput {
             kind: CommandOutputKind::Status,
             text: "The plan canvas is empty — press Shift+Tab to switch to the plan agent and draft it first, then type /start."
                 .to_string(),
-        });
-        return false;
+        }));
+        return None;
     }
 
     // Phased plans run one phase at a time and auto-advance; flat plans hand
@@ -2021,19 +1839,25 @@ pub(in crate::tui) async fn implement_plan_with_context(
         match plan.next_phase_with_pending(None) {
             Some(index) => Some(index),
             None => {
-                app.reduce(AppAction::CommandOutput {
+                app.reduce(AppAction::Core(CoreAction::CommandOutput {
                     kind: CommandOutputKind::Status,
                     text: "Every phase is already complete — nothing to implement.".to_string(),
-                });
-                return false;
+                }));
+                return None;
             }
         }
     } else {
         None
     };
 
-    // The task controller takes ownership of its plan copy so it can run
-    // the seeding step inside the spawn without holding a borrow on `app`.
+    Some((plan, phase))
+}
+async fn seed_plan_todos(
+    app: &mut AppState,
+    todo_store: &SharedTodoStore,
+    plan: &crate::plan::PlanDoc,
+    phase: Option<usize>,
+) {
     let todos = match phase {
         Some(index) => plan.phase_todo_items(index),
         None => plan.tasks_as_todo_items(),
@@ -2054,28 +1878,6 @@ pub(in crate::tui) async fn implement_plan_with_context(
     // over from a previous run so the card doesn't briefly show the old one.
     app.plan_run.resting_todo_phase = None;
     app.plan_run.phase_advance = None;
-
-    app.reduce(AppAction::SetView(View::Agent));
-    if !plan.title.trim().is_empty() {
-        app.session.summary = plan.title.clone();
-    }
-    app.reduce(AppAction::ScrollBottom);
-    app.reduce(AppAction::SetTaskState(TaskState::Running));
-    app.mark_run_started(std::time::Instant::now());
-    let thinking = match phase.and_then(|index| plan.phases.get(index)) {
-        Some(plan_phase) => format!("Implementing {}", plan_phase.name),
-        None => "Implementing the plan".to_string(),
-    };
-    app.reduce(AppAction::Agent(UiEvent::Thinking(thinking)));
-    sync_agent_self_review_mode(app.modes.self_review_mode, &agent).await;
-    if let Err(err) =
-        tasks.start_implement_plan_with_context(agent, plan, sink, phase, context_mode)
-    {
-        app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(err)));
-        app.plan_run.plan_execution = None;
-        return false;
-    }
-    true
 }
 
 /// Hands the pending changes to the coding agent for review: switches to the
@@ -2142,9 +1944,11 @@ async fn review_changes_with_workflow(
         return false;
     }
 
-    app.reduce(AppAction::SetView(View::Agent));
-    app.reduce(AppAction::ScrollBottom);
-    app.reduce(AppAction::SetTaskState(TaskState::Running));
+    app.reduce(AppAction::Core(CoreAction::SetView(View::Agent)));
+    app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Running,
+    )));
     app.mark_run_started(std::time::Instant::now());
     let activity = match workflow {
         ReviewCommandWorkflow::General => format!("Reviewing: {}", scope.label()),
@@ -2152,7 +1956,9 @@ async fn review_changes_with_workflow(
             format!("Security review: {}", scope.label())
         }
     };
-    app.reduce(AppAction::Agent(UiEvent::Thinking(activity)));
+    app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+        activity,
+    ))));
     sync_agent_self_review_mode(app.modes.self_review_mode, &agent).await;
     let started = match workflow {
         ReviewCommandWorkflow::General => {
@@ -2167,7 +1973,7 @@ async fn review_changes_with_workflow(
     match started {
         Ok(true) => true,
         Ok(false) => {
-            app.reduce(AppAction::SetTaskState(TaskState::Idle));
+            app.reduce(AppAction::Core(CoreAction::SetTaskState(TaskState::Idle)));
             push_command_message(
                 app,
                 CommandOutputKind::Status,
@@ -2176,7 +1982,9 @@ async fn review_changes_with_workflow(
             false
         }
         Err(err) => {
-            app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(err)));
+            app.reduce(AppAction::Core(CoreAction::Runtime(
+                RuntimeEvent::TaskPanicked(err),
+            )));
             false
         }
     }
@@ -2223,158 +2031,31 @@ pub(in crate::tui) fn switch_model_selection(
     if app.task_state.is_busy() {
         return;
     }
-    app.reduce(AppAction::SetTaskState(TaskState::Command));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Command,
+    )));
     let generation = app.command_generation();
     // Captured before the spawn: the picker choice is recorded against the
     // mode that was active when the user made it.
-    let active_mode = app.active_persona.builtin();
-    let ModelSelection {
-        provider_id,
-        connection_id: selected_connection_id,
-        model_id: selected_model_id,
-        model,
-        selection_input,
-        reasoning,
-    } = selection;
+    let active_mode = app.persona.active_persona.builtin();
     tracing::info!(
-        provider = %provider_id,
-        connection = %selected_connection_id,
-        model = %model,
-        model_id = selected_model_id.as_deref().unwrap_or(""),
-        reasoning = %reasoning,
+        provider = %selection.provider_id,
+        connection = %selection.connection_id,
+        model = %selection.model,
+        model_id = selection.model_id.as_deref().unwrap_or(""),
+        reasoning = %selection.reasoning,
         "switching model"
     );
     tokio::spawn(async move {
-        let result: anyhow::Result<(
-            ProviderRunSelection,
-            Vec<String>,
-            crate::agent::ContextReport,
-        )> =
-            async {
-                let (
-                    session_snapshot,
-                    selection,
-                    messages,
-                    provider,
-                    context_window,
-                    prompt_estimator,
-                ) = {
-                    let mut session = session_store.lock().await;
-                    let resolved_selection = selection_input.as_deref().and_then(|input| {
-                        crate::commands::resolve_model_selection(
-                            &registry,
-                            &session,
-                            Some(&model_catalog),
-                            input,
-                        )
-                    });
-                    let model_selection = if let Some(resolved) = resolved_selection {
-                        resolved
-                    } else {
-                        let connection_id = selected_connection_id
-                            .parse::<crate::model_catalog::ConnectionId>()
-                            .ok();
-                        let model_id = selected_model_id
-                            .as_deref()
-                            .map(str::parse::<crate::model_catalog::ModelId>)
-                            .transpose()
-                            .context("Invalid selected model id")?;
-                        crate::commands::ResolvedModelSelection {
-                            provider_id,
-                            connection_id,
-                            model_id,
-                            model,
-                        }
-                    };
-                    let display_name = registry
-                        .lookup(&model_selection.provider_id)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("Unknown provider '{}'", model_selection.provider_id)
-                        })?
-                        .metadata()
-                        .display_name
-                        .to_string();
-                    let old_context_window =
-                        crate::model_resolution::context_window_for_current_model_with_catalog(
-                            &registry,
-                            &session,
-                            Some(&model_catalog),
-                        ) as usize;
-                    let previous_selection = session.current_model_selection_input();
-                    let normalized_reasoning = crate::commands::apply_model_selection(
-                        &registry,
-                        &mut session,
-                        Some(&model_catalog),
-                        &model_selection,
-                        reasoning,
-                    );
-                    crate::commands::record_active_mode_model(
-                        &mut session,
-                        active_mode,
-                        previous_selection,
-                    );
-                    let mut messages = Vec::new();
-                    if let Some(fallback) = (normalized_reasoning != reasoning).then(|| {
-                        format!(
-                            "Reasoning {} is not supported by {} / {}; using default.",
-                            reasoning, display_name, model_selection.model
-                        )
-                    }) {
-                        messages.push(fallback);
-                    }
-                    let new_context_window =
-                        crate::model_resolution::context_window_for_current_model_with_catalog(
-                            &registry,
-                            &session,
-                            Some(&model_catalog),
-                        ) as usize;
-                    if let Some(warning) = crate::commands::context_window_downgrade_warning(
-                        old_context_window,
-                        new_context_window,
-                    ) {
-                        messages.push(warning);
-                    }
-                    let selection = ProviderRunSelection {
-                        provider: session.provider_label().to_string(),
-                        model: session.current_session().model.clone(),
-                        reasoning: normalized_reasoning,
-                    };
-                    (
-                        session.clone(),
-                        selection,
-                        messages,
-                        build_provider(&registry, &session, Some(&model_catalog)),
-                        context_window_for_current_model_with_catalog(
-                            &registry,
-                            &session,
-                            Some(&model_catalog),
-                        ) as usize,
-                        prompt_estimator_for_current_model_with_catalog(
-                            &registry,
-                            &session,
-                            Some(&model_catalog),
-                        ),
-                    )
-                };
-                session_snapshot.save_async().await?;
-                let mut agent_guard = agent.lock().await;
-                agent_guard.set_provider(
-                    provider,
-                    context_window,
-                    prompt_estimator,
-                    crate::model_resolution::active_model_identity(&session_snapshot),
-                );
-                agent_guard.set_project_info_provider(
-                    crate::model_resolution::project_info_provider_state(
-                        &registry,
-                        &session_snapshot,
-                    ),
-                );
-                let context_report = agent_guard.context_report();
-                Ok((selection, messages, context_report))
-            }
-            .await;
-
+        let result = apply_picker_selection(
+            selection,
+            active_mode,
+            &session_store,
+            &registry,
+            &model_catalog,
+            &agent,
+        )
+        .await;
         let event = match result {
             Ok((provider, status_messages, context_report)) => {
                 let mut messages = Vec::new();
@@ -2384,34 +2065,148 @@ pub(in crate::tui) fn switch_model_selection(
                         text,
                     });
                 }
-                RuntimeEvent::CommandFinished(Box::new(CommandOutcomeEvent::Applied {
-                    generation: Some(generation),
-                    clear_transcript: false,
-                    messages,
-                    provider: Some(Box::new(provider)),
-                    context_report: Some(Box::new(context_report)),
-                    quit: false,
-                    open_modal: None,
-                }))
+                RuntimeEvent::Command(CommandEvent::Finished(Box::new(
+                    CommandOutcomeEvent::Applied {
+                        generation: Some(generation),
+                        clear_transcript: false,
+                        messages,
+                        provider: Some(Box::new(provider)),
+                        context_report: Some(Box::new(context_report)),
+                        quit: false,
+                        open_modal: None,
+                    },
+                )))
             }
             Err(err) => {
                 tracing::warn!(error = %err, "model switch failed");
-                RuntimeEvent::CommandFinished(Box::new(CommandOutcomeEvent::Applied {
-                    generation: Some(generation),
-                    clear_transcript: false,
-                    messages: vec![CommandOutputEvent {
-                        kind: CommandOutputKind::Error,
-                        text: format!("Failed to save model selection: {err:#}"),
-                    }],
-                    provider: None,
-                    context_report: None,
-                    quit: false,
-                    open_modal: None,
-                }))
+                RuntimeEvent::Command(CommandEvent::Finished(Box::new(
+                    CommandOutcomeEvent::Applied {
+                        generation: Some(generation),
+                        clear_transcript: false,
+                        messages: vec![CommandOutputEvent {
+                            kind: CommandOutputKind::Error,
+                            text: format!("Failed to save model selection: {err:#}"),
+                        }],
+                        provider: None,
+                        context_report: None,
+                        quit: false,
+                        open_modal: None,
+                    },
+                )))
             }
         };
         let _ = sender.send(event);
     });
+}
+async fn apply_picker_selection(
+    selection: ModelSelection,
+    active_mode: Option<crate::agent::AgentMode>,
+    store: &Mutex<SessionStore>,
+    registry: &ProviderRegistry,
+    catalog: &ModelCatalog,
+    agent: &Mutex<Agent>,
+) -> anyhow::Result<(
+    ProviderRunSelection,
+    Vec<String>,
+    crate::agent::ContextReport,
+)> {
+    let (prepared, selection, messages) = {
+        let mut session = store.lock().await;
+        let reasoning = selection.reasoning;
+        let model_selection = resolve_picker_selection(selection, &session, registry, catalog)?;
+        let display_name = registry
+            .lookup(&model_selection.provider_id)
+            .ok_or_else(|| anyhow::anyhow!("Unknown provider '{}'", model_selection.provider_id))?
+            .metadata()
+            .display_name
+            .to_string();
+        let old_context_window =
+            crate::model_resolution::context_window_for_current_model_with_catalog(
+                registry,
+                &session,
+                Some(catalog),
+            ) as usize;
+        let previous_selection = session.current_model_selection_input();
+        let normalized_reasoning = crate::commands::apply_model_selection(
+            registry,
+            &mut session,
+            Some(catalog),
+            &model_selection,
+            reasoning,
+        );
+        crate::commands::record_active_mode_model(&mut session, active_mode, previous_selection);
+        let mut messages = Vec::new();
+        if let Some(fallback) = (normalized_reasoning != reasoning).then(|| {
+            format!(
+                "Reasoning {} is not supported by {} / {}; using default.",
+                reasoning, display_name, model_selection.model
+            )
+        }) {
+            messages.push(fallback);
+        }
+        let new_context_window =
+            crate::model_resolution::context_window_for_current_model_with_catalog(
+                registry,
+                &session,
+                Some(catalog),
+            ) as usize;
+        if let Some(warning) = crate::commands::context_window_downgrade_warning(
+            old_context_window,
+            new_context_window,
+        ) {
+            messages.push(warning);
+        }
+        let selection = ProviderRunSelection {
+            provider: session.provider_label().to_string(),
+            model: session.current_session().model.clone(),
+            reasoning: normalized_reasoning,
+        };
+
+        (
+            PreparedModel::new(&session, registry, catalog),
+            selection,
+            messages,
+        )
+    };
+    prepared.session.save_async().await?;
+    let mut guard = agent.lock().await;
+    prepared.install(&mut guard, registry);
+    Ok((selection, messages, guard.context_report()))
+}
+fn resolve_picker_selection(
+    selection: ModelSelection,
+    session: &SessionStore,
+    registry: &ProviderRegistry,
+    catalog: &ModelCatalog,
+) -> anyhow::Result<crate::commands::ResolvedModelSelection> {
+    let ModelSelection {
+        provider_id,
+        connection_id: selected_connection_id,
+        model_id: selected_model_id,
+        model,
+        selection_input,
+        ..
+    } = selection;
+    let resolved_selection = selection_input.as_deref().and_then(|input| {
+        crate::commands::resolve_model_selection(registry, session, Some(catalog), input)
+    });
+    if let Some(resolved) = resolved_selection {
+        return Ok(resolved);
+    }
+    let connection_id = selected_connection_id
+        .parse::<crate::model_catalog::ConnectionId>()
+        .ok();
+    let model_id = selected_model_id
+        .as_deref()
+        .map(str::parse::<crate::model_catalog::ModelId>)
+        .transpose()
+        .context("Invalid selected model id")?;
+    Ok(crate::commands::ResolvedModelSelection {
+        provider_id,
+        connection_id,
+        model_id,
+        model,
+    })
 }
 
 pub(in crate::tui::run) fn summarize_input(input: &str) -> String {
@@ -2455,50 +2250,56 @@ mod tests {
         );
     }
 
+    fn idle_signature(input: &str) -> Option<(&'static str, &str, bool)> {
+        idle_slash_command(input).map(|command| {
+            (
+                command.name,
+                command.argument,
+                command.dispatches_model_work(),
+            )
+        })
+    }
+
     #[test]
     fn idle_slash_command_parses_exact_form_commands_without_args_only() {
-        // Bare forms dispatch inline…
-        assert_eq!(idle_slash_command("/model"), Some(IdleSlashCommand::Model));
-        assert_eq!(idle_slash_command("/models"), Some(IdleSlashCommand::Model));
-        assert_eq!(idle_slash_command("/ctx"), Some(IdleSlashCommand::Ctx));
+        for name in [
+            "/model",
+            "/ctx",
+            "/episodes",
+            "/start",
+            "/test",
+            "/build",
+            "/init",
+            "/security-review",
+            "/settings",
+        ] {
+            assert_eq!(
+                idle_signature(name).map(|(command, _, _)| command),
+                Some(name)
+            );
+        }
+        assert_eq!(idle_signature("/models"), Some(("/model", "", false)));
+        assert_eq!(idle_signature("/retry f"), Some(("/retry", "f", true)));
+        assert_eq!(idle_signature("/retry\tf"), Some(("/retry", "f", true)));
+        for input in [
+            "/model sonnet",
+            "/ctx foo",
+            "/episodes now",
+            "/security-review now",
+        ] {
+            assert!(
+                idle_slash_command(input).is_none(),
+                "{input} must reach the generic command handler"
+            );
+        }
         assert_eq!(
-            idle_slash_command("/episodes"),
-            Some(IdleSlashCommand::Episodes)
-        );
-        assert_eq!(idle_slash_command("/start"), Some(IdleSlashCommand::Start));
-        assert_eq!(idle_slash_command("/test"), Some(IdleSlashCommand::Test));
-        assert_eq!(idle_slash_command("/build"), Some(IdleSlashCommand::Build));
-        assert_eq!(idle_slash_command("/init"), Some(IdleSlashCommand::Init));
-        assert_eq!(
-            idle_slash_command("/security-review"),
-            Some(IdleSlashCommand::SecurityReview)
-        );
-        assert_eq!(
-            idle_slash_command("/retry f"),
-            Some(IdleSlashCommand::Retry)
-        );
-        assert_eq!(
-            idle_slash_command("/retry\tf"),
-            Some(IdleSlashCommand::Retry)
-        );
-        assert_eq!(
-            idle_slash_command("/settings"),
-            Some(IdleSlashCommand::Settings)
-        );
-        // …but with arguments they must fall through to the generic command
-        // task (e.g. `/model sonnet` switches models there).
-        assert_eq!(idle_slash_command("/model sonnet"), None);
-        assert_eq!(idle_slash_command("/ctx foo"), None);
-        assert_eq!(idle_slash_command("/episodes now"), None);
-        assert_eq!(idle_slash_command("/security-review now"), None);
-        assert_eq!(
-            idle_slash_command("/init improve"),
-            Some(IdleSlashCommand::InitWithArgs)
+            idle_signature("/init improve"),
+            Some(("/init", "improve", false))
         );
         assert_eq!(
-            idle_slash_command("/initfoo"),
-            Some(IdleSlashCommand::InitWithArgs),
-            "a prefixed typo must show init usage rather than reach the agent"
+            idle_signature("/initfoo"),
+            Some(("/init", "foo", false)),
+            "prefixed init typos must report usage without starting model work"
         );
     }
 
@@ -2556,85 +2357,55 @@ mod tests {
 
     #[test]
     fn idle_slash_command_distinguishes_agents_browser_and_composer() {
+        assert_eq!(idle_signature("/agents"), Some(("/agents", "", false)));
         assert_eq!(
-            idle_slash_command("/agents"),
-            Some(IdleSlashCommand::AgentBrowser)
+            idle_signature("/agents new"),
+            Some(("/agents", "new", false))
         );
-        assert_eq!(
-            idle_slash_command("/agents new"),
-            Some(IdleSlashCommand::AgentComposer)
-        );
-        assert_eq!(idle_slash_command("/agents delete"), None);
+        assert!(idle_slash_command("/agents delete").is_none());
     }
 
     #[test]
     fn idle_slash_command_routes_token_form_commands_with_any_args() {
-        // Their argument grammar lives in the apply_* handlers, so any arg
-        // list still routes to the handler (which reports usage errors).
-        assert_eq!(
-            idle_slash_command("/yolo on"),
-            Some(IdleSlashCommand::Autonomy)
-        );
-        assert_eq!(
-            idle_slash_command("/autonomy"),
-            Some(IdleSlashCommand::Autonomy)
-        );
-        assert_eq!(
-            idle_slash_command("/smol status"),
-            Some(IdleSlashCommand::Smol)
-        );
-        assert_eq!(
-            idle_slash_command("/serenity status"),
-            Some(IdleSlashCommand::Serenity)
-        );
-        assert_eq!(
-            idle_slash_command("/self-review off"),
-            Some(IdleSlashCommand::SelfReview)
-        );
-        assert_eq!(
-            idle_slash_command("/sandbox on"),
-            Some(IdleSlashCommand::Sandbox)
-        );
-        assert_eq!(
-            idle_slash_command("/wizard local"),
-            Some(IdleSlashCommand::Wizard)
-        );
+        for (input, name, argument) in [
+            ("/yolo on", "/yolo", "on"),
+            ("/autonomy", "/autonomy", ""),
+            ("/smol status", "/smol", "status"),
+            ("/serenity status", "/serenity", "status"),
+            ("/self-review off", "/self-review", "off"),
+            ("/sandbox on", "/sandbox", "on"),
+            ("/wizard local", "/wizard", "local"),
+        ] {
+            assert_eq!(idle_signature(input), Some((name, argument, false)));
+        }
     }
 
     #[test]
     fn idle_slash_command_wraps_theme_and_persistence_parsers() {
+        for (input, name, argument) in [
+            ("/theme", "/theme", ""),
+            ("/theme dark", "/theme", "dark"),
+            ("/resume abc", "/resume", "abc"),
+            ("/sessions", "/sessions", ""),
+            ("/sessions all", "/sessions", "all"),
+        ] {
+            assert_eq!(idle_signature(input), Some((name, argument, false)));
+        }
         assert_eq!(
-            idle_slash_command("/theme"),
-            Some(IdleSlashCommand::Theme(""))
+            persistence_command("/resume abc"),
+            Some(PersistenceCommand::Resume("abc"))
         );
         assert_eq!(
-            idle_slash_command("/theme dark"),
-            Some(IdleSlashCommand::Theme("dark"))
-        );
-        assert_eq!(
-            idle_slash_command("/resume abc"),
-            Some(IdleSlashCommand::Persistence(PersistenceCommand::Resume(
-                "abc"
-            )))
-        );
-        assert_eq!(
-            idle_slash_command("/sessions"),
-            Some(IdleSlashCommand::Persistence(PersistenceCommand::Sessions))
-        );
-        assert_eq!(
-            idle_slash_command("/sessions all"),
-            Some(IdleSlashCommand::Persistence(
-                PersistenceCommand::DiagnosticSessions
-            ))
+            persistence_command("/sessions all"),
+            Some(PersistenceCommand::DiagnosticSessions)
         );
     }
 
     #[test]
     fn idle_slash_command_rejects_other_input() {
-        // Unknown slash commands and plain prompts go to the generic paths.
-        assert_eq!(idle_slash_command("/cost"), None);
-        assert_eq!(idle_slash_command("hello world"), None);
-        assert_eq!(idle_slash_command("/themepark"), None);
+        for input in ["/cost", "hello world", "/themepark"] {
+            assert!(idle_slash_command(input).is_none());
+        }
     }
 
     #[test]
@@ -2644,7 +2415,7 @@ mod tests {
         // Agent view → coding persona, even with a planning message queued
         // (the queue head's mode only drives dispatch, not the preview).
         app.view = View::Agent;
-        app.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Coding);
+        app.persona.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Coding);
         app.queue.queued_inputs.push(QueuedInput {
             id: 1,
             text: "draft a plan".to_string(),
@@ -2660,7 +2431,7 @@ mod tests {
 
         // Switching to Plan view flips the persona to planning.
         app.view = View::Plan;
-        app.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Planning);
+        app.persona.active_persona = crate::agent::ActivePersona::Builtin(AgentMode::Planning);
         assert_eq!(context_preview_target_mode(&app), Some(AgentMode::Planning));
     }
 }

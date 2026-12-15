@@ -273,6 +273,8 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use crate::tui::event::{CoreAction, InputAction};
+
     use super::*;
     use crate::tui::event::{AppAction, Focus, UiEvent};
 
@@ -289,12 +291,14 @@ mod tests {
     fn queue_input_clears_composer_and_adds_pending_block() {
         let mut app = app();
         app.composer.set_text("queued text".to_string());
-        app.reduce(AppAction::SteerInput {
-            id: 42,
-            text: "queued text".to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: AgentMode::Coding,
-        });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 42,
+                text: "queued text".to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: AgentMode::Coding,
+            },
+        )));
 
         assert_eq!(app.input(), "");
         assert_eq!(app.composer.text, "");
@@ -318,17 +322,21 @@ mod tests {
     #[test]
     fn queued_delivery_converts_pending_block_to_user_message() {
         let mut app = app();
-        app.reduce(AppAction::SteerInput {
-            id: 1,
-            text: "queued text".to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: AgentMode::Coding,
-        });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 1,
+                text: "queued text".to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: AgentMode::Coding,
+            },
+        )));
 
-        app.reduce(AppAction::Agent(UiEvent::QueuedUserMessageSent {
-            id: 1,
-            text: "queued text".to_string(),
-        }));
+        app.reduce(AppAction::Core(CoreAction::Agent(
+            UiEvent::QueuedUserMessageSent {
+                id: 1,
+                text: "queued text".to_string(),
+            },
+        )));
 
         assert!(app.queue.queued_inputs.is_empty());
         assert!(matches!(
@@ -340,19 +348,23 @@ mod tests {
     #[test]
     fn queued_inputs_append_fifo_and_clear_composer() {
         let mut app = app();
-        app.reduce(AppAction::SteerInput {
-            id: 1,
-            text: "first".to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: AgentMode::Coding,
-        });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 1,
+                text: "first".to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: AgentMode::Coding,
+            },
+        )));
         app.composer.set_text("second".to_string());
-        app.reduce(AppAction::SteerInput {
-            id: 2,
-            text: "second".to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: AgentMode::Planning,
-        });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 2,
+                text: "second".to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: AgentMode::Planning,
+            },
+        )));
 
         assert_eq!(app.input(), "");
         assert_eq!(app.composer.text, "");
@@ -387,14 +399,18 @@ mod tests {
     #[test]
     fn queued_inputs_stay_at_bottom_when_output_arrives() {
         let mut app = app();
-        app.reduce(AppAction::SteerInput {
-            id: 1,
-            text: "queued".to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: AgentMode::Coding,
-        });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 1,
+                text: "queued".to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: AgentMode::Coding,
+            },
+        )));
 
-        app.reduce(AppAction::Agent(UiEvent::Status("working".to_string())));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Status(
+            "working".to_string(),
+        ))));
 
         assert!(matches!(
             app.transcript.as_slice(),
@@ -412,11 +428,11 @@ mod tests {
     #[test]
     fn consecutive_compaction_statuses_collapse_to_one_row() {
         let mut app = app();
-        app.reduce(AppAction::Agent(UiEvent::CompactionStatus(
-            "first".to_string(),
+        app.reduce(AppAction::Core(CoreAction::Agent(
+            UiEvent::CompactionStatus("first".to_string()),
         )));
-        app.reduce(AppAction::Agent(UiEvent::CompactionStatus(
-            "second".to_string(),
+        app.reduce(AppAction::Core(CoreAction::Agent(
+            UiEvent::CompactionStatus("second".to_string()),
         )));
 
         assert!(matches!(
@@ -431,12 +447,14 @@ mod tests {
     #[test]
     fn compaction_status_after_other_output_does_not_collapse() {
         let mut app = app();
-        app.reduce(AppAction::Agent(UiEvent::CompactionStatus(
-            "first".to_string(),
+        app.reduce(AppAction::Core(CoreAction::Agent(
+            UiEvent::CompactionStatus("first".to_string()),
         )));
-        app.reduce(AppAction::Agent(UiEvent::Status("other".to_string())));
-        app.reduce(AppAction::Agent(UiEvent::CompactionStatus(
-            "second".to_string(),
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Status(
+            "other".to_string(),
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(
+            UiEvent::CompactionStatus("second".to_string()),
         )));
 
         assert_eq!(app.transcript.as_slice().len(), 3);
@@ -445,22 +463,28 @@ mod tests {
     #[test]
     fn cancel_queued_input_removes_only_matching_pending_block() {
         let mut app = app();
-        app.reduce(AppAction::SteerInput {
-            id: 1,
-            text: "first".to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: AgentMode::Coding,
-        });
-        app.reduce(AppAction::SteerInput {
-            id: 2,
-            text: "second".to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: AgentMode::Planning,
-        });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 1,
+                text: "first".to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: AgentMode::Coding,
+            },
+        )));
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 2,
+                text: "second".to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: AgentMode::Planning,
+            },
+        )));
         app.focus = Focus::Transcript;
         app.selection.transcript_focus = Some(0);
 
-        app.reduce(AppAction::CancelQueuedInput { id: 1 });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::CancelQueuedInput { id: 1 },
+        )));
 
         assert_eq!(
             app.queue.queued_inputs,
@@ -482,22 +506,28 @@ mod tests {
     #[test]
     fn cancel_focused_queued_input_deletes_focused_queue_item() {
         let mut app = app();
-        app.reduce(AppAction::SteerInput {
-            id: 1,
-            text: "first".to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: AgentMode::Coding,
-        });
-        app.reduce(AppAction::SteerInput {
-            id: 2,
-            text: "second".to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: AgentMode::Coding,
-        });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 1,
+                text: "first".to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: AgentMode::Coding,
+            },
+        )));
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 2,
+                text: "second".to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: AgentMode::Coding,
+            },
+        )));
         app.focus = Focus::Transcript;
         app.selection.transcript_focus = Some(1);
 
-        app.reduce(AppAction::CancelFocusedQueuedInput);
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::CancelFocusedQueuedInput,
+        )));
 
         assert_eq!(
             app.queue.queued_inputs,
@@ -519,20 +549,26 @@ mod tests {
     fn late_sent_acknowledgement_reports_that_withdrawal_lost_the_race() {
         let mut app = app();
         app.focus = Focus::Input;
-        app.reduce(AppAction::SteerInput {
-            id: 42,
-            text: "follow up".into(),
-            content: ComposerContent {
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 42,
                 text: "follow up".into(),
-                chips: Vec::new(),
+                content: ComposerContent {
+                    text: "follow up".into(),
+                    chips: Vec::new(),
+                },
+                mode: AgentMode::Coding,
             },
-            mode: AgentMode::Coding,
-        });
-        app.reduce(AppAction::WithdrawQueuedInput);
-        app.reduce(AppAction::Agent(UiEvent::QueuedUserMessageSent {
-            id: 42,
-            text: "follow up".into(),
-        }));
+        )));
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::WithdrawQueuedInput,
+        )));
+        app.reduce(AppAction::Core(CoreAction::Agent(
+            UiEvent::QueuedUserMessageSent {
+                id: 42,
+                text: "follow up".into(),
+            },
+        )));
         assert_eq!(app.input(), "follow up");
         assert!(
             matches!(app.transcript.as_slice(), [TranscriptItem::UserMessage { text }] if text == "follow up")
@@ -549,23 +585,29 @@ mod tests {
     fn withdraw_queued_input_restores_most_recent_message_to_composer() {
         let mut app = app();
         app.focus = Focus::Input;
-        app.reduce(AppAction::SteerInput {
-            id: 1,
-            text: "first".to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: AgentMode::Coding,
-        });
-        app.reduce(AppAction::SteerInput {
-            id: 2,
-            text: "second".to_string(),
-            content: crate::tui::app::ComposerContent {
-                text: "second".to_string(),
-                chips: Vec::new(),
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 1,
+                text: "first".to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: AgentMode::Coding,
             },
-            mode: AgentMode::Planning,
-        });
+        )));
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 2,
+                text: "second".to_string(),
+                content: crate::tui::app::ComposerContent {
+                    text: "second".to_string(),
+                    chips: Vec::new(),
+                },
+                mode: AgentMode::Planning,
+            },
+        )));
 
-        app.reduce(AppAction::WithdrawQueuedInput);
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::WithdrawQueuedInput,
+        )));
 
         assert_eq!(app.input(), "second");
         assert_eq!(app.composer.text, "second");
@@ -588,14 +630,18 @@ mod tests {
     #[test]
     fn drop_queued_input_removes_pending_block() {
         let mut app = app();
-        app.reduce(AppAction::SteerInput {
-            id: 1,
-            text: "queued text".to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: AgentMode::Coding,
-        });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 1,
+                text: "queued text".to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: AgentMode::Coding,
+            },
+        )));
 
-        app.reduce(AppAction::DropQueuedInput);
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::DropQueuedInput,
+        )));
 
         assert!(app.queue.queued_inputs.is_empty());
         assert!(app.transcript.is_empty());

@@ -64,6 +64,18 @@ pub fn split(area: Rect, surface: PersonaView) -> AppLayout {
         (area, Rect::default())
     };
 
+    let (main, plan, sidebar) = split_body(main, area.width, surface);
+    AppLayout {
+        header,
+        main,
+        plan,
+        sidebar,
+        input,
+        input_footer,
+        show_input,
+    }
+}
+fn split_body(main: Rect, width: u16, surface: PersonaView) -> (Rect, Option<Rect>, Option<Rect>) {
     // Canvas surface: chat keeps the left column, the canvas takes the larger
     // right pane, and the sidebar yields its space to the canvas.
     if matches!(surface, PersonaView::Canvas) {
@@ -73,20 +85,10 @@ pub fn split(area: Rect, surface: PersonaView) -> AppLayout {
             .direction(Direction::Horizontal)
             .constraints([Constraint::Fill(1), Constraint::Fill(2)])
             .split(main);
-        return AppLayout {
-            header,
-            main: body[0],
-            plan: Some(body[1]),
-            sidebar: None,
-            input,
-            input_footer,
-            show_input,
-        };
+        return (body[0], Some(body[1]), None);
     }
-
     // The TODO sidebar belongs only to the `todo` surface; `chat` is bare.
-    let sidebar_visible =
-        matches!(surface, PersonaView::Todo) && area.width >= 104 && main.width >= 72;
+    let sidebar_visible = matches!(surface, PersonaView::Todo) && width >= 104 && main.width >= 72;
     let (main, sidebar) = if sidebar_visible {
         let body = Layout::default()
             .direction(Direction::Horizontal)
@@ -97,15 +99,7 @@ pub fn split(area: Rect, surface: PersonaView) -> AppLayout {
         (main, None)
     };
 
-    AppLayout {
-        header,
-        main,
-        plan: None,
-        sidebar,
-        input,
-        input_footer,
-        show_input,
-    }
+    (main, None, sidebar)
 }
 
 #[cfg(test)]

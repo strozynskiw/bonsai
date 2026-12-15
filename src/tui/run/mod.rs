@@ -63,6 +63,8 @@ use crate::yolo::YoloMode;
 mod commands;
 mod ctrl_c;
 mod event_loop;
+pub(crate) use commands::{busy as busy_commands, persistence_input};
+pub(crate) use event_loop::{idle_commands, submit_commands};
 mod goal;
 mod persistence;
 mod setup;
@@ -72,6 +74,11 @@ use commands::*;
 use persistence::*;
 use setup::{TerminalSession, TuiSink, git_branch};
 
+pub(super) use commands::{
+    PersistenceCommandDeps, PersistenceCommandState, ReviewCanvasPreflightDeps, clear_canvas_plan,
+    delete_saved_plan_from_picker, open_saved_plan, protect_canvas_before_new_plan,
+    protect_canvas_before_review,
+};
 pub(super) use commands::{
     apply_context_control_action, apply_non_idle_read_only_command, commit_changes,
     create_pull_request, implement_plan, implement_plan_with_context, mark_started_saved_plan,
@@ -83,11 +90,7 @@ pub(super) use commands::{
 pub(super) use event_loop::{open_background_task_list, start_delete_selected_background_task};
 #[cfg(unix)]
 pub(super) use persistence::apply_session_rewind;
-pub(super) use persistence::{
-    PersistenceCommandDeps, PersistenceCommandState, ReviewCanvasPreflightDeps, clear_canvas_plan,
-    delete_saved_plan_from_picker, open_saved_plan, protect_canvas_before_new_plan,
-    protect_canvas_before_review, resume_session,
-};
+pub(super) use persistence::resume_session;
 
 /// Project paths and optional recovery identity for an interactive run.
 #[derive(Debug, Clone)]

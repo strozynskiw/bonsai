@@ -384,10 +384,10 @@ async fn malformed_opaque_tool_calls_do_not_execute_or_rewrite_native_replay_aft
     );
     let storage = crate::storage::test_utils::TestStorage::new().await;
     let session_id = storage.start_session().await;
-    crate::session_persist::persist_agent_state(
+    crate::persistence::persist_agent_state(
         &storage.storage,
         session_id,
-        &crate::session_persist::AgentStateSnapshot::capture(&agent),
+        &crate::persistence::AgentStateSnapshot::capture(&agent),
         &mut Default::default(),
     )
     .await;
@@ -398,7 +398,7 @@ async fn malformed_opaque_tool_calls_do_not_execute_or_rewrite_native_replay_aft
         .unwrap()
         .unwrap();
     let mut resumed = make_agent();
-    crate::session_persist::restore_agent_state(&mut resumed, &snapshot).await;
+    crate::persistence::restore_agent_state(&mut resumed, &snapshot).await;
     resumed
         .run(
             "give another short explanation",
@@ -551,10 +551,10 @@ async fn native_response_provenance_survives_drop_compaction_restore_resume_and_
 
     let storage = crate::storage::test_utils::TestStorage::new().await;
     let session_id = storage.start_session().await;
-    crate::session_persist::persist_agent_state(
+    crate::persistence::persist_agent_state(
         &storage.storage,
         session_id,
-        &crate::session_persist::AgentStateSnapshot::capture(&agent),
+        &crate::persistence::AgentStateSnapshot::capture(&agent),
         &mut Default::default(),
     )
     .await;
@@ -565,7 +565,7 @@ async fn native_response_provenance_survives_drop_compaction_restore_resume_and_
         .unwrap()
         .unwrap();
     let mut resumed = make_agent();
-    crate::session_persist::restore_agent_state(&mut resumed, &snapshot).await;
+    crate::persistence::restore_agent_state(&mut resumed, &snapshot).await;
     assert!(
         resumed
             .apply_context_control_action(&source_id, ContextControlAction::RestoreSummarySource)
@@ -678,12 +678,12 @@ async fn tool_identities_survive_discarded_context_and_provider_rebuild_on_resum
     // No UI transcript or archive is available to reconstruct the mapping.
     let storage = crate::storage::test_utils::TestStorage::new().await;
     let session_id = storage.start_session().await;
-    let captured = crate::session_persist::AgentStateSnapshot::capture(&agent);
-    crate::session_persist::persist_agent_state(
+    let captured = crate::persistence::AgentStateSnapshot::capture(&agent);
+    crate::persistence::persist_agent_state(
         &storage.storage,
         session_id,
         &captured,
-        &mut crate::session_persist::AgentStateSignatures::default(),
+        &mut crate::persistence::AgentStateSignatures::default(),
     )
     .await;
     let snapshot = storage
@@ -716,7 +716,7 @@ async fn tool_identities_survive_discarded_context_and_provider_rebuild_on_resum
     .system_context("")
     .build()
     .unwrap();
-    crate::session_persist::restore_agent_state(&mut resumed, &snapshot).await;
+    crate::persistence::restore_agent_state(&mut resumed, &snapshot).await;
     let restored_history = [
         assistant_tool_call_message(&old_id, "read", "{}"),
         tool_result_message(&old_id, "old result"),

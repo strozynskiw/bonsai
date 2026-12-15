@@ -80,7 +80,7 @@ fn command_help_columns(rows: &[HelpRow], body: Rect) -> Vec<(Rect, Vec<Line<'st
 
 /// How far the command board scrolls before its last row reaches the bottom.
 pub(super) fn command_help_max_scroll(app: &AppState, area: Rect) -> u16 {
-    let rows = command_help_rows(&app.custom_commands.snapshot());
+    let rows = command_help_rows(&app.resources.custom_commands.snapshot());
     let (_, body, _) = command_help_regions(area);
     let tallest = command_help_columns(&rows, body)
         .iter()
@@ -91,7 +91,7 @@ pub(super) fn command_help_max_scroll(app: &AppState, area: Rect) -> u16 {
 }
 
 pub(super) fn render_command_help(f: &mut Frame, area: Rect, app: &AppState) {
-    let rows = command_help_rows(&app.custom_commands.snapshot());
+    let rows = command_help_rows(&app.resources.custom_commands.snapshot());
     f.render_widget(theme::frame("Commands", true).style(theme::panel()), area);
     let (title, body, footer) = command_help_regions(area);
     f.render_widget(

@@ -359,33 +359,7 @@ pub(super) fn tool_detail_lines(
         lines.push(kv("model", model, theme::palette().text));
     }
 
-    if let Some(diff) = &activity.diff {
-        let stats = diff.stats();
-        lines.push(Line::from(""));
-        lines.push(Line::from(vec![
-            Span::styled("▎ ", theme::body(theme::palette().tool)),
-            Span::styled("changes", theme::label(theme::palette().tool)),
-            Span::styled(
-                format!("  {}", plural_count(diff.file_count(), "file")),
-                theme::dim(),
-            ),
-            Span::styled(
-                format!("  +{}", stats.added),
-                theme::body(theme::palette().added),
-            ),
-            Span::styled(
-                format!(" -{}", stats.removed),
-                theme::body(theme::palette().removed),
-            ),
-        ]));
-        for (index, file) in diff.files().enumerate() {
-            if index > 0 {
-                lines.push(Line::from(""));
-            }
-            lines.push(transcript::diff_header_line(file));
-            lines.extend(transcript::diff_lines(file, TOOL_DETAIL_DIFF_MAX_ROWS));
-        }
-    }
+    append_tool_diff(&mut lines, activity);
 
     // A file mutation's payload is the diff above; repeating it as a quoted,
     // truncated argument preview only adds noise.
@@ -417,6 +391,36 @@ pub(super) fn tool_detail_lines(
         body_width,
     ));
     lines
+}
+
+fn append_tool_diff(lines: &mut Vec<Line<'static>>, activity: &ToolActivity) {
+    if let Some(diff) = &activity.diff {
+        let stats = diff.stats();
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            Span::styled("▎ ", theme::body(theme::palette().tool)),
+            Span::styled("changes", theme::label(theme::palette().tool)),
+            Span::styled(
+                format!("  {}", plural_count(diff.file_count(), "file")),
+                theme::dim(),
+            ),
+            Span::styled(
+                format!("  +{}", stats.added),
+                theme::body(theme::palette().added),
+            ),
+            Span::styled(
+                format!(" -{}", stats.removed),
+                theme::body(theme::palette().removed),
+            ),
+        ]));
+        for (index, file) in diff.files().enumerate() {
+            if index > 0 {
+                lines.push(Line::from(""));
+            }
+            lines.push(transcript::diff_header_line(file));
+            lines.extend(transcript::diff_lines(file, TOOL_DETAIL_DIFF_MAX_ROWS));
+        }
+    }
 }
 
 /// Splits `[authorization]` decision lines out of a tool result. Returns the

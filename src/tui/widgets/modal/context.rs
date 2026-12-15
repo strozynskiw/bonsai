@@ -21,7 +21,7 @@ pub(super) fn context_header_lines(
     bar_width: usize,
 ) -> Vec<Line<'static>> {
     let p = theme::palette();
-    let mode = app.context_state.view_mode;
+    let mode = app.context_state().view_mode;
     let mut lines: Vec<Line<'static>> = Vec::new();
 
     // Which model/provider this context will be sent to.
@@ -84,9 +84,9 @@ pub(super) fn context_modal_lines(
     body_width: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = context_header_lines(app, report, body_width.saturating_sub(2).max(10));
-    if app.context_state.view_mode.is_wire() {
+    if app.context_state().view_mode.is_wire() {
         lines.extend(context_wire_lines(app, report));
-    } else if app.context_state.view_mode.is_turns() {
+    } else if app.context_state().view_mode.is_turns() {
         lines.extend(super::context_turns::context_turns_lines(app, report));
     } else {
         if report.ledger.is_empty() {
@@ -399,11 +399,11 @@ fn context_ledger_layout(
     let mut layout_rows = Vec::with_capacity(rows.len());
     for (index, (depth, node)) in rows.iter().enumerate() {
         let start = lines.len();
-        let selected = index == app.context_state.cursor.min(rows.len().saturating_sub(1));
+        let selected = index == app.context_state().cursor.min(rows.len().saturating_sub(1));
         let selector = if selected { ">" } else { " " };
         let expand = if node.children.is_empty() {
             " "
-        } else if app.context_state.expanded.contains(node.id.as_str()) {
+        } else if app.context_state().expanded.contains(node.id.as_str()) {
             "-"
         } else {
             "+"
@@ -439,17 +439,7 @@ fn context_ledger_layout(
             Span::styled(format!(" {:>3}%", share), theme::dim()),
             Span::styled(format!("  {kind}"), theme::muted()),
         ]));
-        if context_node_sources_visible(app, node) {
-            lines.extend(context_source_lines(node, &indent));
-        }
-        if context_node_preview_visible(app, node) {
-            for raw in node.preview.lines().take(CONTEXT_PREVIEW_LINE_LIMIT) {
-                lines.push(Line::from(vec![
-                    Span::styled(format!("  {indent}  "), theme::dim()),
-                    Span::styled(raw.to_string(), theme::body(p.muted)),
-                ]));
-            }
-        }
+        append_ledger_details(&mut lines, app, node, &indent);
         layout_rows.push(ContextListRow {
             index,
             depth: Some(*depth),
@@ -461,6 +451,24 @@ fn context_ledger_layout(
     ContextListLayout {
         lines,
         rows: layout_rows,
+    }
+}
+fn append_ledger_details(
+    lines: &mut Vec<Line<'static>>,
+    app: &AppState,
+    node: &crate::agent::ContextNode,
+    indent: &str,
+) {
+    if context_node_sources_visible(app, node) {
+        lines.extend(context_source_lines(node, indent));
+    }
+    if context_node_preview_visible(app, node) {
+        for raw in node.preview.lines().take(CONTEXT_PREVIEW_LINE_LIMIT) {
+            lines.push(Line::from(vec![
+                Span::styled(format!("  {indent}  "), theme::dim()),
+                Span::styled(raw.to_string(), theme::body(theme::palette().muted)),
+            ]));
+        }
     }
 }
 
@@ -511,7 +519,7 @@ fn context_wire_layout(app: &AppState, report: &ContextReport) -> ContextListLay
             *depth,
             section,
         ));
-        if context_wire_detail_visible(section, &app.context_state.wire_expanded) {
+        if context_wire_detail_visible(section, &app.context_state().wire_expanded) {
             let indent = "  ".repeat(*depth);
             lines.extend(wire_detail_lines(
                 &section.preview,
@@ -529,7 +537,7 @@ fn context_wire_layout(app: &AppState, report: &ContextReport) -> ContextListLay
     let raw_start = lines.len();
     lines.push(context_wire_raw_json_line(app, rows.len(), &body));
     if app
-        .context_state
+        .context_state()
         .wire_expanded
         .contains(CONTEXT_WIRE_RAW_JSON_ID)
     {
@@ -569,9 +577,9 @@ pub(super) fn context_wire_section_line(
     section: &crate::provider::ProviderWireSection,
 ) -> Line<'static> {
     let p = theme::palette();
-    let selected = index == app.context_state.wire_cursor.min(row_count);
+    let selected = index == app.context_state().wire_cursor.min(row_count);
     let selector = if selected { ">" } else { " " };
-    let expand = context_wire_expand_marker(section, &app.context_state.wire_expanded);
+    let expand = context_wire_expand_marker(section, &app.context_state().wire_expanded);
     let indent = "  ".repeat(depth);
     let mut spans = vec![
         Span::styled(format!("{selector} {indent}{expand} "), theme::dim()),
@@ -620,10 +628,10 @@ pub(super) fn context_wire_raw_json_line(
     body: &str,
 ) -> Line<'static> {
     let p = theme::palette();
-    let raw_selected = app.context_state.wire_cursor == row_count;
+    let raw_selected = app.context_state().wire_cursor == row_count;
     let raw_selector = if raw_selected { ">" } else { " " };
     let raw_expand = if app
-        .context_state
+        .context_state()
         .wire_expanded
         .contains(CONTEXT_WIRE_RAW_JSON_ID)
     {
@@ -752,15 +760,15 @@ pub(super) fn context_selected_span(
     report: &ContextReport,
     width: usize,
 ) -> Option<(usize, usize)> {
-    if app.context_state.view_mode.is_wire() {
+    if app.context_state().view_mode.is_wire() {
         return context_wire_selected_span(app, report);
     }
-    if app.context_state.view_mode.is_turns() {
+    if app.context_state().view_mode.is_turns() {
         return super::context_turns::context_turns_selected_span(app, report);
     }
     let layout = context_ledger_layout(app, report, width);
     let selected = app
-        .context_state
+        .context_state()
         .cursor
         .min(layout.rows.len().saturating_sub(1));
     let header = context_header_line_count(app, report);
@@ -794,7 +802,7 @@ fn context_wire_selected_span(app: &AppState, report: &ContextReport) -> Option<
     report.payload_preview.as_ref()?;
     let layout = context_wire_layout(app, report);
     let selected = app
-        .context_state
+        .context_state()
         .wire_cursor
         .min(layout.rows.len().saturating_sub(1));
     let header = context_header_line_count(app, report);
@@ -820,7 +828,7 @@ pub(super) fn context_ledger_rows<'a>(
 ) -> Vec<(usize, &'a crate::agent::ContextNode)> {
     let mut rows = Vec::new();
     for node in &report.ledger {
-        collect_context_rows(node, 0, &app.context_state.expanded, &mut rows);
+        collect_context_rows(node, 0, &app.context_state().expanded, &mut rows);
     }
     rows
 }
@@ -832,7 +840,7 @@ pub(super) fn context_wire_rows<'a>(
     let mut rows = Vec::new();
     if let Some(preview) = &report.payload_preview {
         for section in &preview.wire_sections {
-            collect_context_wire_rows(section, 0, &app.context_state.wire_expanded, &mut rows);
+            collect_context_wire_rows(section, 0, &app.context_state().wire_expanded, &mut rows);
         }
     }
     rows
@@ -857,7 +865,7 @@ pub(super) fn context_node_preview_visible(
     node: &crate::agent::ContextNode,
 ) -> bool {
     node.children.is_empty()
-        && app.context_state.expanded.contains(node.id.as_str())
+        && app.context_state().expanded.contains(node.id.as_str())
         && !node.preview.is_empty()
 }
 
@@ -865,7 +873,7 @@ pub(super) fn context_node_sources_visible(
     app: &AppState,
     node: &crate::agent::ContextNode,
 ) -> bool {
-    app.context_state.expanded.contains(node.id.as_str()) && !node.sources.is_empty()
+    app.context_state().expanded.contains(node.id.as_str()) && !node.sources.is_empty()
 }
 
 const CONTEXT_SOURCE_LINE_LIMIT: usize = 3;
@@ -974,7 +982,14 @@ mod tests {
     #[test]
     fn expanded_ledger_rows_render_source_details() {
         let mut app = AppState::new("codex", "gpt-5".to_string(), ".".to_string(), None);
-        app.context_state.expanded.insert("msg-0".to_string());
+        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+            Default::default(),
+        )));
+        app.inspector_mut()
+            .unwrap()
+            .state
+            .expanded
+            .insert("msg-0".to_string());
         let report = ContextReport {
             budget_tokens: 120_000,
             ledger: vec![crate::agent::ContextNode {
@@ -1028,7 +1043,14 @@ mod tests {
     #[test]
     fn context_selected_span_covers_expanded_leaf_preview() {
         let mut app = AppState::new("codex", "gpt-5".to_string(), ".".to_string(), None);
-        app.context_state.expanded.insert("msg-0".to_string());
+        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+            Default::default(),
+        )));
+        app.inspector_mut()
+            .unwrap()
+            .state
+            .expanded
+            .insert("msg-0".to_string());
         let report = ContextReport {
             budget_tokens: 120_000,
             ledger: vec![crate::agent::ContextNode {

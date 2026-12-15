@@ -1,181 +1,207 @@
-use crate::tui::event::{AppAction, ModalKind};
+use crate::tui::event::ContextAction;
+use crate::tui::event::ModalKind;
 
-use super::super::{AppState, ModalReturn};
-use super::ActionResult;
+use super::super::{AppState, ContextInspector, ModalReturn};
 
-pub(super) fn handle(app: &mut AppState, action: AppAction) -> ActionResult {
+pub(super) fn handle(app: &mut AppState, action: ContextAction) {
     match action {
-        AppAction::OpenContextModal => {
-            if let Some(report) = app.latest_context_report.clone() {
-                app.init_context_view_state(&report);
-                app.open_modal(
-                    ModalKind::Detail(crate::tui::event::DetailModal::Context(Box::new(report))),
-                    ModalReturn::Caller,
-                );
+        ContextAction::OpenContextModal => open_context_modal(app),
+        ContextAction::OpenEpisodesModal => open_episodes_modal(app),
+        ContextAction::OpenContextPreviewModal(report) => open_context_preview_modal(app, *report),
+        ContextAction::RefreshContextModal(report) => refresh_context_modal(app, *report),
+        ContextAction::ContextMove(delta) => {
+            if let Some(view) = app.inspector_mut() {
+                context_move(view, delta);
             }
         }
-        AppAction::OpenEpisodesModal => {
-            if let Some(report) = app.latest_context_report.clone() {
-                app.open_modal(
-                    ModalKind::Detail(crate::tui::event::DetailModal::Episodes {
-                        report: Box::new(report),
-                        cursor: 0,
-                    }),
-                    ModalReturn::Caller,
-                );
+        ContextAction::ContextToggleSelected => {
+            if let Some(view) = app.inspector_mut() {
+                context_toggle_selected(view);
             }
         }
-        AppAction::OpenContextPreviewModal(report) => {
-            app.init_context_view_state(&report);
-            app.open_modal(
-                ModalKind::Detail(crate::tui::event::DetailModal::Context(Box::new(report))),
-                ModalReturn::Caller,
-            );
-        }
-        AppAction::RefreshContextModal(report) => {
-            app.latest_context_report = Some(report.clone());
-            if matches!(
-                app.modal,
-                Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-                    _
-                )))
-            ) {
-                app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-                    Box::new(report),
-                )));
-                app.clamp_context_cursor();
-                app.clamp_context_wire_cursor();
-                app.clamp_context_turns_cursor();
+        ContextAction::ContextClick { row_index } => {
+            if let Some(view) = app.inspector_mut() {
+                context_click(view, row_index);
             }
         }
-        AppAction::ContextMove(delta) => {
-            app.context_state.manual_scroll = false;
-            if app.context_state.view_mode.is_wire() {
-                app.move_context_wire_cursor(delta);
-            } else if app.context_state.view_mode.is_turns() {
-                app.move_context_turns_cursor(delta);
-            } else {
-                app.move_context_cursor(delta);
+        ContextAction::ContextExpandSelected => {
+            if let Some(view) = app.inspector_mut() {
+                context_expand_selected(view);
             }
         }
-        AppAction::ContextToggleSelected => {
-            if app.context_state.view_mode.is_wire() {
-                if let Some(id) = app.selected_context_wire_row_id() {
-                    app.context_state.manual_scroll = false;
-                    if !app.context_state.wire_expanded.remove(&id) {
-                        app.context_state.wire_expanded.insert(id);
-                        app.context_state.reveal_expanded = true;
-                    }
-                    app.clamp_context_wire_cursor();
-                }
-            } else if app.context_state.view_mode.is_turns() {
-                if let Some(seq) = app.selected_context_turn_seq() {
-                    app.context_state.manual_scroll = false;
-                    if !app.context_state.turns_expanded.remove(&seq) {
-                        app.context_state.turns_expanded.insert(seq);
-                        app.context_state.reveal_expanded = true;
-                    }
-                }
-            } else if let Some(id) = app.selected_context_node_id() {
-                app.context_state.manual_scroll = false;
-                if !app.context_state.expanded.remove(&id) {
-                    app.context_state.expanded.insert(id);
-                    app.context_state.reveal_expanded = true;
-                }
-                app.clamp_context_cursor();
+        ContextAction::ContextCollapseSelected => {
+            if let Some(view) = app.inspector_mut() {
+                context_collapse_selected(view);
             }
         }
-        AppAction::ContextClick { row_index } => {
-            if app.context_state.view_mode.is_wire() {
-                let max = app.visible_context_wire_row_ids().len().saturating_sub(1);
-                app.context_state.wire_cursor = row_index.min(max);
-                app.context_state.manual_scroll = false;
-                if let Some(id) = app.selected_context_wire_row_id() {
-                    if !app.context_state.wire_expanded.remove(&id) {
-                        app.context_state.wire_expanded.insert(id);
-                        app.context_state.reveal_expanded = true;
-                    }
-                    app.clamp_context_wire_cursor();
-                }
-                return ActionResult::Handled;
-            }
-            if app.context_state.view_mode.is_turns() {
-                let max = app.visible_context_turn_seqs().len().saturating_sub(1);
-                app.context_state.turns_cursor = row_index.min(max);
-                app.context_state.manual_scroll = false;
-                if let Some(seq) = app.selected_context_turn_seq()
-                    && !app.context_state.turns_expanded.remove(&seq)
-                {
-                    app.context_state.turns_expanded.insert(seq);
-                    app.context_state.reveal_expanded = true;
-                }
-                return ActionResult::Handled;
-            }
-            let max = app.visible_context_node_ids().len().saturating_sub(1);
-            app.context_state.cursor = row_index.min(max);
-            app.context_state.manual_scroll = false;
-            if let Some(id) = app.selected_context_node_id() {
-                if !app.context_state.expanded.remove(&id) {
-                    app.context_state.expanded.insert(id);
-                    app.context_state.reveal_expanded = true;
-                }
-                app.clamp_context_cursor();
-            }
-        }
-        AppAction::ContextExpandSelected => {
-            if app.context_state.view_mode.is_wire() {
-                if let Some(id) = app.selected_context_wire_row_id() {
-                    app.context_state.manual_scroll = false;
-                    app.context_state.wire_expanded.insert(id);
-                    app.context_state.reveal_expanded = true;
-                }
-            } else if app.context_state.view_mode.is_turns() {
-                if let Some(seq) = app.selected_context_turn_seq() {
-                    app.context_state.manual_scroll = false;
-                    app.context_state.turns_expanded.insert(seq);
-                    app.context_state.reveal_expanded = true;
-                }
-            } else if let Some(id) = app.selected_context_node_id() {
-                app.context_state.manual_scroll = false;
-                app.context_state.expanded.insert(id);
-                app.context_state.reveal_expanded = true;
-            }
-        }
-        AppAction::ContextCollapseSelected => {
-            if app.context_state.view_mode.is_wire() {
-                if let Some(id) = app.selected_context_wire_row_id() {
-                    app.context_state.manual_scroll = false;
-                    app.context_state.wire_expanded.remove(&id);
-                    app.clamp_context_wire_cursor();
-                }
-            } else if app.context_state.view_mode.is_turns() {
-                if let Some(seq) = app.selected_context_turn_seq() {
-                    app.context_state.manual_scroll = false;
-                    app.context_state.turns_expanded.remove(&seq);
-                }
-            } else if let Some(id) = app.selected_context_node_id() {
-                app.context_state.manual_scroll = false;
-                app.context_state.expanded.remove(&id);
-                app.clamp_context_cursor();
-            }
-        }
-        AppAction::ContextToggleView => {
-            if matches!(
-                app.modal,
-                Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-                    _
-                )))
-            ) {
-                app.context_state.view_mode = app.context_state.view_mode.cycled();
-                app.modal_ui.modal_scroll = 0;
-                app.context_state.manual_scroll = false;
-            }
-        }
-        AppAction::ContextPinSelected
-        | AppAction::ContextDropSelected
-        | AppAction::ContextStubSelected
-        | AppAction::ContextRestoreSelected => {}
-        action => return ActionResult::unhandled(action),
+        ContextAction::ContextToggleView => context_toggle_view(app),
+        ContextAction::ContextPinSelected
+        | ContextAction::ContextDropSelected
+        | ContextAction::ContextStubSelected
+        | ContextAction::ContextRestoreSelected => {}
     }
-    ActionResult::Handled
+}
+
+fn open_context_modal(app: &mut AppState) {
+    if let Some(report) = app.latest_context_report.clone() {
+        app.open_modal(
+            ModalKind::Detail(crate::tui::event::DetailModal::context(report)),
+            ModalReturn::Caller,
+        );
+    }
+}
+
+fn open_episodes_modal(app: &mut AppState) {
+    if let Some(report) = app.latest_context_report.clone() {
+        app.open_modal(
+            ModalKind::Detail(crate::tui::event::DetailModal::Episodes {
+                report: Box::new(report),
+                cursor: 0,
+            }),
+            ModalReturn::Caller,
+        );
+    }
+}
+
+fn open_context_preview_modal(app: &mut AppState, report: crate::agent::ContextReport) {
+    app.open_modal(
+        ModalKind::Detail(crate::tui::event::DetailModal::context(report)),
+        ModalReturn::Caller,
+    );
+}
+
+fn refresh_context_modal(app: &mut AppState, report: crate::agent::ContextReport) {
+    app.latest_context_report = Some(report.clone());
+    if let Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(current))) =
+        &mut app.modal
+    {
+        current.report = report;
+        current.clamp_context_cursor();
+        current.clamp_context_wire_cursor();
+        current.clamp_context_turns_cursor();
+    }
+}
+
+fn context_move(view: &mut ContextInspector, delta: i16) {
+    view.state.manual_scroll = false;
+    if view.state.view_mode.is_wire() {
+        view.move_context_wire_cursor(delta);
+    } else if view.state.view_mode.is_turns() {
+        view.move_context_turns_cursor(delta);
+    } else {
+        view.move_context_cursor(delta);
+    }
+}
+
+fn context_toggle_selected(view: &mut ContextInspector) {
+    if view.state.view_mode.is_wire() {
+        if let Some(id) = view.selected_context_wire_row_id() {
+            view.state.manual_scroll = false;
+            if !view.state.wire_expanded.remove(&id) {
+                view.state.wire_expanded.insert(id);
+                view.state.reveal_expanded = true;
+            }
+            view.clamp_context_wire_cursor();
+        }
+    } else if view.state.view_mode.is_turns() {
+        if let Some(seq) = view.selected_context_turn_seq() {
+            view.state.manual_scroll = false;
+            if !view.state.turns_expanded.remove(&seq) {
+                view.state.turns_expanded.insert(seq);
+                view.state.reveal_expanded = true;
+            }
+        }
+    } else if let Some(id) = view.selected_context_node_id() {
+        view.state.manual_scroll = false;
+        if !view.state.expanded.remove(&id) {
+            view.state.expanded.insert(id);
+            view.state.reveal_expanded = true;
+        }
+        view.clamp_context_cursor();
+    }
+}
+
+fn context_click(view: &mut ContextInspector, row_index: usize) {
+    if view.state.view_mode.is_wire() {
+        let max = view.visible_context_wire_row_ids().len().saturating_sub(1);
+        view.state.wire_cursor = row_index.min(max);
+        view.state.manual_scroll = false;
+        if let Some(id) = view.selected_context_wire_row_id() {
+            if !view.state.wire_expanded.remove(&id) {
+                view.state.wire_expanded.insert(id);
+                view.state.reveal_expanded = true;
+            }
+            view.clamp_context_wire_cursor();
+        }
+        return;
+    }
+    if view.state.view_mode.is_turns() {
+        let max = view.visible_context_turn_seqs().len().saturating_sub(1);
+        view.state.turns_cursor = row_index.min(max);
+        view.state.manual_scroll = false;
+        if let Some(seq) = view.selected_context_turn_seq()
+            && !view.state.turns_expanded.remove(&seq)
+        {
+            view.state.turns_expanded.insert(seq);
+            view.state.reveal_expanded = true;
+        }
+        return;
+    }
+    let max = view.visible_context_node_ids().len().saturating_sub(1);
+    view.state.cursor = row_index.min(max);
+    view.state.manual_scroll = false;
+    if let Some(id) = view.selected_context_node_id() {
+        if !view.state.expanded.remove(&id) {
+            view.state.expanded.insert(id);
+            view.state.reveal_expanded = true;
+        }
+        view.clamp_context_cursor();
+    }
+}
+
+fn context_expand_selected(view: &mut ContextInspector) {
+    if view.state.view_mode.is_wire() {
+        if let Some(id) = view.selected_context_wire_row_id() {
+            view.state.manual_scroll = false;
+            view.state.wire_expanded.insert(id);
+            view.state.reveal_expanded = true;
+        }
+    } else if view.state.view_mode.is_turns() {
+        if let Some(seq) = view.selected_context_turn_seq() {
+            view.state.manual_scroll = false;
+            view.state.turns_expanded.insert(seq);
+            view.state.reveal_expanded = true;
+        }
+    } else if let Some(id) = view.selected_context_node_id() {
+        view.state.manual_scroll = false;
+        view.state.expanded.insert(id);
+        view.state.reveal_expanded = true;
+    }
+}
+
+fn context_collapse_selected(view: &mut ContextInspector) {
+    if view.state.view_mode.is_wire() {
+        if let Some(id) = view.selected_context_wire_row_id() {
+            view.state.manual_scroll = false;
+            view.state.wire_expanded.remove(&id);
+            view.clamp_context_wire_cursor();
+        }
+    } else if view.state.view_mode.is_turns() {
+        if let Some(seq) = view.selected_context_turn_seq() {
+            view.state.manual_scroll = false;
+            view.state.turns_expanded.remove(&seq);
+        }
+    } else if let Some(id) = view.selected_context_node_id() {
+        view.state.manual_scroll = false;
+        view.state.expanded.remove(&id);
+        view.clamp_context_cursor();
+    }
+}
+
+fn context_toggle_view(app: &mut AppState) {
+    if let Some(view) = app.inspector_mut() {
+        view.state.view_mode = view.state.view_mode.cycled();
+        view.state.manual_scroll = false;
+        app.modal_ui.modal_scroll = 0;
+    }
 }

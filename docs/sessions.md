@@ -182,8 +182,8 @@ counted separately.
 | Concern | Location |
 | --- | --- |
 | Database, migrations, backups | `src/storage/mod.rs`, `migrations/` |
-| Session rows & resume | `src/storage/sessions.rs`, `src/tui/run/persistence.rs` |
-| Snapshot writer | `src/session_persist.rs` |
+| Session rows & resume | `src/storage/sessions.rs`, `src/tui/run/persistence/restore.rs` |
+| Snapshot writer & flush ordering | `src/persistence/writer.rs`, `src/persistence/flush.rs` |
 | Peers & workspace leases | `src/peer.rs`, `src/storage/peers.rs`, `src/storage/workspace_locks.rs` |
 | Budgets | `src/run_budget.rs` |
 | Usage ledger & dashboard | `src/agent/usage_ledger.rs`, `src/storage/usage_stats.rs` |

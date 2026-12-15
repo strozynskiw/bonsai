@@ -22,7 +22,7 @@ pub struct Completion {
 pub fn compute_completion(app: &AppState) -> Option<Completion> {
     let buffer = app.input();
     if let Some(token) = mention_token_at(buffer, app.composer.cursor)
-        && let Some(hub) = &app.mcp_hub
+        && let Some(hub) = &app.resources.mcp_hub
     {
         let prefix = format!("@{}", token.query);
         let resources = hub.resource_candidates();
@@ -99,7 +99,7 @@ fn command_entries(app: &AppState) -> Vec<CommandEntry> {
         .collect();
     // The snapshot, not a re-scan: this runs per keystroke. The registry is
     // re-scanned on every slash submit.
-    entries.extend(app.custom_commands.snapshot().iter().map(|def| {
+    entries.extend(app.resources.custom_commands.snapshot().iter().map(|def| {
         let description = format!("{} (custom)", def.description);
         CommandEntry {
             name: def.slash_name(),
@@ -110,7 +110,7 @@ fn command_entries(app: &AppState) -> Vec<CommandEntry> {
             description,
         }
     }));
-    if let Some(hub) = &app.mcp_hub {
+    if let Some(hub) = &app.resources.mcp_hub {
         entries.extend(
             hub.prompt_candidates()
                 .into_iter()
@@ -204,96 +204,9 @@ fn command_match_rank(name: &str, description: &str, prefix: &str) -> Option<Com
 fn arg_completion(app: &AppState, cmd: &str, arg: &str) -> Option<Completion> {
     let lower = arg.to_lowercase();
     match cmd {
-        "/authorize" | "/unauthorize" => {
-            let mut candidates: Vec<CompletionCandidate> = app
-                .provider_choices
-                .iter()
-                .filter(|choice| {
-                    choice.provider_id.to_lowercase().contains(&lower)
-                        || choice.provider_label.to_lowercase().contains(&lower)
-                })
-                .map(|choice| CompletionCandidate::Provider {
-                    id: choice.provider_id.clone(),
-                    display: choice.provider_label.clone(),
-                })
-                .collect();
-            candidates.sort_by(|a, b| match (a, b) {
-                (
-                    CompletionCandidate::Provider { display: a, .. },
-                    CompletionCandidate::Provider { display: b, .. },
-                ) => a.cmp(b),
-                _ => std::cmp::Ordering::Equal,
-            });
-            let hidden = candidates.len().saturating_sub(MAX_COMPLETION_CANDIDATES);
-            candidates.truncate(MAX_COMPLETION_CANDIDATES);
-            let first = candidates.first().and_then(|c| match c {
-                CompletionCandidate::Provider { id, .. } => Some(id.clone()),
-                _ => None,
-            });
-            first.map(|id| Completion {
-                candidates,
-                replacement: format!("{cmd} {id}"),
-                replacement_range: None,
-                hidden,
-            })
-        }
-        "/model" => {
-            let mut candidates: Vec<CompletionCandidate> = app
-                .cached_model_choices
-                .iter()
-                .filter(|choice| choice.matches_filter(&lower))
-                .map(|choice| CompletionCandidate::Model {
-                    provider_id: choice.provider_id.clone(),
-                    model: choice.picker_model_label().to_string(),
-                    replacement: choice
-                        .selection_input()
-                        .unwrap_or_else(|| choice.display_model().to_string()),
-                    pricing: choice.pricing_compact(),
-                })
-                .collect();
-            candidates.sort_by(|a, b| match (a, b) {
-                (
-                    CompletionCandidate::Model { model: a, .. },
-                    CompletionCandidate::Model { model: b, .. },
-                ) => a.cmp(b),
-                _ => std::cmp::Ordering::Equal,
-            });
-            candidates.dedup();
-            let hidden = candidates.len().saturating_sub(MAX_COMPLETION_CANDIDATES);
-            candidates.truncate(MAX_COMPLETION_CANDIDATES);
-            let first = candidates.first().and_then(|c| match c {
-                CompletionCandidate::Model { replacement, .. } => Some(replacement.clone()),
-                _ => None,
-            });
-            first.map(|model| Completion {
-                candidates,
-                replacement: format!("{cmd} {model}"),
-                replacement_range: None,
-                hidden,
-            })
-        }
-        "/theme" => {
-            // The `export` subcommand plus every theme name.
-            let export = std::iter::once("export")
-                .filter(|name| name.contains(&lower))
-                .map(|name| ArgumentCandidate {
-                    label: name.to_string(),
-                    detail: "write current palette to a file".to_string(),
-                    replacement: format!("{cmd} {name}"),
-                });
-            let names = crate::tui::theme::theme_names()
-                .into_iter()
-                .filter(|name| name.contains(&lower))
-                .map(|name| {
-                    let value = name.to_string();
-                    ArgumentCandidate {
-                        label: value.clone(),
-                        detail: "theme".to_string(),
-                        replacement: format!("{cmd} {value}"),
-                    }
-                });
-            argument_completion(export.chain(names))
-        }
+        "/authorize" | "/unauthorize" => provider_arg_completion(app, cmd, &lower),
+        "/model" => model_arg_completion(app, cmd, &lower),
+        "/theme" => theme_arg_completion(cmd, &lower),
         "/compact" => literal_arg_completion(
             cmd,
             &lower,
@@ -361,6 +274,100 @@ fn arg_completion(app: &AppState, cmd: &str, arg: &str) -> Option<Completion> {
         "/tasks" => tasks_arg_completion(app, cmd, arg),
         _ => None,
     }
+}
+fn provider_arg_completion(app: &AppState, cmd: &str, lower: &str) -> Option<Completion> {
+    let mut candidates: Vec<CompletionCandidate> = app
+        .choices
+        .provider_choices
+        .iter()
+        .filter(|choice| {
+            choice.provider_id.to_lowercase().contains(lower)
+                || choice.provider_label.to_lowercase().contains(lower)
+        })
+        .map(|choice| CompletionCandidate::Provider {
+            id: choice.provider_id.clone(),
+            display: choice.provider_label.clone(),
+        })
+        .collect();
+    candidates.sort_by(|a, b| match (a, b) {
+        (
+            CompletionCandidate::Provider { display: a, .. },
+            CompletionCandidate::Provider { display: b, .. },
+        ) => a.cmp(b),
+        _ => std::cmp::Ordering::Equal,
+    });
+    let hidden = candidates.len().saturating_sub(MAX_COMPLETION_CANDIDATES);
+    candidates.truncate(MAX_COMPLETION_CANDIDATES);
+    let first = candidates.first().and_then(|c| match c {
+        CompletionCandidate::Provider { id, .. } => Some(id.clone()),
+        _ => None,
+    });
+    first.map(|id| Completion {
+        candidates,
+        replacement: format!("{cmd} {id}"),
+        replacement_range: None,
+        hidden,
+    })
+}
+
+fn model_arg_completion(app: &AppState, cmd: &str, lower: &str) -> Option<Completion> {
+    let mut candidates: Vec<CompletionCandidate> = app
+        .choices
+        .cached_model_choices
+        .iter()
+        .filter(|choice| choice.matches_filter(lower))
+        .map(|choice| CompletionCandidate::Model {
+            provider_id: choice.provider_id.clone(),
+            model: choice.picker_model_label().to_string(),
+            replacement: choice
+                .selection_input()
+                .unwrap_or_else(|| choice.display_model().to_string()),
+            pricing: choice.pricing_compact(),
+        })
+        .collect();
+    candidates.sort_by(|a, b| match (a, b) {
+        (
+            CompletionCandidate::Model { model: a, .. },
+            CompletionCandidate::Model { model: b, .. },
+        ) => a.cmp(b),
+        _ => std::cmp::Ordering::Equal,
+    });
+    candidates.dedup();
+    let hidden = candidates.len().saturating_sub(MAX_COMPLETION_CANDIDATES);
+    candidates.truncate(MAX_COMPLETION_CANDIDATES);
+    let first = candidates.first().and_then(|c| match c {
+        CompletionCandidate::Model { replacement, .. } => Some(replacement.clone()),
+        _ => None,
+    });
+    first.map(|model| Completion {
+        candidates,
+        replacement: format!("{cmd} {model}"),
+        replacement_range: None,
+        hidden,
+    })
+}
+
+fn theme_arg_completion(cmd: &str, lower: &str) -> Option<Completion> {
+    // The `export` subcommand plus every theme name.
+    let export = std::iter::once("export")
+        .filter(|name| name.contains(lower))
+        .map(|name| ArgumentCandidate {
+            label: name.to_string(),
+            detail: "write current palette to a file".to_string(),
+            replacement: format!("{cmd} {name}"),
+        });
+    let names = crate::tui::theme::theme_names()
+        .into_iter()
+        .filter(|name| name.contains(lower))
+        .map(|name| {
+            let value = name.to_string();
+            ArgumentCandidate {
+                label: value.clone(),
+                detail: "theme".to_string(),
+                replacement: format!("{cmd} {value}"),
+            }
+        });
+    argument_completion(export.chain(names))
 }
 
 fn literal_arg_completion<const N: usize>(
@@ -509,7 +516,7 @@ fn argument_completion(
 }
 
 fn session_arg_completion(app: &AppState, cmd: &str, lower: &str) -> Option<Completion> {
-    argument_completion(app.session_choices.iter().filter_map(|session| {
+    argument_completion(app.choices.session_choices.iter().filter_map(|session| {
         let id = session.id.to_string();
         let title = session_title(session);
         let haystack = format!("{id} {title}").to_lowercase();
@@ -538,7 +545,7 @@ fn session_title(session: &crate::storage::SessionSummary) -> String {
 
 fn retry_arg_completion(app: &AppState, cmd: &str, lower: &str) -> Option<Completion> {
     let mut shortcuts = std::collections::BTreeMap::new();
-    for model in &app.cached_model_choices {
+    for model in &app.choices.cached_model_choices {
         for (key, reasoning) in &model.shortcut_bindings {
             shortcuts.entry(*key).or_insert_with(|| ArgumentCandidate {
                 label: key.to_string(),
@@ -662,6 +669,16 @@ fn mention_token_at(buffer: &str, cursor: usize) -> Option<MentionToken> {
         text_bounds::grapheme_index_after_byte(buffer, byte)
     };
 
+    let (start, end, query) = uri_mention(&chars, cursor)
+        .or_else(|| braced_mention(&chars, cursor))
+        .or_else(|| plain_mention(&chars, cursor))?;
+    Some(MentionToken {
+        start: to_grapheme(start),
+        end: to_grapheme(end),
+        query,
+    })
+}
+fn uri_mention(chars: &[char], cursor: usize) -> Option<(usize, usize, String)> {
     // A qualified MCP URI keeps colons and query punctuation, unlike a local
     // file token. Partial URIs also complete immediately after the server colon.
     let uri_boundary = |ch: char| {
@@ -687,38 +704,31 @@ fn mention_token_at(buffer: &str, cursor: usize) -> Option<MentionToken> {
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
     {
-        return Some(MentionToken {
-            start: to_grapheme(uri_start),
-            end: to_grapheme(uri_end),
-            query: query.to_string(),
-        });
+        return Some((uri_start, uri_end, query.to_string()));
     }
-
+    None
+}
+fn braced_mention(chars: &[char], cursor: usize) -> Option<(usize, usize, String)> {
     let mut braced_match = None;
     let mut idx = 0usize;
     while idx + 1 < chars.len() {
-        if chars[idx] == '@' && chars[idx + 1] == '{' && is_mention_start_boundary(&chars, idx) {
+        if chars[idx] == '@' && chars[idx + 1] == '{' && is_mention_start_boundary(chars, idx) {
             let content_start = idx + 2;
-            let close = find_unescaped_brace_close(&chars, content_start);
+            let close = find_unescaped_brace_close(chars, content_start);
             let token_end = close.map(|end| end + 1).unwrap_or(chars.len());
             if cursor >= idx && cursor <= token_end {
                 let query_end = close.unwrap_or(token_end);
                 let query: String = chars[content_start..query_end].iter().collect();
-                braced_match = Some(MentionToken {
-                    start: to_grapheme(idx),
-                    end: to_grapheme(token_end),
-                    query,
-                });
+                braced_match = Some((idx, token_end, query));
             }
             idx = token_end.max(idx + 2);
         } else {
             idx += 1;
         }
     }
-    if braced_match.is_some() {
-        return braced_match;
-    }
-
+    braced_match
+}
+fn plain_mention(chars: &[char], cursor: usize) -> Option<(usize, usize, String)> {
     if cursor > 0
         && chars
             .get(cursor - 1)
@@ -738,11 +748,7 @@ fn mention_token_at(buffer: &str, cursor: usize) -> Option<MentionToken> {
         return None;
     }
     let query: String = chars[start + 1..end].iter().collect();
-    Some(MentionToken {
-        start: to_grapheme(start),
-        end: to_grapheme(end),
-        query,
-    })
+    Some((start, end, query))
 }
 
 fn is_mention_start_boundary(chars: &[char], idx: usize) -> bool {
@@ -798,14 +804,14 @@ mod tests {
             None,
         );
         app.composer.set_text(input.to_string());
-        app.provider_choices = provider_options();
+        app.choices.provider_choices = provider_options();
         app
     }
 
     #[tokio::test]
     async fn mcp_completion_uses_grapheme_ranges_and_live_prompt_names() {
         let mut app = app_with_provider_choices("🦀 café @fixture:data://r");
-        app.mcp_hub = Some(crate::mcp::surface_tests::fixture_hub().await);
+        app.resources.mcp_hub = Some(crate::mcp::surface_tests::fixture_hub().await);
         let completion = compute_completion(&app).unwrap();
         assert_eq!(completion.replacement, "@{fixture:data://resource/0}");
         assert_eq!(completion.replacement_range, Some((7, 24)));
@@ -856,7 +862,8 @@ mod tests {
     #[test]
     fn model_arg_completion_replacement_uses_model_name() {
         let mut app = app_with_provider_choices("/model q");
-        app.cached_model_choices = vec![model_option("opencode", "OpenCode Go", "qwen3.7-max")];
+        app.choices.cached_model_choices =
+            vec![model_option("opencode", "OpenCode Go", "qwen3.7-max")];
 
         let completion = compute_completion(&app).expect("completion should be present");
 
@@ -875,7 +882,7 @@ mod tests {
         let mut option = model_option("opencode", "OpenCode Go", "qwen3.7-max");
         option.connection_id = "opencode".to_string();
         option.model_id = Some("opencode/qwen3.7-max".to_string());
-        app.cached_model_choices = vec![option];
+        app.choices.cached_model_choices = vec![option];
 
         let completion = compute_completion(&app).expect("completion should be present");
 
@@ -962,7 +969,7 @@ mod tests {
     #[test]
     fn resume_arg_completion_replacement_uses_session_id() {
         let mut app = app_with_provider_choices("/resume pol");
-        app.session_choices = vec![session_summary(42, "Polish TUI", "")];
+        app.choices.session_choices = vec![session_summary(42, "Polish TUI", "")];
 
         let completion = compute_completion(&app).expect("completion should be present");
 
@@ -977,7 +984,7 @@ mod tests {
     #[test]
     fn forget_arg_completion_matches_session_id() {
         let mut app = app_with_provider_choices("/forget 77");
-        app.session_choices = vec![session_summary(77, "Old session", "")];
+        app.choices.session_choices = vec![session_summary(77, "Old session", "")];
 
         let completion = compute_completion(&app).expect("completion should be present");
 
@@ -1164,7 +1171,7 @@ mod tests {
             crate::model_role::ModelShortcutKey::new('f').unwrap(),
             ReasoningSelection::High,
         )];
-        app.cached_model_choices = vec![option];
+        app.choices.cached_model_choices = vec![option];
 
         let completion = compute_completion(&app).expect("completion should be present");
 

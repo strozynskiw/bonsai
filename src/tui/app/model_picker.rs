@@ -13,31 +13,32 @@ pub enum ModelPickerPane {
 }
 
 /// Destination for a selection made in the shared model picker.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ModelPickerTarget {
     #[default]
     Session,
-    Subagent,
-    ComposerPrimary,
-    ComposerBackup,
+    Subagent(String),
+    SelfReview,
+    ComposerPrimary(Box<crate::tui::agent_composer::AgentComposerState>),
+    ComposerBackup(Box<crate::tui::agent_composer::AgentComposerState>),
 }
 
 impl ModelPickerTarget {
-    pub(crate) const fn reset_label(self) -> Option<&'static str> {
+    pub(crate) const fn reset_label(&self) -> Option<&'static str> {
         match self {
-            Self::ComposerPrimary => Some("Parent default"),
-            Self::ComposerBackup => Some("No backup"),
-            Self::Session | Self::Subagent => None,
+            Self::ComposerPrimary(_) => Some("Parent default"),
+            Self::ComposerBackup(_) => Some("No backup"),
+            Self::Session | Self::Subagent(_) | Self::SelfReview => None,
         }
     }
 
-    pub(crate) const fn is_composer(self) -> bool {
-        matches!(self, Self::ComposerPrimary | Self::ComposerBackup)
+    pub(crate) const fn is_composer(&self) -> bool {
+        self.reset_label().is_some()
     }
 }
 
 /// Cursor, filter, and viewport state for the model picker modal.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelPickerState {
     pub target: ModelPickerTarget,
     pub filter: String,
@@ -186,8 +187,9 @@ impl AppState {
 
     /// Whether the displayed model's provider needs authorization.
     pub(crate) fn active_provider_needs_authorization(&self) -> bool {
-        !self.provider_choices.is_empty()
+        !self.choices.provider_choices.is_empty()
             && !self
+                .choices
                 .provider_choices
                 .iter()
                 .any(|choice| choice.provider_id == self.provider && choice.authorized)
@@ -199,9 +201,14 @@ impl AppState {
         registry: &crate::provider::ProviderRegistry,
         catalog: Option<&crate::model_catalog::ModelCatalog>,
     ) {
-        self.provider_choices = crate::commands::authorize_provider_choices(registry, session);
-        self.has_authorized_provider = self.provider_choices.iter().any(|choice| choice.authorized);
-        self.cached_model_choices = session
+        self.choices.provider_choices =
+            crate::commands::authorize_provider_choices(registry, session);
+        self.choices.has_authorized_provider = self
+            .choices
+            .provider_choices
+            .iter()
+            .any(|choice| choice.authorized);
+        self.choices.cached_model_choices = session
             .providers
             .iter()
             .filter_map(|(provider_id, provider_session)| {
@@ -247,103 +254,6 @@ impl AppState {
             .collect()
     }
 
-    pub fn model_picker_selected_provider<'a>(
-        &'a self,
-        entries: &'a [ModelOption],
-    ) -> Option<&'a ModelOption> {
-        let providers = Self::model_picker_provider_rows(entries);
-        let selected = self
-            .model_picker
-            .provider_cursor
-            .min(providers.len().saturating_sub(1));
-        let provider_id = providers.get(selected)?.provider_id.as_str();
-        entries
-            .iter()
-            .find(|entry| entry.provider_id == provider_id)
-    }
-
-    pub fn model_picker_filtered_models<'a>(
-        &'a self,
-        entries: &'a [ModelOption],
-    ) -> Vec<&'a ModelOption> {
-        let Some(provider) = self.model_picker_selected_provider(entries) else {
-            return Vec::new();
-        };
-        let filter = self.model_picker.filter.to_lowercase();
-        entries
-            .iter()
-            .filter(|entry| entry.provider_id == provider.provider_id)
-            .filter(|entry| entry.matches_filter(&filter))
-            .collect()
-    }
-
-    pub fn model_picker_selected_model<'a>(
-        &'a self,
-        entries: &'a [ModelOption],
-    ) -> Option<&'a ModelOption> {
-        let models = self.model_picker_filtered_models(entries);
-        let reset_rows = usize::from(self.model_picker.target.reset_label().is_some());
-        let selected = self.model_picker.cursor.saturating_sub(reset_rows);
-        (!self.model_picker_reset_selected())
-            .then(|| models.get(selected).copied())
-            .flatten()
-    }
-
-    /// Shape the whole picker in one pass: the deduped provider rows, the models
-    /// filtered to the selected provider, and the selected model. The render
-    /// path builds this once per frame instead of re-deriving provider rows and
-    /// the filtered list through three chained calls.
-    pub fn model_picker_view<'a>(&self, entries: &'a [ModelOption]) -> ModelPickerView<'a> {
-        let provider_rows = Self::model_picker_provider_rows(entries);
-        let provider_cursor = self
-            .model_picker
-            .provider_cursor
-            .min(provider_rows.len().saturating_sub(1));
-        let filtered_models = match provider_rows.get(provider_cursor) {
-            Some(provider) => {
-                let filter = self.model_picker.filter.to_lowercase();
-                entries
-                    .iter()
-                    .filter(|entry| entry.provider_id == provider.provider_id)
-                    .filter(|entry| entry.matches_filter(&filter))
-                    .collect::<Vec<_>>()
-            }
-            None => Vec::new(),
-        };
-        let reset_label = self.model_picker.target.reset_label();
-        let reset_selected = reset_label.is_some() && self.model_picker.cursor == 0;
-        let model_cursor = self
-            .model_picker
-            .cursor
-            .saturating_sub(usize::from(reset_label.is_some()));
-        let selected_model = (!reset_selected)
-            .then(|| filtered_models.get(model_cursor).copied())
-            .flatten();
-        ModelPickerView {
-            provider_rows,
-            filtered_models,
-            selected_model,
-            reset_label,
-            reset_selected,
-        }
-    }
-
-    pub(crate) fn model_picker_reset_selected(&self) -> bool {
-        self.model_picker.target.reset_label().is_some() && self.model_picker.cursor == 0
-    }
-
-    pub(crate) fn model_picker_model_row_count(&self, entries: &[ModelOption]) -> usize {
-        self.model_picker_filtered_models(entries).len()
-            + usize::from(self.model_picker.target.reset_label().is_some())
-    }
-
-    pub(crate) fn model_picker_first_model_row(&self, entries: &[ModelOption]) -> usize {
-        usize::from(
-            self.model_picker.target.reset_label().is_some()
-                && !self.model_picker_filtered_models(entries).is_empty(),
-        )
-    }
-
     pub fn model_picker_reasoning_choices(entry: &ModelOption) -> Vec<ReasoningSelection> {
         let mut values = vec![ReasoningSelection::Default];
         values.extend(entry.supported_reasoning.iter().copied());
@@ -353,18 +263,6 @@ impl AppState {
         // after sorting.
         values.dedup();
         values
-    }
-
-    pub fn model_picker_selected_reasoning(&self, entry: &ModelOption) -> ReasoningSelection {
-        let choices = Self::model_picker_reasoning_choices(entry);
-        let selected = self
-            .model_picker
-            .reasoning_cursor
-            .min(choices.len().saturating_sub(1));
-        choices
-            .get(selected)
-            .copied()
-            .unwrap_or(ReasoningSelection::Default)
     }
 
     pub fn plan_picker_filtered_plans<'a>(
@@ -389,17 +287,124 @@ impl AppState {
             .collect()
     }
 
-    pub(super) fn sync_model_picker_reasoning_cursor(&mut self, entries: &[ModelOption]) {
-        let selected = self.model_picker_selected_model(entries).cloned();
-        let reasoning = selected
-            .as_ref()
-            .map(|entry| entry.reasoning)
-            .unwrap_or_default();
+    #[cfg(test)]
+    pub(crate) fn picker_state(&self) -> &ModelPickerState {
+        let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { state, .. })) =
+            &self.modal
+        else {
+            panic!("expected model picker")
+        };
+        state
+    }
+
+    pub(crate) fn picker_state_mut(&mut self) -> Option<&mut ModelPickerState> {
+        match &mut self.modal {
+            Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker {
+                state, ..
+            })) => Some(state),
+            _ => None,
+        }
+    }
+}
+
+impl ModelPickerState {
+    pub fn selected_provider<'a>(&self, entries: &'a [ModelOption]) -> Option<&'a ModelOption> {
+        let providers = AppState::model_picker_provider_rows(entries);
+        let selected = self.provider_cursor.min(providers.len().saturating_sub(1));
+        let provider_id = providers.get(selected)?.provider_id.as_str();
+        entries
+            .iter()
+            .find(|entry| entry.provider_id == provider_id)
+    }
+
+    pub fn filtered_models<'a>(&self, entries: &'a [ModelOption]) -> Vec<&'a ModelOption> {
+        let Some(provider) = self.selected_provider(entries) else {
+            return Vec::new();
+        };
+        let filter = self.filter.to_lowercase();
+        entries
+            .iter()
+            .filter(|entry| entry.provider_id == provider.provider_id)
+            .filter(|entry| entry.matches_filter(&filter))
+            .collect()
+    }
+
+    pub fn selected_model<'a>(&self, entries: &'a [ModelOption]) -> Option<&'a ModelOption> {
+        let models = self.filtered_models(entries);
+        let reset_rows = usize::from(self.target.reset_label().is_some());
+        let selected = self.cursor.saturating_sub(reset_rows);
+        (!self.reset_selected())
+            .then(|| models.get(selected).copied())
+            .flatten()
+    }
+
+    /// Shape the whole picker in one pass: the deduped provider rows, the models
+    /// filtered to the selected provider, and the selected model. The render
+    /// path builds this once per frame instead of re-deriving provider rows and
+    /// the filtered list through three chained calls.
+    pub fn view<'a>(&self, entries: &'a [ModelOption]) -> ModelPickerView<'a> {
+        let provider_rows = AppState::model_picker_provider_rows(entries);
+        let provider_cursor = self
+            .provider_cursor
+            .min(provider_rows.len().saturating_sub(1));
+        let filtered_models = match provider_rows.get(provider_cursor) {
+            Some(provider) => {
+                let filter = self.filter.to_lowercase();
+                entries
+                    .iter()
+                    .filter(|entry| entry.provider_id == provider.provider_id)
+                    .filter(|entry| entry.matches_filter(&filter))
+                    .collect::<Vec<_>>()
+            }
+            None => Vec::new(),
+        };
+        let reset_label = self.target.reset_label();
+        let reset_selected = reset_label.is_some() && self.cursor == 0;
+        let model_cursor = self
+            .cursor
+            .saturating_sub(usize::from(reset_label.is_some()));
+        let selected_model = (!reset_selected)
+            .then(|| filtered_models.get(model_cursor).copied())
+            .flatten();
+        ModelPickerView {
+            provider_rows,
+            filtered_models,
+            selected_model,
+            reset_label,
+            reset_selected,
+        }
+    }
+
+    pub(crate) fn reset_selected(&self) -> bool {
+        self.target.reset_label().is_some() && self.cursor == 0
+    }
+
+    pub(crate) fn model_row_count(&self, entries: &[ModelOption]) -> usize {
+        self.filtered_models(entries).len() + usize::from(self.target.reset_label().is_some())
+    }
+
+    pub(crate) fn first_model_row(&self, entries: &[ModelOption]) -> usize {
+        usize::from(
+            self.target.reset_label().is_some() && !self.filtered_models(entries).is_empty(),
+        )
+    }
+
+    pub fn selected_reasoning(&self, entry: &ModelOption) -> ReasoningSelection {
+        let choices = AppState::model_picker_reasoning_choices(entry);
+        let selected = self.reasoning_cursor.min(choices.len().saturating_sub(1));
+        choices
+            .get(selected)
+            .copied()
+            .unwrap_or(ReasoningSelection::Default)
+    }
+
+    pub(super) fn sync_reasoning_cursor(&mut self, entries: &[ModelOption]) {
+        let selected = self.selected_model(entries);
+        let reasoning = selected.map(|entry| entry.reasoning).unwrap_or_default();
         let choices = selected
-            .as_ref()
-            .map(Self::model_picker_reasoning_choices)
+            .map(AppState::model_picker_reasoning_choices)
             .unwrap_or_else(|| vec![ReasoningSelection::Default]);
-        self.model_picker.reasoning_cursor = choices
+        self.reasoning_cursor = choices
             .iter()
             .position(|candidate| *candidate == reasoning)
             .unwrap_or(0);
@@ -408,6 +413,8 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use crate::tui::event::{ModalAction, PickerAction};
+
     use super::*;
     use crate::provider::{ReasoningEffort, ReasoningSelection};
     use crate::storage::{SavedPlanId, SavedPlanStatus, SessionId};
@@ -487,27 +494,29 @@ mod tests {
     #[test]
     fn model_picker_move_clamps_to_filtered_size() {
         let mut app = app();
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::ModelPicker {
+                state: Default::default(),
                 entries: vec![
                     model_entry("opencode", "OpenCode Go", "qwen3.7-max"),
                     model_entry("anthropic", "Anthropic", "claude"),
                 ],
             },
-        )));
+        ))));
         // Filter down to a single entry, then overshoot the cursor.
         for ch in "qwen".chars() {
-            app.reduce(AppAction::ModelPicker(
+            app.reduce(AppAction::Picker(PickerAction::ModelPicker(
                 crate::tui::event::ModelPickerAction::InputChar(ch),
-            ));
+            )));
         }
         for _ in 0..40 {
-            app.reduce(AppAction::ModelPicker(
+            app.reduce(AppAction::Picker(PickerAction::ModelPicker(
                 crate::tui::event::ModelPickerAction::Move(1),
-            ));
+            )));
         }
         assert_eq!(
-            app.model_picker.cursor, 0,
+            app.picker_state().cursor,
+            0,
             "cursor should clamp to the single filtered entry"
         );
     }
@@ -516,11 +525,12 @@ mod tests {
     fn opening_model_picker_keeps_modal_and_caches_choices() {
         let mut app = app();
 
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::ModelPicker {
+                state: Default::default(),
                 entries: vec![model_entry("opencode", "OpenCode Go", "qwen3.7-max")],
             },
-        )));
+        ))));
 
         assert!(matches!(
             app.modal,
@@ -528,14 +538,14 @@ mod tests {
                 crate::tui::event::PickerModal::ModelPicker { .. }
             ))
         ));
-        assert_eq!(app.cached_model_choices.len(), 1);
-        assert_eq!(app.cached_model_choices[0].model, "qwen3.7-max");
+        assert_eq!(app.choices.cached_model_choices.len(), 1);
+        assert_eq!(app.choices.cached_model_choices[0].model, "qwen3.7-max");
     }
 
     #[test]
     fn plan_picker_search_filters_and_keeps_selected_plan() {
         let mut app = app();
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::PlanPicker {
                 plans: vec![
                     saved_plan(1, "Parser cleanup", Some("main"), "draft"),
@@ -544,12 +554,12 @@ mod tests {
                 query: String::new(),
                 cursor: 0,
             },
-        )));
+        ))));
 
         for ch in "library".chars() {
-            app.reduce(AppAction::PlanPicker(
+            app.reduce(AppAction::Picker(PickerAction::PlanPicker(
                 crate::tui::event::PlanPickerAction::InputChar(ch),
-            ));
+            )));
         }
 
         assert!(matches!(
@@ -562,9 +572,9 @@ mod tests {
         assert_eq!(selected.id, SavedPlanId::from_raw(2));
         assert_eq!(selected.title, "Plan library");
 
-        app.reduce(AppAction::PlanPicker(
+        app.reduce(AppAction::Picker(PickerAction::PlanPicker(
             crate::tui::event::PlanPickerAction::InputBackspace,
-        ));
+        )));
         assert!(matches!(
             app.modal,
             Some(ModalKind::Picker(crate::tui::event::PickerModal::PlanPicker { ref query, cursor: 0, .. })) if query == "librar"
@@ -574,19 +584,19 @@ mod tests {
     #[test]
     fn plan_open_choice_defaults_to_clean_context_and_moves() {
         let mut app = app();
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::PlanOpenChoice {
                 plan: saved_plan(7, "Saved workflow", Some("main"), "draft"),
                 cursor: 0,
             },
-        )));
+        ))));
 
         let (_, mode) = app
             .selected_plan_open_mode()
             .expect("open choice should be selected");
         assert_eq!(mode, PlanOpenMode::CleanContext);
 
-        app.reduce(AppAction::PlanOpenChoiceMove(1));
+        app.reduce(AppAction::Picker(PickerAction::PlanOpenChoiceMove(1)));
 
         let (_, mode) = app
             .selected_plan_open_mode()
@@ -597,15 +607,15 @@ mod tests {
     #[test]
     fn start_plan_choice_defaults_to_clean_context_and_moves() {
         let mut app = app();
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::StartPlanChoice { cursor: 0 },
-        )));
+        ))));
 
         assert_eq!(
             app.selected_start_plan_mode(),
             Some(crate::tui::event::StartPlanMode::CleanContext)
         );
-        app.reduce(AppAction::StartPlanChoiceMove(1));
+        app.reduce(AppAction::Picker(PickerAction::StartPlanChoiceMove(1)));
         assert_eq!(
             app.selected_start_plan_mode(),
             Some(crate::tui::event::StartPlanMode::KeepContext)
@@ -617,32 +627,34 @@ mod tests {
         let mut app = app();
         let mut anthropic = model_entry("anthropic", "Anthropic", "claude");
         anthropic.supported_reasoning.clear();
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::ModelPicker {
+                state: Default::default(),
                 entries: vec![model_entry("codex", "Codex", "gpt-5.5"), anthropic],
             },
-        )));
+        ))));
 
-        app.reduce(AppAction::ModelPicker(
+        app.reduce(AppAction::Picker(PickerAction::ModelPicker(
             crate::tui::event::ModelPickerAction::MovePane(-1),
-        ));
-        assert_eq!(app.model_picker.active_pane, ModelPickerPane::Provider);
-        app.reduce(AppAction::ModelPicker(
+        )));
+        assert_eq!(app.picker_state().active_pane, ModelPickerPane::Provider);
+        app.reduce(AppAction::Picker(PickerAction::ModelPicker(
             crate::tui::event::ModelPickerAction::Move(1),
-        ));
-        assert_eq!(app.model_picker.provider_cursor, 1);
-        app.reduce(AppAction::ModelPicker(
+        )));
+        assert_eq!(app.picker_state().provider_cursor, 1);
+        app.reduce(AppAction::Picker(PickerAction::ModelPicker(
             crate::tui::event::ModelPickerAction::MovePane(1),
-        ));
-        app.reduce(AppAction::ModelPicker(
+        )));
+        app.reduce(AppAction::Picker(PickerAction::ModelPicker(
             crate::tui::event::ModelPickerAction::MovePane(1),
-        ));
-        assert_eq!(app.model_picker.active_pane, ModelPickerPane::Reasoning);
-        app.reduce(AppAction::ModelPicker(
+        )));
+        assert_eq!(app.picker_state().active_pane, ModelPickerPane::Reasoning);
+        app.reduce(AppAction::Picker(PickerAction::ModelPicker(
             crate::tui::event::ModelPickerAction::Move(1),
-        ));
+        )));
         assert_eq!(
-            app.model_picker.reasoning_cursor, 0,
+            app.picker_state().reasoning_cursor,
+            0,
             "unsupported reasoning choices must not become selected"
         );
     }
@@ -653,13 +665,15 @@ mod tests {
             let entries = match &app.modal {
                 Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker {
                     entries,
+                    ..
                 })) => entries,
                 _ => panic!("model picker must be open"),
             };
             let entry = app
-                .model_picker_selected_model(entries)
+                .picker_state()
+                .selected_model(entries)
                 .expect("model should be selected");
-            AppState::model_picker_reasoning_choices(entry)[app.model_picker.reasoning_cursor]
+            AppState::model_picker_reasoning_choices(entry)[app.picker_state().reasoning_cursor]
         }
 
         let mut app = app();
@@ -669,18 +683,19 @@ mod tests {
         let mut low = model_entry("codex", "Codex", "gpt-5.4-mini");
         low.reasoning = ReasoningSelection::from_effort(ReasoningEffort::Low);
 
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::ModelPicker {
+                state: Default::default(),
                 entries: vec![high, low],
             },
-        )));
-        assert_eq!(app.model_picker.cursor, 1);
+        ))));
+        assert_eq!(app.picker_state().cursor, 1);
         assert_eq!(selected_reasoning(&app), ReasoningSelection::Low);
 
-        app.reduce(AppAction::ModelPicker(
+        app.reduce(AppAction::Picker(PickerAction::ModelPicker(
             crate::tui::event::ModelPickerAction::Move(i16::MIN),
-        ));
-        assert_eq!(app.model_picker.cursor, 0);
+        )));
+        assert_eq!(app.picker_state().cursor, 0);
         assert_eq!(selected_reasoning(&app), ReasoningSelection::High);
     }
 
@@ -750,37 +765,46 @@ mod tests {
     #[test]
     fn opening_filtering_and_provider_changes_reset_affected_offsets() {
         let mut app = app();
-        app.model_picker.provider_offset = 4;
-        app.model_picker.model_offset = 5;
-        app.model_picker.reasoning_offset = 2;
+        app.modal = Some(ModalKind::Picker(
+            crate::tui::event::PickerModal::ModelPicker {
+                state: Default::default(),
+                entries: vec![],
+            },
+        ));
+        app.picker_state_mut().unwrap().provider_offset = 4;
+        app.picker_state_mut().unwrap().model_offset = 5;
+        app.picker_state_mut().unwrap().reasoning_offset = 2;
         let entries = vec![
             model_entry("codex", "Codex", "gpt-a"),
             model_entry("codex", "Codex", "gpt-b"),
             model_entry("anthropic", "Anthropic", "claude"),
         ];
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
-            crate::tui::event::PickerModal::ModelPicker { entries },
-        )));
-        assert_eq!(app.model_picker.provider_offset, 0);
-        assert_eq!(app.model_picker.model_offset, 0);
-        assert_eq!(app.model_picker.reasoning_offset, 0);
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+            crate::tui::event::PickerModal::ModelPicker {
+                entries,
+                state: Default::default(),
+            },
+        ))));
+        assert_eq!(app.picker_state().provider_offset, 0);
+        assert_eq!(app.picker_state().model_offset, 0);
+        assert_eq!(app.picker_state().reasoning_offset, 0);
 
-        app.model_picker.model_offset = 1;
-        app.model_picker.reasoning_offset = 1;
-        app.reduce(AppAction::ModelPicker(
+        app.picker_state_mut().unwrap().model_offset = 1;
+        app.picker_state_mut().unwrap().reasoning_offset = 1;
+        app.reduce(AppAction::Picker(PickerAction::ModelPicker(
             crate::tui::event::ModelPickerAction::InputChar('g'),
-        ));
-        assert_eq!(app.model_picker.model_offset, 0);
-        assert_eq!(app.model_picker.reasoning_offset, 0);
+        )));
+        assert_eq!(app.picker_state().model_offset, 0);
+        assert_eq!(app.picker_state().reasoning_offset, 0);
 
-        app.model_picker.active_pane = ModelPickerPane::Provider;
-        app.model_picker.model_offset = 1;
-        app.model_picker.reasoning_offset = 1;
-        app.reduce(AppAction::ModelPicker(
+        app.picker_state_mut().unwrap().active_pane = ModelPickerPane::Provider;
+        app.picker_state_mut().unwrap().model_offset = 1;
+        app.picker_state_mut().unwrap().reasoning_offset = 1;
+        app.reduce(AppAction::Picker(PickerAction::ModelPicker(
             crate::tui::event::ModelPickerAction::Move(1),
-        ));
-        assert_eq!(app.model_picker.model_offset, 0);
-        assert_eq!(app.model_picker.reasoning_offset, 0);
+        )));
+        assert_eq!(app.picker_state().model_offset, 0);
+        assert_eq!(app.picker_state().reasoning_offset, 0);
     }
 
     #[test]
@@ -792,33 +816,41 @@ mod tests {
             "anthropic:claude-b".to_string(),
             ReasoningSelection::High,
         );
-        app.modal_ui.pending_composer_state = Some(Box::new(state));
-        app.model_picker.target = ModelPickerTarget::ComposerPrimary;
 
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::ModelPicker {
+                state: ModelPickerState {
+                    target: ModelPickerTarget::ComposerPrimary(Box::new(state)),
+                    ..Default::default()
+                },
                 entries: vec![
                     model_entry("codex", "Codex", "gpt-a"),
                     model_entry("anthropic", "Anthropic", "claude-a"),
                     model_entry("anthropic", "Anthropic", "claude-b"),
                 ],
             },
-        )));
+        ))));
 
-        assert_eq!(app.model_picker.provider_cursor, 1);
-        assert_eq!(app.model_picker.cursor, 2, "reset row occupies cursor zero");
+        assert_eq!(app.picker_state().provider_cursor, 1);
+        assert_eq!(
+            app.picker_state().cursor,
+            2,
+            "reset row occupies cursor zero"
+        );
         let entries = match app.modal.as_ref() {
-            Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries })) => {
-                entries
-            }
+            Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker {
+                entries,
+                ..
+            })) => entries,
             _ => panic!("model picker should be open"),
         };
         let selected = app
-            .model_picker_selected_model(entries)
+            .picker_state()
+            .selected_model(entries)
             .expect("configured primary should be selected");
         assert_eq!(selected.model, "claude-b");
         assert_eq!(
-            app.model_picker_selected_reasoning(selected),
+            app.picker_state().selected_reasoning(selected),
             ReasoningSelection::High
         );
     }
@@ -832,18 +864,20 @@ mod tests {
         state.effort_index = 4;
         state
             .set_focused_model_selection("anthropic:claude-b".to_string(), ReasoningSelection::Low);
-        app.modal_ui.pending_composer_state = Some(Box::new(state));
-        app.model_picker.target = ModelPickerTarget::ComposerBackup;
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::ModelPicker {
+                state: ModelPickerState {
+                    target: ModelPickerTarget::ComposerBackup(Box::new(state)),
+                    ..Default::default()
+                },
                 entries: vec![
                     model_entry("codex", "Codex", "gpt-a"),
                     model_entry("anthropic", "Anthropic", "claude-b"),
                 ],
             },
-        )));
+        ))));
 
-        app.reduce(AppAction::CloseModal);
+        app.reduce(AppAction::Modal(ModalAction::CloseModal));
 
         let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { state })) =
             app.modal.as_ref()
@@ -859,18 +893,19 @@ mod tests {
     #[test]
     fn composer_without_model_entries_keeps_reset_row() {
         let mut app = app();
-        app.modal_ui.pending_composer_state = Some(Box::new(
-            crate::tui::agent_composer::AgentComposerState::new(),
-        ));
-        app.model_picker.target = ModelPickerTarget::ComposerPrimary;
+        let state = crate::tui::agent_composer::AgentComposerState::new();
 
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::ModelPicker {
+                state: ModelPickerState {
+                    target: ModelPickerTarget::ComposerPrimary(Box::new(state)),
+                    ..Default::default()
+                },
                 entries: Vec::new(),
             },
-        )));
+        ))));
 
-        assert!(app.model_picker_reset_selected());
-        assert_eq!(app.model_picker_model_row_count(&[]), 1);
+        assert!(app.picker_state().reset_selected());
+        assert_eq!(app.picker_state().model_row_count(&[]), 1);
     }
 }

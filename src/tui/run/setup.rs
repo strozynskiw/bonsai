@@ -33,85 +33,13 @@ impl TerminalSession {
             let _ = disable_raw_mode();
             return Err(err).context("failed to enable bracketed paste");
         }
-        // Push the keyboard protocol so `Alt+<key>` is delivered as a
-        // single `KeyEvent` with the ALT modifier rather than the legacy
-        // VT100 "ESC <key>" sequence. Without this, terminals that don't
-        // speak the kitty/iTerm2 protocol split the keystroke into Esc
-        // + the letter — so e.g. `Alt+I` (implement plan) clears the
-        // composer and types `i` instead.
-        //
-        // Gated on a support probe rather than pushed blind: pushing the
-        // flags at a terminal that doesn't (fully) speak the protocol can
-        // leave stray/partial reply bytes in the input stream, where
-        // crossterm's parser resynchronizes by consuming the very next
-        // byte — the user's first keystroke. The probe itself is a
-        // query/reply round-trip crossterm parses safely (raw mode is
-        // already on), so nothing leaks into the event queue.
-        // Probe before enabling mouse reporting. A click interleaved with the
-        // keyboard query can be consumed as part of its reply, leaving the SGR
-        // mouse bytes to surface later as literal composer input.
-        let keyboard_enhanced = match crossterm::terminal::supports_keyboard_enhancement() {
-            Ok(true) => match execute!(
-                stdout,
-                PushKeyboardEnhancementFlags(
-                    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                        | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
-                )
-            ) {
-                Ok(()) => true,
-                Err(err) => {
-                    tracing::debug!("keyboard enhancement push failed: {err}");
-                    false
-                }
-            },
-            Ok(false) => {
-                tracing::debug!("keyboard enhancement not supported; keeping legacy key encoding");
-                false
-            }
-            Err(err) => {
-                tracing::debug!("keyboard enhancement probe failed: {err}");
-                false
-            }
-        };
-        match restore_raw_mode_if_needed() {
-            Ok(true) => {
-                tracing::warn!(
-                    "terminal capability probe reset raw mode; restored it before enabling mouse capture"
-                );
-                drain_pending_terminal_events();
-            }
-            Ok(false) => {}
-            Err(err) => {
-                if keyboard_enhanced {
-                    let _ = execute!(stdout, PopKeyboardEnhancementFlags);
-                }
-                let _ = execute!(stdout, DisableBracketedPaste);
-                if alternate_screen {
-                    let _ = execute!(stdout, LeaveAlternateScreen);
-                }
-                let _ = stdout.flush();
-                let _ = disable_raw_mode();
-                return Err(err)
-                    .context("failed to restore raw mode after terminal capability probe");
-            }
-        }
-        if mouse_capture && let Err(err) = enable_mouse_capture(&mut stdout) {
-            // A short write can enable only a prefix of the mouse modes. Undo
-            // the whole group while raw mode still contains resulting bytes.
-            let _ = execute!(stdout, DisableMouseCapture);
-            if keyboard_enhanced {
-                let _ = execute!(stdout, PopKeyboardEnhancementFlags);
-            }
-            let _ = execute!(stdout, DisableBracketedPaste);
-            if alternate_screen {
-                let _ = execute!(stdout, LeaveAlternateScreen);
-            }
-            let _ = stdout.flush();
-            drain_pending_terminal_events();
-            let _ = disable_raw_mode();
-            return Err(err).context("failed to enable mouse capture");
-        }
-
+        let keyboard_enhanced = Self::probe_keyboard(&mut stdout);
+        Self::configure_input(
+            &mut stdout,
+            keyboard_enhanced,
+            alternate_screen,
+            mouse_capture,
+        )?;
         let backend = CrosstermBackend::new(stdout);
         let terminal = Terminal::with_options(
             backend,
@@ -146,6 +74,95 @@ impl TerminalSession {
             bracketed_paste: true,
             startup: Some(startup),
         })
+    }
+    fn probe_keyboard(stdout: &mut Stdout) -> bool {
+        // Push the keyboard protocol so `Alt+<key>` is delivered as a
+        // single `KeyEvent` with the ALT modifier rather than the legacy
+        // VT100 "ESC <key>" sequence. Without this, terminals that don't
+        // speak the kitty/iTerm2 protocol split the keystroke into Esc
+        // + the letter — so e.g. `Alt+I` (implement plan) clears the
+        // composer and types `i` instead.
+        //
+        // Gated on a support probe rather than pushed blind: pushing the
+        // flags at a terminal that doesn't (fully) speak the protocol can
+        // leave stray/partial reply bytes in the input stream, where
+        // crossterm's parser resynchronizes by consuming the very next
+        // byte — the user's first keystroke. The probe itself is a
+        // query/reply round-trip crossterm parses safely (raw mode is
+        // already on), so nothing leaks into the event queue.
+        // Probe before enabling mouse reporting. A click interleaved with the
+        // keyboard query can be consumed as part of its reply, leaving the SGR
+        // mouse bytes to surface later as literal composer input.
+        match crossterm::terminal::supports_keyboard_enhancement() {
+            Ok(true) => match execute!(
+                stdout,
+                PushKeyboardEnhancementFlags(
+                    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                        | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                )
+            ) {
+                Ok(()) => true,
+                Err(err) => {
+                    tracing::debug!("keyboard enhancement push failed: {err}");
+                    false
+                }
+            },
+            Ok(false) => {
+                tracing::debug!("keyboard enhancement not supported; keeping legacy key encoding");
+                false
+            }
+            Err(err) => {
+                tracing::debug!("keyboard enhancement probe failed: {err}");
+                false
+            }
+        }
+    }
+    fn configure_input(
+        stdout: &mut Stdout,
+        keyboard_enhanced: bool,
+        alternate_screen: bool,
+        mouse_capture: bool,
+    ) -> Result<()> {
+        match restore_raw_mode_if_needed() {
+            Ok(true) => {
+                tracing::warn!(
+                    "terminal capability probe reset raw mode; restored it before enabling mouse capture"
+                );
+                drain_pending_terminal_events();
+            }
+            Ok(false) => {}
+            Err(err) => {
+                if keyboard_enhanced {
+                    let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+                }
+                let _ = execute!(stdout, DisableBracketedPaste);
+                if alternate_screen {
+                    let _ = execute!(stdout, LeaveAlternateScreen);
+                }
+                let _ = stdout.flush();
+                let _ = disable_raw_mode();
+                return Err(err)
+                    .context("failed to restore raw mode after terminal capability probe");
+            }
+        }
+        if mouse_capture && let Err(err) = enable_mouse_capture(stdout) {
+            // A short write can enable only a prefix of the mouse modes. Undo
+            // the whole group while raw mode still contains resulting bytes.
+            let _ = execute!(stdout, DisableMouseCapture);
+            if keyboard_enhanced {
+                let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+            }
+            let _ = execute!(stdout, DisableBracketedPaste);
+            if alternate_screen {
+                let _ = execute!(stdout, LeaveAlternateScreen);
+            }
+            let _ = stdout.flush();
+            drain_pending_terminal_events();
+            let _ = disable_raw_mode();
+            return Err(err).context("failed to enable mouse capture");
+        }
+
+        Ok(())
     }
 
     pub(in crate::tui::run) fn record_first_frame(&mut self) {
@@ -613,6 +630,8 @@ pub(in crate::tui::run) fn git_branch(project_root: &std::path::Path) -> Option<
 
 #[cfg(test)]
 mod tests {
+    use crate::tui::event::CoreAction;
+
     use super::*;
     use crate::completion_report::{
         CompletionReport, CompletionSessionEvidence, CompletionStatus, classify_completion_status,
@@ -644,7 +663,7 @@ mod tests {
                 if matches!(event, UiEvent::ToolResult { .. }) {
                     completions += 1;
                 }
-                app.reduce(crate::tui::event::AppAction::Agent(event));
+                app.reduce(crate::tui::event::AppAction::Core(CoreAction::Agent(event)));
             }
             assert_eq!(completions, 1);
             let activity = app.tool_activity(&id).unwrap();
@@ -702,13 +721,13 @@ mod tests {
             headless.tool_result(&id, started.clone());
             tui.tool_result(&id, started.clone());
             while let Ok(event) = receiver.try_recv() {
-                app.reduce(crate::tui::event::AppAction::Agent(event));
+                app.reduce(crate::tui::event::AppAction::Core(CoreAction::Agent(event)));
             }
             let first_finish = app.tool_activity(&id).unwrap().timing.finished_at_ms;
             headless.tool_result(&id, terminal.clone());
             tui.tool_result(&id, terminal);
             while let Ok(event) = receiver.try_recv() {
-                app.reduce(crate::tui::event::AppAction::Agent(event));
+                app.reduce(crate::tui::event::AppAction::Core(CoreAction::Agent(event)));
             }
             let displayed = app.tool_activity(&id).unwrap();
             assert_eq!(displayed.status, crate::tui::app::ToolStatus::Failed);

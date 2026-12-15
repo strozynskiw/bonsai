@@ -138,7 +138,8 @@ impl AppState {
     pub(crate) fn adopt_subagent_models(&mut self, assignments: &[(String, String)]) -> bool {
         let mut changed = false;
         for (tool_call_id, model) in assignments {
-            self.delegated_models
+            self.delegation
+                .delegated_models
                 .insert(tool_call_id.clone(), model.clone());
             for item in &mut self.transcript {
                 let tools = match item {
@@ -162,7 +163,7 @@ impl AppState {
 
     pub(super) fn adopt_pending_subagent_model(&self, activity: &mut ToolActivity) {
         if activity.name == "agent"
-            && let Some(model) = self.delegated_models.get(&activity.id)
+            && let Some(model) = self.delegation.delegated_models.get(&activity.id)
         {
             activity.delegated_model = Some(model.clone());
         }
@@ -376,6 +377,8 @@ mod authorization_output_tests {
 
 #[cfg(test)]
 mod tool_timing_tests {
+    use crate::tui::event::CoreAction;
+
     use super::*;
     use crate::output::ToolExecutionStatus;
     use std::time::Instant;
@@ -389,7 +392,7 @@ mod tool_timing_tests {
         let mut app = app();
         let now = Instant::now();
         let emitted_start_ms = 1_700_000_000_000;
-        app.reduce(crate::tui::event::AppAction::Agent(
+        app.reduce(crate::tui::event::AppAction::Core(CoreAction::Agent(
             crate::tui::event::UiEvent::ToolCallsStarted {
                 calls: vec![
                     crate::output::ToolCallStart::new("call-1", "read", "{}"),
@@ -398,7 +401,7 @@ mod tool_timing_tests {
                 started_at: now,
                 started_at_ms: emitted_start_ms,
             },
-        ));
+        )));
 
         // Batched calls share the batch's single wall-clock capture.
         let first = app.tool_activity("call-1").unwrap().timing;
@@ -409,7 +412,7 @@ mod tool_timing_tests {
         assert_eq!(second.finished_at_ms, None);
 
         // The first terminal transition stamps its carried wall finish...
-        app.reduce(crate::tui::event::AppAction::Agent(
+        app.reduce(crate::tui::event::AppAction::Core(CoreAction::Agent(
             crate::tui::event::UiEvent::ToolResult {
                 id: "call-1".to_string(),
                 result: Box::new(crate::protocol::ToolResult::legacy(
@@ -419,14 +422,14 @@ mod tool_timing_tests {
                 observed_at: now,
                 observed_at_ms: batch_start + 75,
             },
-        ));
+        )));
         assert_eq!(
             app.tool_activity("call-1").unwrap().timing.finished_at_ms,
             Some(batch_start + 75)
         );
 
         // ...and a late duplicate completion cannot move it.
-        app.reduce(crate::tui::event::AppAction::Agent(
+        app.reduce(crate::tui::event::AppAction::Core(CoreAction::Agent(
             crate::tui::event::UiEvent::ToolResult {
                 id: "call-1".to_string(),
                 result: Box::new(crate::protocol::ToolResult::legacy(
@@ -436,7 +439,7 @@ mod tool_timing_tests {
                 observed_at: now,
                 observed_at_ms: 9_999_999,
             },
-        ));
+        )));
         let timing = app.tool_activity("call-1").unwrap().timing;
         assert_eq!(timing.started_at_ms, Some(batch_start));
         assert_eq!(timing.finished_at_ms, Some(batch_start + 75));
@@ -445,7 +448,7 @@ mod tool_timing_tests {
     #[test]
     fn orphaned_running_tools_get_one_immutable_wall_finish() {
         let mut app = app();
-        app.reduce(crate::tui::event::AppAction::Agent(
+        app.reduce(crate::tui::event::AppAction::Core(CoreAction::Agent(
             crate::tui::event::UiEvent::ToolStarted {
                 id: "call-1".to_string(),
                 name: "read".to_string(),
@@ -453,19 +456,19 @@ mod tool_timing_tests {
                 started_at: Instant::now(),
                 started_at_ms: 1_700_000_000_000,
             },
-        ));
+        )));
 
         // Turn-end interruption reconciles the orphan with a wall finish.
-        app.reduce(crate::tui::event::AppAction::Agent(
+        app.reduce(crate::tui::event::AppAction::Core(CoreAction::Agent(
             crate::tui::event::UiEvent::Interrupted,
-        ));
+        )));
         let timing = app.tool_activity("call-1").unwrap().timing;
         assert!(timing.finished_at_ms.is_some());
 
         // A second pass must not move the stamp.
-        app.reduce(crate::tui::event::AppAction::Agent(
+        app.reduce(crate::tui::event::AppAction::Core(CoreAction::Agent(
             crate::tui::event::UiEvent::Interrupted,
-        ));
+        )));
         assert_eq!(app.tool_activity("call-1").unwrap().timing, timing);
     }
 }

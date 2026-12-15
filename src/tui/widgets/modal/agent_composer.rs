@@ -88,177 +88,155 @@ fn render_header(f: &mut Frame, area: Rect, state: &AgentComposerState) {
 
 fn render_details(f: &mut Frame, area: Rect, state: &AgentComposerState) {
     let text_style = theme::body(theme::palette().text);
-    let model = state
-        .selected_model()
-        .map(|model| {
-            format!(
-                "{model}  [effort: {}] — used when delegated",
-                state.selected_effort().unwrap_or("default")
-            )
-        })
-        .unwrap_or_else(|| {
-            "Parent default  [effort: inherited] — delegated runs inherit the parent".to_string()
-        });
-    let fallback_model = state
-        .selected_fallback_model()
-        .map(|model| {
-            format!(
-                "{model}  [effort: {}] — used if primary fails",
-                state.selected_fallback_effort().unwrap_or("default")
-            )
-        })
-        .unwrap_or_else(|| "No backup — failover disabled".to_string());
-    let view = VIEW_CHOICES
-        .get(state.view_index)
-        .copied()
-        .unwrap_or("default");
-    // Preview the persona color by rendering the value in that color.
-    let color_value = state.selected_color().unwrap_or("default").to_string();
-    let color_style = state
-        .selected_color()
-        .and_then(theme::persona_color)
-        .map(theme::body)
-        .unwrap_or(text_style);
+    let mut details = ComposerDetails {
+        lines: Vec::new(),
+        cursor: None,
+        width: area.width,
+        active: state.field,
+    };
+    details.heading("Identity");
+    if state.is_builtin_subagent() {
+        details.choice(
+            "Built-in",
+            state.display_name(),
+            AgentComposerField::Name,
+            text_style,
+        );
+    } else {
+        details.edit(
+            "Name",
+            &state.name.text,
+            AgentComposerField::Name,
+            state.name.cursor,
+        );
+        details.edit(
+            "Description",
+            &state.description.text,
+            AgentComposerField::Description,
+            state.description.cursor,
+        );
+        details.heading("Availability");
+        let kind = state.definition_kind();
+        details.choice(
+            "Type",
+            &format!("{} — {}", kind.label(), kind.detail()),
+            AgentComposerField::DefinitionKind,
+            text_style,
+        );
+        details.choice(
+            "Location",
+            state.location.label(),
+            AgentComposerField::Location,
+            text_style,
+        );
+    }
+    details.model_chain(state);
+    if !state.is_builtin_subagent() {
+        details.presentation(state);
+    }
+    f.render_widget(Paragraph::new(details.lines).style(theme::panel()), area);
+    if let Some((row, col)) = details.cursor {
+        f.set_cursor_position(clamp_cursor(area, area.x + col, area.y + row));
+    }
+}
 
-    let definition_kind = state.definition_kind();
-    // (group, label, value, field, editable-text, value_style, caret grapheme index)
-    let fields: Vec<(&str, &str, String, AgentComposerField, bool, Style, usize)> =
-        if state.is_builtin_subagent() {
-            vec![
-                (
-                    "Identity",
-                    "Built-in",
-                    state.display_name().to_string(),
-                    AgentComposerField::Name,
-                    false,
-                    text_style,
-                    0,
-                ),
-                (
-                    "Model chain",
-                    "Primary model",
-                    model,
-                    AgentComposerField::Model,
-                    false,
-                    text_style,
-                    0,
-                ),
-                (
-                    "",
-                    "Backup model",
-                    fallback_model,
-                    AgentComposerField::BackupModel,
-                    false,
-                    text_style,
-                    0,
-                ),
-            ]
-        } else {
-            vec![
-                (
-                    "Identity",
-                    "Name",
-                    state.name.text.clone(),
-                    AgentComposerField::Name,
-                    true,
-                    text_style,
-                    state.name.cursor,
-                ),
-                (
-                    "",
-                    "Description",
-                    state.description.text.clone(),
-                    AgentComposerField::Description,
-                    true,
-                    text_style,
-                    state.description.cursor,
-                ),
-                (
-                    "Availability",
-                    "Type",
-                    format!("{} — {}", definition_kind.label(), definition_kind.detail()),
-                    AgentComposerField::DefinitionKind,
-                    false,
-                    text_style,
-                    0,
-                ),
-                (
-                    "",
-                    "Location",
-                    state.location.label().to_string(),
-                    AgentComposerField::Location,
-                    false,
-                    text_style,
-                    0,
-                ),
-                (
-                    "Model chain",
-                    "Primary model",
-                    model,
-                    AgentComposerField::Model,
-                    false,
-                    text_style,
-                    0,
-                ),
-                (
-                    "",
-                    "Backup model",
-                    fallback_model,
-                    AgentComposerField::BackupModel,
-                    false,
-                    text_style,
-                    0,
-                ),
-                (
-                    "Presentation",
-                    "Color",
-                    color_value,
-                    AgentComposerField::Color,
-                    false,
-                    color_style,
-                    0,
-                ),
-                (
-                    "",
-                    "View",
-                    view.to_string(),
-                    AgentComposerField::View,
-                    false,
-                    text_style,
-                    0,
-                ),
-            ]
-        };
+struct ComposerDetails {
+    lines: Vec<Line<'static>>,
+    cursor: Option<(u16, u16)>,
+    width: u16,
+    active: AgentComposerField,
+}
 
-    let mut lines = Vec::with_capacity(fields.len() + 4);
-    let mut cursor = None;
-    for (group, label, value, field, editable, value_style, caret) in &fields {
-        if !group.is_empty() {
-            lines.push(Line::from(Span::styled(*group, theme::muted())));
-        }
-        let row = lines.len();
-        let form_field = FormField {
+impl ComposerDetails {
+    fn heading(&mut self, label: &'static str) {
+        self.lines
+            .push(Line::from(Span::styled(label, theme::muted())));
+    }
+
+    fn edit(&mut self, label: &str, value: &str, field: AgentComposerField, caret: usize) {
+        self.field(FormField {
             label,
-            value: value.as_str(),
-            active: state.field == *field,
-            caret: if *editable {
-                FieldCaret::At(*caret)
-            } else {
-                FieldCaret::None
-            },
-            value_style: *value_style,
-        };
-        let (mut field_lines, field_cursor) =
-            form_field_lines(&[form_field], COMPOSER_LABEL_PAD, area.width);
-        lines.append(&mut field_lines);
-        if let Some((cursor_row, cursor_col)) = field_cursor {
-            cursor = Some((row as u16 + cursor_row, cursor_col));
+            value,
+            active: self.active == field,
+            caret: FieldCaret::At(caret),
+            value_style: theme::body(theme::palette().text),
+        });
+    }
+
+    fn choice(&mut self, label: &str, value: &str, field: AgentComposerField, value_style: Style) {
+        self.field(FormField {
+            label,
+            value,
+            active: self.active == field,
+            caret: FieldCaret::None,
+            value_style,
+        });
+    }
+
+    fn field(&mut self, field: FormField<'_>) {
+        let row = self.lines.len();
+        let (lines, cursor) = form_field_lines(&[field], COMPOSER_LABEL_PAD, self.width);
+        self.lines.extend(lines);
+        if let Some((cursor_row, cursor_col)) = cursor {
+            self.cursor = Some((row as u16 + cursor_row, cursor_col));
         }
     }
 
-    f.render_widget(Paragraph::new(lines).style(theme::panel()), area);
-    if let Some((row, col)) = cursor {
-        f.set_cursor_position(clamp_cursor(area, area.x + col, area.y + row));
+    fn model_chain(&mut self, state: &AgentComposerState) {
+        let text_style = theme::body(theme::palette().text);
+        let model = state
+            .selected_model()
+            .map(|model| {
+                format!(
+                    "{model}  [effort: {}] — used when delegated",
+                    state.selected_effort().unwrap_or("default")
+                )
+            })
+            .unwrap_or_else(|| {
+                "Parent default  [effort: inherited] — delegated runs inherit the parent"
+                    .to_string()
+            });
+        let fallback_model = state
+            .selected_fallback_model()
+            .map(|model| {
+                format!(
+                    "{model}  [effort: {}] — used if primary fails",
+                    state.selected_fallback_effort().unwrap_or("default")
+                )
+            })
+            .unwrap_or_else(|| "No backup — failover disabled".to_string());
+        self.heading("Model chain");
+        self.choice(
+            "Primary model",
+            &model,
+            AgentComposerField::Model,
+            text_style,
+        );
+        self.choice(
+            "Backup model",
+            &fallback_model,
+            AgentComposerField::BackupModel,
+            text_style,
+        );
+    }
+
+    fn presentation(&mut self, state: &AgentComposerState) {
+        let text_style = theme::body(theme::palette().text);
+        let view = VIEW_CHOICES
+            .get(state.view_index)
+            .copied()
+            .unwrap_or("default");
+        // Preview the persona color by rendering the value in that color.
+        let color_value = state.selected_color().unwrap_or("default");
+        let color_style = state
+            .selected_color()
+            .and_then(theme::persona_color)
+            .map(theme::body)
+            .unwrap_or(text_style);
+
+        self.heading("Presentation");
+        self.choice("Color", color_value, AgentComposerField::Color, color_style);
+        self.choice("View", view, AgentComposerField::View, text_style);
     }
 }
 

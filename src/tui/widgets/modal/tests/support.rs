@@ -154,7 +154,10 @@ pub(super) fn render_context_to_buffer(
     let mut terminal = Terminal::new(backend).expect("test backend should initialize");
     let mut app = AppState::new("codex", "gpt-5".to_string(), ".".to_string(), None);
     app.modal_ui.modal_scroll = scroll;
-    app.context_state.view_mode = view_mode;
+    app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+        report.clone(),
+    )));
+    app.inspector_mut().unwrap().state.view_mode = view_mode;
     terminal
         .draw(|frame| {
             render_context(frame, area, &app, &report);
@@ -189,8 +192,12 @@ pub(super) fn render_context_wire_expanded_to_buffer(
     let backend = TestBackend::new(area.width, area.height);
     let mut terminal = Terminal::new(backend).expect("test backend should initialize");
     let mut app = AppState::new("codex", "gpt-5".to_string(), ".".to_string(), None);
-    app.context_state.view_mode = ContextViewMode::Wire;
-    app.context_state.wire_expanded = expanded.iter().map(|id| (*id).to_string()).collect();
+    app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+        report.clone(),
+    )));
+    app.inspector_mut().unwrap().state.view_mode = ContextViewMode::Wire;
+    app.inspector_mut().unwrap().state.wire_expanded =
+        expanded.iter().map(|id| (*id).to_string()).collect();
     terminal
         .draw(|frame| {
             render_context(frame, area, &app, &report);
@@ -207,8 +214,11 @@ pub(super) fn render_context_turns_expanded_to_buffer(
     let backend = TestBackend::new(area.width, area.height);
     let mut terminal = Terminal::new(backend).expect("test backend should initialize");
     let mut app = AppState::new("codex", "gpt-5".to_string(), ".".to_string(), None);
-    app.context_state.view_mode = ContextViewMode::Turns;
-    app.context_state.turns_expanded = expanded.iter().copied().collect();
+    app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+        report.clone(),
+    )));
+    app.inspector_mut().unwrap().state.view_mode = ContextViewMode::Turns;
+    app.inspector_mut().unwrap().state.turns_expanded = expanded.iter().copied().collect();
     terminal
         .draw(|frame| {
             render_context(frame, area, &app, &report);
@@ -568,7 +578,7 @@ pub(super) fn render_tasks_to_buffer(
 pub(super) fn render_authorize_providers_to_buffer(area: Rect) -> ratatui::buffer::Buffer {
     let backend = TestBackend::new(area.width, area.height);
     let mut terminal = Terminal::new(backend).expect("test backend should initialize");
-    let app = AppState::new("codex", "m".to_string(), ".".to_string(), None);
+    let offset = std::cell::Cell::new(0);
     let providers = vec![
         ProviderOption {
             provider_id: "opencode".to_string(),
@@ -587,7 +597,7 @@ pub(super) fn render_authorize_providers_to_buffer(area: Rect) -> ratatui::buffe
     ];
     terminal
         .draw(|frame| {
-            render_authorize_provider_picker(frame, area, &app, &providers, "", 1);
+            render_authorize_provider_picker(frame, area, &offset, &providers, "", 1);
         })
         .expect("authorize provider picker should render");
     terminal.backend().buffer().clone()
@@ -611,12 +621,14 @@ pub(super) fn render_model_picker_pane_to_buffer(
 ) -> ratatui::buffer::Buffer {
     let backend = TestBackend::new(area.width, area.height);
     let mut terminal = Terminal::new(backend).expect("test backend should initialize");
-    let mut app = AppState::new("codex", "m".to_string(), ".".to_string(), None);
-    app.model_picker.active_pane = pane;
-    app.model_picker.provider_cursor = provider_cursor;
+    let picker = crate::tui::app::ModelPickerState {
+        active_pane: pane,
+        provider_cursor,
+        ..Default::default()
+    };
     terminal
         .draw(|frame| {
-            render_model_picker(frame, area, &app, entries);
+            render_model_picker(frame, area, &picker, entries);
         })
         .expect("model picker should render");
     terminal.backend().buffer().clone()
@@ -774,7 +786,8 @@ pub(super) fn render_subtasks_to_buffer(
     let mut app = AppState::new("codex", "m".to_string(), ".".to_string(), None);
     app.modal_ui.modal_scroll = scroll;
     if let Some((agent, over)) = override_for {
-        app.subagent_model_overrides
+        app.resources
+            .subagent_model_overrides
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .insert(agent.to_string(), over);

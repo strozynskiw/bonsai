@@ -31,7 +31,7 @@ impl AppState {
     }
 
     pub(crate) fn reset_next_execution_group_id(&mut self) {
-        self.next_execution_group_id = self
+        self.stream.next_execution_group_id = self
             .transcript
             .iter()
             .filter_map(|item| match item {
@@ -44,7 +44,7 @@ impl AppState {
     }
 
     fn allocate_execution_group_id(&mut self) -> u64 {
-        if self.next_execution_group_id == 1
+        if self.stream.next_execution_group_id == 1
             && self
                 .transcript
                 .iter()
@@ -52,8 +52,8 @@ impl AppState {
         {
             self.reset_next_execution_group_id();
         }
-        let group_id = self.next_execution_group_id;
-        self.next_execution_group_id = self.next_execution_group_id.saturating_add(1);
+        let group_id = self.stream.next_execution_group_id;
+        self.stream.next_execution_group_id = self.stream.next_execution_group_id.saturating_add(1);
         group_id
     }
 
@@ -91,7 +91,8 @@ impl AppState {
         let activities = calls
             .into_iter()
             .map(|call| {
-                let arguments = display_tool_arguments(&call.arguments, &self.project_root);
+                let arguments =
+                    display_tool_arguments(&call.arguments, &self.workspace.project_root);
                 let mut activity = ToolActivity::new(call.id, call.name, arguments, started_at);
                 activity.timing.started_at_ms = Some(started_at_ms);
                 self.adopt_pending_subagent_model(&mut activity);
@@ -102,7 +103,7 @@ impl AppState {
             return;
         }
 
-        if let Some(group_id) = self.active_execution_group_id
+        if let Some(group_id) = self.stream.active_execution_group_id
             && self.active_execution_group_can_accept_tools(group_id)
             && let Some(group) = self.execution_group_mut(group_id)
         {
@@ -126,7 +127,7 @@ impl AppState {
         let group_id = self.allocate_execution_group_id();
         let mut group = ExecutionGroup::new(group_id, started_at);
         group.tools.extend(activities);
-        self.active_execution_group_id = Some(group_id);
+        self.stream.active_execution_group_id = Some(group_id);
         self.push_transcript_item(TranscriptItem::ExecutionGroup(group));
         self.recompute_active_tools();
     }
@@ -141,7 +142,7 @@ fn display_tool_arguments(arguments: &str, project_root: &std::path::Path) -> St
 
 impl AppState {
     pub(super) fn close_active_execution_group(&mut self) {
-        if let Some(group_id) = self.active_execution_group_id.take()
+        if let Some(group_id) = self.stream.active_execution_group_id.take()
             && let Some(group) = self.execution_group_mut(group_id)
             && group.finished_at.is_none()
         {
@@ -187,7 +188,7 @@ impl AppState {
     }
 
     pub(crate) fn execution_group_is_expanded(&self, group_id: u64) -> bool {
-        !self.modes.serenity_mode || self.expanded_execution_groups.contains(&group_id)
+        !self.modes.serenity_mode || self.stream.expanded_execution_groups.contains(&group_id)
     }
 
     pub(crate) fn toggle_execution_group_expansion(&mut self, group_id: u64) {
@@ -195,8 +196,8 @@ impl AppState {
             self.set_execution_group_tool_selection(group_id, 0);
             return;
         }
-        if !self.expanded_execution_groups.remove(&group_id) {
-            self.expanded_execution_groups.insert(group_id);
+        if !self.stream.expanded_execution_groups.remove(&group_id) {
+            self.stream.expanded_execution_groups.insert(group_id);
         }
         self.selection.group_tool = None;
         if let Some(index) = self.execution_group_index(group_id) {

@@ -1,5 +1,6 @@
 use crate::tui::app::AppState;
 use crate::tui::event::Focus;
+use crate::tui::event::InputAction;
 use crate::tui::pickers::{ModelOption, ProviderOption};
 
 pub(crate) fn app() -> AppState {
@@ -20,16 +21,20 @@ pub(crate) fn input_app() -> AppState {
 pub(crate) fn input_app_with_text(text: &str) -> AppState {
     let mut app = input_app();
     for ch in text.chars() {
-        app.reduce(crate::tui::event::AppAction::InputChar(ch));
+        app.reduce(crate::tui::event::AppAction::Input(InputAction::InputChar(
+            ch,
+        )));
     }
     app
 }
 
 pub(crate) fn input_app_with_provider_choices(text: &str) -> AppState {
     let mut app = input_app();
-    app.provider_choices = provider_options();
+    app.choices.provider_choices = provider_options();
     for ch in text.chars() {
-        app.reduce(crate::tui::event::AppAction::InputChar(ch));
+        app.reduce(crate::tui::event::AppAction::Input(InputAction::InputChar(
+            ch,
+        )));
     }
     app
 }

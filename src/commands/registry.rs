@@ -1,0 +1,1956 @@
+//! Built-in slash-command declarations shared by discovery and dispatch.
+use super::handlers::common::{self, SharedCommandHandler};
+use crate::tui::run::{busy_commands, idle_commands, persistence_input, submit_commands};
+
+/// One advertised command, its compatibility aliases and shared execution policy.
+#[derive(Debug)]
+pub(crate) struct CommandSpec {
+    pub(crate) name: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) usage_hint: Option<&'static str>,
+    pub(crate) surface: CommandSurface,
+    aliases: &'static [&'static str],
+    submit: Option<SubmitRoute>,
+    idle: &'static [IdleRoute],
+    busy_read: Option<busy_commands::BusyHandler>,
+    busy_immediate: Option<busy_commands::ImmediateHandler>,
+    persistence: Option<persistence_input::PersistenceParser>,
+    execution: CommandExecution,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum BusyPolicy {
+    Fixed(BusyCommandBehavior),
+    Dynamic(fn(&str) -> BusyCommandBehavior),
+}
+
+#[derive(Debug)]
+enum CommandExecution {
+    Handler {
+        handler: SharedCommandHandler,
+        busy: BusyPolicy,
+    },
+    Alias(&'static str),
+}
+
+impl CommandSpec {
+    fn resolved(&'static self) -> Option<&'static Self> {
+        let mut current = self;
+        for _ in 0..COMMANDS.len() {
+            match current.execution {
+                CommandExecution::Handler { .. } => return Some(current),
+                CommandExecution::Alias(target) => {
+                    current = COMMANDS.iter().find(|spec| spec.name == target)?
+                }
+            }
+        }
+        None
+    }
+
+    fn implementation(&'static self) -> Option<(SharedCommandHandler, BusyPolicy)> {
+        match self.resolved()?.execution {
+            CommandExecution::Handler { handler, busy } => Some((handler, busy)),
+            CommandExecution::Alias(_) => None,
+        }
+    }
+
+    pub(in crate::commands) fn shared_handler(&'static self) -> Option<SharedCommandHandler> {
+        self.implementation().map(|(handler, _)| handler)
+    }
+
+    pub(in crate::commands) fn busy_behavior(&'static self, input: &str) -> BusyCommandBehavior {
+        match self.implementation().map(|(_, policy)| policy) {
+            Some(BusyPolicy::Fixed(behavior)) => behavior,
+            Some(BusyPolicy::Dynamic(classify)) => classify(input),
+            None => BusyCommandBehavior::Block,
+        }
+    }
+}
+
+/// What a slash command may do while the agent is mid-run. This is the single
+/// declared source of truth for non-idle command behavior: the running
+/// composer dispatcher (`tui::run::commands::handle_running_slash_command`)
+/// and the busy-command modal (`tui::runtime_actions::submit_busy_command`)
+/// both route through [`super::metadata::busy_behavior_for`] and share one pair of executors,
+/// so the same input can never behave differently depending on which path
+/// catches it. Idle-only capabilities (e.g. `/ctx`'s live preview) stay in the
+/// idle dispatcher; any such asymmetry is documented on the arm that declares
+/// it in [`super::metadata::busy_behavior_for`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BusyCommandBehavior {
+    /// Safe to serve immediately from cached/lock-free state (status views,
+    /// cached reports/pickers). Must never contend for the agent lock, which
+    /// the running turn holds until it finishes.
+    ReadOnlyNow,
+    /// A state change that genuinely needs the idle agent (e.g. switching the
+    /// live model): offer to queue it; it runs when the current run ends.
+    DeferUntilIdle,
+    /// Applies fully mid-run through lock-free state (posture holders,
+    /// storage, app mirrors). The user typing it mid-run means it.
+    RunNow,
+    /// Cannot run mid-run at all (would mutate the live conversation or start
+    /// a second run); the modal offers cancel/dismiss.
+    Block,
+}
+
+/// Legacy fallback/handoff policy for requests without an exact shared handler.
+/// A registered shared handler takes precedence, preserving existing dispatch.
+#[derive(Debug)]
+pub(crate) enum CommandSurface {
+    /// Runs in both the TUI and headless (`bonsai -p`).
+    Both,
+    /// TUI-only. Headless callers get `headless_message`; when `strict_args` is
+    /// set, a headless call with any argument is a usage error instead (these
+    /// commands take no arguments).
+    TuiOnly {
+        headless_message: &'static str,
+        strict_args: bool,
+    },
+}
+
+const fn both() -> CommandSurface {
+    CommandSurface::Both
+}
+
+const fn tui_only(headless_message: &'static str) -> CommandSurface {
+    CommandSurface::TuiOnly {
+        headless_message,
+        strict_args: false,
+    }
+}
+
+const fn tui_only_no_args(headless_message: &'static str) -> CommandSurface {
+    CommandSurface::TuiOnly {
+        headless_message,
+        strict_args: true,
+    }
+}
+
+pub(crate) const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        name: "/goal",
+        description: "Set, inspect, pause, resume, or clear the session goal",
+        usage_hint: Some("[status|pause|resume|clear|<objective>]"),
+        surface: tui_only("Use /goal inside the bonsai TUI."),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Token,
+            handler: submit_commands::goal,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Dynamic(super::busy::goal),
+        },
+    },
+    CommandSpec {
+        name: "/questions",
+        description: "Reopen pending questions without resetting their timeout",
+        usage_hint: None,
+        surface: tui_only_no_args("Use /questions inside the bonsai TUI."),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Exact,
+            handler: submit_commands::questions,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::ReadOnlyNow),
+        },
+    },
+    CommandSpec {
+        name: "/help",
+        description: "List commands",
+        usage_hint: None,
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: Some(busy_commands::help),
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::context::help,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::ReadOnlyNow),
+        },
+    },
+    CommandSpec {
+        name: "/keys",
+        description: "Show keyboard shortcuts",
+        usage_hint: None,
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: Some(busy_commands::keys),
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::context::keys,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::ReadOnlyNow),
+        },
+    },
+    CommandSpec {
+        name: "/select",
+        description: "Toggle copy mode: release the mouse for native terminal text selection (Ctrl+G)",
+        usage_hint: None,
+        surface: tui_only(
+            "Copy mode is a TUI-only feature; there is no terminal to release in headless mode.",
+        ),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Exact,
+            handler: submit_commands::select,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::ReadOnlyNow),
+        },
+    },
+    CommandSpec {
+        name: "/ctx",
+        description: "Visualize the current context window",
+        usage_hint: None,
+        surface: both(),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            handler: idle_commands::ctx,
+            work: IdleWork::Local,
+        }],
+        busy_read: Some(busy_commands::ctx),
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::context::ctx,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::ReadOnlyNow),
+        },
+    },
+    CommandSpec {
+        name: "/episodes",
+        description: "Show the episode ledger (task-scoped context lifecycle)",
+        usage_hint: None,
+        surface: tui_only_no_args(
+            "/episodes is a TUI command — type /episodes inside the bonsai TUI to see episode lifecycle.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            handler: idle_commands::episodes,
+            work: IdleWork::Local,
+        }],
+        busy_read: Some(busy_commands::episodes),
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::context::episodes,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::ReadOnlyNow),
+        },
+    },
+    #[cfg(unix)]
+    CommandSpec {
+        name: "/rewind",
+        description: "Restore code, conversation, or both to before a prompt",
+        usage_hint: None,
+        surface: both(),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            handler: idle_commands::rewind,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::session::rewind,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/perf",
+        description: "Show performance and usage",
+        usage_hint: None,
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: Some(busy_commands::perf),
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::context::perf,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::ReadOnlyNow),
+        },
+    },
+    CommandSpec {
+        name: "/cost",
+        description: "Alias of /perf: performance and usage",
+        usage_hint: None,
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Alias("/perf"),
+    },
+    CommandSpec {
+        name: "/usage",
+        description: "Usage analytics across all projects",
+        usage_hint: None,
+        surface: tui_only_no_args("/usage is a TUI dashboard — run it inside the bonsai TUI."),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Exact,
+            handler: submit_commands::usage,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::ReadOnlyNow),
+        },
+    },
+    CommandSpec {
+        name: "/compact",
+        description: "Compact context or preview the compaction plan",
+        usage_hint: Some("preview target=<tokens> provider|deterministic"),
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::context::compact,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/autonomy",
+        description: "Set how much runs without asking",
+        usage_hint: Some("ask|conservative|balanced|auto-accept|yolo|status"),
+        surface: both(),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::autonomy,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: Some(busy_commands::ImmediateHandler::Autonomy(
+            busy_commands::autonomy,
+        )),
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::posture::autonomy,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
+        name: "/yolo",
+        description: "Shortcut for /autonomy yolo (no guardrails)",
+        usage_hint: Some("on|off|status"),
+        surface: both(),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::autonomy,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: Some(busy_commands::ImmediateHandler::Autonomy(
+            busy_commands::autonomy,
+        )),
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::posture::yolo,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
+        name: "/self-review",
+        description: "Gate the self-review pass; `model` pins the reviewer model",
+        usage_hint: Some("auto|on|ask|off|status|model"),
+        surface: both(),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::self_review,
+            work: IdleWork::Local,
+        }],
+        busy_read: Some(busy_commands::self_review),
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::self_review,
+        )),
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::posture::self_review,
+            busy: BusyPolicy::Dynamic(super::busy::self_review),
+        },
+    },
+    CommandSpec {
+        name: "/pure",
+        description: "Switch to zero-tool conversational persona",
+        usage_hint: Some("on|off|status"),
+        surface: both(),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::pure,
+            work: IdleWork::Local,
+        }],
+        busy_read: Some(busy_commands::pure),
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(busy_commands::pure)),
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::posture::pure,
+            busy: BusyPolicy::Dynamic(super::busy::pure),
+        },
+    },
+    CommandSpec {
+        name: "/smol",
+        description: "Configure the small-model compact profile",
+        usage_hint: Some("on|off|status"),
+        surface: both(),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::smol,
+            work: IdleWork::Local,
+        }],
+        busy_read: Some(busy_commands::smol),
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(busy_commands::smol)),
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::posture::smol,
+            busy: BusyPolicy::Dynamic(super::busy::smol),
+        },
+    },
+    CommandSpec {
+        name: "/serenity",
+        description: "Use calm transcript presentation",
+        usage_hint: Some("on|off|status"),
+        surface: tui_only(
+            "/serenity is a TUI presentation mode -- type /serenity inside the bonsai TUI to fold tool groups and hide thinking.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::serenity,
+            work: IdleWork::Local,
+        }],
+        busy_read: Some(busy_commands::serenity),
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::serenity,
+        )),
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Dynamic(super::busy::serenity),
+        },
+    },
+    CommandSpec {
+        name: "/permissions",
+        description: "List or remove permission rules",
+        usage_hint: Some("list|remove <id>"),
+        surface: tui_only("Permission management is a TUI feature."),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Token,
+            handler: submit_commands::permissions,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
+        name: "/sandbox",
+        description: "Toggle OS-level command confinement",
+        usage_hint: Some("on|off|net on|net off|status"),
+        surface: both(),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::sandbox,
+            work: IdleWork::Local,
+        }],
+        busy_read: Some(busy_commands::sandbox),
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::sandbox,
+        )),
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::posture::sandbox,
+            busy: BusyPolicy::Dynamic(super::busy::sandbox),
+        },
+    },
+    CommandSpec {
+        name: "/config",
+        description: "Show the layered .bonsai/config.toml view",
+        usage_hint: Some("validate|edit [project|global]"),
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::system::config,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/bug",
+        description: "Build a local, user-reviewed support bundle",
+        usage_hint: Some("<description of the problem>"),
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::system::bug,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::DeferUntilIdle),
+        },
+    },
+    CommandSpec {
+        name: "/doctor",
+        description: "Diagnose release-critical runtime dependencies",
+        usage_hint: Some("[json] [online]"),
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::system::doctor,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/update",
+        description: "Check for the newest release and install it in the background",
+        usage_hint: None,
+        surface: tui_only_no_args(
+            "/update is a TUI command — run `bonsai update` from the CLI instead.",
+        ),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Exact,
+            handler: submit_commands::update,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
+        name: "/lsp",
+        description: "Control language-server processes",
+        usage_hint: Some("restart <path>"),
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::system::lsp,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/mcp",
+        description: "Inspect, control, and authorize MCP servers",
+        usage_hint: Some("tools|enable|disable|reload|auth|callback|revoke <server>"),
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::system::mcp,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/hooks",
+        description: "Show hook status; enable/disable/test",
+        usage_hint: Some("enable|disable|test <name>"),
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::system::hooks,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/mode",
+        description: "Switch runtime posture (autonomy, sandbox)",
+        usage_hint: None,
+        surface: tui_only(
+            "/mode is a TUI picker — type /mode inside the bonsai TUI to switch runtime posture.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            handler: idle_commands::mode,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(busy_commands::mode)),
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
+        name: "/settings",
+        description: "Settings: model, autonomy, self-review, SMOL, sandbox, theme",
+        usage_hint: None,
+        surface: tui_only(
+            "/settings is a TUI screen — type /settings inside the bonsai TUI to change settings.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            handler: idle_commands::settings,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/tasks",
+        description: "List or stop background tasks",
+        usage_hint: Some("stop <id>"),
+        surface: both(),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Exact,
+            handler: submit_commands::tasks,
+        }),
+        idle: &[],
+        busy_read: Some(busy_commands::tasks),
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::system::tasks,
+            busy: BusyPolicy::Dynamic(super::busy::tasks),
+        },
+    },
+    CommandSpec {
+        name: "/init",
+        description: "Create or improve concise project AGENTS.md guidance",
+        usage_hint: None,
+        surface: tui_only_no_args(
+            "/init is a TUI workflow — type /init inside the bonsai TUI to create project-aware AGENTS.md guidance.",
+        ),
+        submit: None,
+        idle: &[
+            IdleRoute {
+                grammar: IdleGrammar::Exact,
+                handler: idle_commands::init,
+                work: IdleWork::Model,
+            },
+            IdleRoute {
+                grammar: IdleGrammar::Prefix,
+                handler: idle_commands::init_with_args,
+                work: IdleWork::Local,
+            },
+        ],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/skills",
+        description: "List skills and built-in status; disable/enable built-ins",
+        usage_hint: Some("[disable|enable <name>]"),
+        surface: both(),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Exact,
+            handler: submit_commands::skills,
+        }),
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            handler: idle_commands::skills,
+            work: IdleWork::Local,
+        }],
+        busy_read: Some(busy_commands::skills),
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::resources::skills,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::ReadOnlyNow),
+        },
+    },
+    CommandSpec {
+        name: "/skill",
+        description: "Load a skill's instructions into context",
+        usage_hint: Some("<name>"),
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::resources::skill,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/agents",
+        description: "Browse subagents; create/edit with the composer",
+        usage_hint: Some("[new|init]"),
+        surface: both(),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Exact,
+            handler: submit_commands::agents,
+        }),
+        idle: &[
+            IdleRoute {
+                grammar: IdleGrammar::Exact,
+                handler: idle_commands::agent_browser,
+                work: IdleWork::Local,
+            },
+            IdleRoute {
+                grammar: IdleGrammar::ExactSuffix(" new"),
+                handler: idle_commands::agent_composer,
+                work: IdleWork::Local,
+            },
+        ],
+        busy_read: Some(busy_commands::agents),
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::resources::agents,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::ReadOnlyNow),
+        },
+    },
+    CommandSpec {
+        name: "/remember",
+        description: "Save a fact to persistent memory",
+        usage_hint: Some("[project] <fact>"),
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::remember,
+        )),
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::memory::remember,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
+        name: "/memory",
+        description: "Manage persistent memory entries (toggle, edit, delete)",
+        usage_hint: Some("[<name>|forget <name>]"),
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: Some(busy_commands::memory),
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::memory_forget,
+        )),
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::memory::memory,
+            busy: BusyPolicy::Dynamic(super::busy::memory),
+        },
+    },
+    CommandSpec {
+        name: "/peers",
+        description: "Show other bonsai sessions in this project (live)",
+        usage_hint: None,
+        surface: tui_only_no_args(
+            "/peers is a TUI view — type /peers inside the bonsai TUI to see the other bonsai sessions in this project.",
+        ),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Exact,
+            handler: submit_commands::peers,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::ReadOnlyNow),
+        },
+    },
+    CommandSpec {
+        name: "/subagents",
+        description: "Show running subagents (live)",
+        usage_hint: None,
+        surface: tui_only_no_args(
+            "/subagents is a TUI view — type /subagents (or press Alt+S) inside the bonsai TUI to watch running subagents.",
+        ),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Exact,
+            handler: submit_commands::subagents,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &["/subtasks"],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::ReadOnlyNow),
+        },
+    },
+    CommandSpec {
+        name: "/start",
+        description: "Implement the current plan",
+        usage_hint: None,
+        surface: tui_only_no_args(
+            "/start is a TUI plan-handoff command — open the plan view, draft a plan, then type /start.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            handler: idle_commands::start,
+            work: IdleWork::Model,
+        }],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/continue",
+        description: "Resume plan implementation from the next pending phase",
+        usage_hint: None,
+        surface: tui_only_no_args(
+            "/continue resumes phased plan execution from where it left off.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            handler: idle_commands::continue_plan,
+            work: IdleWork::Model,
+        }],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/test",
+        description: "Run the configured test verification profile",
+        usage_hint: None,
+        surface: tui_only_no_args(
+            "/test currently runs as a focused TUI verification workflow; use it inside the bonsai TUI.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            handler: idle_commands::test,
+            work: IdleWork::Model,
+        }],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/build",
+        description: "Run the configured build verification profile",
+        usage_hint: None,
+        surface: tui_only_no_args(
+            "/build currently runs as a focused TUI verification workflow; use it inside the bonsai TUI.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            handler: idle_commands::build,
+            work: IdleWork::Model,
+        }],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/retry",
+        description: "Retry the latest user turn",
+        usage_hint: Some("<model-shortcut>"),
+        surface: tui_only(
+            "/retry currently continues an interactive TUI turn; use it inside the bonsai TUI.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::RawWhitespaceArguments,
+            handler: idle_commands::retry,
+            work: IdleWork::Model,
+        }],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/save",
+        description: "Save the current plan",
+        usage_hint: None,
+        surface: tui_only("Plan commands are a TUI feature."),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::persistence,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::persistence,
+        )),
+        persistence: Some(persistence_input::save),
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
+        name: "/discard",
+        description: "Discard the current plan (deletes it if saved)",
+        usage_hint: None,
+        surface: tui_only("Plan commands are a TUI feature."),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::persistence,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::persistence,
+        )),
+        persistence: Some(persistence_input::discard),
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/export",
+        description: "Export the current plan, or the session transcript, to a file",
+        usage_hint: Some("<path> | session [path] [--json] [--reasoning]"),
+        surface: tui_only("Plan and session exports are a TUI feature; use `bonsai export`."),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::persistence,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::persistence,
+        )),
+        persistence: Some(persistence_input::export),
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
+        name: "/plans",
+        description: "Open saved plans",
+        usage_hint: None,
+        surface: tui_only("Plan commands are a TUI feature."),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::persistence,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::persistence,
+        )),
+        persistence: Some(persistence_input::plans),
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
+        name: "/sessions",
+        description: "List saved sessions",
+        usage_hint: Some("[all]"),
+        surface: tui_only("Session persistence commands are a TUI feature."),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::persistence,
+            work: IdleWork::Local,
+        }],
+        busy_read: Some(busy_commands::persistence),
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::persistence,
+        )),
+        persistence: Some(persistence_input::sessions),
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::ReadOnlyNow),
+        },
+    },
+    CommandSpec {
+        name: "/resume",
+        description: "Resume a saved session",
+        usage_hint: Some("[id]"),
+        surface: tui_only("Session persistence commands are a TUI feature."),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::persistence,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::persistence,
+        )),
+        persistence: Some(persistence_input::resume),
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/forget",
+        description: "Delete a saved session",
+        usage_hint: Some("<id>"),
+        surface: tui_only("Session persistence commands are a TUI feature."),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::persistence,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::persistence,
+        )),
+        persistence: Some(persistence_input::forget),
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/search",
+        description: "Search saved messages",
+        usage_hint: Some("<query>"),
+        surface: tui_only("Session persistence commands are a TUI feature."),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::persistence,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::persistence,
+        )),
+        persistence: Some(persistence_input::search),
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
+        name: "/authorize",
+        description: "Choose a provider to authorize",
+        usage_hint: Some("[provider]"),
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::authorize,
+        )),
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::providers::authorize,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
+        name: "/unauthorize",
+        description: "Remove a provider authorization",
+        usage_hint: Some("[provider]"),
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::providers::unauthorize,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/model",
+        description: "Switch model",
+        usage_hint: Some("<number|model|connection:model>"),
+        surface: both(),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            handler: idle_commands::model,
+            work: IdleWork::Local,
+        }],
+        busy_read: Some(busy_commands::model),
+        busy_immediate: None,
+        persistence: None,
+        aliases: &["/models"],
+        execution: CommandExecution::Handler {
+            handler: common::providers::model,
+            busy: BusyPolicy::Dynamic(super::busy::model),
+        },
+    },
+    CommandSpec {
+        name: "/refresh",
+        description: "Refresh model catalogs and provider lists",
+        usage_hint: None,
+        surface: both(),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Exact,
+            handler: submit_commands::refresh,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::providers::refresh,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/providers",
+        description: "Manage providers: add, edit, remove, disable",
+        usage_hint: Some("[list|add|edit <id>|remove <id>|disable <id>|enable <id>]"),
+        surface: both(),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Token,
+            handler: submit_commands::providers,
+        }),
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::RawSpaceArguments,
+            handler: idle_commands::providers,
+            work: IdleWork::Local,
+        }],
+        busy_read: Some(busy_commands::providers),
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::providers::providers,
+            busy: BusyPolicy::Dynamic(super::busy::providers),
+        },
+    },
+    CommandSpec {
+        name: "/wizard",
+        description: "Alias for /providers add (create or edit a custom provider)",
+        usage_hint: Some("<provider-id>"),
+        surface: tui_only(
+            "/wizard is a TUI command — type /wizard inside the bonsai TUI to create or edit a custom provider.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::RawSpaceArguments,
+            handler: idle_commands::wizard,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/new",
+        description: "Start a new session",
+        usage_hint: None,
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::session::clear,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/new-plan",
+        description: "Reset the plan canvas (keep chat & context)",
+        usage_hint: None,
+        surface: tui_only("Plan commands are a TUI feature."),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Token,
+            handler: idle_commands::persistence,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::persistence,
+        )),
+        persistence: Some(persistence_input::new_plan),
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/clear",
+        description: "Clear the conversation",
+        usage_hint: None,
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::session::clear,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/copy",
+        description: "Copy selection or focused row",
+        usage_hint: Some("all"),
+        surface: tui_only(
+            "/copy is handled by the TUI: selected text or focused row; /copy all copies the full transcript.",
+        ),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Token,
+            handler: submit_commands::copy,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
+        name: "/commit",
+        description: "Commit pending changes",
+        usage_hint: None,
+        surface: tui_only_no_args(
+            "/commit is a TUI command — type /commit inside the bonsai TUI to create a git commit.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            handler: idle_commands::commit,
+            work: IdleWork::Model,
+        }],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/pr",
+        description: "Create or update a pull request",
+        usage_hint: None,
+        surface: tui_only_no_args(
+            "/pr is a TUI command — type /pr inside the bonsai TUI to create or update a pull request.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            handler: idle_commands::pull_request,
+            work: IdleWork::Model,
+        }],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/review",
+        description: "Review pending changes",
+        usage_hint: None,
+        surface: tui_only_no_args(
+            "/review is a TUI command — type /review inside the bonsai TUI to review pending changes.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            handler: idle_commands::review,
+            work: IdleWork::Model,
+        }],
+        busy_read: None,
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::review,
+        )),
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
+        name: "/security-review",
+        description: "Security-review uncommitted changes (read-only)",
+        usage_hint: None,
+        surface: tui_only_no_args(
+            "/security-review is a TUI command — type /security-review inside the bonsai TUI to audit uncommitted changes.",
+        ),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::Exact,
+            handler: idle_commands::security_review,
+            work: IdleWork::Model,
+        }],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/theme",
+        description: "Switch color theme (or export <name>)",
+        usage_hint: Some("theme"),
+        surface: tui_only("Theme switching is a TUI feature — use /theme inside the bonsai TUI."),
+        submit: None,
+        idle: &[IdleRoute {
+            grammar: IdleGrammar::TrimmedArguments,
+            handler: idle_commands::theme,
+            work: IdleWork::Local,
+        }],
+        busy_read: None,
+        busy_immediate: Some(busy_commands::ImmediateHandler::Shared(
+            busy_commands::theme,
+        )),
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::RunNow),
+        },
+    },
+    CommandSpec {
+        name: "/bonsai",
+        description: "Grow a fresh bonsai tree",
+        usage_hint: None,
+        surface: tui_only_no_args(
+            "/bonsai is a TUI decoration — run it inside the bonsai TUI to regrow the tree.",
+        ),
+        submit: Some(SubmitRoute {
+            input: SubmitInput::Exact,
+            handler: submit_commands::bonsai,
+        }),
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::fallback,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+    CommandSpec {
+        name: "/quit",
+        description: "Exit bonsai",
+        usage_hint: None,
+        surface: both(),
+        submit: None,
+        idle: &[],
+        busy_read: None,
+        busy_immediate: None,
+        persistence: None,
+        aliases: &[],
+        execution: CommandExecution::Handler {
+            handler: common::session::quit,
+            busy: BusyPolicy::Fixed(BusyCommandBehavior::Block),
+        },
+    },
+];
+
+/// Exact command spelling or a case-insensitive legacy alias. Canonical command
+/// dispatch deliberately retains its existing case-sensitive grammar.
+pub(in crate::commands) fn dispatch_spec(name: &str) -> Option<&'static CommandSpec> {
+    COMMANDS.iter().find(|spec| {
+        spec.name == name
+            || spec
+                .aliases
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(name))
+    })
+}
+
+pub(in crate::commands) fn metadata_spec(name: &str) -> Option<&'static CommandSpec> {
+    COMMANDS.iter().find(|spec| {
+        spec.name.eq_ignore_ascii_case(name)
+            || spec
+                .aliases
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(name))
+    })
+}
+
+pub(in crate::commands) fn canonical_legacy_name(name: &str) -> &str {
+    COMMANDS
+        .iter()
+        .find(|spec| {
+            spec.aliases
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(name))
+        })
+        .map_or(name, |spec| spec.name)
+}
+
+#[derive(Debug)]
+struct NamespaceSpec {
+    prefix: &'static str,
+    handler: SharedCommandHandler,
+    busy: BusyCommandBehavior,
+}
+
+const NAMESPACES: &[NamespaceSpec] = &[NamespaceSpec {
+    prefix: "/mcp:",
+    handler: common::system::mcp_prompt,
+    busy: BusyCommandBehavior::Block,
+}];
+
+pub(in crate::commands) fn namespace_handler(input: &str) -> Option<SharedCommandHandler> {
+    NAMESPACES
+        .iter()
+        .find(|namespace| input.trim_start().starts_with(namespace.prefix))
+        .map(|namespace| namespace.handler)
+}
+
+pub(in crate::commands) fn namespace_busy(input: &str) -> Option<BusyCommandBehavior> {
+    NAMESPACES
+        .iter()
+        .find(|namespace| input.trim_start().starts_with(namespace.prefix))
+        .map(|namespace| namespace.busy)
+}
+
+/// Submit routes run before idle/busy routing and never require the agent lock.
+#[derive(Debug)]
+struct SubmitRoute {
+    input: SubmitInput,
+    handler: submit_commands::SubmitHandler,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SubmitInput {
+    /// Only the trimmed command and its exact legacy spellings.
+    Exact,
+    /// All argument forms; the handler owns its argument grammar.
+    Token,
+}
+
+impl SubmitRoute {
+    fn accepts(&self, spec: &CommandSpec, input: &str) -> bool {
+        let name = match self.input {
+            SubmitInput::Exact => input.trim(),
+            SubmitInput::Token => input.split_whitespace().next().unwrap_or_default(),
+        };
+        name == spec.name || spec.aliases.contains(&name)
+    }
+}
+
+/// Select the any-state TUI handler using the command's declared input grammar.
+pub(crate) fn submit_handler(input: &str) -> Option<submit_commands::SubmitHandler> {
+    COMMANDS.iter().find_map(|spec| {
+        let route = spec.submit.as_ref()?;
+        route.accepts(spec, input).then_some(route.handler)
+    })
+}
+
+/// A selected idle command, retaining its registered handler and parsed argument.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct IdleCommand<'a> {
+    pub(crate) name: &'static str,
+    pub(crate) argument: &'a str,
+    pub(crate) handler: idle_commands::IdleHandler,
+    work: IdleWork,
+}
+
+impl IdleCommand<'_> {
+    /// Whether this route needs the model-work budget gate before dispatch.
+    pub(crate) const fn dispatches_model_work(self) -> bool {
+        matches!(self.work, IdleWork::Model)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum IdleWork {
+    Local,
+    Model,
+}
+
+#[derive(Debug)]
+struct IdleRoute {
+    grammar: IdleGrammar,
+    handler: idle_commands::IdleHandler,
+    work: IdleWork,
+}
+
+/// Input forms deliberately retain the existing command-specific whitespace rules.
+#[derive(Debug, Clone, Copy)]
+enum IdleGrammar {
+    Exact,
+    ExactSuffix(&'static str),
+    TrimmedArguments,
+    RawWhitespaceArguments,
+    RawSpaceArguments,
+    Token,
+    Prefix,
+}
+
+impl IdleGrammar {
+    fn priority(self) -> u8 {
+        match self {
+            Self::Exact | Self::ExactSuffix(_) => 0,
+            Self::Prefix => 2,
+            _ => 1,
+        }
+    }
+
+    fn argument<'a>(self, spec: &CommandSpec, input: &'a str) -> Option<&'a str> {
+        match self {
+            Self::Exact => (input == spec.name
+                || spec
+                    .aliases
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(input)))
+            .then_some(""),
+            Self::ExactSuffix(suffix) => input
+                .strip_prefix(spec.name)
+                .filter(|rest| *rest == suffix)
+                .map(str::trim),
+            Self::TrimmedArguments => {
+                let rest = input.trim().strip_prefix(spec.name)?;
+                (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+            }
+            Self::RawWhitespaceArguments => {
+                let rest = input.strip_prefix(spec.name)?;
+                (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+            }
+            Self::RawSpaceArguments => {
+                let rest = input.strip_prefix(spec.name)?;
+                (rest.is_empty() || rest.starts_with(' ')).then(|| rest.trim())
+            }
+            Self::Token => {
+                if input.split_whitespace().next()? != spec.name {
+                    return None;
+                }
+                input.trim().strip_prefix(spec.name).map(str::trim)
+            }
+            Self::Prefix => input.strip_prefix(spec.name).map(str::trim),
+        }
+    }
+}
+
+/// Select an idle implementation with exact forms ahead of usage/prefix fallbacks.
+pub(crate) fn idle_command(input: &str) -> Option<IdleCommand<'_>> {
+    let mut selected = None;
+    let mut priority = u8::MAX;
+    for spec in COMMANDS {
+        let Some(implementation) = spec.resolved() else {
+            continue;
+        };
+        for route in implementation.idle {
+            if let Some(argument) = route.grammar.argument(spec, input)
+                && route.grammar.priority() < priority
+            {
+                priority = route.grammar.priority();
+                selected = Some(IdleCommand {
+                    name: spec.name,
+                    argument,
+                    handler: route.handler,
+                    work: route.work,
+                });
+            }
+        }
+    }
+    selected
+}
+
+/// Select the cached/lock-free executor using the same aliases as shared dispatch.
+pub(crate) fn busy_read_handler(input: &str) -> Option<busy_commands::BusyHandler> {
+    dispatch_spec(input.split_whitespace().next()?)?
+        .resolved()?
+        .busy_read
+}
+
+/// Select the immediate executor and its declared autonomy capability.
+pub(crate) fn busy_immediate_handler(input: &str) -> Option<busy_commands::ImmediateHandler> {
+    dispatch_spec(input.split_whitespace().next()?)?
+        .resolved()?
+        .busy_immediate
+}
+
+/// Parse persistence input from the command's registered pure argument parser.
+pub(crate) fn persistence_command(
+    input: &str,
+) -> Option<persistence_input::PersistenceCommand<'_>> {
+    let trimmed = input.trim();
+    let (name, argument) = trimmed
+        .split_once(char::is_whitespace)
+        .map_or((trimmed, ""), |(name, rest)| (name, rest.trim()));
+    let parser = COMMANDS
+        .iter()
+        .find(|spec| spec.name == name)?
+        .resolved()?
+        .persistence?;
+    Some(parser(argument))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declared_names_and_legacy_aliases_are_unambiguous_and_have_handlers() {
+        let mut names = std::collections::BTreeMap::new();
+        for spec in COMMANDS {
+            for name in std::iter::once(&spec.name).chain(spec.aliases) {
+                assert!(
+                    names.insert(name.to_ascii_lowercase(), spec.name).is_none(),
+                    "duplicate command spelling: {name}"
+                );
+                assert!(
+                    metadata_spec(name).is_some(),
+                    "undiscoverable spelling: {name}"
+                );
+                assert!(
+                    dispatch_spec(name).unwrap().shared_handler().is_some(),
+                    "missing handler: {name}"
+                );
+            }
+            assert!(
+                spec.implementation().is_some(),
+                "unresolved or cyclic alias: {}",
+                spec.name
+            );
+        }
+    }
+    #[test]
+    fn submit_routes_preserve_any_state_argument_and_case_boundaries() {
+        for input in [
+            "/goal",
+            "/goal pause",
+            " /goal status",
+            "/copy nonsense",
+            "/questions",
+            " /questions ",
+            "/subtasks",
+            "/tasks",
+            "/providers add custom",
+        ] {
+            assert!(
+                submit_handler(input).is_some(),
+                "missing submit route: {input}"
+            );
+        }
+        for input in [
+            "/questions extra",
+            "/tasks extra",
+            "/agents new",
+            "/skills extra",
+            "/SUBTASKS",
+            "/GOAL",
+            "/goalposts",
+            "/providers-new",
+            "hello world",
+        ] {
+            assert!(
+                submit_handler(input).is_none(),
+                "unexpected submit route: {input}"
+            );
+        }
+        for spec in COMMANDS.iter().filter(|spec| spec.submit.is_some()) {
+            let matching_routes = COMMANDS
+                .iter()
+                .filter(|candidate| {
+                    candidate
+                        .submit
+                        .as_ref()
+                        .is_some_and(|route| route.accepts(candidate, spec.name))
+                })
+                .count();
+            assert_eq!(
+                matching_routes, 1,
+                "ambiguous submit handler: {}",
+                spec.name
+            );
+        }
+    }
+    #[test]
+    fn idle_grammar_preserves_whitespace_aliases_and_usage_fallbacks() {
+        for (input, name, argument, model_work) in [
+            ("/MODELS", "/model", "", false),
+            ("/retry\tf", "/retry", "f", true),
+            ("/retry\u{2003}f", "/retry", "f", true),
+            (" /theme\tdark ", "/theme", "dark", false),
+            (" /sandbox\tstatus ", "/sandbox", "status", false),
+            ("/wizard local", "/wizard", "local", false),
+            ("/providers add local", "/providers", "add local", false),
+            ("/agents new", "/agents", "new", false),
+            ("/init", "/init", "", true),
+            ("/initfoo", "/init", "foo", false),
+            ("/init help", "/init", "help", false),
+            (" /sessions\tall ", "/sessions", "all", false),
+        ] {
+            let selected =
+                idle_command(input).unwrap_or_else(|| panic!("missing idle route for {input}"));
+            assert_eq!(
+                (
+                    selected.name,
+                    selected.argument,
+                    selected.dispatches_model_work()
+                ),
+                (name, argument, model_work),
+                "{input}"
+            );
+        }
+        for input in [
+            "/model ",
+            " /models",
+            "/MODEL",
+            "/models next",
+            "/wizard\tlocal",
+            "/providers\tlist",
+            "/agents new ",
+            " /initfoo",
+            "/retryfoo",
+            "/themepark",
+        ] {
+            assert!(
+                idle_command(input).is_none(),
+                "unexpected idle route for {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_declared_idle_route_has_one_selected_handler() {
+        for spec in COMMANDS {
+            let implementation = spec.resolved().unwrap();
+            for route in implementation.idle {
+                let input = match route.grammar {
+                    IdleGrammar::Exact => spec.name.to_string(),
+                    IdleGrammar::ExactSuffix(suffix) => format!("{}{suffix}", spec.name),
+                    IdleGrammar::Prefix => format!("{}typo", spec.name),
+                    _ => format!("{} argument", spec.name),
+                };
+                let selected = idle_command(&input).unwrap();
+                assert_eq!(selected.name, spec.name, "idle route shadowed: {input}");
+                let matches = COMMANDS
+                    .iter()
+                    .flat_map(|candidate| {
+                        candidate
+                            .resolved()
+                            .unwrap()
+                            .idle
+                            .iter()
+                            .map(move |route| (candidate, route))
+                    })
+                    .filter(|(candidate, other)| {
+                        other.grammar.priority() == route.grammar.priority()
+                            && other.grammar.argument(candidate, &input).is_some()
+                    })
+                    .count();
+                assert_eq!(matches, 1, "ambiguous idle route: {input}");
+            }
+            if implementation.persistence.is_some() {
+                assert!(
+                    idle_command(spec.name).is_some(),
+                    "missing persistence idle handler: {}",
+                    spec.name
+                );
+                assert!(
+                    busy_immediate_handler(spec.name).is_some(),
+                    "missing persistence busy handler: {}",
+                    spec.name
+                );
+                assert!(
+                    persistence_command(spec.name).is_some(),
+                    "missing persistence parser: {}",
+                    spec.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn supported_busy_inputs_have_a_handler_for_their_declared_capability() {
+        let inputs = COMMANDS.iter().map(|spec| spec.name.to_string()).chain(
+            [
+                "/goal status",
+                "/goal finish the task",
+                "/sandbox status",
+                "/sandbox off",
+                "/self-review status",
+                "/self-review off",
+                "/pure on",
+                "/smol on",
+                "/serenity off",
+                "/memory 1",
+                "/memory forget 1",
+                "/remember verified fact",
+                "/providers list",
+                "/permissions list",
+                "/theme dark",
+                "/sessions all",
+                "/models",
+                "/MODELS",
+                "/subtasks",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        );
+        for input in inputs {
+            match super::super::busy_behavior_for(&input) {
+                BusyCommandBehavior::ReadOnlyNow => assert!(
+                    busy_read_handler(&input).is_some() || submit_handler(&input).is_some(),
+                    "missing cached/any-state handler: {input}"
+                ),
+                BusyCommandBehavior::RunNow => assert!(
+                    busy_immediate_handler(&input).is_some() || submit_handler(&input).is_some(),
+                    "missing immediate/any-state handler: {input}"
+                ),
+                BusyCommandBehavior::DeferUntilIdle | BusyCommandBehavior::Block => {}
+            }
+        }
+    }
+}

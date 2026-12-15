@@ -34,12 +34,16 @@ fn provider_manager_row(index: usize) -> crate::tui::provider_manager::ProviderM
     }
 }
 
-fn render_provider_manager_lines(app: &AppState, area: Rect, cursor: usize) -> String {
+fn render_provider_manager_lines(
+    offset: &std::cell::Cell<usize>,
+    area: Rect,
+    cursor: usize,
+) -> String {
     let rows: Vec<_> = (0..12).map(provider_manager_row).collect();
     let backend = TestBackend::new(area.width, area.height);
     let mut terminal = Terminal::new(backend).expect("test backend should initialize");
     terminal
-        .draw(|frame| render_provider_manager(frame, area, app, &rows, "", false, cursor))
+        .draw(|frame| render_provider_manager(frame, area, offset, &rows, "", false, cursor))
         .expect("provider manager should render");
     buffer_text(terminal.backend().buffer())
 }
@@ -49,15 +53,15 @@ fn provider_manager_scrolls_only_at_window_edges() {
     // A body that shows fewer rows than the list; the cursor should travel
     // inside the window without shifting it (model-picker semantics), and the
     // window advances only when the cursor crosses the bottom edge.
-    let app = AppState::new("codex", "m".to_string(), ".".to_string(), None);
+    let offset = std::cell::Cell::new(0);
     let area = Rect::new(0, 0, 80, 10);
 
-    let top = render_provider_manager_lines(&app, area, 0);
+    let top = render_provider_manager_lines(&offset, area, 0);
     assert!(top.contains("> Provider 00"));
 
     // Move the cursor within the first window: the top row must stay visible
     // (the old behavior pinned the cursor to the bottom and scrolled here).
-    let mid = render_provider_manager_lines(&app, area, 1);
+    let mid = render_provider_manager_lines(&offset, area, 1);
     assert!(
         mid.contains("Provider 00"),
         "window must not shift while the cursor moves inside it"
@@ -68,7 +72,7 @@ fn provider_manager_scrolls_only_at_window_edges() {
     // row scrolls out.
     let mut past_edge = String::new();
     for cursor in 0..=8 {
-        past_edge = render_provider_manager_lines(&app, area, cursor);
+        past_edge = render_provider_manager_lines(&offset, area, cursor);
     }
     assert!(past_edge.contains("> Provider 08"));
     assert!(
@@ -77,14 +81,14 @@ fn provider_manager_scrolls_only_at_window_edges() {
     );
 
     // Walking back up: the window stays until the cursor crosses the top edge.
-    let back_inside = render_provider_manager_lines(&app, area, 7);
+    let back_inside = render_provider_manager_lines(&offset, area, 7);
     assert!(
         back_inside.contains("Provider 08"),
         "window must not shift while moving up inside it"
     );
     let mut back_top = String::new();
     for cursor in (0..=7).rev() {
-        back_top = render_provider_manager_lines(&app, area, cursor);
+        back_top = render_provider_manager_lines(&offset, area, cursor);
     }
     assert!(back_top.contains("> Provider 00"));
 }

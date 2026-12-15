@@ -644,6 +644,17 @@ impl Storage {
 /// raw `pool` field stays encapsulated and `sqlx` stays out of test bodies.
 #[cfg(test)]
 impl Storage {
+    /// Inspect UI acknowledgement without changing or expiring the delivery lease.
+    pub(crate) async fn ui_peer_delivery_acknowledged(
+        &self,
+        recipient: SessionId,
+        message_id: i64,
+    ) -> Result<bool> {
+        sqlx::query_scalar("SELECT delivered_ui_at_ms IS NOT NULL FROM agent_messages WHERE id = ? AND to_session_id = ?")
+            .bind(message_id).bind(recipient.as_i64()).fetch_one(&self.pool).await
+            .context("Failed to inspect UI peer delivery acknowledgement")
+    }
+
     pub(crate) async fn count_transcript_blocks(&self, session_id: SessionId) -> Result<i64> {
         sqlx::query_scalar("SELECT COUNT(*) FROM transcript_blocks WHERE session_id = ?")
             .bind(session_id.as_i64())

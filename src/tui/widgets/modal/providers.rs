@@ -6,7 +6,7 @@ use crate::tui::provider_manager::{ProviderDetail, ProviderManagerRow, ProviderO
 pub(super) fn render_provider_manager(
     f: &mut Frame,
     area: Rect,
-    app: &AppState,
+    offset: &std::cell::Cell<usize>,
     rows: &[ProviderManagerRow],
     filter: &str,
     searching: bool,
@@ -67,13 +67,8 @@ pub(super) fn render_provider_manager(
             .iter()
             .map(|line| row_line_height(line, body_area.width, 0))
             .collect::<Vec<_>>();
-        let window = sticky_rows(
-            &heights,
-            cursor,
-            app.provider_manager_offset.get(),
-            body_area.height as usize,
-        );
-        app.provider_manager_offset.set(window.start);
+        let window = sticky_rows(&heights, cursor, offset.get(), body_area.height as usize);
+        offset.set(window.start);
         lines[window].to_vec()
     });
 }
@@ -199,47 +194,17 @@ fn provider_detail_lines(detail: &ProviderDetail) -> Vec<Line<'static>> {
         theme::label(palette.text),
     )));
     lines.push(provider_detail_field("id", &detail.connection_id));
-    if !detail.base_url.is_empty() {
-        lines.push(provider_detail_field("base URL", &detail.base_url));
-    }
-    if !detail.endpoint_path.is_empty() {
-        lines.push(provider_detail_field("endpoint", &detail.endpoint_path));
-    }
-    if !detail.transport.is_empty() {
-        lines.push(provider_detail_field("transport", &detail.transport));
-    }
-    if !detail.default_model.is_empty() {
-        lines.push(provider_detail_field(
-            "default model",
-            &detail.default_model,
-        ));
-    }
-
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "Environment",
-        theme::label(palette.text),
-    )));
-    if detail.env_vars.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "(no environment variables)",
-            theme::dim(),
-        )));
-    } else {
-        for env in &detail.env_vars {
-            let (state, color) = if env.is_set {
-                ("set", palette.success)
-            } else {
-                ("not set", palette.dim)
-            };
-            lines.push(Line::from(vec![
-                Span::styled(env.name.clone(), theme::body(palette.text)),
-                Span::styled(format!("  ({})  ", env.role), theme::dim()),
-                Span::styled(state.to_string(), theme::body(color)),
-            ]));
+    for (label, value) in [
+        ("base URL", &detail.base_url),
+        ("endpoint", &detail.endpoint_path),
+        ("transport", &detail.transport),
+        ("default model", &detail.default_model),
+    ] {
+        if !value.is_empty() {
+            lines.push(provider_detail_field(label, value));
         }
     }
-
+    append_provider_environment(&mut lines, detail);
     if let Some(note) = provider_detail_origin_note(detail) {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(note, theme::dim())));
@@ -265,6 +230,33 @@ fn provider_detail_lines(detail: &ProviderDetail) -> Vec<Line<'static>> {
     }
 
     lines
+}
+fn append_provider_environment(lines: &mut Vec<Line<'static>>, detail: &ProviderDetail) {
+    let palette = theme::palette();
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Environment",
+        theme::label(palette.text),
+    )));
+    if detail.env_vars.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "(no environment variables)",
+            theme::dim(),
+        )));
+    } else {
+        for env in &detail.env_vars {
+            let (state, color) = if env.is_set {
+                ("set", palette.success)
+            } else {
+                ("not set", palette.dim)
+            };
+            lines.push(Line::from(vec![
+                Span::styled(env.name.clone(), theme::body(palette.text)),
+                Span::styled(format!("  ({})  ", env.role), theme::dim()),
+                Span::styled(state.to_string(), theme::body(color)),
+            ]));
+        }
+    }
 }
 
 pub(super) fn render_provider_remove_confirm(

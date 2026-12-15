@@ -226,8 +226,8 @@ fn header_session_label(app: &AppState) -> Option<String> {
 
 fn append_header_workspace_spans(spans: &mut Vec<Span<'static>>, app: &AppState, width: usize) {
     let mut remaining_width = width.saturating_sub(spans_width(spans));
-    let cwd = header_cwd_label(&app.cwd);
-    let branch = header_branch_label(app.branch.as_deref());
+    let cwd = header_cwd_label(&app.workspace.cwd);
+    let branch = header_branch_label(app.workspace.branch.as_deref());
     let elapsed = app.session_goal.as_ref().map_or_else(
         || app.elapsed_label(),
         |goal| {
@@ -529,7 +529,7 @@ pub(crate) fn header_status_pill(app: &AppState) -> Vec<Span<'static>> {
             theme::pill(theme::palette().success),
         ));
     }
-    if app.mcp_loading > 0 {
+    if app.resources.mcp_loading > 0 {
         spans.push(mcp_loading_span(app));
     }
     if !app.modes.approval_level.is_ask() {
@@ -619,7 +619,7 @@ pub(crate) fn mcp_loading_span(app: &AppState) -> Span<'static> {
         format!(
             " · {} loading MCP ({})",
             theme::spinner_frame(app.animation_tick()),
-            app.mcp_loading
+            app.resources.mcp_loading
         ),
         theme::body(theme::palette().progress),
     )
@@ -627,6 +627,8 @@ pub(crate) fn mcp_loading_span(app: &AppState) -> Span<'static> {
 
 #[cfg(test)]
 mod tests {
+    use crate::tui::event::{CoreAction, InputAction, ModalAction};
+
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -1006,7 +1008,9 @@ mod tests {
             Some("main".to_string()),
         );
         app.set_session_identity(crate::storage::SessionId::from_raw(42), "", "");
-        app.reduce(AppAction::SetView(crate::tui::event::View::Plan));
+        app.reduce(AppAction::Core(CoreAction::SetView(
+            crate::tui::event::View::Plan,
+        )));
 
         let line = header_line(&app, true, 100);
         let text = line
@@ -1044,7 +1048,9 @@ mod tests {
             "workspace".to_string(),
             None,
         );
-        app.reduce(AppAction::SetView(crate::tui::event::View::Plan));
+        app.reduce(AppAction::Core(CoreAction::SetView(
+            crate::tui::event::View::Plan,
+        )));
 
         terminal
             .draw(|frame| draw(frame, &app))
@@ -1115,8 +1121,8 @@ mod tests {
             None,
         );
 
-        app.reduce(AppAction::InputChar('h'));
-        app.reduce(AppAction::InputChar('i'));
+        app.reduce(AppAction::Input(InputAction::InputChar('h')));
+        app.reduce(AppAction::Input(InputAction::InputChar('i')));
 
         terminal
             .draw(|frame| draw(frame, &app))
@@ -1152,7 +1158,7 @@ mod tests {
         );
         let content_width = crate::tui::widgets::input::body_content_width(regions.input) as usize;
         for _ in 0..content_width {
-            app.reduce(AppAction::InputChar('a'));
+            app.reduce(AppAction::Input(InputAction::InputChar('a')));
         }
 
         terminal
@@ -1188,9 +1194,15 @@ mod tests {
             "workspace".to_string(),
             None,
         );
-        app.reduce(AppAction::SubmitInput("hello".to_string()));
-        app.reduce(AppAction::Agent(UiEvent::Thinking("planning".to_string())));
-        app.reduce(AppAction::Agent(UiEvent::AssistantDelta("hi".to_string())));
+        app.reduce(AppAction::Input(InputAction::SubmitInput(
+            "hello".to_string(),
+        )));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+            "planning".to_string(),
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
+            "hi".to_string(),
+        ))));
 
         terminal
             .draw(|frame| draw(frame, &app))
@@ -1208,7 +1220,7 @@ mod tests {
             None,
         );
         app.focus = crate::tui::event::Focus::Input;
-        app.reduce(AppAction::InputChar('/'));
+        app.reduce(AppAction::Input(InputAction::InputChar('/')));
         terminal
             .draw(|frame| draw(frame, &app))
             .expect("composer with completion popover should render");
@@ -1324,8 +1336,8 @@ mod tests {
             session_input_cache: Some(crate::provider::InputCacheUsage::new(3_000, 500, 12_500)),
             ..Default::default()
         };
-        app.reduce(AppAction::OpenModal(crate::tui::event::ModalKind::Detail(
-            crate::tui::event::DetailModal::Context(Box::new(report)),
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(
+            crate::tui::event::ModalKind::Detail(crate::tui::event::DetailModal::context(report)),
         )));
         terminal
             .draw(|frame| draw(frame, &app))
@@ -1375,8 +1387,8 @@ mod tests {
             session_completion_tokens: 20,
             ..Default::default()
         };
-        app.reduce(AppAction::OpenModal(crate::tui::event::ModalKind::Detail(
-            crate::tui::event::DetailModal::Context(Box::new(report)),
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(
+            crate::tui::event::ModalKind::Detail(crate::tui::event::DetailModal::context(report)),
         )));
         terminal
             .draw(|frame| draw(frame, &app))
@@ -1512,7 +1524,9 @@ mod tests {
             None,
         );
         populate_sample(&mut app);
-        app.reduce(AppAction::SetView(crate::tui::event::View::Plan));
+        app.reduce(AppAction::Core(CoreAction::SetView(
+            crate::tui::event::View::Plan,
+        )));
         terminal
             .draw(|frame| draw(frame, &app))
             .expect("plan view should render");
@@ -1698,8 +1712,8 @@ mod tests {
     #[test]
     fn active_model_authorization_warning_is_visible_on_short_terminals() {
         let mut app = AppState::new("opencode", "a-long-model-name".into(), ".".into(), None);
-        app.provider_choices = crate::tui::test_utils::provider_options();
-        app.provider_choices[0].authorized = true;
+        app.choices.provider_choices = crate::tui::test_utils::provider_options();
+        app.choices.provider_choices[0].authorized = true;
 
         for height in [8, 12] {
             let mut terminal = Terminal::new(TestBackend::new(50, height)).unwrap();
@@ -1802,12 +1816,14 @@ mod tests {
         let mut terminal = Terminal::new(backend).expect("test backend should initialize");
         let mut app = AppState::new("codex", "gpt-5.5".to_string(), "bonsai".to_string(), None);
         app.task_state = crate::tui::event::TaskState::Running;
-        app.reduce(AppAction::SteerInput {
-            id: 1,
-            text: "follow-up instruction".to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: crate::agent::AgentMode::Coding,
-        });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 1,
+                text: "follow-up instruction".to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: crate::agent::AgentMode::Coding,
+            },
+        )));
 
         terminal.draw(|frame| draw(frame, &app)).unwrap();
         let buffer = terminal.backend().buffer().clone();
@@ -1976,7 +1992,9 @@ mod tests {
         );
 
         // Plan view: yellow chat and canvas frames.
-        app.reduce(AppAction::SetView(crate::tui::event::View::Plan));
+        app.reduce(AppAction::Core(CoreAction::SetView(
+            crate::tui::event::View::Plan,
+        )));
         let regions = crate::tui::layout::split(area, crate::agent::PersonaView::Canvas);
         let plan = regions.plan.expect("plan view should have a canvas");
         terminal.draw(|frame| draw(frame, &app)).unwrap();
@@ -2005,9 +2023,9 @@ mod tests {
             None,
         );
         app.focus = crate::tui::event::Focus::Input;
-        app.reduce(AppAction::InputChar('/'));
-        app.reduce(AppAction::InputChar('h'));
-        app.reduce(AppAction::InputChar('e'));
+        app.reduce(AppAction::Input(InputAction::InputChar('/')));
+        app.reduce(AppAction::Input(InputAction::InputChar('h')));
+        app.reduce(AppAction::Input(InputAction::InputChar('e')));
         terminal
             .draw(|frame| draw(frame, &app))
             .expect("completion popover should render");

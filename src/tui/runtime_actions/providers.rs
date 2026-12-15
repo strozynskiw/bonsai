@@ -1,6 +1,10 @@
 //! Provider-manager runtime actions.
 
+use crate::tui::event::{CoreAction, EffectAction, ModalAction, PickerAction};
+
 use super::*;
+
+mod mutation;
 
 // ── /providers manager ──────────────────────────────────────────────────────
 
@@ -23,7 +27,7 @@ impl ProviderMutation {
 }
 
 /// Open the `/providers` manager modal with freshly built rows.
-pub(super) async fn open_provider_manager(app: &mut AppState, deps: &RuntimeActionDeps<'_>) {
+pub(super) async fn open_provider_manager(app: &mut AppState, deps: &RuntimeActionDeps) {
     let rows = {
         let session = deps.session_store.lock().await;
         crate::tui::provider_manager::provider_manager_rows(
@@ -32,13 +36,14 @@ pub(super) async fn open_provider_manager(app: &mut AppState, deps: &RuntimeActi
             &deps.model_catalog,
         )
     };
-    app.reduce(AppAction::OpenModal(ModalKind::Manager(
-        crate::tui::event::ManagerModal::ProviderManager {
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(
+        ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
+            offset: Default::default(),
             rows,
             filter: String::new(),
             searching: false,
             cursor: 0,
-        },
+        }),
     )));
 }
 
@@ -61,7 +66,7 @@ fn selected_provider_row(
         .cloned()
 }
 
-pub(super) fn open_provider_manager_edit(app: &mut AppState, deps: &RuntimeActionDeps<'_>) {
+pub(super) fn open_provider_manager_edit(app: &mut AppState, deps: &RuntimeActionDeps) {
     use crate::tui::provider_manager::ProviderOrigin;
     let Some(row) = selected_provider_row(app) else {
         return;
@@ -82,11 +87,11 @@ pub(super) fn open_provider_manager_edit(app: &mut AppState, deps: &RuntimeActio
         deps.storage.home_dir(),
         app.credential_persistence,
     ) {
-        Ok(state) => app.reduce(AppAction::OpenModal(ModalKind::Wizard(
+        Ok(state) => app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Wizard(
             crate::tui::event::WizardModal::LocalModelWizard {
                 state: Box::new(state),
             },
-        ))),
+        )))),
         Err(message) => push_command_message(app, CommandOutputKind::Error, &message),
     }
 }
@@ -94,7 +99,7 @@ pub(super) fn open_provider_manager_edit(app: &mut AppState, deps: &RuntimeActio
 /// Open the read-only detail view for the selected provider, resolving its
 /// metadata (env vars, endpoint, transport) and available models. The manager's
 /// list and cursor ride along so Esc restores it losslessly.
-pub(super) fn open_provider_detail(app: &mut AppState, deps: &RuntimeActionDeps<'_>) {
+pub(super) fn open_provider_detail(app: &mut AppState, deps: &RuntimeActionDeps) {
     let (row, cursor, return_rows, return_filter) = {
         let Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
             rows,
@@ -140,15 +145,15 @@ pub(super) fn open_provider_detail(app: &mut AppState, deps: &RuntimeActionDeps<
         cursor,
         return_filter,
     );
-    app.reduce(AppAction::OpenModal(ModalKind::Manager(
-        crate::tui::event::ManagerModal::ProviderDetail {
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(
+        ModalKind::Manager(crate::tui::event::ManagerModal::ProviderDetail {
             detail: Box::new(detail),
-        },
+        }),
     )));
     app.modal_ui.modal_scroll = 0;
 }
 
-pub(super) fn provider_manager_remove_selected(app: &mut AppState, deps: RuntimeActionDeps<'_>) {
+pub(super) fn provider_manager_remove_selected(app: &mut AppState, deps: Arc<RuntimeActionDeps>) {
     use crate::tui::provider_manager::ProviderOrigin;
     let Some(row) = selected_provider_row(app) else {
         return;
@@ -161,12 +166,12 @@ pub(super) fn provider_manager_remove_selected(app: &mut AppState, deps: Runtime
     };
     match row.origin {
         ProviderOrigin::Custom => {
-            app.reduce(AppAction::OpenModal(ModalKind::Confirm(
-                crate::tui::event::ConfirmModal::ProviderRemove {
+            app.reduce(AppAction::Modal(ModalAction::OpenModal(
+                ModalKind::Confirm(crate::tui::event::ConfirmModal::ProviderRemove {
                     connection_id: row.connection_id,
                     display_name: row.display_name,
                     disable_builtin: false,
-                },
+                }),
             )));
         }
         ProviderOrigin::Project => push_command_message(
@@ -175,12 +180,12 @@ pub(super) fn provider_manager_remove_selected(app: &mut AppState, deps: Runtime
             "Project providers are managed by trusted `.bonsai/providers` and `.bonsai/models` files.",
         ),
         ProviderOrigin::BuiltIn if row.enabled => {
-            app.reduce(AppAction::OpenModal(ModalKind::Confirm(
-                crate::tui::event::ConfirmModal::ProviderRemove {
+            app.reduce(AppAction::Modal(ModalAction::OpenModal(
+                ModalKind::Confirm(crate::tui::event::ConfirmModal::ProviderRemove {
                     connection_id: row.connection_id,
                     display_name: row.display_name,
                     disable_builtin: true,
-                },
+                }),
             )));
         }
         // Re-enabling a disabled built-in needs no confirmation.
@@ -190,7 +195,7 @@ pub(super) fn provider_manager_remove_selected(app: &mut AppState, deps: Runtime
     }
 }
 
-pub(super) fn submit_provider_remove_confirm(app: &mut AppState, deps: RuntimeActionDeps<'_>) {
+pub(super) fn submit_provider_remove_confirm(app: &mut AppState, deps: Arc<RuntimeActionDeps>) {
     let Some(ModalKind::Confirm(crate::tui::event::ConfirmModal::ProviderRemove {
         connection_id,
         disable_builtin,
@@ -214,7 +219,7 @@ pub(super) fn submit_provider_remove_confirm(app: &mut AppState, deps: RuntimeAc
 pub(in crate::tui) async fn handle_providers_command(
     args: &str,
     app: &mut AppState,
-    deps: RuntimeActionDeps<'_>,
+    deps: Arc<RuntimeActionDeps>,
 ) {
     let mut parts = args.split_whitespace();
     let subcommand = parts.next().unwrap_or("");
@@ -242,11 +247,11 @@ pub(in crate::tui) async fn handle_providers_command(
             {
                 state.apply_discovered_endpoint(found, &taken_ids);
             }
-            app.reduce(AppAction::OpenModal(ModalKind::Wizard(
+            app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Wizard(
                 crate::tui::event::WizardModal::LocalModelWizard {
                     state: Box::new(state),
                 },
-            )));
+            ))));
         }
         ("edit", id) if !id.is_empty() => {
             match crate::tui::local_model_wizard::wizard_state_for_provider_id(
@@ -256,11 +261,11 @@ pub(in crate::tui) async fn handle_providers_command(
                 app.credential_persistence,
             ) {
                 Ok(state) => {
-                    app.reduce(AppAction::OpenModal(ModalKind::Wizard(
+                    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Wizard(
                         crate::tui::event::WizardModal::LocalModelWizard {
                             state: Box::new(state),
                         },
-                    )));
+                    ))));
                 }
                 Err(message) => push_command_message(app, CommandOutputKind::Error, &message),
             }
@@ -284,7 +289,7 @@ pub(super) fn open_provider_mutation_for_args(
     subcommand: &str,
     id: &str,
     app: &mut AppState,
-    deps: RuntimeActionDeps<'_>,
+    deps: Arc<RuntimeActionDeps>,
 ) {
     let Ok(connection_id) = id.parse::<crate::model_catalog::ConnectionId>() else {
         push_command_message(
@@ -316,12 +321,12 @@ pub(super) fn open_provider_mutation_for_args(
             ),
         ),
         "remove" if is_custom => {
-            app.reduce(AppAction::OpenModal(ModalKind::Confirm(
-                crate::tui::event::ConfirmModal::ProviderRemove {
+            app.reduce(AppAction::Modal(ModalAction::OpenModal(
+                ModalKind::Confirm(crate::tui::event::ConfirmModal::ProviderRemove {
                     connection_id: id.to_string(),
                     display_name,
                     disable_builtin: false,
-                },
+                }),
             )));
         }
         "remove" => push_command_message(
@@ -330,12 +335,12 @@ pub(super) fn open_provider_mutation_for_args(
             &format!("`{id}` is not a custom provider; built-ins can only be disabled."),
         ),
         "disable" if !is_custom => {
-            app.reduce(AppAction::OpenModal(ModalKind::Confirm(
-                crate::tui::event::ConfirmModal::ProviderRemove {
+            app.reduce(AppAction::Modal(ModalAction::OpenModal(
+                ModalKind::Confirm(crate::tui::event::ConfirmModal::ProviderRemove {
                     connection_id: id.to_string(),
                     display_name,
                     disable_builtin: true,
-                },
+                }),
             )));
         }
         "disable" => push_command_message(
@@ -365,7 +370,7 @@ fn builtin_provider_connection(
 /// manager modal reopens with fresh rows via the outcome's `open_modal`.
 fn start_provider_mutation(
     app: &mut AppState,
-    deps: RuntimeActionDeps<'_>,
+    deps: Arc<RuntimeActionDeps>,
     mutation: ProviderMutation,
 ) {
     if app.task_state.is_busy() {
@@ -376,160 +381,59 @@ fn start_provider_mutation(
         );
         return;
     }
-    let home_dir = deps.storage.home_dir().to_path_buf();
-    let trusted_project_root = deps
-        .model_catalog
-        .trusted_project_root()
-        .map(Path::to_path_buf);
-    let session_store = deps.session_store;
-    let agent = deps.agent;
-    let sender = deps.runtime_sender;
-
-    app.reduce(AppAction::CloseModal);
-    app.reduce(AppAction::SetTaskState(TaskState::Command));
+    let request = mutation::ProviderMutationJob::new(&deps, mutation);
+    app.reduce(AppAction::Modal(ModalAction::CloseModal));
+    app.reduce(AppAction::Core(CoreAction::SetTaskState(
+        TaskState::Command,
+    )));
     let generation = app.command_generation();
     spawn_panicked(async move {
-        let result = async {
-            let status = match &mutation {
-                ProviderMutation::Remove(id) => {
-                    {
-                        let mut session = session_store.lock().await;
-                        session.clear_provider_credential(id.as_str()).await?;
-                        // Make unauthorized state durable before catalog files
-                        // disappear. A later catalog error is retryable and
-                        // cannot resurrect a stored credential on restart.
-                        session.save_allowing_auth_clear_async().await?;
-                    }
-                    crate::model_catalog::remove_local_catalog_entry(&home_dir, id)?;
-                    format!("Removed provider `{id}`.")
-                }
-                ProviderMutation::Disable(id) => {
-                    crate::model_catalog::set_builtin_connection_enabled(&home_dir, id, false)?;
-                    format!("Disabled provider `{id}`.")
-                }
-                ProviderMutation::Enable(id) => {
-                    crate::model_catalog::set_builtin_connection_enabled(&home_dir, id, true)?;
-                    format!("Enabled provider `{id}`.")
-                }
-            };
-            let model_catalog = Arc::new(crate::model_catalog::load_catalog_from_home_and_project(
-                &home_dir,
-                trusted_project_root.as_deref(),
-            )?);
-            let registry = Arc::new(ProviderRegistry::from_catalog(&model_catalog));
-            let mut messages = vec![CommandOutputEvent {
-                kind: CommandOutputKind::Status,
-                text: status,
-            }];
-            let (provider_selection, context_report, rows) = {
-                // Canonical lock order: session_store before agent (see `task.rs`).
-                let mut session = session_store.lock().await;
-                let previous_id = session.current_kind_id().to_string();
-                if let ProviderMutation::Remove(id) = &mutation {
-                    // Credential cleanup committed before the catalog change;
-                    // now drop the provider row and derived availability.
-                    let _ = model_catalog.clear_live_availability(id);
-                    session.providers.remove(id.as_str());
-                }
-                // The active provider may have been removed or disabled; fall
-                // back to the first authorized provider, then the registry
-                // head. `previous_id` is captured before the mutation because
-                // `current_kind_id()` silently falls back to the default once
-                // the provider's session row is gone.
-                let was_current = previous_id
-                    .eq_ignore_ascii_case(mutation.connection_id().as_str())
-                    && !matches!(mutation, ProviderMutation::Enable(_));
-                if was_current || registry.lookup(session.current_kind_id()).is_none() {
-                    let fallback = registry
-                        .all()
-                        .iter()
-                        .find(|factory| {
-                            session
-                                .providers
-                                .get(factory.metadata().id.as_ref())
-                                .is_some_and(|provider| factory.is_authorized(provider))
-                        })
-                        .map(|factory| factory.metadata().id.to_string())
-                        .or_else(|| registry.ids().first().map(|id| (*id).to_string()));
-                    if let Some(fallback) = fallback {
-                        session.ensure_provider(&fallback);
-                        session.set_current_kind_id(&fallback);
-                        messages.push(CommandOutputEvent {
-                            kind: CommandOutputKind::Status,
-                            text: format!("Active provider changed; switched to `{fallback}`."),
-                        });
-                    }
-                }
-                // Removal drops stored credentials, so the save must be allowed
-                // to clear auth (mirrors `unauthorize_provider`).
-                session.save_allowing_auth_clear_async().await?;
-                let selection = ProviderRunSelection {
-                    provider: session.provider_label().to_string(),
-                    model: session.current_session().model.clone(),
-                    reasoning: session.current_session().reasoning,
-                };
-                let mut agent_guard = agent.lock().await;
-                crate::commands::rebuild_agent_provider(
-                    &mut agent_guard,
-                    &registry,
-                    &session,
-                    Some(&model_catalog),
-                );
-                let context_report = agent_guard.context_report();
-                let rows = crate::tui::provider_manager::provider_manager_rows(
-                    &registry,
-                    &session,
-                    &model_catalog,
-                );
-                (selection, context_report, rows)
-            };
-            Ok::<_, anyhow::Error>((
-                model_catalog,
-                registry,
-                provider_selection,
-                context_report,
-                messages,
-                rows,
-            ))
-        }
-        .await;
-
-        let event = match result {
-            Ok((model_catalog, registry, provider, context_report, messages, rows)) => {
-                RuntimeEvent::CatalogReloaded {
-                    model_catalog,
-                    registry,
-                    outcome: Box::new(CommandOutcomeEvent::Applied {
-                        generation: Some(generation),
-                        clear_transcript: false,
-                        messages,
-                        provider: Some(Box::new(provider)),
-                        context_report: Some(Box::new(context_report)),
-                        quit: false,
-                        open_modal: Some(ModalKind::Manager(
-                            crate::tui::event::ManagerModal::ProviderManager {
-                                rows,
-                                filter: String::new(),
-                                searching: false,
-                                cursor: 0,
-                            },
-                        )),
-                    }),
-                }
-            }
-            Err(err) => RuntimeEvent::CommandFinished(Box::new(CommandOutcomeEvent::Applied {
-                generation: Some(generation),
-                clear_transcript: false,
-                messages: vec![CommandOutputEvent {
-                    kind: CommandOutputKind::Error,
-                    text: format!("Provider change failed: {err:#}"),
-                }],
-                provider: None,
-                context_report: None,
-                quit: false,
-                open_modal: None,
-            })),
+        let event = match request.execute(&deps).await {
+            Ok(applied) => applied.event(generation),
+            Err(error) => failed_action(generation, "Provider change failed", &error),
         };
-        let _ = sender.send(event);
+        let _ = deps.runtime_sender.send(event);
     });
+}
+
+pub(super) async fn dispatch(
+    action: AppAction,
+    context: &mut ActionContext<'_, '_>,
+) -> ControlFlow<(), AppAction> {
+    let app = &mut *context.app;
+    let deps = &context.deps;
+    match action {
+        AppAction::Picker(PickerAction::ProviderManager(
+            crate::tui::event::ProviderManagerAction::Add,
+        )) => {
+            app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Wizard(
+                crate::tui::event::WizardModal::LocalModelWizard {
+                    state: Box::default(),
+                },
+            ))));
+        }
+        AppAction::Picker(PickerAction::ProviderManager(
+            crate::tui::event::ProviderManagerAction::Edit,
+        )) => {
+            open_provider_manager_edit(app, deps.as_ref());
+        }
+        AppAction::Picker(PickerAction::ProviderManager(
+            crate::tui::event::ProviderManagerAction::ShowDetail,
+        )) => {
+            open_provider_detail(app, deps.as_ref());
+        }
+        AppAction::Picker(PickerAction::ProviderManager(
+            crate::tui::event::ProviderManagerAction::Remove,
+        )) => {
+            provider_manager_remove_selected(app, deps.clone());
+        }
+        AppAction::Effect(EffectAction::ProviderRemoveConfirmSubmit) => {
+            submit_provider_remove_confirm(app, deps.clone());
+        }
+        AppAction::Effect(EffectAction::ProviderRemoveConfirmCancel) => {
+            open_provider_manager(app, deps.as_ref()).await;
+        }
+        action => return ControlFlow::Continue(action),
+    }
+    ControlFlow::Break(())
 }

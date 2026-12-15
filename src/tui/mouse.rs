@@ -1,3 +1,7 @@
+use crate::tui::event::{
+    ContextAction, CoreAction, ExecutionGroupAction, InputAction, ModalAction, ScrollAction,
+    TranscriptAction,
+};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Margin, Rect};
 
@@ -12,24 +16,24 @@ use crate::tui::widgets::{input, modal, plan, sidebar, transcript};
 /// rather than left dangling; every other modal just closes.
 fn modal_scrim_dismiss(kind: &ModalKind) -> AppAction {
     if let Some(family) = PromptFamily::of_modal(kind) {
-        return AppAction::PromptDecision {
+        return AppAction::Modal(ModalAction::PromptDecision {
             family,
             decision: PromptDecision::Deny,
-        };
+        });
     }
     match kind {
         ModalKind::Detail(crate::tui::event::DetailModal::QuestionPrompt { .. }) => {
-            AppAction::QuestionCancel
+            AppAction::Modal(ModalAction::QuestionCancel)
         }
-        _ => AppAction::CloseModal,
+        _ => AppAction::Modal(ModalAction::CloseModal),
     }
 }
 
 pub fn map_mouse(mouse: MouseEvent, app: &AppState, area: Rect) -> Option<AppAction> {
     if let Some(kind) = app.modal.as_ref() {
         return match mouse.kind {
-            MouseEventKind::ScrollUp => Some(AppAction::ScrollModal(-3)),
-            MouseEventKind::ScrollDown => Some(AppAction::ScrollModal(3)),
+            MouseEventKind::ScrollUp => Some(AppAction::Scroll(ScrollAction::ScrollModal(-3))),
+            MouseEventKind::ScrollDown => Some(AppAction::Scroll(ScrollAction::ScrollModal(3))),
             MouseEventKind::Down(MouseButton::Left) => {
                 // A click outside the modal frame dismisses it like Esc.
                 let modal_rect = modal::modal_area(area, kind);
@@ -45,23 +49,27 @@ pub fn map_mouse(mouse: MouseEvent, app: &AppState, area: Rect) -> Option<AppAct
                         mouse.row,
                     );
                     let selection_kind = selection_kind_from_count(click.count);
-                    return Some(AppAction::ModalClick {
+                    return Some(AppAction::Transcript(TranscriptAction::ModalClick {
                         offset,
                         kind: selection_kind,
                         column: mouse.column,
                         row: mouse.row,
-                    });
+                    }));
                 }
                 modal::context_row_index_at(app, area, mouse.column, mouse.row)
-                    .map(|row_index| AppAction::ContextClick { row_index })
+                    .map(|row_index| AppAction::Context(ContextAction::ContextClick { row_index }))
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 if let Some(offset) = modal_body_hit(app, mouse.column, mouse.row) {
-                    return Some(AppAction::ModalDrag { offset });
+                    return Some(AppAction::Transcript(TranscriptAction::ModalDrag {
+                        offset,
+                    }));
                 }
                 None
             }
-            MouseEventKind::Up(MouseButton::Left) => Some(AppAction::PointerSelectionEnd),
+            MouseEventKind::Up(MouseButton::Left) => {
+                Some(AppAction::Transcript(TranscriptAction::PointerSelectionEnd))
+            }
             _ => None,
         };
     }
@@ -77,7 +85,9 @@ pub fn map_mouse(mouse: MouseEvent, app: &AppState, area: Rect) -> Option<AppAct
         }
         // Releasing the button finalizes a pointer selection: the copy (and its
         // notice) happens here, once, rather than on every drag tick.
-        MouseEventKind::Up(MouseButton::Left) => Some(AppAction::PointerSelectionEnd),
+        MouseEventKind::Up(MouseButton::Left) => {
+            Some(AppAction::Transcript(TranscriptAction::PointerSelectionEnd))
+        }
         _ => None,
     }
 }
@@ -98,7 +108,9 @@ fn scroll_action(
     // the input has focus. Otherwise fall through to the
     // usual plan / sidebar / transcript routing.
     if regions.input.contains((column, row).into()) && app.focus == Focus::Input {
-        return Some(AppAction::ComposerPage(if delta < 0 { -1 } else { 1 }));
+        return Some(AppAction::Scroll(ScrollAction::ComposerPage(
+            if delta < 0 { -1 } else { 1 },
+        )));
     }
     if regions.input_footer.contains((column, row).into()) {
         return None;
@@ -106,16 +118,16 @@ fn scroll_action(
     if let Some(plan_area) = regions.plan
         && plan_area.contains((column, row).into())
     {
-        return Some(AppAction::ScrollPlan(delta));
+        return Some(AppAction::Scroll(ScrollAction::ScrollPlan(delta)));
     }
     if let Some(sidebar) = regions.sidebar
         && sidebar.contains((column, row).into())
     {
         // The sidebar is the todo card in full now, so any point inside it
         // scrolls the todo list.
-        return Some(AppAction::ScrollSidebar(delta));
+        return Some(AppAction::Scroll(ScrollAction::ScrollSidebar(delta)));
     }
-    Some(AppAction::ScrollCurrent(delta))
+    Some(AppAction::Scroll(ScrollAction::ScrollCurrent(delta)))
 }
 
 fn down_action(
@@ -133,7 +145,7 @@ fn down_action(
         crate::tui::view::header_context_chip_rect(regions.header, app, regions.show_input)
         && rect.contains((column, row).into())
     {
-        return Some(AppAction::OpenContextModal);
+        return Some(AppAction::Context(ContextAction::OpenContextModal));
     }
 
     // The jump-to-latest pill floats over the bottom of the transcript, so it
@@ -141,7 +153,7 @@ fn down_action(
     if let Some((rect, _)) = transcript::jump_to_bottom_pill(app, regions.main)
         && rect.contains((column, row).into())
     {
-        return Some(AppAction::ScrollBottom);
+        return Some(AppAction::Scroll(ScrollAction::ScrollBottom));
     }
 
     if let Some(action) = scrollbar_action(column, row, app, regions) {
@@ -149,32 +161,10 @@ fn down_action(
     }
 
     if regions.input.contains((column, row).into()) {
-        // Hit-test against the chip-expanded display text, then map the display
-        // index back to a buffer index (snapping chip-interior clicks to an
-        // edge) so the cursor never lands inside a chip.
-        let display = app.composer.display();
-        if let Some(display_index) = input::composer_position_at(
-            regions.input,
-            &display.text,
-            display.to_display(app.composer.cursor),
-            app.scroll.composer_scroll,
-            app.scroll.composer_follow,
-            column,
-            row,
-        ) {
-            let last = next_mouse_click(app.selection.last_click, MouseArea::Composer, column, row);
-            let kind = selection_kind_from_count(last.count);
-            return Some(AppAction::ComposerClick {
-                char_index: display.to_buffer(display_index),
-                kind,
-                column,
-                row,
-            });
-        }
-        return Some(AppAction::SetFocus(Focus::Input));
+        return Some(composer_down(app, regions.input, column, row));
     }
     if regions.input_footer.contains((column, row).into()) {
-        return Some(AppAction::SetFocus(Focus::Input));
+        return Some(AppAction::Core(CoreAction::SetFocus(Focus::Input)));
     }
     if let Some(plan_area) = regions.plan
         && plan_area.contains((column, row).into())
@@ -182,65 +172,101 @@ fn down_action(
         if let Some(position) = plan::position_at(app, plan_area, column, row) {
             let last = next_mouse_click(app.selection.last_click, MouseArea::Plan, column, row);
             let kind = selection_kind_from_count(last.count);
-            return Some(AppAction::PlanClick {
+            return Some(AppAction::Transcript(TranscriptAction::PlanClick {
                 position,
                 kind,
                 column,
                 row,
-            });
+            }));
         }
         // Focusing the plan canvas makes keyboard scrolling drive the
         // canvas while the plan view is open. The plan canvas only
         // exists in plan view, so this is a no-op outside it.
-        return Some(AppAction::SetFocus(Focus::Plan));
+        return Some(AppAction::Core(CoreAction::SetFocus(Focus::Plan)));
     }
     if let Some(sidebar) = regions.sidebar
         && sidebar.contains((column, row).into())
     {
         // The sidebar is the todo card in full; clicking anywhere in it focuses
         // the todo list. (The context readout moved to the header chip above.)
-        return Some(AppAction::SetFocus(Focus::Todo));
+        return Some(AppAction::Core(CoreAction::SetFocus(Focus::Todo)));
     }
     if regions.main.contains((column, row).into()) {
-        // One resolved hit answers every transcript-click question in a single
-        // wrapped-row walk, instead of one full transcript layout per question.
-        if let Some(hit) = transcript::hit_at(app, regions.main, column, row) {
-            return Some(match hit {
-                transcript::TranscriptHit::QueuedCancel(id) => AppAction::CancelQueuedInput { id },
-                transcript::TranscriptHit::Group(transcript::ExecutionGroupRowHit::Summary {
-                    group_id,
-                }) => {
-                    if app.modes.serenity_mode {
-                        AppAction::ToggleExecutionGroup { group_id }
-                    } else {
-                        AppAction::OpenExecutionGroup { group_id }
-                    }
-                }
-                transcript::TranscriptHit::Group(transcript::ExecutionGroupRowHit::Tool {
-                    tool_id,
-                    ..
-                })
-                | transcript::TranscriptHit::Tool(tool_id) => AppAction::OpenToolDetail(tool_id),
-                transcript::TranscriptHit::Position(position) => {
-                    let last = next_mouse_click(
-                        app.selection.last_click,
-                        MouseArea::Transcript,
-                        column,
-                        row,
-                    );
-                    AppAction::TranscriptClick {
-                        position,
-                        kind: selection_kind_from_count(last.count),
-                        extend: false,
-                        column,
-                        row,
-                    }
-                }
-            });
-        }
-        return Some(AppAction::SetFocus(Focus::Transcript));
+        return Some(transcript_down(app, regions.main, column, row));
     }
     None
+}
+fn composer_down(app: &AppState, area: ratatui::layout::Rect, column: u16, row: u16) -> AppAction {
+    // Hit-test against the chip-expanded display text, then map the display
+    // index back to a buffer index (snapping chip-interior clicks to an
+    // edge) so the cursor never lands inside a chip.
+    let display = app.composer.display();
+    if let Some(display_index) = input::composer_position_at(
+        area,
+        &display.text,
+        display.to_display(app.composer.cursor),
+        app.scroll.composer_scroll,
+        app.scroll.composer_follow,
+        column,
+        row,
+    ) {
+        let last = next_mouse_click(app.selection.last_click, MouseArea::Composer, column, row);
+        let kind = selection_kind_from_count(last.count);
+        return AppAction::Input(InputAction::ComposerClick {
+            char_index: display.to_buffer(display_index),
+            kind,
+            column,
+            row,
+        });
+    }
+    AppAction::Core(CoreAction::SetFocus(Focus::Input))
+}
+
+fn transcript_down(
+    app: &AppState,
+    area: ratatui::layout::Rect,
+    column: u16,
+    row: u16,
+) -> AppAction {
+    // One resolved hit answers every transcript-click question in a single
+    // wrapped-row walk, instead of one full transcript layout per question.
+    if let Some(hit) = transcript::hit_at(app, area, column, row) {
+        return match hit {
+            transcript::TranscriptHit::QueuedCancel(id) => AppAction::Input(InputAction::Queue(
+                crate::tui::event::QueueAction::CancelQueuedInput { id },
+            )),
+            transcript::TranscriptHit::Group(transcript::ExecutionGroupRowHit::Summary {
+                group_id,
+            }) => {
+                if app.modes.serenity_mode {
+                    AppAction::ExecutionGroup(ExecutionGroupAction::ToggleExecutionGroup {
+                        group_id,
+                    })
+                } else {
+                    AppAction::ExecutionGroup(ExecutionGroupAction::OpenExecutionGroup { group_id })
+                }
+            }
+            transcript::TranscriptHit::Group(transcript::ExecutionGroupRowHit::Tool {
+                tool_id,
+                ..
+            })
+            | transcript::TranscriptHit::Tool(tool_id) => {
+                AppAction::Transcript(TranscriptAction::OpenToolDetail(tool_id))
+            }
+            transcript::TranscriptHit::Position(position) => {
+                let last =
+                    next_mouse_click(app.selection.last_click, MouseArea::Transcript, column, row);
+                AppAction::Transcript(TranscriptAction::TranscriptClick {
+                    position,
+                    kind: selection_kind_from_count(last.count),
+                    extend: false,
+                    column,
+                    row,
+                })
+            }
+        };
+    }
+    AppAction::Core(CoreAction::SetFocus(Focus::Transcript))
 }
 
 fn drag_action(
@@ -274,9 +300,9 @@ fn drag_action(
             column,
             row,
         ) {
-            return Some(AppAction::ComposerDrag {
+            return Some(AppAction::Input(InputAction::ComposerDrag {
                 char_index: display.to_buffer(display_index),
-            });
+            }));
         }
     }
     if let Some(action) = transcript_drag_action(column, row, app, regions.main) {
@@ -298,18 +324,18 @@ fn transcript_drag_action(column: u16, row: u16, app: &AppState, area: Rect) -> 
     if horizontal_contains(area, column)
         && let Some((position, scroll_delta)) = transcript_edge_drag(app, area, column, row)
     {
-        return Some(AppAction::TranscriptDrag {
+        return Some(AppAction::Transcript(TranscriptAction::TranscriptDrag {
             position,
             scroll_delta,
-        });
+        }));
     }
     if area.contains((column, row).into())
         && let Some(position) = transcript::position_at(app, area, column, row)
     {
-        return Some(AppAction::TranscriptDrag {
+        return Some(AppAction::Transcript(TranscriptAction::TranscriptDrag {
             position,
             scroll_delta: 0,
-        });
+        }));
     }
     None
 }
@@ -320,18 +346,18 @@ fn plan_drag_action(column: u16, row: u16, app: &AppState, area: Rect) -> Option
     if horizontal_contains(area, column)
         && let Some((position, scroll_delta)) = plan_edge_drag(app, area, column, row)
     {
-        return Some(AppAction::PlanDrag {
+        return Some(AppAction::Transcript(TranscriptAction::PlanDrag {
             position,
             scroll_delta,
-        });
+        }));
     }
     if area.contains((column, row).into())
         && let Some(position) = plan::position_at(app, area, column, row)
     {
-        return Some(AppAction::PlanDrag {
+        return Some(AppAction::Transcript(TranscriptAction::PlanDrag {
             position,
             scroll_delta: 0,
-        });
+        }));
     }
     None
 }
@@ -433,7 +459,7 @@ fn scrollbar_action(
         }),
         transcript::max_transcript_scroll(app, regions.main),
     ) {
-        return Some(AppAction::SetCurrentScroll(scroll));
+        return Some(AppAction::Scroll(ScrollAction::SetCurrentScroll(scroll)));
     }
 
     // The plan and todo panes keep their `u16` scroll domains; each offset is
@@ -450,7 +476,7 @@ fn scrollbar_action(
         )
         .and_then(|scroll| u16::try_from(scroll).ok())
     {
-        return Some(AppAction::SetPlanScroll(scroll));
+        return Some(AppAction::Scroll(ScrollAction::SetPlanScroll(scroll)));
     }
 
     let sidebar_area = regions.sidebar?;
@@ -464,7 +490,7 @@ fn scrollbar_action(
         usize::from(sidebar::max_todo_scroll(app, sidebar_area)),
     )
     .and_then(|scroll| u16::try_from(scroll).ok())
-    .map(AppAction::SetSidebarScroll)
+    .map(|value| AppAction::Scroll(ScrollAction::SetSidebarScroll(value)))
 }
 
 fn vertical_scroll_from_point(
@@ -495,6 +521,11 @@ fn vertical_scroll_from_point(
 
 #[cfg(test)]
 mod tests {
+    use crate::tui::event::{
+        ContextAction, CoreAction, ExecutionGroupAction, InputAction, ScrollAction,
+        TranscriptAction,
+    };
+
     use super::*;
     use crate::tui::app::{ExecutionGroup, ToolActivity, ToolStatus, TranscriptItem};
     use crate::tui::event::ModalKind;
@@ -585,10 +616,16 @@ mod tests {
         let (col, row) = (regions.input.x + 2, regions.input.y + 1);
 
         let up = map_mouse(mouse(MouseEventKind::ScrollUp, col, row), &app, area);
-        assert!(matches!(up, Some(AppAction::ComposerPage(-1))));
+        assert!(matches!(
+            up,
+            Some(AppAction::Scroll(ScrollAction::ComposerPage(-1)))
+        ));
 
         let down = map_mouse(mouse(MouseEventKind::ScrollDown, col, row), &app, area);
-        assert!(matches!(down, Some(AppAction::ComposerPage(1))));
+        assert!(matches!(
+            down,
+            Some(AppAction::Scroll(ScrollAction::ComposerPage(1)))
+        ));
     }
 
     #[test]
@@ -600,7 +637,10 @@ mod tests {
         let (col, row) = (regions.input.x + 2, regions.input.y + 1);
 
         let down = map_mouse(mouse(MouseEventKind::ScrollDown, col, row), &app, area);
-        assert!(matches!(down, Some(AppAction::ScrollCurrent(3))));
+        assert!(matches!(
+            down,
+            Some(AppAction::Scroll(ScrollAction::ScrollCurrent(3)))
+        ));
     }
 
     #[test]
@@ -611,13 +651,16 @@ mod tests {
         let (col, row) = (regions.main.x + 2, regions.main.y + 1);
 
         let down = map_mouse(mouse(MouseEventKind::ScrollDown, col, row), &app, area);
-        assert!(matches!(down, Some(AppAction::ScrollCurrent(3))));
+        assert!(matches!(
+            down,
+            Some(AppAction::Scroll(ScrollAction::ScrollCurrent(3)))
+        ));
     }
 
     #[test]
     fn completion_overlay_shields_transcript_from_mouse_events() {
         let mut app = app_with_focus();
-        app.reduce(AppAction::InputChar('/'));
+        app.reduce(AppAction::Input(InputAction::InputChar('/')));
         let area = Rect::new(0, 0, 80, 24);
         let regions = crate::tui::layout::split(area, app.surface());
         let completion = input::active_completion_area(regions.input, &app)
@@ -652,7 +695,10 @@ mod tests {
         let (col, row) = (sidebar.x + 2, sidebar.y.saturating_add(2));
 
         let down = map_mouse(mouse(MouseEventKind::ScrollDown, col, row), &app, area);
-        assert!(matches!(down, Some(AppAction::ScrollSidebar(3))));
+        assert!(matches!(
+            down,
+            Some(AppAction::Scroll(ScrollAction::ScrollSidebar(3)))
+        ));
     }
 
     #[test]
@@ -665,7 +711,7 @@ mod tests {
 
         let down = map_mouse(mouse(MouseEventKind::ScrollDown, col, row), &app, area);
         assert!(
-            matches!(down, Some(AppAction::ScrollModal(3))),
+            matches!(down, Some(AppAction::Scroll(ScrollAction::ScrollModal(3)))),
             "modal-open wheel must always scroll the modal body"
         );
     }
@@ -673,10 +719,10 @@ mod tests {
     #[test]
     fn left_click_context_modal_row_toggles_context_node() {
         let mut app = app_with_focus();
-        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-            Box::new(expandable_context_report()),
+        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+            expandable_context_report(),
         )));
-        app.context_state.expanded.clear();
+        app.inspector_mut().unwrap().state.expanded.clear();
         let area = Rect::new(0, 0, 100, 40);
         let Some((col, row)) = first_context_row_point(&app, area) else {
             panic!("context row should be hittable");
@@ -690,7 +736,9 @@ mod tests {
 
         assert!(matches!(
             action,
-            Some(AppAction::ContextClick { row_index: 0 })
+            Some(AppAction::Context(ContextAction::ContextClick {
+                row_index: 0
+            }))
         ));
     }
 
@@ -722,7 +770,10 @@ mod tests {
             &app,
             area,
         );
-        assert!(matches!(action, Some(AppAction::PointerSelectionEnd)));
+        assert!(matches!(
+            action,
+            Some(AppAction::Transcript(TranscriptAction::PointerSelectionEnd))
+        ));
     }
 
     #[test]
@@ -741,16 +792,19 @@ mod tests {
             &app,
             area,
         );
-        assert!(matches!(action, Some(AppAction::ComposerClick { .. })));
+        assert!(matches!(
+            action,
+            Some(AppAction::Input(InputAction::ComposerClick { .. }))
+        ));
     }
 
     #[test]
     fn left_click_in_plan_pane_starts_plan_selection() {
         let mut app = app_with_focus();
         // Drive view + active_mode together so the canvas surface is rendered.
-        app.reduce(crate::tui::event::AppAction::SetView(
+        app.reduce(crate::tui::event::AppAction::Core(CoreAction::SetView(
             crate::tui::event::View::Plan,
-        ));
+        )));
         app.focus = crate::tui::event::Focus::Transcript;
         let area = Rect::new(0, 0, 120, 32);
         let regions = crate::tui::layout::split(area, app.surface());
@@ -762,15 +816,18 @@ mod tests {
             &app,
             area,
         );
-        assert!(matches!(action, Some(AppAction::PlanClick { .. })));
+        assert!(matches!(
+            action,
+            Some(AppAction::Transcript(TranscriptAction::PlanClick { .. }))
+        ));
     }
 
     #[test]
     fn drag_in_plan_pane_extends_plan_selection() {
         let mut app = app_with_focus();
-        app.reduce(crate::tui::event::AppAction::SetView(
+        app.reduce(crate::tui::event::AppAction::Core(CoreAction::SetView(
             crate::tui::event::View::Plan,
-        ));
+        )));
         app.plan.edit().add_task("copy this task");
         let area = Rect::new(0, 0, 120, 32);
         let regions = crate::tui::layout::split(area, app.surface());
@@ -782,7 +839,10 @@ mod tests {
             &app,
             area,
         );
-        assert!(matches!(action, Some(AppAction::PlanDrag { .. })));
+        assert!(matches!(
+            action,
+            Some(AppAction::Transcript(TranscriptAction::PlanDrag { .. }))
+        ));
     }
 
     #[test]
@@ -809,10 +869,10 @@ mod tests {
         assert!(
             matches!(
                 action,
-                Some(AppAction::TranscriptDrag {
+                Some(AppAction::Transcript(TranscriptAction::TranscriptDrag {
                     scroll_delta: 1,
                     ..
-                })
+                }))
             ),
             "unexpected action: {action:?}"
         );
@@ -821,9 +881,9 @@ mod tests {
     #[test]
     fn drag_below_plan_edge_extends_and_scrolls() {
         let mut app = app_with_focus();
-        app.reduce(crate::tui::event::AppAction::SetView(
+        app.reduce(crate::tui::event::AppAction::Core(CoreAction::SetView(
             crate::tui::event::View::Plan,
-        ));
+        )));
         for index in 0..80 {
             app.plan.edit().add_task(&format!("copy this task {index}"));
         }
@@ -843,10 +903,10 @@ mod tests {
         assert!(
             matches!(
                 action,
-                Some(AppAction::PlanDrag {
+                Some(AppAction::Transcript(TranscriptAction::PlanDrag {
                     scroll_delta: 1,
                     ..
-                })
+                }))
             ),
             "unexpected action: {action:?}"
         );
@@ -867,7 +927,9 @@ mod tests {
         );
         assert!(matches!(
             action,
-            Some(AppAction::SetFocus(crate::tui::event::Focus::Todo))
+            Some(AppAction::Core(CoreAction::SetFocus(
+                crate::tui::event::Focus::Todo
+            )))
         ));
     }
 
@@ -888,7 +950,10 @@ mod tests {
             area,
         );
 
-        assert!(matches!(action, Some(AppAction::OpenContextModal)));
+        assert!(matches!(
+            action,
+            Some(AppAction::Context(ContextAction::OpenContextModal))
+        ));
     }
 
     #[test]
@@ -923,7 +988,9 @@ mod tests {
         );
         assert!(matches!(
             action,
-            Some(AppAction::OpenExecutionGroup { group_id: 1 })
+            Some(AppAction::ExecutionGroup(
+                ExecutionGroupAction::OpenExecutionGroup { group_id: 1 }
+            ))
         ));
     }
 
@@ -961,7 +1028,9 @@ mod tests {
 
         assert!(matches!(
             action,
-            Some(AppAction::ToggleExecutionGroup { group_id: 1 })
+            Some(AppAction::ExecutionGroup(
+                ExecutionGroupAction::ToggleExecutionGroup { group_id: 1 }
+            ))
         ));
     }
 
@@ -997,7 +1066,7 @@ mod tests {
         );
         assert!(matches!(
             action,
-            Some(AppAction::OpenToolDetail(tool_id)) if tool_id == "call-1"
+            Some(AppAction::Transcript(TranscriptAction::OpenToolDetail(tool_id))) if tool_id == "call-1"
         ));
     }
 
@@ -1024,7 +1093,10 @@ mod tests {
             &app,
             area,
         );
-        assert!(matches!(action, Some(AppAction::ScrollBottom)));
+        assert!(matches!(
+            action,
+            Some(AppAction::Scroll(ScrollAction::ScrollBottom))
+        ));
     }
 
     #[test]
@@ -1089,7 +1161,9 @@ mod tests {
 
         assert!(matches!(
             action,
-            Some(AppAction::CancelQueuedInput { id: 9 })
+            Some(AppAction::Input(InputAction::Queue(
+                crate::tui::event::QueueAction::CancelQueuedInput { id: 9 }
+            )))
         ));
     }
 }

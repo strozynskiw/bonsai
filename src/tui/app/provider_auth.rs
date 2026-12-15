@@ -153,22 +153,12 @@ impl ProviderAuthForm {
         }
         Ok(Some(parsed))
     }
-
-    pub(crate) fn clear(&mut self, credential_persistence: crate::session::CredentialPersistence) {
-        self.api_key_input.clear();
-        self.provider_base_url_input.clear();
-        self.provider_model_input.clear();
-        self.context_window_input.clear();
-        self.provider_auth_field = ProviderAuthField::default();
-        self.credential_persistence = credential_persistence;
-        self.origins.clear();
-        self.origin_cursor = 0;
-    }
 }
 
 impl AppState {
     pub fn provider_uses_endpoint_auth_form(&self, provider_id: &str) -> bool {
-        self.provider_choices
+        self.choices
+            .provider_choices
             .iter()
             .find(|provider| provider.provider_id == provider_id)
             .map(|provider| provider.uses_endpoint_auth_form)
@@ -187,35 +177,53 @@ impl AppState {
         )
     }
 
+    pub(crate) fn auth_form(&self) -> Option<&ProviderAuthForm> {
+        match &self.modal {
+            Some(ModalKind::Detail(crate::tui::event::DetailModal::ApiKeyPrompt {
+                form, ..
+            })) => Some(form),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn auth_form_mut(&mut self) -> Option<&mut ProviderAuthForm> {
+        match &mut self.modal {
+            Some(ModalKind::Detail(crate::tui::event::DetailModal::ApiKeyPrompt {
+                form, ..
+            })) => Some(form),
+            _ => None,
+        }
+    }
+
     pub(crate) fn uses_structured_auth_form(&self) -> bool {
-        self.uses_endpoint_auth_form() || !self.provider_auth_form.origins.is_empty()
+        self.uses_endpoint_auth_form()
+            || self
+                .auth_form()
+                .is_some_and(|form| !form.origins.is_empty())
     }
 
     pub(crate) fn origin_auth_field_active(&self) -> bool {
-        self.provider_auth_form.provider_auth_field == ProviderAuthField::Origin
+        self.auth_form()
+            .is_some_and(|form| form.provider_auth_field == ProviderAuthField::Origin)
     }
 
     pub(super) fn active_auth_input_mut(&mut self) -> Option<&mut String> {
-        if self.uses_endpoint_auth_form() {
-            Some(match self.provider_auth_form.provider_auth_field {
-                ProviderAuthField::Origin => return None,
-                ProviderAuthField::BaseUrl => &mut self.provider_auth_form.provider_base_url_input,
-                ProviderAuthField::ApiKey => &mut self.provider_auth_form.api_key_input,
-                ProviderAuthField::Model => &mut self.provider_auth_form.provider_model_input,
-                ProviderAuthField::ContextWindow => {
-                    &mut self.provider_auth_form.context_window_input
-                }
-            })
-        } else if self.origin_auth_field_active() {
-            None
-        } else {
-            Some(&mut self.provider_auth_form.api_key_input)
-        }
+        let endpoint = self.uses_endpoint_auth_form();
+        let form = self.auth_form_mut()?;
+        Some(match form.provider_auth_field {
+            ProviderAuthField::Origin => return None,
+            ProviderAuthField::BaseUrl if endpoint => &mut form.provider_base_url_input,
+            ProviderAuthField::Model if endpoint => &mut form.provider_model_input,
+            ProviderAuthField::ContextWindow if endpoint => &mut form.context_window_input,
+            _ => &mut form.api_key_input,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::tui::event::{ModalAction, PickerAction};
+
     use super::*;
     use crate::tui::event::AppAction;
     use crate::tui::pickers::ProviderOption;
@@ -234,61 +242,58 @@ mod tests {
         let mut app = app();
         // Endpoint-form providers are catalog connections now; the form flag
         // rides on the provider choices seeded by `/authorize`.
-        app.provider_choices = vec![ProviderOption {
+        app.choices.provider_choices = vec![ProviderOption {
             provider_id: "local-endpoint".to_string(),
             provider_label: "Local Endpoint".to_string(),
             authorized: false,
             current: false,
             uses_endpoint_auth_form: true,
         }];
-        app.reduce(AppAction::OpenModal(ModalKind::Detail(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Detail(
             crate::tui::event::DetailModal::ApiKeyPrompt {
                 provider_id: "local-endpoint".to_string(),
-                initial_form: None,
+                form: ProviderAuthForm::with_persistence(app.credential_persistence),
             },
-        )));
+        ))));
 
-        app.reduce(AppAction::ApiKeyInputPaste(
+        app.reduce(AppAction::Picker(PickerAction::ApiKeyInputPaste(
             "localhost:11434/v1\n".to_string(),
-        ));
+        )));
         assert_eq!(
-            app.provider_auth_form.provider_base_url_input,
+            app.auth_form().unwrap().provider_base_url_input,
             "localhost:11434/v1"
         );
         assert_eq!(
-            app.provider_auth_form.provider_auth_field,
+            app.auth_form().unwrap().provider_auth_field,
             ProviderAuthField::BaseUrl
         );
 
-        app.reduce(AppAction::ApiKeyInputMoveField(1));
-        app.reduce(AppAction::ApiKeyInputChar('k'));
-        assert_eq!(app.provider_auth_form.api_key_input, "k");
+        app.reduce(AppAction::Picker(PickerAction::ApiKeyInputMoveField(1)));
+        app.reduce(AppAction::Picker(PickerAction::ApiKeyInputChar('k')));
+        assert_eq!(app.auth_form().unwrap().api_key_input, "k");
         assert_eq!(
-            app.provider_auth_form.provider_auth_field,
+            app.auth_form().unwrap().provider_auth_field,
             ProviderAuthField::ApiKey
         );
 
-        app.reduce(AppAction::ApiKeyInputMoveField(1));
-        app.reduce(AppAction::ApiKeyInputPaste("llama-local".to_string()));
-        assert_eq!(app.provider_auth_form.provider_model_input, "llama-local");
+        app.reduce(AppAction::Picker(PickerAction::ApiKeyInputMoveField(1)));
+        app.reduce(AppAction::Picker(PickerAction::ApiKeyInputPaste(
+            "llama-local".to_string(),
+        )));
+        assert_eq!(app.auth_form().unwrap().provider_model_input, "llama-local");
 
-        app.reduce(AppAction::ApiKeyInputMoveField(1));
-        app.reduce(AppAction::ApiKeyInputPaste("32768".to_string()));
-        assert_eq!(app.provider_auth_form.context_window_input, "32768");
+        app.reduce(AppAction::Picker(PickerAction::ApiKeyInputMoveField(1)));
+        app.reduce(AppAction::Picker(PickerAction::ApiKeyInputPaste(
+            "32768".to_string(),
+        )));
+        assert_eq!(app.auth_form().unwrap().context_window_input, "32768");
         assert_eq!(
-            app.provider_auth_form.parsed_context_window().unwrap(),
+            app.auth_form().unwrap().parsed_context_window().unwrap(),
             Some(32_768)
         );
 
-        app.reduce(AppAction::CloseModal);
-        assert!(app.provider_auth_form.provider_base_url_input.is_empty());
-        assert!(app.provider_auth_form.api_key_input.is_empty());
-        assert!(app.provider_auth_form.provider_model_input.is_empty());
-        assert!(app.provider_auth_form.context_window_input.is_empty());
-        assert_eq!(
-            app.provider_auth_form.provider_auth_field,
-            ProviderAuthField::BaseUrl
-        );
+        app.reduce(AppAction::Modal(ModalAction::CloseModal));
+        assert!(app.auth_form().is_none());
     }
 
     #[test]
@@ -317,32 +322,34 @@ mod tests {
             origins,
             false,
         );
-        app.reduce(AppAction::OpenModal(ModalKind::Detail(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Detail(
             crate::tui::event::DetailModal::ApiKeyPrompt {
                 provider_id: "regional".to_string(),
-                initial_form: Some(form),
+                form,
             },
-        )));
+        ))));
 
         assert_eq!(
-            app.provider_auth_form
+            app.auth_form()
+                .unwrap()
                 .selected_origin()
                 .map(|origin| origin.id.as_ref()),
             Some("china")
         );
-        app.reduce(AppAction::ApiKeyInputChar('x'));
-        assert_eq!(app.provider_auth_form.api_key_input, "sk-region");
+        app.reduce(AppAction::Picker(PickerAction::ApiKeyInputChar('x')));
+        assert_eq!(app.auth_form().unwrap().api_key_input, "sk-region");
 
-        app.reduce(AppAction::ApiKeyOriginCycle(-1));
+        app.reduce(AppAction::Picker(PickerAction::ApiKeyOriginCycle(-1)));
         assert_eq!(
-            app.provider_auth_form
+            app.auth_form()
+                .unwrap()
                 .selected_origin()
                 .map(|origin| origin.id.as_ref()),
             Some("global")
         );
-        app.reduce(AppAction::ApiKeyInputMoveField(1));
-        app.reduce(AppAction::ApiKeyInputChar('x'));
-        assert_eq!(app.provider_auth_form.api_key_input, "sk-regionx");
+        app.reduce(AppAction::Picker(PickerAction::ApiKeyInputMoveField(1)));
+        app.reduce(AppAction::Picker(PickerAction::ApiKeyInputChar('x')));
+        assert_eq!(app.auth_form().unwrap().api_key_input, "sk-regionx");
     }
 
     #[test]
@@ -371,26 +378,26 @@ mod tests {
     #[test]
     fn catalog_only_endpoint_auth_form_uses_provider_choice_metadata() {
         let mut app = app();
-        app.provider_choices = vec![ProviderOption {
+        app.choices.provider_choices = vec![ProviderOption {
             provider_id: "local-example".to_string(),
             provider_label: "Local Example".to_string(),
             authorized: false,
             current: false,
             uses_endpoint_auth_form: true,
         }];
-        app.reduce(AppAction::OpenModal(ModalKind::Detail(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Detail(
             crate::tui::event::DetailModal::ApiKeyPrompt {
                 provider_id: "local-example".to_string(),
-                initial_form: None,
+                form: ProviderAuthForm::with_persistence(app.credential_persistence),
             },
-        )));
+        ))));
 
         assert!(app.uses_endpoint_auth_form());
-        app.reduce(AppAction::ApiKeyInputPaste(
+        app.reduce(AppAction::Picker(PickerAction::ApiKeyInputPaste(
             "http://localhost:11434/v1".to_string(),
-        ));
+        )));
         assert_eq!(
-            app.provider_auth_form.provider_base_url_input,
+            app.auth_form().unwrap().provider_base_url_input,
             "http://localhost:11434/v1"
         );
     }
@@ -405,23 +412,23 @@ mod tests {
         );
         session.context_window = Some(65_536);
 
-        app.reduce(AppAction::OpenModal(ModalKind::Detail(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Detail(
             crate::tui::event::DetailModal::ApiKeyPrompt {
                 provider_id: "openai-compatible".to_string(),
-                initial_form: Some(ProviderAuthForm::from_endpoint_session(
+                form: ProviderAuthForm::from_endpoint_session(
                     &session,
                     crate::session::CredentialPersistence::File,
-                )),
+                ),
             },
-        )));
+        ))));
 
         assert_eq!(
-            app.provider_auth_form.provider_base_url_input,
+            app.auth_form().unwrap().provider_base_url_input,
             "http://localhost:11434/v1"
         );
-        assert_eq!(app.provider_auth_form.api_key_input, "sk-local");
-        assert_eq!(app.provider_auth_form.provider_model_input, "llama-local");
-        assert_eq!(app.provider_auth_form.context_window_input, "65536");
+        assert_eq!(app.auth_form().unwrap().api_key_input, "sk-local");
+        assert_eq!(app.auth_form().unwrap().provider_model_input, "llama-local");
+        assert_eq!(app.auth_form().unwrap().context_window_input, "65536");
     }
 
     #[test]
@@ -443,20 +450,20 @@ mod tests {
     fn new_authorization_uses_global_default_and_cycles_per_credential() {
         let mut app = app();
         app.credential_persistence = crate::session::CredentialPersistence::Session;
-        app.reduce(AppAction::OpenModal(ModalKind::Detail(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Detail(
             crate::tui::event::DetailModal::ApiKeyPrompt {
                 provider_id: "opencode".to_string(),
-                initial_form: None,
+                form: ProviderAuthForm::with_persistence(app.credential_persistence),
             },
-        )));
+        ))));
         assert_eq!(
-            app.provider_auth_form.credential_persistence,
+            app.auth_form().unwrap().credential_persistence,
             crate::session::CredentialPersistence::Session
         );
 
-        app.reduce(AppAction::ApiKeyPersistenceToggle);
+        app.reduce(AppAction::Picker(PickerAction::ApiKeyPersistenceToggle));
         assert_eq!(
-            app.provider_auth_form.credential_persistence,
+            app.auth_form().unwrap().credential_persistence,
             crate::session::CredentialPersistence::File
         );
     }

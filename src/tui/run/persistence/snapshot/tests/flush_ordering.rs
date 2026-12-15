@@ -1,0 +1,281 @@
+use super::*;
+use crate::tui::event::CoreAction;
+
+struct FlushFixture {
+    project: crate::tool::test_utils::TestFixture,
+    storage: Storage,
+    recipient: SessionId,
+    sender: SessionId,
+    agent: Arc<Mutex<Agent>>,
+}
+
+impl FlushFixture {
+    async fn new() -> Self {
+        let project = crate::tool::test_utils::TestFixture::new();
+        let storage = Storage::open_at(project.project_root.join("bonsai.db"))
+            .await
+            .unwrap();
+        let recipient = storage
+            .start_session(
+                &project.project_root,
+                "codex",
+                "gpt-5.5",
+                crate::provider::ReasoningSelection::default(),
+            )
+            .await
+            .unwrap();
+        let sender = storage
+            .start_session(
+                &project.project_root,
+                "codex",
+                "gpt-5.5",
+                crate::provider::ReasoningSelection::default(),
+            )
+            .await
+            .unwrap();
+        let agent = Agent::new(
+            Box::new(FrameStubProvider),
+            Arc::new(crate::tool::ToolRegistry::new()),
+            Arc::new(crate::tool::ToolRegistry::new()),
+            project.read_tracker.clone(),
+            String::new(),
+            project.project_root.clone(),
+        )
+        .unwrap();
+        Self {
+            project,
+            storage,
+            recipient,
+            sender,
+            agent: Arc::new(Mutex::new(agent)),
+        }
+    }
+
+    async fn delivery(&self, text: &str) -> crate::storage::LeasedPeerMessage {
+        self.storage
+            .send_peer_message(
+                &self.project.project_root,
+                self.sender,
+                self.recipient,
+                crate::storage::PeerMessageKind::Text,
+                text,
+                0,
+            )
+            .await
+            .unwrap();
+        let mut deliveries = self
+            .storage
+            .claim_ui_undelivered_messages(self.recipient)
+            .await
+            .unwrap();
+        assert_eq!(deliveries.len(), 1);
+        deliveries.pop().unwrap()
+    }
+
+    fn app_with_delivery(
+        &self,
+        delivery: &crate::storage::LeasedPeerMessage,
+        prompt: &str,
+    ) -> AppState {
+        let mut app = crate::tui::test_utils::app();
+        app.transcript.push(TranscriptItem::UserMessage {
+            text: prompt.to_string(),
+        });
+        app.reduce(AppAction::Core(CoreAction::PeerMessage {
+            source_message_id: Some(delivery.message.id),
+            delivery_receipt: Some(delivery.receipt.clone()),
+            session_id: self.sender.as_i64(),
+            outgoing: false,
+            text: delivery.message.body.clone(),
+        }));
+        app
+    }
+}
+
+#[tokio::test]
+async fn delayed_superseded_flush_waits_for_write_lock_then_skips_state_and_receipt_writes() {
+    let fixture = FlushFixture::new().await;
+    let older_delivery = fixture.delivery("old handoff").await;
+    let old_app = fixture.app_with_delivery(&older_delivery, "old prompt");
+    let ticket = SnapshotTicket::new(&fixture.storage, fixture.recipient);
+    // Keep this future unpolled while the newer snapshot commits. The old app
+    // and lease are captured, but its eventual write cannot race by scheduler luck.
+    let mut older = Box::pin(persist_captured_snapshot(
+        ticket,
+        capture_app_snapshot(&old_app, false),
+        fixture.agent.clone(),
+        PersistedSnapshotSignatures::default(),
+    ));
+
+    let newer_delivery = fixture.delivery("new handoff").await;
+    let mut app = fixture.app_with_delivery(&newer_delivery, "new prompt");
+    let mut signatures = PersistedSnapshotSignatures::default();
+    persist_changed_snapshots(
+        &fixture.storage,
+        fixture.recipient,
+        &mut app,
+        fixture.agent.clone(),
+        &mut signatures,
+    )
+    .await;
+    let current_signatures = signatures;
+
+    let write_guard = crate::persistence::flush::write_lock_for_tests().await;
+    // Even an already-superseded flush must acquire the write lock before the
+    // per-session generation check. Checking generation first would return Ready.
+    assert!(futures::poll!(&mut older).is_pending());
+    drop(write_guard);
+    let flush = older.await;
+    assert!(
+        flush.result.is_none(),
+        "superseded work must skip the snapshot transaction"
+    );
+    assert_eq!(flush.write, Duration::ZERO);
+    apply_persistence_flush_result(
+        flush,
+        fixture.recipient,
+        &mut app,
+        &fixture.agent,
+        &mut signatures,
+    );
+
+    let stored = fixture
+        .storage
+        .load_session_snapshot(fixture.recipient)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(stored.transcript.as_slice(), [
+        crate::protocol::TranscriptItem::UserMessage { text },
+        crate::protocol::TranscriptItem::PeerMessage { source_message_id: Some(id), .. },
+    ] if text == "new prompt" && *id == newer_delivery.message.id));
+    assert_eq!(signatures, current_signatures);
+    assert!(
+        !fixture
+            .storage
+            .ui_peer_delivery_acknowledged(fixture.recipient, older_delivery.message.id)
+            .await
+            .unwrap(),
+        "an omitted old handoff must remain unacknowledged"
+    );
+    assert!(
+        fixture
+            .storage
+            .ui_peer_delivery_acknowledged(fixture.recipient, newer_delivery.message.id)
+            .await
+            .unwrap(),
+        "the committed handoff must be acknowledged"
+    );
+}
+
+#[tokio::test]
+async fn late_successful_flush_callback_preserves_newer_signatures_and_pending_receipts() {
+    let fixture = FlushFixture::new().await;
+    let old_delivery = fixture.delivery("old handoff").await;
+    let old_app = fixture.app_with_delivery(&old_delivery, "old prompt");
+    // Let the old write succeed, but hold its completion until after a newer
+    // synchronous flush has updated both durable state and the UI signatures.
+    let old_flush = spawn_changed_snapshot_flush(
+        &fixture.storage,
+        fixture.recipient,
+        &old_app,
+        &fixture.agent,
+        PersistedSnapshotSignatures::default(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(&old_flush.result, Some(Ok(outcome)) if outcome.changed));
+    let new_delivery = fixture.delivery("new handoff").await;
+    let mut app = fixture.app_with_delivery(&new_delivery, "new prompt");
+    let mut signatures = PersistedSnapshotSignatures::default();
+    persist_changed_snapshots(
+        &fixture.storage,
+        fixture.recipient,
+        &mut app,
+        fixture.agent.clone(),
+        &mut signatures,
+    )
+    .await;
+    let current_signatures = signatures;
+    // A replayed receipt can arrive after the new commit. Only a current flush
+    // may consume it; a stale successful callback cannot clear the current UI.
+    app.queue
+        .pending_peer_delivery_receipts
+        .insert(old_delivery.message.id, old_delivery.receipt.clone());
+    apply_persistence_flush_result(
+        old_flush,
+        fixture.recipient,
+        &mut app,
+        &fixture.agent,
+        &mut signatures,
+    );
+    assert_eq!(signatures, current_signatures);
+    assert_eq!(
+        app.pending_peer_delivery_receipts(),
+        vec![old_delivery.receipt]
+    );
+    let stored = fixture
+        .storage
+        .load_session_snapshot(fixture.recipient)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(stored.transcript.first(), Some(crate::protocol::TranscriptItem::UserMessage { text })
+        if text == "new prompt")
+    );
+}
+
+#[tokio::test]
+async fn server_persistence_supersedes_a_delayed_tui_snapshot_and_its_receipt() {
+    let fixture = FlushFixture::new().await;
+    let old_delivery = fixture.delivery("old UI handoff").await;
+    let old_app = fixture.app_with_delivery(&old_delivery, "old UI prompt");
+    let ticket = SnapshotTicket::new(&fixture.storage, fixture.recipient);
+    let older = persist_captured_snapshot(
+        ticket,
+        capture_app_snapshot(&old_app, false),
+        fixture.agent.clone(),
+        PersistedSnapshotSignatures::default(),
+    );
+    let transcript = vec![crate::protocol::TranscriptItem::UserMessage {
+        text: "server snapshot".to_string(),
+    }];
+    let todos = Arc::new(Mutex::new(crate::todo::TodoStore::new()));
+    let plan = Arc::new(Mutex::new(crate::plan::PlanDoc::default()));
+    {
+        let agent = fixture.agent.lock().await;
+        crate::runtime::session::persist(
+            &fixture.storage,
+            fixture.recipient,
+            &agent,
+            &todos,
+            &plan,
+            &transcript,
+        )
+        .await
+        .unwrap();
+    }
+    let old_flush = older.await;
+    assert!(
+        old_flush.result.is_none(),
+        "server persistence must invalidate a queued TUI write"
+    );
+    let stored = fixture
+        .storage
+        .load_session_snapshot(fixture.recipient)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(stored.transcript.as_slice(), [crate::protocol::TranscriptItem::UserMessage { text }]
+        if text == "server snapshot")
+    );
+    assert!(
+        !fixture
+            .storage
+            .ui_peer_delivery_acknowledged(fixture.recipient, old_delivery.message.id)
+            .await
+            .unwrap()
+    );
+}

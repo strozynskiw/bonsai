@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use crate::tui::event::{ModalAction, ScrollAction};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use crate::agent::AgentMode;
@@ -10,7 +11,6 @@ use crate::tui::event::{
     AgentRunOutcome, AppAction, CommandOutcomeEvent, CommandOutputKind, Focus, ModalKind,
     RuntimeEvent, TaskState, UiEvent, View,
 };
-use crate::tui::pickers::{ModelOption, ProviderOption};
 
 pub(crate) const CONTEXT_WIRE_RAW_JSON_ID: &str = "wire-raw-json";
 
@@ -28,6 +28,7 @@ mod mouse;
 mod provider_auth;
 mod queue;
 mod reducer;
+mod runtime_events;
 mod state_groups;
 mod tool_activity;
 mod transcript_selection;
@@ -38,14 +39,16 @@ pub use crate::tui::transcript::{
 pub use completion_state::{CompletionCandidate, CompletionState};
 pub use composer::{ChipPayload, Composer, ComposerContent, ComposerSubmission};
 pub use copy::{CopyNotice, CopyNoticeKind, SessionHint, SessionToast};
+pub(crate) use model_picker::ModelPickerView;
 pub use model_picker::{ModelPickerPane, ModelPickerState, ModelPickerTarget};
 pub use mouse::{LastMouseClick, MouseArea, next_mouse_click};
 pub use provider_auth::{ProviderAuthField, ProviderAuthForm};
 pub use queue::{DeferredCommand, DeferredCommandPayload, FollowUpDelivery, QueuedInput};
 pub(crate) use reducer::scroll::clamped_scroll;
 pub(crate) use state_groups::{
-    ModalUiState, ModeFlags, Notices, PlanRunState, QueueState, RunActivity, ScrollState,
-    SelectionState, SessionInfo,
+    AgentResources, CachedChoices, DelegationState, ModalUiState, ModeFlags, Notices,
+    OnboardingState, PersonaState, PlanRunState, QueueState, RunActivity, ScrollState,
+    SelectionState, SessionInfo, StreamState, WorkspaceInfo,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,10 +104,17 @@ impl ContextViewMode {
     }
 }
 
+/// The displayed report and its local navigation state travel together on the modal stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextInspector {
+    pub report: crate::agent::ContextReport,
+    pub state: ContextModalState,
+}
+
 /// Per-view state for the context inspector modal (ledger + wire + turns
 /// views). Grouped so the inspector's fields live together instead of spread
 /// across `AppState`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContextModalState {
     pub cursor: usize,
     pub expanded: HashSet<String>,
@@ -198,60 +208,13 @@ pub struct AppState {
     pub(crate) composer: Composer,
     clipboard: crate::copy::Clipboard,
     pub(crate) view: View,
-    /// The persona the agent will use on the next dispatch: a built-in mode or an
-    /// enabled custom agent. Cycled by Shift+Tab (`ToggleView`) and set by `SetView` /
-    /// `/review`. Single source of truth — read `active_mode()` for the built-in
-    /// mode (custom personas map to a neutral built-in for view/keymap purposes).
-    pub(crate) active_persona: crate::agent::ActivePersona,
-    /// Mirror of the persona the in-flight run was dispatched with (see
-    /// [`TaskController::active_agent_persona`]), refreshed once per frame by
-    /// the event loop. `None` while idle. When it differs from
-    /// `active_persona`, the composer meta line renders the transition
-    /// (`Running → Selected`) so a mid-run mode switch reads as "next run",
-    /// never as an interruption of the current one.
-    pub(crate) running_persona: Option<crate::agent::ActivePersona>,
-    /// Shared custom-agent registry, so the reducer/renderer can resolve a custom
-    /// persona's view / color / name live (the composer hot-swaps it).
-    pub(crate) custom_agents: crate::resource::agent::SharedAgentRegistry,
-    /// Shared skill registry handle, so `/skills` can snapshot rows without the
-    /// agent lock — a running turn holds that lock for its entire duration.
-    pub(crate) skills: crate::resource::skill::SharedSkillRegistry,
-    /// Custom slash commands (`.bonsai/commands/*.md`). Re-scanned on every
-    /// slash submit and `/help`, so edited files apply without a restart.
-    pub(crate) custom_commands: crate::resource::command::SharedCommandRegistry,
-    /// Shared built-in subagent settings, so `/agents` browser rows build
-    /// without the agent lock (same hot-swap handle the resolver reads).
-    pub(crate) builtin_subagents: crate::subagent::SharedBuiltinSubagentSettings,
-    /// Mirror of the agent's loaded-skills set (see [`Self::refresh_agent_mirrors`]):
-    /// read by the lock-free `/skills` row builders. A skill the running turn
-    /// loads via the `skill` tool shows up at the next turn boundary.
-    pub(crate) loaded_skills: std::collections::BTreeSet<String>,
-    /// A skill enable/disable happened while a run held the agent lock: the
-    /// shared registry is already swapped (the `skill` tool sees it live), but
-    /// the prompt's Skills index still needs `Agent::reload_skills` at the next
-    /// lock boundary.
-    pub(crate) skills_index_refresh_pending: bool,
-    /// Same deferral for the prompt's Subagents index after a mid-run agent
-    /// edit (`Agent::refresh_agents_index` at the next lock boundary).
-    pub(crate) agents_index_refresh_pending: bool,
+    pub(crate) persona: PersonaState,
+    pub(crate) resources: AgentResources,
     pub(crate) focus: Focus,
     pub(crate) modal: Option<ModalKind>,
     /// Modal body state: scroll, selection, render caches and picker hand-offs.
     pub(crate) modal_ui: ModalUiState,
-    /// Live per-agent subagent model overrides (set from `/subagents`). Shared with
-    /// the provider factory: written here by the model picker, read there when a
-    /// subagent is minted. Also read by the `/subagents` renderer for the badge.
-    pub(crate) subagent_model_overrides: crate::subagent::SubagentModelOverrides,
-    /// Transcript index where the currently streaming provider attempt's
-    /// cells begin (set by `UiEvent::AttemptStarted`). Bounds the removal on
-    /// `UiEvent::AttemptDiscarded` so retraction can never eat committed
-    /// cells from an earlier model call.
-    attempt_stream_floor: Option<usize>,
-    /// Forces the next streamed reasoning/assistant delta to open a fresh
-    /// transcript cell instead of merging into a trailing cell left by an
-    /// earlier (committed) model call, so a retraction removes whole cells.
-    stream_cell_break: bool,
-    pub(crate) expanded_execution_groups: HashSet<u64>,
+    pub(crate) stream: StreamState,
     pub(crate) provider: String,
     pub(crate) model: String,
     pub(crate) reasoning: ReasoningSelection,
@@ -263,23 +226,12 @@ pub struct AppState {
     /// render time so the status bar shows a `sandbox` marker while confinement is
     /// active. `None` in tests (no marker).
     pub(crate) sandbox: Option<crate::sandbox::CommandSandbox>,
-    pub(crate) cwd: String,
-    /// Absolute project root, set by the run loop after construction. Used to
-    /// display tool paths under it as root-relative (`src/foo.rs`) instead of the
-    /// full absolute path. Empty until set (e.g. in tests) — paths show as-is.
-    pub(crate) project_root: std::path::PathBuf,
-    pub(crate) branch: Option<String>,
+    pub(crate) workspace: WorkspaceInfo,
     pub(crate) session_goal: Option<crate::goal::GoalRecord>,
     pub(crate) latest_context_report: Option<crate::agent::ContextReport>,
-    pub(crate) context_state: ContextModalState,
     pub(crate) todo: Vec<TodoItem>,
     pub(crate) background_tasks: Vec<crate::background::BackgroundTaskSnapshot>,
-    /// Cached snapshot of subagent runs, refreshed from the registry by
-    /// the run loop so the `/subagents` modal renders without an async lock.
-    pub(crate) subtasks: Vec<crate::subagent::SubagentSnapshot>,
-    /// Latest effective delegated model by launching `agent` call id. Retained
-    /// when registry publication races ahead of the tool-start UI event.
-    pub(crate) delegated_models: std::collections::HashMap<String, String>,
+    pub(crate) delegation: DelegationState,
     /// Mirror of the shared plan store, refreshed each tick by the run loop
     /// so rendering never has to take the async lock.
     pub(crate) plan: crate::plan::PlanDoc,
@@ -287,37 +239,15 @@ pub struct AppState {
     /// Phased plan execution state and one-shot plan hand-off flags.
     pub(crate) plan_run: PlanRunState,
     pub(crate) tick: u64,
-    pub(crate) extensions: Option<std::sync::Arc<crate::extension::status::ExtensionRegistry>>,
-    pub(crate) mcp_loading: usize,
-    pub(crate) mcp_hub: Option<std::sync::Arc<crate::mcp::McpHub>>,
     /// The bonsai in the empty todo sidebar. Fully grown at startup; `/bonsai`
     /// replants the tree and replays the growth.
     pub(crate) sidebar_bonsai: crate::tui::widgets::bonsai::BonsaiGrowth,
-    pub(crate) next_execution_group_id: u64,
-    pub(crate) active_execution_group_id: Option<u64>,
     /// Scroll offsets, follow flags and pending scroll requests.
     pub(crate) scroll: ScrollState,
     pub(crate) todo_focus_available: bool,
-    pub(crate) pending_question_visibility: bool,
     /// Default storage selected for the next newly entered provider credential.
     pub(crate) credential_persistence: crate::session::CredentialPersistence,
-    /// Active guided-setup checkpoint, retained while provider/model submodals
-    /// temporarily replace the onboarding modal.
-    pub(crate) first_run_step: Option<crate::onboarding::FirstRunStep>,
-    /// Generation of the session-model command submitted from first-run setup.
-    /// Only its matching outcome may advance or clear the Model checkpoint.
-    pub(crate) first_run_model_selection_pending: Option<u64>,
-    pub(crate) provider_auth_form: ProviderAuthForm,
-    pub(crate) model_picker: ModelPickerState,
-    /// Viewport offset of the `/providers` list. Interior-mutable because it is
-    /// reconciled at render time (the only place the list capacity is known),
-    /// like the modal body caches. The cursor moves inside the visible window
-    /// and the window shifts only at the edges (model-picker semantics).
-    pub(crate) provider_manager_offset: std::cell::Cell<usize>,
-    /// Viewport offset of the `/authorize` provider list. Same
-    /// reconcile-at-render-time semantics — the cursor moves inside the window
-    /// and the list scrolls only when it reaches an edge.
-    pub(crate) authorize_provider_offset: std::cell::Cell<usize>,
+    pub(crate) onboarding: OnboardingState,
     pub(crate) completion: CompletionState,
     /// Queued follow-up inputs, deferred commands and peer/background wait bookkeeping.
     pub(crate) queue: QueueState,
@@ -328,15 +258,7 @@ pub struct AppState {
     /// recognised as stale and dropped instead of flipping provider/model or
     /// rewriting the transcript after the UI returned to idle.
     pub(crate) command_generation: u64,
-    /// Whether at least one provider is authorized, refreshed with the provider
-    /// choices to drive the welcome screen's authorize-first guidance.
-    pub(crate) has_authorized_provider: bool,
-    /// Provider metadata and authorization from the latest session snapshot.
-    pub(crate) provider_choices: Vec<ProviderOption>,
-    /// Mirror of cached models across all authorized providers, used by the keymap.
-    pub(crate) cached_model_choices: Vec<ModelOption>,
-    /// Recent non-active persisted sessions for synchronous command completion.
-    pub(crate) session_choices: Vec<crate::storage::SessionSummary>,
+    pub(crate) choices: CachedChoices,
     /// Timing and progress of the current (or last finished) agent run.
     pub(crate) activity: RunActivity,
     /// Transient status-line notices, toasts and hints (never persisted).
@@ -429,167 +351,68 @@ impl AppState {
             transcript_layout: Default::default(),
             clipboard: crate::copy::Clipboard::system(),
             view: View::Agent,
-            active_persona: crate::agent::ActivePersona::default(),
-            running_persona: None,
-            custom_agents: crate::resource::agent::shared_registry(
-                crate::resource::agent::AgentRegistry::empty(),
-            ),
-            skills: crate::resource::skill::shared_registry(
-                crate::resource::skill::SkillRegistry::empty(),
-            ),
-            custom_commands: crate::resource::command::SharedCommandRegistry::empty(),
-            builtin_subagents: crate::subagent::SharedBuiltinSubagentSettings::default(),
-            loaded_skills: std::collections::BTreeSet::new(),
-            skills_index_refresh_pending: false,
-            agents_index_refresh_pending: false,
+            persona: PersonaState::default(),
+            resources: AgentResources::default(),
             focus: Focus::Input,
             modal: None,
-            modal_ui: ModalUiState {
-                modal_return_focus: None,
-                modal_scroll: 0,
-                modal_selection: None,
-                modal_body_lines: std::cell::RefCell::new(Vec::new()),
-                modal_body_rect: std::cell::Cell::new(None),
-                pending_agent_model_override: None,
-                pending_self_review_model: false,
-                pending_composer_state: None,
-            },
-            subagent_model_overrides: std::sync::Arc::new(std::sync::Mutex::new(
-                std::collections::HashMap::new(),
-            )),
-            attempt_stream_floor: None,
-            stream_cell_break: false,
-            expanded_execution_groups: HashSet::new(),
+            modal_ui: ModalUiState::default(),
+            stream: StreamState::default(),
             provider: provider_id.to_string(),
             model,
             reasoning: ReasoningSelection::default(),
-            modes: ModeFlags {
-                smol_mode: false,
-                pure_mode: false,
-                serenity_mode: false,
-                support_log_enabled: false,
-                reduced_motion: false,
-                screen_reader_mode: false,
-                mouse_capture: true,
-                self_review_mode: crate::self_review::SelfReviewMode::default(),
-                approval_level: crate::tool::ApprovalLevel::default(),
-            },
+            modes: ModeFlags::default(),
             run_budget: crate::run_budget::RunBudget::default(),
             sandbox: None,
-            cwd,
-            project_root: std::path::PathBuf::new(),
-            branch,
+            workspace: WorkspaceInfo {
+                cwd,
+                project_root: std::path::PathBuf::new(),
+                branch,
+            },
             session_goal: None,
             latest_context_report: None,
-            context_state: ContextModalState::default(),
             todo: Vec::new(),
             background_tasks: Vec::new(),
-            subtasks: Vec::new(),
-            delegated_models: std::collections::HashMap::new(),
+            delegation: DelegationState::default(),
             plan: crate::plan::PlanDoc::default(),
             task_state: TaskState::Idle,
-            plan_run: PlanRunState {
-                plan_execution: None,
-                phase_advance: None,
-                pending_start_new_plan: false,
-                fresh_plan_awaiting_draft: false,
-                pending_safe_plan_start_confirmation: false,
-                todo_phase_view: None,
-                resting_todo_phase: None,
-            },
+            plan_run: PlanRunState::default(),
             tick: 0,
-            extensions: None,
-            mcp_loading: 0,
-            mcp_hub: None,
             sidebar_bonsai: crate::tui::widgets::bonsai::BonsaiGrowth::sprout(),
-            next_execution_group_id: 1,
-            active_execution_group_id: None,
-            scroll: ScrollState {
-                transcript_scroll: 0,
-                sidebar_scroll: 0,
-                plan_scroll: 0,
-                composer_scroll: 0,
-                composer_follow: true,
-                pending_composer_page: None,
-                pending_composer_extend: None,
-                transcript_autoscroll: true,
-                transcript_seen_messages: 0,
-                scroll_transcript_focus_into_view: false,
-                scroll_todo_in_progress_into_view: false,
-            },
+            scroll: ScrollState::default(),
             todo_focus_available: false,
-            pending_question_visibility: false,
             credential_persistence: crate::session::CredentialPersistence::default(),
-            first_run_step: None,
-            first_run_model_selection_pending: None,
-            provider_auth_form: ProviderAuthForm::default(),
-            model_picker: ModelPickerState::default(),
-            provider_manager_offset: std::cell::Cell::new(0),
-            authorize_provider_offset: std::cell::Cell::new(0),
+            onboarding: OnboardingState::default(),
             completion: CompletionState::default(),
-            queue: QueueState {
-                queued_inputs: Vec::new(),
-                removed_queued_input_ids: VecDeque::new(),
-                next_queued_input_id: 1,
-                deferred_commands: Vec::new(),
-                next_deferred_command_id: 1,
-                pending_peer_inbox: 0,
-                pending_peer_delivery_receipts: BTreeMap::new(),
-                waiting_for_peer: None,
-                waiting_for_background_work: None,
-            },
+            queue: QueueState::default(),
             next_local_model_wizard_request_id: 1,
             command_generation: 0,
             composer: Composer::default(),
-            // Optimistic default: tests and most sessions have a provider; the
-            // TUI bootstrap overwrites this from the session store before the
-            // first frame.
-            has_authorized_provider: true,
-            provider_choices: Vec::new(),
-            cached_model_choices: Vec::new(),
-            session_choices: Vec::new(),
-            activity: RunActivity {
-                started_at: None,
-                completed_elapsed: None,
-                session_clock_label: None,
-                goal_elapsed: Duration::ZERO,
-                phase: None,
-                active_tools: Vec::new(),
-            },
-            notices: Notices {
-                task_list_status: None,
-                shutdown: None,
-                update: None,
-                session_hint: None,
-                copy: None,
-                session_toast: None,
-            },
-            session: SessionInfo {
-                id: None,
-                status: SessionStatus::Active,
-                terminal_reason: None,
-                name: String::new(),
-                summary: String::new(),
-                saved_plan_id: None,
-            },
-            selection: SelectionState {
-                plan: None,
-                transcript: None,
-                transcript_focus: None,
-                group_tool: None,
-                last_click: None,
-                pointer_selecting: false,
-            },
+            choices: CachedChoices::default(),
+            activity: RunActivity::default(),
+            notices: Notices::default(),
+            session: SessionInfo::default(),
+            selection: SelectionState::default(),
             path_search: None,
         }
     }
 
-    /// Opens `kind` as the active modal: resets the body scroll and question
-    /// visibility, records where focus returns on close, and moves focus into
+    #[cfg(test)]
+    pub(crate) fn question_visibility_pending(&self) -> bool {
+        matches!(
+            self.modal,
+            Some(ModalKind::Detail(
+                crate::tui::event::DetailModal::QuestionPrompt {
+                    reveal_cursor: true,
+                    ..
+                }
+            ))
+        )
+    }
+
+    /// Opens `kind` as the active modal: resets the body scroll, records where focus returns on close, and moves focus into
     /// the modal.
     pub(crate) fn open_modal(&mut self, kind: ModalKind, return_to: ModalReturn) {
         self.modal_ui.modal_scroll = 0;
-        self.pending_question_visibility = false;
         self.modal_ui.modal_return_focus = match return_to {
             ModalReturn::Input => None,
             // Replacing an open modal keeps that modal's return target:
@@ -605,12 +428,9 @@ impl AppState {
     }
 
     /// Closes the active modal and returns focus to the target recorded by
-    /// [`Self::open_modal`]. Clears the modal body caches but none of the
-    /// picker/form state `AppAction::CloseModal` resets, so runtime paths that
-    /// answer a prompt can close it without touching unrelated drafts.
+    /// [`Self::open_modal`]. Drops the modal draft and clears its body caches.
     pub(crate) fn dismiss_modal(&mut self) {
         self.modal = None;
-        self.pending_question_visibility = false;
         self.modal_ui.modal_scroll = 0;
         self.modal_ui.modal_selection = None;
         self.modal_ui.modal_body_lines.borrow_mut().clear();
@@ -714,14 +534,17 @@ impl AppState {
     /// The built-in mode backing the active persona (a custom persona maps to a
     /// neutral built-in for view/keymap purposes).
     pub(crate) fn active_mode(&self) -> AgentMode {
-        self.active_persona.builtin().unwrap_or(AgentMode::Coding)
+        self.persona
+            .active_persona
+            .builtin()
+            .unwrap_or(AgentMode::Coding)
     }
 
     /// The UI surface (chat / todo / canvas) the active persona renders. Drives
     /// the layout, so the view follows the agent rather than a fixed enum. For a
     /// custom persona it reads the agent's declared `view` from the live registry.
     pub(crate) fn surface(&self) -> crate::agent::PersonaView {
-        match self.active_persona.custom_name() {
+        match self.persona.active_persona.custom_name() {
             Some(name) => crate::agent::PersonaView::parse(
                 self.custom_agent_field(name, |def| def.view.clone())
                     .flatten()
@@ -733,7 +556,7 @@ impl AppState {
 
     /// The active persona's display label (custom agent name, else the mode).
     pub(crate) fn persona_label(&self) -> String {
-        Self::persona_label_for(&self.active_persona)
+        Self::persona_label_for(&self.persona.active_persona)
     }
 
     /// Display label for an arbitrary persona (custom agent name, else the mode).
@@ -754,7 +577,7 @@ impl AppState {
     /// The active persona's accent color spec (custom agent `color:`, else the
     /// built-in mode's), if any.
     pub(crate) fn persona_color_spec(&self) -> Option<String> {
-        self.persona_color_spec_for(&self.active_persona)
+        self.persona_color_spec_for(&self.persona.active_persona)
     }
 
     /// Accent color spec for an arbitrary persona (custom agent `color:`, else
@@ -783,7 +606,7 @@ impl AppState {
         name: &str,
         pick: impl FnOnce(&crate::resource::agent::AgentDef) -> T,
     ) -> Option<T> {
-        let registry = crate::resource::agent::snapshot(&self.custom_agents);
+        let registry = crate::resource::agent::snapshot(&self.resources.custom_agents);
         registry.get(name).map(pick)
     }
 
@@ -804,7 +627,7 @@ impl AppState {
     }
 
     pub fn scroll_to_bottom_current(&mut self) {
-        self.reduce(AppAction::ScrollBottom);
+        self.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
     }
 
     pub fn current_scroll(&self) -> usize {
@@ -973,22 +796,21 @@ impl AppState {
     /// state without writing a mirror goes stale for at most one turn instead
     /// of forever.
     pub(crate) fn refresh_agent_mirrors(&mut self, agent: &crate::agent::Agent) {
-        self.mcp_hub = agent.mcp_hub().cloned();
-        self.extensions = Some(agent.extensions().clone());
-        self.mcp_loading = agent.extensions().loading_mcp_count();
+        self.resources.mcp_hub = agent.mcp_hub().cloned();
+        self.resources.extensions = Some(agent.extensions().clone());
+        self.resources.mcp_loading = agent.extensions().loading_mcp_count();
         self.modes.smol_mode = agent.smol_mode();
         self.modes.pure_mode = agent.pure_mode();
         self.modes.self_review_mode = agent.self_review_mode();
-        self.loaded_skills = agent.loaded_skills().clone();
+        self.resources.loaded_skills = agent.loaded_skills().clone();
     }
 
     pub fn reduce(&mut self, action: AppAction) {
         // A modal text selection is grapheme offsets into a specific modal's
         // body; when an action swaps the open modal (tool detail → diff
         // preview, finding next/prev, a picker chain) the offsets would land
-        // in unrelated text, so clear it on any modal change. `CloseModal`
-        // clears eagerly; this covers the ~100 direct `modal = Some(..)`
-        // swap sites with one chokepoint.
+        // in unrelated text. Check identity after reduction to catch both
+        // modal replacements and navigation within the same modal.
         let modal_before = self.modal.as_ref().map(modal_identity);
         reducer::reduce(self, action);
         if self.modal_ui.modal_selection.is_some()
@@ -1010,23 +832,10 @@ impl AppState {
                     self.push_or_append_reasoning(text);
                 }
             }
-            UiEvent::AttemptStarted => {
-                self.attempt_stream_floor = Some(self.transcript.first_trailing_queued_index());
-                self.stream_cell_break = true;
-            }
-            UiEvent::AttemptDiscarded => {
-                self.retract_streamed_attempt();
-            }
-            UiEvent::AssistantDone => {
-                if self.activity.phase.as_deref() != Some("Reading the model response…") {
-                    self.activity.phase = Some("Reading the model response…".to_string());
-                }
-            }
-            UiEvent::Thinking(text) => {
-                if self.activity.phase.as_deref() != Some(text.as_str()) {
-                    self.activity.phase = Some(text);
-                }
-            }
+            UiEvent::AttemptStarted => self.begin_stream_attempt(),
+            UiEvent::AttemptDiscarded => self.retract_streamed_attempt(),
+            UiEvent::AssistantDone => self.set_activity_phase("Reading the model response…"),
+            UiEvent::Thinking(text) => self.set_activity_phase(text),
             UiEvent::ToolStarted {
                 id,
                 name,
@@ -1059,52 +868,10 @@ impl AppState {
             }
             UiEvent::ToolResult {
                 id,
-                mut result,
+                result,
                 observed_at,
                 observed_at_ms,
-            } => {
-                if result.status == crate::output::ToolExecutionStatus::Started
-                    && let Some(activity) = self.tool_activity_mut(&id)
-                    && activity.status != ToolStatus::Running
-                {
-                    if let Some(terminal) = &mut activity.tool_result {
-                        terminal.inherit_identifiers(Some(&result));
-                    }
-                    return;
-                }
-                result.inherit_identifiers(
-                    self.tool_activity(&id)
-                        .and_then(|activity| activity.tool_result.as_deref()),
-                );
-                let finished_background_bash = result.status
-                    != crate::output::ToolExecutionStatus::Started
-                    && self.tool_activity(&id).is_some_and(is_background_bash_call);
-                if result.status == crate::output::ToolExecutionStatus::Started {
-                    self.update_tool_output(&id, result.preview.clone(), observed_at);
-                    if let Some(activity) = self.tool_activity_mut(&id) {
-                        activity.tool_result = Some(result);
-                    }
-                } else {
-                    if self.tool_activity(&id).is_some_and(|activity| {
-                        matches!(
-                            activity.name.as_str(),
-                            "set_session_title" | "plan_set_title"
-                        )
-                    }) && let Some(title) = session_title_from_tool_result(&result.preview)
-                    {
-                        self.session.summary = title;
-                    }
-                    self.finish_tool(&id, result, observed_at, observed_at_ms);
-                }
-                self.recompute_active_tools();
-                if matches!(self.task_state, TaskState::Idle | TaskState::Exiting)
-                    && finished_background_bash
-                {
-                    self.close_active_execution_group_if_no_running_tools();
-                }
-                self.activity.phase = Some(self.active_phase_text());
-                self.maybe_scroll_to_bottom_current();
-            }
+            } => self.apply_tool_result(&id, result, observed_at, observed_at_ms),
             UiEvent::OutputDeliveryBarrier(barrier) => barrier.acknowledge(),
             UiEvent::WorkspaceChanged { .. } => {}
             UiEvent::QueuedUserMessageSent { id, text } => {
@@ -1115,33 +882,93 @@ impl AppState {
                 self.latest_context_report = Some(*report);
             }
             UiEvent::TransientStatus(text) => self.set_session_toast(text),
-            UiEvent::Status(text) => {
-                self.close_active_execution_group();
-                self.push_transcript_item(TranscriptItem::CommandOutput {
-                    kind: CommandOutputKind::Status,
-                    text,
-                });
-                self.maybe_scroll_to_bottom_current();
-            }
+            UiEvent::Status(text) => self.append_run_notice(TranscriptItem::CommandOutput {
+                kind: CommandOutputKind::Status,
+                text,
+            }),
             UiEvent::CompactionStatus(text) => {
                 self.close_active_execution_group();
                 self.push_or_collapse_compaction_status(text);
                 self.maybe_scroll_to_bottom_current();
             }
-            UiEvent::Error(text) => {
-                self.close_active_execution_group();
-                self.push_transcript_item(TranscriptItem::Error { error: text });
-                self.maybe_scroll_to_bottom_current();
-            }
-            UiEvent::Interrupted => {
-                self.task_state = TaskState::Idle;
-                self.session.status = SessionStatus::Interrupted;
-                self.activity.phase = None;
-                self.reconcile_orphaned_running_tools(Instant::now());
-                self.activity.active_tools.clear();
-                self.close_active_execution_group();
-            }
+            UiEvent::Error(error) => self.append_run_notice(TranscriptItem::Error { error }),
+            UiEvent::Interrupted => self.apply_interruption(),
         }
+    }
+
+    fn append_run_notice(&mut self, item: TranscriptItem) {
+        self.close_active_execution_group();
+        self.push_transcript_item(item);
+        self.maybe_scroll_to_bottom_current();
+    }
+
+    fn begin_stream_attempt(&mut self) {
+        self.stream.attempt_stream_floor = Some(self.transcript.first_trailing_queued_index());
+        self.stream.stream_cell_break = true;
+    }
+
+    fn set_activity_phase(&mut self, phase: impl Into<String> + AsRef<str>) {
+        if self.activity.phase.as_deref() != Some(phase.as_ref()) {
+            self.activity.phase = Some(phase.into());
+        }
+    }
+
+    fn apply_interruption(&mut self) {
+        self.task_state = TaskState::Idle;
+        self.session.status = SessionStatus::Interrupted;
+        self.activity.phase = None;
+        self.reconcile_orphaned_running_tools(Instant::now());
+        self.activity.active_tools.clear();
+        self.close_active_execution_group();
+    }
+
+    fn apply_tool_result(
+        &mut self,
+        id: &str,
+        mut result: Box<crate::protocol::ToolResult>,
+        observed_at: Instant,
+        observed_at_ms: i64,
+    ) {
+        if result.status == crate::output::ToolExecutionStatus::Started
+            && let Some(activity) = self.tool_activity_mut(id)
+            && activity.status != ToolStatus::Running
+        {
+            if let Some(terminal) = &mut activity.tool_result {
+                terminal.inherit_identifiers(Some(&result));
+            }
+            return;
+        }
+        result.inherit_identifiers(
+            self.tool_activity(id)
+                .and_then(|activity| activity.tool_result.as_deref()),
+        );
+        let finished_background_bash = result.status != crate::output::ToolExecutionStatus::Started
+            && self.tool_activity(id).is_some_and(is_background_bash_call);
+        if result.status == crate::output::ToolExecutionStatus::Started {
+            self.update_tool_output(id, result.preview.clone(), observed_at);
+            if let Some(activity) = self.tool_activity_mut(id) {
+                activity.tool_result = Some(result);
+            }
+        } else {
+            if self.tool_activity(id).is_some_and(|activity| {
+                matches!(
+                    activity.name.as_str(),
+                    "set_session_title" | "plan_set_title"
+                )
+            }) && let Some(title) = session_title_from_tool_result(&result.preview)
+            {
+                self.session.summary = title;
+            }
+            self.finish_tool(id, result, observed_at, observed_at_ms);
+        }
+        self.recompute_active_tools();
+        if matches!(self.task_state, TaskState::Idle | TaskState::Exiting)
+            && finished_background_bash
+        {
+            self.close_active_execution_group_if_no_running_tools();
+        }
+        self.activity.phase = Some(self.active_phase_text());
+        self.maybe_scroll_to_bottom_current();
     }
 
     /// Render the active-phase text for the header pill. When multiple
@@ -1163,338 +990,9 @@ impl AppState {
         }
     }
 
-    fn apply_runtime_event(&mut self, event: RuntimeEvent) {
-        match event {
-            RuntimeEvent::AgentStarted => {
-                self.plan_run.pending_safe_plan_start_confirmation = false;
-                self.session.status = SessionStatus::Active;
-                self.session.terminal_reason = None;
-                self.queue.waiting_for_peer = None;
-                self.queue.waiting_for_background_work = None;
-            }
-            // Completion reports remain available to headless and persistence
-            // consumers, but are not interactive transcript cards.
-            RuntimeEvent::CompletionReport(report) => drop(report),
-            RuntimeEvent::AgentFinished(result) => {
-                let finished_at = Instant::now();
-                let finished_mode = self
-                    .running_persona
-                    .as_ref()
-                    .and_then(crate::agent::ActivePersona::builtin)
-                    .unwrap_or_else(|| self.active_mode());
-                self.plan_run.pending_safe_plan_start_confirmation =
-                    matches!(&result, Ok(AgentRunOutcome::Completed))
-                        && finished_mode == crate::agent::AgentMode::Planning;
-                let waiting_phase = match &result {
-                    Ok(AgentRunOutcome::Waiting(crate::agent::WaitReason::Peer(wait))) => {
-                        Some(format!("Waiting for peer #{}", wait.session_id))
-                    }
-                    Ok(AgentRunOutcome::Waiting(crate::agent::WaitReason::Subagents(_))) => {
-                        Some("Waiting for subagents".to_string())
-                    }
-                    Ok(AgentRunOutcome::Waiting(crate::agent::WaitReason::BackgroundWork(
-                        wait,
-                    ))) => Some(format!("Waiting for {}", wait.target_id)),
-                    _ => None,
-                };
-                self.queue.waiting_for_peer = match &result {
-                    Ok(AgentRunOutcome::Waiting(crate::agent::WaitReason::Peer(wait))) => {
-                        Some(*wait)
-                    }
-                    _ => None,
-                };
-                self.queue.waiting_for_background_work = match &result {
-                    Ok(AgentRunOutcome::Waiting(crate::agent::WaitReason::BackgroundWork(
-                        wait,
-                    ))) => Some(wait.clone()),
-                    _ => None,
-                };
-                let waiting = waiting_phase.is_some();
-                if !waiting {
-                    // The turn is over: reconcile any tool whose completion
-                    // event never landed so its spinner and group timer stop.
-                    // Skipped while waiting — subagents/peers are legitimately
-                    // still Running and must keep their spinners.
-                    self.reconcile_orphaned_running_tools(finished_at);
-                }
-                // The event itself says whether the run was interrupted — the
-                // old task_state heuristic raced with `UiEvent::Interrupted`
-                // (which resets Cancelling → Idle before this event lands),
-                // making a Ctrl+C'd phase read as a success and auto-advance.
-                // Keep the state check as a backstop for cancels the run
-                // couldn't observe before finishing.
-                let completion_cancelled = matches!(
-                    &result,
-                    Ok(AgentRunOutcome::Incomplete(failure))
-                        if failure.outcome == crate::agent::CompletionFailureOutcome::Cancelled
-                );
-                let interrupted = matches!(
-                    &result,
-                    Ok(AgentRunOutcome::Interrupted | AgentRunOutcome::BudgetExhausted(_))
-                ) || completion_cancelled
-                    || matches!(self.task_state, TaskState::Cancelling);
-                let run_failed = result.is_err()
-                    || matches!(&result, Ok(AgentRunOutcome::Failed))
-                    || matches!(
-                        &result,
-                        Ok(AgentRunOutcome::Incomplete(failure))
-                            if failure.outcome != crate::agent::CompletionFailureOutcome::Cancelled
-                    );
-                let unverified = matches!(
-                    &result,
-                    Ok(AgentRunOutcome::Incomplete(failure))
-                        if failure.outcome == crate::agent::CompletionFailureOutcome::Unverified
-                );
-                // BudgetExhausted is treated as success for phase advancement —
-                // the agent completed its work but hit the turn/time limit.
-                // Only a real interrupt (Ctrl+C) or actual failure halts phases.
-                let phase_interrupted = matches!(self.task_state, TaskState::Cancelling)
-                    || matches!(&result, Ok(AgentRunOutcome::Interrupted))
-                    || completion_cancelled;
-                // A fresh-plan transition is ignored after interruption.
-                self.plan_run.pending_start_new_plan = matches!(
-                    &result,
-                    Ok(AgentRunOutcome::Waiting(
-                        crate::agent::WaitReason::StartNewPlan
-                    ))
-                ) && !interrupted;
-                self.session.terminal_reason = match &result {
-                    Ok(AgentRunOutcome::BudgetExhausted(reason)) => Some(*reason),
-                    _ => None,
-                };
-                self.session.status = if waiting {
-                    SessionStatus::Active
-                } else if interrupted {
-                    SessionStatus::Interrupted
-                } else if unverified {
-                    SessionStatus::Unverified
-                } else if run_failed {
-                    SessionStatus::Failed
-                } else {
-                    SessionStatus::Completed
-                };
-                self.task_state = TaskState::Idle;
-                let keep_background_group =
-                    self.active_execution_group_id.is_some_and(|group_id| {
-                        self.execution_group(group_id)
-                            .is_some_and(|group| group.tools.iter().any(is_running_background_bash))
-                    });
-                if let Some(group_id) = self.active_execution_group_id
-                    && !keep_background_group
-                    && let Some(group) = self.execution_group_mut(group_id)
-                {
-                    group.finished_at = Some(finished_at);
-                    self.active_execution_group_id = None;
-                }
-                if keep_background_group {
-                    self.recompute_active_tools();
-                    self.activity.phase = Some(self.active_phase_text());
-                } else {
-                    self.activity.active_tools.clear();
-                    self.activity.phase = waiting_phase;
-                }
-                match result {
-                    Err(err) => {
-                        self.push_transcript_item(TranscriptItem::Error { error: err });
-                        self.maybe_scroll_to_bottom_current();
-                    }
-                    // Every non-success run end narrates itself through the one
-                    // sentence `status_line` owns; `Completed` and `Waiting`
-                    // stay silent. Guard details remain in storage/headless.
-                    Ok(outcome) => {
-                        if let Some(text) = outcome.status_line() {
-                            self.push_transcript_item(TranscriptItem::CommandOutput {
-                                kind: CommandOutputKind::Status,
-                                text,
-                            });
-                            self.maybe_scroll_to_bottom_current();
-                        }
-                    }
-                }
-                // Signal the event loop to advance (or halt) a phased run. Only
-                // meaningful while a phased plan is executing; flat runs leave
-                // this `None` and behave exactly as before.
-                if self.plan_run.plan_execution.is_some() && !waiting {
-                    self.plan_run.phase_advance = Some(if run_failed || phase_interrupted {
-                        PhaseAdvance::Halt
-                    } else {
-                        PhaseAdvance::Continue
-                    });
-                }
-            }
-            RuntimeEvent::McpPromptDraft { generation, text } => {
-                if generation == self.command_generation
-                    && matches!(self.task_state, TaskState::Idle)
-                    && self.input().is_empty()
-                {
-                    self.composer.replace_text_keep_chips(text);
-                }
-            }
-            RuntimeEvent::CommandFinished(event) => match *event {
-                CommandOutcomeEvent::Applied {
-                    generation,
-                    clear_transcript,
-                    messages,
-                    provider,
-                    context_report,
-                    quit,
-                    open_modal,
-                } => {
-                    // A generation-tagged command that was cancelled (which bumped
-                    // the generation) must not apply its stale result after the
-                    // UI returned to idle — drop it.
-                    if generation.is_some_and(|generation| generation != self.command_generation) {
-                        return;
-                    }
-                    self.task_state = if quit {
-                        TaskState::Exiting
-                    } else {
-                        TaskState::Idle
-                    };
-                    if clear_transcript {
-                        self.transcript.clear();
-                        self.selection.transcript_focus = None;
-                        self.selection.transcript = None;
-                        self.selection.group_tool = None;
-                        self.expanded_execution_groups.clear();
-                        self.active_execution_group_id = None;
-                        self.activity.active_tools.clear();
-                        self.reset_next_execution_group_id();
-                        self.scroll.scroll_transcript_focus_into_view = false;
-                    }
-                    for message in messages {
-                        self.push_transcript_item(TranscriptItem::CommandOutput {
-                            kind: message.kind,
-                            text: message.text,
-                        });
-                    }
-                    if let Some(selection) = provider {
-                        let selection = *selection;
-                        self.provider = selection.provider;
-                        self.model = selection.model;
-                        self.reasoning = selection.reasoning;
-                    }
-                    if let Some(report) = context_report {
-                        self.latest_context_report = Some(*report);
-                    }
-                    if let Some(modal) = open_modal {
-                        self.reduce(AppAction::OpenModal(modal));
-                    }
-                    self.maybe_scroll_to_bottom_current();
-                }
-            },
-            RuntimeEvent::PersonaModelApplied(selection) => {
-                let selection = *selection;
-                self.provider = selection.provider;
-                self.model = selection.model;
-                self.reasoning = selection.reasoning;
-            }
-            RuntimeEvent::LocalModelWizardFetchFinished { request_id, result } => {
-                if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard {
-                    state,
-                })) = &mut self.modal
-                {
-                    if state.active_fetch_request_id != Some(request_id) {
-                        return;
-                    }
-                    match result {
-                        Ok(outcome) => state.apply_fetch_success(outcome),
-                        Err(err) => state.apply_fetch_error(err.detail),
-                    }
-                }
-            }
-            RuntimeEvent::AgentComposerDescriptionExtended { request_id, result } => {
-                if let Some(ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer {
-                    state,
-                })) = &mut self.modal
-                {
-                    if state.active_request_id != Some(request_id) {
-                        return;
-                    }
-                    match result {
-                        Ok(prompt) => state.apply_description_extension(prompt),
-                        Err(err) => state.apply_description_extension_error(err.detail),
-                    }
-                }
-            }
-            RuntimeEvent::CatalogReloaded { outcome, .. } => {
-                self.apply_runtime_event(RuntimeEvent::CommandFinished(outcome));
-            }
-            RuntimeEvent::BackgroundTaskRemovalFinished { task_id, error } => {
-                let status = if let Some(error) = error {
-                    format!("Failed to remove {task_id}: {}", error.detail)
-                } else {
-                    format!("Removed {task_id}.")
-                };
-                self.notices.task_list_status = Some(status);
-            }
-            // Applied in the event loop (it holds the agent lock to rebuild the
-            // system message); never routed through the reducer.
-            RuntimeEvent::RepoMapReady(_) => {}
-            // Intercepted by the event loop (rendered via `AppAction::PeerMessage`).
-            RuntimeEvent::PeerMessagesArrived(_) => {}
-            // Intercepted by the event loop (refreshes the `/peers` view via
-            // `AppAction::RefreshPeerList`); nothing reaches the reducer.
-            RuntimeEvent::PeersChanged(_) => {}
-            // Intercepted by the event loop (updates the composer badge via
-            // `AppAction::PeerInboxChanged`); nothing reaches the reducer.
-            RuntimeEvent::PeerInboxChanged(_) => {}
-            RuntimeEvent::RefreshSourceCompleted {
-                generation,
-                index,
-                source,
-            } => {
-                self.reduce(AppAction::RefreshSourceUpdate {
-                    generation,
-                    index,
-                    source,
-                });
-            }
-            RuntimeEvent::RefreshAllSourcesCompleted { generation } => {
-                self.reduce(AppAction::RefreshFinished { generation });
-            }
-            RuntimeEvent::BranchChanged(branch) => {
-                self.branch = branch;
-            }
-            RuntimeEvent::UpdateNotice(notice) => {
-                self.notices.update = Some(notice);
-            }
-            RuntimeEvent::UpdateCommandFinished {
-                message,
-                kind,
-                staged_notice,
-            } => {
-                if let Some(notice) = staged_notice {
-                    self.notices.update = Some(notice);
-                }
-                if matches!(kind, CommandOutputKind::Error) {
-                    self.push_transcript_item(TranscriptItem::CommandOutput {
-                        kind,
-                        text: message,
-                    });
-                    self.maybe_scroll_to_bottom_current();
-                } else {
-                    self.set_session_toast(message);
-                }
-            }
-            RuntimeEvent::TaskPanicked(text) => {
-                self.mark_run_finished(Instant::now());
-                self.task_state = TaskState::Idle;
-                // A panic skips the normal AgentFinished path, so halt any phased
-                // execution here too — otherwise a stale `plan_execution` could
-                // arm phase_advance on a later unrelated run and hijack it into a
-                // phase advance.
-                self.clear_plan_execution();
-                self.plan_run.phase_advance = None;
-                self.push_transcript_item(TranscriptItem::Error { error: text });
-                self.maybe_scroll_to_bottom_current();
-            }
-        }
-    }
-
     fn push_or_append_assistant(&mut self, text: String) {
         self.close_active_execution_group();
-        if !std::mem::take(&mut self.stream_cell_break)
+        if !std::mem::take(&mut self.stream.stream_cell_break)
             && let Some(index) = self.transcript.first_trailing_queued_index().checked_sub(1)
             && let Some(TranscriptItem::AssistantMessage { text: last_text }) =
                 self.transcript.get_mut(index)
@@ -1509,7 +1007,7 @@ impl AppState {
 
     fn push_or_append_reasoning(&mut self, text: String) {
         self.close_active_execution_group();
-        if !std::mem::take(&mut self.stream_cell_break)
+        if !std::mem::take(&mut self.stream.stream_cell_break)
             && let Some(index) = self.transcript.first_trailing_queued_index().checked_sub(1)
             && let Some(TranscriptItem::ReasoningSummary { text: last_text }) =
                 self.transcript.get_mut(index)
@@ -1530,10 +1028,10 @@ impl AppState {
     /// continue. Within the floor region only stream cell types are removed;
     /// status rows or tool cards that landed mid-attempt stay.
     fn retract_streamed_attempt(&mut self) {
-        let Some(floor) = self.attempt_stream_floor.take() else {
+        let Some(floor) = self.stream.attempt_stream_floor.take() else {
             return;
         };
-        self.stream_cell_break = false;
+        self.stream.stream_cell_break = false;
         let mut index = self.transcript.first_trailing_queued_index();
         let mut removed = 0usize;
         let mut focus = self.selection.transcript_focus;
@@ -1619,6 +1117,13 @@ fn session_title_from_tool_result(result: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::tui::event::{CommandEvent, ModalEvent, RunEvent, UpdateEvent};
+
+    use crate::tui::event::{
+        ContextAction, CoreAction, ExecutionGroupAction, InputAction, ModalAction,
+        ModalControlAction, PickerAction, ScrollAction, TranscriptAction,
+    };
+
     use super::*;
     use crate::agent::AgentMode;
     use crate::background::{BackgroundTaskSnapshot, BackgroundTaskStatus};
@@ -1642,10 +1147,12 @@ mod tests {
     fn mcp_prompt_draft_requires_current_command_and_an_empty_idle_composer() {
         let mut state = app();
         let event = |generation| {
-            AppAction::Runtime(RuntimeEvent::McpPromptDraft {
-                generation,
-                text: "Review this template".into(),
-            })
+            AppAction::Core(CoreAction::Runtime(RuntimeEvent::Command(
+                CommandEvent::McpPromptDraft {
+                    generation,
+                    text: "Review this template".into(),
+                },
+            )))
         };
         state.reduce(event(1));
         assert!(state.input().is_empty());
@@ -1662,29 +1169,34 @@ mod tests {
     #[test]
     fn completed_planning_run_arms_only_safe_plan_start_confirmation() {
         let mut app = app();
-        app.running_persona = Some(crate::agent::ActivePersona::Builtin(AgentMode::Planning));
+        app.persona.running_persona =
+            Some(crate::agent::ActivePersona::Builtin(AgentMode::Planning));
 
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Completed,
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Completed)),
         ))));
 
         assert!(app.plan_run.pending_safe_plan_start_confirmation);
         assert!(!app.plan_run.pending_start_new_plan);
 
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentStarted));
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Started,
+        ))));
         assert!(!app.plan_run.pending_safe_plan_start_confirmation);
     }
 
     #[test]
     fn completion_guard_cancellation_marks_the_session_interrupted() {
         let mut app = app();
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Incomplete(crate::agent::CompletionGuardFailure {
-                outcome: crate::agent::CompletionFailureOutcome::Cancelled,
-                gaps: Vec::new(),
-                detail: "Completion cancelled: the assistant explicitly reported cancellation."
-                    .to_string(),
-            }),
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Incomplete(
+                crate::agent::CompletionGuardFailure {
+                    outcome: crate::agent::CompletionFailureOutcome::Cancelled,
+                    gaps: Vec::new(),
+                    detail: "Completion cancelled: the assistant explicitly reported cancellation."
+                        .to_string(),
+                },
+            ))),
         ))));
 
         assert_eq!(app.session.status, SessionStatus::Interrupted);
@@ -1705,12 +1217,14 @@ mod tests {
         // Deliberately technical: the transcript shows the derived human
         // sentence, never this guard detail.
         let detail = "Work completed; verification not confirmed.";
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Incomplete(crate::agent::CompletionGuardFailure {
-                outcome: crate::agent::CompletionFailureOutcome::Unverified,
-                gaps: vec![crate::agent::CompletionGap::VerificationMissing],
-                detail: detail.to_string(),
-            }),
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Incomplete(
+                crate::agent::CompletionGuardFailure {
+                    outcome: crate::agent::CompletionFailureOutcome::Unverified,
+                    gaps: vec![crate::agent::CompletionGap::VerificationMissing],
+                    detail: detail.to_string(),
+                },
+            ))),
         ))));
 
         assert_eq!(app.session.status, SessionStatus::Unverified);
@@ -1733,12 +1247,14 @@ mod tests {
     fn semantic_stall_is_visible_and_never_reported_as_success() {
         let mut app = app();
         let detail = "Agent stopped after 18 stalled tool turns; state was preserved.";
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Incomplete(crate::agent::CompletionGuardFailure {
-                outcome: crate::agent::CompletionFailureOutcome::Failed,
-                gaps: vec![crate::agent::CompletionGap::ImplementationStall(18)],
-                detail: detail.to_string(),
-            }),
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Incomplete(
+                crate::agent::CompletionGuardFailure {
+                    outcome: crate::agent::CompletionFailureOutcome::Failed,
+                    gaps: vec![crate::agent::CompletionGap::ImplementationStall(18)],
+                    detail: detail.to_string(),
+                },
+            ))),
         ))));
 
         assert_eq!(app.session.status, SessionStatus::Failed);
@@ -1756,7 +1272,7 @@ mod tests {
         let mut app = app();
         assert!(app.modes.mouse_capture, "capture is on by default");
 
-        app.reduce(AppAction::ToggleMouseCapture);
+        app.reduce(AppAction::Core(CoreAction::ToggleMouseCapture));
         assert!(!app.modes.mouse_capture, "toggle releases capture");
         let notice = app.notices.copy.as_ref().expect("a notice is shown");
         assert!(
@@ -1764,7 +1280,7 @@ mod tests {
             "off notice mentions selection"
         );
 
-        app.reduce(AppAction::ToggleMouseCapture);
+        app.reduce(AppAction::Core(CoreAction::ToggleMouseCapture));
         assert!(app.modes.mouse_capture, "toggle again restores capture");
         assert!(
             app.notices
@@ -1781,8 +1297,8 @@ mod tests {
         app.task_state = TaskState::Running;
         app.mark_run_started(Instant::now() - Duration::from_secs(65));
 
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Completed,
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Completed)),
         ))));
 
         assert_eq!(app.task_state, TaskState::Idle);
@@ -1817,8 +1333,8 @@ mod tests {
             Some(ToolStatus::Running)
         ));
 
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Completed,
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Completed)),
         ))));
 
         let activity = app.tool_activity("self-review-1").expect("tool present");
@@ -1843,8 +1359,8 @@ mod tests {
             crate::util::time::now_ms(),
         );
 
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Completed,
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Completed)),
         ))));
 
         let activity = app.tool_activity("bash-1").expect("tool present");
@@ -1858,8 +1374,10 @@ mod tests {
         app.task_state = TaskState::Running;
         app.mark_run_started(Instant::now());
 
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Waiting(crate::agent::WaitReason::StartNewPlan),
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Waiting(
+                crate::agent::WaitReason::StartNewPlan,
+            ))),
         ))));
 
         assert_eq!(app.task_state, TaskState::Idle);
@@ -1874,11 +1392,13 @@ mod tests {
         app.task_state = TaskState::Running;
         app.mark_run_started(Instant::now());
 
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Waiting(crate::agent::WaitReason::Peer(crate::agent::PeerWait {
-                session_id: SessionId::from_raw(45),
-                subscription_id: 7,
-            })),
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Waiting(
+                crate::agent::WaitReason::Peer(crate::agent::PeerWait {
+                    session_id: SessionId::from_raw(45),
+                    subscription_id: 7,
+                }),
+            ))),
         ))));
 
         assert_eq!(app.task_state, TaskState::Idle);
@@ -1894,7 +1414,9 @@ mod tests {
         assert!(app.activity.started_at.is_some());
 
         // The park's structured state clears when a new run starts…
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentStarted));
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Started,
+        ))));
         assert_eq!(app.queue.waiting_for_peer, None);
 
         // …and never survives a non-waiting finish.
@@ -1902,8 +1424,8 @@ mod tests {
             session_id: SessionId::from_raw(45),
             subscription_id: 7,
         });
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Completed,
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Completed)),
         ))));
         assert_eq!(app.queue.waiting_for_peer, None);
     }
@@ -2166,8 +1688,8 @@ mod tests {
         let mut app = app();
         let report = context_report(42);
 
-        app.reduce(AppAction::Agent(UiEvent::ContextUpdated(Box::new(
-            report.clone(),
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ContextUpdated(
+            Box::new(report.clone()),
         ))));
 
         assert_eq!(app.latest_context_report, Some(report));
@@ -2178,18 +1700,18 @@ mod tests {
         let mut app = app();
         let report = context_report(42);
         app.focus = Focus::Todo;
-        app.reduce(AppAction::Agent(UiEvent::ContextUpdated(Box::new(
-            report.clone(),
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ContextUpdated(
+            Box::new(report.clone()),
         ))));
 
-        app.reduce(AppAction::OpenContextModal);
+        app.reduce(AppAction::Context(ContextAction::OpenContextModal));
 
         assert_eq!(app.focus, Focus::Modal);
         assert!(
-            matches!(app.modal, Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(ref modal_report))) if modal_report.as_ref() == &report)
+            matches!(app.modal, Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(ref modal_report))) if modal_report.report == report)
         );
         assert_eq!(app.modal_ui.modal_return_focus, Some(Focus::Todo));
-        assert_eq!(app.context_state.view_mode, ContextViewMode::Ledger);
+        assert_eq!(app.context_state().view_mode, ContextViewMode::Ledger);
     }
 
     #[test]
@@ -2199,7 +1721,7 @@ mod tests {
         app.focus = Focus::Todo;
         app.latest_context_report = Some(report.clone());
 
-        app.reduce(AppAction::OpenEpisodesModal);
+        app.reduce(AppAction::Context(ContextAction::OpenEpisodesModal));
 
         assert_eq!(app.focus, Focus::Modal);
         assert!(matches!(
@@ -2220,14 +1742,16 @@ mod tests {
         app.focus = Focus::Todo;
         app.latest_context_report = Some(stored.clone());
 
-        app.reduce(AppAction::OpenContextPreviewModal(preview.clone()));
+        app.reduce(AppAction::Context(ContextAction::OpenContextPreviewModal(
+            Box::new(preview.clone()),
+        )));
 
         assert_eq!(app.latest_context_report, Some(stored));
         assert!(
-            matches!(app.modal, Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(ref modal_report))) if modal_report.as_ref() == &preview)
+            matches!(app.modal, Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(ref modal_report))) if modal_report.report == preview)
         );
         assert_eq!(app.modal_ui.modal_return_focus, Some(Focus::Todo));
-        assert_eq!(app.context_state.view_mode, ContextViewMode::Ledger);
+        assert_eq!(app.context_state().view_mode, ContextViewMode::Ledger);
     }
 
     #[test]
@@ -2238,12 +1762,12 @@ mod tests {
         app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Help));
         *app.modal_ui.modal_body_lines.borrow_mut() = vec![Line::from("hello world")];
 
-        app.reduce(AppAction::ModalClick {
+        app.reduce(AppAction::Transcript(TranscriptAction::ModalClick {
             offset: 7,
             kind: SelectionKind::Word,
             column: 5,
             row: 5,
-        });
+        }));
 
         assert_eq!(
             app.modal_ui.modal_selection,
@@ -2263,14 +1787,16 @@ mod tests {
         app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Help));
         *app.modal_ui.modal_body_lines.borrow_mut() = vec![Line::from("abc"), Line::from("def")];
 
-        app.reduce(AppAction::ModalClick {
+        app.reduce(AppAction::Transcript(TranscriptAction::ModalClick {
             offset: 1,
             kind: SelectionKind::Position,
             column: 1,
             row: 0,
-        });
-        app.reduce(AppAction::ModalDrag { offset: 5 });
-        app.reduce(AppAction::PointerSelectionEnd);
+        }));
+        app.reduce(AppAction::Transcript(TranscriptAction::ModalDrag {
+            offset: 5,
+        }));
+        app.reduce(AppAction::Transcript(TranscriptAction::PointerSelectionEnd));
 
         // "abc\ndef" graphemes 1..5 span the line break: "bc\nd".
         assert_eq!(copied.lock().unwrap().as_deref(), Some("bc\nd"));
@@ -2287,7 +1813,7 @@ mod tests {
         });
         app.latest_context_report = Some(context_report(42));
 
-        app.reduce(AppAction::OpenContextModal);
+        app.reduce(AppAction::Context(ContextAction::OpenContextModal));
 
         assert!(
             app.modal_ui.modal_selection.is_none(),
@@ -2298,98 +1824,100 @@ mod tests {
     #[test]
     fn context_toggle_view_cycles_modes_and_resets_scroll() {
         let mut app = app();
-        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-            Box::new(context_report(42)),
+        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+            context_report(42),
         )));
-        app.context_state.view_mode = ContextViewMode::Ledger;
+        app.inspector_mut().unwrap().state.view_mode = ContextViewMode::Ledger;
         app.modal_ui.modal_scroll = 12;
-        app.context_state.manual_scroll = true;
+        app.inspector_mut().unwrap().state.manual_scroll = true;
 
-        app.reduce(AppAction::ContextToggleView);
+        app.reduce(AppAction::Context(ContextAction::ContextToggleView));
 
-        assert_eq!(app.context_state.view_mode, ContextViewMode::Wire);
+        assert_eq!(app.context_state().view_mode, ContextViewMode::Wire);
         assert_eq!(app.modal_ui.modal_scroll, 0);
-        assert!(!app.context_state.manual_scroll);
+        assert!(!app.context_state().manual_scroll);
 
-        app.reduce(AppAction::ScrollModal(5));
-        app.reduce(AppAction::ContextToggleView);
+        app.reduce(AppAction::Scroll(ScrollAction::ScrollModal(5)));
+        app.reduce(AppAction::Context(ContextAction::ContextToggleView));
 
-        assert_eq!(app.context_state.view_mode, ContextViewMode::Turns);
+        assert_eq!(app.context_state().view_mode, ContextViewMode::Turns);
         assert_eq!(app.modal_ui.modal_scroll, 0);
 
-        app.reduce(AppAction::ContextToggleView);
+        app.reduce(AppAction::Context(ContextAction::ContextToggleView));
 
-        assert_eq!(app.context_state.view_mode, ContextViewMode::Ledger);
+        assert_eq!(app.context_state().view_mode, ContextViewMode::Ledger);
     }
 
     #[test]
     fn context_wire_view_moves_and_expands_wire_rows_only() {
         let mut app = app();
-        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-            Box::new(context_report_with_wire_rows()),
+        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+            context_report_with_wire_rows(),
         )));
-        app.context_state.view_mode = ContextViewMode::Wire;
-        app.context_state.cursor = 3;
-        app.context_state.wire_cursor = 0;
+        app.inspector_mut().unwrap().state.view_mode = ContextViewMode::Wire;
+        app.inspector_mut().unwrap().state.cursor = 3;
+        app.inspector_mut().unwrap().state.wire_cursor = 0;
 
-        app.reduce(AppAction::ContextMove(1));
+        app.reduce(AppAction::Context(ContextAction::ContextMove(1)));
 
-        assert_eq!(app.context_state.cursor, 3);
-        assert_eq!(app.context_state.wire_cursor, 1);
+        assert_eq!(app.context_state().cursor, 3);
+        assert_eq!(app.context_state().wire_cursor, 1);
 
-        app.reduce(AppAction::ContextToggleSelected);
+        app.reduce(AppAction::Context(ContextAction::ContextToggleSelected));
 
-        assert_eq!(app.context_state.cursor, 3);
-        assert!(app.context_state.wire_expanded.contains("wire-system"));
+        assert_eq!(app.context_state().cursor, 3);
+        assert!(app.context_state().wire_expanded.contains("wire-system"));
     }
 
     #[test]
     fn context_turns_view_moves_and_expands_turn_details_only() {
         let mut app = app();
-        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-            Box::new(context_report_with_usage_turns()),
+        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+            context_report_with_usage_turns(),
         )));
-        app.context_state.view_mode = ContextViewMode::Turns;
-        app.context_state.cursor = 3;
+        app.inspector_mut().unwrap().state.view_mode = ContextViewMode::Turns;
+        app.inspector_mut().unwrap().state.cursor = 3;
 
-        app.reduce(AppAction::ContextMove(1));
+        app.reduce(AppAction::Context(ContextAction::ContextMove(1)));
 
         // The ledger cursor is untouched; the turns cursor moves.
-        assert_eq!(app.context_state.cursor, 3);
-        assert_eq!(app.context_state.turns_cursor, 1);
+        assert_eq!(app.context_state().cursor, 3);
+        assert_eq!(app.context_state().turns_cursor, 1);
 
         // Toggle expands the selected turn (keyed by seq), and toggles back.
-        app.reduce(AppAction::ContextToggleSelected);
-        assert!(app.context_state.turns_expanded.contains(&2));
-        app.reduce(AppAction::ContextToggleSelected);
-        assert!(!app.context_state.turns_expanded.contains(&2));
+        app.reduce(AppAction::Context(ContextAction::ContextToggleSelected));
+        assert!(app.context_state().turns_expanded.contains(&2));
+        app.reduce(AppAction::Context(ContextAction::ContextToggleSelected));
+        assert!(!app.context_state().turns_expanded.contains(&2));
     }
 
     #[test]
     fn refresh_context_modal_clamps_turns_cursor() {
         let mut app = app();
-        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(
-            Box::new(context_report_with_usage_turns()),
+        app.modal = Some(ModalKind::Detail(crate::tui::event::DetailModal::context(
+            context_report_with_usage_turns(),
         )));
-        app.context_state.view_mode = ContextViewMode::Turns;
-        app.reduce(AppAction::ContextMove(2));
-        assert_eq!(app.context_state.turns_cursor, 2);
+        app.inspector_mut().unwrap().state.view_mode = ContextViewMode::Turns;
+        app.reduce(AppAction::Context(ContextAction::ContextMove(2)));
+        assert_eq!(app.context_state().turns_cursor, 2);
 
         let mut refreshed = context_report(42);
         refreshed.usage_turns = vec![usage_turn_report(1)];
-        app.reduce(AppAction::RefreshContextModal(refreshed));
+        app.reduce(AppAction::Context(ContextAction::RefreshContextModal(
+            Box::new(refreshed),
+        )));
 
-        assert_eq!(app.context_state.turns_cursor, 0);
+        assert_eq!(app.context_state().turns_cursor, 0);
     }
 
     #[test]
     fn task_list_modal_opens_from_latest_snapshot() {
         let mut app = app();
-        app.reduce(AppAction::RefreshTaskList {
+        app.reduce(AppAction::Modal(ModalAction::RefreshTaskList {
             tasks: vec![background_task("bg-1", BackgroundTaskStatus::Running)],
-        });
+        }));
 
-        app.reduce(AppAction::OpenTaskList);
+        app.reduce(AppAction::Modal(ModalAction::OpenTaskList));
 
         assert!(matches!(
             app.modal,
@@ -2406,11 +1934,11 @@ mod tests {
         let mut app = app();
         assert_eq!(app.queue.pending_peer_inbox, 0);
 
-        app.reduce(AppAction::PeerInboxChanged { count: 3 });
+        app.reduce(AppAction::Core(CoreAction::PeerInboxChanged { count: 3 }));
         assert_eq!(app.queue.pending_peer_inbox, 3);
 
         // Draining on the next turn brings it back to zero.
-        app.reduce(AppAction::PeerInboxChanged { count: 0 });
+        app.reduce(AppAction::Core(CoreAction::PeerInboxChanged { count: 0 }));
         assert_eq!(app.queue.pending_peer_inbox, 0);
     }
 
@@ -2423,20 +1951,20 @@ mod tests {
             RefreshSourceState::pending("Models.dev"),
             RefreshSourceState::pending("Anthropic"),
         ];
-        app.reduce(AppAction::OpenModal(ModalKind::Detail(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Detail(
             crate::tui::event::DetailModal::Refresh {
                 sources,
                 cursor: 0,
                 generation: 1,
             },
-        )));
+        ))));
         assert!(matches!(
             app.modal,
             Some(ModalKind::Detail(crate::tui::event::DetailModal::Refresh { .. })) if app.focus == Focus::Modal
         ));
 
         // A source completes — the row flips from Pending to Ok.
-        app.reduce(AppAction::RefreshSourceUpdate {
+        app.reduce(AppAction::Modal(ModalAction::RefreshSourceUpdate {
             generation: 1,
             index: 0,
             source: RefreshSourceState {
@@ -2446,7 +1974,7 @@ mod tests {
                 added: vec!["new-model".to_string()],
                 removed: vec![],
             },
-        });
+        }));
         if let Some(ModalKind::Detail(crate::tui::event::DetailModal::Refresh {
             sources, ..
         })) = &app.modal
@@ -2457,7 +1985,7 @@ mod tests {
         }
 
         // A stale-generation event is dropped.
-        app.reduce(AppAction::RefreshSourceUpdate {
+        app.reduce(AppAction::Modal(ModalAction::RefreshSourceUpdate {
             generation: 999,
             index: 1,
             source: RefreshSourceState {
@@ -2467,7 +1995,7 @@ mod tests {
                 added: vec![],
                 removed: vec![],
             },
-        });
+        }));
         if let Some(ModalKind::Detail(crate::tui::event::DetailModal::Refresh {
             sources, ..
         })) = &app.modal
@@ -2477,7 +2005,7 @@ mod tests {
         }
 
         // Move the cursor.
-        app.reduce(AppAction::RefreshMove(1));
+        app.reduce(AppAction::Modal(ModalAction::RefreshMove(1)));
         if let Some(ModalKind::Detail(crate::tui::event::DetailModal::Refresh { cursor, .. })) =
             &app.modal
         {
@@ -2485,7 +2013,7 @@ mod tests {
         }
 
         // Close the modal.
-        app.reduce(AppAction::RefreshClose);
+        app.reduce(AppAction::Modal(ModalAction::RefreshClose));
         assert!(app.modal.is_none());
         assert_eq!(app.focus, Focus::Input);
     }
@@ -2514,17 +2042,17 @@ mod tests {
     fn subtask_list_modal_opens_and_moves_selection() {
         use crate::subagent::SubagentStatus;
         let mut app = app();
-        app.reduce(AppAction::RefreshSubtaskList {
+        app.reduce(AppAction::Modal(ModalAction::RefreshSubtaskList {
             subtasks: vec![
                 subtask_snapshot("sub-1", SubagentStatus::Running),
                 subtask_snapshot("sub-2", SubagentStatus::Succeeded),
             ],
-        });
-        app.reduce(AppAction::OpenSubtaskList);
+        }));
+        app.reduce(AppAction::Modal(ModalAction::OpenSubtaskList));
         assert_eq!(app.focus, Focus::Modal);
         assert_eq!(app.selected_subtask().map(|s| s.id.as_ref()), Some("sub-1"));
 
-        app.reduce(AppAction::SubtaskListMove(1));
+        app.reduce(AppAction::Modal(ModalAction::SubtaskListMove(1)));
         assert_eq!(app.selected_subtask().map(|s| s.id.as_ref()), Some("sub-2"));
     }
 
@@ -2533,9 +2061,21 @@ mod tests {
         // A cancelled subtask model-override picker must not leak into a later
         // normal `/model` submit.
         let mut app = app();
-        app.modal_ui.pending_agent_model_override = Some("explore".to_string());
-        app.reduce(AppAction::CloseModal);
-        assert_eq!(app.modal_ui.pending_agent_model_override, None);
+        let open = |target| {
+            AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+                crate::tui::event::PickerModal::ModelPicker {
+                    entries: Vec::new(),
+                    state: ModelPickerState {
+                        target,
+                        ..Default::default()
+                    },
+                },
+            )))
+        };
+        app.reduce(open(ModelPickerTarget::Subagent("explore".into())));
+        app.reduce(AppAction::Modal(ModalAction::CloseModal));
+        app.reduce(open(ModelPickerTarget::Session));
+        assert_eq!(app.picker_state().target, ModelPickerTarget::Session);
     }
 
     #[test]
@@ -2543,23 +2083,31 @@ mod tests {
         use crate::provider::ReasoningSelection;
         use crate::subagent::{SubagentModelOverride, SubagentStatus};
         let mut app = app();
-        app.reduce(AppAction::RefreshSubtaskList {
+        app.reduce(AppAction::Modal(ModalAction::RefreshSubtaskList {
             subtasks: vec![subtask_snapshot("sub-1", SubagentStatus::Succeeded)],
-        });
-        app.reduce(AppAction::OpenSubtaskList);
+        }));
+        app.reduce(AppAction::Modal(ModalAction::OpenSubtaskList));
         // Pin an override for the selected agent ("explore"), then clear it.
-        app.subagent_model_overrides.lock().unwrap().insert(
-            "explore".to_string(),
-            SubagentModelOverride::selector(
-                "codex:openai/gpt-5.6".to_string(),
-                ReasoningSelection::Default,
-            ),
-        );
+        app.resources
+            .subagent_model_overrides
+            .lock()
+            .unwrap()
+            .insert(
+                "explore".to_string(),
+                SubagentModelOverride::selector(
+                    "codex:openai/gpt-5.6".to_string(),
+                    ReasoningSelection::Default,
+                ),
+            );
 
-        app.reduce(AppAction::SubtaskClearModelOverride);
+        app.reduce(AppAction::Modal(ModalAction::SubtaskClearModelOverride));
 
         assert!(
-            app.subagent_model_overrides.lock().unwrap().is_empty(),
+            app.resources
+                .subagent_model_overrides
+                .lock()
+                .unwrap()
+                .is_empty(),
             "clearing should drop the override so the next run inherits the default model"
         );
     }
@@ -2568,17 +2116,19 @@ mod tests {
     fn subtask_list_move_returns_focus_to_list_and_resets_detail_scroll() {
         use crate::subagent::SubagentStatus;
         let mut app = app();
-        app.reduce(AppAction::RefreshSubtaskList {
+        app.reduce(AppAction::Modal(ModalAction::RefreshSubtaskList {
             subtasks: vec![
                 subtask_snapshot("sub-1", SubagentStatus::Running),
                 subtask_snapshot("sub-2", SubagentStatus::Succeeded),
             ],
-        });
-        app.reduce(AppAction::OpenSubtaskList);
-        app.reduce(AppAction::SubtaskListSetPane(SubtaskListPane::Detail));
-        app.reduce(AppAction::ScrollModal(10));
+        }));
+        app.reduce(AppAction::Modal(ModalAction::OpenSubtaskList));
+        app.reduce(AppAction::Modal(ModalAction::SubtaskListSetPane(
+            SubtaskListPane::Detail,
+        )));
+        app.reduce(AppAction::Scroll(ScrollAction::ScrollModal(10)));
 
-        app.reduce(AppAction::SubtaskListMove(1));
+        app.reduce(AppAction::Modal(ModalAction::SubtaskListMove(1)));
 
         assert_eq!(app.selected_subtask().map(|s| s.id.as_ref()), Some("sub-2"));
         assert_eq!(app.modal_ui.modal_scroll, 0);
@@ -2600,36 +2150,36 @@ mod tests {
     fn subtask_list_refresh_preserves_selection_by_id() {
         use crate::subagent::SubagentStatus;
         let mut app = app();
-        app.reduce(AppAction::RefreshSubtaskList {
+        app.reduce(AppAction::Modal(ModalAction::RefreshSubtaskList {
             subtasks: vec![
                 subtask_snapshot("sub-1", SubagentStatus::Succeeded),
                 subtask_snapshot("sub-2", SubagentStatus::Running),
             ],
-        });
-        app.reduce(AppAction::OpenSubtaskList);
-        app.reduce(AppAction::SubtaskListMove(1));
+        }));
+        app.reduce(AppAction::Modal(ModalAction::OpenSubtaskList));
+        app.reduce(AppAction::Modal(ModalAction::SubtaskListMove(1)));
         // A live refresh that reorders the list keeps the selected id selected.
-        app.reduce(AppAction::RefreshSubtaskList {
+        app.reduce(AppAction::Modal(ModalAction::RefreshSubtaskList {
             subtasks: vec![
                 subtask_snapshot("sub-2", SubagentStatus::Running),
                 subtask_snapshot("sub-1", SubagentStatus::Succeeded),
             ],
-        });
+        }));
         assert_eq!(app.selected_subtask().map(|s| s.id.as_ref()), Some("sub-2"));
     }
 
     #[test]
     fn task_list_selection_clamps_to_available_rows() {
         let mut app = app();
-        app.reduce(AppAction::RefreshTaskList {
+        app.reduce(AppAction::Modal(ModalAction::RefreshTaskList {
             tasks: vec![
                 background_task("bg-1", BackgroundTaskStatus::Succeeded),
                 background_task("bg-2", BackgroundTaskStatus::Running),
             ],
-        });
-        app.reduce(AppAction::OpenTaskList);
+        }));
+        app.reduce(AppAction::Modal(ModalAction::OpenTaskList));
 
-        app.reduce(AppAction::TaskListMove(i16::MAX));
+        app.reduce(AppAction::Modal(ModalAction::TaskListMove(i16::MAX)));
         assert!(matches!(
             app.modal,
             Some(ModalKind::Manager(
@@ -2637,9 +2187,9 @@ mod tests {
             ))
         ));
 
-        app.reduce(AppAction::RefreshTaskList {
+        app.reduce(AppAction::Modal(ModalAction::RefreshTaskList {
             tasks: vec![background_task("bg-1", BackgroundTaskStatus::Succeeded)],
-        });
+        }));
         assert!(matches!(
             app.modal,
             Some(ModalKind::Manager(
@@ -2651,22 +2201,22 @@ mod tests {
     #[test]
     fn task_list_refresh_preserves_selected_task_by_id() {
         let mut app = app();
-        app.reduce(AppAction::RefreshTaskList {
+        app.reduce(AppAction::Modal(ModalAction::RefreshTaskList {
             tasks: vec![
                 background_task("bg-1", BackgroundTaskStatus::Succeeded),
                 background_task("bg-2", BackgroundTaskStatus::Running),
             ],
-        });
-        app.reduce(AppAction::OpenTaskList);
-        app.reduce(AppAction::TaskListMove(1));
+        }));
+        app.reduce(AppAction::Modal(ModalAction::OpenTaskList));
+        app.reduce(AppAction::Modal(ModalAction::TaskListMove(1)));
 
-        app.reduce(AppAction::RefreshTaskList {
+        app.reduce(AppAction::Modal(ModalAction::RefreshTaskList {
             tasks: vec![
                 background_task("bg-0", BackgroundTaskStatus::Succeeded),
                 background_task("bg-1", BackgroundTaskStatus::Succeeded),
                 background_task("bg-2", BackgroundTaskStatus::Stopped),
             ],
-        });
+        }));
 
         assert!(matches!(
             app.selected_background_task(),
@@ -2691,20 +2241,20 @@ mod tests {
         };
 
         let mut app = app();
-        app.reduce(AppAction::OpenPeerList {
+        app.reduce(AppAction::Modal(ModalAction::OpenPeerList {
             peers: vec![overview(45, "tests"), overview(46, "docs")],
-        });
+        }));
         assert!(app.is_peer_list_open());
-        app.reduce(AppAction::PeerListMove(1));
+        app.reduce(AppAction::Modal(ModalAction::PeerListMove(1)));
 
         // A refresh that reorders and adds a peer keeps #46 selected by id.
-        app.reduce(AppAction::RefreshPeerList {
+        app.reduce(AppAction::Modal(ModalAction::RefreshPeerList {
             peers: vec![
                 overview(44, "new"),
                 overview(46, "docs — updated"),
                 overview(45, "tests"),
             ],
-        });
+        }));
         let Some(ModalKind::Manager(crate::tui::event::ManagerModal::PeerList { peers, cursor })) =
             &app.modal
         else {
@@ -2719,8 +2269,8 @@ mod tests {
         let mut app = app();
         let report = context_report(84);
 
-        app.reduce(AppAction::Runtime(RuntimeEvent::CommandFinished(Box::new(
-            CommandOutcomeEvent::Applied {
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Command(
+            CommandEvent::Finished(Box::new(CommandOutcomeEvent::Applied {
                 generation: None,
                 clear_transcript: false,
                 messages: Vec::new(),
@@ -2728,7 +2278,7 @@ mod tests {
                 context_report: Some(Box::new(report.clone())),
                 quit: false,
                 open_modal: None,
-            },
+            })),
         ))));
 
         assert_eq!(app.latest_context_report, Some(report));
@@ -2737,15 +2287,17 @@ mod tests {
     #[test]
     fn stale_command_result_is_dropped_after_cancel() {
         let mut app = app();
-        app.reduce(AppAction::SetTaskState(TaskState::Command));
+        app.reduce(AppAction::Core(CoreAction::SetTaskState(
+            TaskState::Command,
+        )));
         let generation = app.command_generation();
 
         // Ctrl+C cancels the in-flight command, bumping the generation.
         app.invalidate_pending_commands();
 
         // The orphaned command finishes late and tries to apply its result.
-        app.reduce(AppAction::Runtime(RuntimeEvent::CommandFinished(Box::new(
-            CommandOutcomeEvent::Applied {
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Command(
+            CommandEvent::Finished(Box::new(CommandOutcomeEvent::Applied {
                 generation: Some(generation),
                 clear_transcript: false,
                 messages: Vec::new(),
@@ -2753,7 +2305,7 @@ mod tests {
                 context_report: Some(Box::new(context_report(7))),
                 quit: false,
                 open_modal: None,
-            },
+            })),
         ))));
 
         // Dropped: task state was not reset to idle and nothing was applied.
@@ -2764,13 +2316,15 @@ mod tests {
     #[test]
     fn matching_generation_command_result_is_applied() {
         let mut app = app();
-        app.reduce(AppAction::SetTaskState(TaskState::Command));
+        app.reduce(AppAction::Core(CoreAction::SetTaskState(
+            TaskState::Command,
+        )));
         let generation = app.command_generation();
         let report = context_report(7);
 
         // No cancel: the generation still matches, so the result applies.
-        app.reduce(AppAction::Runtime(RuntimeEvent::CommandFinished(Box::new(
-            CommandOutcomeEvent::Applied {
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Command(
+            CommandEvent::Finished(Box::new(CommandOutcomeEvent::Applied {
                 generation: Some(generation),
                 clear_transcript: false,
                 messages: Vec::new(),
@@ -2778,7 +2332,7 @@ mod tests {
                 context_report: Some(Box::new(report.clone())),
                 quit: false,
                 open_modal: None,
-            },
+            })),
         ))));
 
         assert_eq!(app.task_state, TaskState::Idle);
@@ -2788,19 +2342,19 @@ mod tests {
     #[test]
     fn local_model_wizard_reducer_routes_fields_selection_and_metadata() {
         let mut app = app();
-        app.reduce(AppAction::OpenModal(ModalKind::Wizard(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Wizard(
             crate::tui::event::WizardModal::LocalModelWizard {
                 state: Box::default(),
             },
-        )));
+        ))));
 
         // Focus starts on the server-preset row; move to the name field first.
-        app.reduce(AppAction::LocalModelWizard(
+        app.reduce(AppAction::Picker(PickerAction::LocalModelWizard(
             crate::tui::event::LocalModelWizardAction::MoveField(1),
-        ));
-        app.reduce(AppAction::LocalModelWizard(
+        )));
+        app.reduce(AppAction::Picker(PickerAction::LocalModelWizard(
             crate::tui::event::LocalModelWizardAction::Paste("My Local".to_string()),
-        ));
+        )));
         let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard { state })) =
             &app.modal
         else {
@@ -2814,8 +2368,8 @@ mod tests {
         {
             state.mark_fetch_started(1);
         }
-        app.reduce(AppAction::Runtime(
-            RuntimeEvent::LocalModelWizardFetchFinished {
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Modal(
+            ModalEvent::WizardFetchFinished {
                 request_id: 1,
                 result: Ok(crate::tui::local_model_wizard::WizardFetchOutcome {
                     models: vec![
@@ -2825,13 +2379,13 @@ mod tests {
                     detected: None,
                 }),
             },
-        ));
-        app.reduce(AppAction::LocalModelWizard(
+        ))));
+        app.reduce(AppAction::Picker(PickerAction::LocalModelWizard(
             crate::tui::event::LocalModelWizardAction::Toggle,
-        ));
-        app.reduce(AppAction::LocalModelWizard(
+        )));
+        app.reduce(AppAction::Picker(PickerAction::LocalModelWizard(
             crate::tui::event::LocalModelWizardAction::Submit,
-        ));
+        )));
         let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard { state })) =
             &app.modal
         else {
@@ -2849,24 +2403,24 @@ mod tests {
             Some("beta")
         );
 
-        app.reduce(AppAction::LocalModelWizard(
+        app.reduce(AppAction::Picker(PickerAction::LocalModelWizard(
             crate::tui::event::LocalModelWizardAction::MoveField(1),
-        ));
-        app.reduce(AppAction::LocalModelWizard(
+        )));
+        app.reduce(AppAction::Picker(PickerAction::LocalModelWizard(
             crate::tui::event::LocalModelWizardAction::InputChar('8'),
-        ));
-        app.reduce(AppAction::LocalModelWizard(
+        )));
+        app.reduce(AppAction::Picker(PickerAction::LocalModelWizard(
             crate::tui::event::LocalModelWizardAction::InputChar('1'),
-        ));
-        app.reduce(AppAction::LocalModelWizard(
+        )));
+        app.reduce(AppAction::Picker(PickerAction::LocalModelWizard(
             crate::tui::event::LocalModelWizardAction::InputChar('9'),
-        ));
-        app.reduce(AppAction::LocalModelWizard(
+        )));
+        app.reduce(AppAction::Picker(PickerAction::LocalModelWizard(
             crate::tui::event::LocalModelWizardAction::InputChar('2'),
-        ));
-        app.reduce(AppAction::LocalModelWizard(
+        )));
+        app.reduce(AppAction::Picker(PickerAction::LocalModelWizard(
             crate::tui::event::LocalModelWizardAction::Submit,
-        ));
+        )));
 
         let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard { state })) =
             &app.modal
@@ -2890,21 +2444,21 @@ mod tests {
         let mut app = app();
         let mut state = crate::tui::local_model_wizard::LocalModelWizardState::default();
         state.mark_fetch_started(2);
-        app.reduce(AppAction::OpenModal(ModalKind::Wizard(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Wizard(
             crate::tui::event::WizardModal::LocalModelWizard {
                 state: Box::new(state),
             },
-        )));
+        ))));
 
-        app.reduce(AppAction::Runtime(
-            RuntimeEvent::LocalModelWizardFetchFinished {
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Modal(
+            ModalEvent::WizardFetchFinished {
                 request_id: 1,
                 result: Ok(crate::tui::local_model_wizard::WizardFetchOutcome {
                     models: vec![crate::model_catalog::AvailableModel::remote("stale")],
                     detected: None,
                 }),
             },
-        ));
+        ))));
 
         let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard { state })) =
             &app.modal
@@ -2915,15 +2469,15 @@ mod tests {
         assert_eq!(state.active_fetch_request_id, Some(2));
         assert!(state.models.is_empty());
 
-        app.reduce(AppAction::Runtime(
-            RuntimeEvent::LocalModelWizardFetchFinished {
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Modal(
+            ModalEvent::WizardFetchFinished {
                 request_id: 2,
                 result: Ok(crate::tui::local_model_wizard::WizardFetchOutcome {
                     models: vec![crate::model_catalog::AvailableModel::remote("fresh")],
                     detected: None,
                 }),
             },
-        ));
+        ))));
 
         let Some(ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard { state })) =
             &app.modal
@@ -2946,7 +2500,9 @@ mod tests {
     fn submit_input_adds_user_block() {
         let mut app = app();
 
-        app.reduce(AppAction::SubmitInput("hello".to_string()));
+        app.reduce(AppAction::Input(InputAction::SubmitInput(
+            "hello".to_string(),
+        )));
 
         assert_eq!(app.transcript.len(), 1);
         assert!(
@@ -2960,7 +2516,9 @@ mod tests {
             let mut app = app();
             app.composer.set_text(command.to_string());
 
-            app.reduce(AppAction::SubmitCommandInput(command.to_string()));
+            app.reduce(AppAction::Input(InputAction::SubmitCommandInput(
+                command.to_string(),
+            )));
 
             assert!(app.transcript.is_empty());
             assert_eq!(app.input(), "");
@@ -3002,15 +2560,21 @@ mod tests {
     #[test]
     fn assistant_stream_appends_above_trailing_queue() {
         let mut app = app();
-        app.reduce(AppAction::SteerInput {
-            id: 1,
-            text: "queued".to_string(),
-            content: crate::tui::app::ComposerContent::default(),
-            mode: AgentMode::Coding,
-        });
+        app.reduce(AppAction::Input(InputAction::Queue(
+            crate::tui::event::QueueAction::SteerInput {
+                id: 1,
+                text: "queued".to_string(),
+                content: crate::tui::app::ComposerContent::default(),
+                mode: AgentMode::Coding,
+            },
+        )));
 
-        app.reduce(AppAction::Agent(UiEvent::AssistantDelta("hel".to_string())));
-        app.reduce(AppAction::Agent(UiEvent::AssistantDelta("lo".to_string())));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
+            "hel".to_string(),
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
+            "lo".to_string(),
+        ))));
 
         assert!(matches!(
             app.transcript.as_slice(),
@@ -3025,12 +2589,12 @@ mod tests {
     fn scroll_disables_autoscroll_and_clamps() {
         let mut app = app();
 
-        app.reduce(AppAction::ScrollCurrent(5));
+        app.reduce(AppAction::Scroll(ScrollAction::ScrollCurrent(5)));
 
         assert_eq!(app.scroll.transcript_scroll, 5);
         assert!(!app.scroll.transcript_autoscroll);
 
-        app.reduce(AppAction::ScrollCurrent(-20));
+        app.reduce(AppAction::Scroll(ScrollAction::ScrollCurrent(-20)));
 
         assert_eq!(app.scroll.transcript_scroll, 0);
     }
@@ -3042,7 +2606,7 @@ mod tests {
         app.scroll.transcript_scroll = 12;
 
         app.clamp_current_scroll(80);
-        app.reduce(AppAction::ScrollCurrent(-3));
+        app.reduce(AppAction::Scroll(ScrollAction::ScrollCurrent(-3)));
 
         assert_eq!(app.scroll.transcript_scroll, 77);
         assert!(!app.scroll.transcript_autoscroll);
@@ -3062,7 +2626,7 @@ mod tests {
         assert_eq!(app.unseen_message_count(), 0);
 
         // Scroll up: stop auto-following. Nothing new has arrived yet.
-        app.reduce(AppAction::ScrollCurrent(-5));
+        app.reduce(AppAction::Scroll(ScrollAction::ScrollCurrent(-5)));
         assert!(!app.scroll.transcript_autoscroll);
         assert_eq!(app.unseen_message_count(), 0);
 
@@ -3082,7 +2646,7 @@ mod tests {
         assert_eq!(app.unseen_message_count(), 2);
 
         // Returning to the bottom clears the badge immediately.
-        app.reduce(AppAction::ScrollBottom);
+        app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
         assert_eq!(app.unseen_message_count(), 0);
     }
 
@@ -3090,8 +2654,8 @@ mod tests {
     fn sidebar_and_plan_scroll_independently() {
         let mut app = app();
 
-        app.reduce(AppAction::ScrollSidebar(7));
-        app.reduce(AppAction::ScrollPlan(11));
+        app.reduce(AppAction::Scroll(ScrollAction::ScrollSidebar(7)));
+        app.reduce(AppAction::Scroll(ScrollAction::ScrollPlan(11)));
 
         assert_eq!(app.scroll.sidebar_scroll, 7);
         assert_eq!(app.scroll.plan_scroll, 11);
@@ -3103,7 +2667,7 @@ mod tests {
         // revision bumps; the render path clamps it to max_scroll. The
         // reducer itself should accept the sentinel without panicking.
         let mut app = app();
-        app.reduce(AppAction::SetPlanScroll(u16::MAX));
+        app.reduce(AppAction::Scroll(ScrollAction::SetPlanScroll(u16::MAX)));
         assert_eq!(app.scroll.plan_scroll, u16::MAX);
         app.clamp_plan_scroll(42);
         assert_eq!(app.scroll.plan_scroll, 42);
@@ -3116,10 +2680,10 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "hello".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
 
-        app.reduce(AppAction::ComposerPage(1));
+        app.reduce(AppAction::Scroll(ScrollAction::ComposerPage(1)));
         assert_eq!(app.scroll.pending_composer_page, Some(1));
         assert!(
             !app.scroll.composer_follow,
@@ -3132,9 +2696,9 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Transcript;
 
-        app.reduce(AppAction::ComposerPage(1));
-        app.reduce(AppAction::SetComposerScroll(7));
-        app.reduce(AppAction::ExtendComposerByPage(1));
+        app.reduce(AppAction::Scroll(ScrollAction::ComposerPage(1)));
+        app.reduce(AppAction::Scroll(ScrollAction::SetComposerScroll(7)));
+        app.reduce(AppAction::Scroll(ScrollAction::ExtendComposerByPage(1)));
 
         assert_eq!(app.scroll.pending_composer_page, None);
         assert_eq!(app.scroll.pending_composer_extend, None);
@@ -3147,14 +2711,14 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "hello".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
-        app.reduce(AppAction::ComposerPage(1));
+        app.reduce(AppAction::Scroll(ScrollAction::ComposerPage(1)));
         app.scroll.composer_scroll = 5;
         app.scroll.composer_follow = false;
         app.scroll.pending_composer_extend = Some(-1);
 
-        app.reduce(AppAction::ClearInput);
+        app.reduce(AppAction::Input(InputAction::ClearInput));
 
         assert_eq!(app.scroll.composer_scroll, 0);
         assert!(app.scroll.composer_follow);
@@ -3167,12 +2731,14 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "hello".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
         app.scroll.composer_scroll = 4;
         app.scroll.composer_follow = false;
 
-        app.reduce(AppAction::SubmitInput(app.composer.text.clone()));
+        app.reduce(AppAction::Input(InputAction::SubmitInput(
+            app.composer.text.clone(),
+        )));
 
         assert_eq!(app.scroll.composer_scroll, 0);
         assert!(app.scroll.composer_follow);
@@ -3184,7 +2750,7 @@ mod tests {
         app.focus = Focus::Input;
         let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
 
-        app.reduce(AppAction::PasteText(token));
+        app.reduce(AppAction::Input(InputAction::PasteText(token)));
 
         assert_eq!(app.input(), "", "credential must not enter the composer");
         let notice = app
@@ -3205,7 +2771,9 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
 
-        app.reduce(AppAction::PasteText("just some pasted text".to_string()));
+        app.reduce(AppAction::Input(InputAction::PasteText(
+            "just some pasted text".to_string(),
+        )));
 
         assert_eq!(app.input(), "just some pasted text");
         assert!(app.notices.copy.is_none());
@@ -3219,12 +2787,12 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "hello".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
         app.scroll.composer_follow = false;
         app.scroll.composer_scroll = 5;
 
-        app.reduce(AppAction::InputChar('!'));
+        app.reduce(AppAction::Input(InputAction::InputChar('!')));
 
         assert!(
             app.scroll.composer_follow,
@@ -3239,12 +2807,12 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "hello world".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
         app.scroll.composer_follow = false;
         app.scroll.composer_scroll = 5;
 
-        app.reduce(AppAction::CursorLeft);
+        app.reduce(AppAction::Input(InputAction::CursorLeft));
 
         assert!(
             !app.scroll.composer_follow,
@@ -3257,13 +2825,13 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Input;
         for ch in "abcdef".chars() {
-            app.reduce(AppAction::InputChar(ch));
+            app.reduce(AppAction::Input(InputAction::InputChar(ch)));
         }
-        app.reduce(AppAction::CursorStart);
-        app.reduce(AppAction::CursorEnd);
+        app.reduce(AppAction::Input(InputAction::CursorStart));
+        app.reduce(AppAction::Input(InputAction::CursorEnd));
         let start_anchor = app.composer.selection_anchor;
 
-        app.reduce(AppAction::ExtendComposerByPage(-1));
+        app.reduce(AppAction::Scroll(ScrollAction::ExtendComposerByPage(-1)));
 
         assert_eq!(app.scroll.pending_composer_extend, Some(-1));
         assert_eq!(app.scroll.pending_composer_page, Some(-1));
@@ -3280,7 +2848,7 @@ mod tests {
         app.focus = Focus::Input;
         app.scroll.composer_follow = true;
 
-        app.reduce(AppAction::SetComposerScroll(12));
+        app.reduce(AppAction::Scroll(ScrollAction::SetComposerScroll(12)));
 
         assert_eq!(app.scroll.composer_scroll, 12);
         assert!(!app.scroll.composer_follow);
@@ -3319,10 +2887,10 @@ mod tests {
     fn set_view_and_toggle_switch_views() {
         let mut app = app();
 
-        app.reduce(AppAction::SetView(View::Plan));
+        app.reduce(AppAction::Core(CoreAction::SetView(View::Plan)));
         assert_eq!(app.view, View::Plan);
 
-        app.reduce(AppAction::ToggleView);
+        app.reduce(AppAction::Core(CoreAction::ToggleView));
         assert_eq!(app.view, View::Agent);
     }
 
@@ -3332,7 +2900,7 @@ mod tests {
         app.view = View::Plan;
         app.focus = Focus::Plan;
 
-        app.reduce(AppAction::SetView(View::Agent));
+        app.reduce(AppAction::Core(CoreAction::SetView(View::Agent)));
         assert_eq!(app.view, View::Agent);
         assert_eq!(
             app.focus,
@@ -3347,7 +2915,7 @@ mod tests {
         app.view = View::Agent;
         app.focus = Focus::Todo;
 
-        app.reduce(AppAction::SetView(View::Plan));
+        app.reduce(AppAction::Core(CoreAction::SetView(View::Plan)));
         assert_eq!(app.view, View::Plan);
         assert_eq!(
             app.focus,
@@ -3362,7 +2930,7 @@ mod tests {
         app.view = View::Agent;
         app.focus = Focus::Transcript;
 
-        app.reduce(AppAction::SetView(View::Plan));
+        app.reduce(AppAction::Core(CoreAction::SetView(View::Plan)));
         assert_eq!(app.view, View::Plan);
         assert_eq!(app.focus, Focus::Transcript);
     }
@@ -3379,6 +2947,7 @@ mod tests {
             .collect::<Vec<_>>();
         app.modal = Some(ModalKind::Detail(
             crate::tui::event::DetailModal::QuestionPrompt {
+                reveal_cursor: false,
                 request_id: 1,
                 prompt: "Pick one".to_string(),
                 header: None,
@@ -3391,19 +2960,19 @@ mod tests {
         ));
 
         for _ in 0..8 {
-            app.reduce(AppAction::QuestionMove(1));
+            app.reduce(AppAction::Modal(ModalAction::QuestionMove(1)));
         }
 
         assert_eq!(app.modal_ui.modal_scroll, 0);
         assert!(
-            app.pending_question_visibility,
+            app.question_visibility_pending(),
             "run-loop clamp resolves question visibility after layout is known"
         );
 
-        app.reduce(AppAction::QuestionMove(i16::MIN));
+        app.reduce(AppAction::Modal(ModalAction::QuestionMove(i16::MIN)));
 
         assert_eq!(app.modal_ui.modal_scroll, 0);
-        assert!(app.pending_question_visibility);
+        assert!(app.question_visibility_pending());
     }
 
     #[test]
@@ -3416,7 +2985,7 @@ mod tests {
 
         // Switching to Plan re-engages autoscroll so the next clamp_current_scroll
         // lands the user at the bottom of the (narrower) Plan chat column.
-        app.reduce(AppAction::SetView(View::Plan));
+        app.reduce(AppAction::Core(CoreAction::SetView(View::Plan)));
         assert!(app.scroll.transcript_autoscroll);
         let max_plan = 80usize;
         app.clamp_current_scroll(max_plan);
@@ -3425,7 +2994,7 @@ mod tests {
         // Scrolling up in Plan, then toggling back to Agent, must also reset.
         app.scroll.transcript_autoscroll = false;
         app.scroll.transcript_scroll = 5;
-        app.reduce(AppAction::ToggleView);
+        app.reduce(AppAction::Core(CoreAction::ToggleView));
         assert!(app.scroll.transcript_autoscroll);
         let max_agent = 30usize;
         app.clamp_current_scroll(max_agent);
@@ -3440,8 +3009,8 @@ mod tests {
 
         // No phased run in flight → AgentFinished leaves the signal untouched.
         app.task_state = TaskState::Running;
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Completed,
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Completed)),
         ))));
         assert_eq!(app.plan_run.phase_advance, None);
         assert_eq!(app.session.status, SessionStatus::Completed);
@@ -3449,16 +3018,16 @@ mod tests {
         // Phased run, clean finish → advance to the next phase.
         app.plan_run.plan_execution = Some(PlanExecution { phase_index: 0 });
         app.task_state = TaskState::Running;
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Completed,
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Completed)),
         ))));
         assert_eq!(app.plan_run.phase_advance, Some(PhaseAdvance::Continue));
 
         // Phased run, error → halt.
         app.plan_run.phase_advance = None;
         app.task_state = TaskState::Running;
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Err(
-            UiError::new("Agent failed", "boom"),
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Err(UiError::new("Agent failed", "boom"))),
         ))));
         assert_eq!(app.plan_run.phase_advance, Some(PhaseAdvance::Halt));
         assert_eq!(app.session.status, SessionStatus::Failed);
@@ -3466,8 +3035,8 @@ mod tests {
         // Phased run interrupted (Cancelling) reports Ok but must still halt.
         app.plan_run.phase_advance = None;
         app.task_state = TaskState::Cancelling;
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Completed,
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Completed)),
         ))));
         assert_eq!(app.plan_run.phase_advance, Some(PhaseAdvance::Halt));
 
@@ -3477,10 +3046,10 @@ mod tests {
         // phase as success. The outcome carried on the event must halt anyway.
         app.plan_run.phase_advance = None;
         app.task_state = TaskState::Cancelling;
-        app.reduce(AppAction::Agent(UiEvent::Interrupted));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Interrupted)));
         assert_eq!(app.task_state, TaskState::Idle, "Interrupted resets state");
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Interrupted,
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Interrupted)),
         ))));
         assert_eq!(
             app.plan_run.phase_advance,
@@ -3492,8 +3061,8 @@ mod tests {
         app.plan_run.phase_advance = None;
         app.task_state = TaskState::Running;
         let reason = crate::run_budget::RunBudgetExhaustion::MaxTurns { limit: 25 };
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::BudgetExhausted(reason),
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::BudgetExhausted(reason))),
         ))));
         assert_eq!(
             app.plan_run.phase_advance,
@@ -3508,7 +3077,9 @@ mod tests {
                 if text.contains("Budget exhausted") && text.contains("25")
         )));
 
-        app.reduce(AppAction::SetTaskState(TaskState::Running));
+        app.reduce(AppAction::Core(CoreAction::SetTaskState(
+            TaskState::Running,
+        )));
         assert_eq!(app.session.status, SessionStatus::Active);
         assert_eq!(app.session.terminal_reason, None);
     }
@@ -3535,14 +3106,14 @@ mod tests {
                     budget_exhaustion: None,
                 },
             );
-            app.reduce(AppAction::Runtime(RuntimeEvent::CompletionReport(
-                Box::new(report),
-            )));
+            app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+                RunEvent::CompletionReport(Box::new(report)),
+            ))));
         }
 
         assert_eq!(app.transcript.len(), transcript_len);
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Failed,
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Failed)),
         ))));
 
         assert_eq!(app.session.status, SessionStatus::Failed);
@@ -3562,9 +3133,9 @@ mod tests {
     fn interrupted_outcome_adds_compact_status_and_preserves_session_status() {
         let mut app = app();
 
-        app.reduce(AppAction::Agent(UiEvent::Interrupted));
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Interrupted,
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Interrupted)));
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Interrupted)),
         ))));
 
         assert_eq!(app.session.status, SessionStatus::Interrupted);
@@ -3586,8 +3157,8 @@ mod tests {
         app.plan_run.phase_advance = Some(PhaseAdvance::Continue);
         app.task_state = TaskState::Running;
 
-        app.reduce(AppAction::Runtime(RuntimeEvent::TaskPanicked(
-            UiError::new("boom", "panic"),
+        app.reduce(AppAction::Core(CoreAction::Runtime(
+            RuntimeEvent::TaskPanicked(UiError::new("boom", "panic")),
         )));
 
         assert_eq!(app.task_state, TaskState::Idle);
@@ -3603,22 +3174,24 @@ mod tests {
         let mut app = app();
 
         app.task_state = TaskState::Running;
-        app.reduce(AppAction::Agent(UiEvent::Thinking("planning".to_string())));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Thinking(
+            "planning".to_string(),
+        ))));
         assert_eq!(app.activity.phase.as_deref(), Some("planning"));
-        app.reduce(AppAction::Agent(UiEvent::ReasoningDelta(
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ReasoningDelta(
             "I should inspect the file first".to_string(),
-        )));
+        ))));
         let started_at = Instant::now();
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "read_file".to_string(),
             arguments: "{}".to_string(),
             started_at,
             started_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
         assert_eq!(app.activity.active_tools.len(), 1);
         assert_eq!(app.activity.active_tools[0].0, "read_file");
-        app.reduce(AppAction::Agent(UiEvent::ToolResult {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
             result: Box::new(crate::protocol::ToolResult::legacy(
                 "ok".to_string(),
@@ -3626,14 +3199,16 @@ mod tests {
             )),
             observed_at: started_at + Duration::from_millis(12),
             observed_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::AssistantDelta("hi".to_string())));
-        app.reduce(AppAction::Agent(UiEvent::AssistantDelta(
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
+            "hi".to_string(),
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
             " there".to_string(),
-        )));
-        app.reduce(AppAction::Agent(UiEvent::AssistantDone));
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Completed,
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDone)));
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Completed)),
         ))));
 
         assert_eq!(app.activity.phase, None);
@@ -3659,16 +3234,18 @@ mod tests {
             text: "prompt".to_string(),
         });
 
-        app.reduce(AppAction::Agent(UiEvent::AttemptStarted));
-        app.reduce(AppAction::Agent(UiEvent::ReasoningDelta(
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AttemptStarted)));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ReasoningDelta(
             "half a thought".to_string(),
-        )));
-        app.reduce(AppAction::Agent(UiEvent::AssistantDelta(
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
             "half an answer".to_string(),
-        )));
+        ))));
         assert_eq!(app.transcript.len(), 3);
 
-        app.reduce(AppAction::Agent(UiEvent::AttemptDiscarded));
+        app.reduce(AppAction::Core(CoreAction::Agent(
+            UiEvent::AttemptDiscarded,
+        )));
 
         assert_eq!(app.transcript.len(), 1);
         assert!(
@@ -3676,10 +3253,10 @@ mod tests {
         );
 
         // The retry streams into fresh cells.
-        app.reduce(AppAction::Agent(UiEvent::AttemptStarted));
-        app.reduce(AppAction::Agent(UiEvent::ReasoningDelta(
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AttemptStarted)));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ReasoningDelta(
             "full thought".to_string(),
-        )));
+        ))));
         assert_eq!(app.transcript.len(), 2);
         assert!(
             matches!(app.transcript[1], TranscriptItem::ReasoningSummary { ref text } if text == "full thought")
@@ -3690,20 +3267,22 @@ mod tests {
     fn attempt_retraction_spares_committed_cells_from_earlier_calls() {
         let mut app = app();
         // First model call streams reasoning and commits (no retraction).
-        app.reduce(AppAction::Agent(UiEvent::AttemptStarted));
-        app.reduce(AppAction::Agent(UiEvent::ReasoningDelta(
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AttemptStarted)));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ReasoningDelta(
             "committed thought".to_string(),
-        )));
+        ))));
         // Next call in the same turn: the break flag forces a fresh cell, so
         // the doomed reasoning cannot merge into the committed trailing cell
         // and retraction removes whole cells only.
-        app.reduce(AppAction::Agent(UiEvent::AttemptStarted));
-        app.reduce(AppAction::Agent(UiEvent::ReasoningDelta(
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AttemptStarted)));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ReasoningDelta(
             "doomed thought".to_string(),
-        )));
+        ))));
         assert_eq!(app.transcript.len(), 2);
 
-        app.reduce(AppAction::Agent(UiEvent::AttemptDiscarded));
+        app.reduce(AppAction::Core(CoreAction::Agent(
+            UiEvent::AttemptDiscarded,
+        )));
 
         assert_eq!(app.transcript.len(), 1);
         assert!(
@@ -3717,10 +3296,10 @@ mod tests {
         app.push_transcript_item(TranscriptItem::UserMessage {
             text: "prompt".to_string(),
         });
-        app.reduce(AppAction::Agent(UiEvent::AttemptStarted));
-        app.reduce(AppAction::Agent(UiEvent::ReasoningDelta(
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AttemptStarted)));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ReasoningDelta(
             "doomed".to_string(),
-        )));
+        ))));
         app.push_transcript_item(TranscriptItem::QueuedUserMessage {
             id: 7,
             text: "steer".to_string(),
@@ -3728,7 +3307,9 @@ mod tests {
         });
         app.selection.transcript_focus = Some(2);
 
-        app.reduce(AppAction::Agent(UiEvent::AttemptDiscarded));
+        app.reduce(AppAction::Core(CoreAction::Agent(
+            UiEvent::AttemptDiscarded,
+        )));
 
         assert_eq!(app.transcript.len(), 2);
         assert!(matches!(
@@ -3750,13 +3331,15 @@ mod tests {
             text: "prompt".to_string(),
         });
 
-        app.reduce(AppAction::Agent(UiEvent::AttemptStarted));
-        app.reduce(AppAction::Agent(UiEvent::ReasoningDelta(
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AttemptStarted)));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ReasoningDelta(
             "doomed thought".to_string(),
-        )));
+        ))));
         assert_eq!(app.transcript.len(), 2);
 
-        app.reduce(AppAction::Agent(UiEvent::AttemptDiscarded));
+        app.reduce(AppAction::Core(CoreAction::Agent(
+            UiEvent::AttemptDiscarded,
+        )));
 
         assert_eq!(app.transcript.len(), 1);
         assert!(
@@ -3771,20 +3354,20 @@ mod tests {
         let mut app = app();
         let started_at = Instant::now();
 
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-bg".to_string(),
             name: "bash".to_string(),
             arguments: r#"{"command":"sleep 5","run_in_background":true}"#.to_string(),
             started_at,
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolOutput {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolOutput {
             id: "call-bg".to_string(),
             output: "Started background task bg-1".to_string(),
             updated_at: started_at + Duration::from_millis(1),
-        }));
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Completed,
+        })));
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Completed)),
         ))));
 
         let activity = app.tool_activity("call-bg").expect("tool exists");
@@ -3795,7 +3378,7 @@ mod tests {
         );
         assert_eq!(app.activity.active_tools.len(), 1);
 
-        app.reduce(AppAction::Agent(UiEvent::ToolResult {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
             id: "call-bg".to_string(),
             result: Box::new(crate::protocol::ToolResult::legacy(
                 "bg-1 succeeded".to_string(),
@@ -3803,34 +3386,34 @@ mod tests {
             )),
             observed_at: started_at + Duration::from_millis(10),
             observed_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
         let activity = app.tool_activity("call-bg").expect("tool exists");
         assert_eq!(activity.status, ToolStatus::Succeeded);
         assert_eq!(activity.result.as_deref(), Some("bg-1 succeeded"));
         assert!(app.activity.active_tools.is_empty());
-        assert!(app.active_execution_group_id.is_none());
+        assert!(app.stream.active_execution_group_id.is_none());
     }
 
     #[test]
     fn interactive_bash_card_stays_running_after_agent_turn() {
         let mut app = app();
         let started_at = Instant::now();
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-pty".to_string(),
             name: "bash".to_string(),
             arguments: r#"{"command":"repl","interactive":true}"#.to_string(),
             started_at,
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolOutput {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolOutput {
             id: "call-pty".to_string(),
             output: "Started interactive terminal pty-1".to_string(),
             updated_at: started_at,
-        }));
+        })));
 
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Completed,
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Completed)),
         ))));
 
         assert_eq!(
@@ -3838,7 +3421,7 @@ mod tests {
                 .map(|activity| activity.status),
             Some(ToolStatus::Running)
         );
-        assert!(app.active_execution_group_id.is_some());
+        assert!(app.stream.active_execution_group_id.is_some());
     }
 
     #[test]
@@ -3846,15 +3429,15 @@ mod tests {
         let mut app = app();
         let started_at = Instant::now();
         app.set_session_identity(crate::storage::SessionId::from_raw(42), "workspace", "");
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-title".to_string(),
             name: "set_session_title".to_string(),
             arguments: r#"{"title":"Polish resume picker"}"#.to_string(),
             started_at,
             started_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
-        app.reduce(AppAction::Agent(UiEvent::ToolResult {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
             id: "call-title".to_string(),
             result: Box::new(crate::protocol::ToolResult::legacy(
                 "Session title set to: Polish resume picker".to_string(),
@@ -3862,7 +3445,7 @@ mod tests {
             )),
             observed_at: started_at + Duration::from_millis(12),
             observed_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
         assert_eq!(app.session.summary, "Polish resume picker");
     }
@@ -3874,15 +3457,15 @@ mod tests {
         let mut app = app();
         let started_at = Instant::now();
         app.set_session_identity(crate::storage::SessionId::from_raw(43), "workspace", "");
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-plan-title".to_string(),
             name: "plan_set_title".to_string(),
             arguments: r#"{"title":"Refactor editor"}"#.to_string(),
             started_at,
             started_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
-        app.reduce(AppAction::Agent(UiEvent::ToolResult {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
             id: "call-plan-title".to_string(),
             result: Box::new(crate::protocol::ToolResult::legacy(
                 "Plan title set to: Refactor editor".to_string(),
@@ -3890,7 +3473,7 @@ mod tests {
             )),
             observed_at: started_at + Duration::from_millis(12),
             observed_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
         assert_eq!(app.session.summary, "Refactor editor");
     }
@@ -3903,17 +3486,17 @@ mod tests {
 
         // First model response: emits a tool call. AssistantDone fires here, but
         // the agent loop will iterate, so the status must stay Running.
-        app.reduce(AppAction::Agent(UiEvent::AssistantDelta(
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
             "let me check".to_string(),
-        )));
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "read_file".to_string(),
             arguments: "{}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolResult {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
             result: Box::new(crate::protocol::ToolResult::legacy(
                 "ok".to_string(),
@@ -3921,8 +3504,8 @@ mod tests {
             )),
             observed_at: Instant::now(),
             observed_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::AssistantDone));
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDone)));
         assert_eq!(
             app.task_state,
             TaskState::Running,
@@ -3930,20 +3513,20 @@ mod tests {
         );
 
         // Second model response: no tool call, agent loop returns.
-        app.reduce(AppAction::Agent(UiEvent::AssistantDelta(
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
             "done".to_string(),
-        )));
-        app.reduce(AppAction::Agent(UiEvent::AssistantDone));
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDone)));
         assert_eq!(
             app.task_state,
             TaskState::Running,
             "AssistantDone with no tool call is still not the terminal signal"
         );
 
-        // The terminal signal — RuntimeEvent::AgentFinished — is the only thing
+        // The terminal signal — RunEvent::Finished — is the only thing
         // that should flip the status to Idle for the agent path.
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Completed,
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Completed)),
         ))));
         assert_eq!(app.task_state, TaskState::Idle);
         assert_eq!(app.activity.phase, None);
@@ -3954,19 +3537,19 @@ mod tests {
         let mut app = app();
         app.task_state = TaskState::Running;
 
-        app.reduce(AppAction::Agent(UiEvent::AssistantDelta(
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
             "Need edit.".to_string(),
-        )));
-        app.reduce(AppAction::Agent(UiEvent::AssistantDone));
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDone)));
         assert_eq!(app.transcript.assistant_message_count(), 1);
 
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "edit".to_string(),
             arguments: "{}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
         assert!(
             app.transcript
@@ -3988,17 +3571,17 @@ mod tests {
         let mut app = app();
         app.task_state = TaskState::Running;
 
-        app.reduce(AppAction::Agent(UiEvent::AssistantDelta(
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
             "Refactoring the parser to handle nested groups.".to_string(),
-        )));
-        app.reduce(AppAction::Agent(UiEvent::AssistantDone));
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDone)));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "edit".to_string(),
             arguments: "{}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
         assert!(
             app.transcript
@@ -4019,17 +3602,17 @@ mod tests {
         let mut app = app();
         app.task_state = TaskState::Running;
 
-        app.reduce(AppAction::Agent(UiEvent::AssistantDelta(
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
             "Running tests.".to_string(),
-        )));
-        app.reduce(AppAction::Agent(UiEvent::AssistantDone));
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDone)));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "bash".to_string(),
             arguments: "{}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
         assert!(
             app.transcript.iter().any(
@@ -4053,10 +3636,10 @@ mod tests {
 
         // A scratch-shaped message that is the turn's final answer — no tool
         // call follows it — must never be downgraded (structural immunity).
-        app.reduce(AppAction::Agent(UiEvent::AssistantDelta(
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
             "Need edit.".to_string(),
-        )));
-        app.reduce(AppAction::Agent(UiEvent::AssistantDone));
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDone)));
 
         assert!(
             app.transcript.iter().any(
@@ -4067,7 +3650,9 @@ mod tests {
     }
 
     fn add_three_text_blocks(app: &mut AppState) {
-        app.reduce(AppAction::SubmitInput("first".to_string()));
+        app.reduce(AppAction::Input(InputAction::SubmitInput(
+            "first".to_string(),
+        )));
         app.transcript.push(TranscriptItem::AssistantMessage {
             text: "second".to_string(),
         });
@@ -4092,13 +3677,13 @@ mod tests {
             width: 80,
         };
 
-        app.reduce(AppAction::TranscriptClick {
+        app.reduce(AppAction::Transcript(TranscriptAction::TranscriptClick {
             position,
             kind: SelectionKind::Position,
             extend: false,
             column: 0,
             row: 0,
-        });
+        }));
 
         assert_eq!(app.focus, Focus::Transcript);
         assert_eq!(app.selection.transcript_focus, Some(1));
@@ -4121,7 +3706,9 @@ mod tests {
                 "call-1", "bash",
             )));
 
-        app.reduce(AppAction::OpenToolDetail("call-1".to_string()));
+        app.reduce(AppAction::Transcript(TranscriptAction::OpenToolDetail(
+            "call-1".to_string(),
+        )));
 
         assert!(matches!(
             app.modal,
@@ -4147,7 +3734,9 @@ mod tests {
                 ],
             }));
 
-        app.reduce(AppAction::OpenExecutionGroup { group_id: 1 });
+        app.reduce(AppAction::ExecutionGroup(
+            ExecutionGroupAction::OpenExecutionGroup { group_id: 1 },
+        ));
 
         assert_eq!(app.modal, None);
         assert_eq!(app.focus, Focus::Transcript);
@@ -4176,17 +3765,21 @@ mod tests {
                 ],
             }));
 
-        app.reduce(AppAction::ToggleExecutionGroup { group_id: 1 });
+        app.reduce(AppAction::ExecutionGroup(
+            ExecutionGroupAction::ToggleExecutionGroup { group_id: 1 },
+        ));
 
         assert_eq!(app.modal, None);
         assert_eq!(app.focus, Focus::Transcript);
         assert_eq!(app.selection.transcript_focus, Some(0));
         assert_eq!(app.selection.group_tool, None);
-        assert!(app.expanded_execution_groups.contains(&1));
+        assert!(app.stream.expanded_execution_groups.contains(&1));
 
-        app.reduce(AppAction::ToggleExecutionGroup { group_id: 1 });
+        app.reduce(AppAction::ExecutionGroup(
+            ExecutionGroupAction::ToggleExecutionGroup { group_id: 1 },
+        ));
 
-        assert!(!app.expanded_execution_groups.contains(&1));
+        assert!(!app.stream.expanded_execution_groups.contains(&1));
     }
 
     #[test]
@@ -4198,10 +3791,12 @@ mod tests {
                 finished_at: None,
                 tools: vec![tool_activity("call-1", "bash")],
             }));
-        app.reduce(AppAction::OpenExecutionGroup { group_id: 1 });
+        app.reduce(AppAction::ExecutionGroup(
+            ExecutionGroupAction::OpenExecutionGroup { group_id: 1 },
+        ));
         assert!(app.selection.group_tool.is_some());
 
-        app.reduce(AppAction::SetSerenityMode(true));
+        app.reduce(AppAction::Core(CoreAction::SetSerenityMode(true)));
 
         assert!(app.modes.serenity_mode);
         assert_eq!(app.selection.group_tool, None);
@@ -4221,7 +3816,9 @@ mod tests {
                 ],
             }));
 
-        app.reduce(AppAction::OpenToolDetail("call-2".to_string()));
+        app.reduce(AppAction::Transcript(TranscriptAction::OpenToolDetail(
+            "call-2".to_string(),
+        )));
 
         assert!(matches!(
             app.modal,
@@ -4245,16 +3842,24 @@ mod tests {
         add_three_text_blocks(&mut app);
         app.focus = Focus::Transcript;
 
-        app.reduce(AppAction::MoveTranscriptFocus(-1));
+        app.reduce(AppAction::Transcript(
+            TranscriptAction::MoveTranscriptFocus(-1),
+        ));
         assert_eq!(app.selection.transcript_focus, Some(2));
 
-        app.reduce(AppAction::MoveTranscriptFocus(-1));
+        app.reduce(AppAction::Transcript(
+            TranscriptAction::MoveTranscriptFocus(-1),
+        ));
         assert_eq!(app.selection.transcript_focus, Some(1));
 
-        app.reduce(AppAction::MoveTranscriptFocus(-20));
+        app.reduce(AppAction::Transcript(
+            TranscriptAction::MoveTranscriptFocus(-20),
+        ));
         assert_eq!(app.selection.transcript_focus, Some(0));
 
-        app.reduce(AppAction::MoveTranscriptFocus(20));
+        app.reduce(AppAction::Transcript(
+            TranscriptAction::MoveTranscriptFocus(20),
+        ));
         assert_eq!(app.selection.transcript_focus, Some(2));
     }
 
@@ -4265,13 +3870,15 @@ mod tests {
         app.focus = Focus::Transcript;
         app.scroll.transcript_autoscroll = true;
 
-        app.reduce(AppAction::FocusTranscriptFirst);
+        app.reduce(AppAction::Transcript(
+            TranscriptAction::FocusTranscriptFirst,
+        ));
         assert_eq!(app.selection.transcript_focus, Some(0));
         assert!(!app.scroll.transcript_autoscroll);
         assert!(app.scroll.scroll_transcript_focus_into_view);
 
         app.scroll.scroll_transcript_focus_into_view = false;
-        app.reduce(AppAction::FocusTranscriptLast);
+        app.reduce(AppAction::Transcript(TranscriptAction::FocusTranscriptLast));
         assert_eq!(app.selection.transcript_focus, Some(2));
         assert!(app.scroll.scroll_transcript_focus_into_view);
     }
@@ -4296,7 +3903,7 @@ mod tests {
         });
         app.scroll.scroll_transcript_focus_into_view = true;
 
-        app.reduce(AppAction::SetFocus(Focus::Input));
+        app.reduce(AppAction::Core(CoreAction::SetFocus(Focus::Input)));
 
         assert_eq!(app.focus, Focus::Input);
         assert_eq!(app.selection.transcript, None);
@@ -4324,12 +3931,12 @@ mod tests {
         });
         app.scroll.scroll_transcript_focus_into_view = true;
 
-        app.reduce(AppAction::ComposerClick {
+        app.reduce(AppAction::Input(InputAction::ComposerClick {
             char_index: 0,
             kind: SelectionKind::Position,
             column: 0,
             row: 0,
-        });
+        }));
 
         assert_eq!(app.focus, Focus::Input);
         assert_eq!(app.selection.transcript, None);
@@ -4356,11 +3963,15 @@ mod tests {
         });
         let selection = app.selection.transcript;
 
-        app.reduce(AppAction::MoveTranscriptFocus(1));
+        app.reduce(AppAction::Transcript(
+            TranscriptAction::MoveTranscriptFocus(1),
+        ));
         assert_eq!(app.selection.transcript, selection);
 
-        app.reduce(AppAction::MoveTranscriptFocus(1));
-        app.reduce(AppAction::ClearSelection);
+        app.reduce(AppAction::Transcript(
+            TranscriptAction::MoveTranscriptFocus(1),
+        ));
+        app.reduce(AppAction::Transcript(TranscriptAction::ClearSelection));
         assert_eq!(app.selection.transcript, None);
         assert_eq!(app.selection.transcript_focus, None);
     }
@@ -4372,7 +3983,7 @@ mod tests {
         app.focus = Focus::Transcript;
         app.selection.transcript_focus = Some(1);
 
-        app.reduce(AppAction::OpenFocusedDetail);
+        app.reduce(AppAction::Transcript(TranscriptAction::OpenFocusedDetail));
         assert!(matches!(
             app.modal,
             Some(ModalKind::Detail(
@@ -4381,7 +3992,7 @@ mod tests {
         ));
         assert_eq!(app.focus, Focus::Modal);
 
-        app.reduce(AppAction::CloseModal);
+        app.reduce(AppAction::Modal(ModalAction::CloseModal));
         assert_eq!(app.focus, Focus::Transcript);
     }
 
@@ -4405,7 +4016,7 @@ mod tests {
             }));
         app.selection.transcript_focus = Some(0);
 
-        app.reduce(AppAction::OpenFocusedDetail);
+        app.reduce(AppAction::Transcript(TranscriptAction::OpenFocusedDetail));
 
         assert!(
             matches!(app.modal, Some(ModalKind::Detail(crate::tui::event::DetailModal::ToolDetail { ref tool_id })) if tool_id == "call-1")
@@ -4454,7 +4065,7 @@ mod tests {
         });
 
         // Enter from the plan pane opens the most-severe finding.
-        app.reduce(AppAction::OpenPlanFindings);
+        app.reduce(AppAction::Transcript(TranscriptAction::OpenPlanFindings));
         assert!(matches!(
             app.modal,
             Some(ModalKind::Detail(
@@ -4463,14 +4074,14 @@ mod tests {
         ));
 
         // Cycle forward to the Nit, then clamp at the end.
-        app.reduce(AppAction::CyclePlanFinding(1));
+        app.reduce(AppAction::Transcript(TranscriptAction::CyclePlanFinding(1)));
         assert!(matches!(
             app.modal,
             Some(ModalKind::Detail(
                 crate::tui::event::DetailModal::PlanFindingDetail { index: 1 }
             ))
         ));
-        app.reduce(AppAction::CyclePlanFinding(1));
+        app.reduce(AppAction::Transcript(TranscriptAction::CyclePlanFinding(1)));
         assert!(matches!(
             app.modal,
             Some(ModalKind::Detail(
@@ -4479,14 +4090,16 @@ mod tests {
         ));
 
         // Back to the Blocker and jump to its resolvable evidence card.
-        app.reduce(AppAction::CyclePlanFinding(-5));
+        app.reduce(AppAction::Transcript(TranscriptAction::CyclePlanFinding(
+            -5,
+        )));
         assert!(matches!(
             app.modal,
             Some(ModalKind::Detail(
                 crate::tui::event::DetailModal::PlanFindingDetail { index: 0 }
             ))
         ));
-        app.reduce(AppAction::OpenFindingEvidence);
+        app.reduce(AppAction::Transcript(TranscriptAction::OpenFindingEvidence));
         assert!(
             matches!(app.modal, Some(ModalKind::Detail(crate::tui::event::DetailModal::ToolDetail { ref tool_id })) if tool_id == "call-7")
         );
@@ -4496,23 +4109,23 @@ mod tests {
     fn open_focused_detail_enters_inline_execution_group_selection() {
         let mut app = app();
         app.focus = Focus::Transcript;
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "bash".to_string(),
             arguments: "{\"command\":\"echo hi\"}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-2".to_string(),
             name: "read".to_string(),
             arguments: "{\"file_path\":\"src/main.rs\"}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
         app.selection.transcript_focus = Some(0);
 
-        app.reduce(AppAction::OpenFocusedDetail);
+        app.reduce(AppAction::Transcript(TranscriptAction::OpenFocusedDetail));
 
         assert!(
             app.modal.is_none(),
@@ -4533,32 +4146,36 @@ mod tests {
     fn nested_tool_detail_returns_to_inline_execution_group_selection() {
         let mut app = app();
         app.focus = Focus::Transcript;
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "bash".to_string(),
             arguments: "{\"command\":\"echo hi\"}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-2".to_string(),
             name: "read".to_string(),
             arguments: "{\"file_path\":\"src/main.rs\"}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
         app.selection.transcript_focus = Some(0);
-        app.reduce(AppAction::OpenFocusedDetail);
+        app.reduce(AppAction::Transcript(TranscriptAction::OpenFocusedDetail));
 
-        app.reduce(AppAction::ExecutionGroupMoveSelection { delta: 1 });
+        app.reduce(AppAction::ExecutionGroup(
+            ExecutionGroupAction::ExecutionGroupMoveSelection { delta: 1 },
+        ));
         let selected_id = app
             .selected_execution_group_tool()
             .map(|activity| activity.id.clone());
-        app.reduce(AppAction::OpenSelectedExecutionGroupTool);
+        app.reduce(AppAction::ExecutionGroup(
+            ExecutionGroupAction::OpenSelectedExecutionGroupTool,
+        ));
         assert!(
             matches!(app.modal, Some(ModalKind::Detail(crate::tui::event::DetailModal::ToolDetail { ref tool_id })) if Some(tool_id.clone()) == selected_id)
         );
-        app.reduce(AppAction::CloseModal);
+        app.reduce(AppAction::Modal(ModalAction::CloseModal));
         assert_eq!(app.focus, Focus::Transcript);
         assert!(app.modal.is_none());
         assert!(matches!(
@@ -4569,7 +4186,9 @@ mod tests {
             })
         ));
 
-        app.reduce(AppAction::ClearExecutionGroupSelection);
+        app.reduce(AppAction::ExecutionGroup(
+            ExecutionGroupAction::ClearExecutionGroupSelection,
+        ));
         assert_eq!(app.focus, Focus::Transcript);
         assert_eq!(app.selection.group_tool, None);
         assert_eq!(app.selection.transcript_focus, Some(0));
@@ -4579,14 +4198,14 @@ mod tests {
     fn nested_tool_diff_returns_to_inline_execution_group_selection() {
         let mut app = app();
         app.focus = Focus::Transcript;
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "write".to_string(),
             arguments: "{\"file_path\":\"src/main.rs\"}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolResult {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
             result: Box::new({
                 let mut typed = crate::protocol::ToolResult::legacy(
@@ -4611,15 +4230,17 @@ mod tests {
             }),
             observed_at: Instant::now(),
             observed_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
         app.selection.transcript_focus = Some(0);
-        app.reduce(AppAction::OpenFocusedDetail);
+        app.reduce(AppAction::Transcript(TranscriptAction::OpenFocusedDetail));
 
-        app.reduce(AppAction::OpenSelectedExecutionGroupDiff);
+        app.reduce(AppAction::ExecutionGroup(
+            ExecutionGroupAction::OpenSelectedExecutionGroupDiff,
+        ));
         assert!(
             matches!(app.modal, Some(ModalKind::Detail(crate::tui::event::DetailModal::DiffPreview { ref tool_id })) if tool_id == "call-1")
         );
-        app.reduce(AppAction::CloseModal);
+        app.reduce(AppAction::Modal(ModalAction::CloseModal));
         assert_eq!(app.focus, Focus::Transcript);
         assert!(matches!(
             app.selection.group_tool,
@@ -4634,23 +4255,23 @@ mod tests {
     fn tool_run_is_aggregated_into_single_execution_group() {
         let mut app = app();
         app.focus = Focus::Transcript;
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "bash".to_string(),
             arguments: "{}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-2".to_string(),
             name: "read".to_string(),
             arguments: "{}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
         assert_eq!(app.transcript.len(), 1);
-        assert!(app.active_execution_group_id.is_some());
+        assert!(app.stream.active_execution_group_id.is_some());
         match &app.transcript[0] {
             TranscriptItem::ExecutionGroup(group) => {
                 assert_eq!(group.tools.len(), 2);
@@ -4666,17 +4287,19 @@ mod tests {
         let mut app = app();
         let started_at = Instant::now();
 
-        app.reduce(AppAction::Agent(UiEvent::ToolCallsStarted {
-            calls: vec![
-                ToolCallStart::new("call-1", "bash", "{}"),
-                ToolCallStart::new("call-2", "read", "{}"),
-            ],
-            started_at,
-            started_at_ms: crate::util::time::now_ms(),
-        }));
+        app.reduce(AppAction::Core(CoreAction::Agent(
+            UiEvent::ToolCallsStarted {
+                calls: vec![
+                    ToolCallStart::new("call-1", "bash", "{}"),
+                    ToolCallStart::new("call-2", "read", "{}"),
+                ],
+                started_at,
+                started_at_ms: crate::util::time::now_ms(),
+            },
+        )));
 
         assert_eq!(app.transcript.len(), 1);
-        assert_eq!(app.active_execution_group_id, Some(1));
+        assert_eq!(app.stream.active_execution_group_id, Some(1));
         match &app.transcript[0] {
             TranscriptItem::ExecutionGroup(group) => {
                 assert_eq!(group.tools.len(), 2);
@@ -4783,15 +4406,15 @@ mod tests {
         ));
         app.transcript
             .push(TranscriptItem::ExecutionGroup(restored));
-        app.next_execution_group_id = 1;
+        app.stream.next_execution_group_id = 1;
 
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "new-call".to_string(),
             name: "bash".to_string(),
             arguments: "{}".to_string(),
             started_at: started_at + Duration::from_millis(10),
             started_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
         assert!(matches!(
             &app.transcript[0],
@@ -4807,7 +4430,7 @@ mod tests {
                     && group.tools.len() == 1
                     && group.tools[0].id == "new-call"
         ));
-        assert_eq!(app.next_execution_group_id, 9);
+        assert_eq!(app.stream.next_execution_group_id, 9);
     }
 
     #[test]
@@ -4815,14 +4438,14 @@ mod tests {
         let mut app = app();
         let started_at = Instant::now();
 
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "read".to_string(),
             arguments: "{}".to_string(),
             started_at,
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolResult {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
             result: Box::new(crate::protocol::ToolResult::legacy(
                 "ok".to_string(),
@@ -4830,17 +4453,17 @@ mod tests {
             )),
             observed_at: started_at + Duration::from_millis(5),
             observed_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::AssistantDelta(
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
             "checking one more thing".to_string(),
-        )));
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-2".to_string(),
             name: "bash".to_string(),
             arguments: "{}".to_string(),
             started_at: started_at + Duration::from_millis(10),
             started_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
         assert_eq!(app.transcript.len(), 3);
         assert!(matches!(
@@ -4862,7 +4485,7 @@ mod tests {
                     && group.tools.len() == 1
                     && group.tools[0].id == "call-2"
         ));
-        assert_eq!(app.active_execution_group_id, Some(2));
+        assert_eq!(app.stream.active_execution_group_id, Some(2));
     }
 
     #[test]
@@ -4870,14 +4493,14 @@ mod tests {
         let mut app = app();
         let started_at = Instant::now();
 
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "read".to_string(),
             arguments: "{}".to_string(),
             started_at,
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolResult {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
             result: Box::new(crate::protocol::ToolResult::legacy(
                 "ok".to_string(),
@@ -4885,15 +4508,17 @@ mod tests {
             )),
             observed_at: started_at + Duration::from_millis(5),
             observed_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::AssistantDelta(String::new())));
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
+            String::new(),
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-2".to_string(),
             name: "bash".to_string(),
             arguments: "{}".to_string(),
             started_at: started_at + Duration::from_millis(10),
             started_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
         assert_eq!(app.transcript.len(), 1);
         assert!(matches!(
@@ -4905,7 +4530,7 @@ mod tests {
                     && group.tools[0].id == "call-1"
                     && group.tools[1].id == "call-2"
         ));
-        assert_eq!(app.active_execution_group_id, Some(1));
+        assert_eq!(app.stream.active_execution_group_id, Some(1));
     }
 
     #[test]
@@ -4913,21 +4538,23 @@ mod tests {
         let mut app = app();
         let started_at = Instant::now();
 
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "read".to_string(),
             arguments: "{}".to_string(),
             started_at,
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ReasoningDelta(String::new())));
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ReasoningDelta(
+            String::new(),
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-2".to_string(),
             name: "bash".to_string(),
             arguments: "{}".to_string(),
             started_at: started_at + Duration::from_millis(10),
             started_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
         assert_eq!(app.transcript.len(), 1);
         assert!(matches!(
@@ -4939,28 +4566,28 @@ mod tests {
                     && group.tools[0].id == "call-1"
                     && group.tools[1].id == "call-2"
         ));
-        assert_eq!(app.active_execution_group_id, Some(1));
+        assert_eq!(app.stream.active_execution_group_id, Some(1));
     }
 
     #[test]
     fn tool_finish_updates_group_tool() {
         let mut app = app();
         let start = Instant::now();
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "bash".to_string(),
             arguments: "{}".to_string(),
             started_at: start,
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-2".to_string(),
             name: "read".to_string(),
             arguments: "{}".to_string(),
             started_at: start,
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolResult {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
             id: "call-2".to_string(),
             result: Box::new(crate::protocol::ToolResult::legacy(
                 "ok".to_string(),
@@ -4968,8 +4595,8 @@ mod tests {
             )),
             observed_at: start + Duration::from_millis(5),
             observed_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolResult {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
             result: Box::new(crate::protocol::ToolResult::legacy(
                 "fail".to_string(),
@@ -4977,7 +4604,7 @@ mod tests {
             )),
             observed_at: start + Duration::from_millis(10),
             observed_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
         let Some(group) = app.execution_group(1) else {
             panic!("expected first group");
@@ -5002,19 +4629,19 @@ mod tests {
     #[test]
     fn agent_finished_closes_active_execution_group() {
         let mut app = app();
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "bash".to_string(),
             arguments: "{}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
-        app.reduce(AppAction::Runtime(RuntimeEvent::AgentFinished(Ok(
-            AgentRunOutcome::Completed,
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Run(
+            RunEvent::Finished(Ok(AgentRunOutcome::Completed)),
         ))));
 
-        assert!(app.active_execution_group_id.is_none());
+        assert!(app.stream.active_execution_group_id.is_none());
         let Some(group) = app.execution_group(1) else {
             panic!("expected group to still be in transcript");
         };
@@ -5025,28 +4652,28 @@ mod tests {
     #[test]
     fn execution_group_tool_order_preserves_start_order() {
         let mut app = app();
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "bash".to_string(),
             arguments: "{}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-2".to_string(),
             name: "read".to_string(),
             arguments: "{}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-3".to_string(),
             name: "write".to_string(),
             arguments: "{}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolResult {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
             id: "call-2".to_string(),
             result: Box::new(crate::protocol::ToolResult::legacy(
                 "ok".to_string(),
@@ -5054,8 +4681,8 @@ mod tests {
             )),
             observed_at: Instant::now(),
             observed_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolResult {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
             id: "call-3".to_string(),
             result: Box::new(crate::protocol::ToolResult::legacy(
                 "ok".to_string(),
@@ -5063,8 +4690,8 @@ mod tests {
             )),
             observed_at: Instant::now(),
             observed_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolResult {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
             result: Box::new(crate::protocol::ToolResult::legacy(
                 "fail".to_string(),
@@ -5072,7 +4699,7 @@ mod tests {
             )),
             observed_at: Instant::now(),
             observed_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
         let group = app
             .execution_group(1)
@@ -5092,17 +4719,17 @@ mod tests {
         let mut app = app();
         let started_at = Instant::now() - Duration::from_secs(30);
 
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "bash".to_string(),
             arguments: r#"{"command":"sleep 5"}"#.to_string(),
             started_at,
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::ResetPermissionToolTimer {
+        })));
+        app.reduce(AppAction::Modal(ModalAction::ResetPermissionToolTimer {
             command: "sleep 5".to_string(),
             at: std::time::Instant::now(),
-        });
+        }));
 
         let activity = app
             .tool_activity("call-1")
@@ -5125,10 +4752,10 @@ mod tests {
         let mut app = app();
         app.focus = Focus::Transcript;
 
-        app.reduce(AppAction::OpenModal(ModalKind::Detail(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Detail(
             crate::tui::event::DetailModal::Help,
-        )));
-        app.reduce(AppAction::CloseModal);
+        ))));
+        app.reduce(AppAction::Modal(ModalAction::CloseModal));
 
         assert_eq!(app.focus, Focus::Input);
     }
@@ -5136,14 +4763,16 @@ mod tests {
     #[test]
     fn opens_latest_tool_detail() {
         let mut app = app();
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "bash".to_string(),
             arguments: "{\"command\":\"date\"}".to_string(),
             started_at: Instant::now(),
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::OpenToolDetail("call-1".to_string()));
+        })));
+        app.reduce(AppAction::Transcript(TranscriptAction::OpenToolDetail(
+            "call-1".to_string(),
+        )));
 
         assert_eq!(app.latest_tool_id().as_deref(), Some("call-1"));
         assert!(
@@ -5157,14 +4786,14 @@ mod tests {
         let started_at = Instant::now();
         let finished_at = started_at + Duration::from_millis(25);
 
-        app.reduce(AppAction::Agent(UiEvent::ToolStarted {
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolStarted {
             id: "call-1".to_string(),
             name: "read".to_string(),
             arguments: "{}".to_string(),
             started_at,
             started_at_ms: crate::util::time::now_ms(),
-        }));
-        app.reduce(AppAction::Agent(UiEvent::ToolResult {
+        })));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ToolResult {
             id: "call-1".to_string(),
             result: Box::new(crate::protocol::ToolResult::legacy(
                 "ok".to_string(),
@@ -5172,7 +4801,7 @@ mod tests {
             )),
             observed_at: finished_at,
             observed_at_ms: crate::util::time::now_ms(),
-        }));
+        })));
 
         let Some(activity) = app.tool_activity("call-1") else {
             panic!("expected tool activity");
@@ -5184,17 +4813,17 @@ mod tests {
     fn command_output_and_view_toggles_update_state() {
         let mut app = app();
 
-        app.reduce(AppAction::CommandOutput {
+        app.reduce(AppAction::Core(CoreAction::CommandOutput {
             kind: CommandOutputKind::Error,
             text: "boom".to_string(),
-        });
-        app.reduce(AppAction::ToggleView);
-        app.reduce(AppAction::ToggleView);
-        app.reduce(AppAction::ProviderModelChanged {
+        }));
+        app.reduce(AppAction::Core(CoreAction::ToggleView));
+        app.reduce(AppAction::Core(CoreAction::ToggleView));
+        app.reduce(AppAction::Core(CoreAction::ProviderModelChanged {
             provider: "codex".to_string(),
             model: "o3".to_string(),
             reasoning: ReasoningSelection::from_effort(ReasoningEffort::High),
-        });
+        }));
 
         assert!(matches!(
             app.transcript[0],
@@ -5213,8 +4842,8 @@ mod tests {
     fn transient_status_sets_toast_without_transcript_item() {
         let mut app = app();
 
-        app.reduce(AppAction::Agent(UiEvent::TransientStatus(
-            "Settings saved.".to_string(),
+        app.reduce(AppAction::Core(CoreAction::Agent(
+            UiEvent::TransientStatus("Settings saved.".to_string()),
         )));
 
         assert!(app.transcript.is_empty());
@@ -5231,9 +4860,9 @@ mod tests {
     fn durable_status_remains_in_transcript() {
         let mut app = app();
 
-        app.reduce(AppAction::Agent(UiEvent::Status(
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Status(
             "Action required.".to_string(),
-        )));
+        ))));
 
         assert_eq!(app.notices.session_toast, None);
         assert!(matches!(
@@ -5249,11 +4878,13 @@ mod tests {
     fn successful_update_command_is_transient_but_errors_remain_durable() {
         let mut app = app();
 
-        app.reduce(AppAction::Runtime(RuntimeEvent::UpdateCommandFinished {
-            message: "Bonsai is up to date.".to_string(),
-            kind: CommandOutputKind::Status,
-            staged_notice: None,
-        }));
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Update(
+            UpdateEvent::CommandFinished {
+                message: "Bonsai is up to date.".to_string(),
+                kind: CommandOutputKind::Status,
+                staged_notice: None,
+            },
+        ))));
 
         assert!(app.transcript.is_empty());
         assert_eq!(
@@ -5264,11 +4895,13 @@ mod tests {
             Some("Bonsai is up to date.")
         );
 
-        app.reduce(AppAction::Runtime(RuntimeEvent::UpdateCommandFinished {
-            message: "Update failed.".to_string(),
-            kind: CommandOutputKind::Error,
-            staged_notice: None,
-        }));
+        app.reduce(AppAction::Core(CoreAction::Runtime(RuntimeEvent::Update(
+            UpdateEvent::CommandFinished {
+                message: "Update failed.".to_string(),
+                kind: CommandOutputKind::Error,
+                staged_notice: None,
+            },
+        ))));
 
         assert!(matches!(
             app.transcript.as_slice(),
@@ -5282,11 +4915,17 @@ mod tests {
     #[test]
     fn transcript_click_selects_item_and_shift_extends() {
         let mut app = app();
-        app.reduce(AppAction::SubmitInput("first".to_string()));
-        app.reduce(AppAction::SubmitInput("second".to_string()));
-        app.reduce(AppAction::SubmitInput("third".to_string()));
+        app.reduce(AppAction::Input(InputAction::SubmitInput(
+            "first".to_string(),
+        )));
+        app.reduce(AppAction::Input(InputAction::SubmitInput(
+            "second".to_string(),
+        )));
+        app.reduce(AppAction::Input(InputAction::SubmitInput(
+            "third".to_string(),
+        )));
         app.focus = Focus::Transcript;
-        app.reduce(AppAction::TranscriptClick {
+        app.reduce(AppAction::Transcript(TranscriptAction::TranscriptClick {
             position: TranscriptPosition {
                 item: 0,
                 grapheme: 0,
@@ -5296,7 +4935,7 @@ mod tests {
             extend: false,
             column: 0,
             row: 0,
-        });
+        }));
         assert_eq!(
             app.selection.transcript,
             Some(TranscriptSelection {
@@ -5312,7 +4951,7 @@ mod tests {
                 },
             })
         );
-        app.reduce(AppAction::TranscriptClick {
+        app.reduce(AppAction::Transcript(TranscriptAction::TranscriptClick {
             position: TranscriptPosition {
                 item: 2,
                 grapheme: 0,
@@ -5322,7 +4961,7 @@ mod tests {
             extend: true,
             column: 0,
             row: 0,
-        });
+        }));
         assert_eq!(
             app.selection.transcript,
             Some(TranscriptSelection {
@@ -5343,11 +4982,11 @@ mod tests {
     #[test]
     fn transcript_drag_extends_from_anchor() {
         let mut app = app();
-        app.reduce(AppAction::SubmitInput("a".to_string()));
-        app.reduce(AppAction::SubmitInput("b".to_string()));
-        app.reduce(AppAction::SubmitInput("c".to_string()));
+        app.reduce(AppAction::Input(InputAction::SubmitInput("a".to_string())));
+        app.reduce(AppAction::Input(InputAction::SubmitInput("b".to_string())));
+        app.reduce(AppAction::Input(InputAction::SubmitInput("c".to_string())));
         app.focus = Focus::Transcript;
-        app.reduce(AppAction::TranscriptClick {
+        app.reduce(AppAction::Transcript(TranscriptAction::TranscriptClick {
             position: TranscriptPosition {
                 item: 0,
                 grapheme: 0,
@@ -5357,15 +4996,15 @@ mod tests {
             extend: false,
             column: 0,
             row: 0,
-        });
-        app.reduce(AppAction::TranscriptDrag {
+        }));
+        app.reduce(AppAction::Transcript(TranscriptAction::TranscriptDrag {
             position: TranscriptPosition {
                 item: 2,
                 grapheme: 0,
                 width: 80,
             },
             scroll_delta: 0,
-        });
+        }));
         assert_eq!(
             app.selection.transcript,
             Some(TranscriptSelection {
@@ -5386,10 +5025,10 @@ mod tests {
     #[test]
     fn transcript_pointer_selection_does_not_schedule_focus_scroll() {
         let mut app = app();
-        app.reduce(AppAction::SubmitInput("a".to_string()));
+        app.reduce(AppAction::Input(InputAction::SubmitInput("a".to_string())));
         app.scroll.transcript_scroll = 12;
 
-        app.reduce(AppAction::TranscriptClick {
+        app.reduce(AppAction::Transcript(TranscriptAction::TranscriptClick {
             position: TranscriptPosition {
                 item: 0,
                 grapheme: 0,
@@ -5399,20 +5038,20 @@ mod tests {
             extend: false,
             column: 0,
             row: 0,
-        });
+        }));
         assert_eq!(app.selection.transcript_focus, Some(0));
         assert_eq!(app.scroll.transcript_scroll, 12);
         assert!(!app.scroll.scroll_transcript_focus_into_view);
 
         app.scroll.scroll_transcript_focus_into_view = true;
-        app.reduce(AppAction::TranscriptDrag {
+        app.reduce(AppAction::Transcript(TranscriptAction::TranscriptDrag {
             position: TranscriptPosition {
                 item: 0,
                 grapheme: 1,
                 width: 80,
             },
             scroll_delta: 0,
-        });
+        }));
         assert_eq!(app.selection.transcript_focus, Some(0));
         assert_eq!(app.scroll.transcript_scroll, 12);
         assert!(!app.scroll.scroll_transcript_focus_into_view);
@@ -5421,10 +5060,12 @@ mod tests {
     #[test]
     fn transcript_drag_applies_edge_scroll_delta() {
         let mut app = app();
-        app.reduce(AppAction::SubmitInput("abcdef".to_string()));
+        app.reduce(AppAction::Input(InputAction::SubmitInput(
+            "abcdef".to_string(),
+        )));
         app.scroll.transcript_scroll = 4;
 
-        app.reduce(AppAction::TranscriptClick {
+        app.reduce(AppAction::Transcript(TranscriptAction::TranscriptClick {
             position: TranscriptPosition {
                 item: 0,
                 grapheme: 0,
@@ -5434,25 +5075,25 @@ mod tests {
             extend: false,
             column: 0,
             row: 0,
-        });
-        app.reduce(AppAction::TranscriptDrag {
+        }));
+        app.reduce(AppAction::Transcript(TranscriptAction::TranscriptDrag {
             position: TranscriptPosition {
                 item: 0,
                 grapheme: 3,
                 width: 80,
             },
             scroll_delta: -1,
-        });
+        }));
         assert_eq!(app.scroll.transcript_scroll, 3);
 
-        app.reduce(AppAction::TranscriptDrag {
+        app.reduce(AppAction::Transcript(TranscriptAction::TranscriptDrag {
             position: TranscriptPosition {
                 item: 0,
                 grapheme: 4,
                 width: 80,
             },
             scroll_delta: 2,
-        });
+        }));
         assert_eq!(app.scroll.transcript_scroll, 5);
     }
 
@@ -5461,7 +5102,7 @@ mod tests {
         let mut app = app();
         app.plan.edit().add_task("copy this task");
         app.scroll.plan_scroll = 2;
-        app.reduce(AppAction::PlanClick {
+        app.reduce(AppAction::Transcript(TranscriptAction::PlanClick {
             position: PlanPosition {
                 line: 1,
                 grapheme: 0,
@@ -5470,23 +5111,24 @@ mod tests {
             kind: SelectionKind::Position,
             column: 0,
             row: 0,
-        });
-        app.reduce(AppAction::PlanDrag {
+        }));
+        app.reduce(AppAction::Transcript(TranscriptAction::PlanDrag {
             position: PlanPosition {
                 line: 1,
                 grapheme: 4,
                 width: 80,
             },
             scroll_delta: -1,
-        });
+        }));
         assert_eq!(app.scroll.plan_scroll, 1);
     }
 
     #[test]
     fn authorize_provider_picker_move_clamps_to_entries() {
         let mut app = app();
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::AuthorizeProviderPicker {
+                offset: Default::default(),
                 providers: vec![
                     authorize_provider_entry("opencode", "OpenCode Go"),
                     authorize_provider_entry("codex", "Codex"),
@@ -5494,7 +5136,7 @@ mod tests {
                 query: String::new(),
                 cursor: 20,
             },
-        )));
+        ))));
 
         assert!(matches!(
             app.modal,
@@ -5502,7 +5144,9 @@ mod tests {
                 crate::tui::event::PickerModal::AuthorizeProviderPicker { cursor: 1, .. }
             ))
         ));
-        app.reduce(AppAction::AuthorizeProviderPickerMove(-20));
+        app.reduce(AppAction::Picker(
+            PickerAction::AuthorizeProviderPickerMove(-20),
+        ));
         assert!(matches!(
             app.modal,
             Some(ModalKind::Picker(
@@ -5514,8 +5158,9 @@ mod tests {
     #[test]
     fn authorize_provider_picker_filters_by_query_and_clamps() {
         let mut app = app();
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::AuthorizeProviderPicker {
+                offset: Default::default(),
                 providers: vec![
                     authorize_provider_entry("opencode", "OpenCode Go"),
                     authorize_provider_entry("codex", "Codex"),
@@ -5524,14 +5169,18 @@ mod tests {
                 query: String::new(),
                 cursor: 2,
             },
-        )));
+        ))));
 
         // Typing narrows to the single Qwen row; the cursor resets to it and
         // End can't move past the filtered length.
         for ch in "qwen".chars() {
-            app.reduce(AppAction::AuthorizeProviderPickerInputChar(ch));
+            app.reduce(AppAction::Picker(
+                PickerAction::AuthorizeProviderPickerInputChar(ch),
+            ));
         }
-        app.reduce(AppAction::AuthorizeProviderPickerMove(i16::MAX));
+        app.reduce(AppAction::Picker(
+            PickerAction::AuthorizeProviderPickerMove(i16::MAX),
+        ));
         let Some(ModalKind::Picker(crate::tui::event::PickerModal::AuthorizeProviderPicker {
             query,
             cursor,
@@ -5544,7 +5193,9 @@ mod tests {
         assert_eq!(*cursor, 0);
 
         // Backspacing widens the match set again.
-        app.reduce(AppAction::AuthorizeProviderPickerInputBackspace);
+        app.reduce(AppAction::Picker(
+            PickerAction::AuthorizeProviderPickerInputBackspace,
+        ));
         let Some(ModalKind::Picker(crate::tui::event::PickerModal::AuthorizeProviderPicker {
             query,
             ..
@@ -5572,8 +5223,9 @@ mod tests {
             auth_hint: None,
         };
         let mut app = app();
-        app.reduce(AppAction::OpenModal(ModalKind::Manager(
-            crate::tui::event::ManagerModal::ProviderManager {
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(
+            ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
+                offset: Default::default(),
                 rows: vec![
                     row("opencode", "OpenCode Go"),
                     row("qwencloud", "Qwen Cloud API"),
@@ -5582,13 +5234,13 @@ mod tests {
                 filter: String::new(),
                 searching: false,
                 cursor: 0,
-            },
+            }),
         )));
 
         // Before `/`, letters are shortcuts, not filter input.
-        app.reduce(AppAction::ProviderManager(
+        app.reduce(AppAction::Picker(PickerAction::ProviderManager(
             crate::tui::event::ProviderManagerAction::SearchChar('q'),
-        ));
+        )));
         let Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
             filter,
             ..
@@ -5600,22 +5252,23 @@ mod tests {
 
         // `/` engages search; typing narrows to the two Qwen rows and the
         // cursor can't leave the filtered range.
-        app.reduce(AppAction::ProviderManager(
+        app.reduce(AppAction::Picker(PickerAction::ProviderManager(
             crate::tui::event::ProviderManagerAction::BeginSearch,
-        ));
+        )));
         for ch in "qwen".chars() {
-            app.reduce(AppAction::ProviderManager(
+            app.reduce(AppAction::Picker(PickerAction::ProviderManager(
                 crate::tui::event::ProviderManagerAction::SearchChar(ch),
-            ));
+            )));
         }
-        app.reduce(AppAction::ProviderManager(
+        app.reduce(AppAction::Picker(PickerAction::ProviderManager(
             crate::tui::event::ProviderManagerAction::Move(i16::MAX),
-        ));
+        )));
         let Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
             filter,
             searching,
             cursor,
             rows,
+            ..
         })) = &app.modal
         else {
             panic!("manager open");
@@ -5629,9 +5282,9 @@ mod tests {
         assert_eq!(*cursor, 1, "End lands on the last filtered row, not row 2");
 
         // Exit search keeps the filter applied (so a/e/d act on the narrowing).
-        app.reduce(AppAction::ProviderManager(
+        app.reduce(AppAction::Picker(PickerAction::ProviderManager(
             crate::tui::event::ProviderManagerAction::SearchExit,
-        ));
+        )));
         let Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
             filter,
             searching,
@@ -5644,9 +5297,9 @@ mod tests {
         assert!(!*searching);
 
         // Clear resets to the full list at the top.
-        app.reduce(AppAction::ProviderManager(
+        app.reduce(AppAction::Picker(PickerAction::ProviderManager(
             crate::tui::event::ProviderManagerAction::ClearFilter,
-        ));
+        )));
         let Some(ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
             filter,
             cursor,
@@ -5662,9 +5315,9 @@ mod tests {
     #[test]
     fn review_scope_picker_move_wraps_and_clamps() {
         let mut app = app();
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::ReviewScopePicker { cursor: 5 },
-        )));
+        ))));
 
         // Overshoot clamps to the last scope (index 2).
         assert!(matches!(
@@ -5674,7 +5327,7 @@ mod tests {
             ))
         ));
         // Move down past the end wraps/clamps to the last entry.
-        app.reduce(AppAction::ReviewScopePickerMove(1));
+        app.reduce(AppAction::Picker(PickerAction::ReviewScopePickerMove(1)));
         assert!(matches!(
             app.modal,
             Some(ModalKind::Picker(
@@ -5682,7 +5335,7 @@ mod tests {
             ))
         ));
         // Move back to the first entry.
-        app.reduce(AppAction::ReviewScopePickerMove(-5));
+        app.reduce(AppAction::Picker(PickerAction::ReviewScopePickerMove(-5)));
         assert!(matches!(
             app.modal,
             Some(ModalKind::Picker(
@@ -5694,23 +5347,21 @@ mod tests {
     #[test]
     fn theme_picker_open_and_move_clamp_to_themes() {
         let mut app = app();
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::ThemePicker {
                 cursor: usize::MAX,
                 original_theme: "forest".to_string(),
             },
-        )));
+        ))));
         assert!(matches!(
             app.modal,
             Some(ModalKind::Picker(crate::tui::event::PickerModal::ThemePicker { cursor, .. }))
                 if cursor == crate::tui::theme::theme_count().saturating_sub(1)
         ));
 
-        app.reduce(AppAction::Modal(
-            crate::tui::event::ModalAction::ThemePicker(
-                crate::tui::event::ThemePickerAction::Move(i16::MIN),
-            ),
-        ));
+        app.reduce(AppAction::Modal(ModalAction::Controls(
+            ModalControlAction::ThemePicker(crate::tui::event::ThemePickerAction::Move(i16::MIN)),
+        )));
         assert!(matches!(
             app.modal,
             Some(ModalKind::Picker(
@@ -5718,11 +5369,9 @@ mod tests {
             ))
         ));
 
-        app.reduce(AppAction::Modal(
-            crate::tui::event::ModalAction::ThemePicker(
-                crate::tui::event::ThemePickerAction::Move(i16::MAX),
-            ),
-        ));
+        app.reduce(AppAction::Modal(ModalAction::Controls(
+            ModalControlAction::ThemePicker(crate::tui::event::ThemePickerAction::Move(i16::MAX)),
+        )));
         assert!(matches!(
             app.modal,
             Some(ModalKind::Picker(crate::tui::event::PickerModal::ThemePicker { cursor, .. }))
@@ -5734,15 +5383,15 @@ mod tests {
     fn set_active_saved_plan_tracks_and_clears_association() {
         let mut app = app();
 
-        app.reduce(AppAction::SetActiveSavedPlan(Some(
+        app.reduce(AppAction::Picker(PickerAction::SetActiveSavedPlan(Some(
             crate::storage::SavedPlanId::from_raw(42),
-        )));
+        ))));
         assert_eq!(
             app.session.saved_plan_id,
             Some(crate::storage::SavedPlanId::from_raw(42))
         );
 
-        app.reduce(AppAction::SetActiveSavedPlan(None));
+        app.reduce(AppAction::Picker(PickerAction::SetActiveSavedPlan(None)));
         assert_eq!(app.session.saved_plan_id, None);
     }
 
@@ -5752,7 +5401,7 @@ mod tests {
         app.scroll.transcript_autoscroll = false;
         app.scroll.transcript_scroll = 40_000;
 
-        app.reduce(AppAction::ScrollCurrent(1));
+        app.reduce(AppAction::Scroll(ScrollAction::ScrollCurrent(1)));
 
         assert_eq!(app.scroll.transcript_scroll, 40_001);
     }
@@ -5761,12 +5410,12 @@ mod tests {
     fn mode_picker_open_seeds_rows_from_current_state() {
         let mut app = app();
         app.modes.approval_level = crate::tool::ApprovalLevel::AutoAccept;
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::ModePicker {
                 rows: Vec::new(),
                 cursor: 0,
             },
-        )));
+        ))));
         match &app.modal {
             Some(ModalKind::Picker(crate::tui::event::PickerModal::ModePicker {
                 rows,
@@ -5799,12 +5448,12 @@ mod tests {
     #[test]
     fn mode_picker_move_clamps_to_value_rows() {
         let mut app = app();
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::ModePicker {
                 rows: Vec::new(),
                 cursor: 0,
             },
-        )));
+        ))));
         let rows_len = match &app.modal {
             Some(ModalKind::Picker(crate::tui::event::PickerModal::ModePicker {
                 rows, ..
@@ -5812,11 +5461,9 @@ mod tests {
             _ => panic!(),
         };
         // Overshoot clamps to the last row, which is always a value row.
-        app.reduce(AppAction::Modal(
-            crate::tui::event::ModalAction::ModePicker(crate::tui::event::ModePickerAction::Move(
-                100,
-            )),
-        ));
+        app.reduce(AppAction::Modal(ModalAction::Controls(
+            ModalControlAction::ModePicker(crate::tui::event::ModePickerAction::Move(100)),
+        )));
         let cursor = match &app.modal {
             Some(ModalKind::Picker(crate::tui::event::PickerModal::ModePicker {
                 cursor, ..
@@ -5826,11 +5473,9 @@ mod tests {
         assert_eq!(cursor, rows_len - 1);
         // Undershoot clamps to the first value row (index 1), skipping the
         // leading Autonomy header at index 0.
-        app.reduce(AppAction::Modal(
-            crate::tui::event::ModalAction::ModePicker(crate::tui::event::ModePickerAction::Move(
-                -100,
-            )),
-        ));
+        app.reduce(AppAction::Modal(ModalAction::Controls(
+            ModalControlAction::ModePicker(crate::tui::event::ModePickerAction::Move(-100)),
+        )));
         let cursor = match &app.modal {
             Some(ModalKind::Picker(crate::tui::event::PickerModal::ModePicker {
                 cursor, ..
@@ -5843,20 +5488,18 @@ mod tests {
     #[test]
     fn mode_picker_move_skips_headers() {
         let mut app = app();
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::ModePicker {
                 rows: Vec::new(),
                 cursor: 0,
             },
-        )));
+        ))));
         // Rows start [Header, Value(level), Header, Value(self-review), ...].
         // Stepping down from the autonomy value (1) must jump over the
         // Self-review header (2) and land on its value (3).
-        app.reduce(AppAction::Modal(
-            crate::tui::event::ModalAction::ModePicker(crate::tui::event::ModePickerAction::Move(
-                1,
-            )),
-        ));
+        app.reduce(AppAction::Modal(ModalAction::Controls(
+            ModalControlAction::ModePicker(crate::tui::event::ModePickerAction::Move(1)),
+        )));
         let cursor = match &app.modal {
             Some(ModalKind::Picker(crate::tui::event::PickerModal::ModePicker {
                 rows,
@@ -5873,19 +5516,17 @@ mod tests {
     #[test]
     fn mode_picker_cycle_advances_value_rows_only() {
         let mut app = app();
-        app.reduce(AppAction::OpenModal(ModalKind::Picker(
+        app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
             crate::tui::event::PickerModal::ModePicker {
                 rows: Vec::new(),
                 cursor: 0,
             },
-        )));
+        ))));
         // The picker opens on the first value row and navigation only ever
         // rests on value rows, so move down to land on another value row.
-        app.reduce(AppAction::Modal(
-            crate::tui::event::ModalAction::ModePicker(crate::tui::event::ModePickerAction::Move(
-                1,
-            )),
-        ));
+        app.reduce(AppAction::Modal(ModalAction::Controls(
+            ModalControlAction::ModePicker(crate::tui::event::ModePickerAction::Move(1)),
+        )));
         let row = match &app.modal {
             Some(ModalKind::Picker(crate::tui::event::PickerModal::ModePicker {
                 rows,

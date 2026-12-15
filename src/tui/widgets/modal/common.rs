@@ -120,124 +120,163 @@ pub(super) fn shell_modal_rows(header_rows: u16, body_rows: u16, footer_rows: u1
 
 pub(crate) fn modal_area(area: Rect, kind: &ModalKind) -> Rect {
     match kind {
-        ModalKind::Detail(crate::tui::event::DetailModal::ToolDetail { .. })
-        | ModalKind::Detail(crate::tui::event::DetailModal::BlockDetail { .. })
-        | ModalKind::Detail(crate::tui::event::DetailModal::PlanFindingDetail { .. })
-        | ModalKind::Detail(crate::tui::event::DetailModal::DiffPreview { .. })
-        | ModalKind::Detail(crate::tui::event::DetailModal::Context(_))
-        | ModalKind::Detail(crate::tui::event::DetailModal::Episodes { .. }) => {
-            ModalFootprint::Wide.area(area, None)
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::PerfReport { .. }) => {
-            ModalFootprint::Wide.area(area, None)
-        }
-        // First-run setup owns the whole screen: nothing behind it matters
-        // yet, and the growing bonsai deserves the canvas.
-        ModalKind::Wizard(crate::tui::event::WizardModal::Onboarding { .. }) => {
-            ModalFootprint::Full.area(area, None)
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::QuestionPrompt {
+        ModalKind::Detail(item) => detail_area(item, area),
+        ModalKind::Wizard(item) => wizard_area(item, area),
+        ModalKind::Picker(item) => picker_area(item, area),
+        ModalKind::Confirm(item) => confirm_area(item, area),
+        ModalKind::Manager(item) => manager_area(item, area),
+    }
+}
+
+fn detail_area_prompt(item: &DetailModal, area: Rect) -> Rect {
+    match item {
+        DetailModal::QuestionPrompt {
             prompt,
             origin,
             options,
             multiple,
             ..
-        }) => question_prompt_area(area, prompt, origin.as_deref(), options, *multiple),
-        ModalKind::Detail(crate::tui::event::DetailModal::PermissionPrompt {
-            command,
-            origin,
-            ..
-        }) => ModalFootprint::Prompt.area(
-            area,
-            Some(confirm_prompt_rows(
-                area,
-                &permission_prompt(command, origin.as_deref()),
-            )),
-        ),
-        ModalKind::Detail(crate::tui::event::DetailModal::SandboxEscalationPrompt {
-            command,
-            origin,
-            kind,
-            ..
-        }) => ModalFootprint::Prompt.area(
-            area,
-            Some(confirm_prompt_rows(
-                area,
-                &sandbox_escalation_prompt(command, origin.as_deref(), *kind),
-            )),
-        ),
-        ModalKind::Detail(crate::tui::event::DetailModal::WebDomainPrompt {
-            url,
-            host,
-            redirected_from,
-            origin,
-            ..
-        }) => ModalFootprint::Prompt.area(
-            area,
-            Some(confirm_prompt_rows(
-                area,
-                &web_domain_prompt(host, url, redirected_from.as_deref(), origin.as_deref()),
-            )),
-        ),
-        ModalKind::Detail(crate::tui::event::DetailModal::ExtensionToolPrompt {
-            id,
-            server,
-            capabilities,
-            args_preview,
-            ..
-        }) => ModalFootprint::Prompt.area(
-            area,
-            Some(confirm_prompt_rows(
-                area,
-                &extension_tool_prompt(id, server, capabilities, args_preview),
-            )),
-        ),
-        ModalKind::Detail(crate::tui::event::DetailModal::HookTrustPrompt {
-            name,
-            event,
-            action_kind,
-            action_preview,
-            ..
-        }) => ModalFootprint::Prompt.area(
-            area,
-            Some(confirm_prompt_rows(
-                area,
-                &hook_trust_prompt(name, event, action_kind, action_preview),
-            )),
-        ),
-        ModalKind::Detail(crate::tui::event::DetailModal::CommandHelp) => {
-            ModalFootprint::Wide.area(area, None)
+        } => question_prompt_area(area, prompt, origin.as_deref(), options, *multiple),
+        // Authorization forms are a handful of fields: size to them (the endpoint
+        // form is the tallest at ~10 body rows) instead of taking 70% of the screen.
+        DetailModal::ApiKeyPrompt { .. } => {
+            ModalFootprint::Form.area(area, Some(10 + MODAL_CHROME_ROWS))
         }
-        ModalKind::Picker(crate::tui::event::PickerModal::AuthorizeProviderPicker {
-            providers,
-            ..
-        }) => {
+        _ => ModalFootprint::Prompt.area(
+            area,
+            confirmation(item).map(|prompt| confirm_prompt_rows(area, &prompt)),
+        ),
+    }
+}
+
+fn detail_area(item: &DetailModal, area: Rect) -> Rect {
+    match item {
+        DetailModal::ToolDetail { .. }
+        | DetailModal::BlockDetail { .. }
+        | DetailModal::PlanFindingDetail { .. }
+        | DetailModal::DiffPreview { .. }
+        | DetailModal::Context(_)
+        | DetailModal::Episodes { .. } => ModalFootprint::Wide.area(area, None),
+        DetailModal::PerfReport { .. } => ModalFootprint::Wide.area(area, None),
+        DetailModal::CommandHelp => ModalFootprint::Wide.area(area, None),
+        DetailModal::BusyCommand { input, rows, .. } => {
+            let rows_height = busy_command_rows(area, input, rows);
+            ModalFootprint::Prompt.area(area, Some(rows_height))
+        }
+        DetailModal::Refresh { .. } => ModalFootprint::Wide.area(area, None),
+        DetailModal::UsageDashboard { .. } => ModalFootprint::Wide.area(area, None),
+        // The help sheet is a reading surface: two columns of key/command
+        // descriptions, so it gets the reading footprint rather than a dialog.
+        DetailModal::Help => ModalFootprint::Wide.area(area, None),
+        DetailModal::QuestionPrompt { .. }
+        | DetailModal::PermissionPrompt { .. }
+        | DetailModal::SandboxEscalationPrompt { .. }
+        | DetailModal::WebDomainPrompt { .. }
+        | DetailModal::ExtensionToolPrompt { .. }
+        | DetailModal::HookTrustPrompt { .. }
+        | DetailModal::ApiKeyPrompt { .. } => detail_area_prompt(item, area),
+    }
+}
+
+fn wizard_area(item: &WizardModal, area: Rect) -> Rect {
+    match item {
+        // First-run setup owns the whole screen: nothing behind it matters
+        // yet, and the growing bonsai deserves the canvas.
+        WizardModal::Onboarding { .. } => ModalFootprint::Full.area(area, None),
+        WizardModal::LocalModelWizard { .. } => ModalFootprint::Form.area(area, None),
+        WizardModal::MemoryAddWizard { .. } => ModalFootprint::Wide.area(area, None),
+        WizardModal::AgentComposer { .. } => ModalFootprint::Form.area(area, None),
+    }
+}
+
+fn picker_area(item: &PickerModal, area: Rect) -> Rect {
+    match item {
+        PickerModal::AuthorizeProviderPicker { providers, .. } => {
             // The legend and key hints each have their own footer row.
             let rows = shell_modal_rows(1, saturating_u16(providers.len().max(1)), 2);
             ModalFootprint::Picker.area(area, Some(rows))
         }
-        ModalKind::Picker(crate::tui::event::PickerModal::UnauthorizeProviderPicker {
-            providers,
-            ..
-        }) => {
+        PickerModal::UnauthorizeProviderPicker { providers, .. } => {
             let rows = (providers.len().max(1) as u16).saturating_add(MODAL_CHROME_ROWS);
             ModalFootprint::Picker.area(area, Some(rows))
         }
-        ModalKind::Confirm(crate::tui::event::ConfirmModal::Unauthorize {
-            display_name, ..
-        }) => ModalFootprint::Prompt.area(area, Some(unauthorize_confirm_rows(area, display_name))),
-        ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries }) => {
+        PickerModal::ModelPicker { entries, .. } => {
             // Measured from the panes' own row counts, so a short catalog gets a
             // short popup instead of inheriting the tier's 92%.
             let rows = model_picker_rows(area, entries);
             ModalFootprint::Wide.area(area, Some(rows))
         }
-        ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
+        PickerModal::SessionPicker { .. } => ModalFootprint::Form.area(area, None),
+        PickerModal::PlanPicker { .. } => ModalFootprint::Form.area(area, None),
+        PickerModal::PlanOpenChoice { plan, cursor } => {
+            let rows = plan_open_choice_rows(area, plan, *cursor);
+            ModalFootprint::Prompt.area(area, Some(rows))
+        }
+        PickerModal::StartPlanChoice { cursor } => {
+            let rows = start_plan_choice_rows(area, *cursor);
+            ModalFootprint::Prompt.area(area, Some(rows))
+        }
+        PickerModal::BudgetWarning { usage, cursor, .. } => {
+            let rows = budget_warning_rows(area, *usage, *cursor);
+            ModalFootprint::Prompt.area(area, Some(rows))
+        }
+        PickerModal::ReviewScopePicker { cursor } => {
+            let rows = review_scope_rows(area, *cursor);
+            ModalFootprint::Prompt.area(area, Some(rows))
+        }
+        PickerModal::RewindPicker {
+            checkpoints,
+            cursor,
+        } => {
+            let width = decision_inner_width(area);
+            let (header, body, footer) = rewind_layout(checkpoints, *cursor, width);
+            ModalFootprint::Prompt.area(area, Some(decision_rows(&header, &body, &footer, width)))
+        }
+        PickerModal::ThemePicker { .. } => {
+            let rows_height =
+                (theme::theme_count().max(1) as u16).saturating_add(MODAL_CHROME_ROWS);
+            ModalFootprint::Picker.area(area, Some(rows_height))
+        }
+        PickerModal::ModePicker { rows, .. } => {
+            let rows_height = (rows.len().max(1) as u16).saturating_add(MODAL_CHROME_ROWS);
+            ModalFootprint::Picker.area(area, Some(rows_height))
+        }
+    }
+}
+
+fn confirm_area(item: &ConfirmModal, area: Rect) -> Rect {
+    match item {
+        ConfirmModal::Unauthorize { display_name, .. } => {
+            ModalFootprint::Prompt.area(area, Some(unauthorize_confirm_rows(area, display_name)))
+        }
+        ConfirmModal::PlanDelete { plan } => {
+            ModalFootprint::Prompt.area(area, Some(plan_delete_confirm_rows(area, plan)))
+        }
+        ConfirmModal::SessionDelete { session } => {
+            ModalFootprint::Prompt.area(area, Some(session_delete_confirm_rows(area, session)))
+        }
+        ConfirmModal::PlanDiscard {
+            saved_plan_id,
+            title,
+        } => ModalFootprint::Prompt.area(
+            area,
+            Some(plan_discard_confirm_rows(area, *saved_plan_id, title)),
+        ),
+        ConfirmModal::AgentDelete { name, path } => {
+            ModalFootprint::Prompt.area(area, Some(agent_delete_confirm_rows(area, name, path)))
+        }
+        ConfirmModal::ProviderRemove { .. } => ModalFootprint::Prompt.area(area, None),
+    }
+}
+
+fn manager_area(item: &ManagerModal, area: Rect) -> Rect {
+    match item {
+        ManagerModal::ProviderManager {
             rows,
             filter,
             searching,
             ..
-        }) => {
+        } => {
             // Measured from the renderer's own bands: an optional search header, one
             // row per provider, and the three-line detail/hint footer. A short catalog
             // must not take the whole 92% the tier allows.
@@ -245,132 +284,32 @@ pub(crate) fn modal_area(area: Rect, kind: &ModalKind) -> Rect {
             let rows = shell_modal_rows(header_rows, rows.len().max(1) as u16, 3);
             ModalFootprint::Wide.area(area, Some(rows))
         }
-        ModalKind::Manager(crate::tui::event::ManagerModal::McpServers { rows, cursor }) => {
+        ManagerModal::McpServers { rows, cursor } => {
             ModalFootprint::Wide.area(area, Some(mcp_servers_rows(area, rows, *cursor)))
         }
-        ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker { .. }) => {
-            ModalFootprint::Form.area(area, None)
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::PlanPicker { .. }) => {
-            ModalFootprint::Form.area(area, None)
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::PlanOpenChoice { plan, cursor }) => {
-            let rows = plan_open_choice_rows(area, plan, *cursor);
-            ModalFootprint::Prompt.area(area, Some(rows))
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::StartPlanChoice { cursor }) => {
-            let rows = start_plan_choice_rows(area, *cursor);
-            ModalFootprint::Prompt.area(area, Some(rows))
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::BudgetWarning {
-            usage, cursor, ..
-        }) => {
-            let rows = budget_warning_rows(area, *usage, *cursor);
-            ModalFootprint::Prompt.area(area, Some(rows))
-        }
-        ModalKind::Confirm(crate::tui::event::ConfirmModal::PlanDelete { plan }) => {
-            ModalFootprint::Prompt.area(area, Some(plan_delete_confirm_rows(area, plan)))
-        }
-        ModalKind::Confirm(crate::tui::event::ConfirmModal::SessionDelete { session }) => {
-            ModalFootprint::Prompt.area(area, Some(session_delete_confirm_rows(area, session)))
-        }
-        ModalKind::Confirm(crate::tui::event::ConfirmModal::PlanDiscard {
-            saved_plan_id,
-            title,
-        }) => ModalFootprint::Prompt.area(
-            area,
-            Some(plan_discard_confirm_rows(area, *saved_plan_id, title)),
-        ),
-        ModalKind::Picker(crate::tui::event::PickerModal::ReviewScopePicker { cursor }) => {
-            let rows = review_scope_rows(area, *cursor);
-            ModalFootprint::Prompt.area(area, Some(rows))
-        }
-        #[cfg(unix)]
-        ModalKind::Picker(crate::tui::event::PickerModal::RewindPicker {
-            checkpoints,
-            cursor,
-        }) => {
-            let width = decision_inner_width(area);
-            let (header, body, footer) = rewind_layout(checkpoints, *cursor, width);
-            ModalFootprint::Prompt.area(area, Some(decision_rows(&header, &body, &footer, width)))
-        }
-        ModalKind::Wizard(crate::tui::event::WizardModal::LocalModelWizard { .. }) => {
-            ModalFootprint::Form.area(area, None)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::AgentBrowser { .. }) => {
-            ModalFootprint::Form.area(area, None)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::SkillManager { .. }) => {
-            ModalFootprint::Wide.area(area, None)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::ProviderDetail { .. }) => {
-            ModalFootprint::Wide.area(area, None)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::MemoryManager { .. }) => {
-            ModalFootprint::Wide.area(area, None)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::PermissionsManager { .. }) => {
-            ModalFootprint::Wide.area(area, None)
-        }
-        ModalKind::Wizard(crate::tui::event::WizardModal::MemoryAddWizard { .. }) => {
-            ModalFootprint::Wide.area(area, None)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::Settings { .. }) => {
-            ModalFootprint::Full.area(area, None)
-        }
-        ModalKind::Wizard(crate::tui::event::WizardModal::AgentComposer { .. }) => {
-            ModalFootprint::Form.area(area, None)
-        }
-        ModalKind::Confirm(crate::tui::event::ConfirmModal::AgentDelete { name, path }) => {
-            ModalFootprint::Prompt.area(area, Some(agent_delete_confirm_rows(area, name, path)))
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::SandboxStatus { .. }) => {
+        ManagerModal::AgentBrowser { .. } => ModalFootprint::Form.area(area, None),
+        ManagerModal::SkillManager { .. } => ModalFootprint::Wide.area(area, None),
+        ManagerModal::ProviderDetail { .. } => ModalFootprint::Wide.area(area, None),
+        ManagerModal::MemoryManager { .. } => ModalFootprint::Wide.area(area, None),
+        ManagerModal::PermissionsManager { .. } => ModalFootprint::Wide.area(area, None),
+        ManagerModal::Settings { .. } => ModalFootprint::Full.area(area, None),
+        ManagerModal::SandboxStatus { .. } => {
             ModalFootprint::Prompt.area(area, Some(sandbox_status_rows(area)))
         }
-        ModalKind::Manager(crate::tui::event::ManagerModal::Doctor { report, cursor }) => {
+        ManagerModal::Doctor { report, cursor } => {
             // Measured from `check_lines`: a check with remediation is more than
             // one row, so counting checks would under-size the popup.
             ModalFootprint::Wide.area(area, Some(doctor_rows(area, report, *cursor)))
         }
-        ModalKind::Picker(crate::tui::event::PickerModal::ThemePicker { .. }) => {
-            let rows_height =
-                (theme::theme_count().max(1) as u16).saturating_add(MODAL_CHROME_ROWS);
-            ModalFootprint::Picker.area(area, Some(rows_height))
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::ModePicker { rows, .. }) => {
-            let rows_height = (rows.len().max(1) as u16).saturating_add(MODAL_CHROME_ROWS);
-            ModalFootprint::Picker.area(area, Some(rows_height))
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::BusyCommand { input, rows, .. }) => {
-            let rows_height = busy_command_rows(area, input, rows);
-            ModalFootprint::Prompt.area(area, Some(rows_height))
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::TaskList { .. })
-        | ModalKind::Manager(crate::tui::event::ManagerModal::SubtaskList { .. })
-        | ModalKind::Detail(crate::tui::event::DetailModal::Refresh { .. }) => {
+        ManagerModal::TaskList { .. } | ManagerModal::SubtaskList { .. } => {
             ModalFootprint::Wide.area(area, None)
         }
-        ModalKind::Detail(crate::tui::event::DetailModal::UsageDashboard { .. }) => {
-            ModalFootprint::Wide.area(area, None)
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::PeerList { peers, .. }) => {
+        ManagerModal::PeerList { peers, .. } => {
             // Chrome plus one row per peer, capped so a crowded project scrolls
             // internally instead of filling the screen.
             let rows = (peers.len().max(1) as u16).saturating_add(MODAL_CHROME_ROWS);
             ModalFootprint::Form.area(area, Some(rows))
         }
-        // The help sheet is a reading surface: two columns of key/command
-        // descriptions, so it gets the reading footprint rather than a dialog.
-        ModalKind::Detail(crate::tui::event::DetailModal::Help) => {
-            ModalFootprint::Wide.area(area, None)
-        }
-        // Authorization forms are a handful of fields: size to them (the endpoint
-        // form is the tallest at ~10 body rows) instead of taking 70% of the screen.
-        ModalKind::Detail(crate::tui::event::DetailModal::ApiKeyPrompt { .. }) => {
-            ModalFootprint::Form.area(area, Some(10 + MODAL_CHROME_ROWS))
-        }
-        // Small dialogs with no dedicated arm, e.g. the provider remove confirm.
-        _ => ModalFootprint::Prompt.area(area, None),
     }
 }
 
@@ -410,39 +349,24 @@ pub(crate) fn max_modal_scroll(app: &AppState, area: Rect) -> Option<u16> {
     let kind = app.modal.as_ref()?;
     let modal = modal_area(area, kind);
     match kind {
-        ModalKind::Detail(crate::tui::event::DetailModal::Context(_)) => {
-            context_modal_metrics(app, area).map(|metrics| metrics.max_scroll)
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::Episodes { report, cursor }) => {
-            Some(max_episode_detail_scroll(
-                modal,
-                &report.episodes,
-                (*cursor).min(report.episodes.len().saturating_sub(1)),
-            ))
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::PerfReport { lines, .. }) => {
-            Some(perf_report_max_scroll(modal, lines))
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::CommandHelp) => {
-            Some(super::help::command_help_max_scroll(app, modal))
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::ToolDetail { tool_id }) => {
-            app.tool_activity(tool_id).map(|activity| {
-                max_tool_detail_scroll(modal, activity, app.subagent_model_for(tool_id))
-            })
-        }
-        ModalKind::Detail(crate::tui::event::DetailModal::DiffPreview { tool_id }) => app
-            .tool_activity(tool_id)
-            .and_then(|activity| activity.diff.as_ref())
-            .map(|diff| max_diff_preview_scroll(modal, diff)),
-        ModalKind::Detail(crate::tui::event::DetailModal::QuestionPrompt {
+        ModalKind::Detail(item) => max_detail_scroll(item, app, area, modal),
+        ModalKind::Manager(item) => max_manager_scroll(item, app, modal),
+        ModalKind::Wizard(item) => max_wizard_scroll(item, modal),
+        ModalKind::Picker(item) => max_picker_scroll(item, modal),
+        ModalKind::Confirm(_) => None,
+    }
+}
+
+fn max_detail_scroll_prompt(item: &DetailModal, modal: Rect) -> Option<u16> {
+    match item {
+        DetailModal::QuestionPrompt {
             prompt,
             origin,
             options,
             multiple,
             cursor,
             ..
-        }) => Some(
+        } => Some(
             question_prompt_metrics(
                 modal,
                 prompt,
@@ -453,133 +377,144 @@ pub(crate) fn max_modal_scroll(app: &AppState, area: Rect) -> Option<u16> {
             )
             .max_scroll,
         ),
-        ModalKind::Detail(crate::tui::event::DetailModal::PermissionPrompt {
-            command,
-            origin,
-            ..
-        }) => Some(confirm_prompt_max_scroll(
+        _ => confirmation(item).map(|prompt| confirm_prompt_max_scroll(modal, &prompt)),
+    }
+}
+
+fn max_detail_scroll(item: &DetailModal, app: &AppState, area: Rect, modal: Rect) -> Option<u16> {
+    match item {
+        DetailModal::Context(_) => {
+            context_modal_metrics(app, area).map(|metrics| metrics.max_scroll)
+        }
+        DetailModal::Episodes { report, cursor } => Some(max_episode_detail_scroll(
             modal,
-            &permission_prompt(command, origin.as_deref()),
+            &report.episodes,
+            (*cursor).min(report.episodes.len().saturating_sub(1)),
         )),
-        ModalKind::Detail(crate::tui::event::DetailModal::SandboxEscalationPrompt {
-            command,
-            origin,
-            kind,
-            ..
-        }) => Some(confirm_prompt_max_scroll(
-            modal,
-            &sandbox_escalation_prompt(command, origin.as_deref(), *kind),
-        )),
-        ModalKind::Detail(crate::tui::event::DetailModal::WebDomainPrompt {
-            url,
-            host,
-            redirected_from,
-            origin,
-            ..
-        }) => Some(confirm_prompt_max_scroll(
-            modal,
-            &web_domain_prompt(host, url, redirected_from.as_deref(), origin.as_deref()),
-        )),
-        ModalKind::Detail(crate::tui::event::DetailModal::ExtensionToolPrompt {
-            id,
-            server,
-            capabilities,
-            args_preview,
-            ..
-        }) => Some(confirm_prompt_max_scroll(
-            modal,
-            &extension_tool_prompt(id, server, capabilities, args_preview),
-        )),
-        ModalKind::Detail(crate::tui::event::DetailModal::HookTrustPrompt {
-            name,
-            event,
-            action_kind,
-            action_preview,
-            ..
-        }) => Some(confirm_prompt_max_scroll(
-            modal,
-            &hook_trust_prompt(name, event, action_kind, action_preview),
-        )),
-        ModalKind::Manager(crate::tui::event::ManagerModal::TaskList { tasks, cursor }) => Some(
-            max_task_detail_scroll(modal, tasks, (*cursor).min(tasks.len().saturating_sub(1))),
-        ),
-        ModalKind::Detail(crate::tui::event::DetailModal::Refresh {
+        DetailModal::PerfReport { lines, .. } => Some(perf_report_max_scroll(modal, lines)),
+        DetailModal::CommandHelp => Some(super::help::command_help_max_scroll(app, modal)),
+        DetailModal::ToolDetail { tool_id } => app.tool_activity(tool_id).map(|activity| {
+            max_tool_detail_scroll(modal, activity, app.subagent_model_for(tool_id))
+        }),
+        DetailModal::DiffPreview { tool_id } => app
+            .tool_activity(tool_id)
+            .and_then(|activity| activity.diff.as_ref())
+            .map(|diff| max_diff_preview_scroll(modal, diff)),
+        DetailModal::Refresh {
             sources, cursor, ..
-        }) => Some(max_refresh_detail_scroll(
+        } => Some(max_refresh_detail_scroll(
             modal,
             sources,
             (*cursor).min(sources.len().saturating_sub(1)),
         )),
-        ModalKind::Manager(crate::tui::event::ManagerModal::SubtaskList {
-            subtasks,
-            cursor,
-            ..
-        }) => Some(max_subtask_detail_scroll(
+        DetailModal::UsageDashboard { dashboard, tab } => {
+            Some(usage_dashboard_max_scroll(modal, dashboard, *tab))
+        }
+        DetailModal::Help
+        | DetailModal::BlockDetail { .. }
+        | DetailModal::PlanFindingDetail { .. }
+        | DetailModal::ApiKeyPrompt { .. }
+        | DetailModal::BusyCommand { .. } => None,
+        DetailModal::QuestionPrompt { .. }
+        | DetailModal::PermissionPrompt { .. }
+        | DetailModal::SandboxEscalationPrompt { .. }
+        | DetailModal::WebDomainPrompt { .. }
+        | DetailModal::ExtensionToolPrompt { .. }
+        | DetailModal::HookTrustPrompt { .. } => max_detail_scroll_prompt(item, modal),
+    }
+}
+
+fn max_manager_scroll(item: &ManagerModal, app: &AppState, modal: Rect) -> Option<u16> {
+    match item {
+        ManagerModal::TaskList { tasks, cursor } => Some(max_task_detail_scroll(
+            modal,
+            tasks,
+            (*cursor).min(tasks.len().saturating_sub(1)),
+        )),
+        ManagerModal::SubtaskList {
+            subtasks, cursor, ..
+        } => Some(max_subtask_detail_scroll(
             app,
             modal,
             subtasks,
             (*cursor).min(subtasks.len().saturating_sub(1)),
         )),
-        ModalKind::Manager(crate::tui::event::ManagerModal::SkillManager { rows, cursor }) => Some(
-            skill_detail_max_scroll(modal, rows, (*cursor).min(rows.len().saturating_sub(1))),
-        ),
-        ModalKind::Manager(crate::tui::event::ManagerModal::ProviderDetail { detail }) => {
-            Some(provider_detail_max_scroll(modal, detail))
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::MemoryManager { rows, cursor }) => {
-            Some(memory_detail_max_scroll(
-                modal,
-                rows,
-                (*cursor).min(rows.len().saturating_sub(1)),
-            ))
-        }
-        ModalKind::Wizard(crate::tui::event::WizardModal::MemoryAddWizard { state }) => {
-            Some(memory_wizard_max_scroll(modal, state))
-        }
-        ModalKind::Manager(crate::tui::event::ManagerModal::McpServers { rows, cursor }) => Some(
-            mcp_detail_max_scroll(modal, rows, (*cursor).min(rows.len().saturating_sub(1))),
-        ),
-        ModalKind::Detail(crate::tui::event::DetailModal::UsageDashboard { dashboard, tab }) => {
-            Some(usage_dashboard_max_scroll(modal, dashboard, *tab))
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::PlanOpenChoice { plan, cursor }) => {
-            let layout = plan_open_choice_layout(plan, *cursor, decision_inner_width(modal));
-            Some(decision_max_scroll(modal, layout))
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::StartPlanChoice { cursor }) => {
-            let layout = start_plan_choice_layout(*cursor, decision_inner_width(modal));
-            Some(decision_max_scroll(modal, layout))
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::BudgetWarning {
-            usage, cursor, ..
-        }) => {
-            let layout = budget_warning_layout(*usage, *cursor, decision_inner_width(modal));
-            Some(decision_max_scroll(modal, layout))
-        }
-        ModalKind::Picker(crate::tui::event::PickerModal::ReviewScopePicker { cursor }) => {
-            let layout = review_scope_layout(*cursor, decision_inner_width(modal));
-            Some(decision_max_scroll(modal, layout))
-        }
-        #[cfg(unix)]
-        ModalKind::Picker(crate::tui::event::PickerModal::RewindPicker {
-            checkpoints,
-            cursor,
-        }) => {
-            let layout = rewind_layout(checkpoints, *cursor, decision_inner_width(modal));
-            Some(decision_max_scroll(modal, layout))
-        }
-        // The picker windows each pane against its own body height, so its modal
-        // body never scrolls; an explicit zero keeps a stale offset from the
-        // modal that preceded it out of the mouse hit-test.
-        ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { .. }) => Some(0),
-        ModalKind::Manager(crate::tui::event::ManagerModal::SandboxStatus { cursor }) => Some(
+        ManagerModal::SkillManager { rows, cursor } => Some(skill_detail_max_scroll(
+            modal,
+            rows,
+            (*cursor).min(rows.len().saturating_sub(1)),
+        )),
+        ManagerModal::ProviderDetail { detail } => Some(provider_detail_max_scroll(modal, detail)),
+        ManagerModal::MemoryManager { rows, cursor } => Some(memory_detail_max_scroll(
+            modal,
+            rows,
+            (*cursor).min(rows.len().saturating_sub(1)),
+        )),
+        ManagerModal::McpServers { rows, cursor } => Some(mcp_detail_max_scroll(
+            modal,
+            rows,
+            (*cursor).min(rows.len().saturating_sub(1)),
+        )),
+        ManagerModal::SandboxStatus { cursor } => Some(
             sandbox_lines(app, *cursor)
                 .map(|(header, body, footer)| {
                     scrollable_modal_max_scroll(modal, &header, &footer, &body)
                 })
                 .unwrap_or(0),
         ),
-        _ => None,
+        ManagerModal::AgentBrowser { .. }
+        | ManagerModal::ProviderManager { .. }
+        | ManagerModal::PermissionsManager { .. }
+        | ManagerModal::Settings { .. }
+        | ManagerModal::Doctor { .. }
+        | ManagerModal::PeerList { .. } => None,
+    }
+}
+
+fn max_wizard_scroll(item: &WizardModal, modal: Rect) -> Option<u16> {
+    match item {
+        WizardModal::MemoryAddWizard { state } => Some(memory_wizard_max_scroll(modal, state)),
+        WizardModal::Onboarding { .. }
+        | WizardModal::LocalModelWizard { .. }
+        | WizardModal::AgentComposer { .. } => None,
+    }
+}
+
+fn max_picker_scroll(item: &PickerModal, modal: Rect) -> Option<u16> {
+    match item {
+        PickerModal::PlanOpenChoice { plan, cursor } => {
+            let layout = plan_open_choice_layout(plan, *cursor, decision_inner_width(modal));
+            Some(decision_max_scroll(modal, layout))
+        }
+        PickerModal::StartPlanChoice { cursor } => {
+            let layout = start_plan_choice_layout(*cursor, decision_inner_width(modal));
+            Some(decision_max_scroll(modal, layout))
+        }
+        PickerModal::BudgetWarning { usage, cursor, .. } => {
+            let layout = budget_warning_layout(*usage, *cursor, decision_inner_width(modal));
+            Some(decision_max_scroll(modal, layout))
+        }
+        PickerModal::ReviewScopePicker { cursor } => {
+            let layout = review_scope_layout(*cursor, decision_inner_width(modal));
+            Some(decision_max_scroll(modal, layout))
+        }
+        PickerModal::RewindPicker {
+            checkpoints,
+            cursor,
+        } => {
+            let layout = rewind_layout(checkpoints, *cursor, decision_inner_width(modal));
+            Some(decision_max_scroll(modal, layout))
+        }
+        // The picker windows each pane against its own body height, so its modal
+        // body never scrolls; an explicit zero keeps a stale offset from the
+        // modal that preceded it out of the mouse hit-test.
+        PickerModal::ModelPicker { .. } => Some(0),
+        PickerModal::AuthorizeProviderPicker { .. }
+        | PickerModal::UnauthorizeProviderPicker { .. }
+        | PickerModal::SessionPicker { .. }
+        | PickerModal::PlanPicker { .. }
+        | PickerModal::ThemePicker { .. }
+        | PickerModal::ModePicker { .. } => None,
     }
 }
 
@@ -622,11 +557,11 @@ fn memory_wizard_max_scroll(
 }
 
 pub(crate) fn context_modal_metrics(app: &AppState, area: Rect) -> Option<ContextModalMetrics> {
-    let Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(report))) =
-        app.modal.as_ref()
+    let Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(view))) = app.modal.as_ref()
     else {
         return None;
     };
+    let report = &view.report;
     let modal = modal_area(area, app.modal.as_ref()?);
     let body_area = context_body_regions(app, modal).body;
     let body_height = body_area.height.max(1);
@@ -655,11 +590,11 @@ pub(crate) fn context_row_index_at(
     column: u16,
     row: u16,
 ) -> Option<usize> {
-    let Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(report))) =
-        app.modal.as_ref()
+    let Some(ModalKind::Detail(crate::tui::event::DetailModal::Context(view))) = app.modal.as_ref()
     else {
         return None;
     };
+    let report = &view.report;
     let modal = modal_area(area, app.modal.as_ref()?);
     let content = context_body_regions(app, modal).body;
     if !content.contains((column, row).into()) {
@@ -682,10 +617,10 @@ pub(crate) fn context_row_index_at(
         Ok(index) => index.min(lines.len().saturating_sub(1)),
         Err(index) => index.saturating_sub(1),
     };
-    if app.context_state.view_mode.is_wire() {
+    if app.context_state().view_mode.is_wire() {
         return context_wire_row_index_at(app, report, target_line);
     }
-    if app.context_state.view_mode.is_turns() {
+    if app.context_state().view_mode.is_turns() {
         return context_turns_row_index_at(app, report, target_line);
     }
     let header = context_header_line_count(app, report);
@@ -1619,6 +1554,7 @@ mod tests {
     fn provider_manager_measures_its_rows_instead_of_taking_the_whole_tier() {
         let area = Rect::new(0, 0, 120, 50);
         let kind = ModalKind::Manager(crate::tui::event::ManagerModal::ProviderManager {
+            offset: Default::default(),
             rows: Vec::new(),
             filter: String::new(),
             searching: false,
@@ -1775,7 +1711,10 @@ mod tests {
                 crate::tui::test_utils::model_option("codex", "Codex", &format!("model-{index}"))
             })
             .collect::<Vec<_>>();
-        let kind = ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker { entries });
+        let kind = ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker {
+            entries,
+            state: Default::default(),
+        });
         let modal = modal_area(area, &kind);
         assert!(
             modal.height < 18,
