@@ -44,12 +44,28 @@ pub(crate) fn extract_patch(
     ensure_git_root(&workspace)?;
     verify_base_commit(&workspace, base_commit)?;
 
+    let mut patch = tracked_patch(&workspace, base_commit, max_bytes)?;
+    append_untracked(&workspace, max_bytes, &mut patch)?;
+    if patch.len() > max_bytes {
+        anyhow::bail!(
+            "SWE-bench patch is {} bytes; configured maximum is {}",
+            patch.len(),
+            max_bytes
+        );
+    }
+    Ok(ExtractedPatch {
+        digest: blake3::hash(patch.as_bytes()).to_hex().to_string(),
+        bytes: patch.len(),
+        body: patch,
+    })
+}
+fn tracked_patch(workspace: &Path, base_commit: &str, max_bytes: usize) -> Result<String> {
     let tracked_path = tempfile::NamedTempFile::new()
         .context("Failed to create temporary tracked-patch file")?
         .into_temp_path();
     let output_arg = format!("--output={}", tracked_path.display());
     git_output_bytes(
-        &workspace,
+        workspace,
         &[
             "-c",
             "core.quotepath=false",
@@ -74,10 +90,11 @@ pub(crate) fn extract_patch(
     let tracked =
         fs::read_to_string(&tracked_path).context("Git emitted non-UTF-8 tracked patch text")?;
     reject_binary_patch(&tracked)?;
-    let mut patch = tracked;
-
+    Ok(tracked)
+}
+fn append_untracked(workspace: &Path, max_bytes: usize, patch: &mut String) -> Result<()> {
     let untracked = git_output_bytes(
-        &workspace,
+        workspace,
         &["ls-files", "--others", "--exclude-standard", "-z"],
         &[0],
     )?;
@@ -104,7 +121,7 @@ pub(crate) fn extract_patch(
             anyhow::bail!("SWE-bench patch rejects binary untracked file: {relative}");
         }
         let fragment = git_output_bytes(
-            &workspace,
+            workspace,
             &[
                 "diff",
                 "--no-index",
@@ -128,18 +145,7 @@ pub(crate) fn extract_patch(
         }
     }
 
-    if patch.len() > max_bytes {
-        anyhow::bail!(
-            "SWE-bench patch is {} bytes; configured maximum is {}",
-            patch.len(),
-            max_bytes
-        );
-    }
-    Ok(ExtractedPatch {
-        digest: blake3::hash(patch.as_bytes()).to_hex().to_string(),
-        bytes: patch.len(),
-        body: patch,
-    })
+    Ok(())
 }
 
 fn ensure_git_root(workspace: &Path) -> Result<()> {

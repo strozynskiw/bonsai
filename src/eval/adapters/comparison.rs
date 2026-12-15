@@ -91,6 +91,11 @@ pub(super) fn validate_manifest(manifest: &Value, task: &str) -> Result<()> {
     fields(&manifest["node"], &["version", "artifact_digest"])?;
     text(&manifest["node"]["version"])?;
     content_digest(&manifest["node"]["artifact_digest"])?;
+    validate_candidates(manifest)?;
+    validate_environment(manifest)?;
+    validate_selection(manifest, task)
+}
+fn validate_candidates(manifest: &Value) -> Result<()> {
     fields(&manifest["artifacts"], &["bonsai", "dsh"])?;
     fields(&manifest["profiles"], &["bonsai", "dsh"])?;
     for name in ["bonsai", "dsh"] {
@@ -125,6 +130,9 @@ pub(super) fn validate_manifest(manifest: &Value, task: &str) -> Result<()> {
         content_digest(&profile["overlay_digest"])?;
         text(&profile["native_limits"])?;
     }
+    Ok(())
+}
+fn validate_environment(manifest: &Value) -> Result<()> {
     let model = &manifest["model"];
     fields(
         model,
@@ -175,6 +183,9 @@ pub(super) fn validate_manifest(manifest: &Value, task: &str) -> Result<()> {
     for name in ["network", "working_directory", "confinement"] {
         text(&resources[name])?;
     }
+    Ok(())
+}
+fn validate_selection(manifest: &Value, task: &str) -> Result<()> {
     let selection = &manifest["selection"];
     fields(
         selection,

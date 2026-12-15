@@ -73,6 +73,177 @@ pub(crate) struct MockEvalProvider {
 }
 
 impl MockEvalProvider {
+    fn validate_request(
+        &self,
+        request: &str,
+        messages: &[ChatCompletionRequestMessage],
+    ) -> crate::provider::ProviderResult<()> {
+        for forbidden in &self.script.forbidden_request_substrings {
+            if request.contains(forbidden) {
+                return Err(crate::provider::ProviderFailure::configuration(format!(
+                    "mock provider request contained forbidden text: {forbidden}",
+                )));
+            }
+        }
+        if let Some(expected) = self.script.expected_user_message_count {
+            let actual = messages
+                .iter()
+                .filter(|message| {
+                    matches!(
+                        message,
+                        ChatCompletionRequestMessage::User(user) if user.name.is_none()
+                    )
+                })
+                .count();
+            if actual != expected {
+                return Err(crate::provider::ProviderFailure::configuration(format!(
+                    "mock expected {expected} human user messages, provider request carried {actual}",
+                )));
+            }
+        }
+        Ok(())
+    }
+    fn hidden_response(request: &str, tools: &[ChatCompletionTool]) -> Option<StreamedResponse> {
+        let is_compaction_summary = tools.is_empty()
+            && (request.contains("You summarize prior chat history for context compaction")
+                || request.contains(
+                    "You maintain a rolling summary of prior chat history for context compaction",
+                ));
+        if is_compaction_summary {
+            return Some(StreamedResponse {
+                content: "# Compacted Context Summary\n\n## Current goal\n- Complete the scripted eval.\n\n## Decisions\n- Preserve the latest task state.\n\n## Constraints\n- None.\n\n## Files touched\n- See visible context.\n\n## Tool findings\n- See visible context.\n\n## Open tasks\n- Continue the script.\n\n## Risks\n- None."
+                    .to_string(),
+                ..StreamedResponse::default()
+            });
+        }
+        // The hidden episode-card call (episode eviction). Like the hidden
+        // compaction summary above, it consumes no script step and no
+        // transient-error budget, and never counts as the final request.
+        let is_episode_card = tools.is_empty()
+            && request.contains("You write a compact completion card for an archived task episode");
+        if is_episode_card {
+            return Some(StreamedResponse {
+                content: "## Episode card\n- Goal: complete the archived phase.\n- Outcome: the phase finished; artifacts are on disk.\n- Decisions: none recorded.\n- Files touched: see card.\n- Gotchas: none."
+                    .to_string(),
+                ..StreamedResponse::default()
+            });
+        }
+        None
+    }
+    fn scripted_tools(&self, step: usize) -> Vec<ToolCall> {
+        if !self.script.tool_turns.is_empty() {
+            self.script
+                .tool_turns
+                .get(step)
+                .map(|turn| {
+                    turn.calls
+                        .iter()
+                        .enumerate()
+                        .map(|(index, call)| ToolCall {
+                            id: call
+                                .id
+                                .clone()
+                                .unwrap_or_else(|| format!("mock-tool-{step}-{index}")),
+                            name: call.name.clone(),
+                            arguments: call.arguments.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        } else {
+            match step {
+                0 if !self.script.read.is_empty() => self
+                    .script
+                    .read
+                    .iter()
+                    .enumerate()
+                    .map(|(index, path)| ToolCall {
+                        id: format!("mock-read-{index}"),
+                        name: "read".to_string(),
+                        arguments: json!({ "path": path }).to_string(),
+                    })
+                    .collect::<Vec<_>>(),
+                0 | 1 if !self.script.write.is_empty() => self
+                    .script
+                    .write
+                    .iter()
+                    .enumerate()
+                    .map(|(index, write)| ToolCall {
+                        id: format!("mock-write-{index}"),
+                        name: "write".to_string(),
+                        arguments: json!({
+                            "path": write.path,
+                            "content": write.content,
+                        })
+                        .to_string(),
+                    })
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            }
+        }
+    }
+    fn respond(
+        &self,
+        step: usize,
+        tool_calls: Vec<ToolCall>,
+        request: &str,
+        sink: SharedSink,
+    ) -> crate::provider::ProviderResult<StreamedResponse> {
+        let tool_count = tool_calls.len();
+        if tool_calls.is_empty() {
+            for required in &self.script.final_request_contains {
+                if !request.contains(required) {
+                    return Err(crate::provider::ProviderFailure::configuration(format!(
+                        "mock final provider request did not contain: {required}",
+                    )));
+                }
+            }
+            // Complement of final_request_contains, checked only here — the
+            // first ordinary request after the script has no tool calls.
+            // Hidden card/summary calls and transient retries returned above
+            // and never qualify as final.
+            for forbidden in &self.script.final_request_forbidden_substrings {
+                if request.contains(forbidden) {
+                    return Err(crate::provider::ProviderFailure::configuration(format!(
+                        "mock final provider request contained forbidden text: {forbidden}",
+                    )));
+                }
+            }
+            sink.assistant_delta(&self.script.final_response);
+            sink.assistant_done();
+            Ok(StreamedResponse {
+                content: self.script.final_response.clone(),
+                usage: Some(self.usage_for(step, 0, true, request)),
+                ..StreamedResponse::default()
+            })
+        } else {
+            let explicit_content = self
+                .script
+                .tool_turns
+                .get(step)
+                .map(|turn| turn.content.as_str())
+                .unwrap_or_default();
+            let content = if !explicit_content.is_empty() {
+                sink.assistant_delta(explicit_content);
+                sink.assistant_done();
+                explicit_content.to_string()
+            } else if self.script.tool_turn_content_chars == 0 {
+                String::new()
+            } else {
+                format!(
+                    "Context-pressure turn {step}: {}",
+                    "x".repeat(self.script.tool_turn_content_chars)
+                )
+            };
+            Ok(StreamedResponse {
+                content,
+                tool_calls,
+                usage: Some(self.usage_for(step, tool_count, false, request)),
+                ..StreamedResponse::default()
+            })
+        }
+    }
+
     /// Build a mock provider that replays `script`, deriving synthetic token
     /// usage from `seed`.
     pub(crate) fn new(script: MockScript, seed: u64) -> Self {
@@ -159,52 +330,9 @@ impl Provider for MockEvalProvider {
         sink: SharedSink,
     ) -> crate::provider::ProviderResult<StreamedResponse> {
         let request = serde_json::to_string(&(messages, tools)).unwrap_or_default();
-        for forbidden in &self.script.forbidden_request_substrings {
-            if request.contains(forbidden) {
-                return Err(crate::provider::ProviderFailure::configuration(format!(
-                    "mock provider request contained forbidden text: {forbidden}",
-                )));
-            }
-        }
-        if let Some(expected) = self.script.expected_user_message_count {
-            let actual = messages
-                .iter()
-                .filter(|message| {
-                    matches!(
-                        message,
-                        ChatCompletionRequestMessage::User(user) if user.name.is_none()
-                    )
-                })
-                .count();
-            if actual != expected {
-                return Err(crate::provider::ProviderFailure::configuration(format!(
-                    "mock expected {expected} human user messages, provider request carried {actual}",
-                )));
-            }
-        }
-        let is_compaction_summary = tools.is_empty()
-            && (request.contains("You summarize prior chat history for context compaction")
-                || request.contains(
-                    "You maintain a rolling summary of prior chat history for context compaction",
-                ));
-        if is_compaction_summary {
-            return Ok(StreamedResponse {
-                content: "# Compacted Context Summary\n\n## Current goal\n- Complete the scripted eval.\n\n## Decisions\n- Preserve the latest task state.\n\n## Constraints\n- None.\n\n## Files touched\n- See visible context.\n\n## Tool findings\n- See visible context.\n\n## Open tasks\n- Continue the script.\n\n## Risks\n- None."
-                    .to_string(),
-                ..StreamedResponse::default()
-            });
-        }
-        // The hidden episode-card call (episode eviction). Like the hidden
-        // compaction summary above, it consumes no script step and no
-        // transient-error budget, and never counts as the final request.
-        let is_episode_card = tools.is_empty()
-            && request.contains("You write a compact completion card for an archived task episode");
-        if is_episode_card {
-            return Ok(StreamedResponse {
-                content: "## Episode card\n- Goal: complete the archived phase.\n- Outcome: the phase finished; artifacts are on disk.\n- Decisions: none recorded.\n- Files touched: see card.\n- Gotchas: none."
-                    .to_string(),
-                ..StreamedResponse::default()
-            });
+        self.validate_request(&request, messages)?;
+        if let Some(response) = Self::hidden_response(&request, tools) {
+            return Ok(response);
         }
         // Inject the scripted leading transient errors. They are retryable, so
         // the agent's `chat_stream_with_retry` should recover and the task still
@@ -241,110 +369,7 @@ impl Provider for MockEvalProvider {
         }
 
         let step = self.next_step();
-        let tool_calls = if !self.script.tool_turns.is_empty() {
-            self.script
-                .tool_turns
-                .get(step)
-                .map(|turn| {
-                    turn.calls
-                        .iter()
-                        .enumerate()
-                        .map(|(index, call)| ToolCall {
-                            id: call
-                                .id
-                                .clone()
-                                .unwrap_or_else(|| format!("mock-tool-{step}-{index}")),
-                            name: call.name.clone(),
-                            arguments: call.arguments.clone(),
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        } else {
-            match step {
-                0 if !self.script.read.is_empty() => self
-                    .script
-                    .read
-                    .iter()
-                    .enumerate()
-                    .map(|(index, path)| ToolCall {
-                        id: format!("mock-read-{index}"),
-                        name: "read".to_string(),
-                        arguments: json!({ "path": path }).to_string(),
-                    })
-                    .collect::<Vec<_>>(),
-                0 | 1 if !self.script.write.is_empty() => self
-                    .script
-                    .write
-                    .iter()
-                    .enumerate()
-                    .map(|(index, write)| ToolCall {
-                        id: format!("mock-write-{index}"),
-                        name: "write".to_string(),
-                        arguments: json!({
-                            "path": write.path,
-                            "content": write.content,
-                        })
-                        .to_string(),
-                    })
-                    .collect::<Vec<_>>(),
-                _ => Vec::new(),
-            }
-        };
-
-        let tool_count = tool_calls.len();
-        if tool_calls.is_empty() {
-            for required in &self.script.final_request_contains {
-                if !request.contains(required) {
-                    return Err(crate::provider::ProviderFailure::configuration(format!(
-                        "mock final provider request did not contain: {required}",
-                    )));
-                }
-            }
-            // Complement of final_request_contains, checked only here — the
-            // first ordinary request after the script has no tool calls.
-            // Hidden card/summary calls and transient retries returned above
-            // and never qualify as final.
-            for forbidden in &self.script.final_request_forbidden_substrings {
-                if request.contains(forbidden) {
-                    return Err(crate::provider::ProviderFailure::configuration(format!(
-                        "mock final provider request contained forbidden text: {forbidden}",
-                    )));
-                }
-            }
-            sink.assistant_delta(&self.script.final_response);
-            sink.assistant_done();
-            Ok(StreamedResponse {
-                content: self.script.final_response.clone(),
-                usage: Some(self.usage_for(step, 0, true, &request)),
-                ..StreamedResponse::default()
-            })
-        } else {
-            let explicit_content = self
-                .script
-                .tool_turns
-                .get(step)
-                .map(|turn| turn.content.as_str())
-                .unwrap_or_default();
-            let content = if !explicit_content.is_empty() {
-                sink.assistant_delta(explicit_content);
-                sink.assistant_done();
-                explicit_content.to_string()
-            } else if self.script.tool_turn_content_chars == 0 {
-                String::new()
-            } else {
-                format!(
-                    "Context-pressure turn {step}: {}",
-                    "x".repeat(self.script.tool_turn_content_chars)
-                )
-            };
-            Ok(StreamedResponse {
-                content,
-                tool_calls,
-                usage: Some(self.usage_for(step, tool_count, false, &request)),
-                ..StreamedResponse::default()
-            })
-        }
+        self.respond(step, self.scripted_tools(step), &request, sink)
     }
 }
 

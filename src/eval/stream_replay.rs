@@ -120,6 +120,73 @@ pub(super) struct ReplayProvider {
     pub state: Arc<Mutex<ReplayState>>,
 }
 impl ReplayProvider {
+    fn consume_attempt(
+        &self,
+        m: &[ChatCompletionRequestMessage],
+        t: &[ChatCompletionTool],
+        o: ProviderRequestOptions,
+        c: &ProviderRequestContext,
+    ) -> Result<StreamAttempt> {
+        let prepared = self.preparation.prepare(m, t, o, c)?;
+        let request = self
+            .normalizer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .request(
+                m,
+                t,
+                o,
+                c,
+                &self.preparation.tool_call_identities,
+                prepared.local_count_body(),
+            )?;
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let index = state.consumed;
+        let expected = state
+            .attempts
+            .front()
+            .context("unexpected extra provider invocation")?;
+        if let Some(path) = first_difference(
+            &serde_json::to_value(&expected.request)?,
+            &serde_json::to_value(&request)?,
+            "request",
+        ) {
+            bail!("replay attempt {index} mismatch at {path}");
+        }
+        state.consumed += 1;
+        state.attempts.pop_front().context("missing replay attempt")
+    }
+    fn restore_calls(&self, tool_calls: &[RecordedToolCall]) -> ProviderResult<Vec<ToolCall>> {
+        let mut calls = tool_calls
+            .iter()
+            .map(|call| ToolCall {
+                id: call.wire_id.clone(),
+                name: call.name.clone(),
+                arguments: self
+                    .normalizer
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .rebase_arguments(&call.arguments),
+            })
+            .collect::<Vec<_>>();
+        self.preparation
+            .tool_call_identities
+            .assign_calls(&self.preparation.tool_call_scope, &mut calls);
+        {
+            let mut normalizer = self.normalizer.lock().unwrap_or_else(|p| p.into_inner());
+            for (record, call) in tool_calls.iter().zip(&calls) {
+                if normalizer.call(&call.id) != record.id {
+                    self.state.lock().unwrap_or_else(|p| p.into_inner()).failure =
+                        Some("replay tool identity ordering mismatch".into());
+                    return Err(ProviderFailure::configuration(
+                        "replay tool identity ordering mismatch",
+                    ));
+                }
+            }
+        }
+        Ok(calls)
+    }
+
     pub fn with_state(
         header: &StreamHeader,
         normalizer: Normalizer,
@@ -191,37 +258,7 @@ impl Provider for ReplayProvider {
         cancel: CancellationToken,
         sink: SharedSink,
     ) -> ProviderResult<StreamedResponse> {
-        let attempt = (|| -> Result<StreamAttempt> {
-            let prepared = self.preparation.prepare(m, t, o, c)?;
-            let request = self
-                .normalizer
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .request(
-                    m,
-                    t,
-                    o,
-                    c,
-                    &self.preparation.tool_call_identities,
-                    prepared.local_count_body(),
-                )?;
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let index = state.consumed;
-            let expected = state
-                .attempts
-                .front()
-                .context("unexpected extra provider invocation")?;
-            if let Some(path) = first_difference(
-                &serde_json::to_value(&expected.request)?,
-                &serde_json::to_value(&request)?,
-                "request",
-            ) {
-                bail!("replay attempt {index} mismatch at {path}");
-            }
-            state.consumed += 1;
-            state.attempts.pop_front().context("missing replay attempt")
-        })();
-        let attempt = match attempt {
+        let attempt = match self.consume_attempt(m, t, o, c) {
             Ok(attempt) => attempt,
             Err(error) => {
                 let failure = error.to_string();
@@ -249,33 +286,7 @@ impl Provider for ReplayProvider {
                 if terminal.is_interrupted() {
                     cancel.cancelled().await;
                 }
-                let mut calls = tool_calls
-                    .iter()
-                    .map(|call| ToolCall {
-                        id: call.wire_id.clone(),
-                        name: call.name.clone(),
-                        arguments: self
-                            .normalizer
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .rebase_arguments(&call.arguments),
-                    })
-                    .collect::<Vec<_>>();
-                self.preparation
-                    .tool_call_identities
-                    .assign_calls(&self.preparation.tool_call_scope, &mut calls);
-                {
-                    let mut normalizer = self.normalizer.lock().unwrap_or_else(|p| p.into_inner());
-                    for (record, call) in tool_calls.iter().zip(&calls) {
-                        if normalizer.call(&call.id) != record.id {
-                            self.state.lock().unwrap_or_else(|p| p.into_inner()).failure =
-                                Some("replay tool identity ordering mismatch".into());
-                            return Err(ProviderFailure::configuration(
-                                "replay tool identity ordering mismatch",
-                            ));
-                        }
-                    }
-                }
+                let calls = self.restore_calls(&tool_calls)?;
                 Ok(StreamedResponse {
                     content: self
                         .normalizer

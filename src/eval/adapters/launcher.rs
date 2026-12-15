@@ -112,41 +112,7 @@ pub(crate) struct VerificationProjection {
 pub(crate) async fn launch(request: &AdapterRequest) -> Result<LaunchResult> {
     let state_dir = tempfile::TempDir::new().context("Failed to create benchmark state dir")?;
     let binary_version = binary_version(request).await;
-    let mut command = Command::new(&request.runner.bonsai_binary);
-    command
-        .arg("-p")
-        .arg("-")
-        .arg("--output-format")
-        .arg("json")
-        .arg("--autonomy")
-        .arg(request.runner.autonomy.label())
-        .arg("--model")
-        .arg(&request.runner.model)
-        .arg("--effort")
-        .arg(&request.runner.reasoning_effort)
-        .arg("--max-turns")
-        .arg(request.runner.budgets.max_turns.to_string())
-        .arg("--max-generation-seconds")
-        .arg(request.runner.budgets.max_generation_seconds.to_string())
-        .arg("--max-output-chars")
-        .arg(request.runner.budgets.max_output_chars.to_string())
-        .arg("--max-tool-seconds")
-        .arg(request.runner.budgets.max_tool_seconds.to_string())
-        .arg("--timeout")
-        .arg(request.runner.budgets.timeout_seconds.to_string())
-        .arg("--isolation")
-        .arg("off")
-        .current_dir(&request.task.workspace)
-        .env("BONSAI_HOME", state_dir.path())
-        .env("BONSAI_PROVIDER", &request.runner.provider)
-        .env("BONSAI_SANDBOX_NETWORK", request.runner.network.label())
-        .env("BONSAI_DOTENV", "off")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    crate::process_group::configure(&mut command);
-
+    let mut command = benchmark_command(request, state_dir.path());
     let started = Instant::now();
     let mut child = command.spawn().with_context(|| {
         format!(
@@ -210,6 +176,44 @@ pub(crate) async fn launch(request: &AdapterRequest) -> Result<LaunchResult> {
         headless,
         terminal_reason,
     })
+}
+fn benchmark_command(request: &AdapterRequest, state_dir: &std::path::Path) -> Command {
+    let mut command = Command::new(&request.runner.bonsai_binary);
+    command
+        .arg("-p")
+        .arg("-")
+        .arg("--output-format")
+        .arg("json")
+        .arg("--autonomy")
+        .arg(request.runner.autonomy.label())
+        .arg("--model")
+        .arg(&request.runner.model)
+        .arg("--effort")
+        .arg(&request.runner.reasoning_effort)
+        .arg("--max-turns")
+        .arg(request.runner.budgets.max_turns.to_string())
+        .arg("--max-generation-seconds")
+        .arg(request.runner.budgets.max_generation_seconds.to_string())
+        .arg("--max-output-chars")
+        .arg(request.runner.budgets.max_output_chars.to_string())
+        .arg("--max-tool-seconds")
+        .arg(request.runner.budgets.max_tool_seconds.to_string())
+        .arg("--timeout")
+        .arg(request.runner.budgets.timeout_seconds.to_string())
+        .arg("--isolation")
+        .arg("off")
+        .current_dir(&request.task.workspace)
+        .env("BONSAI_HOME", state_dir)
+        .env("BONSAI_PROVIDER", &request.runner.provider)
+        .env("BONSAI_SANDBOX_NETWORK", request.runner.network.label())
+        .env("BONSAI_DOTENV", "off")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    crate::process_group::configure(&mut command);
+
+    command
 }
 
 async fn binary_version(request: &AdapterRequest) -> Option<String> {

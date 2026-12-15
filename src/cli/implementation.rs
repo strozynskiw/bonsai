@@ -696,140 +696,16 @@ fn parse_recovery_args(args: &[String]) -> anyhow::Result<RecoveryCommand> {
 
 fn parse_eval_args(args: &[String]) -> anyhow::Result<crate::eval::EvalCliConfig> {
     let mut config = crate::eval::EvalCliConfig::default();
-    let mut index = 0;
-
-    while let Some(arg) = args.get(index) {
-        match arg.as_str() {
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
             "--qualification" => config.qualification = true,
-            "--record-provider-streams" | "--replay-dir" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| anyhow::anyhow!("{arg} requires a directory"))?;
-                if arg == "--replay-dir" {
-                    config.replay_dir = Some(value.into());
-                } else {
-                    config.record_provider_streams = Some(value.into());
-                }
-            }
-            "--suite" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| anyhow::anyhow!("--suite requires a path."))?;
-                config.suite = std::path::PathBuf::from(value);
-            }
-            "--mode" => {
-                index += 1;
-                let value = args.get(index).ok_or_else(|| {
-                    anyhow::anyhow!("--mode requires one of: mock, live, replay.")
-                })?;
-                config.mode = parse_eval_mode(value)?;
-            }
-            "--provider" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| anyhow::anyhow!("--provider requires a provider id."))?;
-                set_optional_string(&mut config.provider, "--provider", value)?;
-            }
-            "--model" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| anyhow::anyhow!("--model requires a model id."))?;
-                set_optional_string(&mut config.model, "--model", value)?;
-            }
-            "--effort" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| anyhow::anyhow!("--effort requires a reasoning level."))?;
-                config.effort = Some(parse_eval_effort(value)?);
-            }
-            "--task" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| anyhow::anyhow!("--task requires a task id."))?;
-                set_optional_string(&mut config.task, "--task", value)?;
-            }
-            "--seed" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| anyhow::anyhow!("--seed requires an unsigned integer."))?;
-                config.seed = Some(parse_eval_seed(value)?);
-            }
-            "--out" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| anyhow::anyhow!("--out requires a directory path."))?;
-                config.out_dir = std::path::PathBuf::from(value);
-            }
-            "--baseline" => {
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| anyhow::anyhow!("--baseline requires a file path."))?;
-                config.baseline = Some(std::path::PathBuf::from(value));
-            }
-            "--json" => {
-                config.json = true;
-            }
-            "--fail-on-task-failure" => {
-                config.fail_on_task_failure = true;
-            }
-            "--help" | "-h" => {
-                return Err(anyhow::anyhow!(
-                    "{} cannot be combined with other eval arguments.",
-                    arg
-                ));
-            }
-            _ => {
-                if let Some(value) = arg.strip_prefix("--record-provider-streams=") {
-                    anyhow::ensure!(
-                        !value.is_empty(),
-                        "--record-provider-streams requires a directory"
-                    );
-                    config.record_provider_streams = Some(value.into());
-                } else if let Some(value) = arg.strip_prefix("--replay-dir=") {
-                    anyhow::ensure!(!value.is_empty(), "--replay-dir requires a directory");
-                    config.replay_dir = Some(value.into());
-                } else if let Some(value) = arg.strip_prefix("--suite=") {
-                    config.suite = std::path::PathBuf::from(value);
-                } else if let Some(value) = arg.strip_prefix("--mode=") {
-                    config.mode = parse_eval_mode(value)?;
-                } else if let Some(value) = arg.strip_prefix("--provider=") {
-                    set_optional_string(&mut config.provider, "--provider", value)?;
-                } else if let Some(value) = arg.strip_prefix("--model=") {
-                    set_optional_string(&mut config.model, "--model", value)?;
-                } else if let Some(value) = arg.strip_prefix("--effort=") {
-                    config.effort = Some(parse_eval_effort(value)?);
-                } else if let Some(value) = arg.strip_prefix("--task=") {
-                    set_optional_string(&mut config.task, "--task", value)?;
-                } else if let Some(value) = arg.strip_prefix("--seed=") {
-                    config.seed = Some(parse_eval_seed(value)?);
-                } else if let Some(value) = arg.strip_prefix("--out=") {
-                    config.out_dir = std::path::PathBuf::from(value);
-                } else if let Some(value) = arg.strip_prefix("--baseline=") {
-                    if value.is_empty() {
-                        anyhow::bail!("--baseline requires a file path.");
-                    }
-                    config.baseline = Some(std::path::PathBuf::from(value));
-                } else {
-                    return Err(anyhow::anyhow!(
-                        "Unknown eval argument: {}. Use --help for supported arguments.",
-                        arg
-                    ));
-                }
-            }
+            "--json" => config.json = true,
+            "--fail-on-task-failure" => config.fail_on_task_failure = true,
+            "--help" | "-h" => anyhow::bail!("{arg} cannot be combined with other eval arguments."),
+            _ => apply_eval_option(&mut config, arg, &mut args)?,
         }
-        index += 1;
     }
-
     if config.mode != crate::eval::EvalMode::Live
         && (config.provider.is_some() || config.model.is_some() || config.effort.is_some())
     {
@@ -841,27 +717,72 @@ fn parse_eval_args(args: &[String]) -> anyhow::Result<crate::eval::EvalCliConfig
     config.validate_stream_mode()?;
     Ok(config)
 }
+fn apply_eval_option<'a>(
+    config: &mut crate::eval::EvalCliConfig,
+    arg: &'a str,
+    args: &mut impl Iterator<Item = &'a str>,
+) -> anyhow::Result<()> {
+    let (flag, inline) = arg
+        .split_once('=')
+        .map_or((arg, None), |(key, value)| (key, Some(value)));
+    let mut value = |expected: &str| {
+        inline
+            .or_else(|| args.next())
+            .ok_or_else(|| anyhow::anyhow!("{flag} requires {expected}"))
+    };
+    match flag {
+        "--record-provider-streams" | "--replay-dir" => {
+            let directory = value("a directory")?;
+            anyhow::ensure!(!directory.is_empty(), "{flag} requires a directory");
+            if flag == "--replay-dir" {
+                config.replay_dir = Some(directory.into());
+            } else {
+                config.record_provider_streams = Some(directory.into());
+            }
+        }
+        "--suite" => config.suite = value("a path.")?.into(),
+        "--mode" => config.mode = parse_eval_mode(value("one of: mock, live, replay.")?)?,
+        "--provider" => set_optional_string(&mut config.provider, flag, value("a provider id.")?)?,
+        "--model" => set_optional_string(&mut config.model, flag, value("a model id.")?)?,
+        "--task" => set_optional_string(&mut config.task, flag, value("a task id.")?)?,
+        "--effort" => config.effort = Some(parse_eval_effort(value("a reasoning level.")?)?),
+        "--seed" => config.seed = Some(parse_eval_seed(value("an unsigned integer.")?)?),
+        "--out" => config.out_dir = value("a directory path.")?.into(),
+        "--baseline" => {
+            anyhow::ensure!(inline != Some(""), "--baseline requires a file path.");
+            config.baseline = Some(value("a file path.")?.into());
+        }
+        _ => anyhow::bail!("Unknown eval argument: {arg}. Use --help for supported arguments."),
+    }
+    Ok(())
+}
 
 fn parse_eval_adapter_args(args: &[String]) -> anyhow::Result<crate::eval::AdapterCliCommand> {
     const USAGE: &str = "Usage: bonsai eval adapter run --request <path> [--out <dir>] [--force] [--json]\n       bonsai eval adapter import-harbor --result <path> --out <path> [--json]";
     let Some(action) = args.first().map(String::as_str) else {
         anyhow::bail!(USAGE);
     };
+    let (input_flag, usage) = match action {
+        "import-scorecard" => (
+            "--result",
+            "Usage: bonsai eval adapter import-scorecard --result <path> --out <path>",
+        ),
+        "compare" => (
+            "--candidate",
+            "Usage: bonsai eval adapter compare --candidate <scorecard> --out <baseline>",
+        ),
+        "run" => ("--request", USAGE),
+        "import-harbor" => ("--result", USAGE),
+        _ => anyhow::bail!(USAGE),
+    };
+    let AdapterFlags {
+        input,
+        output,
+        force,
+        json,
+    } = parse_adapter_flags(&args[1..], input_flag, usage)?;
     match action {
         "import-scorecard" => {
-            let mut input = None;
-            let mut output = None;
-            let mut force = false;
-            let mut json = false;
-            parse_adapter_flags(
-                &args[1..],
-                &mut input,
-                &mut output,
-                &mut force,
-                &mut json,
-                "--result",
-                "Usage: bonsai eval adapter import-scorecard --result <path> --out <path>",
-            )?;
             anyhow::ensure!(!force && !json, "Unsupported import-scorecard flag");
             Ok(crate::eval::AdapterCliCommand::ImportScorecard {
                 input: input.ok_or_else(|| anyhow::anyhow!("Missing --result"))?,
@@ -869,42 +790,16 @@ fn parse_eval_adapter_args(args: &[String]) -> anyhow::Result<crate::eval::Adapt
             })
         }
         "compare" => {
-            let mut candidate = None;
-            let mut baseline = None;
-            let mut force = false;
-            let mut json = false;
-            parse_adapter_flags(
-                &args[1..],
-                &mut candidate,
-                &mut baseline,
-                &mut force,
-                &mut json,
-                "--candidate",
-                "Usage: bonsai eval adapter compare --candidate <scorecard> --out <baseline>",
-            )?;
             anyhow::ensure!(!force && !json, "compare does not accept --force or --json");
             Ok(crate::eval::AdapterCliCommand::Compare {
-                candidate: candidate.ok_or_else(|| anyhow::anyhow!("Missing --candidate"))?,
-                baseline: baseline.ok_or_else(|| anyhow::anyhow!("Missing --out baseline"))?,
+                candidate: input.ok_or_else(|| anyhow::anyhow!("Missing --candidate"))?,
+                baseline: output.ok_or_else(|| anyhow::anyhow!("Missing --out baseline"))?,
             })
         }
         "run" => {
-            let mut request_path = None;
-            let mut out_dir = None;
-            let mut force = false;
-            let mut json = false;
-            parse_adapter_flags(
-                &args[1..],
-                &mut request_path,
-                &mut out_dir,
-                &mut force,
-                &mut json,
-                "--request",
-                USAGE,
-            )?;
-            let request_path = request_path.ok_or_else(|| anyhow::anyhow!(USAGE))?;
+            let request_path = input.ok_or_else(|| anyhow::anyhow!(USAGE))?;
             let mut config = crate::eval::AdapterRunConfig::new(request_path);
-            if let Some(out_dir) = out_dir {
+            if let Some(out_dir) = output {
                 config.out_dir = out_dir;
             }
             config.force = force;
@@ -912,26 +807,13 @@ fn parse_eval_adapter_args(args: &[String]) -> anyhow::Result<crate::eval::Adapt
             Ok(crate::eval::AdapterCliCommand::Run(config))
         }
         "import-harbor" => {
-            let mut result_path = None;
-            let mut out_path = None;
-            let mut force = false;
-            let mut json = false;
-            parse_adapter_flags(
-                &args[1..],
-                &mut result_path,
-                &mut out_path,
-                &mut force,
-                &mut json,
-                "--result",
-                USAGE,
-            )?;
             if force {
                 anyhow::bail!("--force is only valid with 'eval adapter run'.");
             }
             Ok(crate::eval::AdapterCliCommand::ImportHarbor(
                 crate::eval::AdapterImportConfig {
-                    result_path: result_path.ok_or_else(|| anyhow::anyhow!(USAGE))?,
-                    out_path: out_path.ok_or_else(|| anyhow::anyhow!(USAGE))?,
+                    result_path: input.ok_or_else(|| anyhow::anyhow!(USAGE))?,
+                    out_path: output.ok_or_else(|| anyhow::anyhow!(USAGE))?,
                     json,
                 },
             ))
@@ -939,53 +821,57 @@ fn parse_eval_adapter_args(args: &[String]) -> anyhow::Result<crate::eval::Adapt
         _ => anyhow::bail!(USAGE),
     }
 }
+#[derive(Default)]
+struct AdapterFlags {
+    input: Option<std::path::PathBuf>,
+    output: Option<std::path::PathBuf>,
+    force: bool,
+    json: bool,
+}
 
 fn parse_adapter_flags(
     args: &[String],
-    input: &mut Option<std::path::PathBuf>,
-    output: &mut Option<std::path::PathBuf>,
-    force: &mut bool,
-    json: &mut bool,
     input_flag: &str,
     usage: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<AdapterFlags> {
+    let mut flags = AdapterFlags::default();
     let mut index = 0;
     while let Some(arg) = args.get(index) {
         if arg == input_flag || arg == "--out" {
             index += 1;
             let value = args.get(index).ok_or_else(|| anyhow::anyhow!("{usage}"))?;
             let duplicate = if arg == input_flag {
-                input.replace(value.into()).is_some()
+                flags.input.replace(value.into()).is_some()
             } else {
-                output.replace(value.into()).is_some()
+                flags.output.replace(value.into()).is_some()
             };
             if value.trim().is_empty() || duplicate {
                 anyhow::bail!("{arg} requires one non-empty path and may be provided once.");
             }
         } else if let Some(value) = arg.strip_prefix(&format!("{input_flag}=")) {
-            if value.is_empty() || input.replace(value.into()).is_some() {
+            if value.is_empty() || flags.input.replace(value.into()).is_some() {
                 anyhow::bail!("{input_flag} requires one non-empty path and may be provided once.");
             }
         } else if let Some(value) = arg.strip_prefix("--out=") {
-            if value.is_empty() || output.replace(value.into()).is_some() {
+            if value.is_empty() || flags.output.replace(value.into()).is_some() {
                 anyhow::bail!("--out requires one non-empty path and may be provided once.");
             }
         } else if arg == "--force" {
-            if *force {
+            if flags.force {
                 anyhow::bail!("--force may be provided once.");
             }
-            *force = true;
+            flags.force = true;
         } else if arg == "--json" {
-            if *json {
+            if flags.json {
                 anyhow::bail!("--json may be provided once.");
             }
-            *json = true;
+            flags.json = true;
         } else {
             anyhow::bail!("{usage}");
         }
         index += 1;
     }
-    Ok(())
+    Ok(flags)
 }
 
 fn parse_eval_mode(value: &str) -> anyhow::Result<crate::eval::EvalMode> {

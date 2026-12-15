@@ -349,18 +349,7 @@ impl LoadedEvalBaseline {
                 ));
             }
         }
-        let deltas = EvalBaselineDeltas {
-            score_percent: actual.score_percent - reference.score_percent,
-            total_tokens: signed_delta(actual.total_tokens, reference.total_tokens),
-            cost_micros: optional_delta(actual.cost_micros, reference.cost_micros),
-            duration_ms: signed_delta(actual.duration_ms, reference.duration_ms),
-            cache_reuse_percent: optional_delta(
-                actual.cache_reuse_percent,
-                reference.cache_reuse_percent,
-            ),
-            repair_turns: signed_delta(actual.repair_turns, reference.repair_turns),
-        };
-
+        let deltas = Self::profile_deltas(&actual, &reference);
         EvalBaselineComparison {
             source: self.source.clone(),
             schema_version: self.file.schema_version,
@@ -372,6 +361,22 @@ impl LoadedEvalBaseline {
             minimum_score_percent,
             passed: violations.is_empty(),
             violations,
+        }
+    }
+    fn profile_deltas(
+        actual: &EvalBaselineMetrics,
+        reference: &EvalBaselineMetrics,
+    ) -> EvalBaselineDeltas {
+        EvalBaselineDeltas {
+            score_percent: actual.score_percent - reference.score_percent,
+            total_tokens: signed_delta(actual.total_tokens, reference.total_tokens),
+            cost_micros: optional_delta(actual.cost_micros, reference.cost_micros),
+            duration_ms: signed_delta(actual.duration_ms, reference.duration_ms),
+            cache_reuse_percent: optional_delta(
+                actual.cache_reuse_percent,
+                reference.cache_reuse_percent,
+            ),
+            repair_turns: signed_delta(actual.repair_turns, reference.repair_turns),
         }
     }
 }
@@ -405,70 +410,7 @@ fn validate_baseline(baseline: &EvalBaselineFile, path: &Path) -> Result<()> {
                 );
             }
         }
-        validate_percent(path, profile_number, "score_percent", profile.score_percent)?;
-        validate_percent(
-            path,
-            profile_number,
-            "allowed_score_drop_percent",
-            profile.allowed_score_drop_percent,
-        )?;
-        for (name, value) in [
-            (
-                "allowed_total_token_growth_percent",
-                profile.allowed_total_token_growth_percent,
-            ),
-            (
-                "allowed_cost_growth_percent",
-                profile.allowed_cost_growth_percent,
-            ),
-            (
-                "allowed_duration_growth_percent",
-                profile.allowed_duration_growth_percent,
-            ),
-            (
-                "allowed_cache_reuse_drop_points",
-                profile.allowed_cache_reuse_drop_points,
-            ),
-        ] {
-            if value.is_some_and(|percent| percent > 100) {
-                anyhow::bail!(
-                    "Eval baseline {:?} profile {profile_number} {name} must be between 0 and 100",
-                    path
-                );
-            }
-        }
-        if profile
-            .cache_reuse_percent
-            .is_some_and(|value| value > 1000)
-        {
-            anyhow::bail!(
-                "Eval baseline {:?} profile {profile_number} cache_reuse_percent must be between 0 and 1000",
-                path
-            );
-        }
-        if profile.allowed_cost_growth_percent.is_some() && profile.cost_micros.is_none() {
-            anyhow::bail!(
-                "Eval baseline {:?} profile {profile_number} configures a cost gate without a cost_micros reference",
-                path
-            );
-        }
-        if profile.allowed_cache_reuse_drop_points.is_some()
-            && profile.cache_reuse_percent.is_none()
-        {
-            anyhow::bail!(
-                "Eval baseline {:?} profile {profile_number} configures a cache-reuse gate without a cache_reuse_percent reference",
-                path
-            );
-        }
-        if profile
-            .allowed_repair_turn_increase
-            .is_some_and(|allowed| profile.repair_turns.checked_add(allowed).is_none())
-        {
-            anyhow::bail!(
-                "Eval baseline {:?} profile {profile_number} allowed_repair_turn_increase overflows the repair-turn limit",
-                path
-            );
-        }
+        validate_profile_limits(profile, path, profile_number)?;
         let key = profile.key();
         if !keys.insert(key) {
             anyhow::bail!(
@@ -476,6 +418,75 @@ fn validate_baseline(baseline: &EvalBaselineFile, path: &Path) -> Result<()> {
                 path
             );
         }
+    }
+    Ok(())
+}
+fn validate_profile_limits(
+    profile: &EvalBaselineProfile,
+    path: &Path,
+    profile_number: usize,
+) -> Result<()> {
+    validate_percent(path, profile_number, "score_percent", profile.score_percent)?;
+    validate_percent(
+        path,
+        profile_number,
+        "allowed_score_drop_percent",
+        profile.allowed_score_drop_percent,
+    )?;
+    for (name, value) in [
+        (
+            "allowed_total_token_growth_percent",
+            profile.allowed_total_token_growth_percent,
+        ),
+        (
+            "allowed_cost_growth_percent",
+            profile.allowed_cost_growth_percent,
+        ),
+        (
+            "allowed_duration_growth_percent",
+            profile.allowed_duration_growth_percent,
+        ),
+        (
+            "allowed_cache_reuse_drop_points",
+            profile.allowed_cache_reuse_drop_points,
+        ),
+    ] {
+        if value.is_some_and(|percent| percent > 100) {
+            anyhow::bail!(
+                "Eval baseline {:?} profile {profile_number} {name} must be between 0 and 100",
+                path
+            );
+        }
+    }
+    if profile
+        .cache_reuse_percent
+        .is_some_and(|value| value > 1000)
+    {
+        anyhow::bail!(
+            "Eval baseline {:?} profile {profile_number} cache_reuse_percent must be between 0 and 1000",
+            path
+        );
+    }
+    if profile.allowed_cost_growth_percent.is_some() && profile.cost_micros.is_none() {
+        anyhow::bail!(
+            "Eval baseline {:?} profile {profile_number} configures a cost gate without a cost_micros reference",
+            path
+        );
+    }
+    if profile.allowed_cache_reuse_drop_points.is_some() && profile.cache_reuse_percent.is_none() {
+        anyhow::bail!(
+            "Eval baseline {:?} profile {profile_number} configures a cache-reuse gate without a cache_reuse_percent reference",
+            path
+        );
+    }
+    if profile
+        .allowed_repair_turn_increase
+        .is_some_and(|allowed| profile.repair_turns.checked_add(allowed).is_none())
+    {
+        anyhow::bail!(
+            "Eval baseline {:?} profile {profile_number} allowed_repair_turn_increase overflows the repair-turn limit",
+            path
+        );
     }
     Ok(())
 }

@@ -225,38 +225,7 @@ async fn run_one(
         }
     };
 
-    let mut patch = None;
-    let mut prediction = None;
-    if request.benchmark.kind == BenchmarkKind::SweBenchVerified {
-        let base_commit = request
-            .task
-            .base_commit
-            .as_deref()
-            .context("Validated SWE-bench request lost its base commit")?;
-        match extract_patch(
-            &request.task.workspace,
-            base_commit,
-            request.runner.budgets.max_patch_bytes,
-        ) {
-            Ok(extracted) => {
-                let value = SweBenchPrediction {
-                    instance_id: request.task.id.clone(),
-                    model_patch: extracted.body.clone(),
-                    model_name_or_path: request.model_name_or_path(),
-                };
-                if let Some(path) = prediction_path.as_ref() {
-                    write_json_lines_atomic(path, std::slice::from_ref(&value))?;
-                }
-                patch = Some(extracted);
-                prediction = Some(value);
-            }
-            Err(error) => {
-                launch.terminal_state = AdapterTerminalState::PatchRejected;
-                launch.terminal_reason = Some(format!("{error:#}"));
-            }
-        }
-    }
-
+    let (patch, prediction) = swe_prediction(&request, &mut launch, prediction_path.as_deref())?;
     let terminal_state = launch.terminal_state;
     let sidecar = AdapterSidecar::from_launch(
         &request,
@@ -278,6 +247,45 @@ async fn run_one(
         ),
         prediction,
     ))
+}
+fn swe_prediction(
+    request: &AdapterRequest,
+    launch: &mut LaunchResult,
+    prediction_path: Option<&Path>,
+) -> Result<(Option<ExtractedPatch>, Option<SweBenchPrediction>)> {
+    let mut patch = None;
+    let mut prediction = None;
+    if request.benchmark.kind == BenchmarkKind::SweBenchVerified {
+        let base_commit = request
+            .task
+            .base_commit
+            .as_deref()
+            .context("Validated SWE-bench request lost its base commit")?;
+        match extract_patch(
+            &request.task.workspace,
+            base_commit,
+            request.runner.budgets.max_patch_bytes,
+        ) {
+            Ok(extracted) => {
+                let value = SweBenchPrediction {
+                    instance_id: request.task.id.clone(),
+                    model_patch: extracted.body.clone(),
+                    model_name_or_path: request.model_name_or_path(),
+                };
+                if let Some(path) = prediction_path {
+                    write_json_lines_atomic(path, std::slice::from_ref(&value))?;
+                }
+                patch = Some(extracted);
+                prediction = Some(value);
+            }
+            Err(error) => {
+                launch.terminal_state = AdapterTerminalState::PatchRejected;
+                launch.terminal_reason = Some(format!("{error:#}"));
+            }
+        }
+    }
+
+    Ok((patch, prediction))
 }
 
 fn reusable_result(

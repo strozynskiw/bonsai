@@ -188,56 +188,70 @@ impl EvalBudgetReport {
         usage: UsageReport,
     ) -> Self {
         let mut violations = Vec::new();
+        Self::check_limits(&declared, &metrics, &usage, &mut violations);
+        Self::check_measurements(&declared, &metrics, &usage, &mut violations);
+        Self {
+            declared,
+            metrics,
+            violations,
+        }
+    }
+    fn check_limits(
+        declared: &EvalBudgets,
+        metrics: &EvalMetricsReport,
+        usage: &UsageReport,
+        violations: &mut Vec<String>,
+    ) {
         check_max(
-            &mut violations,
+            violations,
             "logical turns",
             metrics.logical_turns as u64,
             declared.max_logical_turns.map(|value| value as u64),
         );
         check_max(
-            &mut violations,
+            violations,
             "provider attempts",
             metrics.provider_attempts as u64,
             declared.max_provider_attempts.map(|value| value as u64),
         );
         check_max(
-            &mut violations,
+            violations,
             "duration (ms)",
             metrics.duration_ms,
             declared.max_duration_ms,
         );
         check_max(
-            &mut violations,
+            violations,
             "prompt tokens",
             usage.prompt_tokens,
             declared.max_prompt_tokens,
         );
         check_max(
-            &mut violations,
+            violations,
             "completion tokens",
             usage.completion_tokens,
             declared.max_completion_tokens,
         );
         check_max(
-            &mut violations,
+            violations,
             "uncached prompt tokens",
             metrics.uncached_prompt_tokens,
             declared.max_uncached_prompt_tokens,
         );
         check_max(
-            &mut violations,
+            violations,
             "completion tokens in one turn",
             metrics.max_completion_tokens_per_turn,
             declared.max_completion_tokens_per_turn,
         );
         check_max(
-            &mut violations,
+            violations,
             "missing usage turns",
             metrics.missing_usage_turns as u64,
             declared.max_missing_usage_turns.map(|value| value as u64),
         );
         check_max(
-            &mut violations,
+            violations,
             "reads per unchanged path",
             metrics.max_reads_per_unchanged_path as u64,
             declared
@@ -245,14 +259,20 @@ impl EvalBudgetReport {
                 .map(|value| value as u64),
         );
         check_max(
-            &mut violations,
+            violations,
             "unmeasured post-warmup cache turns",
             metrics.unmeasured_post_warmup_cache_turns as u64,
             declared
                 .max_unmeasured_post_warmup_cache_turns
                 .map(|value| value as u64),
         );
-
+    }
+    fn check_measurements(
+        declared: &EvalBudgets,
+        metrics: &EvalMetricsReport,
+        usage: &UsageReport,
+        violations: &mut Vec<String>,
+    ) {
         for (label, missing, configured) in [
             (
                 "prompt tokens",
@@ -290,7 +310,7 @@ impl EvalBudgetReport {
 
         if let Some(maximum) = declared.max_cost_micros {
             match usage.cost_micros {
-                Some(actual) => check_max(&mut violations, "cost (micros)", actual, Some(maximum)),
+                Some(actual) => check_max(violations, "cost (micros)", actual, Some(maximum)),
                 None => violations.push(format!(
                     "cost is unavailable, so maximum {maximum} micros cannot be verified"
                 )),
@@ -312,11 +332,6 @@ impl EvalBudgetReport {
                     "post-warmup cache is unavailable, so minimum {minimum}% cannot be verified"
                 )),
             }
-        }
-        Self {
-            declared,
-            metrics,
-            violations,
         }
     }
 

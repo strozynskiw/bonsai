@@ -221,6 +221,68 @@ impl RecordingProvider {
         token: CancellationToken,
         sink: SharedSink,
     ) -> Result<StreamedResponse, ProviderFailure> {
+        let (index, request, fault) = self.begin_capture(messages, tools, options, context)?;
+        let proxy = Arc::new(CaptureSink {
+            downstream: sink,
+            events: Mutex::new((Vec::new(), 0, false)),
+        });
+        let result = match fault {
+            Some(CaptureFault::ErrorAfterPrefix(attempt)) if attempt == index + 1 => {
+                proxy.assistant_delta("[controlled fault prefix]");
+                Err(ProviderFailure::http(
+                    503,
+                    "controlled eval stream fault",
+                    Some(0),
+                ))
+            }
+            Some(CaptureFault::WaitForCancellation(attempt)) if attempt == index + 1 => {
+                proxy.assistant_delta("[controlled fault prefix]");
+                token.cancelled().await;
+                Ok(StreamedResponse {
+                    content: "[controlled fault prefix]".into(),
+                    terminal: StreamTerminal::Interrupted,
+                    ..Default::default()
+                })
+            }
+            _ => {
+                self.inner
+                    .chat_stream_with_context(
+                        messages,
+                        tools,
+                        options,
+                        context,
+                        token,
+                        proxy.clone(),
+                    )
+                    .await
+            }
+        };
+        let record = self.encode_attempt(index, request, &proxy, &result);
+        let persisted = match record {
+            Ok((path, bytes)) => append(path, bytes).await,
+            Err(error) => Err(error),
+        };
+        let mut state = self
+            .handle
+            .lock()
+            .map_err(|_| ProviderFailure::configuration("capture lock poisoned"))?;
+        if persisted.is_err() {
+            state.failure = Some("artifact validation or write failed".into());
+            return Err(ProviderFailure::configuration(
+                "stream artifact validation or write failed",
+            ));
+        }
+        state.attempts += 1;
+        state.active = false;
+        result
+    }
+    fn begin_capture(
+        &self,
+        messages: &[ChatCompletionRequestMessage],
+        tools: &[ChatCompletionTool],
+        options: ProviderRequestOptions,
+        context: &ProviderRequestContext,
+    ) -> ProviderResult<(usize, LogicalRequest, Option<CaptureFault>)> {
         let prepared = match self
             .inner
             .prepare_request_for_estimation(messages, tools, options, context)
@@ -263,96 +325,51 @@ impl RecordingProvider {
                 })?;
             (state.attempts, request, state.fault)
         };
-        let proxy = Arc::new(CaptureSink {
-            downstream: sink,
-            events: Mutex::new((Vec::new(), 0, false)),
-        });
-        let result = match fault {
-            Some(CaptureFault::ErrorAfterPrefix(attempt)) if attempt == index + 1 => {
-                proxy.assistant_delta("[controlled fault prefix]");
-                Err(ProviderFailure::http(
-                    503,
-                    "controlled eval stream fault",
-                    Some(0),
-                ))
-            }
-            Some(CaptureFault::WaitForCancellation(attempt)) if attempt == index + 1 => {
-                proxy.assistant_delta("[controlled fault prefix]");
-                token.cancelled().await;
-                Ok(StreamedResponse {
-                    content: "[controlled fault prefix]".into(),
-                    terminal: StreamTerminal::Interrupted,
-                    ..Default::default()
-                })
-            }
-            _ => {
-                self.inner
-                    .chat_stream_with_context(
-                        messages,
-                        tools,
-                        options,
-                        context,
-                        token,
-                        proxy.clone(),
-                    )
-                    .await
-            }
-        };
-        let record = (|| -> Result<(PathBuf, Vec<u8>)> {
-            anyhow::ensure!(
-                self.native.snapshot().is_empty(),
-                "capture encountered unsupported native response history"
-            );
-            let mut state = self
-                .handle
-                .lock()
-                .map_err(|_| anyhow::anyhow!("capture lock poisoned"))?;
-            let mut events = proxy
-                .events
-                .lock()
-                .map_err(|_| anyhow::anyhow!("capture sink poisoned"))?;
-            if events.2 {
-                bail!("stream callbacks exceeded limit");
-            }
-            let outcome = outcome(&result, &mut state.normalizer, &self.identities)?;
-            let mut callbacks = std::mem::take(&mut events.0);
-            for event in &mut callbacks {
-                match event {
-                    StreamEvent::Assistant(text) | StreamEvent::Reasoning(text) => {
-                        *text = state.normalizer.text(text)
-                    }
-                    StreamEvent::Done => {}
-                }
-            }
-            let bytes = encode(&StreamRecord::Attempt(StreamAttempt {
-                index,
-                request,
-                events: callbacks,
-                outcome,
-            }))?;
-            state.bytes = state.bytes.saturating_add(bytes.len());
-            if state.bytes > MAX_FIXTURE_BYTES {
-                bail!("fixture exceeds byte limit");
-            }
-            Ok((state.path.clone(), bytes))
-        })();
-        let persisted = match record {
-            Ok((path, bytes)) => append(path, bytes).await,
-            Err(error) => Err(error),
-        };
+        Ok((index, request, fault))
+    }
+    fn encode_attempt(
+        &self,
+        index: usize,
+        request: LogicalRequest,
+        proxy: &CaptureSink,
+        result: &ProviderResult<StreamedResponse>,
+    ) -> Result<(PathBuf, Vec<u8>)> {
+        anyhow::ensure!(
+            self.native.snapshot().is_empty(),
+            "capture encountered unsupported native response history"
+        );
         let mut state = self
             .handle
             .lock()
-            .map_err(|_| ProviderFailure::configuration("capture lock poisoned"))?;
-        if persisted.is_err() {
-            state.failure = Some("artifact validation or write failed".into());
-            return Err(ProviderFailure::configuration(
-                "stream artifact validation or write failed",
-            ));
+            .map_err(|_| anyhow::anyhow!("capture lock poisoned"))?;
+        let mut events = proxy
+            .events
+            .lock()
+            .map_err(|_| anyhow::anyhow!("capture sink poisoned"))?;
+        if events.2 {
+            bail!("stream callbacks exceeded limit");
         }
-        state.attempts += 1;
-        state.active = false;
-        result
+        let outcome = outcome(result, &mut state.normalizer, &self.identities)?;
+        let mut callbacks = std::mem::take(&mut events.0);
+        for event in &mut callbacks {
+            match event {
+                StreamEvent::Assistant(text) | StreamEvent::Reasoning(text) => {
+                    *text = state.normalizer.text(text)
+                }
+                StreamEvent::Done => {}
+            }
+        }
+        let bytes = encode(&StreamRecord::Attempt(StreamAttempt {
+            index,
+            request,
+            events: callbacks,
+            outcome,
+        }))?;
+        state.bytes = state.bytes.saturating_add(bytes.len());
+        if state.bytes > MAX_FIXTURE_BYTES {
+            bail!("fixture exceeds byte limit");
+        }
+        Ok((state.path.clone(), bytes))
     }
 }
 

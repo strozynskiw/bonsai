@@ -71,122 +71,7 @@ pub(crate) struct HarborImportedResult {
 /// Validate and normalize one Harbor result without invoking its verifier.
 pub(crate) fn import_harbor_result(body: &str) -> Result<HarborImportedResult> {
     let envelope: HarborResultEnvelope = serde_json::from_str(body)?;
-    let benchmark = match envelope.schema_version {
-        1 => {
-            anyhow::ensure!(
-                envelope.benchmark.is_none()
-                    && envelope.agent.is_none()
-                    && envelope.manifest_digest.is_none()
-                    && envelope.artifact_digest.is_none()
-                    && envelope.comparison_manifest.is_none(),
-                "Historical TB2 envelope cannot carry TB4 fields"
-            );
-            BenchmarkKind::TerminalBench2
-        }
-        2 => {
-            let pin = envelope
-                .benchmark
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("TB4 requires benchmark pin"))?;
-            pin.validate()?;
-            anyhow::ensure!(
-                pin.kind == BenchmarkKind::TerminalBench4
-                    && envelope.harbor_commit == pin.harness_commit,
-                "TB4 benchmark/harness mismatch"
-            );
-            // This importer feeds Bonsai qualification; paired DSH evidence is
-            // deliberately handled by the separate comparison report path.
-            anyhow::ensure!(
-                envelope.agent.as_deref() == Some("bonsai"),
-                "Only Bonsai evidence may enter qualification"
-            );
-            for digest in [&envelope.manifest_digest, &envelope.artifact_digest] {
-                let value = digest.as_deref().and_then(|s| s.strip_prefix("sha256:"));
-                anyhow::ensure!(
-                    value
-                        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())),
-                    "TB4 requires manifest and artifact digests"
-                );
-            }
-            let manifest = envelope
-                .comparison_manifest
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("TB4 requires frozen manifest bytes"))?;
-            use sha2::{Digest, Sha256};
-            let bytes = serde_json::to_vec(manifest)?;
-            let actual = format!(
-                "sha256:{}",
-                Sha256::digest(&bytes)
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>()
-            );
-            anyhow::ensure!(
-                envelope.manifest_digest.as_deref() == Some(actual.as_str()),
-                "TB4 changed manifest digest"
-            );
-            anyhow::ensure!(
-                manifest["dataset"] == "terminal-bench/terminal-bench@4.0.0"
-                    && manifest["harbor_commit"] == pin.harness_commit,
-                "TB4 manifest benchmark mismatch"
-            );
-            anyhow::ensure!(
-                manifest["artifacts"]["bonsai"]["artifact_digest"].as_str()
-                    == envelope.artifact_digest.as_deref(),
-                "TB4 manifest artifact mismatch"
-            );
-            super::comparison::validate_manifest(manifest, &envelope.trial_result.task_name)?;
-            let metadata = envelope
-                .trial_result
-                .agent_result
-                .as_ref()
-                .and_then(|result| result.metadata.as_ref())
-                .ok_or_else(|| anyhow::anyhow!("TB4 execution metadata required"))?;
-            for (recorded, expected) in [
-                (
-                    "artifact_digest",
-                    &manifest["artifacts"]["bonsai"]["artifact_digest"],
-                ),
-                (
-                    "profile_digest",
-                    &manifest["profiles"]["bonsai"]["overlay_digest"],
-                ),
-                ("model", &manifest["model"]),
-                (
-                    "task_content_digest",
-                    &manifest["tasks"]
-                        .as_array()
-                        .and_then(|tasks| {
-                            tasks
-                                .iter()
-                                .find(|task| task["id"] == envelope.trial_result.task_name)
-                        })
-                        .ok_or_else(|| anyhow::anyhow!("TB4 task missing"))?["content_digest"],
-                ),
-            ] {
-                anyhow::ensure!(
-                    metadata.get(recorded) == Some(expected),
-                    "TB4 execution provenance mismatch: {recorded}"
-                );
-            }
-            BenchmarkKind::TerminalBench4
-        }
-        _ => {
-            anyhow::bail!(
-                "Harbor result envelope uses schema version {}; supported version is {}",
-                envelope.schema_version,
-                HARBOR_RESULT_SCHEMA_VERSION
-            );
-        }
-    };
-    if benchmark == BenchmarkKind::TerminalBench2 && envelope.harbor_commit != HARBOR_HARNESS_COMMIT
-    {
-        anyhow::bail!(
-            "Unsupported Harbor result commit '{}'; pinned commit is '{}'",
-            envelope.harbor_commit,
-            HARBOR_HARNESS_COMMIT
-        );
-    }
+    let benchmark = validate_envelope(&envelope)?;
     let trial = envelope.trial_result;
     if let Some(exception) = trial.exception_info {
         let state = exception_state(&exception.exception_type, &exception.exception_message);
@@ -249,6 +134,133 @@ pub(crate) fn import_harbor_result(body: &str) -> Result<HarborImportedResult> {
         verifier_passed: Some(score > 0.0),
         terminal_reason: None,
     })
+}
+fn validate_envelope(envelope: &HarborResultEnvelope) -> Result<BenchmarkKind> {
+    let benchmark = match envelope.schema_version {
+        1 => {
+            anyhow::ensure!(
+                envelope.benchmark.is_none()
+                    && envelope.agent.is_none()
+                    && envelope.manifest_digest.is_none()
+                    && envelope.artifact_digest.is_none()
+                    && envelope.comparison_manifest.is_none(),
+                "Historical TB2 envelope cannot carry TB4 fields"
+            );
+            BenchmarkKind::TerminalBench2
+        }
+        2 => {
+            validate_tb4(envelope)?;
+            BenchmarkKind::TerminalBench4
+        }
+        _ => {
+            anyhow::bail!(
+                "Harbor result envelope uses schema version {}; supported version is {}",
+                envelope.schema_version,
+                HARBOR_RESULT_SCHEMA_VERSION
+            );
+        }
+    };
+    if benchmark == BenchmarkKind::TerminalBench2 && envelope.harbor_commit != HARBOR_HARNESS_COMMIT
+    {
+        anyhow::bail!(
+            "Unsupported Harbor result commit '{}'; pinned commit is '{}'",
+            envelope.harbor_commit,
+            HARBOR_HARNESS_COMMIT
+        );
+    }
+    Ok(benchmark)
+}
+fn validate_tb4(envelope: &HarborResultEnvelope) -> Result<()> {
+    let pin = envelope
+        .benchmark
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("TB4 requires benchmark pin"))?;
+    pin.validate()?;
+    anyhow::ensure!(
+        pin.kind == BenchmarkKind::TerminalBench4 && envelope.harbor_commit == pin.harness_commit,
+        "TB4 benchmark/harness mismatch"
+    );
+    // This importer feeds Bonsai qualification; paired DSH evidence is
+    // deliberately handled by the separate comparison report path.
+    anyhow::ensure!(
+        envelope.agent.as_deref() == Some("bonsai"),
+        "Only Bonsai evidence may enter qualification"
+    );
+    for digest in [&envelope.manifest_digest, &envelope.artifact_digest] {
+        let value = digest.as_deref().and_then(|s| s.strip_prefix("sha256:"));
+        anyhow::ensure!(
+            value.is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+            "TB4 requires manifest and artifact digests"
+        );
+    }
+    let manifest = envelope
+        .comparison_manifest
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("TB4 requires frozen manifest bytes"))?;
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(manifest)?;
+    let actual = format!(
+        "sha256:{}",
+        Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    anyhow::ensure!(
+        envelope.manifest_digest.as_deref() == Some(actual.as_str()),
+        "TB4 changed manifest digest"
+    );
+    anyhow::ensure!(
+        manifest["dataset"] == "terminal-bench/terminal-bench@4.0.0"
+            && manifest["harbor_commit"] == pin.harness_commit,
+        "TB4 manifest benchmark mismatch"
+    );
+    anyhow::ensure!(
+        manifest["artifacts"]["bonsai"]["artifact_digest"].as_str()
+            == envelope.artifact_digest.as_deref(),
+        "TB4 manifest artifact mismatch"
+    );
+    super::comparison::validate_manifest(manifest, &envelope.trial_result.task_name)?;
+    validate_execution_metadata(envelope, manifest)
+}
+fn validate_execution_metadata(
+    envelope: &HarborResultEnvelope,
+    manifest: &serde_json::Value,
+) -> Result<()> {
+    let metadata = envelope
+        .trial_result
+        .agent_result
+        .as_ref()
+        .and_then(|result| result.metadata.as_ref())
+        .ok_or_else(|| anyhow::anyhow!("TB4 execution metadata required"))?;
+    for (recorded, expected) in [
+        (
+            "artifact_digest",
+            &manifest["artifacts"]["bonsai"]["artifact_digest"],
+        ),
+        (
+            "profile_digest",
+            &manifest["profiles"]["bonsai"]["overlay_digest"],
+        ),
+        ("model", &manifest["model"]),
+        (
+            "task_content_digest",
+            &manifest["tasks"]
+                .as_array()
+                .and_then(|tasks| {
+                    tasks
+                        .iter()
+                        .find(|task| task["id"] == envelope.trial_result.task_name)
+                })
+                .ok_or_else(|| anyhow::anyhow!("TB4 task missing"))?["content_digest"],
+        ),
+    ] {
+        anyhow::ensure!(
+            metadata.get(recorded) == Some(expected),
+            "TB4 execution provenance mismatch: {recorded}"
+        );
+    }
+    Ok(())
 }
 
 fn agent_terminal_state(context: &HarborAgentContext) -> Option<AdapterTerminalState> {

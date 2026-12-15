@@ -171,134 +171,7 @@ pub(crate) fn import_scorecard(input: &Path, output: &Path) -> Result<()> {
         }
         Err(_) => {
             let bundle: ImportBundle = serde_json::from_slice(&body)?;
-            let mut card = bundle.scorecard;
-            if !card.fixture {
-                let provenance = bundle
-                    .swe_provenance
-                    .as_ref()
-                    .context("Missing verified SWE provenance")?;
-                anyhow::ensure!(bundle.swe_report.is_some(), "Missing SWE report");
-                anyhow::ensure!(
-                    provenance.binary_blake3 == card.binary_digest
-                        && provenance.revision == card.profile.declared_revision,
-                    "SWE candidate mismatch"
-                );
-                let suite = card
-                    .suites
-                    .iter()
-                    .find(|s| s.pin.kind == BenchmarkKind::SweBenchVerified)
-                    .context("Missing SWE suite")?;
-                anyhow::ensure!(
-                    provenance.dataset_revision == suite.pin.dataset_version
-                        && provenance.harness_commit == suite.pin.harness_commit,
-                    "SWE dataset/harness mismatch"
-                );
-                let mut ids = HashSet::new();
-                for sidecar in &provenance.sidecars {
-                    anyhow::ensure!(
-                        ids.insert(&sidecar.task_id)
-                            && suite.expected_trials.contains(&sidecar.task_id),
-                        "Duplicate or foreign SWE sidecar"
-                    );
-                    anyhow::ensure!(
-                        sidecar.bonsai == card.profile
-                            && sidecar.benchmark.harness_commit == suite.pin.harness_commit
-                            && sidecar.benchmark.dataset_version == suite.pin.dataset_version,
-                        "SWE sidecar profile/pin mismatch"
-                    );
-                }
-                anyhow::ensure!(
-                    ids.len() == suite.expected_trials.len(),
-                    "Missing SWE sidecars"
-                );
-            }
-            if let Some(report) = bundle.swe_report {
-                let suite = card
-                    .suites
-                    .iter_mut()
-                    .find(|s| s.pin.kind == BenchmarkKind::SweBenchVerified)
-                    .context("Missing SWE suite")?;
-                anyhow::ensure!(
-                    suite.trials.is_empty(),
-                    "Cannot mix supplied and imported SWE trials"
-                );
-                suite.trials = import_swe(&report, &suite.expected_trials)?;
-            }
-            let suite = card
-                .suites
-                .iter_mut()
-                .find(|s| {
-                    matches!(
-                        s.pin.kind,
-                        BenchmarkKind::TerminalBench2 | BenchmarkKind::TerminalBench4
-                    )
-                })
-                .context("Missing Terminal-Bench suite")?;
-            anyhow::ensure!(
-                suite.trials.is_empty(),
-                "Cannot mix supplied and imported Harbor trials"
-            );
-            let mut evidence = HashSet::new();
-            for trial in bundle.harbor_trials {
-                anyhow::ensure!(
-                    evidence.insert(blake3::hash(
-                        serde_json::to_string(&trial.result)?.as_bytes()
-                    )),
-                    "Duplicate Harbor evidence"
-                );
-                let envelope: super::HarborResultEnvelope =
-                    serde_json::from_value(trial.result.clone())?;
-                anyhow::ensure!(
-                    envelope.trial_result.task_name == trial.task_id
-                        && trial.id == format!("{}-run-{}", trial.task_id, trial.repetition)
-                        && trial.repetition > 0,
-                    "Harbor task mismatch"
-                );
-                if !card.fixture {
-                    let metadata = envelope
-                        .trial_result
-                        .agent_result
-                        .as_ref()
-                        .and_then(|agent| agent.metadata.as_ref())
-                        .context("Missing Harbor provenance")?;
-                    let actual: SidecarBonsai = serde_json::from_value(
-                        metadata
-                            .get("bonsai_profile")
-                            .context("Missing Harbor execution profile")?
-                            .clone(),
-                    )?;
-                    anyhow::ensure!(actual == card.profile, "Harbor profile mismatch");
-                    anyhow::ensure!(
-                        metadata
-                            .get("bonsai_binary_digest")
-                            .and_then(serde_json::Value::as_str)
-                            == Some(card.binary_digest.as_str()),
-                        "Harbor binary mismatch"
-                    );
-                    anyhow::ensure!(
-                        metadata
-                            .get("bonsai_trial_id")
-                            .and_then(serde_json::Value::as_str)
-                            == Some(trial.id.as_str()),
-                        "Harbor trial identity mismatch"
-                    );
-                }
-                let imported = super::import_harbor_result(&serde_json::to_string(&trial.result)?)?;
-                anyhow::ensure!(
-                    imported.benchmark == suite.pin.kind,
-                    "Harbor benchmark mismatch"
-                );
-                suite.trials.push(TrialScore {
-                    id: trial.id,
-                    outcome: match imported.verifier_passed {
-                        Some(true) => TrialOutcome::Pass,
-                        Some(false) => TrialOutcome::Fail,
-                        None => TrialOutcome::Error,
-                    },
-                    reward: imported.score,
-                });
-            }
-            card
+            import_bundle(bundle)?
         }
     };
     // Import never attests human review or promotes a baseline.
@@ -309,6 +182,146 @@ pub(crate) fn import_scorecard(input: &Path, output: &Path) -> Result<()> {
     }
     reject_secrets(&serde_json::to_value(&card)?)?;
     super::write_json_atomic(output, &card)
+}
+fn import_bundle(bundle: ImportBundle) -> Result<ExternalScorecard> {
+    validate_swe_provenance(&bundle)?;
+    let mut card = bundle.scorecard;
+    if let Some(report) = bundle.swe_report {
+        let suite = card
+            .suites
+            .iter_mut()
+            .find(|s| s.pin.kind == BenchmarkKind::SweBenchVerified)
+            .context("Missing SWE suite")?;
+        anyhow::ensure!(
+            suite.trials.is_empty(),
+            "Cannot mix supplied and imported SWE trials"
+        );
+        suite.trials = import_swe(&report, &suite.expected_trials)?;
+    }
+    append_harbor_trials(&mut card, bundle.harbor_trials)?;
+    Ok(card)
+}
+fn validate_swe_provenance(bundle: &ImportBundle) -> Result<()> {
+    let card = &bundle.scorecard;
+    if !card.fixture {
+        let provenance = bundle
+            .swe_provenance
+            .as_ref()
+            .context("Missing verified SWE provenance")?;
+        anyhow::ensure!(bundle.swe_report.is_some(), "Missing SWE report");
+        anyhow::ensure!(
+            provenance.binary_blake3 == card.binary_digest
+                && provenance.revision == card.profile.declared_revision,
+            "SWE candidate mismatch"
+        );
+        let suite = card
+            .suites
+            .iter()
+            .find(|s| s.pin.kind == BenchmarkKind::SweBenchVerified)
+            .context("Missing SWE suite")?;
+        anyhow::ensure!(
+            provenance.dataset_revision == suite.pin.dataset_version
+                && provenance.harness_commit == suite.pin.harness_commit,
+            "SWE dataset/harness mismatch"
+        );
+        let mut ids = HashSet::new();
+        for sidecar in &provenance.sidecars {
+            anyhow::ensure!(
+                ids.insert(&sidecar.task_id) && suite.expected_trials.contains(&sidecar.task_id),
+                "Duplicate or foreign SWE sidecar"
+            );
+            anyhow::ensure!(
+                sidecar.bonsai == card.profile
+                    && sidecar.benchmark.harness_commit == suite.pin.harness_commit
+                    && sidecar.benchmark.dataset_version == suite.pin.dataset_version,
+                "SWE sidecar profile/pin mismatch"
+            );
+        }
+        anyhow::ensure!(
+            ids.len() == suite.expected_trials.len(),
+            "Missing SWE sidecars"
+        );
+    }
+    Ok(())
+}
+fn append_harbor_trials(
+    card: &mut ExternalScorecard,
+    trials: Vec<HarborTrialImport>,
+) -> Result<()> {
+    let suite = card
+        .suites
+        .iter_mut()
+        .find(|s| {
+            matches!(
+                s.pin.kind,
+                BenchmarkKind::TerminalBench2 | BenchmarkKind::TerminalBench4
+            )
+        })
+        .context("Missing Terminal-Bench suite")?;
+    anyhow::ensure!(
+        suite.trials.is_empty(),
+        "Cannot mix supplied and imported Harbor trials"
+    );
+    let mut evidence = HashSet::new();
+    for trial in trials {
+        anyhow::ensure!(
+            evidence.insert(blake3::hash(
+                serde_json::to_string(&trial.result)?.as_bytes()
+            )),
+            "Duplicate Harbor evidence"
+        );
+        let envelope: super::HarborResultEnvelope = serde_json::from_value(trial.result.clone())?;
+        anyhow::ensure!(
+            envelope.trial_result.task_name == trial.task_id
+                && trial.id == format!("{}-run-{}", trial.task_id, trial.repetition)
+                && trial.repetition > 0,
+            "Harbor task mismatch"
+        );
+        if !card.fixture {
+            let metadata = envelope
+                .trial_result
+                .agent_result
+                .as_ref()
+                .and_then(|agent| agent.metadata.as_ref())
+                .context("Missing Harbor provenance")?;
+            let actual: SidecarBonsai = serde_json::from_value(
+                metadata
+                    .get("bonsai_profile")
+                    .context("Missing Harbor execution profile")?
+                    .clone(),
+            )?;
+            anyhow::ensure!(actual == card.profile, "Harbor profile mismatch");
+            anyhow::ensure!(
+                metadata
+                    .get("bonsai_binary_digest")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(card.binary_digest.as_str()),
+                "Harbor binary mismatch"
+            );
+            anyhow::ensure!(
+                metadata
+                    .get("bonsai_trial_id")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(trial.id.as_str()),
+                "Harbor trial identity mismatch"
+            );
+        }
+        let imported = super::import_harbor_result(&serde_json::to_string(&trial.result)?)?;
+        anyhow::ensure!(
+            imported.benchmark == suite.pin.kind,
+            "Harbor benchmark mismatch"
+        );
+        suite.trials.push(TrialScore {
+            id: trial.id,
+            outcome: match imported.verifier_passed {
+                Some(true) => TrialOutcome::Pass,
+                Some(false) => TrialOutcome::Fail,
+                None => TrialOutcome::Error,
+            },
+            reward: imported.score,
+        });
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]

@@ -118,24 +118,28 @@ pub(crate) enum GraderSpec {
         forbidden: Vec<String>,
     },
     /// Require successful calls and forbid calls that reached their effect.
-    ToolEffects {
-        #[serde(default)]
-        required: Vec<EvalToolEffect>,
-        /// Successful effects reported by a delegated agent.
-        #[serde(default)]
-        required_delegated: Vec<EvalToolEffect>,
-        #[serde(default)]
-        forbidden: Vec<EvalToolEffect>,
-        /// Effect classes that must be attempted, regardless of whether the
-        /// underlying operation succeeds (for example, an expected-failing
-        /// verification command).
-        #[serde(default)]
-        required_attempts: Vec<EvalToolEffect>,
-        /// Effect classes that must not even be attempted. This is stricter
-        /// than `forbidden`, which covers effects known to have been reached.
-        #[serde(default)]
-        forbidden_attempts: Vec<EvalToolEffect>,
-    },
+    ToolEffects(EffectRequirements),
+}
+/// Required and forbidden observations for a tool-effects grader.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EffectRequirements {
+    #[serde(default)]
+    required: Vec<EvalToolEffect>,
+    /// Successful effects reported by a delegated agent.
+    #[serde(default)]
+    required_delegated: Vec<EvalToolEffect>,
+    #[serde(default)]
+    forbidden: Vec<EvalToolEffect>,
+    /// Effect classes that must be attempted, regardless of whether the
+    /// underlying operation succeeds (for example, an expected-failing
+    /// verification command).
+    #[serde(default)]
+    required_attempts: Vec<EvalToolEffect>,
+    /// Effect classes that must not even be attempted. This is stricter
+    /// than `forbidden`, which covers effects known to have been reached.
+    #[serde(default)]
+    forbidden_attempts: Vec<EvalToolEffect>,
 }
 
 impl GraderSpec {
@@ -181,86 +185,60 @@ impl GraderSpec {
                     anyhow::bail!("Task '{task_id}' assertion grader has no checks");
                 }
                 for (field, patterns) in [("matches", matches), ("not_matches", not_matches)] {
-                    for (index, pattern) in patterns.iter().enumerate() {
-                        if pattern.trim().is_empty() {
-                            anyhow::bail!("Task '{task_id}' assertion {field}[{index}] is empty");
-                        }
-                        Regex::new(pattern).with_context(|| {
-                            format!("Task '{task_id}' assertion {field}[{index}] is invalid")
-                        })?;
-                    }
+                    Self::validate_patterns(task_id, "assertion", field, patterns)?;
                 }
             }
             Self::VisibleBeforeEffect { matches, .. } => {
                 if matches.is_empty() {
                     anyhow::bail!("Task '{task_id}' visible-before-effect grader has no patterns");
                 }
-                for (index, pattern) in matches.iter().enumerate() {
-                    if pattern.trim().is_empty() {
-                        anyhow::bail!(
-                            "Task '{task_id}' visible-before-effect matches[{index}] is empty"
-                        );
-                    }
-                    Regex::new(pattern).with_context(|| {
-                        format!(
-                            "Task '{task_id}' visible-before-effect matches[{index}] is invalid"
-                        )
-                    })?;
-                }
+                Self::validate_patterns(task_id, "visible-before-effect", "matches", matches)?;
             }
             Self::ChangedFiles {
                 exact,
                 required,
                 forbidden,
             } => {
-                if exact.is_none() && required.is_empty() && forbidden.is_empty() {
-                    anyhow::bail!("Task '{task_id}' changed-files grader has no checks");
-                }
-                for path in exact.iter().flatten().chain(required).chain(forbidden) {
-                    SafeRelativePath::parse(path, "changed-files path").with_context(|| {
-                        format!("Invalid changed-files path in task '{task_id}'")
-                    })?;
-                }
-                let required = required.iter().collect::<HashSet<_>>();
-                if let Some(path) = forbidden.iter().find(|path| required.contains(path)) {
-                    anyhow::bail!(
-                        "Task '{task_id}' changed-files path is both required and forbidden: {path}"
-                    );
-                }
+                Self::validate_paths(task_id, exact.as_deref(), required, forbidden)?;
             }
-            Self::ToolEffects {
-                required,
-                required_delegated,
-                forbidden,
-                required_attempts,
-                forbidden_attempts,
-            } => {
-                if required.is_empty()
-                    && required_delegated.is_empty()
-                    && forbidden.is_empty()
-                    && required_attempts.is_empty()
-                    && forbidden_attempts.is_empty()
-                {
-                    anyhow::bail!("Task '{task_id}' tool-effects grader has no checks");
-                }
-                let required = required.iter().collect::<HashSet<_>>();
-                if let Some(effect) = forbidden
-                    .iter()
-                    .find(|effect| required.contains(effect) || required_delegated.contains(effect))
-                {
-                    anyhow::bail!(
-                        "Task '{task_id}' tool effect is both required and forbidden: {effect:?}"
-                    );
-                }
-                let required_attempts = required_attempts.iter().collect::<HashSet<_>>();
-                if let Some(effect) = forbidden_attempts.iter().find(|effect| {
-                    required_attempts.contains(effect) || required_delegated.contains(effect)
-                }) {
-                    anyhow::bail!(
-                        "Task '{task_id}' tool effect attempt is both required and forbidden: {effect:?}"
-                    );
-                }
+            Self::ToolEffects(requirements) => requirements.validate(task_id)?,
+        }
+        Ok(())
+    }
+    fn validate_paths(
+        task_id: &str,
+        exact: Option<&[String]>,
+        required: &[String],
+        forbidden: &[String],
+    ) -> Result<()> {
+        if exact.is_none() && required.is_empty() && forbidden.is_empty() {
+            anyhow::bail!("Task '{task_id}' changed-files grader has no checks");
+        }
+        for path in exact.into_iter().flatten().chain(required).chain(forbidden) {
+            SafeRelativePath::parse(path, "changed-files path")
+                .with_context(|| format!("Invalid changed-files path in task '{task_id}'"))?;
+        }
+        let required = required.iter().collect::<HashSet<_>>();
+        if let Some(path) = forbidden.iter().find(|path| required.contains(path)) {
+            anyhow::bail!(
+                "Task '{task_id}' changed-files path is both required and forbidden: {path}"
+            );
+        }
+        Ok(())
+    }
+    fn validate_patterns(
+        task_id: &str,
+        grader: &str,
+        field: &str,
+        patterns: &[String],
+    ) -> Result<()> {
+        for (index, pattern) in patterns.iter().enumerate() {
+            if pattern.trim().is_empty() {
+                anyhow::bail!("Task '{task_id}' {grader} {field}[{index}] is empty");
             }
+            Regex::new(pattern).with_context(|| {
+                format!("Task '{task_id}' {grader} {field}[{index}] is invalid")
+            })?;
         }
         Ok(())
     }
@@ -274,14 +252,31 @@ impl GraderSpec {
         effects: &EvalTaskEffects,
     ) -> GraderResult {
         let started = Instant::now();
-        let (grader_type, passed, details) = match self {
+        let (grader_type, result) = self
+            .outcome(worktree, suite_base_dir, assistant_output, effects)
+            .await;
+        GraderResult {
+            grader_type: grader_type.to_string(),
+            passed: result.passed,
+            details: result.details,
+            duration_ms: millis_u64(started.elapsed()),
+        }
+    }
+    async fn outcome(
+        &self,
+        worktree: &Path,
+        suite_base_dir: &Path,
+        assistant_output: &str,
+        effects: &EvalTaskEffects,
+    ) -> (&'static str, GradeOutcome) {
+        match self {
             Self::TestPass {
                 command,
                 timeout_secs,
             } => {
                 let timeout_secs = timeout_secs.unwrap_or(DEFAULT_GRADER_TIMEOUT_SECS).max(1);
                 let result = run_grader_command(worktree, command, timeout_secs).await;
-                ("test-pass", result.passed, result.details)
+                ("test-pass", result)
             }
             Self::FileState {
                 path,
@@ -299,27 +294,27 @@ impl GraderSpec {
                     not_contains,
                     exact_file.as_deref(),
                 );
-                ("file-state", result.passed, result.details)
+                ("file-state", result)
             }
             Self::Assertion {
                 contains,
                 not_contains,
                 matches,
                 not_matches,
-            } => {
-                let result = grade_assertion(
+            } => (
+                "assertion",
+                grade_assertion(
                     assistant_output,
                     contains,
                     not_contains,
                     matches,
                     not_matches,
-                );
-                ("assertion", result.passed, result.details)
-            }
-            Self::VisibleBeforeEffect { effect, matches } => {
-                let result = grade_visible_before_effect(&effects.visible_events, *effect, matches);
-                ("visible-before-effect", result.passed, result.details)
-            }
+                ),
+            ),
+            Self::VisibleBeforeEffect { effect, matches } => (
+                "visible-before-effect",
+                grade_visible_before_effect(&effects.visible_events, *effect, matches),
+            ),
             Self::ChangedFiles {
                 exact,
                 required,
@@ -331,43 +326,76 @@ impl GraderSpec {
                     required,
                     forbidden,
                 );
-                ("changed-files", result.passed, result.details)
+                ("changed-files", result)
             }
-            Self::ToolEffects {
-                required,
-                required_delegated,
-                forbidden,
-                required_attempts,
-                forbidden_attempts,
-            } => {
-                let mut result = grade_tool_effects(
-                    &effects.tool_effects,
-                    &effects.reached_tool_effects,
-                    &effects.attempted_tool_effects,
-                    required,
-                    forbidden,
-                    required_attempts,
-                    forbidden_attempts,
-                );
-                if result.passed
-                    && let Some(effect) = required_delegated
-                        .iter()
-                        .find(|effect| !effects.delegated_tool_effects.contains(effect))
-                {
-                    result = GradeOutcome::fail(format!(
-                        "required delegated tool effect was not observed: {effect:?}; observed {:?}",
-                        effects.delegated_tool_effects
-                    ));
-                }
-                ("tool-effects", result.passed, result.details)
-            }
-        };
-        GraderResult {
-            grader_type: grader_type.to_string(),
-            passed,
-            details,
-            duration_ms: millis_u64(started.elapsed()),
+            Self::ToolEffects(requirements) => ("tool-effects", requirements.grade(effects)),
         }
+    }
+}
+impl EffectRequirements {
+    fn validate(&self, task_id: &str) -> Result<()> {
+        let Self {
+            required,
+            required_delegated,
+            forbidden,
+            required_attempts,
+            forbidden_attempts,
+        } = self;
+        if required.is_empty()
+            && required_delegated.is_empty()
+            && forbidden.is_empty()
+            && required_attempts.is_empty()
+            && forbidden_attempts.is_empty()
+        {
+            anyhow::bail!("Task '{task_id}' tool-effects grader has no checks");
+        }
+        let required = required.iter().collect::<HashSet<_>>();
+        if let Some(effect) = forbidden
+            .iter()
+            .find(|effect| required.contains(effect) || required_delegated.contains(effect))
+        {
+            anyhow::bail!(
+                "Task '{task_id}' tool effect is both required and forbidden: {effect:?}"
+            );
+        }
+        let required_attempts = required_attempts.iter().collect::<HashSet<_>>();
+        if let Some(effect) = forbidden_attempts.iter().find(|effect| {
+            required_attempts.contains(effect) || required_delegated.contains(effect)
+        }) {
+            anyhow::bail!(
+                "Task '{task_id}' tool effect attempt is both required and forbidden: {effect:?}"
+            );
+        }
+        Ok(())
+    }
+    fn grade(&self, effects: &EvalTaskEffects) -> GradeOutcome {
+        let Self {
+            required,
+            required_delegated,
+            forbidden,
+            required_attempts,
+            forbidden_attempts,
+        } = self;
+        let mut result = grade_tool_effects(
+            &effects.tool_effects,
+            &effects.reached_tool_effects,
+            &effects.attempted_tool_effects,
+            required,
+            forbidden,
+            required_attempts,
+            forbidden_attempts,
+        );
+        if result.passed
+            && let Some(effect) = required_delegated
+                .iter()
+                .find(|effect| !effects.delegated_tool_effects.contains(effect))
+        {
+            result = GradeOutcome::fail(format!(
+                "required delegated tool effect was not observed: {effect:?}; observed {:?}",
+                effects.delegated_tool_effects
+            ));
+        }
+        result
     }
 }
 
@@ -834,13 +862,10 @@ mod tests {
 
     #[tokio::test]
     async fn delegated_requirement_does_not_accept_parent_inspection() {
-        let grader = GraderSpec::ToolEffects {
-            required: vec![],
-            required_delegated: vec![EvalToolEffect::Inspection],
-            forbidden: vec![],
-            required_attempts: vec![],
-            forbidden_attempts: vec![],
-        };
+        let grader: GraderSpec = serde_json::from_value(
+            serde_json::json!({"type":"tool-effects","required_delegated":["inspection"]}),
+        )
+        .unwrap();
         let mut effects = EvalTaskEffects {
             tool_effects: vec![EvalToolEffect::Inspection],
             ..Default::default()
