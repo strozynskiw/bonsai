@@ -294,7 +294,7 @@ export function createConsole({
    * @param {number} id
    * @param {{live?: boolean}} [options] live: load it now (new agents, reattach)
    */
-  async function select(id, { live = false } = {}) {
+  async function select(id, { live = false, starting = false } = {}) {
     switchDraft(id);
     state.settings = false;
     state.library = false;
@@ -307,8 +307,8 @@ export function createConsole({
     state.updates.reset();
     state.resetTranscript = false;
     state.sessionAutonomy = null;
-    refreshAutonomy();
-    state.readOnly = false;
+    if (!starting) refreshAutonomy();
+    state.readOnly = starting;
     state.waitCode = null;
     state.dormant = false;
     state.reviewing = false;
@@ -319,6 +319,7 @@ export function createConsole({
     state.queuePreviewKey = '';
     dom.transcript.replaceChildren();
     schedule();
+    if (starting) return;
     const summary = state.sessions.find((x) => x.id === id);
     const queued = state.queue.some(entry => entry.id === id);
     const needsRuntime = !queued && (live || !summary || summary.loaded || summary.working || summary.pending_interactions > 0);
@@ -448,7 +449,7 @@ export function createConsole({
             }
           } else if (message.event === 'event') {
             applyEvent(state.session, data);
-            if (data.kind === 'lifecycle' || data.kind === 'completion') refreshSessions().catch(() => {});
+            if (data.kind === 'lifecycle') refreshSessions().catch(() => {});
           } else if (message.event === 'reset') {
             // The cursor cannot continue: reconnect without it for a fresh snapshot.
             lastEventId = null;

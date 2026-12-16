@@ -256,7 +256,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   // ----------------------------------------------------------------- actions
 
-  async function refreshSessions() {
+  async function refreshSessions(first) {
     const generation = ++state.sessionsGeneration;
     const retainResponses = state.responses.beforeRefresh();
     const retainAlerts = notifier.beforeRefresh();
@@ -265,7 +265,7 @@ export function createWorkspace({ state, dom, $ }) {
     let after = 0;
     try {
       for (;;) {
-        const page = await state.api.listSessions(after);
+        const page = !after && first || await state.api.listSessions(after);
         if (page.agents?.limit) state.agentLimit = page.agents.limit;
         all.push(...page.sessions);
         queue.push(...(page.queue ?? []));
@@ -489,7 +489,7 @@ export function createWorkspace({ state, dom, $ }) {
     }
   }
 
-  function goHome() {
+  function goHome(refresh = true) {
     fresh = false;
     setConn('');
     state.inboxStep = null;
@@ -509,7 +509,7 @@ export function createWorkspace({ state, dom, $ }) {
     state.pendingKey = null;
     dom.goalEditor.hidden = true;
     state.inbox.checkList();
-    if (state.api) refreshSessions().catch(() => {});
+    if (refresh && state.api) refreshSessions().catch(() => {});
     schedule();
   }
 
@@ -554,7 +554,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   function newAgent() {
     panels.close({ restoreFocus: false });
-    goHome();
+    goHome(false);
     fresh = true;
     requestAnimationFrame(() => mission.focus());
   }

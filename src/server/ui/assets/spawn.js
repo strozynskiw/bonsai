@@ -12,11 +12,14 @@ export function createSpawn({ state, confirmInPage, refreshSessions, select, ope
     const pending = pendingSpawn;
     if (!pending.id) pending.id = (await state.api.createSession(selection, autonomy)).session_id;
     const id = pending.id;
-    await state.api.queueStart(id, {text, goal, mode: mode === 'plan' ? 'planning' : 'coding', isolation, max_autonomy: autonomy});
+    const entry = await state.api.queueStart(id, {text, goal, mode: mode === 'plan' ? 'planning' : 'coding', isolation, max_autonomy: autonomy});
     pendingSpawn = null;
     rememberBrief(id, text);
-    await refreshSessions();
-    if (!waiting) await select(id);
+    if (!waiting || !state.session) {
+      state.queue = [...state.queue.filter(q => q.id !== id), entry];
+      await select(id, { starting: true });
+    }
+    await refreshSessions().catch(() => {});
     if (!waiting && mode === 'plan' && state.session?.id === id) openPlan();
   }
 

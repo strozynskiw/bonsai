@@ -91,10 +91,10 @@ const HOME_POLL_MS = 4000;
 
 async function connect(token, launch = false) {
   const api = new Api(token);
-  await api.listSessions();
+  const page = await api.listSessions();
   state.api = api;
   refreshSettings(); // Read the workspace name without delaying the first session.
-  await Promise.all([refreshSessions(), refreshAutonomy(), refreshModels()]);
+  await Promise.all([refreshSessions(page), refreshAutonomy(), refreshModels()]);
   if (location.pathname === '/' && !(/** @type {any} */ (window).__BONSAI_DESKTOP__)) {
     const recent = state.sessions[0];
     if (!recent || launch) history.replaceState(null, '', recent ? '/s/' + recent.id : '/new');

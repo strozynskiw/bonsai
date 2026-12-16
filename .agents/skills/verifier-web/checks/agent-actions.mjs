@@ -39,13 +39,14 @@ function fixture() {
   state.api.queueStart = async (id, options) => {
     starts.push([id, options]);
     if (starts.length === 1) throw new Error('offline');
+    return {id};
   };
   const plan = () => spawn('draft', false, null, 'worktree', 'plan', 'balanced');
   await assert.rejects(plan(), /offline/);
   await plan();
   const request = [2, { text: 'draft', goal: false, mode: 'planning', isolation: 'worktree', max_autonomy: 'balanced' }];
   assert.deepEqual(starts, [request, request]);
-  assert.deepEqual(calls, [['refresh'], ['select', 2, undefined], ['plan']]);
+  assert.deepEqual(calls, [['select', 2, {starting:true}], ['refresh'], ['plan']]);
 
   // A new agent behind a busy agent must leave the current session alone.
   state.sessions = [{ id: 2, working: true }];
