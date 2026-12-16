@@ -12,7 +12,7 @@ assert.equal(initial.active, null);
 const reading = { ...initial, active: 'context' };
 assert.equal(panelState(reading, consoleView, phone).active, 'context', 'live renders keep the drawer and its draft in place');
 assert.equal(panelState(reading, { ...consoleView, sessionId: 8 }, phone).active, null, 'a context drawer cannot carry over to another session');
-assert.equal(panelState(reading, consoleView, desktop).active, null, 'resizing restores the inline panel');
+assert.equal(panelState(reading, consoleView, desktop).active, 'context', 'the same context drawer survives resizing');
 for (const surface of ['review', 'plan', 'settings', 'plans']) {
   const next = panelState(reading, { ...consoleView, surface }, phone);
   assert.equal(next.context, false, `${surface} has no console context drawer`);
@@ -21,7 +21,7 @@ for (const surface of ['review', 'plan', 'settings', 'plans']) {
 }
 for (const surface of ['connect', 'home']) {
   const next = panelState({ ...initial, active: 'sessions' }, { surface, sessionId: null }, phone);
-  assert.equal(next.sessions, false);
+  assert.equal(next.sessions, surface === 'home');
   assert.equal(next.context, false);
   assert.equal(next.active, null, 'the connection and board have no hidden modal navigation');
 }

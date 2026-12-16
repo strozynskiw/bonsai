@@ -141,6 +141,10 @@ export class Api {
     return this.#planMutation(`create:${JSON.stringify([selection, autonomy])}`, '/sessions', { ...(selection ?? {}), ...(autonomy == null ? {} : { autonomy }) });
   }
 
+  deleteHistory(sessions, project) {
+    return this.#call('DELETE', '/sessions', { request_id: requestId(), sessions, project });
+  }
+
   queueStart(id, spec) {
     return this.#planMutation(`queue:${id}:${JSON.stringify(spec)}`, `/sessions/${id}/queue`, spec);
   }

@@ -1,8 +1,8 @@
 // The desktop shell supplies navigation metadata only. Every session opens
 // in its own webview, so no peer can send messages or answer an approval here.
-window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true) => {
+window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent, manageHistory, renamed = () => {}, palette) => {
   const native = window.__BONSAI_DESKTOP__;
-  native.home = home;
+  Object.assign(native, {home, newAgent, manageHistory});
   const request = event => window.__TAURI_INTERNALS__.invoke('projects', { event });
   const shell = document.querySelector('.shell');
   const panel = document.querySelector('#session-panel');
@@ -24,24 +24,32 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true) => {
   let current, revision, published, selected, listing = false, first = true, scope = 'all';
   let projects = [];
   const expanded = new Map(), scopedExpanded = new Map(), older = new Set();
-  const picker = node('select', '');
-  const label = node('label', 'mode');
+  // Older CLI builds don't expose the workspace palette.
+  const picker = palette
+    ? button('button', '', () => palette.open(commands(), 'Switch project'))
+    : node('select', '');
+  const label = node('div', 'mode');
+  if (palette) {
+    picker.setAttribute('aria-haspopup', 'dialog');
+    Object.assign(picker.style, {display:'block', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap'});
+  }
   picker.setAttribute('aria-label', 'Switch project');
   picker.style.maxWidth = 'min(19vw, 200px)';
   label.append(picker);
   document.querySelector('.brand').after(label);
   shell.classList.add('desktop');
   panel.setAttribute('aria-label', 'Projects and agents');
-  panel.querySelector('.all-sessions').textContent = '← Mission Control';
-  filter.placeholder = 'Search projects and agents';
+  filter.placeholder = 'Search…';
+  filter.setAttribute('aria-label', 'Search projects and chats');
   const tree = node('div', '');
   const status = node('div', 'meta');
   status.setAttribute('role', 'status');
-  const add = button('button', '＋ Add folder…', () => act({type: 'pick'}));
-  panel.querySelector('.sidebar-head').after(add, status);
-  const currentLabel = node('p', 'current-project-label', 'Current project');
-  localGroup.before(currentLabel);
-  panel.append(tree);
+  const add = button('icon-button', '+', () => act({type: 'pick'}));
+  add.title = 'Add folder';
+  add.setAttribute('aria-label', add.title);
+  panel.querySelector('.project-heading').append(add);
+  panel.querySelector('.sidebar-head').after(status);
+  localGroup.parentElement.append(tree);
 
   async function act(event) {
     status.textContent = '';
@@ -64,7 +72,26 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true) => {
     else switchTo({label: choice}, shell.classList.contains('home') ? 'board' : 'resume');
   });
 
+  function commands() {
+    const items = projects.filter(p => !p.current && !p.loading).map(p => ({
+      id: 'project-' + p.label, group: 'Project', label: p.name,
+      detail: p.saved ? 'Saved' : 'Open', keywords: 'switch folder ' + (p.saved ? 'saved' : 'open'),
+      run: () => switchTo(p, shell.classList.contains('home') ? 'board' : 'resume'),
+    }));
+    items.push({id:'pick', group:'Project', label:'Add folder…', run:() => act({type:'pick'})});
+    if (projects.some(p => !p.current && !p.loading && !p.saved)) {
+      items.push({id:'close', group:'Project', label:'Close this project…', detail:current.name, run:() => act({type:'close'})});
+    }
+    return items;
+  }
+
   function updatePicker() {
+    picker.title = 'Switch project · ' + current.name;
+    if (palette) {
+      picker.textContent = current.name + '  ▾';
+      picker.setAttribute('aria-label', picker.title);
+      return;
+    }
     const open = node('optgroup', ''), saved = node('optgroup', '');
     open.label = 'Open projects';
     saved.label = 'Saved projects';
@@ -78,7 +105,6 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true) => {
       picker.add(new Option('Close this project…', 'close'));
     }
     picker.value = current.label;
-    picker.title = 'Switch project · ' + current.name;
   }
 
   function row(p, agent) {
@@ -88,7 +114,6 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true) => {
     const state = p.saved || p.loading ? '' : agent.pending_interactions ? 'Needs you' : agent.working ? 'Running' : agent.queued ? 'Queued' : '';
     entry.dataset.key = p.label + ':' + agent.id;
     entry.title = title + ' · ' + p.name + ' · #' + agent.id + (p.saved ? ' · Saved history' : '');
-    entry.setAttribute('aria-label', [title, state].filter(Boolean).join(' · '));
     if (state) entry.append(node('span', agent.working && !agent.pending_interactions ? 'dot running' : 'dot attention'));
     entry.append(node('span', 'title', title));
     if (state) entry.append(node('span', 'meta-field' + (agent.pending_interactions ? ' attention' : ''), state));
@@ -101,7 +126,6 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true) => {
     // when the entire search is empty, including saved projects.
     localGroup.hidden = (!!filter.value.trim() || scope !== 'all') && !!tree.children.length &&
       !!localGroup.querySelector('.empty-list');
-    currentLabel.hidden = localGroup.hidden;
   }
 
   function draw() {
@@ -118,19 +142,28 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true) => {
       if (scope !== 'all' && !agents.length) continue;
       const group = node('div', 'project');
       const list = node('ul', 'session-list');
+      const pending = !p.saved && !p.loading && agents.filter(a => a.pending_interactions).length;
+      const badge = node('span', 'meta inbox-count', pending + ' waiting');
       const header = button('project-name', '', () => {
-        (scope === 'all' ? expanded : scopedExpanded).set(p.label, list.hidden);
+        if (!query) (scope === 'all' ? expanded : scopedExpanded).set(p.label, list.hidden);
         list.hidden = !list.hidden;
-        header.setAttribute('aria-expanded', String(!list.hidden));
+        syncFold();
       });
-      header.title = p.name;
+      function syncFold() {
+        header.setAttribute('aria-expanded', String(!list.hidden));
+        badge.hidden = !list.hidden;
+      }
+      header.title = p.name + ' · ' + (p.loading ? 'Opening…' : p.saved ? 'Saved' : 'Open') + ' · ' + agents.length;
+      header.setAttribute('aria-description', header.title);
       header.dataset.key = p.label;
-      header.append(node('span', '', p.name), node('span', 'meta', String(agents.length)),
-        node('span', 'project-state', p.loading ? 'Opening…' : p.saved ? 'Saved' : 'Open'));
+      header.append(node('span', '', p.name));
+      if (p.loading) header.append(node('span', 'meta', 'Opening…'));
+      else if (query || scope !== 'all') header.append(node('span', 'meta', String(agents.length)));
       list.hidden = !query && !(scope === 'all'
-        ? expanded.get(p.label) ?? (!p.saved || groups.length < 2)
+        ? expanded.get(p.label) ?? !p.saved
         : scopedExpanded.get(p.label) ?? true);
-      header.setAttribute('aria-expanded', String(!list.hidden));
+      if (pending && !query && scope === 'all') header.append(badge);
+      syncFold();
       if (!agents.length) {
         const item = node('li', '');
         const open = button('show-older', p.loading ? 'Opening…' : 'Open project', () => switchTo(p, 'resume'));
@@ -141,7 +174,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true) => {
       const showAll = query || older.has(p.label);
       let hidden = 0;
       for (const [index, agent] of agents.entries()) {
-        if (!query && index >= 10 && !agent.working && !agent.queued && !agent.pending_interactions) {
+        if (!query && index >= 3 && !agent.working && !agent.queued && !agent.pending_interactions) {
           hidden++;
           if (!showAll) continue;
         }
@@ -158,7 +191,17 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true) => {
         item.append(more);
         list.append(item);
       }
-      group.append(header, list);
+      const actions = node('div', 'project-row');
+      actions.append(header);
+      for (const [action, icon, title] of [['history', '⋯', 'Manage history'], ['new', '+', 'New agent']]) {
+        const control = button('icon-button', icon, () => switchTo(p, action));
+        control.dataset.key = p.label + ':' + action;
+        control.disabled = p.loading || (action === 'history' && !p.agents?.length);
+        control.title = title + ' · ' + p.name;
+        control.setAttribute('aria-label', control.title);
+        actions.append(control);
+      }
+      group.append(actions, list);
       groups.push(group);
     }
     tree.replaceChildren(...groups);
@@ -183,7 +226,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true) => {
       const changed = names(next) !== names(projects);
       current = next.find(p => p.current);
       projects = next;
-      if (changed) updatePicker();
+      if (changed) { updatePicker(); renamed(); }
       draw();
       revision = version;
       status.textContent = '';
@@ -203,6 +246,20 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true) => {
     else match.focus();
   });
   tree.addEventListener('keydown', e => {
+    if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const header = e.target.closest('.project')?.querySelector('.project-name');
+      if (!header) return;
+      e.preventDefault();
+      if (e.target !== header) {
+        if (e.key === 'ArrowLeft') header.focus();
+      } else if ((e.key === 'ArrowRight') !== (header.getAttribute('aria-expanded') === 'true')) {
+        header.click();
+      } else if (e.key === 'ArrowRight') {
+        header.closest('.project').querySelector('.session')?.focus();
+      }
+      return;
+    }
     if (!['ArrowDown', 'ArrowUp', 'Escape'].includes(e.key)) return;
     const buttons = [...tree.querySelectorAll('button')].filter(b => !b.disabled && !b.closest('[hidden]'));
     const index = buttons.indexOf(e.target);
@@ -217,6 +274,11 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true) => {
   refresh();
 
   return {
+    commands,
+    get name() { return current?.name; },
+    cleared() {
+      if (projects.some(p => !p.current && !p.loading && !p.saved)) act({type:'cleared'});
+    },
     scope(value) {
       const next = ['needs', 'running'].includes(value) ? value : 'all';
       if (scope !== next) scopedExpanded.clear();
@@ -233,6 +295,9 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true) => {
         // connect() reads this route after fetching the session list. Never
         // override a deep link or send a missing chat to the wrong server.
         first = false;
+        if (location.pathname === '/' && native.resume !== 0 && !sessions.length) {
+          history.replaceState(null, '', '/new');
+        }
         if (location.pathname === '/' && native.resume !== 0 && sessions.length) {
           const recent = sessions.reduce((a, b) => a.updated_at_ms > b.updated_at_ms ? a : b);
           const target = sessions.find(s => s.id === native.resume) ?? recent;

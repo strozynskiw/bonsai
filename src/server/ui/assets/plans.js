@@ -27,10 +27,10 @@ export function appendPlans(current, incoming) {
 
 export function libraryError(code, action = 'read') {
   if (code === 'scope_denied') return `Saved plans need workspace-wide ${action === 'open' ? 'control' : 'read'} access.`;
-  if (code === 'not_found') return 'This saved plan is no longer available. Refresh the library.';
-  if (code === 'request_conflict') return 'That open request already has a different result. Refresh before trying again.';
-  if (code === 'interrupted_acceptance') return 'The previous open was interrupted after acceptance. Check Mission control for the created session before opening another copy.';
-  return action === 'open' ? 'Could not open this plan. Check the connection and try again.' : 'Could not read saved plans. Check the connection and try Refresh.';
+  if (code === 'not_found') return 'Plan unavailable. Refresh the library.';
+  if (code === 'request_conflict') return 'Plan changed. Refresh before retrying.';
+  if (code === 'interrupted_acceptance') return 'Check Mission control before retrying.';
+  return action === 'open' ? 'Could not open this plan.' : 'Could not load plans. Try Refresh.';
 }
 
 export class PlanLibraryView {
@@ -49,7 +49,7 @@ export class PlanLibraryView {
     title.tabIndex = -1;
     this.title = title;
     this.refresh = button('Refresh', () => this.open(this.selectedId));
-    header.append(button('← Mission control', actions.home, 'link-button'), title, this.refresh);
+    header.append(button('← Back', actions.home, 'link-button'), title, this.refresh);
     const rail = el('nav', 'library-list');
     rail.setAttribute('aria-label', 'Saved plans');
     this.filter = /** @type {HTMLInputElement} */ (el('input'));
@@ -222,7 +222,7 @@ export class PlanLibraryView {
       }
       body.append(el('h3', '', 'Findings'), list);
     }
-    this.preview.replaceChildren(this.backToList, head, el('p', 'meta', 'This saved snapshot stays separate from live edits. Opening it starts a new planning conversation; Start coding begins execution.'), body);
+    this.preview.replaceChildren(this.backToList, head, el('p', 'meta', 'Choose Start coding to run the plan.'), body);
     this.preview.scrollTop = 0;
     title.focus();
   }

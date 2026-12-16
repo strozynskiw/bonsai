@@ -46,9 +46,9 @@ export function trustLabel(trust) {
 }
 
 export function settingsError(code) {
-  if (code === 'scope_denied') return 'Workspace details need a workspace-wide read token. Your session access is unchanged.';
-  if (code === 'unauthorized') return 'Your connection expired. Reload and connect again to read workspace details.';
-  return 'Could not load workspace details. Check the connection and try Refresh.';
+  if (code === 'scope_denied') return 'Use a workspace-wide read token.';
+  if (code === 'unauthorized') return 'Connection expired. Reload.';
+  return 'Could not load workspace details. Try Refresh.';
 }
 
 /** The page shows only policies the connected server actually reports. */
@@ -113,22 +113,22 @@ export class SettingsView {
     title.tabIndex = -1;
     this.refresh = button('Refresh', hooks.refresh);
     head.append(title, this.refresh);
-    const back = button('← Mission control', hooks.home, 'link-button settings-back');
+    const back = button('← Back', hooks.home, 'link-button settings-back');
     this.status = el('p', 'meta settings-status');
     this.status.setAttribute('role', 'status');
     this.error = el('p', 'error');
     this.error.setAttribute('role', 'alert');
     const workspace = section('Workspace', 'Connected project and trust');
     const providers = section('Providers', 'Connect models for this and other projects');
-    providers.body.append(button('Manage providers…', hooks.authorize), el('p', 'meta', 'Add an API key, import a Codex login, or configure a compatible endpoint.'));
+    providers.body.append(button('Manage providers…', hooks.authorize), el('p', 'meta', 'Use an API key, Codex login or custom endpoint.'));
     const limits = section('Limits', 'Set by the server operator');
-    const notifications = section('Notifications', desktop ? 'Background sessions in this workspace' : 'Only while this tab is in the background');
+    const notifications = section('Notifications', desktop ? 'Background sessions in this workspace' : 'While this tab is hidden');
     const shortcuts = section('Keyboard shortcuts', 'Navigation keys work outside text fields');
     const mac = /Mac|iPhone|iPad/.test(navigator.platform);
     const mod = mac ? '⌘' : 'Ctrl+';
     const keys = [
       ['Command palette', mod + 'K'], ['Browse palette results', 'Page Up / Page Down'],
-      ['Chat commands', '/ at message start'], ['Mention a file', '@ then filename'], ['Send message', mod + 'Enter'],
+      ['Chat commands', '/ at message start'], ['Mention a file', '@ then filename'], ['Send message', 'Enter'], ['New line', 'Shift+Enter'],
       ['Stop run', mod + '.'], ['Focus mode in chat', mod + '\\'], ['Mission control', 'G then M'],
       ['Find sessions or agents', 'G then S'], ['Browse session results', '↑ / ↓ then Enter'],
       ['Previous / next session', 'K / J'], ['Previous / next request', '[ / ]'],
@@ -139,11 +139,11 @@ export class SettingsView {
     }
     shortcuts.body.append(rows(keys));
     const appearance = section('Appearance', 'Saved in this browser');
-    const about = section('About', 'Connected Bonsai server');
+    const about = section('About', 'Bonsai server');
     this.workspace = workspace.body;
     this.limits = limits.body;
     this.about = about.body;
-    const master = checkbox('Desktop alerts', desktop ? 'Open the session by clicking its alert' : 'Allow this browser to notify you');
+    const master = checkbox('Desktop alerts', desktop ? 'Click an alert to open its chat' : 'Allow this browser to notify you');
     this.master = master.input;
     this.notice = el('p', 'meta');
     this.notice.setAttribute('role', 'status');
@@ -194,7 +194,26 @@ export class SettingsView {
     this.preferenceError = el('p', 'error');
     this.preferenceError.setAttribute('role', 'alert');
     const inner = el('div', 'settings-inner');
-    inner.append(back, head, this.status, this.error, workspace.node, providers.node, limits.node, notifications.node, appearance.node, shortcuts.node, about.node, this.preferenceError);
+    const menu = el('nav', 'session-scopes');
+    menu.setAttribute('aria-label', 'Settings');
+    const pages = [
+      ['Project', workspace, limits, about],
+      ['Providers', providers],
+      ['Appearance', appearance],
+      ['Notifications', notifications],
+      ['Shortcuts', shortcuts],
+    ];
+    const content = el('div');
+    inner.append(back, head, this.status, this.error, menu, this.preferenceError, content);
+    for (const [label, ...sections] of pages) {
+      const show = () => {
+        for (const item of menu.children) item.setAttribute('aria-pressed', String(item === tab));
+        content.replaceChildren(...sections.map(section => section.node));
+      };
+      const tab = button(label, show, 'quiet');
+      menu.append(tab);
+      if (menu.children.length === 1) show();
+    }
     root.replaceChildren(inner);
     this.title = title;
   }
@@ -204,7 +223,7 @@ export class SettingsView {
   async #change(action, message = this.preferenceError) {
     message.textContent = '';
     try { await action(); }
-    catch (error) { message.textContent = typeof error === 'string' ? error : 'Could not save this preference. Check browser storage and try again.'; }
+    catch (error) { message.textContent = typeof error === 'string' ? error : 'Could not save. Check browser storage.'; }
     this.hooks.changed();
   }
 
@@ -212,12 +231,12 @@ export class SettingsView {
     if (this.testing) return 'Sending test alert…';
     if (busy) return 'Waiting for notification permission. Check your system prompt.';
     if (!supported) return 'Desktop notifications are unavailable in this browser.';
-    if (blocked) return 'Notifications are blocked. Allow them for this site in your browser settings.';
+    if (blocked) return 'Notifications blocked. Allow in browser settings.';
     if (!enabled) return this.test.hidden ? 'Alerts are off.' : 'Turn on alerts to send a test. Your event choices are saved.';
     const help = this.tested ? 'Test sent. No banner? Check system notifications and Do Not Disturb. ' : '';
     return help + (Object.values(kinds).some(Boolean)
       ? 'Choose which events can notify you.'
-      : 'All events are off. Select at least one to receive session alerts.');
+      : 'All events are off. Select events to receive alerts.');
   }
 
   render({ about, loading, error, notifications, density, theme }) {
@@ -236,8 +255,8 @@ export class SettingsView {
         name.append(el('h3', '', w.name), el('span', `trust-badge ${w.trust === 'trusted' ? 'trusted' : 'restricted'}`, trustLabel(w.trust)));
         const activity = w.last_activity_ms != null ? new Date(w.last_activity_ms).toLocaleString() : 'No activity yet';
         this.workspace.append(name, el('code', 'settings-path', w.path), rows([['Sessions', String(w.session_count)], ['Last activity', activity]]),
-          el('p', 'meta', 'Trust is managed in the TUI. Open bonsai in this folder to review or change its trust.'));
-        this.limits.append(rows(limitRows(about.limits)), el('p', 'meta', 'These limits are read-only here. To change the agent limit, restart with bonsai web --agents N.'));
+          el('p', 'meta', 'Change trust in the TUI for this folder.'));
+        this.limits.append(rows(limitRows(about.limits)), el('p', 'meta', 'Set the limit with bonsai web --agents N.'));
         this.about.append(rows([['Bonsai', about.version], ['API', about.api_version]]));
       }
     }

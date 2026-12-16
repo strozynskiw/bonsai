@@ -7,25 +7,27 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <main id="loading">
-    <img src="icon.svg" alt="" width="72" height="72">
-    <p class="title">Starting bonsai</p>
-    <div class="bar" role="progressbar" aria-label="Starting bonsai"><span></span></div>
+  <main>
+    <div id="loading">
+      <img src="icon.svg" alt="" width="72" height="72">
+      <p class="title">Starting bonsai</p>
+      <div class="bar" role="progressbar" aria-label="Starting bonsai"><span></span></div>
+    </div>
+    <form id="setup" hidden>
+      <header>
+        <img src="icon.svg" alt="" width="40" height="40">
+        <div>
+          <p id="folder" dir="auto"></p>
+          <h1>Choose a provider</h1>
+        </div>
+      </header>
+      <p id="reason"></p>
+      <label>Provider<select id="provider" aria-describedby="reason hint" required></select></label>
+      <div id="fields"></div>
+      <p id="hint"></p>
+      <p id="error" role="alert"></p>
+      <footer><button type="button" id="cancel">Cancel</button><button id="submit" type="submit">Open folder</button></footer>
+    </form>
   </main>
-  <form id="setup" hidden>
-    <header>
-      <img src="icon.svg" alt="" width="40" height="40">
-      <div>
-        <p id="folder"></p>
-        <h1>Choose a provider</h1>
-      </div>
-    </header>
-    <p id="reason"></p>
-    <label>Provider<select id="provider" required></select></label>
-    <div id="fields"></div>
-    <p id="hint"></p>
-    <p id="error" role="alert"></p>
-    <footer><button type="button" id="cancel">Cancel</button><button id="submit" type="submit">Open folder</button></footer>
-  </form>
 </body>
 </html>

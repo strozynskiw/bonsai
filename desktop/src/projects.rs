@@ -105,6 +105,8 @@ pub(crate) struct Project {
 pub(crate) enum Destination {
     Resume,
     Board,
+    New,
+    History,
     Chat(u64),
 }
 
@@ -126,6 +128,7 @@ pub(crate) enum Event {
     },
     Pick {},
     Close {},
+    Cleared {},
 }
 
 const CLOSED: &str = "Project no longer open.";
@@ -148,7 +151,35 @@ fn list(open: &HashMap<String, Workspace>, history: &[Saved], caller: &str) -> V
         if names[&name].len() == 1 {
             name
         } else {
-            path.display().to_string()
+            let mut parents = path.parent();
+            let mut suffix = PathBuf::new();
+            while let Some(parent) = parents {
+                let Some(part) = parent.file_name() else {
+                    break;
+                };
+                suffix = if suffix.as_os_str().is_empty() {
+                    PathBuf::from(part)
+                } else {
+                    PathBuf::from(part).join(suffix)
+                };
+                if names[&name]
+                    .iter()
+                    .filter(|other| other.parent().is_some_and(|p| p.ends_with(&suffix)))
+                    .count()
+                    == 1
+                {
+                    break;
+                }
+                parents = parent.parent();
+            }
+            format!(
+                "{name} · {}",
+                if suffix.as_os_str().is_empty() {
+                    "/".into()
+                } else {
+                    suffix.display().to_string()
+                }
+            )
         }
     };
     let mut active = open.iter().collect::<Vec<_>>();
@@ -189,15 +220,20 @@ pub(crate) fn switch(app: &AppHandle, label: &str, destination: Destination) {
         _ => None,
     };
     attention::focus(app, label, id, None);
-    if matches!(destination, Destination::Board)
-        && let Some(view) = app.get_webview(label)
+    let action = match destination {
+        Destination::Board => "home",
+        Destination::New => "newAgent",
+        Destination::History => "manageHistory",
+        _ => return,
+    };
+    if let Some(view) = app.get_webview(label)
         && let Some(origin) =
             app.state::<Shell>().open.lock().ok().and_then(|open| {
                 serde_json::to_string(&open.get(label)?.server.as_ref()?.origin).ok()
             })
     {
         let _ = view.eval(format!(
-            "if (location.origin === {origin}) window.__BONSAI_DESKTOP__?.home?.()"
+            "if (location.origin === {origin}) window.__BONSAI_DESKTOP__?.{action}?.()"
         ));
     }
 }
@@ -266,6 +302,16 @@ pub(crate) async fn projects(
         Event::Pick {} => {
             drop(open);
             pick_folder(app);
+        }
+        Event::Cleared {} => {
+            // Only close the calling view, after it published an empty list.
+            if own.agents.as_ref().is_some_and(Vec::is_empty) {
+                drop(open);
+                let label = caller.to_owned();
+                let handle = app.clone();
+                app.run_on_main_thread(move || close(&handle, &label))
+                    .map_err(|_| CLOSED)?;
+            }
         }
         Event::Close {} => {
             let name = folder_name(&own.path);
@@ -337,15 +383,15 @@ mod tests {
         ]);
         let mut items = list(&open, &[], "one");
         items.sort_by(|a, b| a.name.cmp(&b.name));
-        assert!(items[0].current && items[0].agents.is_none());
-        assert_eq!(items[0].name, "/a/repo");
-        assert_eq!(items[1].name, "/b/repo");
-        assert_eq!(items[2].name, "other");
+        assert!(items[1].current && items[1].agents.is_none());
+        assert_eq!(items[0].name, "other");
+        assert_eq!(items[1].name, "repo · a");
+        assert_eq!(items[2].name, "repo · b");
         assert_eq!(
-            items[1].agents.as_ref().unwrap()[0].title.as_deref(),
+            items[2].agents.as_ref().unwrap()[0].title.as_deref(),
             Some("Second")
         );
-        assert_eq!(items[1].agents.as_ref().unwrap()[0].id, 7);
+        assert_eq!(items[2].agents.as_ref().unwrap()[0].id, 7);
     }
 
     #[test]
@@ -360,7 +406,7 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert!(items[0].current && !items[0].saved);
         assert!(items[1].saved && !items[1].loading);
-        assert_eq!(items[1].name, "/b/repo");
+        assert_eq!(items[1].name, "repo · b");
         assert!(!available(
             items[1].agents.as_deref(),
             &Destination::Chat(7)

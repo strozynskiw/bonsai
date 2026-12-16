@@ -1,9 +1,9 @@
 :root {
   color-scheme: dark;
-  --bg: #0e110e;
-  --text: #cfd3c4;
-  --track: #1f251e;
-  --accent: #80b66c;
+  --bg: #191b1a;
+  --text: #eeefec;
+  --track: #303632;
+  --accent: #b4d7b4;
 }
 
 html,
@@ -12,13 +12,14 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 13px/1.4 -apple-system, "Segoe UI", system-ui, sans-serif;
+  font: 14px/1.5 -apple-system, "Segoe UI", system-ui, sans-serif;
   -webkit-user-select: none;
   user-select: none;
   cursor: default;
 }
 
-main {
+main { height: 100%; }
+#loading:not([hidden]) {
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -28,12 +29,16 @@ main {
 }
 
 img {
-  filter: drop-shadow(0 6px 18px rgb(0 0 0 / 45%));
+  flex: none;
+}
+#loading img {
+  width: 48px;
+  height: 48px;
 }
 
 .title {
   margin: 0;
-  letter-spacing: 0.02em;
+  font-weight: 500;
 }
 
 .bar {
@@ -65,6 +70,8 @@ img {
 [hidden] { display: none; }
 form {
   box-sizing: border-box;
+  max-width: 520px;
+  margin: auto;
   min-height: 100%;
   display: flex;
   flex-direction: column;
@@ -91,13 +98,13 @@ input, select, button {
   font: inherit;
   color: inherit;
   padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid #384435;
-  background: #171d16;
+  border-radius: 9px;
+  border: 1px solid #78867b;
+  background: #222523;
 }
 input, select { width: 100%; margin-top: 5px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-#hint { color: #a4af9d; overflow-wrap: anywhere; }
+#hint { color: #b0b7b2; overflow-wrap: anywhere; }
 #error { color: #f4a495; }
 #error:empty { display: none; }
 footer { margin-top: 6px; justify-content: flex-end; }
@@ -108,9 +115,10 @@ button {
   font-weight: 600;
   border: none;
 }
-button:hover { background: #98ca85; }
+button:enabled { cursor: pointer; }
+button:hover { background: #cde9cd; }
 button:disabled { opacity: 0.6; }
 
-#cancel { background: transparent; color: var(--text); border: 1px solid #384435; }
+#cancel { background: transparent; color: var(--text); border: 1px solid #78867b; }
 #cancel:hover { background: var(--track); }
 select { min-height: 36px; }

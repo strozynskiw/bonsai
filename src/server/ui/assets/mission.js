@@ -6,7 +6,9 @@
 // agent started while every slot is busy waits in the durable server queue.
 // Closing this page does not cancel a start.
 
-import { fillModelSelect, parseChoice } from './models.js';
+import { leaveGuard } from './dom.js';
+import { resizeMessageInput } from './chat.js';
+import { isOffered } from './models.js';
 import { el, formatCost, sessionMeta, sessionTitle, verificationSummary } from './view.js';
 
 const DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -102,10 +104,10 @@ export function landable(summary) {
 export function isHeld(entry) { return entry.state === 'held'; }
 export function holdReason(reason) {
   return ({server_restarted: 'The server restarted. Confirm this start to continue.',
-    authorization_changed: 'The original authorization expired or was revoked. Confirm to use your current access.',
+    authorization_changed: 'Previous authorization expired or revoked. Confirm with current access.',
     autonomy_changed: 'This agent’s approval level increased after it was queued.',
-    session_changed: 'This session changed after it was queued. Remove this start and review the session.',
-    start_failed: 'The server could not start this agent. Review its session and retry when ready.'})[reason]
+    session_changed: 'Session changed. Remove this start and review.',
+    start_failed: 'Start failed. Review the session and retry.'})[reason]
     ?? 'This start needs your confirmation.';
 }
 
@@ -114,9 +116,9 @@ export function holdReason(reason) {
  * checkout when it is free, its own worktree when another agent works there.
  */
 export const ISOLATIONS = /** @type {const} */ ([
-  ['auto', 'Auto', 'The checkout when it is free, otherwise its own worktree'],
-  ['worktree', 'Own worktree', 'Always its own Git worktree; you merge, keep or discard its changes'],
-  ['checkout', 'Checkout', 'Always the checkout; it waits while another agent works there'],
+  ['auto', 'Auto workspace', 'Use a worktree if the checkout is busy'],
+  ['worktree', 'Own worktree', 'Use a separate Git worktree'],
+  ['checkout', 'Checkout', 'Wait for the checkout'],
 ]);
 
 /**
@@ -125,7 +127,7 @@ export const ISOLATIONS = /** @type {const} */ ([
  */
 export const MODES = /** @type {const} */ ([
   ['code', 'Code', 'The coding agent works on the task'],
-  ['plan', 'Plan', 'A read-only plan agent drafts a plan on the canvas; you start coding from it'],
+  ['plan', 'Plan', 'Plan first in read-only mode'],
 ]);
 
 // ------------------------------------------------------------ persistence
@@ -143,6 +145,12 @@ function readJson(key, fallback) {
 export function loadBriefs() {
   const value = readJson(BRIEFS_KEY, {});
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+export function forgetBriefs(ids) {
+  const briefs = loadBriefs();
+  for (const id of ids) delete briefs[id];
+  try { localStorage.setItem(BRIEFS_KEY, JSON.stringify(briefs)); } catch {}
 }
 
 /** Remembers what an agent was asked to do, for its card. */
@@ -249,7 +257,7 @@ export function missionSections(columns, phone = false) {
 export class MissionView {
   /**
    * @param {HTMLElement} root
-   * @param {{ spawn: (text: string, goal: boolean, selection: {provider_id: string, model: string}|null, isolation: string, mode: string, autonomy: string) => Promise<void|boolean>, open: (id: number) => void, unqueue: (id: number) => void, release: (id: number) => void, rerender: () => void, mac: boolean }} hooks
+   * @param {{ newAgent: () => void, spawn: (text: string, goal: boolean, selection: {provider_id: string, model: string}|null, isolation: string, mode: string, autonomy: string) => Promise<void|boolean>, open: (id: number) => void, unqueue: (id: number) => void, release: (id: number) => void, rerender: () => void, mac: boolean }} hooks
    */
   constructor(root, hooks) {
     this.root = root;
@@ -260,8 +268,6 @@ export class MissionView {
     this.phone = window.matchMedia('(max-width: 600px)');
     this.#build();
     this.phone.addEventListener('change', () => {
-      // Keep a draft visible when moving between desktop and phone.
-      if (this.text.value.trim()) this.spawnPanel.open = true;
       this.hooks.rerender();
     });
   }
@@ -269,18 +275,18 @@ export class MissionView {
   #build() {
     const form = el('form', 'spawn');
     form.setAttribute('aria-label', 'New agent');
-    const heading = el('h1', 'spawn-title', 'New agent');
+
     const text = /** @type {HTMLTextAreaElement} */ (el('textarea'));
     text.id = 'spawn-text';
-    text.rows = 3;
-    text.placeholder = 'What should the agent work on?';
+    text.rows = 2;
+    text.placeholder = 'Describe a task or ask a question…';
     text.setAttribute('aria-label', 'What should the agent work on?');
     const goalLabel = el('label', 'spawn-goal');
     const goal = /** @type {HTMLInputElement} */ (el('input'));
     goal.type = 'checkbox';
     goal.id = 'spawn-goal';
     goalLabel.append(goal, el('span', '', 'Keep working until done'));
-    goalLabel.title = 'Sets this as the session goal: the agent keeps going across runs until it is complete, blocked or out of budget.';
+    goalLabel.title = 'Continue across runs until done, blocked or out of budget.';
     const isolation = /** @type {HTMLSelectElement} */ (el('select', 'spawn-isolation'));
     isolation.setAttribute('aria-label', 'Where it runs');
     for (const [value, label, title] of ISOLATIONS) {
@@ -307,8 +313,7 @@ export class MissionView {
     };
     mode.addEventListener('change', describeMode);
     describeMode();
-    const model = /** @type {HTMLSelectElement} */ (el('select', 'spawn-model'));
-    model.setAttribute('aria-label', 'Model');
+    const model = el('button', 'spawn-model');
     model.hidden = true;
     const autonomy = el('select', 'spawn-autonomy');
     autonomy.setAttribute('aria-label','New agent autonomy');
@@ -319,45 +324,26 @@ export class MissionView {
     error.setAttribute('role', 'alert');
     const start = /** @type {HTMLButtonElement} */ (el('button', 'button primary', 'Start'));
     start.type = 'submit';
+    const warn = leaveGuard();
     const updateStart = () => {
-      start.disabled = !text.value.trim() || !autonomy.value || !!this.starting;
+      warn(text.value.trim());
+      start.disabled = !text.value.trim() || !autonomy.value || !!this.starting || !!this.unavailable;
     };
-    text.addEventListener('input', updateStart);
+    text.addEventListener('input', () => { resizeMessageInput(text); updateStart(); });
     this.updateStart = updateStart;
     const actions = el('div', 'spawn-actions');
-    const settings = el('details', 'spawn-settings');
-    const settingsSummary = el('summary');
-    this.selectionSummary = el('span', 'spawn-selection');
-    settingsSummary.append(el('span', '', 'Model and execution settings'), this.selectionSummary);
-    settings.append(settingsSummary);
     const fields = el('div', 'spawn-fields');
-    for (const [input, text] of [[mode, 'Agent'], [isolation, 'Workspace'], [model, 'Model'], [autonomy, 'Approvals']]) {
+    for (const [input, text] of [[mode, 'Agent'], [model, 'Model'], [autonomy, 'Approvals'], [isolation, 'Workspace']]) {
       const label = el('label', 'spawn-setting');
       label.hidden = input.hidden;
       label.append(el('span', 'meta', text), input);
-      fields.append(label);
+      (input === isolation ? actions : fields).append(label);
       if (input === model) this.modelLabel = label;
     }
-    settings.append(fields);
-    actions.append(note, error, start);
-    this.launchSummary = el('p', 'spawn-summary');
-    this.launchSummary.setAttribute('role', 'status');
-    this.describeLaunch = () => {
-      const agent = MODES.find(([value]) => value === mode.value)?.[1] ?? 'Code';
-      const workspace = { auto: 'Checkout if free, otherwise a worktree', worktree: 'Separate Git worktree', checkout: 'Shared checkout' }[isolation.value];
-      const approvals = LEVEL_LABELS[autonomy.value] ? LEVEL_LABELS[autonomy.value] + ' approvals' : 'Approvals unavailable';
-      const selection = parseChoice(model.value) ?? this.defaultModel;
-      const workspaceLabel = ISOLATIONS.find(([value]) => value === isolation.value)?.[1] ?? 'Auto';
-      const choices = `${agent} · ${selection?.model ?? 'Default model'} · ${workspaceLabel} · ${approvals}`;
-      if (this.selectionSummary.textContent !== choices) this.selectionSummary.textContent = choices;
-      const description = `${start.textContent === 'Queue' ? 'Queues after the current work.' : 'Starts immediately.'} ${workspace}.${goal.checked ? ' Continues toward the goal.' : ''}`;
-      if (this.launchSummary.textContent !== description) this.launchSummary.textContent = description;
-    };
-    form.addEventListener('change', this.describeLaunch);
-    const body = el('div', 'spawn-body');
-    body.append(heading, text, settings, goalLabel, this.launchSummary);
-    form.append(body, actions);
-    this.describeLaunch();
+    fields.append(start);
+    actions.append(goalLabel, note, error);
+    form.append(text, fields, actions);
+    this.form = form;
     const submit = async () => {
       const value = text.value.trim();
       if (!value || start.disabled || !autonomy.value) return;
@@ -365,18 +351,19 @@ export class MissionView {
       this.starting = true;
       error.textContent = '';
       try {
-        const started = await this.hooks.spawn(value, goal.checked, parseChoice(model.value), isolation.value, mode.value, autonomy.value);
+        const started = await this.hooks.spawn(value, goal.checked, this.selection ?? null, isolation.value, mode.value, autonomy.value);
         if (started !== false) {
           this.filter.value = '';
           if (text.value.trim() === value) {
             text.value = '';
+            resizeMessageInput(text);
             autonomy.value = 'ask';
-            this.spawnPanel.open = false;
+            goal.checked = false;
           }
         }
       } catch (e) {
         error.textContent = e.code === 'worktree_unavailable'
-          ? 'Not started: this workspace cannot make a worktree (it must be a trusted Git repository)'
+          ? 'Worktrees require a trusted Git repository.'
           : `Not started: ${e.code ?? e.message}`;
       } finally {
         this.starting = false;
@@ -389,7 +376,7 @@ export class MissionView {
       submit();
     });
     text.addEventListener('keydown', (e) => {
-      if (!e.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      if (sendKey(e)) {
         e.preventDefault();
         submit();
       }
@@ -401,7 +388,7 @@ export class MissionView {
     this.filter = /** @type {HTMLInputElement} */ (el('input'));
     this.filter.type = 'search';
     this.filter.placeholder = 'Filter agents';
-    this.filter.setAttribute('aria-label', 'Filter agents by name, task, model or #number, including older sessions');
+    this.filter.setAttribute('aria-label', 'Filter by name, task, model or #number');
     this.clearFilter = () => {
       this.filter.value = '';
       this.filter.focus();
@@ -412,23 +399,20 @@ export class MissionView {
     this.clear = el('button', 'button', 'Clear filter');
     this.clear.addEventListener('click', this.clearFilter);
     this.tools.append(this.filter, this.capacity);
-    // Approvals and the board scroll above the docked New agent composer.
+    const create = el('button', 'button primary', '+ New chat');
+    create.addEventListener('click', this.hooks.newAgent);
     this.inboxRoot = el('aside', 'inbox');
     this.inboxRoot.setAttribute('aria-label', 'Needs you');
     const content = el('div', 'mission-main');
-    const panel = /** @type {HTMLDetailsElement} */ (el('details', 'spawn-panel'));
-    panel.open = false;
-    panel.append(el('summary', '', 'New agent'), form);
-    content.append(this.tools, this.board);
+    content.append(this.tools, create, this.board);
     const scroll = el('div', 'mission-scroll');
     scroll.append(this.inboxRoot, content);
-    this.root.replaceChildren(scroll, panel);
+    this.root.replaceChildren(scroll);
     this.text = text;
     this.start = start;
     this.model = model;
     this.autonomy = autonomy;
     this.note = note;
-    this.spawnPanel = panel;
   }
 
   /** Only the card openers participate, never a queue or landing action. */
@@ -465,12 +449,11 @@ export class MissionView {
     this.autonomy.value = offered.some(level => level.id === keep) ? keep : offered.some(level => level.id === 'ask') ? 'ask' : '';
     this.autonomy.disabled = !offered.length;
     this.updateStart();
-    this.describeLaunch();
   }
 
   focus() {
-    this.spawnPanel.open = true;
     this.text.focus();
+    resizeMessageInput(this.text);
   }
 
   /** @param {number} limit how many agents the server runs at once */
@@ -482,15 +465,17 @@ export class MissionView {
 
   /** @param {import('./models.js').Models|null} models */
   setModels(models) {
-    this.model.hidden = !models || !models.groups.length;
+    this.model.hidden = !this.selection && !models?.groups.length;
+    this.model.disabled = !models?.groups.length;
     this.modelLabel.hidden = this.model.hidden;
-    this.defaultModel = models?.default ?? null;
-    if (!models) { this.describeLaunch(); return; }
-    const keep = this.model.value;
-    fillModelSelect(this.model, models, null, `Default · ${models.default.model}`);
-    // Keep a pick across refreshes while it is still offered.
-    if (keep && [...this.model.options].some((o) => o.value === keep)) this.model.value = keep;
-    this.describeLaunch();
+    const pick = this.selection;
+    this.unavailable = pick && (!models || !isOffered(models, pick.provider_id, pick.model));
+    this.updateStart();
+    this.model.textContent = modelLabel(pick?.model ?? models?.default.model ?? 'Default')
+      + (this.unavailable ? ' unavailable' : '');
+    const pickLabel = this.selection ?? models?.default;
+    this.model.setAttribute('aria-label', 'Model · ' + this.model.textContent);
+    this.model.title = pickLabel ? pickLabel.provider_id + ' · ' + pickLabel.model : '';
   }
 
   /**
@@ -505,18 +490,19 @@ export class MissionView {
     const used = sessions.filter(summary => summary.working || summary.pending_interactions > 0).length;
     this.capacity.textContent = `${used} of ${this.limit} agent slots in use${queue.length ? ` · ${queue.length} queued` : ''}`;
     this.tools.hidden = !sessions.length && !queue.length;
-    const mod = this.hooks.mac ? '⌘' : 'Ctrl+';
-    this.start.textContent = busy || waiting ? 'Queue' : 'Start';
+
+    this.start.textContent = busy || waiting ? 'Queue' : 'Send';
+    this.start.classList.toggle('arrow', !busy && !waiting);
     this.updateStart();
     this.note.textContent = busy
       ? this.limit > 1
         ? `All ${this.limit} agents are working. This one starts when one finishes.`
-        : 'Another agent is running. This one starts when it finishes.'
+        : 'Waiting for an agent slot.'
       : waiting
         ? 'Queued agents go first. This one starts after them.'
-        : `${mod}↵ to start · opens the agent`;
-    if (!this.autonomy.value) this.note.textContent = 'Approval levels are unavailable. Waiting to reconnect.';
-    this.describeLaunch();
+        : '';
+    if (!this.autonomy.value) this.note.textContent = 'Reconnecting for approval levels…';
+
     const briefs = loadBriefs();
     const query = this.filter.value.trim();
     const key = JSON.stringify([sessions, queue, query, briefs, this.showOlder, this.limit, this.phone.matches, Math.floor(now / 60000)]);
@@ -534,11 +520,8 @@ export class MissionView {
     this.board.classList.toggle('is-empty', this.tools.hidden || !!noMatches);
     if (this.tools.hidden) {
       const welcome = el('section', 'mission-empty');
-      welcome.append(el('h1', '', 'Start your first agent'),
-        el('p', '', 'Describe a task, choose a model, and follow its work here. Approvals appear in Needs you.'));
-      const create = el('button', 'button primary', 'New agent');
-      create.addEventListener('click', () => this.focus());
-      welcome.append(create);
+      welcome.append(el('h1', '', 'No active chats'),
+        el('p', '', 'Start a chat to follow progress and review requests here.'));
       this.board.replaceChildren(welcome);
       return;
     }
@@ -593,7 +576,7 @@ export class MissionView {
     const head = el('div', 'card-head');
     head.append(el('span', `dot${meta.dot ? ` ${meta.dot}` : ''}`), el('span', 'card-title', sessionTitle(summary)), el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
     open.append(head);
-    if (card.brief) open.append(el('p', 'card-brief', card.brief));
+    if (card.brief && card.brief !== summary.title) open.append(el('p', 'card-brief', card.brief));
     const progress = todoProgress(summary.todos);
     if (progress) {
       const wrapper = el('div', 'card-progress');
@@ -615,7 +598,8 @@ export class MissionView {
       open.append(badge);
     }
     const foot = el('div', 'card-foot meta');
-    foot.append(el('span', 'card-model mono', modelLabel(summary.model)), el('span', 'mono', formatCost(summary.cost_micros)));
+    foot.append(el('span', 'card-model mono', modelLabel(summary.model)));
+    if (summary.cost_micros != null) foot.append(el('span', 'mono', formatCost(summary.cost_micros)));
     open.append(foot);
     open.addEventListener('click', () => this.hooks.open(summary.id));
     node.append(open);
@@ -651,4 +635,9 @@ export function todoProgress(todos) {
   const completed = Math.min(total, Math.max(0, Number.isSafeInteger(todos.completed) ? todos.completed : 0));
   const cancelled = Math.min(total - completed, Math.max(0, Number.isSafeInteger(todos.cancelled) ? todos.cancelled : 0));
   return { total, completed, label: `${completed} of ${total} todos completed${cancelled ? ` · ${cancelled} cancelled` : ''}` };
+}
+
+/** Suggestions and IME confirmation consume Enter before either composer. */
+export function sendKey(e) {
+  return e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.repeat && !e.defaultPrevented && !e.isComposing;
 }

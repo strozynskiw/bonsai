@@ -1,12 +1,12 @@
 import { authorizeProvider } from './providers.js';
 // Coordinate Mission control, navigation, notifications and the shared render loop.
 import { ApiError } from './api.js';
-import { MissionView, missionFocus, todayUsage } from './mission.js';
+import { MissionView, forgetBriefs, loadBriefs, missionFocus, todayUsage } from './mission.js';
 import { InboxView, inboxEntries, needsInbox, pendingCount } from './inbox.js';
 import { Notifier, listAlerts, promptIndex, sessionAlerts } from './notify.js';
-import { sessionSelection } from './models.js';
+import { modelChoices, sessionSelection } from './models.js';
 import { Palette, buildCommands, wireCompletions } from './palette.js';
-import { ResponsivePanels } from './panels.js';
+import { ResponsivePanels, wireDivider } from './panels.js';
 import { collectChanges } from './review.js';
 import { planIsEmpty, saveState } from './plan.js';
 import { SettingsView, loadDensity, loadTextSize, saveDensity, saveTextSize } from './settings.js';
@@ -67,7 +67,7 @@ export function createWorkspace({ state, dom, $ }) {
   }
 
   const settingsView = new SettingsView(dom.settings, {
-    home: goHome,
+    home: backToWork,
     authorize: openAuthorization,
     refresh: refreshSettings,
     changed: schedule,
@@ -80,7 +80,9 @@ export function createWorkspace({ state, dom, $ }) {
   });
 
   // Actions run after construction, once the console and session views are wired.
+  let fresh = false;
   const mission = new MissionView(dom.mission, {
+    newAgent,
     spawn: (...args) => spawn(...args),
     open: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
     unqueue: (id) => queueAction(id, false),
@@ -95,7 +97,8 @@ export function createWorkspace({ state, dom, $ }) {
     mac: MAC,
   });
 
-  const projects = notifier.native?.projects?.(goHome, matchesSessionScope);
+  dom.newChat.append(mission.form);
+  const projects = notifier.native?.projects?.(goHome, matchesSessionScope, newAgent, manageHistory, schedule, palette);
   const inbox = new InboxView(mission.inboxRoot, {
     answer: answerFromInbox,
     open: openWaiting,
@@ -113,7 +116,7 @@ export function createWorkspace({ state, dom, $ }) {
     state, confirmInPage, refreshSessions, select, openPlan: () => views.openPlan(), setConn,
   });
   const views = createSessionViews({
-    state, dom, schedule, setConn, refreshSessions, goHome, chat, spawn, landWorktree, openWaiting,
+    state, dom, schedule, setConn, refreshSessions, goHome: backToWork, chat, spawn, landWorktree, openWaiting,
   });
 
   // ---------------------------------------------------------------- render loop
@@ -160,18 +163,26 @@ export function createWorkspace({ state, dom, $ }) {
   function render() {
     const s = state.session;
     const live = liveSession();
-    sidebar.render(state.sessions, state.queue, state.about?.workspace, s?.id,
+    const workspace = state.about?.workspace;
+    sidebar.render(state.sessions, state.queue, projects?.name ? {...workspace, name:projects.name} : workspace, s?.id,
       live && { pending: live.pending, running: isRunning(live), goal: live.goal?.state }, Date.now(), chat.draftIds);
     const summary = s && state.sessions.find((x) => x.id === s.id);
     const queued = s && state.queue.find(entry => entry.id === s.id);
-    const home = !s && !!state.api && !state.settings && !state.library;
+    if (s) fresh = false;
+    const home = !s && !!state.api && !state.settings && !state.library && !fresh;
+    dom.newChat.hidden = !fresh || state.settings || state.library;
+    dom.savedPlans.setAttribute('aria-current', state.library ? 'page' : 'false');
+    dom.shell.classList.toggle('fresh', fresh);
+    dom.manageHistory.disabled = !state.sessions.length;
+    dom.allSessions.setAttribute('aria-current', home ? 'page' : 'false');
     dom.title.textContent = state.library ? 'Saved plans' : state.settings ? 'Settings'
-      : s ? sessionTitle(summary ?? { id: s.id }) : home ? 'Mission control' : '';
+      : s ? sessionTitle(summary ?? { id: s.id }) : home ? 'Mission Control'
+      : fresh ? (panels.media.sessions.matches || !projects) && workspace ? 'New chat · ' + (projects?.name || workspace.name) : 'New chat' : '';
     const isolation = summary?.worktree ? 'worktree' : '';
     const phase = queued ? queued.state === 'held' ? 'held' : 'queued' : state.readOnly ? 'read-only' : '';
     dom.detail.textContent = s && !state.settings && !state.library ? [isolation, phase].filter(Boolean).join(' · ') : '';
     dom.title.title = [dom.title.textContent, dom.detail.textContent].filter(Boolean).join(' · ');
-    dom.detail.title = isolation ? 'Runs in its own Git worktree. Merge, keep or discard its changes from the command palette or Mission control.' : '';
+    dom.detail.title = isolation ? 'Separate Git worktree. Merge, keep or discard changes in Mission Control.' : '';
     dom.shell.classList.toggle('home', home);
     dom.shell.classList.toggle('configuring', state.settings);
     dom.shell.classList.toggle('browsing-plans', state.library);
@@ -190,9 +201,11 @@ export function createWorkspace({ state, dom, $ }) {
     dom.mission.hidden = !home;
     const restorePrompt = home ? promptFocus(inbox.list, dom.mission) : promptFocus(dom.pending, dom.conversation);
     const restoreCard = home ? missionFocus(dom.mission, mission.filter) : null;
-    if (home) {
+    if (home || fresh) {
       mission.setLimit(state.agentLimit);
       mission.render(state.sessions, state.queue);
+    }
+    if (home) {
       inbox.render(inboxEntries(state.sessions, state.inbox.waiting, state.inbox.seen), state.inbox.status(state.sessions));
       if (state.inboxStep && document.activeElement === inbox.root && inbox.cardNodes.length) {
         const step = state.inboxStep;
@@ -269,6 +282,13 @@ export function createWorkspace({ state, dom, $ }) {
     }
     if (generation !== state.sessionsGeneration) return;
     projects?.publish(all, queue);
+    // Keep prompt excerpts local. Only published titles cross the desktop bridge.
+    const briefs = loadBriefs();
+    for (const row of all) {
+      if (!row.title?.trim() && !row.forked_from && typeof briefs[row.id] === 'string') {
+        row.title = briefs[row.id].trim().split('\n')[0].slice(0, 100);
+      }
+    }
     retainResponses(all);
     all.sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0) || b.id - a.id);
     retainAlerts(all, liveSession());
@@ -336,6 +356,13 @@ export function createWorkspace({ state, dom, $ }) {
       refreshModels();
       refreshSessions().catch(() => {});
     });
+  }
+
+  function backToWork() {
+    state.settings = state.library = false;
+    state.libraryOpenGeneration++;
+    schedule();
+    requestAnimationFrame(() => (fresh ? mission.text : state.session ? dom.conversation : dom.mission).focus({preventScroll:true}));
   }
 
   function openSettings() {
@@ -410,7 +437,7 @@ export function createWorkspace({ state, dom, $ }) {
   /** Pushes the address of what is on screen; history entries per view. */
   function syncUrl() {
     if (!state.routeReady) return;
-    const path = routePath({
+    const path = fresh && !state.settings && !state.library ? '/new' : routePath({
       session: state.session?.id ?? null,
       review: state.reviewing && !!state.session,
       plan: state.planning && !!state.session,
@@ -424,6 +451,7 @@ export function createWorkspace({ state, dom, $ }) {
   /** Shows what an address names: on load, and on back/forward. */
   async function applyRoute(route) {
     if (palette.isOpen) palette.close();
+    if (route.fresh) { newAgent(); return; }
     if (route.settings) { openSettings(); return; }
     if (route.library) { views.openPlans(route.savedPlan); return; }
     state.settings = false;
@@ -431,6 +459,11 @@ export function createWorkspace({ state, dom, $ }) {
     schedule();
     if (route.session == null) {
       goHome();
+      // A cold desktop project must finish startup before opening a dialog.
+      if (projects && location.search === '?manage') {
+        history.replaceState(null, '', '/');
+        manageHistory();
+      }
       return;
     }
     if (state.session?.id !== route.session) {
@@ -457,6 +490,8 @@ export function createWorkspace({ state, dom, $ }) {
   }
 
   function goHome() {
+    fresh = false;
+    setConn('');
     state.inboxStep = null;
     chat.switchDraft(null);
     state.settings = false;
@@ -517,14 +552,56 @@ export function createWorkspace({ state, dom, $ }) {
     focusPrompt(cards[index]);
   }
 
-  /** "+", ⌘K → New agent, and g m: Mission control with the composer ready. */
   function newAgent() {
+    panels.close({ restoreFocus: false });
     goHome();
+    fresh = true;
     requestAnimationFrame(() => mission.focus());
   }
 
-  async function newSession() {
-    newAgent();
+  function pickModel(draft) {
+    const id = state.session?.id;
+    const current = draft ? mission.selection ?? state.models.default : sessionSelection(state.sessions.find(s => s.id === id));
+    const choices = modelChoices(state.models, current, choice => {
+      if (draft) {
+        mission.selection = choice;
+        mission.setModels(state.models);
+        mission.focus();
+      } else if (state.session?.id === id && !dom.model.disabled &&
+          (current?.provider_id !== choice.provider_id || current.model !== choice.model)) {
+        chat.switchModel(choice.provider_id, choice.model);
+      }
+    });
+    palette.open(choices, 'Filter models by provider or name', true);
+  }
+
+  function manageHistory() {
+    panels.close({ restoreFocus: false });
+    const all = state.sessions;
+    if (!all.length) return;
+    const path = state.about?.workspace?.path || projects?.name || dom.project.title;
+    async function remove(rows, project, name) {
+      const ids = rows.map(s => s.id);
+      if (!await confirmInPage('Delete ' + name + '?', path + ' · Permanently delete ' + ids.length + (ids.length === 1 ? ' session' : ' sessions') + ', including transcripts and drafts. Project files and saved plans stay.', 'Delete')) return;
+      try {
+        await state.api.deleteHistory(ids, project);
+        if (ids.includes(state.session?.id)) newAgent();
+        chat.forget(ids);
+        forgetBriefs(ids);
+        await refreshSessions();
+        setConn('History deleted');
+        if (project && !mission.text.value) projects?.cleared?.();
+      } catch (e) {
+        setConn(({unfinished_worktree:'Resolve worktrees first', start_queued:'Remove queued starts first', session_busy:'Stop running agents first', history_changed:'Session live or list changed. Review again.'})[e.code] ?? e.code ?? e.message);
+      }
+    }
+    const items = all.map(s => ({
+      id: 'session-' + s.id, group: 'Delete', label: sessionTitle(s), keywords: s.model,
+      detail: '#' + s.id + ' · ' + sessionMeta(s, null).text,
+      run: () => remove([s], false, '#' + s.id + ' ' + sessionTitle(s))
+    }));
+    items.unshift({ id:'project', group:'Delete', label:'All project history', detail:String(all.length), keywords:'project', run: () => remove(all, true, 'all project history') });
+    palette.open(items, 'Delete a session or all project history');
   }
 
   function commands() {
@@ -564,14 +641,14 @@ export function createWorkspace({ state, dom, $ }) {
         },
         mac: MAC, focused: panels.state.canFocus ? focused : undefined,
         pending: pendingCount(state.sessions, liveSession()),
-        canGoHome: state.settings || state.library,
+        canGoHome: fresh || state.settings || state.library,
       },
       {
         toggleFocus, find: () => chat.focusConsole(chat.find), stop: () => chat.stop(run), inbox: () => openInbox(1),
         review: () => views.openReview(null),
         rewind: chat.openRewind,
         fork: chat.openFork,
-        newSession,
+        newSession: newAgent,
         focusMessage: () => chat.focusConsole(() => dom.message.focus()),
         currentSession: () => chat.focusConsole(() => dom.conversation.focus({ preventScroll: true })),
         editGoal: chat.editGoal,
@@ -601,10 +678,11 @@ export function createWorkspace({ state, dom, $ }) {
   function openPalette() {
     if (!state.api) return;
     panels.close({ restoreFocus: false });
-    palette.open(commands());
+    palette.open([...commands(), ...projects?.commands?.() ?? []]);
   }
 
   function wire() {
+    wireDivider(dom.shell, dom.divider);
     wireCompletions(dom.message, $('slash'), {
       commands, open: (items, scope) => palette.open(items, scope),
       generation: () => state.selectGeneration,
@@ -614,6 +692,7 @@ export function createWorkspace({ state, dom, $ }) {
     window.addEventListener('focus', schedule);
     notifier.ready?.then(schedule, () => setConn('Desktop alerts are unavailable. Reopen this workspace to retry.'));
     dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';
+    dom.paletteOpen.setAttribute('aria-label', 'Command palette · ' + dom.paletteOpen.textContent);
     panels.layout.setAttribute('aria-keyshortcuts', MAC ? 'Meta+\\' : 'Control+\\');
     panels.layout.addEventListener('click', toggleFocus);
     dom.paletteOpen.addEventListener('click', openPalette);
@@ -671,7 +750,7 @@ export function createWorkspace({ state, dom, $ }) {
         }
         if (step && !otherView) {
           e.preventDefault();
-          if (state.session) sidebar.step(state.session.id, step);
+          if (state.session || fresh) sidebar.step(state.session?.id, step);
           else mission.cards.at(step > 0 ? 0 : -1)?.click();
           return;
         }
@@ -681,7 +760,7 @@ export function createWorkspace({ state, dom, $ }) {
         }
         if (leader && e.key === 's' && !otherView) {
           e.preventDefault();
-          if (!state.session) {
+          if (!state.session && !fresh) {
             if (!mission.tools.hidden) mission.filter.focus();
           } else if (panels.state.sessions) panels.open('sessions');
           else dom.filter.focus();
@@ -698,10 +777,11 @@ export function createWorkspace({ state, dom, $ }) {
         chat.stop();
       }
       // Esc leaves the message box and filter, so single-key shortcuts work.
-      if (e.key === 'Escape' && (e.target === dom.message || e.target === dom.filter)) {
+      if (e.key === 'Escape' && (e.target === dom.message || e.target === mission.text || e.target === dom.filter)) {
         /** @type {HTMLElement} */ (e.target).blur();
         return;
       }
+      if (e.key === 'Escape' && (state.settings || state.library)) return backToWork();
       if (e.key === 'Escape' && state.reviewing && !(/** @type {Element} */ (e.target).closest('textarea, input'))) {
         views.closeReview();
       }
@@ -709,7 +789,20 @@ export function createWorkspace({ state, dom, $ }) {
         views.closePlan();
       }
     });
-    dom.newSession.addEventListener('click', newSession);
+    dom.chatMode.addEventListener('change', () => {
+      views.setMode(dom.chatMode.value).catch(e => {
+        setConn(`Could not switch: ${e.code ?? e.message}`);
+        schedule();
+      });
+    });
+    dom.savedPlans.onclick = () => {
+      panels.close({restoreFocus:false});
+      views.openPlans();
+    };
+    dom.newSession.addEventListener('click', newAgent);
+    dom.manageHistory.addEventListener('click', manageHistory);
+    dom.model.addEventListener('click', () => pickModel(false));
+    mission.model.addEventListener('click', () => pickModel(true));
     window.addEventListener('popstate', () => {
       if (state.api) applyRoute(parseRoute(window.location.pathname));
     });
@@ -719,7 +812,7 @@ export function createWorkspace({ state, dom, $ }) {
       document.documentElement.dataset.textSize = loadTextSize();
       schedule();
     });
-    for (const link of document.querySelectorAll('.brand, .all-sessions')) link.addEventListener('click', (e) => {
+    for (const link of document.querySelectorAll('.brand, #all-sessions')) link.addEventListener('click', (e) => {
       // A reload would drop the in-memory token; stay in the page.
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
       e.preventDefault();

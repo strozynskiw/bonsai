@@ -68,6 +68,9 @@ assert.deepEqual(ids(filterCommands(idle, 'goal')), ['goal-edit', 'goal-pause', 
 assert.deepEqual(ids(filterCommands(idle, 'pa go')), ['goal-pause']);
 assert.deepEqual(ids(filterCommands(idle, 'auth')), ['session-1']);
 assert.deepEqual(ids(filterCommands(idle, '#1')), ['session-1']);
+const history = [73, 7].map(id => ({id:'session-' + id, group:'Delete', label:'Same title', keywords:'mock'}));
+assert.deepEqual(ids(filterCommands(history, '#7 mock')), ['session-7']);
+assert.deepEqual(ids(filterCommands(history, '#7 missing')), []);
 assert.deepEqual(ids(filterCommands(idle, 'diff')), ['review']);
 assert.deepEqual(ids(filterCommands(idle, 'zzz')), []);
 assert.equal(filterCommands(idle, '').length, idle.length);

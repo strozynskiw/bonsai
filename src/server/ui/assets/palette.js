@@ -99,7 +99,7 @@ export function buildCommands(ctx, act) {
       { id: 'export-json', group: 'Session', label: 'Export transcript as JSON', detail: '.json', keywords: 'download save share file', run: () => act.exportSession('json') },
     );
   }
-  commands.push({ id: 'new', group: 'Session', label: 'New agent', keywords: 'session create start spawn', run: act.newSession });
+  commands.push({ id: 'new', group: 'Session', label: 'New agent', keywords: 'chat session create start spawn', run: act.newSession });
   if (act.authorize) commands.push({ id: 'authorize', group: 'Settings', label: 'Connect a provider…', detail: '/authorize', keywords: 'credentials api key login models', run: act.authorize });
   if (act.settings) commands.push({ id: 'settings', group: 'Go to', label: 'Settings', detail: 'workspace and preferences', keywords: 'shortcuts keyboard notifications appearance density trust limits versions', run: act.settings });
   if (act.library) commands.push({ id: 'plans', group: 'Go to', label: 'Saved plans', detail: 'plan library', keywords: 'plans saved load snapshot', run: act.library });
@@ -148,7 +148,7 @@ export function buildCommands(ctx, act) {
  * @param {string} query
  * @returns {Command[]}
  */
-export function filterCommands(commands, query) {
+export function filterCommands(commands, query, grouped = false) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return commands;
   // An explicit session number must never fall through to a longer number,
@@ -161,11 +161,11 @@ export function filterCommands(commands, query) {
     if (number && command.id !== 'session-' + number.slice(1)) return;
     const label = command.label.toLowerCase();
     const haystack = `${label} ${command.group.toLowerCase()} ${(command.keywords ?? '').toLowerCase()}`;
-    if (!words.every((word) => haystack.includes(word))) return;
+    if (!words.every((word) => word === number || haystack.includes(word))) return;
     const rank = label.startsWith(first) ? 0 : startsWord.test(label) ? 1 : 2;
     scored.push({ command, rank, index });
   });
-  scored.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  if (!grouped) scored.sort((a, b) => a.rank - b.rank || a.index - b.index);
   return scored.map((entry) => entry.command);
 }
 
@@ -223,7 +223,9 @@ export class Palette {
   }
 
   /** @param {Command[]} commands */
-  open(commands, scope = '') {
+  open(commands, scope = '', grouped = false) {
+    this.grouped = this.choices.grouped = grouped;
+    this.dialog.classList.toggle('models', grouped);
     this.#all = commands;
     this.input.placeholder = scope || this.placeholder;
     this.input.setAttribute('aria-label', scope || 'Search commands and sessions');
@@ -241,7 +243,7 @@ export class Palette {
   }
 
   #filter() {
-    this.choices.show(filterCommands(this.#all, this.input.value));
+    this.choices.show(filterCommands(this.#all, this.input.value, this.grouped), this.grouped ? 'No matching models' : 'No matches');
   }
 }
 
@@ -287,7 +289,8 @@ class CommandList {
       marker.className = 'marker';
       marker.setAttribute('aria-hidden', 'true');
       const group = document.createElement('span');
-      group.className = 'group';
+      group.className = this.grouped && offset && this.#shown[index - 1].group === command.group
+        ? 'visually-hidden' : 'group';
       group.textContent = command.group;
       const label = document.createElement('span');
       label.className = 'label';
@@ -295,7 +298,8 @@ class CommandList {
       const detail = document.createElement('span');
       detail.className = 'detail';
       detail.textContent = command.detail ?? '';
-      row.append(marker, group, label, detail);
+      if (this.grouped) row.append(group, marker, label, detail);
+      else row.append(marker, group, label, detail);
       return row;
     });
     if (!rows.length) {

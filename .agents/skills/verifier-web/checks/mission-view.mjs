@@ -26,7 +26,7 @@ class Element extends EventTarget {
 }
 globalThis.document = { createElement: () => new Element(), activeElement: null };
 const phone = { matches: false, addEventListener() {} };
-globalThis.window = { matchMedia: () => phone };
+globalThis.window = Object.assign(new EventTarget(), { matchMedia: () => phone });
 
 const now = Date.now();
 const sessions = [
@@ -38,6 +38,7 @@ const launches = [];
 const opened = [];
 let finish;
 const view = new MissionView(new Element(), {
+  newAgent: () => {},
   rerender: () => view.render(sessions, [], now),
   open: id => opened.push(id),
   spawn: text => new Promise(resolve => { launches.push(text); finish = resolve; }),
@@ -117,49 +118,48 @@ view.text.typeValue('new task');
 assert.equal(view.start.disabled, false);
 view.text.press('Enter', { ctrlKey: true, isComposing: true });
 assert.deepEqual(launches, []);
-view.text.press('Enter', { ctrlKey: true });
+view.text.press('Enter', {shiftKey:true});
+assert.deepEqual(launches, []);
+view.text.press('Enter');
 view.text.typeValue('next task');
 view.text.press('Enter', { metaKey: true });
 assert.deepEqual(launches, ['new task']);
 finish(true);
 await Promise.resolve();
 assert.equal(view.text.value, 'next task');
-assert.equal(view.spawnPanel.open, true);
+
 view.text.press('Enter', { metaKey: true });
 finish(true);
 await Promise.resolve();
 assert.deepEqual(launches, ['new task', 'next task']);
 assert.equal(view.text.value, '');
 assert.equal(view.start.disabled, true);
-assert.equal(view.spawnPanel.open, false);
 
-// The closed settings disclosure follows catalog refreshes without losing an
-// explicit model choice. Losing approval metadata disables launch immediately.
+
 const models = {
   default: { provider_id: 'mock', model: 'default-model' },
   groups: [{ provider_id: 'mock', label: 'Mock', models: ['default-model', 'chosen-model'] }],
 };
 view.setModels(models);
-assert.match(view.selectionSummary.textContent, /default-model/);
-assert.match(view.selectionSummary.textContent, /Ask approvals/);
-view.model.value = JSON.stringify(['mock', 'chosen-model']);
-view.describeLaunch();
-assert.match(view.selectionSummary.textContent, /chosen-model/);
+assert.equal(view.model.textContent, 'default-model');
+view.selection = {provider_id:'mock', model:'chosen-model'};
 view.setModels({ ...models, default: { provider_id: 'mock', model: 'new-default' } });
-assert.match(view.selectionSummary.textContent, /chosen-model/);
-view.model.value = '';
-view.describeLaunch();
-assert.match(view.selectionSummary.textContent, /new-default/);
+assert.equal(view.model.textContent, 'chosen-model');
 view.text.typeValue('Check settings');
 assert.equal(view.start.disabled, false);
 view.setAutonomy({ levels: [] });
 assert.equal(view.start.disabled, true);
-assert.match(view.selectionSummary.textContent, /Approvals unavailable/);
 view.setAutonomy({ levels: [{ id: 'ask' }] });
 assert.equal(view.start.disabled, false);
-assert.match(view.selectionSummary.textContent, /Ask approvals/);
 view.setModels(null);
-assert.match(view.selectionSummary.textContent, /Default model/);
+assert.equal(view.model.hidden, false);
+assert.equal(view.start.disabled, true, 'An explicit choice cannot silently fall back to another model');
+assert.match(view.model.textContent, /unavailable/);
+view.setModels(models);
+assert.equal(view.start.disabled, false);
+view.selection = null;
+view.setModels(null);
+assert.equal(view.model.hidden, true);
 view.filter.value = '';
 phone.matches = false;
 view.render([{ id: 8, updated_at_ms: now, completion_status: 'completed', worktree: { id: 'ready' } }], [], now);

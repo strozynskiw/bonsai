@@ -846,13 +846,14 @@ export function renderEditPreview(file, itemKey, fileIndex, onComment) {
   return preview;
 }
 
-function editHead(file, key, tag = 'div') {
-  const head = el(tag, 'edit-head');
+function editHead(file, key, card) {
+  const head = el(card ? 'summary' : 'div', 'edit-head');
   const path = el('span', 'path', file.path);
   path.title = file.path;
   const status = { added: 'Created', created: 'Created', deleted: 'Deleted', modified: 'Modified' }[file.status] ?? 'Changed';
   const review = reviewLink(file.path, 'edit:' + key, 'Open diff', `Open diff for ${file.path}`);
-  head.append(path, el('span', 'edit-status', status), diffCounts(file.added_lines, file.removed_lines), review);
+  head.append(path, el('span', 'edit-status', status), diffCounts(file.added_lines, file.removed_lines));
+  (card ?? head).append(review);
   return head;
 }
 
@@ -865,7 +866,7 @@ function renderEdit(item) {
       preview.open = true;
       preview.dataset.path = file.path;
       preview.addEventListener('click', event => { if (event.target.closest('summary')) preview.dataset.chosen = 'true'; });
-      preview.append(editHead(file, item.key + ':' + index, 'summary'), renderEditPreview(file, item.key, index));
+      preview.append(editHead(file, item.key + ':' + index, card), renderEditPreview(file, item.key, index));
       card.append(preview);
       continue;
     }

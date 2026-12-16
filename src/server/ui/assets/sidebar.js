@@ -4,7 +4,7 @@ import { loadBriefs, matchesSession } from './mission.js';
 import { stepSession } from './route.js';
 import { el, sessionMeta, sessionTitle } from './view.js';
 
-const RECENT = (/** @type {any} */ (globalThis)).__BONSAI_DESKTOP__ ? 10 : 3;
+const RECENT = 3;
 const COLLAPSED = 'bonsai.sidebar.collapsed';
 
 /** Waiting requests take precedence over running work; queued/idle work stays in All. */
@@ -40,16 +40,19 @@ export class SessionSidebar {
       }
       this.draw();
     });
-    filter.addEventListener('input', () => this.search());
+    // Save scroll before the desktop bridge replaces matching peer rows.
+    filter.addEventListener('input', () => this.search(), true);
     filter.addEventListener('keydown', e => this.navigate(e));
     sessions.addEventListener('keydown', e => this.navigate(e));
   }
 
   search() {
+    const tree = this.project.closest?.('.project-list');
+    if (!this.query) this.scroll = tree?.scrollTop;
     this.query = this.filter.value.trim().toLowerCase();
     this.foldSearch = false;
     this.draw();
-    this.project.scrollIntoView({block:'nearest'});
+    if (tree) requestAnimationFrame(() => { tree.scrollTop = this.query ? 0 : this.scroll ?? 0; });
   }
 
   setScope(scope) {
@@ -134,7 +137,7 @@ export class SessionSidebar {
     project.title = workspace?.path || name;
     project.setAttribute('aria-expanded', String(!list.hidden));
     project.replaceChildren(el('span', '', name));
-    if (list.hidden || query || this.scope !== 'all') project.append(el('span', 'meta', String(matching.length)));
+    if (query || this.scope !== 'all') project.append(el('span', 'meta', String(matching.length)));
     this.rows.clear();
     const nodes = [];
     let hidden = 0, firstOlder;
@@ -180,7 +183,7 @@ export class SessionSidebar {
     if (!nodes.length) {
       const empty = el('li', 'meta empty-list', query ? 'No matching sessions.' : this.scope === 'needs'
         ? 'No sessions need you.' : this.scope === 'running' ? 'Nothing running.' : 'No sessions yet.');
-      empty.setAttribute('role', 'status');
+      empty.setAttribute('aria-live', 'polite');
       nodes.push(empty);
     }
     list.replaceChildren(...nodes);

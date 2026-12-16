@@ -89,12 +89,16 @@ const {
 const SESSIONS_POLL_MS = 15000;
 const HOME_POLL_MS = 4000;
 
-async function connect(token) {
+async function connect(token, launch = false) {
   const api = new Api(token);
   await api.listSessions();
   state.api = api;
   refreshSettings(); // Read the workspace name without delaying the first session.
   await Promise.all([refreshSessions(), refreshAutonomy(), refreshModels()]);
+  if (location.pathname === '/' && !(/** @type {any} */ (window).__BONSAI_DESKTOP__)) {
+    const recent = state.sessions[0];
+    if (!recent || launch) history.replaceState(null, '', recent ? '/s/' + recent.id : '/new');
+  }
   state.routeReady = true;
   await applyRoute(parseRoute(window.location.pathname));
   // Keep the tab count and opt-in alerts current for other agents too.
@@ -167,7 +171,7 @@ async function main() {
   const handed = typeof shell === 'string' ? shell : await redeemLaunchCode();
   if (typeof handed === 'string' && handed.length === 43) {
     try {
-      await connect(handed);
+      await connect(handed, !shell);
       return;
     } catch {
       // Fall back to asking for a token.

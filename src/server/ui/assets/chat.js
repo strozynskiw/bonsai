@@ -95,6 +95,14 @@ export class ChatDrafts {
     this.ids = ids;
   }
 
+  forget(ids) {
+    for (const id of ids) {
+      this.#text.delete(id);
+      this.images.remove(id, this.images.list(id).map(image => image.key));
+    }
+    this.update();
+  }
+
   capture(id) {
     const text = this.input.value;
     if (!text) this.#text.delete(id);

@@ -5,8 +5,8 @@ import { TranscriptImages, renderImageDrafts } from './attachments.js';
 import { ApiError, requestId } from './api.js';
 import { canRetryRun, canSendMessage, ChatDrafts, nearConversationEnd, pendingFollowups, resizeMessageInput, RETRY_MESSAGE, retryTarget } from './chat.js';
 import { readEvents } from './sse.js';
-import { holdReason } from './mission.js';
-import { fillModelSelect, parseChoice, sessionSelection } from './models.js';
+import { holdReason, modelLabel, sendKey } from './mission.js';
+import { sessionSelection } from './models.js';
 import { RewindDialog } from './rewind.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, prependTranscript, recordAnswer } from './store.js';
 import { FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderPending, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
@@ -170,7 +170,10 @@ export function createConsole({
     dom.stop.hidden = !interrupted || state.readOnly;
     dom.send.disabled ||= cooling;
     dom.send.textContent = sending ? 'Sending…' : cooling ? lastSubmission.label : running && s?.goal?.state === 'active' ? 'Queue' : 'Send';
+    dom.send.classList.toggle('arrow', dom.send.textContent === 'Send');
     dom.message.disabled = !s || state.readOnly;
+    dom.chatMode.value = s?.mode ?? 'coding';
+    dom.chatMode.disabled = !s || running || state.readOnly || rewindBlocked || offline;
     resizeMessageInput(dom.message);
     drafts.restoreScroll();
     if (!state.hintLocked) {
@@ -662,8 +665,9 @@ export function createConsole({
     state.modelKey = key;
     dom.modelWrap.hidden = !show;
     if (!show) return;
-    fillModelSelect(dom.model, state.models, sessionSelection(summary));
+    dom.model.textContent = modelLabel(sessionSelection(summary)?.model ?? summary.model);
     dom.model.disabled = locked;
+    dom.model.setAttribute('aria-label', 'Model · ' + dom.model.textContent);
     dom.model.title = `${summary.provider_id} · ${summary.model}`;
     dom.modelWrap.title = state.queue.some(entry => entry.id === s.id)
       ? 'Remove this start from the queue before changing its model'
@@ -859,7 +863,7 @@ export function createConsole({
       send();
     });
     dom.message.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) {
+      if (sendKey(e)) {
         e.preventDefault();
         send();
       }
@@ -878,10 +882,6 @@ export function createConsole({
       if (format === 'markdown' || format === 'json') exportSession(format);
     });
     dom.mode.addEventListener('change', changeAutonomy);
-    dom.model.addEventListener('change', () => {
-      const choice = parseChoice(dom.model.value);
-      if (choice) switchModel(choice.provider_id, choice.model);
-    });
     dom.goalEditor.addEventListener('submit', (e) => {
       e.preventDefault();
       saveGoal();
@@ -916,7 +916,7 @@ export function createConsole({
       const button = /** @type {Element} */ (e.target).closest('.open-review');
       if (button) openReview(button.dataset.reviewPath ?? null, button);
     });
-    dom.message.title = dom.send.title = MAC ? '⌘ Enter to send' : 'Ctrl+Enter to send';
+    dom.message.title = dom.send.title = 'Enter to send · Shift+Enter for a new line';
 
     dom.attach.addEventListener('click', () => dom.imageFiles.click());
     dom.imageFiles.addEventListener('change', () => {
@@ -948,6 +948,7 @@ export function createConsole({
   }
 
   return {
+    forget: ids => drafts.forget(ids),
     get draftIds() { return drafts.ids; },
     render: renderConsole, wire, reflow, revealItem, select, ensureLive, switchDraft, stop, focusConsole, find: find.open,
     refreshAutonomy, refreshModels, setAutonomyLevel, switchModel, editGoal, goalAction,

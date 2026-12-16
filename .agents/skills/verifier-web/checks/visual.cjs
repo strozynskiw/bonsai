@@ -46,8 +46,8 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
   await page.route('**/__visual__/sheet.css?*', route => route.fulfill({ contentType: 'text/css', body: activeCSS + freeze }));
   try {
     await page.goto(launch);
-    await page.locator('#mission').waitFor({ state: 'visible' });
-    await page.waitForFunction(() => document.querySelector('.spawn-selection')?.textContent.includes('mock-model'));
+    await page.locator('#new-chat').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.querySelector('.spawn-model')?.textContent.includes('mock-model'));
     await page.waitForLoadState('networkidle');
     current = await page.locator('link[rel=stylesheet]').evaluate(async link => (await fetch(link.href)).text());
     report.currentSha256 = hash(current);
@@ -130,15 +130,21 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
       }
     }
     await matrix('empty');
-    await page.locator('.spawn-panel > summary').click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('#all-sessions').click();
+    await page.locator('.mission-main > button').click();
     await page.fill('#spawn-text', 'Preserve this draft while choosing execution settings');
     await matrix('launch', async () => {
       assert.equal(await page.inputValue('#spawn-text'), 'Preserve this draft while choosing execution settings');
       const button = await page.locator('form.spawn button.primary').boundingBox();
       assert.ok(button && button.y + button.height <= page.viewportSize().height, 'Start stays visible');
     });
-    await page.locator('.spawn-settings > summary').click();
-    await matrix('settings', async () => page.locator('.spawn-body').evaluate(n => { n.scrollTop = 0; }));
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('#settings-open').click();
+    await page.locator('#settings').waitFor({ state: 'visible' });
+    await matrix('settings', async () => page.locator('#settings').evaluate(n => { n.scrollTop = 0; }));
+    await page.goBack();
+    await page.locator('#new-chat').waitFor({ state: 'visible' });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.selectOption('.spawn-isolation', 'worktree');
     await page.fill('#spawn-text', 'edit showcase');
@@ -151,8 +157,8 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
     }
     await page.locator('.completion').waitFor();
     await matrix('chat', async () => page.locator('#conversation').evaluate(n => { n.scrollTop = 0; }));
-    await matrix('context', async width => {
-      if (width <= 1100 && !await page.locator('#side-drawer').evaluate(n => n.open)) await page.locator('#context-open').click();
+    await matrix('context', async () => {
+      if (!await page.locator('#side-drawer').evaluate(n => n.open)) await page.locator('#context-open').click();
     });
     if (await page.locator('#side-drawer').evaluate(n => n.open)) await page.locator('#drawer-close').click();
     await page.setViewportSize({ width: 1440, height: 900 });

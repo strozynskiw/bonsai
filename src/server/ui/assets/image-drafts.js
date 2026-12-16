@@ -14,8 +14,8 @@ export function attachmentError(files, existing = []) {
 
 export function attachmentPolicy(images, supportsImages) {
   if (!images.length) return '';
-  if (supportsImages === false) return 'This model does not support images. Choose a vision model or remove the attachments.';
-  if (images.some(image => image.error)) return 'Remove failed attachments and try adding them again.';
+  if (supportsImages === false) return 'Choose a vision model or remove images.';
+  if (images.some(image => image.error)) return 'Remove and reattach failed images.';
   if (images.some(image => !image.data)) return 'Preparing images…';
   return '';
 }

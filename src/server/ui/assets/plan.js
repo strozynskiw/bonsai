@@ -247,7 +247,7 @@ export class PlanView {
       }
     } catch (e) {
       if (this.sessionId === sessionId) this.error = e.code === 'plan_changed'
-        ? 'The plan changed before it was saved. Save again to keep the current revision.'
+        ? 'Plan changed. Save again.'
         : e.code === 'scope_denied' ? 'Saving plans needs workspace-wide control access.' : `Not saved: ${e.code ?? e.message}`;
     } finally { this.saving = false; this.actions.rerender(); }
   }
@@ -417,8 +417,8 @@ export class PlanView {
       inner.append(
         el('h1', '', 'No plan yet'),
         el('p', 'meta', mode === 'planning'
-          ? 'Tell the planner what to plan in the chat. It reads the code and writes the plan here as it goes.'
-          : 'Send a message in the chat to switch this session to the plan agent; it writes the plan here.'),
+          ? 'Describe the task in chat to draft a plan here.'
+          : 'Send a chat message to start planning.'),
       );
       this.doc.replaceChildren(inner);
       return;
@@ -515,7 +515,7 @@ export class PlanView {
       await this.actions.toggle(request, this.sessionId);
     } catch (e) {
       this.error = e.code === 'plan_changed'
-        ? 'The plan changed before that click; it now shows the latest.'
+        ? 'Plan updated. Review the latest version.'
         : `Not changed: ${e.code ?? e.message}`;
     } finally {
       this.toggling = false;

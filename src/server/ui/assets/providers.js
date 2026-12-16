@@ -3,7 +3,7 @@ import './provider-fields.js';
 import { button, el } from './dom.js';
 
 export function providerError(error) {
-  if (error.code === 'scope_denied') return 'This connection cannot manage providers. Open Bonsai from the desktop app or bonsai web with an operator token.';
+  if (error.code === 'scope_denied') return 'Manage providers in the app or bonsai web with an operator token.';
   if (error.code === 'unauthorized') return 'Your connection expired. Reload and connect again.';
   if (error.code === 'provider_setup_failed') return error.detail;
   return 'Could not load or save providers. Check the connection and try again.';

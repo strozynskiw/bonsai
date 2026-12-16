@@ -8,9 +8,10 @@ const SESSION_PATH = /^\/s\/([1-9][0-9]{0,15})(?:\/(review|plan))?$/;
 
 /**
  * @param {string} pathname
- * @returns {{ session: number|null, review: boolean, plan: boolean, settings?: boolean, library?: boolean, savedPlan?: number|null }}
+ * @returns {{ session: number|null, review: boolean, plan: boolean, fresh?: boolean, settings?: boolean, library?: boolean, savedPlan?: number|null }}
  */
 export function parseRoute(pathname) {
+  if (pathname === '/new') return { session: null, review: false, plan: false, fresh: true };
   if (pathname === '/settings') return { session: null, review: false, plan: false, settings: true };
   const saved = /^\/plans(?:\/([1-9][0-9]{0,15}))?$/.exec(pathname);
   if (saved && (!saved[1] || Number.isSafeInteger(Number(saved[1])))) return { session: null, review: false, plan: false, library: true, savedPlan: saved[1] ? Number(saved[1]) : null };

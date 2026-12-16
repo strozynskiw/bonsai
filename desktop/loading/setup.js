@@ -38,7 +38,7 @@ window.refreshSetup = async () => {
     const data = await invoke(null);
     if (!data) return;
     prompt = data;
-    byId('folder').textContent = data.folder;
+    byId('folder').textContent = byId('folder').title = data.folder;
     const current = data.providers.find(p => p.id === data.current);
     byId('reason').textContent = current && current.method !== 'ready'
       ? 'Bonsai needs access to ' + current.label + '. Connect it or choose another provider.'
@@ -68,7 +68,7 @@ byId('cancel').addEventListener('click', () => {
   window.__TAURI_INTERNALS__.invoke('plugin:window|close').catch(showError);
 });
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !form.hidden) byId('cancel').click();
+  if (event.key === 'Escape' && !event.isComposing && !form.hidden) byId('cancel').click();
 });
 provider.addEventListener('change', showChoice);
 form.addEventListener('submit', async event => {

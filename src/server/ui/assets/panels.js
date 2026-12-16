@@ -3,15 +3,40 @@
 
 /** A drawer cannot outlive its session/view or replace an inline panel. */
 export function panelState(previous, view, narrow) {
-  const key = `${view.surface}:${view.sessionId ?? ''}`;
+  const key = `${view.surface}:${view.sessionId ?? ''}:${!!view.focused}`;
   const chat = view.surface === 'console' && view.sessionId != null;
   const canFocus = chat && !narrow.sessions;
   const focused = canFocus && !!view.focused;
-  const sessions = focused || (narrow.sessions && !['connect', 'home'].includes(view.surface));
-  const context = chat && (focused || narrow.context);
+  const sessions = focused || (narrow.sessions && view.surface !== 'connect');
+  const context = chat;
   const available = { sessions, context };
   return { key, canFocus, focused, ...available,
     active: previous?.key === key && available[previous.active] === true ? previous.active : null };
+}
+
+/** Resize the desktop sidebar without taking the chat out of the tab order. */
+export function wireDivider(shell, handle) {
+  const key = 'bonsai.sidebar.width';
+  function resize(value) {
+    const width = Math.min(400, Math.max(224, Math.round(value)));
+    handle.setAttribute('aria-valuenow', String(width));
+    shell.style.setProperty('--sidebar-width', width + 'px');
+  }
+  function save() {
+    try { localStorage.setItem(key, handle.getAttribute('aria-valuenow')); } catch {}
+  }
+  try { resize(Number(localStorage.getItem(key)) || 264); } catch {}
+  handle.onpointerdown = e => { if (!e.button) handle.setPointerCapture(e.pointerId); };
+  handle.onpointermove = e => { if (handle.hasPointerCapture(e.pointerId)) resize(e.clientX); };
+  handle.onlostpointercapture = save;
+  handle.ondblclick = () => { resize(264); save(); };
+  handle.onkeydown = e => {
+    const step = {ArrowLeft:-16, ArrowRight:16, Home:-400, End:400}[e.key];
+    if (!step) return;
+    e.preventDefault();
+    resize(Number(handle.getAttribute('aria-valuenow')) + step);
+    save();
+  };
 }
 
 export class ResponsivePanels {
@@ -19,7 +44,6 @@ export class ResponsivePanels {
     Object.assign(this, { dialog, title, host, panels, buttons, filter, shell, layout });
     this.media = {
       sessions: window.matchMedia('(max-width: 760px)'),
-      context: window.matchMedia('(max-width: 1100px)'),
     };
     this.view = { surface: 'connect', sessionId: null };
     this.active = null;
@@ -43,7 +67,7 @@ export class ResponsivePanels {
   sync(view) {
     this.view = view;
     const next = panelState(this.state, view, {
-      sessions: this.media.sessions.matches, context: this.media.context.matches,
+      sessions: this.media.sessions.matches,
     });
     this.shell.classList.toggle('focused', next.focused);
     this.layout.hidden = !next.canFocus;

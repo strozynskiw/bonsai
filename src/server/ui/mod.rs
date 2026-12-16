@@ -49,6 +49,7 @@ const LAUNCH_BODY_LIMIT: usize = 1024;
 /// True when a request path belongs to the UI rather than the API.
 pub(crate) fn is_ui_path(path: &str) -> bool {
     path == "/"
+        || path == "/new"
         || path == "/settings"
         || path == "/plans"
         || path.starts_with("/plans/")
@@ -61,7 +62,7 @@ const SESSION_ROUTE: &str = "/s/";
 /// Settings and session deep links serve the page; the script reads the path.
 /// Anything else under `/s/` is not found.
 fn is_page_route(path: &str) -> bool {
-    if path == "/settings" {
+    if path == "/new" || path == "/settings" {
         return true;
     }
     if path == "/plans" {
@@ -425,6 +426,7 @@ mod tests {
             "/s/592",
             "/s/592/review",
             "/s/592/plan",
+            "/new",
             "/settings",
             "/plans",
             "/plans/1",

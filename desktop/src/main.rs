@@ -207,9 +207,16 @@ fn open_at(app: &AppHandle, path: &Path, destination: projects::Destination) {
         }
         return;
     }
+    let route = match destination {
+        projects::Destination::New => "/new",
+        projects::Destination::History => "/?manage",
+        _ => "/",
+    };
     let resume = match destination {
         projects::Destination::Chat(id) => Some(id),
-        projects::Destination::Board => Some(0),
+        projects::Destination::Board
+        | projects::Destination::New
+        | projects::Destination::History => Some(0),
         projects::Destination::Resume => app
             .path()
             .app_config_dir()
@@ -276,8 +283,9 @@ fn open_at(app: &AppHandle, path: &Path, destination: projects::Destination) {
                 // The user closed the provider prompt during startup.
                 return;
             }
-            let result = started
-                .and_then(|(origin, token)| build_view(&opener, &label, &origin, &token, resume));
+            let result = started.and_then(|(origin, token)| {
+                build_view(&opener, &label, &origin, &token, resume, route)
+            });
             match result {
                 Ok(()) => {
                     // Startup order is independent of the order in which the
@@ -315,7 +323,7 @@ fn open_at(app: &AppHandle, path: &Path, destination: projects::Destination) {
 }
 
 /// The UI's background, so windows never flash white while loading.
-const BACKGROUND: Color = Color(14, 17, 14, 255);
+const BACKGROUND: Color = Color(25, 27, 26, 255);
 
 fn build_window(app: &AppHandle) -> Result<()> {
     let builder = WindowBuilder::new(app, MAIN)
@@ -341,6 +349,7 @@ fn build_view(
     origin: &str,
     token: &str,
     resume: Option<u64>,
+    route: &str,
 ) -> Result<()> {
     let window = app.get_window(MAIN).context("window closed")?;
     // Webviews share a window but never a capability or server token.
@@ -352,7 +361,7 @@ fn build_view(
             .permission("allow-attention")
             .permission("allow-projects"),
     )?;
-    let url = format!("{origin}/").parse()?;
+    let url = format!("{origin}{route}").parse()?;
     let view = WebviewBuilder::new(label, WebviewUrl::External(url))
         .auto_resize()
         // Hidden projects still need to publish changes and native alerts.

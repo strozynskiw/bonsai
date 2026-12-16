@@ -73,7 +73,7 @@ assert.equal(opened.length, 2, 'do not reopen the last chat');
 
 project.click();
 assert.equal(sessions.hidden, true);
-assert.equal(project.children.at(-1).textContent, '12');
+assert.deepEqual(project.children.map(n => n.textContent), ['Orchard'], 'collapsed projects keep one uncluttered label');
 for (const [q, id] of [['  #1 ',1], ['change docs',4], ['CODER',11], ['database',10], ['migrate',12]]) {
   search(q);
   assert.equal(sessions.hidden, false);
@@ -84,7 +84,7 @@ assert.equal(visible().length, 12);
 search('#999');
 key('Enter');
 assert.equal(opened.length, 2);
-assert.equal(sessions.children[0].role, 'status');
+assert.equal(sessions.children[0]['aria-live'], 'polite');
 search('chat 1');
 assert.deepEqual(visible(), [1,10,11,12]);
 key('Enter', filter, { isComposing:true });

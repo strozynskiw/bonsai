@@ -4,38 +4,38 @@ import { button, el as node } from './dom.js';
 import { requestId } from './api.js';
 
 export const REWIND_MODES = [
-  { id: 'conversation', title: 'Conversation', action: 'Rewind conversation', detail: 'Remove the selected message and later conversation. Keep files as they are.' },
-  { id: 'code', title: 'Files', action: 'Restore files', detail: 'Restore observed file changes from this point. Keep the conversation.' },
-  { id: 'both', title: 'Files and conversation', action: 'Rewind both', detail: 'Restore observed file changes and remove the selected message and later conversation.' },
+  { id: 'conversation', title: 'Conversation', action: 'Rewind conversation', detail: 'Remove this message and later messages. Keep files.' },
+  { id: 'code', title: 'Files', action: 'Restore files', detail: 'Restore tracked changes. Keep messages.' },
+  { id: 'both', title: 'Files and conversation', action: 'Rewind both', detail: 'Restore tracked changes and remove messages from here.' },
 ];
 
 export function rewindReason(code) {
   return {
-    resume_required: 'Load this session before choosing a checkpoint. No message will be sent.',
-    session_busy: 'Stop the run and its background work, then refresh checkpoints.',
-    worktree_unavailable: 'Could not create an isolated worktree. Check Git and resolve any index conflicts.',
-    start_queued: 'Remove this start from the queue before using checkpoints.',
-    fork_unconfirmed: 'The fork could not be confirmed. Check All sessions before trying again.',
-    checkpoint_changed: 'The session changed. Refresh checkpoints and review your selection.',
-    checkpoint_not_found: 'This checkpoint is no longer available. Refresh checkpoints and choose another.',
-    rewind_conflict: 'Files changed since this checkpoint, or its file history is unavailable. Reconcile the files locally, or refresh and choose conversation only.',
-    workspace_untrusted: 'Creating a worktree or restoring files requires workspace trust saved in bonsai.',
-    recovery_required: 'Stop the server and reconcile files and saved state through local recovery before resuming. Restarting alone does not reconcile the failed rewind.',
-    interrupted_acceptance: 'The server cannot confirm this rewind. Stop the server and inspect the files and saved state through local recovery before resuming.',
-    request_conflict: 'This rewind request could not be reconciled. Check the session and local recovery before resuming.',
-    slot_busy: 'Another agent holds the checkout. Wait for it to finish, then load this session.',
-    agents_busy: 'Every agent slot is busy. Wait for one to finish, then load this session.',
-    scope_denied: 'This connection does not have permission. Reconnect with a token that can control this session.',
-    unauthorized: 'The connection expired. Reconnect before trying again.',
-    not_found: 'This checkpoint action is unavailable on this server.',
-  }[code] ?? 'Could not load checkpoints. Check the connection and try again.';
+    resume_required: 'Load this session first.',
+    session_busy: 'Stop the run and background tasks, then refresh.',
+    worktree_unavailable: 'Check Git for index conflicts.',
+    start_queued: 'Cancel the queued start first.',
+    fork_unconfirmed: 'Check Mission Control for the fork before retrying.',
+    checkpoint_changed: 'Session changed. Refresh checkpoints.',
+    checkpoint_not_found: 'Checkpoint unavailable. Refresh checkpoints.',
+    rewind_conflict: 'File conflict or missing history. Check files or rewind conversation only.',
+    workspace_untrusted: 'Trust this workspace before restoring files or creating worktrees.',
+    recovery_required: 'Stop the server. Use local recovery to reconcile files and saved state before resuming.',
+    interrupted_acceptance: 'Rewind unconfirmed. Stop the server and use local recovery before resuming.',
+    request_conflict: 'Check local recovery before resuming.',
+    slot_busy: 'Checkout busy. Try again later.',
+    agents_busy: 'All agents busy. Try again later.',
+    scope_denied: 'Reconnect with permission to control this session.',
+    unauthorized: 'Connection expired. Reconnect.',
+    not_found: 'Checkpoint action unavailable.',
+  }[code] ?? 'Could not load checkpoints. Try again.';
 }
 
 export function fileRewindReason(checkpoint) {
   return {
     resume_required: 'Load this session to check file restoration.',
-    pending_journal: 'File history is incomplete at this point. Conversation can still be rewound.',
-    different_worktree: 'This point includes files from another worktree. Conversation can still be rewound.',
+    pending_journal: 'Incomplete file history. Conversation only.',
+    different_worktree: 'Different worktree. Conversation only.',
   }[checkpoint?.code_state] ?? (checkpoint?.code_state === 'check_on_restore' ? '' : 'File restoration is unavailable at this point.');
 }
 
@@ -123,10 +123,10 @@ export class CheckpointRecovery {
       } else {
         row.phase = 'uncertain';
         // Refusing a receipt check says nothing about the original attempt.
-        row.error = fork ? 'Could not confirm the fork. Check the same request to avoid creating a duplicate.'
+        row.error = fork ? 'Fork unconfirmed. Check before retrying.'
           : checking && [401, 403].includes(error.status)
-          ? 'This connection cannot confirm the original rewind. Restore access and check the same request, or reconcile it through local recovery.'
-          : 'Could not confirm whether rewind finished. Check the result using the same request.';
+          ? 'Restore access to check this rewind or use local recovery.'
+          : 'Rewind unconfirmed. Check the same request.';
       }
       this.changed();
       return;
@@ -172,9 +172,9 @@ export class RewindDialog {
     });
     this.fileNote = node('p', 'meta');
     this.modeGroup = modes;
-    this.forkNote = node('p', 'fork-note', 'Copy the conversation before the selected message. The original session stays unchanged.');
+    this.forkNote = node('p', 'fork-note', 'Copy earlier messages. Keep the original session.');
     this.rewindNote = node('p', 'rewind-footnote', 'Usage, goals, plans and todos stay unchanged. File restoration checks for conflicts and keeps unrelated edits. External effects cannot be undone.');
-    this.treeNote = node('p', 'rewind-footnote', 'The new worktree starts from the current project checkout, including local changes. Other worktrees stay separate. The fork starts in Ask mode.');
+    this.treeNote = node('p', 'rewind-footnote', 'Fork in Ask mode from this checkout, including local changes.');
     body.append(this.target, this.forkNote, this.status, this.error, label, this.points, modes, this.fileNote, this.rewindNote, this.treeNote);
     const foot = node('footer', 'rewind-actions');
     this.refresh = button('Refresh checkpoints', () => this.flow.load(this.id));
@@ -220,7 +220,7 @@ export class RewindDialog {
     this.status.textContent = loading ? 'Loading checkpoints…'
       : row.phase === 'working' ? (fork ? 'Creating fork…' : 'Rewinding…')
       : row.listing && !row.listing.ready ? rewindReason(row.listing.reason)
-      : row.listing && !row.listing.checkpoints.length ? 'No checkpoints yet. They are saved before messages sent in this session.' : '';
+      : row.listing && !row.listing.checkpoints.length ? 'Checkpoints appear after sending a message.' : '';
     this.status.hidden = !this.status.textContent;
     this.error.textContent = row.phase === 'uncertain' ? row.error : row.error ? rewindReason(row.error) : '';
     this.error.hidden = !this.error.textContent;
