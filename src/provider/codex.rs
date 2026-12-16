@@ -31,9 +31,10 @@ use crate::util::tool_args::normalize_tool_call_arguments_json;
 const CODEX_FALLBACK_CLIENT_VERSION: &str = "0.166.0";
 const CODEX_CLIENT_VERSION_TIMEOUT: Duration = Duration::from_secs(2);
 const CODEX_MODELS_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
-const CODEX_FALLBACK_MODELS: [&str; 10] = [
+const CODEX_FALLBACK_MODELS: [&str; 11] = [
     "gpt-6.2-sol",
     "gpt-6.2-astra",
+    "gpt-6.3-astra",
     "gpt-6.1-sol",
     "gpt-6-astra",
     "gpt-5.6-sol",
@@ -3256,6 +3257,7 @@ mod tests {
             vec![
                 "gpt-6.2-sol".to_string(),
                 "gpt-6.2-astra".to_string(),
+                "gpt-6.3-astra".to_string(),
                 "gpt-6.1-sol".to_string(),
                 "gpt-6-astra".to_string(),
                 "gpt-5.6-sol".to_string(),
@@ -3265,6 +3267,17 @@ mod tests {
                 "gpt-5.4".to_string(),
                 "gpt-5.4-mini".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn codex_fallback_models_match_builtin_catalog() {
+        let catalog = crate::model_catalog::ModelCatalog::load_builtin().unwrap();
+        let connection_id = "codex".parse().unwrap();
+
+        assert_eq!(
+            codex_fallback_models(),
+            catalog.target_remote_models_for_connection(&connection_id)
         );
     }
 
