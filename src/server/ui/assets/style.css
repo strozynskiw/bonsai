@@ -536,6 +536,8 @@ option { background: var(--surface); color: var(--text); }
 .composer :is(.mode,.model-pick), .spawn-setting { min-width: 0; }
 .spawn-setting:has(.spawn-model), .model-pick { flex: 1; }
 .spawn-setting .meta, #composer-hint:empty { display: none; }
+#replies { max-height: 16dvh; overflow: auto; }
+#replies .title { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .composer #stop { color: var(--error); }
 :is(.composer,.spawn):focus-within { border-color: var(--control-border); }
 :is(.composer,.spawn) textarea:focus-visible { outline: none; }

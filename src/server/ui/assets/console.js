@@ -1,4 +1,5 @@
 // Selected session, live events, transcript and composer.
+import { button } from './dom.js';
 import { ImageDrafts, attachmentPolicy } from './image-drafts.js';
 import { chatFind } from './find.js';
 import { TranscriptImages, renderImageDrafts } from './attachments.js';
@@ -55,6 +56,38 @@ export function createConsole({
 
   const openRewind = () => openCheckpoint('conversation');
   const openFork = () => openCheckpoint('fork');
+
+  const replies = drafts.replies;
+  const list = $('replies');
+  function removeReply(id, item) {
+    const queue = replies.get(id);
+    if (!queue) return;
+    queue.items.splice(queue.items.indexOf(item), 1);
+    if (!queue.items.length) replies.delete(id);
+    drafts.update();
+    schedule();
+  }
+
+  // A list refresh includes the last finished run even after switching chats.
+  // Never send on a stale idle snapshot, cancellation or failed run.
+  function flush(all) {
+    for (const [id, q] of replies) {
+      const row = all.find(x => x.id === id);
+      if (q.busy || q.paused || state.sending.has(id) || row?.working || row?.pending_interactions || rewind.flow.blocked(id)) continue;
+      if (!q.run || row?.last_finished?.run_id !== q.run || row.last_finished.status !== 'completed' || row.goal_state === 'active') { q.paused = true; continue; }
+      const item = q.items[0];
+      q.busy = true;
+      state.sending.add(id);
+      state.api.message(id, item.text, item.level, item.images).then(receipt => {
+        q.run = receipt.run_id;
+        removeReply(id, item);
+      }).catch(() => { q.paused = true; }).finally(() => {
+        state.sending.delete(id);
+        q.busy = false;
+        schedule();
+      });
+    }
+  }
 
   let lastSubmission = null;
   function renderConsole(s, summary, queued, requests) {
@@ -125,9 +158,7 @@ export function createConsole({
       dom.runProgress.textContent = detail;
       dom.runSummary.title = status + ' · ' + detail;
     }
-    dom.message.placeholder = mission.phone.matches
-      ? running ? s?.goal?.state === 'active' ? 'Steer…' : 'Draft…' : 'Message…'
-      : running && s?.goal?.state === 'active' ? 'Steer this run…' : 'Reply, @ file or / command…';
+    dom.message.placeholder = running ? 'Queue a follow-up…' : 'Reply, @ file or / command…';
     if (state.confirmStop && (state.confirmStop !== s?.runId || !running || state.settings ||
         state.library || state.link === 'reconnecting')) dom.confirm.close();
     const offline = state.link === 'reconnecting';
@@ -159,17 +190,35 @@ export function createConsole({
     dom.attachmentNote.hidden = !imageNote;
     if (dom.attachmentNote.textContent !== imageNote) dom.attachmentNote.textContent = imageNote || '';
     dom.attach.disabled = !s || state.readOnly;
+    const q = replies.get(s?.id);
+    const rows = q?.items ?? [];
+    for (const [i, item] of rows.entries()) {
+      if (!item.node) {
+        const name = el('span', 'title', item.text || 'Image');
+        name.title = name.textContent;
+        const id = s.id;
+        item.node = el('div', 'composer-actions');
+        item.node.append(el('span','meta'), name, button('Cancel', () => removeReply(id, item), 'link-button'));
+      }
+      const busy = !i && q.busy;
+      const label = busy ? 'Sending…' : q.paused ? 'Not sent' : 'Queued';
+      if (item.node.firstChild.textContent !== label) item.node.firstChild.textContent = label;
+      item.node.lastChild.disabled = busy;
+      item.node.lastChild.setAttribute('aria-label', 'Cancel reply ' + (i + 1));
+    }
+    if (list.childElementCount !== rows.length || list.firstChild !== (rows[0]?.node ?? null))
+      list.replaceChildren(...rows.map(item => item.node));
     dom.send.disabled = !canSendMessage({ selected: !!s, text: dom.message.value,
       images: images.length, imagesReady: !imagePolicy,
-      running, goalActive: s?.goal?.state === 'active', readOnly: state.readOnly || rewindBlocked,
+      readOnly: state.readOnly || rewindBlocked,
       offline, sending: state.sending.has(s?.id), stopping: s?.stopping });
     const sending = state.sending.has(s?.id);
     const cooling = !!lastSubmission && lastSubmission.id === s?.id && Date.now() - lastSubmission.at < 650;
-    const interrupted = running && (dom.send.disabled || s?.stopping) && !sending && !cooling;
+    const interrupted = running && (dom.send.disabled || s?.stopping) && !sending;
     dom.send.hidden = interrupted && !state.readOnly;
     dom.stop.hidden = !interrupted || state.readOnly;
-    dom.send.disabled ||= cooling;
-    dom.send.textContent = sending ? 'Sending…' : cooling ? lastSubmission.label : running && s?.goal?.state === 'active' ? 'Queue' : 'Send';
+    dom.send.disabled ||= cooling && !running;
+    dom.send.textContent = sending ? 'Sending…' : running ? 'Queue' : cooling ? lastSubmission.label : 'Send';
     dom.send.classList.toggle('arrow', dom.send.textContent === 'Send');
     dom.message.disabled = !s || state.readOnly;
     dom.chatMode.value = s?.mode ?? 'coding';
@@ -180,8 +229,8 @@ export function createConsole({
       dom.hint.textContent = !running || s?.stopping
         ? ''
         : s.goal && s.goal.state === 'active'
-          ? pendingFollowups(s) ? `Running — ${pendingFollowups(s)} follow-up${pendingFollowups(s) === 1 ? '' : 's'} queued` : 'Running — messages queue for the goal run'
-          : mission.phone.matches ? 'Stop or wait to send a reply' : 'Working — draft a reply, or stop the run to send it';
+          ? pendingFollowups(s) ? `${pendingFollowups(s)} queued` : 'Messages queue for this goal'
+          : 'Enter queues a reply for the next turn';
     }
     renderModelPicker(s, summary, running);
     // Rebuild the side panels only when what they show changed, so streaming
@@ -537,16 +586,25 @@ export function createConsole({
     const text = dom.message.value.trim();
     const images = [...imageDrafts.list(s?.id)];
     if (!canSendMessage({ selected: !!s, text, images: images.length,
-      imagesReady: !attachmentPolicy(images, s?.supportsImages), running: isRunning(s),
-      goalActive: s?.goal?.state === 'active', readOnly: state.readOnly || rewind.flow.blocked(s?.id),
+      imagesReady: !attachmentPolicy(images, s?.supportsImages), readOnly: state.readOnly || rewind.flow.blocked(s?.id),
       offline: state.link === 'reconnecting', sending: state.sending.has(s?.id), stopping: s?.stopping })) return;
     const submitted = drafts.capture(s.id);
     state.sending.add(s.id);
     dom.send.disabled = true;
     schedule();
     try {
-      if (!(await ensureLive())) return;
-      const receipt = await state.api.message(s.id, text, null, images);
+      let receipt;
+      if ((isRunning(s) || replies.has(s.id)) && s.goal?.state !== 'active') {
+        const q = replies.get(s.id) ?? {run:s.runId, items:[]};
+        if (q.paused) return flashHint('Cancel unsent replies first');
+        if (q.items.length >= 10) return flashHint('Queue full');
+        q.items.push({text, images, level:state.sessionAutonomy?.level ?? "ask"});
+        replies.set(s.id, q);
+        receipt = {state:'queued'};
+      } else {
+        if (!(await ensureLive())) return;
+        receipt = await state.api.message(s.id, text, null, images);
+      }
       if (receipt?.state === 'interrupted') {
         if (state.session?.id === s.id) flashHint('Not delivered — the run ended. Your draft is kept.');
         return;
@@ -949,7 +1007,7 @@ export function createConsole({
   }
 
   return {
-    forget: ids => drafts.forget(ids),
+    flush, forget: ids => drafts.forget(ids),
     get draftIds() { return drafts.ids; },
     render: renderConsole, wire, reflow, revealItem, select, ensureLive, switchDraft, stop, focusConsole, find: find.open,
     refreshAutonomy, refreshModels, setAutonomyLevel, switchModel, editGoal, goalAction,

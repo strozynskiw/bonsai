@@ -31,11 +31,10 @@ export function canRetryRun({ target, running = false, pending = 0, readOnly = f
   return !!target && !running && !pending && !readOnly && !offline && !sending && !stopping && !accepted;
 }
 
-/** A goal accepts steering while running; an ordinary turn accepts a draft. */
-export function canSendMessage({ selected, text, images = 0, imagesReady = true, running = false, goalActive = false,
+/** Busy chats accept follow-ups. Goals use server-side steering. */
+export function canSendMessage({ selected, text, images = 0, imagesReady = true,
   readOnly = false, offline = false, sending = false, stopping = false }) {
-  return !!selected && (!!text.trim() || images > 0) && imagesReady && !readOnly && !offline && !sending && !stopping
-    && (!running || goalActive);
+  return !!selected && (!!text.trim() || images > 0) && imagesReady && !readOnly && !offline && !sending && !stopping;
 }
 
 /** Hidden conversations retain the reader's previous follow state. */
@@ -82,6 +81,7 @@ export class ChatDrafts {
   #guard = leaveGuard();
   #restore;
   ids = new Set();
+  replies = new Map();
 
   constructor(input, images) {
     this.input = input;
@@ -89,7 +89,7 @@ export class ChatDrafts {
   }
 
   update() {
-    const ids = new Set(this.images.ids());
+    const ids = new Set([...this.images.ids(), ...this.replies.keys()]);
     for (const [id, draft] of this.#text) if (draft.text.trim()) ids.add(id);
     this.#guard(ids.size);
     this.ids = ids;
@@ -97,6 +97,7 @@ export class ChatDrafts {
 
   forget(ids) {
     for (const id of ids) {
+      this.replies.delete(id);
       this.#text.delete(id);
       this.images.remove(id, this.images.list(id).map(image => image.key));
     }

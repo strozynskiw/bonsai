@@ -1,0 +1,218 @@
+#!/usr/bin/env node
+// Run only on a fresh verifier workspace. No saved user sessions are involved.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { chromium } = require(process.env.BONSAI_PLAYWRIGHT_MODULE || 'playwright-core');
+
+// Use the production desktop tree with a simulated native project list.
+// Record navigation requests without opening any real folders or webviews.
+function desktopFixture() {
+  const projects = Array.from({length: 20}, (_, i) => ({
+    label: 'project-' + i,
+    name: ['Orchard · Work', 'Orchard · Archive'][i] || 'Folder ' + i,
+    current: i === 0,
+    saved: i > 1,
+    agents: Array.from({length: i === 1 ? 100 : 1}, (_, id) => ({
+      id: id + 1, title: 'Update reference ' + id, working: i === 1 && id === 0, pending_interactions: i === 1 && id === 1 ? 1 : 0,
+    })),
+  }));
+  window.switches = [];
+  window.__BONSAI_DESKTOP__ = {send: async () => ({})};
+  window.__TAURI_INTERNALS__ = {invoke: async (_, {event}) => {
+    if (event.type === 'list' && !event.revision) return [1, projects];
+    if (event.type === 'switch') window.switches.push(event);
+  }};
+}
+
+async function checkProjects(page) {
+  await page.locator('.project').nth(19).waitFor();
+  assert.equal(await page.innerText('#project-name'), 'Orchard · Work');
+  await page.getByRole('button', {name:'Switch project · Orchard · Work'}).click();
+  await page.fill('#palette-input', 'folder 19');
+  await page.press('#palette-input', 'Enter');
+  await page.click('#palette-open');
+  await page.fill('#palette-input', 'switch archive');
+  await page.press('#palette-input', 'Enter');
+  const peer = page.locator('[data-key="project-1"]');
+  await peer.press('ArrowLeft');
+  assert.equal(await peer.locator('.inbox-count:visible').innerText(), '1 waiting');
+  await peer.press('ArrowRight');
+  await peer.press('ArrowRight');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), 'project-1:1');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), 'project-1');
+  const tree = page.locator('.project-list');
+  const position = await tree.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop; });
+  assert.ok(position > 0);
+  const search = await page.locator('#filter').boundingBox();
+  assert.ok(search.y + search.height <= (await tree.boundingBox()).y);
+  await page.fill('#filter', 'reference 97');
+  await page.locator('[data-key="project-1:98"]').waitFor();
+  await page.press('#filter', 'Enter');
+  await page.fill('#filter', '');
+  await page.waitForFunction(top => Math.abs(document.querySelector('.project-list').scrollTop - top) <= 1, position);
+  await page.click('[data-key="project-19:new"]');
+  await page.click('[data-key="project-19:history"]');
+  assert.deepEqual(await page.evaluate(() => window.switches), [
+    {type:'switch', label:'project-19', destination:'resume'},
+    {type:'switch', label:'project-1', destination:'resume'},
+    {type:'switch', label:'project-1', destination:{chat:98}},
+    {type:'switch', label:'project-19', destination:'new'},
+    {type:'switch', label:'project-19', destination:'history'},
+  ]);
+  await tree.evaluate(node => { node.scrollTop = 0; });
+}
+
+async function check() {
+  const root = path.resolve(__dirname, '../../../../target/web-verification');
+  const run = fs.realpathSync(path.join(root, 'current'));
+  assert.ok(run.startsWith(root + path.sep) && fs.existsSync(path.join(run, 'mock-url')), 'Use web.sh start with a mock model');
+  const launch = fs.readFileSync(path.join(run, 'url'), 'utf8').trim();
+  const url = new URL(launch);
+  assert.ok(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
+  const browser = await chromium.launch({channel: 'chrome'});
+  const page = await browser.newPage({viewport: {width: 1250, height: 800}, reducedMotion: 'reduce'});
+  try {
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    const visible = selector => page.locator(selector).first().waitFor();
+    const click = selector => page.locator(selector).first().click();
+    const key = value => page.keyboard.press(value);
+    const count = n => page.waitForFunction(n => document.querySelectorAll('#sessions .session').length === n, n);
+    const openHistory = async query => {
+      await click('#manage-history');
+      await page.fill('#palette-input', query);
+      await key('Enter');
+      await visible('#confirm');
+      assert.equal(await page.evaluate(() => document.activeElement.value), 'cancel');
+    };
+    const desktop = process.argv.includes('--desktop');
+    if (desktop) {
+      const bridge = fs.readFileSync(path.resolve(__dirname, '../../../../desktop/src/projects.js'), 'utf8');
+      await page.addInitScript({content: `(${desktopFixture})();\n${bridge}`});
+    }
+    await page.goto(launch);
+    await visible('#new-chat .spawn-model');
+    await visible('#sessions .empty-list');
+    if (desktop) await checkProjects(page);
+    const panel = await page.locator('#session-panel').boundingBox();
+    assert.ok(panel.y < 90 && panel.y + panel.height === 800, 'The tree fills the sidebar below the header');
+    await page.focus('#divider');
+    await key('ArrowRight');
+    assert.equal(await page.getAttribute('#divider', 'aria-valuenow'), '280');
+    await page.dblclick('#divider');
+    assert.equal(await page.getAttribute('#divider', 'aria-valuenow'), '264');
+    await page.fill('#spawn-text', 'First task');
+    await click('#settings-open');
+    for (const section of ['Appearance', 'Providers', 'Notifications', 'Shortcuts', 'Project']) {
+      const tab = page.locator('#settings nav').getByRole('button', {name:section});
+      await tab.click();
+      assert.equal(await tab.getAttribute('aria-pressed'), 'true');
+    }
+    await click('.settings-back');
+    await visible('#spawn-text:focus');
+    assert.equal(await page.inputValue('#spawn-text'), 'First task');
+    await key('Shift+Enter');
+    assert.equal(await page.inputValue('#spawn-text'), 'First task\n');
+    await click('.spawn-model');
+    assert.equal(await page.locator('#palette-list .group').count(), 1, 'One heading for the mock provider');
+    await page.fill('#palette-input', 'does-not-exist');
+    await visible('#palette-list .empty');
+    await page.fill('#palette-input', 'mock-model');
+    await key('Enter');
+    await visible('#spawn-text:focus');
+    await count(0);
+    await click('#all-sessions');
+    await click('.mission-main > button');
+    await visible('#spawn-text:focus');
+    assert.equal(await page.inputValue('#spawn-text'), 'First task\n');
+    await page.press('#spawn-text', 'Enter');
+    await visible('.assistant');
+    await count(1);
+    await page.fill('#message', 'Preserve this draft');
+    await click('#saved-plans');
+    await visible('#plan-library');
+    await click('.library-head .link-button');
+    await visible('#conversation');
+    await click('#settings-open');
+    await visible('#settings-title');
+    await key('Escape');
+    await visible('#conversation');
+    assert.equal(await page.inputValue('#message'), 'Preserve this draft');
+    await click('#all-sessions');
+    await click('.card-open');
+    await visible('#message');
+    assert.equal(await page.inputValue('#message'), 'Preserve this draft');
+    await click('#context-open');
+    await visible('#side-drawer[open]');
+    await key('Escape');
+    await click('#new-session');
+    await visible('#spawn-text:focus');
+    await page.fill('#spawn-text', 'Second task');
+    await click('.spawn button.primary');
+    await visible('.assistant');
+    await count(2);
+    if (process.argv.includes('--queue')) {
+      const sent = [];
+      page.on('request', request => {
+        if (request.url().endsWith('/messages')) sent.push(request.postDataJSON().text);
+      });
+      const reply = async text => {
+        await page.fill('#message', text);
+        await visible('#send:enabled');
+        await page.press('#message', 'Enter');
+        await page.waitForFunction(() => !document.querySelector('#message').value);
+      };
+      await reply('slow');
+      await visible('#stop');
+      await reply('next');
+      await reply('cancel me');
+      await reply('last');
+      await page.fill('#message', 'Still drafting');
+      await page.locator('#replies button').nth(1).click();
+      assert.equal(await page.inputValue('#message'), 'Still drafting');
+      await page.waitForFunction(() => document.querySelectorAll('#replies button').length === 2);
+      await click('#all-sessions');
+      await page.waitForFunction(() => document.querySelectorAll('.card-open').length >= 2);
+      await page.waitForRequest(r => r.url().endsWith('/messages') && r.postDataJSON().text === 'last', {timeout:30000});
+      assert.deepEqual(sent, ['slow', 'next', 'last']);
+      await page.locator('#sessions .session').filter({hasText:'Second task'}).first().click();
+      await visible('#message');
+      assert.equal(await page.inputValue('#message'), 'Still drafting');
+      await page.waitForFunction(() => !document.querySelector('#replies').childElementCount && document.querySelector('#stop').hidden);
+      await reply('slow again');
+      await visible('#stop');
+      await reply('must not send');
+      await click('#stop');
+      await page.waitForFunction(() => document.querySelector('#replies').textContent.includes('Not sent'));
+      await click('#replies button');
+      assert.deepEqual(sent, ['slow', 'next', 'last', 'slow again']);
+    }
+    await openHistory('First task');
+    assert.match(await page.innerText('#confirm-title'), /First task/);
+    await key('Escape');
+    await count(2);
+    await openHistory('First task');
+    await click('#confirm-ok');
+    await count(1);
+    await page.setViewportSize({width: 390, height: 844});
+    await click('#sessions-open');
+    await openHistory('All project history');
+    assert.match(await page.innerText('#confirm-text'), /1 session\b/);
+    await click('#confirm-ok');
+    await visible('#new-chat');
+    await count(0);
+    assert.deepEqual(errors, []);
+    console.log('PASS new chat, model search, Mission Control, drafts, panels and confirmed history deletion');
+  } catch (error) {
+    await page.screenshot({path: path.join(run, 'workspace-error.png')});
+    throw error;
+  } finally { await browser.close(); }
+}
+
+check().catch(error => {
+  console.error(error.message.replace(/#launch=[A-Za-z0-9_-]+/g, '#launch=<redacted>'));
+  process.exitCode = 1;
+});

@@ -94,10 +94,11 @@ assert.equal(canSendMessage(ready), true);
 for (const blocked of [
   { selected: false }, { text: '' }, { text: ' \n\t' },
   { readOnly: true }, { offline: true }, { sending: true }, { stopping: true },
-  { running: true },
+
 ]) {
   assert.equal(canSendMessage({ ...ready, ...blocked }), false, JSON.stringify(blocked));
 }
+assert.equal(canSendMessage({ ...ready, running: true }), true);
 // Active goals accept steering, but never bypass connection or admission state.
 assert.equal(canSendMessage({ ...ready, running: true, goalActive: true }), true);
 for (const state of ['readOnly', 'offline', 'sending', 'stopping']) {

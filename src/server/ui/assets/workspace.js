@@ -289,6 +289,7 @@ export function createWorkspace({ state, dom, $ }) {
         row.title = briefs[row.id].trim().split('\n')[0].slice(0, 100);
       }
     }
+    chat.flush(all);
     retainResponses(all);
     all.sort((a, b) => (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0) || b.id - a.id);
     retainAlerts(all, liveSession());
