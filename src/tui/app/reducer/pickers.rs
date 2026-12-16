@@ -355,7 +355,7 @@ fn model_picker(app: &mut AppState, action: ModelPickerAction) {
         }
         ModelPickerAction::Move(delta) => match picker.active_pane {
             ModelPickerPane::Provider => {
-                let max = AppState::model_picker_provider_rows(entries)
+                let max = AppState::model_picker_provider_rows(entries, &picker.filter)
                     .len()
                     .saturating_sub(1);
                 picker.provider_cursor = move_index(picker.provider_cursor, delta, max);
@@ -584,6 +584,8 @@ fn reset_filtered_models(
     entries: &[crate::tui::pickers::ModelOption],
 ) {
     picker.active_pane = ModelPickerPane::Model;
+    picker.provider_cursor = 0;
+    picker.provider_offset = 0;
     picker.model_offset = 0;
     picker.reasoning_offset = 0;
     picker.cursor = picker.first_model_row(entries);

@@ -107,7 +107,7 @@ fn agent_welcome() -> Vec<Line<'static>> {
         "Quick start",
         &[
             ("/authorize", "choose a provider to authorize"),
-            ("/model", "switch model on the current provider"),
+            ("/model", "search models across providers"),
         ],
     );
     welcome_section(

@@ -243,13 +243,13 @@ impl AppState {
             .collect();
     }
 
-    pub fn model_picker_provider_rows(entries: &[ModelOption]) -> Vec<ModelOption> {
+    pub fn model_picker_provider_rows(entries: &[ModelOption], filter: &str) -> Vec<ModelOption> {
         // First entry per provider, in first-seen order — an O(n) seen-set
         // instead of the old O(n²) rescan.
         let mut seen = std::collections::HashSet::new();
         entries
             .iter()
-            .filter(|entry| seen.insert(entry.provider_id.as_str()))
+            .filter(|entry| matches_query(entry, filter) && seen.insert(entry.provider_id.as_str()))
             .cloned()
             .collect()
     }
@@ -307,9 +307,23 @@ impl AppState {
     }
 }
 
+fn matches_query(entry: &ModelOption, query: &str) -> bool {
+    query.split_whitespace().all(|word| {
+        entry.matches_filter(word)
+            || entry
+                .provider_label
+                .to_lowercase()
+                .contains(&word.to_lowercase())
+            || entry
+                .provider_id
+                .to_lowercase()
+                .contains(&word.to_lowercase())
+    })
+}
+
 impl ModelPickerState {
     pub fn selected_provider<'a>(&self, entries: &'a [ModelOption]) -> Option<&'a ModelOption> {
-        let providers = AppState::model_picker_provider_rows(entries);
+        let providers = AppState::model_picker_provider_rows(entries, &self.filter);
         let selected = self.provider_cursor.min(providers.len().saturating_sub(1));
         let provider_id = providers.get(selected)?.provider_id.as_str();
         entries
@@ -325,7 +339,7 @@ impl ModelPickerState {
         entries
             .iter()
             .filter(|entry| entry.provider_id == provider.provider_id)
-            .filter(|entry| entry.matches_filter(&filter))
+            .filter(|entry| matches_query(entry, &filter))
             .collect()
     }
 
@@ -343,7 +357,7 @@ impl ModelPickerState {
     /// path builds this once per frame instead of re-deriving provider rows and
     /// the filtered list through three chained calls.
     pub fn view<'a>(&self, entries: &'a [ModelOption]) -> ModelPickerView<'a> {
-        let provider_rows = AppState::model_picker_provider_rows(entries);
+        let provider_rows = AppState::model_picker_provider_rows(entries, &self.filter);
         let provider_cursor = self
             .provider_cursor
             .min(provider_rows.len().saturating_sub(1));
@@ -353,7 +367,7 @@ impl ModelPickerState {
                 entries
                     .iter()
                     .filter(|entry| entry.provider_id == provider.provider_id)
-                    .filter(|entry| entry.matches_filter(&filter))
+                    .filter(|entry| matches_query(entry, &filter))
                     .collect::<Vec<_>>()
             }
             None => Vec::new(),
@@ -465,7 +479,7 @@ mod tests {
             model_entry("anthropic", "Anthropic", "claude-b"),
             model_entry("google", "Google", "gemini-a"),
         ];
-        let rows = AppState::model_picker_provider_rows(&entries);
+        let rows = AppState::model_picker_provider_rows(&entries, "");
         let ids: Vec<&str> = rows.iter().map(|r| r.provider_id.as_str()).collect();
         assert_eq!(ids, ["openai", "anthropic", "google"]);
     }
@@ -489,6 +503,24 @@ mod tests {
             section_count: 1,
             task_count: 2,
         }
+    }
+
+    #[test]
+    fn search_filters_provider_groups_and_selects_the_displayed_model() {
+        let entries = vec![
+            model_entry("codex", "Codex", "gpt-a"),
+            model_entry("other", "Other", "gpt-b"),
+            model_entry("other", "Other", "different"),
+        ];
+        let state = ModelPickerState {
+            filter: "OTHER gpt".into(),
+            ..Default::default()
+        };
+        let view = state.view(&entries);
+        assert_eq!(view.provider_rows.len(), 1);
+        assert_eq!(view.provider_rows[0].provider_id, "other");
+        assert_eq!(view.filtered_models.len(), 1);
+        assert_eq!(state.selected_model(&entries).unwrap().model, "gpt-b");
     }
 
     #[test]

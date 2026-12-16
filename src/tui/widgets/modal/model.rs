@@ -87,7 +87,7 @@ fn render_model_pane(
             })
             .into_iter()
             .collect::<Vec<_>>();
-        let empty_message = if view.provider_rows.is_empty() {
+        let empty_message = if view.provider_rows.is_empty() && picker.filter.is_empty() {
             "Run /authorize <provider>"
         } else {
             "No matching models"
@@ -185,7 +185,7 @@ fn render_model_footer(
                 .map(|entry| selected_model_summary(entry, picker.selected_reasoning(entry)))
         })
         .unwrap_or_else(|| {
-            if view.provider_rows.is_empty() {
+            if view.provider_rows.is_empty() && picker.filter.is_empty() {
                 "No authorized models — run /authorize <provider>; reset remains available"
             } else {
                 "No models match the current filter"

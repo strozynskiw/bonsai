@@ -500,7 +500,7 @@ fn seed_model_picker(
         | ModelPickerTarget::SelfReview => None,
     }
     .map(|(selector, effort)| (selector.map(str::to_string), effort.map(str::to_string)));
-    let providers = AppState::model_picker_provider_rows(entries);
+    let providers = AppState::model_picker_provider_rows(entries, &picker.filter);
     let selected_connection = composer_selection
         .as_ref()
         .and_then(|(selector, _)| selector.as_deref())
