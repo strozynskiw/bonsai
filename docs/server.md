@@ -78,7 +78,7 @@ fallback and 406 when neither representation is acceptable. GET and HEAD share
 the selected representation's headers and strong ETag; conditional requests can
 return 304. `Vary: Accept-Encoding` keeps identity and gzip caches separate.
 Only static UI responses use this path; API responses and event streams are
-unchanged. The build rejects an embedded gzip total of 105,000 bytes or more.
+unchanged. The build rejects an embedded gzip total of 107,000 bytes or more.
 
 The server's own origin is always an allowed Origin, so the page can call the
 API with the Bearer token it holds in memory; other origins still need

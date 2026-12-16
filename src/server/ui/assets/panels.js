@@ -45,6 +45,14 @@ export class ResponsivePanels {
     this.media = {
       sessions: window.matchMedia('(max-width: 760px)'),
     };
+    this.wide = window.matchMedia('(min-width: 1160px)');
+    this.wide.addEventListener('change', () => {
+      if (this.active?.name === 'context') this.close();
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && this.active?.docked && !event.defaultPrevented &&
+          !document.querySelector('dialog:modal')) this.close();
+    });
     this.view = { surface: 'connect', sessionId: null };
     this.active = null;
     for (const [name, button] of Object.entries(buttons)) button.addEventListener('click', () => this.open(name));
@@ -62,7 +70,7 @@ export class ResponsivePanels {
     this.sync(this.view);
   }
 
-  get isOpen() { return !!this.active; }
+  get isOpen() { return !!this.active && !this.active.docked; }
 
   sync(view) {
     this.view = view;
@@ -80,21 +88,25 @@ export class ResponsivePanels {
     this.state = next;
   }
 
-  open(name) {
+  open(name, origin = this.buttons[name]) {
     if (this.state[name] !== true) return;
     if (this.active?.name === name) { this.focus(); return; }
     this.close({ restoreFocus: false });
     const panel = this.panels[name];
     const marker = document.createComment(`${name} panel`);
     panel.before(marker);
-    this.active = { name, panel, marker };
+    const docked = name === 'context' && this.wide.matches;
+    this.active = { name, panel, marker, docked, origin };
     this.state.active = name;
-    this.title.textContent = name === 'sessions' ? 'Sessions' : 'Run context';
+    this.title.textContent = name === 'sessions' ? 'Sessions' : 'Run details';
     this.dialog.dataset.panel = name;
     this.buttons[name].setAttribute('aria-expanded', 'true');
     this.host.append(panel);
     this.host.scrollTop = 0;
-    this.dialog.showModal();
+    if (docked) {
+      this.shell.classList.add('docked');
+      this.dialog.show();
+    } else this.dialog.showModal();
     this.focus();
   }
 
@@ -109,10 +121,11 @@ export class ResponsivePanels {
     this.active = null;
     this.state.active = null;
     if (this.dialog.open) this.dialog.close();
+    this.shell.classList.remove('docked');
     active.marker.replaceWith(active.panel);
     this.buttons[active.name].setAttribute('aria-expanded', 'false');
     if (restoreFocus) {
-      const target = this.buttons[active.name].hidden ? active.panel : this.buttons[active.name];
+      const target = active.origin.getClientRects().length ? active.origin : this.buttons[active.name];
       target.focus({ preventScroll: true });
     }
   }
@@ -124,7 +137,7 @@ export class ResponsivePanels {
   }
 
   containFocus(event) {
-    if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (this.active?.docked || event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
     const controls = [...this.dialog.querySelectorAll('a[href], button, input, textarea, select, summary, [tabindex]')]
       .filter(node => node.tabIndex >= 0 && !node.disabled && node.getClientRects().length);
     const first = controls[0];

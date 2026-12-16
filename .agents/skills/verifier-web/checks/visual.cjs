@@ -162,7 +162,20 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
     });
     if (await page.locator('#side-drawer').evaluate(n => n.open)) await page.locator('#drawer-close').click();
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.locator('.open-review').first().click();
+    await page.locator('.reads > summary').first().click();
+    await page.locator('.reads-list .edit-primary').first().waitFor();
+    await page.locator('.completion button.file-count').click();
+    await page.locator('.docked #run-details .edit-primary[open]').first().waitFor();
+    await page.locator('#message').fill('Keep this draft');
+    for (const section of ['Activity', 'Checks', 'Changes']) {
+      const tab = page.locator('#run-tabs').getByRole('button', { name: section });
+      await tab.click();
+      assert.equal(await tab.getAttribute('aria-pressed'), 'true');
+    }
+    await page.keyboard.press('Escape');
+    await page.locator('#side-drawer').waitFor({state:'hidden'});
+    assert.equal(await page.inputValue('#message'), 'Keep this draft');
+    await page.locator('.completion .open-review').click();
     await page.locator('.review-hunks').waitFor();
     await matrix('review');
     await page.setViewportSize({ width: 1440, height: 900 });

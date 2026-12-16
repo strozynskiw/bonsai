@@ -123,57 +123,65 @@
   <section class="plan-library" id="plan-library" role="main" aria-label="Saved plans" hidden></section>
 
   <aside class="context" id="context-panel" aria-label="Run context" tabindex="-1">
-    <section id="active-step-section" hidden>
-      <h2 class="label">Current step</h2>
-      <div id="current-step"></div>
-    </section>
-    <section>
-      <h2 class="label">Changed files</h2>
-      <ul id="files" class="files"></ul>
-    </section>
-    <section>
-      <h2 class="label">Goal</h2>
-      <div id="goal" class="goal"></div>
-      <form id="goal-editor" class="goal-editor" hidden>
-        <label class="visually-hidden" for="goal-objective">Objective</label>
-        <textarea id="goal-objective" rows="3" placeholder="What should be true when the work is done?"></textarea>
-        <div class="actions">
-          <button type="submit" class="button primary" id="goal-save">Set goal</button>
-          <button type="button" class="button quiet" id="goal-cancel">Cancel</button>
+    <div id="run-tabs" role="group" aria-label="Run details">
+      <button type="button">Changes</button>
+      <button type="button">Activity</button>
+      <button type="button">Checks</button>
+      <button type="button" aria-pressed="true">Context</button>
+    </div>
+    <div id="run-details" hidden></div>
+    <div id="run-context">
+      <section id="active-step-section" hidden>
+        <h2 class="label">Current step</h2>
+        <div id="current-step"></div>
+      </section>
+      <section>
+        <h2 class="label">Changed files</h2>
+        <ul id="files" class="files"></ul>
+      </section>
+      <section>
+        <h2 class="label">Goal</h2>
+        <div id="goal" class="goal"></div>
+        <form id="goal-editor" class="goal-editor" hidden>
+          <label class="visually-hidden" for="goal-objective">Objective</label>
+          <textarea id="goal-objective" rows="3" placeholder="What should be true when the work is done?"></textarea>
+          <div class="actions">
+            <button type="submit" class="button primary" id="goal-save">Set goal</button>
+            <button type="button" class="button quiet" id="goal-cancel">Cancel</button>
+          </div>
+          <p class="error" id="goal-error" role="alert"></p>
+        </form>
+      </section>
+      <section id="plan-section" hidden>
+        <h2 class="label">Plan</h2>
+        <div id="plan-summary" class="plan-summary"></div>
+      </section>
+      <section>
+        <h2 class="label">Todos <span id="todo-count"></span></h2>
+        <ul id="todos" class="todos"></ul>
+      </section>
+      <section>
+        <h2 class="label">Usage</h2>
+        <div id="usage-detail" class="meta mono"></div>
+        <div class="export-row" id="export-row" hidden>
+          <span class="meta">Export</span>
+          <button type="button" data-format="markdown">Markdown</button>
+          <button type="button" data-format="json">JSON</button>
         </div>
-        <p class="error" id="goal-error" role="alert"></p>
-      </form>
-    </section>
-    <section id="plan-section" hidden>
-      <h2 class="label">Plan</h2>
-      <div id="plan-summary" class="plan-summary"></div>
-    </section>
-    <section>
-      <h2 class="label">Todos <span id="todo-count"></span></h2>
-      <ul id="todos" class="todos"></ul>
-    </section>
-    <section>
-      <h2 class="label">Usage</h2>
-      <div id="usage-detail" class="meta mono"></div>
-      <div class="export-row" id="export-row" hidden>
-        <span class="meta">Export</span>
-        <button type="button" data-format="markdown">Markdown</button>
-        <button type="button" data-format="json">JSON</button>
-      </div>
-      <div class="checkpoint-actions">
-        <button class="link-button" id="fork-open" type="button" aria-haspopup="dialog">Fork…</button>
-        <button class="link-button" id="rewind-open" type="button" aria-haspopup="dialog">Rewind…</button>
-        <button class="link-button" id="fork-parent" type="button" hidden></button>
-      </div>
-    </section>
-
+        <div class="checkpoint-actions">
+          <button class="link-button" id="fork-open" type="button" aria-haspopup="dialog">Fork…</button>
+          <button class="link-button" id="rewind-open" type="button" aria-haspopup="dialog">Rewind…</button>
+          <button class="link-button" id="fork-parent" type="button" hidden></button>
+        </div>
+      </section>
+    </div>
   </aside>
 
   <dialog class="side-drawer" id="side-drawer" aria-labelledby="drawer-title">
-    <header class="drawer-head">
+    <div class="drawer-head">
       <h2 id="drawer-title" tabindex="-1"></h2>
       <button class="button quiet" id="drawer-close" type="button" aria-label="Close panel">Close</button>
-    </header>
+    </div>
     <div class="drawer-body" id="drawer-body"></div>
   </dialog>
 </div>

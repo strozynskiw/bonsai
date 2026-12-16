@@ -460,14 +460,15 @@ function findAnswered(session, requestId) {
  * event may arrive before or after the answer's HTTP response; whichever
  * comes second updates the same line.
  */
-export function recordAnswer(session, requestId, text) {
+export function recordAnswer(session, requestId, text, decision) {
   session.pending = session.pending.filter((p) => p.request_id !== requestId);
   const existing = findAnswered(session, requestId);
   if (existing) {
     existing.text = text;
+    existing.decision = decision;
     touch(session, existing);
   } else {
-    push(session, 'answered', { requestId, text });
+    push(session, 'answered', { requestId, text, decision });
   }
 }
 

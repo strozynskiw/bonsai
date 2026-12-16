@@ -15,14 +15,14 @@ class Element {
   prepend(...nodes) { this.children.unshift(...nodes); }
   replaceChildren(...nodes) { this.children = nodes; }
   get firstChild() { return this.children[0] ?? null; }
-  contains(child) { return child === this || this.children.some(n => n.contains(child)); }
+  contains(child) { return child === this || this.children.some(n => n instanceof Element && n.contains(child)); }
   focus() { document.activeElement = this; this.onFocus?.(); }
   scrollIntoView() { this.scrolled = true; }
   closest(selector) { return selector === '.prompt' && this.className === 'prompt' ? this : null; }
   get childElementCount() { return this.children.length; }
   addEventListener(type, handler) { this[type === 'focus' ? 'onFocus' : type] = handler; }
   setAttribute(name, value) { this[name] = value; }
-  querySelector() { return null; }
+  querySelector(selector) { return this.children.find(n => n.className && selector === '.' + n.className) ?? null; }
   insertBefore(node, next) {
     node.remove?.();
     node.parentElement = this;
@@ -217,11 +217,11 @@ assert.equal(result.all('button').length, 0);
 const changed = render({ kind: 'completion', report: {
   status: 'completed', changed_files: [{path:'a'}], caveats: ['Check manually'], verification: { status: 'failed' },
 } });
-assert.deepEqual(labels(changed.all('span')), ['1 file changed', 'Verification failed']);
+assert.deepEqual(labels(changed.all('span')), ['Verification failed']);
 assert.deepEqual(labels(changed.all('li')), ['Check manually']);
-assert.deepEqual(labels(changed.all('button')), ['Review changes']);
+assert.deepEqual(labels(changed.all('button')), ['1 file changed', 'Review changes']);
 const { completionLinks } = await import(`${dir}/view.js`);
-assert.equal(completionLinks.get(changed.all('button')[0]).key, 'one');
+for (const button of changed.all('button')) assert.equal(completionLinks.get(button).key, 'one');
 {
   const tool = {kind:'tool', key:'recorded', name:'bash', status:'failed', id:'check',
     args: JSON.stringify({command:'cargo test'}), content:{type:'command',exit_code:101,stderr:'assertion failed'}};
@@ -278,7 +278,7 @@ assert.deepEqual(requestChat.all('button').map(b => b.dataset.reviewTarget), ['c
 assert.ok(labels(requestChat.all('div')).includes(original));
 assert.ok(!labels(requestChat.all('div')).includes('private'));
 assert.equal(reviewChat([{...requestItem, text: original + '!'}]).all('button').length, 0);
-assert.equal(reviewChat([requestItem,{...requestItem,key:'second'}]).all('button').length, 0);
+assert.equal(reviewChat([requestItem,{...requestItem,key:'second'}]).all('button').filter(b => b.dataset.reviewTarget).length, 0);
 assert.equal(reviewChat([{...requestItem,images:['image']}]).all('button').length, 0);
 assert.equal(reviewRequests([{...sentFix,state:'draft'}]).size, 0);
 assert.equal(reviewRequests([sentFix,{...sentFix,batch:'other'}]).get(composeMessage([sentFix])), null);

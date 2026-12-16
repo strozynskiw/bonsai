@@ -10,7 +10,7 @@ import { holdReason, modelLabel, sendKey } from './mission.js';
 import { sessionSelection } from './models.js';
 import { RewindDialog } from './rewind.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, prependTranscript, recordAnswer } from './store.js';
-import { FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderPending, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
+import { completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderPending, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
 
 export const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
 
@@ -21,6 +21,76 @@ export function createConsole({
   const imageDrafts = new ImageDrafts(() => { drafts.update(); schedule(); });
   const drafts = new ChatDrafts(dom.message, imageDrafts);
   const transcriptImages = new TranscriptImages(() => state.api, dom.conversation);
+
+  // The files link pins a specific turn. The toolbar follows the latest one.
+  const tabs = $('run-tabs'), details = $('run-details');
+  let section = 'Context', pinned, previous;
+  function showSection(name, result = pinned) {
+    section = name;
+    pinned = result;
+    for (const tab of tabs.children) tab.setAttribute('aria-pressed', String(tab.textContent === name));
+    $('run-context').hidden = name !== 'Context';
+    details.hidden = name === 'Context';
+    panels.host.scrollTop = 0;
+    previous = null;
+    renderDetails(state.session);
+  }
+
+  function renderDetails(s) {
+    if (!s || panels.active?.name !== 'context' || details.hidden) return;
+    if (previous?.items === s.items && previous.length === s.items.length &&
+        previous.version === s.historyVersion) return;
+    if (pinned && !s.items.includes(pinned)) {
+      panels.close();
+      return;
+    }
+    const last = pinned ?? s.items.findLast(item => ['user', 'retried', 'completion'].includes(item.kind));
+    const report = last?.report;
+    const tools = [...reportTools(report, s.items)].reverse();
+    const label = pinned ? 'Selected turn' : 'Latest turn';
+    const rows = new Map();
+    const add = (key, make) => {
+      const row = previous?.rows.get(key);
+      const node = row && row.version === key.version ? row.node : make();
+      const position = details.children[rows.size];
+      if (node !== position) details.insertBefore(node, position ?? null);
+      rows.set(key, {node, version:key.version});
+    };
+    add(label, () => el('div', 'meta', label));
+    if (section === 'Checks' && report) {
+      add(report, () => {
+        const panel = verificationPanel(reportVerification(report, s.items));
+        panel.open = true;
+        return panel;
+      });
+    } else if (section !== 'Checks') {
+      const changes = section === 'Changes';
+      const paths = new Set();
+      for (const tool of tools) {
+        if (changes && !tool.diff) continue;
+        if (changes) for (const file of editFiles(tool.diff)) paths.add(file.path);
+        add(tool, () => renderTool(tool, id => state.api.inspection(s.id, id), changes));
+      }
+      if (changes) for (const file of report?.changed_files ?? []) {
+        if (!paths.has(file.path)) {
+          add(file, () => el('div', 'mono', file.path + ' · No inline diff'));
+        }
+      }
+    }
+    if (rows.size === 1) add('empty', () => el('div', 'meta',
+      section === 'Checks' ? 'No verification report yet.' : 'No ' + section.toLowerCase() + ' recorded for this turn.'));
+    while (details.children.length > rows.size) details.lastChild.remove();
+    previous = {items:s.items, length:s.items.length, version:s.historyVersion, rows};
+  }
+  tabs.addEventListener('click', event => {
+    if (event.target.matches('button')) showSection(event.target.textContent);
+  });
+  $('context-open').addEventListener('click', () => showSection('Context', null));
+  panels.dialog.addEventListener('close', () => {
+    if (panels.active?.name === 'context') return;
+    previous = pinned = null;
+    details.replaceChildren();
+  });
 
   const rewind = new RewindDialog($('rewind'), {
     api: () => state.api,
@@ -242,6 +312,7 @@ export function createConsole({
       state.contextKey = contextKey;
       renderContext(dom, s, { goal: goalAction, editGoal, startWorking, review: openReview }, { worktree: !!summary?.worktree });
     }
+    renderDetails(s);
     syncGoalTimer(s);
     // Prompt cards and the status line shrink the transcript too: re-pin
     // after every layout change, not only when items were added.
@@ -291,6 +362,7 @@ export function createConsole({
       dom.goalError.textContent = '';
       dom.goalObjective.value = state.session?.goal?.objective ?? '';
       panels.open('context');
+      showSection('Context', null);
       dom.goalObjective.focus();
     });
   }
@@ -543,7 +615,7 @@ export function createConsole({
         !s.pending.some(p => p.request_id === request.request_id)) throw new Error('Request expired');
     await state.api.answer(id, request.request_id, run, value);
     if (state.session === s && s.runId === run) {
-      recordAnswer(s, request.request_id, answeredLine(request, value));
+      recordAnswer(s, request.request_id, answeredLine(request, value), value.decision);
       schedule();
     }
   }
@@ -953,18 +1025,29 @@ export function createConsole({
       }
       if (e.key === 'Escape' && !panels.isOpen) finishGoalEditing();
     });
-    for (const root of [dom.transcript, dom.review]) root.addEventListener('click', event => {
+    for (const root of [dom.transcript, dom.review, details]) root.addEventListener('click', event => {
       if (event.target.closest('.load-earlier')) {
         if (root === dom.transcript) dom.conversation.focus({ preventScroll: true });
         return loadEarlier();
       }
+      const changes = event.target.closest('button.file-count');
+      if (changes) {
+        panels.open('context', changes);
+        showSection('Changes', completionLinks.get(changes));
+        return;
+      }
+      const review = event.target.closest('.open-review');
+      if (review && root !== dom.review) openReview(review.dataset.reviewPath ?? null, review);
       const key = event.target.dataset.checkTarget;
       if (!key) return;
       const node = state.cache.get(key)?.node;
       if (!node?.matches('details.command')) return;
+      if (panels.isOpen) panels.close();
       state.followTail = false;
       focusConsole(() => {
         if (state.cache.get(key)?.node !== node) return;
+        const group = state.cache.get(key).group;
+        if (group) group.open = true;
         node.open = true;
         node.firstChild.focus({ preventScroll: true });
         revealItem(node.firstChild, 'center');
@@ -972,8 +1055,6 @@ export function createConsole({
     });
     dom.transcript.addEventListener('click', (e) => {
       if (/** @type {Element} */ (e.target).closest('.retry-run')) retryFailedRun();
-      const button = /** @type {Element} */ (e.target).closest('.open-review');
-      if (button) openReview(button.dataset.reviewPath ?? null, button);
     });
     dom.message.title = dom.send.title = 'Enter to send · Shift+Enter for a new line';
 

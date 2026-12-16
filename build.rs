@@ -15,8 +15,8 @@ use oxc::minifier::{CompressOptions, CompressOptionsUnused, Minifier, MinifierOp
 use oxc::parser::Source;
 use oxc::span::SourceType;
 
-// Incremental Chat and Review controls retain a bounded, precompressed bundle.
-const MAX_GZIP_BYTES: usize = 105_000;
+// Includes the chat timeline and split review inspector.
+const MAX_GZIP_BYTES: usize = 107_000;
 
 fn main() -> Result<()> {
     let root = std::env::var_os("CARGO_MANIFEST_DIR").context("Missing CARGO_MANIFEST_DIR")?;

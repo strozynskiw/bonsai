@@ -173,14 +173,7 @@ export function renderTranscript(container, session, cache, inspect, images, req
   const unique = uniqueReviewRequests(items, requests);
   const turns = completedReviewTurns(items, unique);
   const keep = new Set(items.map((item) => item.key));
-  const rows = groupReads(items);
-  const adjacentEdits = new Set();
-  for (let i = 1; i < items.length; i++) {
-    const a = items[i - 1], b = items[i];
-    if (a.diff && b.diff && a.status === 'succeeded' && b.status === 'succeeded') {
-      adjacentEdits.add(a); adjacentEdits.add(b);
-    }
-  }
+  const rows = groupActivity(items);
   if (offset > 0) rows.unshift({ key: 'earlier', kind: 'earlier', version: `${offset}:${paging}`, offset, paging });
   for (const row of rows) if (row.kind === 'reads' || row.kind === 'earlier') keep.add(row.key);
   for (const [key, entry] of cache) {
@@ -214,8 +207,6 @@ export function renderTranscript(container, session, cache, inspect, images, req
             const next = [...node.querySelectorAll('.edit-extra, .edit-primary')].find(row => row.dataset.path === previous.dataset.path);
             if (next) {
               next.open = previous.open;
-              if (previous.dataset.folded) next.dataset.folded = 'true';
-              if (previous.dataset.chosen) next.dataset.chosen = 'true';
               detailLoaders.get(next)?.();
             }
           }
@@ -247,13 +238,6 @@ export function renderTranscript(container, session, cache, inspect, images, req
       if (oldGroup && focused === oldGroup.firstChild && !oldGroup.isConnected) focused = (group ?? entry.node).firstChild;
     }
     if (item.kind === 'tool') entry.group = group;
-    if (item.diff && item.status === 'succeeded') {
-      const adjacent = adjacentEdits.has(item);
-      const preview = entry.node.querySelector('.edit-primary');
-      if (preview && adjacent) {
-        if (!preview.dataset.folded && !preview.dataset.chosen) { preview.open = false; preview.dataset.folded = 'true'; }
-      }
-    }
     const expected = previous ? previous.nextSibling : parent.firstChild;
     if (expected !== entry.node) parent.insertBefore(entry.node, expected);
     return entry.node;
@@ -348,14 +332,25 @@ function isRead(item) {
   return !activity || activity.kind === 'context';
 }
 
-/** Replaces each run of two or more read-only tool items by one group item
- * whose version changes whenever any member changes. */
-function groupReads(items) {
+// Group routine work and one-time receipts. Active reads have a live
+// summary. Other active calls, failures and persistent decisions stay visible.
+export function groupActivity(items) {
+  function routine(item) {
+    if (item.kind === 'answered') return item.decision === 'allow_once';
+    if (item.kind !== 'tool' || item.status !== 'succeeded') return false;
+    const activity = activityDetails(item);
+    return !activity || activity.kind === 'context';
+  }
   const out = [];
   for (let i = 0; i < items.length; ) {
     let j = i;
-    while (j < items.length && isRead(items[j])) j += 1;
-    if (j - i >= 2) {
+    if (items[i].kind === 'tool') {
+      while (j < items.length && routine(items[j])) j++;
+      if (items[j]?.status === 'running' && items.slice(i, j).every(isRead)) {
+        while (j < items.length && isRead(items[j])) j++;
+      }
+    }
+    if (j - i >= 2 || (j > i && items[i].diff)) {
       const tools = items.slice(i, j);
       out.push({ key: `reads-${tools[0].key}`, kind: 'reads', version: tools.map((t) => `${t.key}:${t.version}`).join(','), tools });
       i = j;
@@ -390,8 +385,17 @@ export function summarizeReads(tools) {
   return `${parts.join(', ')}${running ? '…' : ''}`;
 }
 
-function updateReadSummary(summary, tools) {
-  summary.replaceChildren(el('span', '', summarizeReads(tools)));
+function updateReadSummary(summary, entries) {
+  const tools = entries.filter(t => t.kind === 'tool');
+  const files = new Set(tools.flatMap(t => editFiles(t.diff).map(file => file.path)));
+  const label = tools.every(isRead) ? summarizeReads(tools)
+    : plural(tools.length, 'tool call') + (files.size ? ' · ' + plural(files.size, 'file') + ' edited' : '');
+  // Parallel calls overlap. Use the recorded wall-clock span, never a sum.
+  const elapsed = tools.length > 1 && !tools.every(isRead) && commandDuration({
+    started_at_ms: Math.min(...tools.map(t => t.timing?.started_at_ms ?? NaN)),
+    finished_at_ms: Math.max(...tools.map(t => t.timing?.finished_at_ms ?? NaN)),
+  });
+  summary.replaceChildren(el('span', '', elapsed ? label + ' · ' + elapsed : label));
   if (tools.some(tool => activityDetails(tool)?.untrusted)) summary.append(el('span', 'tool-state', 'Untrusted'));
 }
 
@@ -432,14 +436,28 @@ function renderItem(item, inspect, images, request, items) {
     case 'assistant': {
       const body = el('div', `body md${item.streaming ? ' streaming' : ''}`);
       patchMarkdown(body, item.text);
-      const node = speaker('assistant', 'bonsai', body);
+      const node = speaker('assistant', 'Bonsai', body);
       const quote = el('button', 'link-button quote-reply', 'Quote');
       quote.title = 'Quote selected text or this reply';
       quote.addEventListener('pointerdown', event => { if (event.pointerType === 'mouse') event.preventDefault(); });
       const who = node.querySelector('.who');
       const leaf = document.querySelector?.('.brand .glyph')?.cloneNode(true);
       if (leaf) who.prepend(leaf);
-      who.append(quote);
+      const copy = actionButton('Copy', async () => {
+        try {
+          await navigator.clipboard.writeText(item.text);
+          copy.textContent = 'Copied';
+        } catch {
+          if (!body.isConnected) return;
+          window.getSelection()?.selectAllChildren(body);
+          copy.textContent = 'Use system copy';
+        }
+        setTimeout(() => { copy.textContent = 'Copy'; }, 2500);
+      }, 'link-button');
+      copy.setAttribute('aria-live', 'polite');
+      const actions = el('div', 'reply-actions');
+      actions.append(copy, quote);
+      node.append(actions);
       return node;
     }
     case 'reasoning': {
@@ -520,8 +538,8 @@ export function deliveryLabel(state) {
 
 const TOOL_STATUS = { running: 'Running', succeeded: 'Done', failed: 'Failed', interrupted: 'Interrupted', skipped: 'Skipped' };
 
-function renderTool(item, inspect) {
-  if (item.diff) return renderEdit(item);
+export function renderTool(item, inspect, expanded = false) {
+  if (item.diff) return renderEdit(item, expanded);
   const activity = activityDetails(item);
   if (activity) return renderActivity(item, activity, inspect);
   const failed = item.status === 'failed' || item.status === 'interrupted';
@@ -857,15 +875,14 @@ function editHead(file, key, card) {
   return head;
 }
 
-function renderEdit(item) {
+function renderEdit(item, expanded) {
   const card = el('div', 'item edit-card');
   card.dataset.status = item.status;
   for (const [index, file] of editFiles(item.diff).entries()) {
     if (!index) {
       const preview = el('details', 'edit-primary');
-      preview.open = true;
+      preview.open = expanded || item.status !== 'succeeded';
       preview.dataset.path = file.path;
-      preview.addEventListener('click', event => { if (event.target.closest('summary')) preview.dataset.chosen = 'true'; });
       preview.append(editHead(file, item.key + ':' + index, card), renderEditPreview(file, item.key, index));
       card.append(preview);
       continue;
@@ -1017,6 +1034,15 @@ export function renderCompletion(result, verification, review = false) {
     paths.append(el('summary', '', count));
     for (const file of report.changed_files) paths.append(el('div', 'mono', file.path));
     node.append(paths);
+  } else if (files) {
+    const changes = el('button', 'link-button file-count', count);
+    changes.title = 'Inspect changes alongside chat';
+    if (report.changed_files.every(f => Number.isSafeInteger(f.added_lines) && Number.isSafeInteger(f.removed_lines))) {
+      const total = field => report.changed_files.reduce((n, file) => n + file[field], 0);
+      changes.append(diffCounts(total('added_lines'), total('removed_lines')));
+    }
+    completionLinks.set(changes, result);
+    node.append(changes);
   } else node.append(el('span', 'file-count', count));
   node.append(verificationPanel(verification));
   if (report?.caveats?.length) {
@@ -1040,7 +1066,8 @@ export function renderCompletion(result, verification, review = false) {
 // A retry, new prompt or previous report ends the search even if the same
 // file or tool id occurs on the other side of that boundary.
 export function* reportTools(report, items) {
-  for (let i = items.findIndex(item => item.report === report) - 1; i >= 0; i--) {
+  const end = report ? items.findIndex(item => item.report === report) : items.length;
+  for (let i = end - 1; i >= 0; i--) {
     const item = items[i];
     if (['completion', 'user', 'retried'].includes(item.kind)) break;
     if (item.kind === 'tool') yield item;
