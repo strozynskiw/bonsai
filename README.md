@@ -91,12 +91,11 @@ chat, code review and Mission control for the project you open.
 1. Open a terminal in your project and run `bonsai ui` or `bonsai web`.
    The desktop app offers first-run provider setup; the browser lets you
    connect through **Settings → Providers**.
-2. In [Mission control](#using-mission-control), choose **New agent**,
-   enter a small task such as “Add a test for empty input and run it”,
-   choose **Code** with **Ask** approval, then select **Start**.
-3. Open the session to [work in chat](#working-in-chat). Send follow-ups
-   with **⌘Enter** on macOS or **Ctrl+Enter** on Linux. Check **Needs you**
-   for questions and approval requests.
+2. Click **+** beside the project to open a new chat. Type a task such
+   as “Add a test for empty input and run it” and press **Enter**.
+   **Shift+Enter** inserts a line break.
+3. [Send follow-ups](#working-in-chat) with **Enter** or the arrow button.
+   Check **Needs you** for questions and approvals.
 4. On an edit, choose **Open diff** or select a line number to
    [leave a review comment](#reviewing-changes). Choose **Ask** for a
    read-only question or **Fix** to request a change. Save the comment,
@@ -119,7 +118,7 @@ or you used `bonsai web --no-open`, open the printed **Browser UI** address
 and paste the token from the file named in the terminal. Reloading the
 page also opens **Connect to bonsai**. Use the same running server’s
 token file to reconnect. The browser keeps the token in memory only.
-[Start your first agent in Mission control](#using-mission-control).
+[Start your first agent](#your-first-session).
 
 ### Install the desktop preview without compiling
 
@@ -293,15 +292,17 @@ sidebar groups agents by project, including earlier chats from the CLI.
 Search by project or agent name, expand a folder, or select a chat to
 continue it in the same window. Switching keeps unsent drafts in place.
 
-Project groups and the picker distinguish **Open** projects from **Saved**
-history. Sessions in other open projects show **Needs you**, **Running** or
-**Queued** beside their titles.
+Click the project name in the top bar and type to filter open and saved projects. Hover over
+a project name for details. Chats in other open projects show **Needs you**,
+**Running** or **Queued** beside their titles. In wide windows you can drag
+the sidebar edge, or focus it and use the arrow keys to resize. Double-click
+the edge to reset its width.
 
 - **Add folder…** opens another repository. You can also press **⌘O** on
   Mac or **Ctrl+O** on Linux, or run `bonsai ui` in the other repository.
 - **Mission Control** in the sidebar opens the selected project's board.
   Use the project picker beside **bonsai** to switch boards. A project
-  with no chats starts on its board so you can create the first agent.
+  with no chats opens a blank chat.
 - **Close this project…** in the picker stops that project's server and
   removes it from the next launch. Saved chats stay in the sidebar.
   Quitting stops all open servers.
@@ -309,19 +310,28 @@ history. Sessions in other open projects show **Needs you**, **Running** or
 The browser UI stays scoped to the folder where you ran `bonsai web`.
 See [how project history works](docs/desktop.md#switch-projects).
 
+### New chats and project history
+
+Click **+** beside any project, even when collapsed. Choose Code or Plan,
+workspace isolation and approvals in the chat. Click the model to filter by
+provider or model name. Use the arrow keys and Enter to choose a result.
+The session is created when you send the first message.
+
+Hover over a project or tab to its actions. Choose **⋯** to search by title, model or
+`#number`. Choose a session or **All project history**, then confirm deletion.
+In the TUI, run `/sessions` and press **p** to browse projects. Press **Enter**
+to inspect a project's sessions, **d** on a project or session to review
+deletion, then **y** to confirm or **Esc** to cancel.
+
+Deleting history permanently removes transcripts and session data. Project
+files, saved plans and settings stay. Stop live agents, remove queued starts
+and resolve unfinished worktrees first. Run `/new` to leave a current TUI task.
+
 ### Using Mission control
 
-1. In **Mission control**, open **New agent** at the bottom of the screen and describe a task.
-2. Choose **Code** to make changes or **Plan** to draft a plan, select the
-   model and isolation mode under **Model and execution settings**, and start
-   with **Ask** approval level. The selected settings remain visible when
-   collapsed. The summary explains where and when it runs, and **Start** stays
-   visible while the form scrolls.
-3. Click **Start** and open the agent's session to follow its work and send
-   follow-up instructions. More agents can run or queue alongside it.
-4. Answer permission prompts in **Needs you**. Completed worktrees appear
-   under **Review next**. Open **Review changes** to inspect the patch and
-   its recorded checks before choosing **Merge**, **Keep branch**, or **Discard**.
+Open **Mission control** for a project overview. Answer prompts in **Needs you**.
+Completed worktrees appear under **Review next**. Open **Review changes** to
+inspect the patch and checks before choosing **Merge**, **Keep branch**, or **Discard**.
 
 Use **Filter agents** to find sessions by name, task or model, including
 older sessions. Press **Esc** to clear the filter. The inbox always shows
@@ -352,7 +362,7 @@ If all four events are off, only the test can notify you.
 
 In the desktop app, press **⌘⇧J** on macOS or **Ctrl+Shift+J** on
 Linux to open a waiting session, even with alerts off. See **Settings →
-Keyboard shortcuts** or the [notifications and shortcuts guide](docs/desktop.md#notifications-and-shortcuts).
+Shortcuts** or the [notifications and shortcuts guide](docs/desktop.md#notifications-and-shortcuts).
 
 ### Working in chat
 
@@ -363,8 +373,8 @@ matches, Enter to open one, or Esc to clear the filter. Press **J** or
 **K** outside text fields to switch to the next or previous matching chat,
 including older sessions. **G then M** returns to Mission control.
 
-The sidebar keeps ten recent chats per project on desktop and three in the
-browser, plus open, running, queued or waiting sessions. Select **Show older** to see the rest.
+The sidebar shows three recent chats per project and keeps active, queued
+and waiting sessions in view. Select **Show older** to see the rest.
 Click the workspace name to collapse the list. Searching reveals matching
 sessions even when the workspace is collapsed.
 
@@ -422,10 +432,20 @@ preview, or choose **Open diff** to review and comment on the full change.
 Use **Quote** beside a reply to add the selected sentence, or the whole reply,
 to your draft. Previous and Next beside your requests move through the conversation.
 
-The composer uses one action. **Send** starts a turn when idle. **Queue** adds
-a follow-up during an active goal. **Stop** interrupts a running task when a
-message cannot be sent, preserving any draft. While typing a goal follow-up,
-you can still stop from the command palette or the keyboard shortcut below.
+Press **Enter** to send, or **Shift+Enter** for a new line. **⌘Enter** and
+**Ctrl+Enter** also send. Choose Code or Plan, model and approval level
+below your message.
+
+**Queue a reply.** While an agent works, press **Enter** or choose **Queue**.
+Up to ten replies wait above the composer. Choose **Cancel** beside a reply
+to remove it. Each reply starts a new turn after the previous turn succeeds,
+even if you switch chats. Stopping a run or a failed delivery pauses the queue.
+Check the transcript before resending. Queued replies live in this window
+and are lost on reload or close.
+
+During an active goal, messages instead steer the current run at the next
+model boundary. While typing, you can still stop from the command palette or
+the keyboard shortcut below.
 
 When a run records checks, expand its verification status in chat or
 Review. You can see the commands, results, exit codes, retries and any
@@ -669,6 +689,10 @@ and keeps unrelated edits; usage, goals, plans and todos stay unchanged. If
 the result cannot be confirmed, use **Check rewind result** to check the
 same request before continuing. Checkpoint rewind is available on macOS and
 Linux.
+
+Open **Saved plans** from the sidebar to browse the current project's plans.
+Use **Back** in Saved plans or Settings to return to your work. A draft
+stays in the original chat while you browse.
 
 In **Settings → Appearance**, choose **System**, **Light**, or **Dark**.
 Use **Text size** to enlarge messages, code and controls together. **Density**

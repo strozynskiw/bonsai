@@ -32,7 +32,7 @@ comfortable, phone and desktop cases. The full matrix has 224 comparisons:
 
 - seven window sizes, including 320 px width and a 320 px high window;
 - light/dark and comfortable/compact;
-- empty board, launch, expanded settings, completed chat, context drawer,
+- empty chat, launch, settings, completed chat, context drawer,
   unified Review, split Review (with its narrow-screen fallback), and busy board.
 
 The chat and Review scenes use a real isolated mock-agent edit workflow and
@@ -57,3 +57,31 @@ of the old app at the accepted ref. It cannot certify old/new JavaScript markup
 or native shell behavior. Keep the source/compiled module checks and functional
 browser checks alongside it. The script deliberately stays separate from
 `run.sh`, so running the pure module suite needs no browser installation.
+
+## Workspace interaction check
+
+Run this on a separate fresh mock workspace. It exercises keyboard resizing,
+the first message, model search, Mission Control, settings navigation,
+saved plans, chat drafts, the context
+drawer and confirmed single-session and project deletion. The test only
+uses the verifier's loopback server and requires an empty history.
+
+```sh
+.agents/skills/verifier-web/web.sh start --agents 3
+BONSAI_PLAYWRIGHT_MODULE=/tmp/bonsai-visual/node_modules/playwright-core \
+  node .agents/skills/verifier-web/checks/workspace.cjs
+.agents/skills/verifier-web/web.sh stop
+```
+
+Pass `--desktop` on a fresh run to load the desktop tree with a simulated
+native bridge. It checks project routing, search and scroll restoration with
+20 projects, duplicate folder names and 100 sessions in one peer project.
+
+Add `--queue` to the workspace check to exercise ordinary follow-ups during a
+slow turn, cancellation, navigation with a pending queue and interruption.
+
+For response times use a separate fresh `web.sh start --release --agents 3`
+run with the same Playwright module. Run `node .agents/skills/verifier-web/checks/latency.cjs`
+then `web.sh stop`. Pass `--webkit` with Playwright WebKit installed to measure
+the desktop browser engine. Compare the five samples on the same machine,
+including the first cold start. Mock reply time excludes network provider latency.

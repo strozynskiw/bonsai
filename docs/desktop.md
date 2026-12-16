@@ -74,13 +74,27 @@ bonsai           # terminal UI, as always
 ### Switch projects
 
 The sidebar lists agents under collapsible project names. Type a project
-name, agent title, model or session number into **Search projects and
-agents**. Click a session to open its chat. **Add folder…** adds a project
+name, agent title, model or session number into **Search**. Click a session to open its chat. **Add folder…** adds a project
 even if it has no Bonsai history. Switching projects preserves drafts while
-their views remain open.
+their views remain open. If folders have the same name, each label includes
+the shortest parent path that distinguishes it.
 
-Project groups and picker options distinguish **Open** projects and **Saved**
-history. A project that is still starting says **Opening…**. Peer session rows
+Choose **+** beside a project to open a blank chat. Click the model name
+and type to filter models by provider or name. Set approvals, mode and
+workspace in the chat and send the first message to create the agent.
+
+Use **⋯** to find a session or select **All project history**. Check the
+folder and session count before confirming. This permanently deletes the
+selected history and keeps project files, settings and saved plans.
+
+Click the current project beside **bonsai** and type a folder name to switch.
+The picker labels each destination **Open** or **Saved**. You can also search
+for projects from the command palette with **⌘K** or **Ctrl+K**.
+In the sidebar, a folded project shows how many chats need your attention.
+On a peer project, press **→** to expand it and **→** again to focus its first
+chat. Press **←** to return to the project heading or collapse it.
+
+A project that is still starting says **Opening…**. Peer session rows
 show status words as well as dots. Saved history does not claim a current live
 status until opened and refreshed.
 
@@ -88,13 +102,13 @@ The optional **Needs you** and **Running** filters narrow the navigation tree;
 **All** restores it. Search, counts and keyboard travel follow the same scope.
 Running excludes waiting requests. A work scope reveals matching folded projects,
 and All restores the earlier fold state. Saved or still-opening projects stay out of
-live-work filters, and the picker always keeps the complete project list.
+live-work filters, and the picker still offers every other available project.
 Changing a filter neither opens a project nor sends a message or approval.
 Older desktop shells without filter support keep these controls hidden.
 
 Use **Mission Control** in the sidebar or press **G then M** to see the
 current project's board. The project picker beside **bonsai** switches
-between boards. **New agent**, **Needs you**, usage, queue controls, review
+between boards. **New chat**, **Needs you**, usage, queue controls, review
 and approvals always belong to the selected project.
 
 The app reads task titles and session metadata from the local CLI using
@@ -108,7 +122,7 @@ With multiple projects open, choose **Close this project…** in the picker
 to stop one server and remove the folder from automatic reopening. Its
 saved chats remain available. Closing the window stops all servers.
 Bonsai remembers the last chat in each open project and falls back to the
-most recently updated chat. An empty project opens Mission Control.
+most recently updated chat. An empty project opens a blank chat.
 Interrupted runs don't automatically resume.
 
 ### Provider setup
@@ -169,7 +183,8 @@ app with test support or a browser that allows notifications.
 | Open the command palette in either UI | ⌘K | Ctrl+K |
 | Browse palette results | Page Up / Page Down | Page Up / Page Down |
 | Toggle Focus mode in a wide chat | `⌘\` | `Ctrl+\` |
-| Send a message | ⌘Enter | Ctrl+Enter |
+| Send a message | Enter or ⌘Enter | Enter or Ctrl+Enter |
+| Start a new line | Shift+Enter | Shift+Enter |
 | Stop the current run (asks before interrupting file changes) | ⌘. | Ctrl+. |
 | Previous or next request outside text fields | `[` or `]` | `[` or `]` |
 | Find sessions or agents outside text fields | `g` then `s` | `g` then `s` |
@@ -185,7 +200,7 @@ The desktop tray counts sessions with pending requests across open projects.
 **Folder → Open Waiting Session** works even with alerts off or the tray
 hidden. When a request is waiting, the bracket keys also open the inbox
 from Review, Plan and Settings. Use Tab to focus a decision, then Enter
-to select it. Find more keys in **Settings → Keyboard shortcuts**.
+to select it. Find more keys in **Settings → Shortcuts**.
 
 - **macOS** — Launch the installed `Bonsai.app` for native alerts. An
   unbundled development binary cannot request permission. If alerts are

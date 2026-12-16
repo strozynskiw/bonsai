@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bonsai · Chat workspace concept</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--page:#191b1a;--rail:#131514;--field:#222523;--line:#303331;--edge:#3b403d;--ink:#eeefec;--soft:#c7cbc7;--mute:#a1a7a3;--dim:#949c96;--active:#2b302d;--accent:#b4d7b4;--hot:#efbd81;--mono:ui-monospace,Menlo,monospace;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--page);color:var(--ink)}
+body{margin:0;display:grid;grid-template-columns:264px minmax(0,1fr);height:100dvh}
+button,input,textarea{font:inherit;color:inherit;background:transparent;border:0;min-width:0}
+button,.row{display:flex;align-items:center;gap:8px}
+button{border-radius:7px;cursor:pointer;padding:6px 9px;white-space:nowrap;justify-content:center;text-align:left}
+button:hover,button:focus-visible,.line:hover,.line:focus-within{background:var(--field);color:var(--ink)}
+button:focus-visible,summary:focus-visible{outline:2px solid var(--accent)}
+svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.small svg{width:14px;height:14px}
+[hidden]{display:none!important}
+.fill{flex:1;min-width:0}
+.cut{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;text-align:left}
+aside,main{min-height:0;display:flex;flex-direction:column}
+aside{background:var(--rail);border-right:1px solid var(--line);font-size:13px;color:var(--soft)}
+.top,header{padding:0 16px;flex:none;height:58px;display:flex;align-items:center;gap:10px}
+.top{padding:0 19px;font-size:18px;letter-spacing:-.7px;font-weight:600;color:var(--ink)}
+.top svg{width:23px;height:23px;color:var(--accent)}
+.top button svg{color:var(--mute);width:17px;height:17px}
+nav{display:grid;gap:4px;padding:4px 12px 0}
+nav button,.search{justify-content:flex-start;gap:11px;padding:8px 10px}
+.search{display:flex;align-items:center;background:var(--field);border-radius:8px;margin-bottom:5px;color:var(--mute)}
+.search:focus-within,.box:focus-within{border-color:#728576;box-shadow:0 0 0 1px #98b89e35}
+input,textarea{outline:0;padding:0;width:100%}
+input::placeholder,textarea::placeholder{color:var(--dim);opacity:1}
+kbd,.sub{color:var(--mute);font-family:inherit;font-size:12px;font-weight:400}
+.hot{color:var(--hot)}
+.label{font-size:12px;font-weight:550;color:var(--mute);padding:22px 21px 8px}
+#tree,#stream,.options{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#ffffff21 transparent}
+#tree{padding:0 10px 24px;flex:1}
+.line{display:flex;align-items:center;border-radius:7px;margin:1px 0;min-height:35px}
+.line button{height:34px;padding:0 7px;gap:7px;justify-content:flex-start}
+.line button:hover{background:transparent}
+.line .plus,.line .more{color:var(--mute);width:29px;padding:0;justify-content:center}
+.line .more{opacity:0}
+.line:is(:hover,:focus-within) .more{opacity:1}
+.line .plus:hover,.line .more:hover{background:var(--active);color:var(--ink)}
+.folder{font-weight:550;color:var(--ink)}
+.folder svg{color:var(--dim);width:14px}
+.line .thread{padding-left:28px;font-size:13px;gap:6px;font-weight:400}
+.line .thread .sub{font-size:11px}
+.line.current{background:var(--active);color:var(--ink)}
+.thread svg{color:var(--hot);width:13px}
+aside footer{padding:12px 18px;font-size:12px;color:var(--dim);border-top:1px solid var(--line)}
+header{border-bottom:1px solid var(--line);padding:0 22px;gap:12px;font-size:13px;color:var(--mute)}
+header strong{color:var(--ink);font-weight:550}
+header button{color:var(--soft)}
+main{position:relative}
+#stream{flex:1}
+.content,.compose{width:min(730px,calc(100% - 64px));margin:auto}
+.content{padding:44px 0 32px;font-size:15px;line-height:1.67}
+main.blank #stream,main.blank .review{display:none}
+main.blank .compose{margin:auto;padding-bottom:7vh}
+.intro{text-align:center;margin:0 0 26px}
+.intro svg{color:var(--accent);height:35px;width:35px;stroke-width:1.4}
+h1{font-size:clamp(23px,2.4vw,30px);letter-spacing:-.85px;font-weight:550;line-height:1.25;margin:13px 0}
+.compose{padding:14px 0 18px}
+.box{padding:17px 13px 11px;background:var(--field);border:1px solid var(--edge);border-radius:18px;box-shadow:0 6px 20px #0001}
+textarea{display:block;font-size:15px;line-height:1.55;padding:0 6px;resize:none;min-height:62px;max-height:200px}
+.tools{display:flex;align-items:center;gap:2px;color:var(--soft);font-size:13px}
+.tools button{height:34px;padding:0 8px;gap:6px}
+.tools button:hover,.tools button:focus-visible{background:var(--active)}
+.tools button svg:last-child:not(:only-child){width:13px;color:var(--mute)}
+.tools .send{background:var(--accent);color:#18251a;border-radius:50%;width:34px;flex:none;margin-left:8px}
+.tools .send:disabled{background:var(--edge);color:var(--mute);cursor:default}
+.tools .send:enabled:hover{background:#d0ebce}
+.tools .send svg{width:20px;height:20px;stroke-width:2}
+.meta{padding:10px 7px 0;color:var(--dim);font-size:12px;gap:14px}
+.meta button{padding:1px 4px;gap:5px}
+.meta svg{width:14px;height:14px}
+.user{white-space:pre-wrap;overflow-wrap:anywhere;max-width:84%;width:fit-content;margin:0 0 28px auto;padding:11px 16px;border-radius:16px;background:var(--active)}
+.by{font-size:14px;font-weight:600;margin:22px 0 10px}
+.by svg,.added{color:var(--accent)}
+.removed{color:#e19d8a}
+details{font-size:13px;color:var(--mute);margin:14px 0}
+summary{cursor:pointer;padding:3px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.75 var(--mono);padding:12px 14px;border:1px solid var(--line);border-radius:9px}
+code{font:13px var(--mono);background:var(--active);border-radius:4px;padding:2px 4px}
+.content p{margin:12px 0}
+.action{display:flex;align-items:center;margin:20px 0 8px;gap:14px;font-size:13px;border-top:1px solid var(--line);padding-top:12px;flex-wrap:wrap}
+.action button,.option:hover,.option:focus-visible{background:var(--active)}
+dialog{background:var(--field);padding:12px;border:1px solid var(--edge);border-radius:14px;color:var(--ink);width:min(410px,94vw);box-shadow:0 14px 56px #0004}
+dialog::backdrop{background:#080a0973}
+dialog h2{font-size:15px;padding-left:9px;margin:4px 0;font-weight:550}
+dialog .label{padding:12px 10px 4px}
+dialog p{margin:10px;font-size:13px;color:var(--soft)}
+.options{max-height:55vh}
+.option{width:100%;justify-content:flex-start;padding:9px 10px;font-size:14px}
+.option .sub{margin-left:auto}
+dialog input{padding:10px;border-bottom:1px solid var(--edge);margin-top:5px}
+#openbar{display:none}
+body.fold{grid-template-columns:0 1fr}
+body.fold aside{display:none}
+body.fold main{grid-column:2}
+body.fold #openbar{display:flex}
+@media(hover:none){.line .more{opacity:1}}
+@media(max-width:870px){.content,.compose{width:calc(100% - 32px)}.tools button{padding:0 6px}.hideSmall{display:none}}
+@media(max-width:760px){body{display:block}main{height:100dvh}aside{display:none}body.show aside{display:flex;position:fixed;inset:0 auto 0 0;width:min(315px,91vw);z-index:3;box-shadow:0 0 0 100vw #0007}#openbar{display:flex}header{padding:0 10px;gap:6px}.line button{height:44px}.line .plus,.line .more{width:40px}.meta{gap:7px}.tools{flex-wrap:wrap}.tools button{height:40px}.tools .send{width:40px}.tools #model{max-width:40vw}#crumb{max-width:32vw}.meta .sub{display:none}.intro{margin-bottom:20px}}
+</style>
+<body>
+<aside>
+<div class="top"><span data-icon="sprout" class="row"></span>bonsai<span class="fill"></span><button aria-label="Hide sidebar" data-icon="panel" onclick="toggleBar()"></button></div>
+<nav>
+<label class="search"><span class="row" data-icon="search"></span><input type="search" id="query" placeholder="Search projects & chats" aria-label="Search projects and chats"><kbd>⌘K</kbd></label>
+<button onclick="inbox()"><span class="row" data-icon="inbox"></span>Needs you<span class="fill"></span><span class="hot" id="badge">1</span></button>
+<button onclick="board()"><span class="row" data-icon="board"></span>Mission Control</button>
+</nav>
+<div class="label">Projects</div>
+<div id="tree"></div>
+<footer>Interactive preview · Sample data</footer>
+</aside>
+<main class="blank">
+<header><button id="openbar" data-icon="panel" aria-label="Show sidebar" onclick="toggleBar()"></button><span class="row" data-icon="folder"></span><span class="cut" id="crumb"></span><span>/</span><strong id="title" class="cut fill"></strong><button class="review" onclick="review()"><span class="row" data-icon="diff"></span>Review</button><button data-icon="edit" aria-label="New chat" title="New chat" onclick="openChat(project,-1)"></button></header>
+<div id="stream"><div class="content" id="content"></div></div>
+<section class="compose">
+<div class="intro"><span data-icon="sprout"></span><h1>What are we working on?</h1></div>
+<div class="box">
+<textarea id="message" rows="2" placeholder="Describe a task or ask a question…" aria-label="Message"></textarea>
+<div class="tools">
+<button id="mode" onclick="modeMenu()"></button>
+<button id="model" onclick="models()"></button>
+<span class="fill"></span>
+<button id="permissions" onclick="approvals()"></button>
+<button class="send" disabled id="send" aria-label="Send sample message" title="Send sample message" data-icon="arrow" onclick="sendMessage()"></button>
+</div></div>
+<div class="row meta"><button onclick="workspace()" id="workspace"></button><button onclick="settings()" id="settings"></button><span class="fill"></span><span class="sub">⇧ Enter for a new line</span></div>
+</section>
+</main>
+<dialog id="picker"><div class="row"><h2 class="fill"></h2><button aria-label="Close" onclick="picker.close()" data-icon="close"></button></div><div id="options"></div></dialog>
+<script>
+const paths={
+sprout:'M12 22V12C5 12 3 8 3 4c6 0 9 3 9 8m0 5c0-6 4-9 10-9 0 6-4 9-10 9Z',
+panel:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M9 4v16',
+search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',
+inbox:'M3 13l3-9h12l3 9v6H3zM3 13h5l2 3h4l2-3h5',
+board:'M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v5H3zM14 15h7v5h-7z',
+folder:'M3 6q0-2 2-2h5l3 3h6q2 0 2 2v9q0 2-2 2H5q-2 0-2-2Z',
+diff:'M6 3H4v18h2M18 3h2v18h-2M9 8h6m-3-3v6m-3 5h6',
+edit:'M11 4H5q-2 0-2 2v13q0 2 2 2h13q2 0 2-2v-6M17 3l4 4-10 10-5 1 1-5z',
+arrow:'M12 19V5m-6 6 6-6 6 6',down:'m6 9 6 6 6-6',right:'m9 6 6 6-6 6',
+plus:'M5 12h14M12 5v14',more:'M5 12h.2M12 12h.2M19 12h.2',close:'M6 6l12 12M6 18 18 6',
+code:'m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',shield:'m12 3 8 3v5q0 6-8 10-8-4-8-10V6z',
+branch:'M6 4v12m12-8q0 6-6 6t-6 3m2 2a2 2 0 1 1-4 0 2 2 0 1 1 4 0M20 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+settings:'M3 8h4m4 0h10M3 16h10m4 0h4M11 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0m6 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+alert:'M12 7v5m0 4h.1M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0',
+check:'m5 12 5 5L20 6'
+};
+const icon=k=>'<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+paths[k]+'" '+(k==='more'?'stroke-width="3"':'')+'/></svg>';
+const $=s=>document.querySelector(s), box=$('#message'), picker=$('#picker'), tree=$('#tree');
+document.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));
+const folders=['name-backend','bonsai','web-ui-foundation','smoke','coach','offertai · studio','offertai · labs','klocki','garden','notes','workbench','storefront','playground','tools','atlas','components','mail','docs','landing-page','sandbox'];
+const titles=['Fix account redirects','Improve domain search','Update contact page','Simplify project names','Group models by provider','Check cache invalidation','Polish empty states','Handle duplicate folders','Run integration tests'];
+const chats=folders.map((_,i)=>Array.from({length:i===1?100:6},(_,j)=>titles[(i*3+j)%titles.length]+(j>=6?' · '+(j+1):'')));
+const expanded=new Set([0,1]), older=new Set(), drafts={}, historyRows={}, positions={};
+let project=0,chat=-1,waiting=true,model='DeepSeek Flash',mode='Code',level='Ask',branch='main',goal=false;
+const key=()=>project+'/'+chat;
+function renderTree(){
+  const q=$('#query').value.trim().toLowerCase(), frag=document.createDocumentFragment();
+  folders.forEach((name,i)=>{
+    const rows=chats[i].map((t,j)=>({t,j})).filter(({t})=>!q || [name,t].some(v=>v.toLowerCase().includes(q)));
+    if(q&&!rows.length)return;
+    const spread=!!q||expanded.has(i);
+    const line=document.createElement('div');line.className='line';
+    line.innerHTML='<button class="folder fill" aria-expanded="'+spread+'" title="/projects/'+name+'">'+icon(spread?'down':'right')+'<span class="cut">'+name+'</span></button><button class="more" aria-label="Project menu for '+name+'">'+icon('more')+'</button><button class="plus" title="New chat in '+name+'" aria-label="New chat in '+name+'">'+icon('plus')+'</button>';
+    line.children[0].onclick=()=>{if(q)$('#query').value='';if(expanded.has(i))expanded.delete(i);else expanded.add(i);renderTree()};
+    line.children[1].onclick=()=>projectMenu(i);line.children[2].onclick=()=>openChat(i,-1);frag.append(line);
+    if(!spread)return;
+    const row=(t,j,time)=>{
+      const r=document.createElement('div');r.className='line'+(project===i&&chat===j?' current':'');
+      const b=document.createElement('button');b.className='thread fill';b.title=t;
+      b.innerHTML='<span class="fill cut"></span>'+(i===1&&j===0&&waiting?'<span class="row hot" title="Needs you">'+icon('alert')+'</span>':'<span class="sub">'+time+'</span>');
+      b.firstChild.textContent=t;b.onclick=()=>openChat(i,j);r.append(b);frag.append(r)
+    };
+    if(chat<0&&project===i&&!q)row('New chat',-1,'');
+    rows.filter(({j})=>q||older.has(i)||j<3||i===project&&j===chat).forEach(({t,j})=>row(t,j,['12m','1h','2d'][j]||'5d'));
+    if(!q&&rows.length>3){
+      const b=document.createElement('button');b.className='sub';b.style.marginLeft='19px';b.textContent=older.has(i)?'Show fewer':'Show older';
+      b.onclick=()=>{if(older.has(i))older.delete(i);else older.add(i);renderTree()};frag.append(b)
+    }
+  });
+  tree.replaceChildren(frag);if(!tree.childElementCount)tree.textContent='No matching projects or chats';
+}
+</script>
+<script>
+const small=()=>matchMedia('(max-width:760px)').matches;
+function toggleBar(){document.body.classList.toggle(small()?'show':'fold')}
+$('main').addEventListener('click',e=>{if(!e.target.closest('#openbar'))document.body.classList.remove('show')});
+let priorScroll=0,searching=false;
+$('#query').oninput=e=>{if(!searching)priorScroll=tree.scrollTop;searching=!!e.target.value;renderTree();tree.scrollTop=searching?0:priorScroll};
+document.onkeydown=e=>{
+ if(picker.open)return;
+ if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();document.body.classList.remove('fold');if(small())document.body.classList.add('show');$('#query').focus()}
+ if(e.key==='Escape'){$('#query').value='';$('#query').oninput({target:$('#query')});document.body.classList.remove('show')}
+};
+function menu(label,items,note=''){
+  $('dialog h2').textContent=label;const panel=$('#options');panel.replaceChildren();
+  if(note){const p=document.createElement('p');p.textContent=note;panel.append(p)}
+  items.forEach(([text,detail,run])=>{
+    const b=document.createElement('button');b.className='option';b.textContent=text;
+    const d=document.createElement('span');d.className='sub';d.textContent=detail;b.append(d);
+    b.onclick=()=>{picker.close();run()};panel.append(b)
+  });
+  picker.showModal()
+}
+picker.onclick=e=>{if(e.target===picker)picker.close()};
+function projectMenu(i){
+ menu(folders[i],[['New chat','+',()=>openChat(i,-1)],['Browse chats',chats[i].length,()=>{expanded.add(i);older.add(i);renderTree()}],['Mission Control','',()=>board(i)]],'/projects/'+folders[i])
+}
+function board(i=project){
+ menu('Mission Control',[['New chat','+',()=>openChat(i,-1)],...chats[i].slice(0,4).map((t,j)=>[t,i===1&&j===0&&waiting?'Needs you':'Ready',()=>openChat(i,j)])],folders[i])
+}
+function inbox(){
+ menu('Needs you',waiting?[[chats[1][0],'bonsai',()=>openChat(1,0)]]:[],waiting?'One request is waiting for your decision.':'All caught up.')
+}
+function controls(){
+ $('#mode').innerHTML=icon(mode==='Code'?'code':'edit')+mode+icon('down');
+ $('#model').innerHTML='<span class="cut">'+model+'</span>'+icon('down');
+ $('#permissions').innerHTML=icon('shield')+level+icon('down');
+ $('#workspace').innerHTML=icon('branch')+branch+icon('down');
+ $('#settings').innerHTML=icon('settings')+(goal?'Goal active':'Options');
+}
+function choices(title,items,current,run){menu(title,items.map(name=>[name,current===name?'Selected':'',()=>{run(name);controls();box.focus()}]))}
+function modeMenu(){choices('Mode',['Code','Plan'],mode,v=>mode=v)}
+function approvals(){choices('Approvals',['Ask','Read only'],level,v=>level=v)}
+function workspace(){choices('Workspace',['main','New worktree'],branch,v=>branch=v)}
+function settings(){menu('Options',[[goal?'Stop after one task':'Keep working toward a goal',goal?'On':'Off',()=>{goal=!goal;controls()}]],'A goal continues across turns until it is complete, blocked or out of budget.')}
+function models(){
+ menu('Choose model',[]);const panel=$('#options'),input=document.createElement('input'),list=document.createElement('div');
+ input.type='search';input.placeholder='Filter by provider or model';list.className='options';panel.append(input,list);
+ const groups={'Anthropic':['Claude Sonnet','Claude Opus'],'DeepSeek':['DeepSeek Flash','DeepSeek Pro'],'OpenAI':['GPT-5','GPT-5 Mini'],'OpenRouter':['DeepSeek Flash · Router','Claude Sonnet · Router']};
+ input.oninput=()=>{
+   list.replaceChildren();
+   for(const [provider,items] of Object.entries(groups)){
+     const matches=items.filter(m=>input.value.toLowerCase().trim().split(/\s+/).every(w=>(provider+' '+m).toLowerCase().includes(w)));
+     if(!matches.length)continue;
+     const h=document.createElement('div');h.className='label';h.textContent=provider;list.append(h);
+     matches.forEach(m=>{const b=document.createElement('button');b.className='option';b.innerHTML=m+(m===model?icon('check'):'');b.onclick=()=>{model=m;picker.close();controls();box.focus()};list.append(b)})
+   }
+   if(!list.children.length)list.innerHTML='<p>No matching models</p>';
+ };
+ panel.onkeydown=e=>{
+   const rows=[...list.querySelectorAll('button')],i=rows.indexOf(document.activeElement);
+   if(e.key==='Enter'&&i<0){e.preventDefault();rows[0]?.click()}
+   if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();(e.key==='ArrowDown'?rows[Math.min(i+1,rows.length-1)]:rows[i-1]||input)?.focus()}
+ };
+ picker.addEventListener('close',()=>panel.onkeydown=null,{once:true});input.oninput();input.focus()
+}
+const by='<div class="row by">'+icon('sprout')+'Bonsai</div>';
+const diff='<pre><span class="removed">− redirect("/")</span><br><span class="added">+ redirect(safeReturnPath ?? "/")</span></pre>';
+function review(){
+ menu('Review changes',[],chats[project][chat]+' · Example diff');
+ $('#options').insertAdjacentHTML('beforeend','<p>src/routes.ts</p>'+diff+'<p class="added">3 checks passed</p>')
+}
+function resolveRequest(result){waiting=false;$('#badge').textContent='';$('#decision').textContent=(result?'Allowed once':'Declined')+' · Preview only';renderTree()}
+function openChat(i,j){
+ drafts[key()]=box.value;positions[key()]=$('#stream').scrollTop;
+ project=i;chat=j;expanded.add(i);document.body.classList.remove('show');renderTree();
+ $('#crumb').textContent=folders[i];$('#title').textContent=j===-1?'New chat':chats[i][j];
+ $('main').classList.toggle('blank',j===-1);$('.intro').hidden=j!==-1;
+ box.value=drafts[key()]||'';box.placeholder=j===-1?'Describe a task or ask a question…':'Ask a follow-up…';resize();
+ const body=$('#content');body.replaceChildren();
+ if(j!==-1){
+   if(j< (i===1?100:6)){
+   const question=document.createElement('div');question.className='user';question.textContent=chats[i][j]+'. Can you check the edge cases too?';body.append(question);
+   body.insertAdjacentHTML('beforeend',by+'<details><summary>Read 3 files · Updated 2 files · Ran tests</summary><pre>Read src/routes.ts, src/auth.ts, tests/routes.ts<br>Updated src/routes.ts and tests/routes.ts<br>Ran the route test suite</pre></details><p>After sign-in, the app now returns people to the page they were viewing. If the destination is missing or points outside the site, it sends them to the home page.</p><p>I added coverage for a valid path, an empty path and an external URL.</p><div class="action"><span class="row added">'+icon('check')+'3 checks passed</span><span class="fill"></span><button onclick="review()">Review changes <span class="added">+14</span><span class="removed">−3</span></button></div>');
+   if(i===1&&j===0&&waiting)body.insertAdjacentHTML('beforeend','<div id="decision"><p class="hot">Run the full test suite in bonsai?</p><code>cargo test --locked</code><div class="action"><button onclick="resolveRequest(1)">Allow once</button><button onclick="resolveRequest(0)">Decline</button></div></div>');
+   }
+   for(const m of historyRows[key()]||[])appendTurn(m);
+ }
+ $('#stream').scrollTop=positions[key()]||0;
+ if(j===-1&&!small())box.focus({preventScroll:true})
+}
+function resize(){box.style.height='auto';box.style.height=box.scrollHeight+'px';$('#send').disabled=!box.value.trim()}
+function appendTurn(text){
+ const q=document.createElement('div');q.className='user';q.textContent=text;$('#content').append(q);
+ $('#content').insertAdjacentHTML('beforeend',by+'<p>This is a sample reply. Your message stays in this preview.</p>')
+}
+function sendMessage(){
+ const text=box.value.trim();if(!text)return;box.value='';resize();
+ if(chat===-1){
+   const j=chats[project].length;chats[project].push(text.split('\n')[0].slice(0,44));openChat(project,j);$('#content').replaceChildren()
+ }
+ (historyRows[key()]??=[]).push(text);appendTurn(text);$('#stream').scrollTop=$('#stream').scrollHeight;box.focus()
+}
+box.oninput=resize;box.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&!e.repeat){e.preventDefault();sendMessage()}};
+controls();openChat(0,-1);
+</script>
+</body></html>
