@@ -7425,11 +7425,60 @@ async fn desktop_history_lists_task_titles_across_projects_without_creating_a_da
         .start_lifecycle_session(&other, "anthropic", "mock", Default::default())
         .await
         .unwrap();
-    let entries = Storage::desktop_history(storage.db_path()).await.unwrap();
+    let entries =
+        serde_json::to_value(Storage::desktop_history(storage.db_path()).await.unwrap()).unwrap();
+    let entries = entries.as_array().unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0]["agent"]["id"], second.as_i64());
     assert_eq!(entries[1]["agent"]["title"], "Review changes");
     assert_ne!(entries[0]["project"], entries[1]["project"]);
     assert_ne!(entries[0]["path"], entries[1]["path"]);
     assert_eq!(entries[0]["agent"].as_object().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn forget_history_checks_reviewed_set_and_rolls_back_live_or_foreign_targets() {
+    let fixture = TestStorage::new().await;
+    let storage = &fixture.storage;
+    let path = canonical_project_path(fixture.project_path());
+    let first = fixture.start_session().await;
+    let second = fixture.start_session().await;
+    let ids = [first.as_i64(), second.as_i64()];
+    let scope = Some(SessionListScope::Tasks);
+    assert!(
+        !storage
+            .forget_history(&path, &ids[..1], scope)
+            .await
+            .unwrap()
+    );
+    storage
+        .record_session_heartbeat(second, false)
+        .await
+        .unwrap();
+    assert!(!storage.forget_history(&path, &ids, scope).await.unwrap());
+    assert!(storage.session_summary(first).await.unwrap().is_some());
+    storage
+        .mark_session_status(second, SessionStatus::Completed)
+        .await
+        .unwrap();
+    let owner = storage.try_session_owner(first).unwrap().unwrap();
+    assert!(!storage.forget_history(&path, &ids, scope).await.unwrap());
+    drop(owner);
+    let other = fixture.project_path().join("elsewhere");
+    std::fs::create_dir(&other).unwrap();
+    let foreign = storage
+        .start_session(&other, "mock", "model", Default::default())
+        .await
+        .unwrap();
+    assert!(
+        !storage
+            .forget_history(&path, &[ids[0], ids[1], foreign.as_i64()], scope)
+            .await
+            .unwrap()
+    );
+    assert!(storage.forget_history(&path, &ids, scope).await.unwrap());
+    assert!(storage.session_summary(first).await.unwrap().is_none());
+    assert!(storage.session_summary(second).await.unwrap().is_none());
+    assert!(storage.session_summary(foreign).await.unwrap().is_some());
+    assert!(other.exists());
 }

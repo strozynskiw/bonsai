@@ -9,7 +9,8 @@ pub(super) fn router() -> Router<Api> {
             "/sessions",
             get(workspace::list_sessions)
                 .head(method_not_allowed)
-                .post(workspace::create_session),
+                .post(workspace::create_session)
+                .delete(workspace::delete_history),
         )
         .route("/models", get(workspace::models).head(method_not_allowed))
         .route(

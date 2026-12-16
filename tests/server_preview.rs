@@ -816,3 +816,39 @@ async fn real_server_approval_diff_interrupt_restart_and_python_client() -> Resu
     assert_eq!(headless_calls.load(Ordering::SeqCst), 4);
     Ok(())
 }
+
+#[tokio::test]
+async fn delete_reviewed_history_releases_idle_agents_and_rejects_stale_lists() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let mut server = Server::start(home.path(), workspace.path(), "http://127.0.0.1:9").await?;
+    let mut ids = Vec::new();
+    for request in ["first", "second"] {
+        let session = server
+            .post("/sessions", json!({"request_id":request}))
+            .await?;
+        ids.push(session["session_id"].as_i64().context("missing session")?);
+    }
+    server
+        .post(
+            &format!("/sessions/{}/resume", ids[0]),
+            json!({"request_id":"load"}),
+        )
+        .await?;
+    let remove = |request: &str, sessions: &[i64], project: bool| {
+        server
+            .client
+            .delete(format!("{}/sessions", server.url))
+            .bearer_auth(&server.token)
+            .json(&json!({"request_id":request,"sessions":sessions,"project":project}))
+            .send()
+    };
+    assert_eq!(remove("stale", &ids[..1], true).await?.status(), 409);
+    assert_eq!(remove("single", &ids[..1], false).await?.status(), 200);
+    assert_eq!(server.get("/sessions").await?["sessions"][0]["id"], ids[1]);
+    for _ in 0..2 {
+        assert_eq!(remove("all", &ids[1..], true).await?.status(), 200);
+    }
+    assert_eq!(server.get("/sessions").await?["sessions"], json!([]));
+    server.stop().await
+}

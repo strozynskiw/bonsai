@@ -229,3 +229,93 @@ pub(super) async fn models(context: ApiRequest) -> Result<Response> {
         "groups": groups,
     })))
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DeleteHistory {
+    request_id: String,
+    sessions: Vec<i64>,
+    project: bool,
+}
+
+/// Only an unrestricted workspace operator can remove history. The caller
+/// supplies the exact set shown in the confirmation, never a project path.
+pub(super) async fn delete_history(
+    context: ApiRequest,
+    JsonBody(input): JsonBody<DeleteHistory>,
+) -> Result<Response> {
+    let api = &context.api;
+    let id = &context.id;
+    request_id(&input.request_id)?;
+    let _lock = api.0.mutations.lock().await;
+    authorize(api, id, "control", None).await?;
+    authorize(api, id, "read", None).await?;
+    let ids = &input.sessions;
+    if ids.is_empty() || (!input.project && ids.len() != 1) || ids.iter().any(|i| *i <= 0) {
+        return Err(Failure(StatusCode::BAD_REQUEST, "invalid_history"));
+    }
+    let content = serde_json::to_string(&(input.project, ids)).map_err(|_| Failure::internal())?;
+    let op = "delete_history";
+    if let Some(result) = prior(api, op, 0, &input.request_id, &content).await? {
+        return Ok(response(result));
+    }
+    let changed = || Failure(StatusCode::CONFLICT, "history_changed");
+    let mut selected = ids.clone();
+    selected.sort_unstable();
+    let listed = api
+        .0
+        .storage
+        .api_session_ids(&api.0.root, 0, -1, if input.project { &[] } else { ids })
+        .await
+        .map_err(|_| Failure::internal())?;
+    if selected != listed {
+        return Err(changed());
+    }
+    if !worktrees(api, ids).await?.0.is_empty() {
+        return Err(Failure(StatusCode::CONFLICT, "unfinished_worktree"));
+    }
+    let pool = &api.0.pool;
+    let loaded = pool
+        .loaded_ids()
+        .into_iter()
+        .filter(|s| selected.binary_search(&s.as_i64()).is_ok())
+        .collect::<Vec<_>>();
+    for sid in &loaded {
+        if let Some(controller) = pool.get(*sid)
+            && controller.is_busy().await
+        {
+            return Err(Failure(StatusCode::CONFLICT, "session_busy"));
+        }
+    }
+    if api
+        .0
+        .storage
+        .pending_starts(&api.0.root)
+        .await
+        .map_err(|_| Failure::internal())?
+        .iter()
+        .any(|q| selected.binary_search(&q.session_id.as_i64()).is_ok())
+    {
+        return Err(Failure(StatusCode::CONFLICT, "start_queued"));
+    }
+    admit(api, id, op, 0, &input.request_id, &content).await?;
+    for sid in loaded {
+        pool.release_idle(sid).await.map_err(pool_failure)?;
+    }
+    authorize(api, id, "control", None).await?;
+    let scope = input
+        .project
+        .then_some(crate::storage::SessionListScope::All);
+    if !api
+        .0
+        .storage
+        .forget_history(&api.0.root, ids, scope)
+        .await
+        .map_err(|_| Failure::internal())?
+    {
+        return Err(changed());
+    }
+    let result = json!({"deleted": ids.len()});
+    finish(api, op, 0, &input.request_id, &result).await?;
+    Ok(response(result))
+}

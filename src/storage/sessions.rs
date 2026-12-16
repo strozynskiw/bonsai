@@ -14,10 +14,26 @@ enum SessionCreation {
     Server(Option<crate::tool::ApprovalLevel>),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct HistoryEntry {
+    pub project: i64,
+    pub path: String,
+    pub agent: HistoryAgent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct HistoryAgent {
+    pub id: i64,
+    pub title: String,
+    pub model: String,
+    pub working: bool,
+    pub updated_at_ms: i64,
+}
+
 impl Storage {
     /// Read only the desktop project tree. No workspace locks, migrations,
     /// transcript bodies, queued instructions or provider credentials.
-    pub(crate) async fn desktop_history(path: &Path) -> Result<Vec<Value>> {
+    pub(crate) async fn desktop_history(path: &Path) -> Result<Vec<HistoryEntry>> {
         use sqlx::Connection;
         if !path.try_exists()? {
             return Ok(Vec::new());
@@ -35,17 +51,17 @@ impl Storage {
         .fetch_all(&mut connection).await?;
         rows.into_iter()
             .map(|row| {
-                Ok(json!({
-                    "project": row.try_get::<i64, _>("project")?,
-                    "path": row.try_get::<String, _>("path")?,
-                    "agent": {
-                        "id": row.try_get::<i64, _>("id")?,
-                        "title": row.try_get::<String, _>("summary")?,
-                        "model": row.try_get::<String, _>("model")?,
-                        "working": row.try_get::<bool, _>("working")?,
-                        "updated_at_ms": row.try_get::<i64, _>("updated_at_ms")?,
-                    }
-                }))
+                Ok(HistoryEntry {
+                    project: row.try_get("project")?,
+                    path: row.try_get("path")?,
+                    agent: HistoryAgent {
+                        id: row.try_get("id")?,
+                        title: row.try_get("summary")?,
+                        model: row.try_get("model")?,
+                        working: row.try_get("working")?,
+                        updated_at_ms: row.try_get("updated_at_ms")?,
+                    },
+                })
             })
             .collect()
     }
@@ -996,44 +1012,10 @@ impl Storage {
         session_id: SessionId,
     ) -> Result<ForgetSessionOutcome> {
         let project_path = canonical_project_path(project_path);
-        let live_floor = now_ms().saturating_sub(super::peers::PEER_LIVENESS_THRESHOLD_MS);
-        let mut tx = self.begin_write().await?;
-        let artifact_ids: Vec<String> =
-            sqlx::query_scalar("SELECT id FROM server_artifacts WHERE session_id = ?")
-                .bind(session_id.as_i64())
-                .fetch_all(&mut *tx)
-                .await?;
-        let deleted: Option<i64> = sqlx::query_scalar(
-            r#"
-            DELETE FROM sessions
-            WHERE id = ?
-              AND project_id = (SELECT id FROM projects WHERE path = ?)
-              AND NOT (
-                status = ?
-                AND last_heartbeat_ms IS NOT NULL
-                AND last_heartbeat_ms >= ?
-              )
-            RETURNING id
-            "#,
-        )
-        .bind(session_id.as_i64())
-        .bind(&project_path)
-        .bind(SessionStatus::Active.as_db_str())
-        .bind(live_floor)
-        .fetch_optional(&mut *tx)
-        .await
-        .with_context(|| format!("Failed to forget session {session_id}"))?;
-        tx.commit().await?;
-        if deleted.is_some() {
-            // Metadata deletion is authoritative. File cleanup is best effort:
-            // a crash or filesystem error leaves only inaccessible private bytes.
-            if !artifact_ids.is_empty() {
-                let cleanup = crate::server::artifacts::Artifacts::new(self.home_dir())
-                    .and_then(|artifacts| artifacts.remove(&artifact_ids));
-                if let Err(error) = cleanup {
-                    tracing::warn!(%error, %session_id, "failed to remove forgotten session artifacts");
-                }
-            }
+        if self
+            .forget_history(&project_path, &[session_id.as_i64()], None)
+            .await?
+        {
             return Ok(ForgetSessionOutcome::Forgotten);
         }
         Ok(
@@ -1050,6 +1032,84 @@ impl Storage {
                 }
             },
         )
+    }
+
+    /// Delete only reviewed IDs. For a whole project the listing must still
+    /// match, including sessions created while the confirmation was visible.
+    /// Keep project identity, trust, saved plans and files intact.
+    pub(crate) async fn forget_history(
+        &self,
+        path: &str,
+        ids: &[i64],
+        scope: Option<SessionListScope>,
+    ) -> Result<bool> {
+        if ids.is_empty() || (scope.is_none() && ids.len() != 1) {
+            return Ok(false);
+        }
+        let targets = serde_json::to_string(ids)?;
+        let mut tx = self.begin_write().await?;
+        if let Some(scope) = scope {
+            let unseen: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM sessions s JOIN projects p ON p.id=s.project_id
+                 WHERE p.path=? AND (? OR s.kind='task')
+                 AND s.id NOT IN (SELECT value FROM json_each(?)))",
+            )
+            .bind(path)
+            .bind(scope == SessionListScope::All)
+            .bind(&targets)
+            .fetch_one(&mut *tx)
+            .await?;
+            if unseen {
+                return Ok(false);
+            }
+        }
+        let blocked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM server_start_queue WHERE state IN ('queued','starting','held')
+               AND session_id IN (SELECT value FROM json_each(?1)))
+             OR EXISTS(SELECT 1 FROM recovery_points WHERE state IN ('active','ready','failed')
+               AND session_id IN (SELECT value FROM json_each(?1)))")
+            .bind(&targets).fetch_one(&mut *tx).await?;
+        anyhow::ensure!(
+            !blocked,
+            "Remove queued starts and resolve unfinished worktrees before deleting history."
+        );
+        let artifacts: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM server_artifacts WHERE session_id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(&targets)
+        .fetch_all(&mut *tx)
+        .await?;
+        let deleted = sqlx::query(
+            "DELETE FROM sessions WHERE id IN (SELECT value FROM json_each(?))
+             AND project_id=(SELECT id FROM projects WHERE path=?)
+             AND NOT (status='active' AND last_heartbeat_ms IS NOT NULL AND last_heartbeat_ms>=?)",
+        )
+        .bind(&targets)
+        .bind(path)
+        .bind(now_ms().saturating_sub(super::peers::PEER_LIVENESS_THRESHOLD_MS))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if deleted != ids.len() as u64 {
+            return Ok(false); // Roll back even the idle subset.
+        }
+        // A server can still own an idle session after its heartbeat expires.
+        // BEGIN IMMEDIATE fences new claims until commit. Probe one lock at
+        // a time so large projects don't exhaust the file descriptor limit.
+        for &id in ids {
+            if self.try_session_owner(SessionId::from_raw(id))?.is_none() {
+                return Ok(false);
+            }
+        }
+        tx.commit().await?;
+        // Metadata deletion is authoritative. File cleanup is best effort.
+        if !artifacts.is_empty()
+            && let Err(error) = crate::server::artifacts::Artifacts::new(self.home_dir())
+                .and_then(|store| store.remove(&artifacts))
+        {
+            tracing::warn!(%error, "failed to remove forgotten session artifacts");
+        }
+        Ok(true)
     }
 
     async fn resume_outcome_for_unclaimed_session(
