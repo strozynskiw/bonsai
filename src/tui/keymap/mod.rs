@@ -95,6 +95,7 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
             #[cfg(unix)]
             PickerModal::RewindPicker { .. } => map_rewind_picker_key(key),
             PickerModal::ModelPicker { state, .. } => map_model_picker_key(key, state),
+            PickerModal::History(state) => map_history_key(key, state),
             PickerModal::SessionPicker { .. } => map_session_picker_key(key),
             PickerModal::PlanPicker { .. } => map_plan_picker_key(key),
             PickerModal::PlanOpenChoice { .. } => map_plan_open_choice_key(key),
@@ -2313,6 +2314,32 @@ mod tests {
         assert!(matches!(
             delete,
             KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerDeleteSelected))
+        ));
+    }
+
+    #[test]
+    fn history_confirmation_requires_y_and_locks_navigation() {
+        use crate::tui::event::{HistoryAction, HistoryPicker, PickerModal};
+        let mut app = app();
+        app.modal = Some(ModalKind::Picker(PickerModal::History(HistoryPicker {
+            confirming: true,
+            ..Default::default()
+        })));
+        let key = |code| map_key(KeyEvent::new(code, KeyModifiers::NONE), &app);
+        for code in [KeyCode::Enter, KeyCode::Down, KeyCode::Delete] {
+            assert!(matches!(key(code), KeyIntent::Noop));
+        }
+        assert!(matches!(
+            key(KeyCode::Char('y')),
+            KeyIntent::Action(AppAction::Picker(PickerAction::History(
+                HistoryAction::Confirm
+            )))
+        ));
+        assert!(matches!(
+            key(KeyCode::Esc),
+            KeyIntent::Action(AppAction::Picker(PickerAction::History(
+                HistoryAction::Back
+            )))
         ));
     }
 

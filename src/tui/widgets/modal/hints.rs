@@ -161,7 +161,26 @@ pub(super) const USAGE_HINTS: &[(&str, &str)] = &[
 ];
 /// `/sessions`, `/plans` and the pickers whose renderer draws without an
 /// `AppState`; the table below shares these so the pairs still live in one file.
+pub(super) fn history_hints(
+    state: &crate::tui::event::HistoryPicker,
+) -> &'static [(&'static str, &'static str)] {
+    if state.confirming {
+        &[("y", "delete permanently"), ("Esc", "cancel")]
+    } else if state.project.is_some() {
+        &[("↑/↓", "move"), ("Del/d", "delete"), ("Esc", "projects")]
+    } else if state.projects.is_empty() {
+        &[("Esc", "close")]
+    } else {
+        &[
+            ("↑/↓", "move"),
+            ("Enter", "sessions"),
+            ("Del/d", "delete"),
+            ("Esc", "close"),
+        ]
+    }
+}
 pub(super) const SESSION_PICKER_HINTS: &[(&str, &str)] = &[
+    ("p", "projects"),
     ("Up/Down", "move"),
     ("PgUp/PgDn", "page"),
     ("Enter", "resume"),
@@ -354,6 +373,7 @@ pub(super) fn footer_hints(app: &AppState) -> &'static [(&'static str, &'static 
         ModalKind::Picker(PickerModal::ModelPicker { state, .. }) => {
             model_picker_hints(state.active_pane)
         }
+        ModalKind::Picker(PickerModal::History(state)) => history_hints(state),
         ModalKind::Picker(PickerModal::SessionPicker { .. }) => SESSION_PICKER_HINTS,
         ModalKind::Picker(PickerModal::PlanPicker { .. }) => PLAN_PICKER_HINTS,
         ModalKind::Picker(PickerModal::PlanOpenChoice { .. }) => PLAN_OPEN_CHOICE_HINTS,

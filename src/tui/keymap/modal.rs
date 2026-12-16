@@ -784,6 +784,9 @@ pub(super) fn map_model_picker_key(
 
 pub(super) fn map_session_picker_key(key: KeyEvent) -> KeyIntent {
     match key.code {
+        KeyCode::Char('p' | 'P') => KeyIntent::Action(AppAction::Picker(PickerAction::History(
+            crate::tui::event::HistoryAction::Open,
+        ))),
         KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
         // q mirrors Esc — close the picker without selecting a session.
         KeyCode::Char('q') | KeyCode::Char('Q') => {
@@ -1452,6 +1455,31 @@ pub(super) fn map_generic_modal_key(key: KeyEvent, app: &AppState) -> KeyIntent 
         KeyCode::End => KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollModal(i16::MAX))),
         _ => KeyIntent::Noop,
     }
+}
+
+pub(super) fn map_history_key(
+    key: KeyEvent,
+    state: &crate::tui::event::HistoryPicker,
+) -> KeyIntent {
+    use crate::tui::event::HistoryAction::*;
+    let action = match key.code {
+        KeyCode::Esc | KeyCode::Char('q') if !state.confirming && state.project.is_none() => {
+            return KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal));
+        }
+        KeyCode::Esc | KeyCode::Left | KeyCode::Backspace => Back,
+        KeyCode::Char('y') if state.confirming => Confirm,
+        _ if state.confirming => return KeyIntent::Noop,
+        KeyCode::Delete | KeyCode::Char('d') => Delete,
+        KeyCode::Enter | KeyCode::Right => Enter,
+        KeyCode::Up => Move(-1),
+        KeyCode::Down => Move(1),
+        KeyCode::PageUp => Move(-8),
+        KeyCode::PageDown => Move(8),
+        KeyCode::Home => Move(i16::MIN),
+        KeyCode::End => Move(i16::MAX),
+        _ => return KeyIntent::Noop,
+    };
+    KeyIntent::Action(AppAction::Picker(PickerAction::History(action)))
 }
 
 #[cfg(test)]

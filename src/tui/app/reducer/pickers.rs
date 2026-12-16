@@ -45,6 +45,30 @@ pub(super) fn handle(app: &mut AppState, action: PickerAction) {
 
         PickerAction::ModelPicker(action) => model_picker(app, action),
 
+        PickerAction::History(action) => {
+            if let Some(ModalKind::Picker(crate::tui::event::PickerModal::History(state))) =
+                &mut app.modal
+            {
+                use crate::tui::event::HistoryAction::*;
+                match action {
+                    Move(delta) => {
+                        let len = state
+                            .selected_project()
+                            .map_or(state.projects.len(), |p| p.len());
+                        step_cursor(&mut state.cursor, delta, len);
+                    }
+                    Enter if state.project.is_none() && !state.projects.is_empty() => {
+                        state.project = Some(state.cursor);
+                        state.cursor = 0;
+                    }
+                    Back if state.confirming => state.confirming = false,
+                    Back => state.cursor = state.project.take().unwrap_or_default(),
+                    Delete if !state.projects.is_empty() => state.confirming = true,
+                    _ => return,
+                }
+                state.notice.clear();
+            }
+        }
         PickerAction::SessionPickerMove(delta) => session_picker_move(app, delta),
         PickerAction::PlanPicker(action) => plan_picker(app, action),
 

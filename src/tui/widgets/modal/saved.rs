@@ -343,7 +343,11 @@ fn session_delete_layout(
 ) -> (Vec<Line<'static>>, Vec<Line<'static>>, Vec<Line<'static>>) {
     let body = vec![
         Line::from(Span::styled(
-            format!("Delete session \"{}\"?", session.name),
+            format!(
+                "Delete session #{} \"{}\"?",
+                session.id,
+                session_title(session)
+            ),
             theme::body(theme::palette().text),
         )),
         Line::from(""),
@@ -554,4 +558,88 @@ fn plan_columns() -> Vec<TableColumn<crate::storage::SavedPlanSummary>> {
 
 pub(super) fn plan_item_label(plan: &crate::storage::SavedPlanSummary) -> String {
     format!("{}s/{}t", plan.section_count, plan.task_count)
+}
+
+pub(super) fn render_history(f: &mut Frame, area: Rect, state: &crate::tui::event::HistoryPicker) {
+    let sessions = state.selected_project();
+    let title = if sessions.is_some() {
+        "Project sessions"
+    } else {
+        "Projects"
+    };
+    let targets = state.targets();
+    let mut footer = Vec::new();
+    if let Some(entry) = targets.first() {
+        footer.push(modal_subtitle(entry.path.clone()));
+        if state.confirming {
+            let target = if sessions.is_some() {
+                format!("session #{}", entry.agent.id)
+            } else {
+                format!("project history ({} total)", targets.len())
+            };
+            footer.push(Line::from(format!(
+                "Permanently delete {target}? Project files stay."
+            )));
+        }
+    }
+    if !state.notice.is_empty() {
+        footer.push(Line::from(state.notice.clone()));
+    }
+    footer.push(footer_hint_line(history_hints(state)));
+    render_list_picker(f, area, title, &[], &footer, |body| {
+        if state.projects.is_empty() {
+            return vec![Line::from("No saved projects")];
+        }
+        let count = sessions.map_or(state.projects.len(), |rows| rows.len());
+        let height = usize::from(body.height).max(1);
+        let start = state
+            .cursor
+            .saturating_sub(height / 2)
+            .min(count.saturating_sub(height));
+        let width = usize::from(body.width).saturating_sub(15);
+        (start..count.min(start + height))
+            .map(|i| {
+                let (label, detail) = if let Some(rows) = sessions {
+                    let agent = &rows[i].agent;
+                    (
+                        format!(
+                            "#{}  {}",
+                            agent.id,
+                            if agent.title.is_empty() {
+                                &agent.model
+                            } else {
+                                &agent.title
+                            }
+                        ),
+                        if agent.working {
+                            "Running".into()
+                        } else {
+                            relative_age(agent.updated_at_ms)
+                        },
+                    )
+                } else {
+                    let group = &state.projects[i];
+                    let path = &group[0].path;
+                    let name = std::path::Path::new(path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(path);
+                    (
+                        name.to_owned(),
+                        if group.len() == 1 {
+                            "1 session".into()
+                        } else {
+                            format!("{} sessions", group.len())
+                        },
+                    )
+                };
+                row_line(
+                    i == state.cursor,
+                    pad_ascii(&label, width),
+                    Some(detail),
+                    true,
+                )
+            })
+            .collect()
+    });
 }

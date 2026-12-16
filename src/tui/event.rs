@@ -47,6 +47,7 @@ pub enum PickerModal {
         state: crate::tui::app::ModelPickerState,
         entries: Vec<ModelOption>,
     },
+    History(HistoryPicker),
     SessionPicker {
         sessions: Vec<crate::storage::SessionSummary>,
         cursor: usize,
@@ -1648,6 +1649,7 @@ pub enum PickerAction {
     UnauthorizeProviderPickerSubmit,
     UnauthorizeConfirmSubmit,
     ModelPicker(ModelPickerAction),
+    History(HistoryAction),
     SessionPickerMove(i16),
     SessionPickerSubmit,
     SessionPickerDeleteSelected,
@@ -1739,6 +1741,49 @@ impl DetailModal {
     pub(crate) fn context(report: crate::agent::ContextReport) -> Self {
         Self::Context(Box::new(crate::tui::app::ContextInspector::new(report)))
     }
+}
+
+/// Project groups ordered by their most recently updated task.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HistoryPicker {
+    pub projects: Vec<Vec<crate::storage::HistoryEntry>>,
+    pub project: Option<usize>,
+    pub cursor: usize,
+    pub confirming: bool,
+    pub notice: String,
+}
+
+impl HistoryPicker {
+    /// The open project’s sessions, or None in the project list.
+    pub fn selected_project(&self) -> Option<&[crate::storage::HistoryEntry]> {
+        self.projects.get(self.project?).map(Vec::as_slice)
+    }
+
+    /// The exact rows covered by a deletion at the current cursor.
+    pub fn targets(&self) -> &[crate::storage::HistoryEntry] {
+        match self.selected_project() {
+            Some(entries) => entries
+                .get(self.cursor)
+                .map(std::slice::from_ref)
+                .unwrap_or_default(),
+            None => self
+                .projects
+                .get(self.cursor)
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// Navigation and confirmed deletion in the project history picker.
+#[derive(Debug, Clone, Copy)]
+pub enum HistoryAction {
+    Open,
+    Move(i16),
+    Enter,
+    Back,
+    Delete,
+    Confirm,
 }
 
 #[cfg(test)]

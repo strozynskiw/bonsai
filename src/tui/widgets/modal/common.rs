@@ -206,7 +206,9 @@ fn picker_area(item: &PickerModal, area: Rect) -> Rect {
             let rows = model_picker_rows(area, entries);
             ModalFootprint::Wide.area(area, Some(rows))
         }
-        PickerModal::SessionPicker { .. } => ModalFootprint::Form.area(area, None),
+        PickerModal::History(_) | PickerModal::SessionPicker { .. } => {
+            ModalFootprint::Form.area(area, None)
+        }
         PickerModal::PlanPicker { .. } => ModalFootprint::Form.area(area, None),
         PickerModal::PlanOpenChoice { plan, cursor } => {
             let rows = plan_open_choice_rows(area, plan, *cursor);
@@ -511,6 +513,7 @@ fn max_picker_scroll(item: &PickerModal, modal: Rect) -> Option<u16> {
         PickerModal::ModelPicker { .. } => Some(0),
         PickerModal::AuthorizeProviderPicker { .. }
         | PickerModal::UnauthorizeProviderPicker { .. }
+        | PickerModal::History(_)
         | PickerModal::SessionPicker { .. }
         | PickerModal::PlanPicker { .. }
         | PickerModal::ThemePicker { .. }

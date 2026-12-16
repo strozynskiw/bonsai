@@ -291,6 +291,7 @@ fn render_picker(item: &PickerModal, f: &mut Frame, modal: Rect, app: &AppState)
         PickerModal::ModelPicker { entries, state } => {
             render_model_picker(f, modal, state, entries)
         }
+        PickerModal::History(state) => render_history(f, modal, state),
         PickerModal::SessionPicker { sessions, cursor } => {
             render_session_picker(f, modal, sessions, *cursor)
         }

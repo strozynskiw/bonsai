@@ -137,7 +137,7 @@ async fn open_session_picker(
 ) -> Result<()> {
     let sessions = deps
         .storage
-        .recent_sessions_for_project(deps.project_root, 20)
+        .recent_sessions_for_project(deps.project_root, i64::MAX)
         .await?
         .into_iter()
         .filter(|session| session.id != current_session_id)

@@ -123,7 +123,7 @@ pub(super) async fn submit_session_delete_confirm(
             // and excluding the active session.
             match deps
                 .storage
-                .recent_sessions_for_project(&deps.session_project_root, 20)
+                .recent_sessions_for_project(&deps.session_project_root, i64::MAX)
                 .await
             {
                 Ok(sessions) => {
@@ -218,6 +218,15 @@ pub(super) async fn dispatch(
     let state = &mut *context.state;
     let deps = &context.deps;
     match action {
+        AppAction::Picker(PickerAction::History(
+            action @ (crate::tui::event::HistoryAction::Open
+            | crate::tui::event::HistoryAction::Confirm),
+        )) => {
+            if let Err(error) = manage_history(app, deps, action).await {
+                app.reduce(AppAction::Modal(ModalAction::CloseModal));
+                push_command_message(app, CommandOutputKind::Error, &format!("{error:#}"));
+            }
+        }
         AppAction::Picker(PickerAction::SessionPickerSubmit) => {
             submit_session_picker(app, deps.clone(), state).await;
         }
@@ -249,4 +258,62 @@ pub(super) async fn dispatch(
         action => return ControlFlow::Continue(action),
     }
     ControlFlow::Break(())
+}
+
+async fn manage_history(
+    app: &mut AppState,
+    deps: &RuntimeActionDeps,
+    action: crate::tui::event::HistoryAction,
+) -> anyhow::Result<()> {
+    use crate::tui::event::{HistoryAction, HistoryPicker, PickerModal};
+    let mut next = HistoryPicker::default();
+    let mut restore = None;
+    if let HistoryAction::Confirm = action {
+        let Some(ModalKind::Picker(PickerModal::History(state))) = &app.modal else {
+            return Ok(());
+        };
+        let targets = state.targets();
+        let Some(first) = targets.first().filter(|_| state.confirming) else {
+            return Ok(());
+        };
+        let ids = targets.iter().map(|row| row.agent.id).collect::<Vec<_>>();
+        let scope = state
+            .project
+            .is_none()
+            .then_some(crate::storage::SessionListScope::Tasks);
+        next.notice = if deps
+            .active_session_id
+            .lock()
+            .await
+            .is_some_and(|id| ids.contains(&id.as_i64()))
+        {
+            "Active session included. Run /new first.".into()
+        } else {
+            match deps.storage.forget_history(&first.path, &ids, scope).await {
+                Ok(true) if ids.len() == 1 => "Deleted 1 session.".into(),
+                Ok(true) => format!("Deleted {} sessions.", ids.len()),
+                Ok(false) => "History changed or a session is live. Nothing deleted.".into(),
+                Err(error) => error.to_string(),
+            }
+        };
+        restore = state.project.map(|_| first.project);
+        next.cursor = state.cursor;
+    }
+    let mut indexes = std::collections::HashMap::new();
+    for row in crate::storage::Storage::desktop_history(deps.storage.db_path()).await? {
+        let index = indexes.entry(row.project).or_insert_with(|| {
+            next.projects.push(Vec::new());
+            next.projects.len() - 1
+        });
+        next.projects[*index].push(row);
+    }
+    next.project = restore.and_then(|id| indexes.get(&id).copied());
+    let len = next
+        .selected_project()
+        .map_or(next.projects.len(), |p| p.len());
+    next.cursor = next.cursor.min(len.saturating_sub(1));
+    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+        PickerModal::History(next),
+    ))));
+    Ok(())
 }
