@@ -55,16 +55,16 @@ pub(super) async fn list_sessions(context: ApiRequest, req: Request) -> Result<R
         )
         .await
         .map_err(|_| Failure::internal())?;
-    let mut listed = Vec::new();
-    for session in ids {
-        if id.token.sessions.is_empty() || id.token.sessions.contains(&session) {
+    // Revalidate the workspace grant once per page. Delegated tokens still
+    // require a session-specific check for each row selected by the SQL filter.
+    if id.token.sessions.is_empty() {
+        authorize(api, id, "read", None).await?;
+    } else {
+        for &session in &ids {
             authorize(api, id, "read", Some(session)).await?;
-            listed.push(session);
-            if listed.len() == limit {
-                break;
-            }
         }
     }
+    let listed = ids;
     let summaries = api
         .0
         .storage
