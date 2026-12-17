@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Manager, Webview};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
+use crate::recent::Pins;
 use crate::{Recent, Shell, Workspace, attention, folder_name, open_at, pick_folder, tray};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,11 +66,23 @@ pub(crate) fn load_history(app: &AppHandle, choose_initial: bool) {
     let handle = app.clone();
     app.state::<Shell>().spawn(move || {
         let shell = handle.state::<Shell>();
-        let saved = history(&shell).unwrap_or_else(|e| {
+        let mut saved = history(&shell).unwrap_or_else(|e| {
             eprintln!("bonsai-desktop: could not read project history: {e}");
             Vec::new()
         });
         let latest = saved.first().map(|p| p.path.clone());
+        // An explicitly pinned folder can have no saved chats yet.
+        if let Ok(pins) = shell.pins.lock() {
+            for path in pins.paths() {
+                if !saved.iter().any(|p| &p.path == path) && path.is_dir() {
+                    saved.push(Saved {
+                        label: format!("pin-{}", shell.next.fetch_add(1, Ordering::Relaxed)),
+                        path: path.clone(),
+                        agents: Vec::new(),
+                    });
+                }
+            }
+        }
         if let Ok(mut index) = shell.history.lock() {
             *index = saved;
             shell.changed();
@@ -97,6 +110,7 @@ pub(crate) struct Project {
     current: bool,
     loading: bool,
     saved: bool,
+    pinned: bool,
     agents: Option<Vec<Agent>>,
 }
 
@@ -126,6 +140,10 @@ pub(crate) enum Event {
         label: String,
         destination: Destination,
     },
+    Pin {
+        label: String,
+        pinned: bool,
+    },
     Pick {},
     Close {},
     Cleared {},
@@ -133,7 +151,12 @@ pub(crate) enum Event {
 
 const CLOSED: &str = "Project no longer open.";
 
-fn list(open: &HashMap<String, Workspace>, history: &[Saved], caller: &str) -> Vec<Project> {
+fn list(
+    open: &HashMap<String, Workspace>,
+    history: &[Saved],
+    caller: &str,
+    pins: &Pins,
+) -> Vec<Project> {
     let mut names = HashMap::new();
     for path in open
         .values()
@@ -193,19 +216,23 @@ fn list(open: &HashMap<String, Workspace>, history: &[Saved], caller: &str) -> V
                 name: display(&w.path),
                 current,
                 saved: false,
+                pinned: pins.contains(&w.path),
                 loading: !w.ready,
                 agents: if current { None } else { w.agents.clone() },
             }
         })
         .collect();
     for p in history {
-        if open.values().any(|w| w.path == p.path) {
+        if open.values().any(|w| w.path == p.path)
+            || (p.label.starts_with("pin-") && !pins.contains(&p.path))
+        {
             continue;
         }
         projects.push(Project {
             label: p.label.clone(),
             name: display(&p.path),
             saved: true,
+            pinned: pins.contains(&p.path),
             current: false,
             loading: false,
             agents: Some(p.agents.clone()),
@@ -271,8 +298,31 @@ pub(crate) async fn projects(
             let current = shell.revision.load(Ordering::Relaxed);
             if Some(current) != revision {
                 let history = shell.history.lock().map_err(|_| CLOSED)?;
-                return Ok(Some((current, list(&open, &history, caller))));
+                let pins = shell.pins.lock().map_err(|_| CLOSED)?;
+                return Ok(Some((current, list(&open, &history, caller, &pins))));
             }
+        }
+        Event::Pin { label, pinned } => {
+            let path = if let Some(target) = open.get(&label) {
+                target.path.clone()
+            } else {
+                let history = shell.history.lock().map_err(|_| CLOSED)?;
+                history
+                    .iter()
+                    .find(|p| p.label == label)
+                    .ok_or(CLOSED)?
+                    .path
+                    .clone()
+            };
+            drop(open);
+            let dir = app.path().app_config_dir().map_err(|_| CLOSED)?;
+            shell
+                .pins
+                .lock()
+                .map_err(|_| CLOSED)?
+                .set(&dir, path, pinned)
+                .map_err(|_| "Could not save pinned projects.")?;
+            shell.changed();
         }
         Event::Switch { label, destination } => {
             let path = if let Some(target) = open.get(&label) {
@@ -381,7 +431,7 @@ mod tests {
             ("two".to_owned(), workspace("/b/repo", "Second")),
             ("three".to_owned(), workspace("/b/other", "Third")),
         ]);
-        let mut items = list(&open, &[], "one");
+        let mut items = list(&open, &[], "one", &Pins::default());
         items.sort_by(|a, b| a.name.cmp(&b.name));
         assert!(items[1].current && items[1].agents.is_none());
         assert_eq!(items[0].name, "other");
@@ -402,7 +452,7 @@ mod tests {
             path: path.into(),
             agents: vec![],
         });
-        let items = list(&open, &saved, "one");
+        let items = list(&open, &saved, "one", &Pins::default());
         assert_eq!(items.len(), 2);
         assert!(items[0].current && !items[0].saved);
         assert!(items[1].saved && !items[1].loading);
@@ -417,6 +467,7 @@ mod tests {
     fn cannot_pick_an_arbitrary_path_or_publish_for_another_project() {
         for input in [
             r#"{"type":"pick","path":"/tmp"}"#,
+            r#"{"type":"pin","label":"one","pinned":true,"path":"/tmp"}"#,
             r#"{"type":"publish","label":"other","agents":[]}"#,
             r#"{"type":"close","label":"other"}"#,
             r#"{"type":"switch","label":"other","id":"7);"}"#,

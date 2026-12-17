@@ -50,6 +50,7 @@ struct Shell {
     engine: Mutex<Option<Engine>>,
     open: Mutex<HashMap<String, Workspace>>,
     history: Mutex<Vec<projects::Saved>>,
+    pins: Mutex<recent::Pins>,
     revision: AtomicU64,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
     next: AtomicU64,
@@ -548,6 +549,13 @@ fn main() -> Result<()> {
                 .ok()
                 .map(|dir| Recent::load(&dir))
                 .unwrap_or_default();
+            if let Ok(dir) = handle.path().app_config_dir() {
+                *handle
+                    .state::<Shell>()
+                    .pins
+                    .lock()
+                    .map_err(|_| "pins unavailable")? = recent::Pins::load(&dir);
+            }
             let folders = recent.restore(workspace_arg(&args, &cwd));
             projects::load_history(&handle, folders.is_empty());
             for path in folders.iter().rev() {

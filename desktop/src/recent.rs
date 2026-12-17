@@ -8,6 +8,45 @@ use serde::{Deserialize, Serialize};
 const FILE: &str = "recent-workspaces.json";
 const LIMIT: usize = 10;
 
+// Shared by all windows. Keep pins independent of the capped recents list
+// and of the main-thread writes that remember open folders and chat ids.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Pins(std::collections::BTreeSet<PathBuf>);
+
+impl Pins {
+    const FILE: &'static str = "pinned-workspaces.json";
+
+    pub(crate) fn load(dir: &Path) -> Self {
+        std::fs::read(dir.join(Self::FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.0.iter()
+    }
+
+    pub(crate) fn contains(&self, path: &Path) -> bool {
+        self.0.contains(path)
+    }
+
+    pub(crate) fn set(&mut self, dir: &Path, path: PathBuf, pinned: bool) -> anyhow::Result<()> {
+        let mut next = self.0.clone();
+        if pinned {
+            next.insert(path);
+        } else {
+            next.remove(&path);
+        }
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!("pins-{}.tmp", std::process::id()));
+        std::fs::write(&tmp, serde_json::to_vec(&next)?)?;
+        std::fs::rename(tmp, dir.join(Self::FILE))?;
+        self.0 = next;
+        Ok(())
+    }
+}
+
 /// Most recent first, de-duplicated, capped at [`LIMIT`].
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recent {
@@ -94,6 +133,22 @@ impl Recent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pins_survive_restarts_and_keep_same_named_projects_distinct() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("bonsai-pins-{}", std::process::id()));
+        let mut pins = Pins::default();
+        pins.set(&dir, "/one/repo".into(), true)?;
+        pins.set(&dir, "/two/repo".into(), true)?;
+        Recent::save_open(&dir, vec!["/other".into()]);
+        let mut restored = Pins::load(&dir);
+        assert_eq!(pins, restored);
+        restored.set(&dir, "/one/repo".into(), false)?;
+        assert!(!Pins::load(&dir).contains(Path::new("/one/repo")));
+        assert!(Pins::load(&dir).contains(Path::new("/two/repo")));
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 
     #[test]
     fn remembering_moves_to_front_without_duplicates() {

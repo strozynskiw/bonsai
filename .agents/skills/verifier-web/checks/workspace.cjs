@@ -18,43 +18,65 @@ function desktopFixture() {
     })),
   }));
   window.switches = [];
+  let revision = 1;
   window.__BONSAI_DESKTOP__ = {send: async () => ({})};
   window.__TAURI_INTERNALS__ = {invoke: async (_, {event}) => {
-    if (event.type === 'list' && !event.revision) return [1, projects];
+    if (event.type === 'list' && event.revision !== revision) return [revision, structuredClone(projects)];
+    if (event.type === 'pin') {
+      projects.find(p => p.label === event.label).pinned = event.pinned;
+      revision++;
+    }
     if (event.type === 'switch') window.switches.push(event);
   }};
 }
 
 async function checkProjects(page) {
-  await page.locator('.project').nth(19).waitFor();
-  assert.equal(await page.innerText('#project-name'), 'Orchard · Work');
-  await page.getByRole('button', {name:'Switch project · Orchard · Work'}).click();
-  await page.fill('#palette-input', 'folder 19');
-  await page.press('#palette-input', 'Enter');
-  await page.click('#palette-open');
-  await page.fill('#palette-input', 'switch archive');
-  await page.press('#palette-input', 'Enter');
-  const peer = page.locator('[data-key="project-1"]');
-  await peer.press('ArrowLeft');
-  assert.equal(await peer.locator('.inbox-count:visible').innerText(), '1 waiting');
-  await peer.press('ArrowRight');
-  await peer.press('ArrowRight');
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), 'project-1:1');
-  await page.keyboard.press('ArrowLeft');
-  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), 'project-1');
+  const picker = page.getByRole('button', {name:'Switch project · Orchard · Work'});
+  await picker.waitFor();
+  assert.equal(await page.locator('#project-choices button').count(), 0, 'only local sessions are mounted by default');
+  assert.match(await page.innerText('#activity-count'), /1 waiting/);
+  await page.click('#activity-open');
+  const activity = page.locator('#activity-list');
+  assert.equal(await activity.locator('.session').count(), 5);
+  assert.match(await activity.locator('.session').first().innerText(), /Update reference 1.*Orchard · Archive/s);
+  await activity.locator('.session').first().click();
+  await picker.click();
   const tree = page.locator('.project-list');
   const position = await tree.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop; });
   assert.ok(position > 0);
   const search = await page.locator('#filter').boundingBox();
   assert.ok(search.y + search.height <= (await tree.boundingBox()).y);
+  const pin = page.locator('[data-key="project-19:pin"]');
+  await pin.click();
+  await page.locator('[data-key="project-19:pin"][aria-pressed=true]').waitFor();
+  assert.equal(await page.locator('.choice .session').first().getAttribute('data-key'),'project-19');
+  await page.click('#sidebar-back');
+  await picker.click();
+  assert.equal(await pin.getAttribute('aria-pressed'),'true');
+  await page.fill('#filter', 'folder 19');
+  await page.press('#filter', 'Enter');
+  await page.click('#palette-open');
+  await page.fill('#palette-input', 'switch archive');
+  await page.press('#palette-input', 'Enter');
+  await page.click('#search-open');
+  await page.fill('#filter','orchard · archive');
+  const peer = page.locator('[data-key="project-1"]');
+  await peer.press('ArrowLeft');
+  assert.equal(await peer.getAttribute('aria-expanded'), 'false');
+  await peer.press('ArrowRight');
+  await peer.press('ArrowRight');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), 'project-1:1');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), 'project-1');
   await page.fill('#filter', 'reference 97');
   await page.locator('[data-key="project-1:98"]').waitFor();
   await page.press('#filter', 'Enter');
-  await page.fill('#filter', '');
-  await page.waitForFunction(top => Math.abs(document.querySelector('.project-list').scrollTop - top) <= 1, position);
+  await picker.click();
   await page.click('[data-key="project-19:new"]');
+  await picker.click();
   await page.click('[data-key="project-19:history"]');
   assert.deepEqual(await page.evaluate(() => window.switches), [
+    {type:'switch', label:'project-1', destination:{chat:2}},
     {type:'switch', label:'project-19', destination:'resume'},
     {type:'switch', label:'project-1', destination:'resume'},
     {type:'switch', label:'project-1', destination:{chat:98}},
@@ -82,6 +104,7 @@ async function check() {
     const key = value => page.keyboard.press(value);
     const count = n => page.waitForFunction(n => document.querySelectorAll('#sessions .session').length === n, n);
     const openHistory = async query => {
+      await click('#sidebar-more');
       await click('#manage-history');
       await page.fill('#palette-input', query);
       await key('Enter');
@@ -132,6 +155,7 @@ async function check() {
     await visible('.assistant');
     await count(1);
     await page.fill('#message', 'Preserve this draft');
+    await click('#sidebar-more');
     await click('#saved-plans');
     await visible('#plan-library');
     await click('.library-head .link-button');

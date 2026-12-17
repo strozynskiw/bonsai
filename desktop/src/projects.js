@@ -22,7 +22,8 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
   };
 
   let current, revision, published, selected, listing = false, first = true, scope = 'all';
-  let projects = [];
+  let projects = [], mode = '';
+  const switcher = document.querySelector('#project-switch');
   const expanded = new Map(), scopedExpanded = new Map(), older = new Set();
   // Older CLI builds don't expose the workspace palette.
   const picker = palette
@@ -36,32 +37,44 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
   picker.setAttribute('aria-label', 'Switch project');
   picker.style.maxWidth = 'min(19vw, 200px)';
   label.append(picker);
-  document.querySelector('.brand').after(label);
+  if (switcher) {
+    switcher.hidden = false;
+    switcher.setAttribute('aria-controls', 'project-choices');
+  } else document.querySelector('.brand').after(label);
   shell.classList.add('desktop');
   panel.setAttribute('aria-label', 'Projects and agents');
   filter.placeholder = 'Search…';
   filter.setAttribute('aria-label', 'Search projects and chats');
   const tree = node('div', '');
+  tree.id = 'project-choices';
   const status = node('div', 'meta');
   status.setAttribute('role', 'status');
   const add = button('icon-button', '+', () => act({type: 'pick'}));
   add.title = 'Add folder';
   add.setAttribute('aria-label', add.title);
+  if (switcher) {
+    add.textContent = '+  Add folder';
+    add.className = 'all-sessions';
+  }
   panel.querySelector('.project-heading').append(add);
-  panel.querySelector('.sidebar-head').after(status);
+  (switcher ? panel.querySelector('.side-head') : panel.querySelector('.sidebar-head')).after(status);
   localGroup.parentElement.append(tree);
 
   async function act(event) {
     status.textContent = '';
-    try { await request(event); }
+    try {
+      await request(event);
+      if (event.type === 'pin') await refresh();
+    }
     catch {
-      status.textContent = 'Could not open project. Try again.';
+      status.textContent = event.type === 'pin' ? 'Could not save the pin. Try again.' : 'Could not open project. Try again.';
       revision = undefined;
-      refresh();
+      if (event.type !== 'pin') refresh();
     }
   }
 
   function switchTo(project, destination) {
+    if (switcher && mode) document.querySelector('#sidebar-back').click();
     act({type: 'switch', label: project.label, destination});
   }
 
@@ -72,14 +85,23 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
     else switchTo({label: choice}, shell.classList.contains('home') ? 'board' : 'resume');
   });
 
+  const closeProject = button('all-sessions', 'Close this project…', () => act({type:'close'}));
+  if (switcher) {
+    closeProject.hidden = true;
+    document.querySelector('#sidebar-options').append(closeProject);
+  }
+  function canClose() {
+    return projects.some(p => !p.current && !p.loading && !p.saved);
+  }
+
   function commands() {
-    const items = projects.filter(p => !p.current && !p.loading).map(p => ({
+    const items = projects.filter(p => !p.current && !p.loading).sort(pinnedFirst).map(p => ({
       id: 'project-' + p.label, group: 'Project', label: p.name,
       detail: p.saved ? 'Saved' : 'Open', keywords: 'switch folder ' + (p.saved ? 'saved' : 'open'),
       run: () => switchTo(p, shell.classList.contains('home') ? 'board' : 'resume'),
     }));
     items.push({id:'pick', group:'Project', label:'Add folder…', run:() => act({type:'pick'})});
-    if (projects.some(p => !p.current && !p.loading && !p.saved)) {
+    if (canClose()) {
       items.push({id:'close', group:'Project', label:'Close this project…', detail:current.name, run:() => act({type:'close'})});
     }
     return items;
@@ -87,6 +109,13 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
 
   function updatePicker() {
     picker.title = 'Switch project · ' + current.name;
+    if (switcher) {
+      closeProject.hidden = !canClose();
+      switcher.title = picker.title;
+      switcher.setAttribute('aria-label', picker.title);
+      switcher.replaceChildren(node('span', '', current.name));
+      return;
+    }
     if (palette) {
       picker.textContent = current.name + '  ▾';
       picker.setAttribute('aria-label', picker.title);
@@ -101,7 +130,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       (p.saved ? saved : open).append(option);
     }
     picker.replaceChildren(open, ...(saved.children.length ? [saved] : []), new Option('＋ Add folder…', 'pick'));
-    if (projects.some(p => !p.current && !p.loading && !p.saved)) {
+    if (canClose()) {
       picker.add(new Option('Close this project…', 'close'));
     }
     picker.value = current.label;
@@ -121,7 +150,60 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
     return item;
   }
 
+  function pinnedFirst(a, b) {
+    return Number(!!b.pinned) - Number(!!a.pinned);
+  }
+
+  function projectChoices(query) {
+    const groups = [];
+    let heading;
+    for (const p of projects.filter(p => p.name.toLowerCase().includes(query)).sort(pinnedFirst)) {
+      const section = p.pinned ? 'Pinned' : 'Projects';
+      if (heading !== section) {
+        heading = section;
+        groups.push(node('div', 'side-label', section));
+      }
+      const row = node('div', 'project-row choice');
+      const select = button('session', '', () => {
+        if (p.current) document.querySelector('#sidebar-back').click();
+        else switchTo(p, 'resume');
+      });
+      select.append(node('span', 'title', p.name));
+      select.title = p.name + ' · ' + (p.loading ? 'Opening…' : p.saved ? 'Saved' : 'Open');
+      select.setAttribute('aria-description', select.title);
+      if (p.loading) select.append(node('span', 'meta', 'Opening…'));
+      select.dataset.key = p.label;
+      select.disabled = !!p.loading;
+      select.setAttribute('aria-current', String(p.current));
+      row.append(select);
+      const control = (key, title, icon, click) => {
+        const action = button('icon-button', icon, click);
+        action.dataset.key = p.label + ':' + key;
+        action.title = title + ' · ' + p.name;
+        action.setAttribute('aria-label', action.title);
+        action.disabled = !!p.loading;
+        row.append(action);
+        return action;
+      };
+      const pin = control('pin', p.pinned ? 'Unpin' : 'Pin', p.pinned ? '★' : '☆',
+        () => act({type:'pin', label:p.label, pinned:!p.pinned}));
+      pin.setAttribute('aria-pressed', String(!!p.pinned));
+      const manage = control('history', 'Manage history', '⋯', () => {
+        if (p.current) {
+          document.querySelector('#sidebar-back').click();
+          manageHistory();
+        } else switchTo(p, 'history');
+      });
+      manage.disabled ||= !p.current && !p.agents?.length;
+      control('new', 'New chat', '+', () => p.current ? newAgent() : switchTo(p, 'new'));
+      groups.push(row);
+    }
+    if (!groups.length) groups.push(node('div', 'meta empty-list', 'No matching projects.'));
+    return groups;
+  }
+
   function hideEmptyLocalGroup() {
+    if (switcher && mode !== 'search') return;
     // The existing sidebar reports local misses. Only show that message
     // when the entire search is empty, including saved projects.
     localGroup.hidden = (!!filter.value.trim() || scope !== 'all') && !!tree.children.length &&
@@ -131,8 +213,9 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
   function draw() {
     const query = filter.value.trim().toLowerCase();
     const focused = document.activeElement?.dataset?.key;
-    const groups = [];
-    for (const p of projects) {
+    const groups = mode === 'projects' ? projectChoices(query) : [];
+    const peers = !switcher || (mode === 'search' && (query || scope !== 'all')) ? projects : [];
+    for (const p of peers) {
       if (p.current) continue;
       const all = (p.agents ?? []).filter(a => (scope === 'all' || (!p.saved && !p.loading)) && matchesScope(a, scope));
       const matches = !query || p.name.toLowerCase().includes(query);
@@ -205,6 +288,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       groups.push(group);
     }
     tree.replaceChildren(...groups);
+    if (switcher) tree.hidden = !groups.length;
     requestAnimationFrame(hideEmptyLocalGroup);
     if (focused) {
       let restored = false;
@@ -226,16 +310,30 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       const changed = names(next) !== names(projects);
       current = next.find(p => p.current);
       projects = next;
-      if (changed) { updatePicker(); renamed(); }
+      if (changed) updatePicker();
+      if (changed || switcher) renamed();
       draw();
       revision = version;
       status.textContent = '';
     } catch { status.textContent = 'Could not refresh projects.'; }
     finally { listing = false; }
   }
-  filter.addEventListener('input', draw);
+  filter.addEventListener('input', () => {
+    draw();
+    if (mode === 'projects') tree.parentElement.scrollTop = 0;
+  });
   filter.addEventListener('keydown', e => {
     if (e.key === 'Escape') { requestAnimationFrame(draw); return; }
+    if (mode === 'projects') {
+      if (!e.isComposing && !e.repeat && ['ArrowDown', 'Enter'].includes(e.key)) {
+        const first = tree.querySelector('.session:not(:disabled)');
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (e.key === 'Enter') first?.click();
+        else first?.focus();
+      }
+      return;
+    }
     if ((!filter.value.trim() && scope === 'all') || e.isComposing || e.repeat || e.altKey || e.ctrlKey || e.metaKey ||
         !localGroup.querySelector('.empty-list')) return;
     const match = [...tree.querySelectorAll('.session')].find(row => !row.closest('[hidden]'));
@@ -261,6 +359,13 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       return;
     }
     if (!['ArrowDown', 'ArrowUp', 'Escape'].includes(e.key)) return;
+    if (mode === 'projects' && e.key !== 'Escape') {
+      e.preventDefault();
+      const rows = [...tree.querySelectorAll('.session:not(:disabled)')];
+      const index = rows.indexOf(e.target.closest('.choice').querySelector('.session'));
+      (rows[index + (e.key === 'ArrowDown' ? 1 : -1)] ?? filter).focus();
+      return;
+    }
     const buttons = [...tree.querySelectorAll('button')].filter(b => !b.disabled && !b.closest('[hidden]'));
     const index = buttons.indexOf(e.target);
     if (index < 0) return;
@@ -275,6 +380,13 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
 
   return {
     commands,
+    mode(next) {
+      mode = next;
+      panel.querySelector('.project-heading').hidden = mode !== 'projects';
+      draw();
+    },
+    get peers() { return projects; },
+    openChat(p, id) { switchTo(p, { chat:id }); },
     get name() { return current?.name; },
     cleared() {
       if (projects.some(p => !p.current && !p.loading && !p.saved)) act({type:'cleared'});

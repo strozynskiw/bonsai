@@ -197,7 +197,7 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
       ]}});
     });
     await page.route('**/api/experimental/v0/sessions/9004?*', route => route.fulfill({ headers:{'bonsai-api-version':'experimental-v0'},json:{run_id:'visual-run',pending:[{kind:'permission',request_id:77,command:'cargo test --locked',decisions:['allow_once','deny']}]}}));
-    await page.locator('.brand').click();
+    await page.locator('.brand:visible').first().click();
     await page.locator('.inbox-card').waitFor();
     await matrix('busy');
     assert.deepEqual(report.errors, []);

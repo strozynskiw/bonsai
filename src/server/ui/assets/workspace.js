@@ -30,7 +30,7 @@ export function createWorkspace({ state, dom, $ }) {
     shell: dom.shell, layout: $('focus-mode'),
     dialog: $('side-drawer'), title: $('drawer-title'), host: $('drawer-body'), close: $('drawer-close'),
     panels: { sessions: $('session-panel'), context: $('context-panel') },
-    buttons: { sessions: $('sessions-open'), context: $('context-open') }, filter: dom.filter,
+    buttons: { sessions: $('sessions-open'), context: $('context-open') }, filter: dom.searchOpen,
   });
 
   const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -98,6 +98,9 @@ export function createWorkspace({ state, dom, $ }) {
   });
 
   dom.newChat.append(mission.form);
+  const brand = document.querySelector('.brand').cloneNode(true);
+  brand.querySelector('span').remove();
+  dom.projectSwitch.before(brand);
   const projects = notifier.native?.projects?.(goHome, matchesSessionScope, newAgent, manageHistory, schedule, palette);
   const inbox = new InboxView(mission.inboxRoot, {
     answer: answerFromInbox,
@@ -246,7 +249,10 @@ export function createWorkspace({ state, dom, $ }) {
     return `today: ${today.agents} agent${today.agents === 1 ? '' : 's'} · ${cost}${partial}`;
   }
 
-  const sidebar = new SessionSidebar({ ...dom, scopesEnabled: !notifier.native || typeof projects?.scope === 'function' }, id => {
+  const sidebar = new SessionSidebar({
+    ...dom, projects, scopesEnabled: !notifier.native || typeof projects?.scope === 'function',
+  }, id => {
+    if (sidebar.mode) sidebar.show();
     panels.close({ restoreFocus: false });
     if (state.session?.id !== id || state.settings || state.library) {
       select(id).catch(e => setConn(`Could not open session: ${e.code ?? e.message}`));
@@ -554,6 +560,7 @@ export function createWorkspace({ state, dom, $ }) {
   }
 
   function newAgent() {
+    sidebar.show();
     panels.close({ restoreFocus: false });
     goHome(false);
     fresh = true;
@@ -763,8 +770,10 @@ export function createWorkspace({ state, dom, $ }) {
           e.preventDefault();
           if (!state.session && !fresh) {
             if (!mission.tools.hidden) mission.filter.focus();
-          } else if (panels.state.sessions) panels.open('sessions');
-          else dom.filter.focus();
+          } else {
+            if (panels.state.sessions) panels.open('sessions');
+            sidebar.show('search');
+          }
           return;
         }
         if (leader && e.key === 'm') {
@@ -797,11 +806,12 @@ export function createWorkspace({ state, dom, $ }) {
       });
     });
     dom.savedPlans.onclick = () => {
+      sidebar.options(false);
       panels.close({restoreFocus:false});
       views.openPlans();
     };
     dom.newSession.addEventListener('click', newAgent);
-    dom.manageHistory.addEventListener('click', manageHistory);
+    dom.manageHistory.addEventListener('click', () => { sidebar.options(false); manageHistory(); });
     dom.model.addEventListener('click', () => pickModel(false));
     mission.model.addEventListener('click', () => pickModel(true));
     window.addEventListener('popstate', () => {

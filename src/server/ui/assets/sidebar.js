@@ -1,10 +1,33 @@
-// The single-workspace project tree (SPEC §4.2). Keep keyboard travel in
-// session order even when only recent and active sessions are shown.
+// Project focus keeps local keyboard travel in session order. The desktop
+// bridge resolves cross-project navigation in the owning window.
 import { loadBriefs, matchesSession } from './mission.js';
 import { stepSession } from './route.js';
 import { el, sessionMeta, sessionTitle } from './view.js';
 
 const RECENT = 3;
+
+/** Exclude cold snapshots. Live prompts override a stale local status. */
+export function activityRows(local, peers, queued, current, live, includeRecent = true) {
+  const groups = new Map(['Needs you', 'Running', 'Queued', 'Recent'].map(label => [label, []]));
+  function add(session, peer) {
+    const active = !peer && session.id === current && live;
+    const pending = active ? live.pending.length : session.pending_interactions;
+    const running = active ? live.running : session.working;
+    const waiting = peer ? session.queued : queued.has(session.id);
+    const group = pending ? 'Needs you' : running ? 'Running' : waiting ? 'Queued' : 'Recent';
+    if (includeRecent || group !== 'Recent') groups.get(group).push({session, peer});
+  }
+  for (const session of local) add(session);
+  for (const peer of peers) {
+    if (!peer.current && !peer.loading && !peer.saved) {
+      for (const session of peer.agents ?? []) add(session, peer);
+    }
+  }
+  const recent = groups.get('Recent');
+  recent.sort((a,b) => (b.session.updated_at_ms ?? 0) - (a.session.updated_at_ms ?? 0));
+  recent.splice(RECENT);
+  return groups;
+}
 const COLLAPSED = 'bonsai.sidebar.collapsed';
 
 /** Waiting requests take precedence over running work; queued/idle work stays in All. */
@@ -15,7 +38,11 @@ export function matchesSessionScope(summary, scope = 'all') {
 }
 
 export class SessionSidebar {
-  constructor({ project, sessions, filter, sessionScopes, scopesEnabled = true }, open, scopeChanged = () => {}) {
+  constructor(dom, open, scopeChanged = () => {}) {
+    const { project, sessions, filter, sessionScopes, projects, scopesEnabled = true } = dom;
+    this.projects = projects;
+    this.dom = dom;
+    this.mode = '';
     this.project = project;
     this.list = sessions;
     this.filter = filter;
@@ -25,8 +52,9 @@ export class SessionSidebar {
     this.query = '';
     this.scope = 'all';
     this.scopeChanged = scopeChanged;
+    this.scopesEnabled = scopesEnabled;
+    if (sessionScopes) sessionScopes.hidden = !this.scopesEnabled;
     this.scopeButtons = [...(sessionScopes?.querySelectorAll('[data-scope]') ?? [])];
-    if (sessionScopes) sessionScopes.hidden = !scopesEnabled;
     for (const button of this.scopeButtons) button.addEventListener('click', () => this.setScope(button.dataset.scope));
     this.older = false;
     try { this.collapsed = localStorage.getItem(COLLAPSED) === '1'; }
@@ -44,10 +72,64 @@ export class SessionSidebar {
     filter.addEventListener('input', () => this.search(), true);
     filter.addEventListener('keydown', e => this.navigate(e));
     sessions.addEventListener('keydown', e => this.navigate(e));
+    if (!dom.sessionPanel) return;
+    this.views = {projects:dom.projectSwitch, search:dom.searchOpen, activity:dom.activityOpen};
+    if (!projects?.mode) dom.projectSwitch.before(project);
+    for (const [view, control] of Object.entries(this.views)) {
+      control.onclick = () => this.show(view === this.mode ? '' : view);
+    }
+    dom.sidebarMore.onclick = () => {
+      this.options(dom.sidebarOptions.hidden);
+      if (!dom.sidebarOptions.hidden) dom.savedPlans.focus();
+    };
+    document.addEventListener('pointerdown', event => {
+      if (!dom.sidebarOptions.hidden && !dom.sidebarOptions.contains(event.target) && !dom.sidebarMore.contains(event.target)) this.options(false);
+    });
+    dom.sidebarBack.onclick = () => this.show();
+    dom.sessionPanel.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+      if (!dom.sidebarOptions.hidden) {
+        this.options(false);
+        dom.sidebarMore.focus();
+      } else if (this.mode) this.show();
+      else return;
+      e.preventDefault();
+    });
+  }
+
+  options(visible) {
+    this.dom.sidebarOptions.hidden = !visible;
+    this.dom.sidebarMore.setAttribute('aria-expanded', String(visible));
+  }
+
+  show(view = '') {
+    const d = this.dom, old = this.views[this.mode];
+    const scroll = d.sessions.closest('.project-list');
+    if (!this.mode) this.savedScroll = scroll.scrollTop;
+    this.mode = view;
+    this.foldSearch = false;
+    this.options(false);
+    this.filter.value = this.query = '';
+    this.filter.placeholder = view === 'projects' ? 'Find a project' : 'Search chats';
+    d.sideTools.hidden = !!view;
+    d.sidebarBack.hidden = !view;
+    this.filter.setAttribute('aria-label', this.filter.placeholder);
+    this.filter.setAttribute('aria-controls', view === 'projects' ? 'project-choices' : 'sessions');
+    d.sideSearch.hidden = !view || view === 'activity';
+    d.sessionScopes.hidden = !this.scopesEnabled || view !== 'search';
+    d.activityList.hidden = view !== 'activity';
+    d.sessions.parentElement.hidden = view === 'projects' || view === 'activity';
+    for (const [name, control] of Object.entries(this.views)) control.setAttribute('aria-expanded', String(view === name));
+    this.projects?.mode?.(view);
+    if (this.scope !== 'all') this.setScope('all');
+    else this.draw();
+    scroll.scrollTop = view ? 0 : this.savedScroll ?? 0;
+    (view ? d.sideSearch.hidden ? d.sidebarBack : this.filter : old)?.focus({preventScroll:true});
   }
 
   search() {
-    const tree = this.project.closest?.('.project-list');
+    if (this.mode === 'projects') return;
+    const tree = this.list.closest?.('.project-list');
     if (!this.query) this.scroll = tree?.scrollTop;
     this.query = this.filter.value.trim().toLowerCase();
     this.foldSearch = false;
@@ -65,6 +147,7 @@ export class SessionSidebar {
 
   navigate(e) {
     if (e.isComposing || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (this.mode === 'projects') return;
     const input = e.target === this.filter;
     if (e.key === 'Escape') {
       if (this.filter.value) {
@@ -72,7 +155,7 @@ export class SessionSidebar {
         this.filter.value = '';
         this.filter.focus();
         this.search();
-      } else if (!input && !this.list.closest('dialog[open]')) {
+      } else if (!input && !this.dom.sideSearch?.hidden && !this.list.closest('dialog[open]')) {
         e.preventDefault();
         this.filter.focus();
       }
@@ -89,7 +172,7 @@ export class SessionSidebar {
     if (!input && !e.target.dataset.id) return;
     e.preventDefault();
     const current = input ? null : Number(e.target.dataset.id);
-    if (current === this.ids[0] && e.key === 'ArrowUp') this.filter.focus();
+    if (current === this.ids[0] && e.key === 'ArrowUp') (this.dom.sideSearch?.hidden ? this.dom.activityOpen : this.filter).focus();
     else this.step(current, e.key === 'ArrowDown' ? 1 : -1, true);
   }
 
@@ -112,9 +195,44 @@ export class SessionSidebar {
     // Streaming tokens don't affect the list. Only compare small, live fields.
     const key = JSON.stringify([workspace?.name, workspace?.path, current, live?.running,
       live?.goal, live?.pending.map(p => p.kind), Math.floor(now / 60000), ...drafts]);
-    if (key === this.key && sessions === this.sessions && queue === this.queue) return;
+    const peers = this.projects?.peers;
+    if (key === this.key && sessions === this.sessions && queue === this.queue && this.peers === peers) return;
+    this.peers = peers;
     Object.assign(this, { key, sessions, queue, workspace, current, live, now, drafts });
     this.draw();
+  }
+
+  activity(name, queued) {
+    const { activityList, activityCount, projects } = this.dom;
+    if (!activityList) return;
+    const groups = activityRows(this.sessions, this.peers ?? [], queued, this.current, this.live, !activityList.hidden);
+    const waiting = groups.get('Needs you').length;
+    const running = groups.get('Running').length;
+    activityCount.textContent = waiting ? waiting + ' waiting' : running ? running + ' running' : '';
+    activityCount.classList.toggle('attention', !!waiting);
+    if (activityList.hidden) return;
+    const focused = activityList.contains(document.activeElement) && document.activeElement.dataset.chat;
+    const nodes = [];
+    for (const [label, entries] of groups) {
+      if (entries.length) nodes.push(el('li', 'side-label', label));
+      for (const {session, peer} of entries) {
+        const li = el('li');
+        const row = el('button', 'session');
+        row.dataset.chat = (peer?.label ?? '') + ':' + session.id;
+        row.title = sessionTitle(session);
+        row.setAttribute('aria-current', String(!peer && session.id === this.current));
+        row.append(el('span', 'title', row.title), el('span', 'meta', peer?.name ?? name));
+        row.onclick = () => {
+          this.show();
+          if (peer) projects.openChat(peer, session.id);
+          else this.open(session.id);
+        };
+        li.append(row);
+        nodes.push(li);
+      }
+    }
+    activityList.replaceChildren(...(nodes.length ? nodes : [el('li', 'meta empty-list', 'No activity yet.')]));
+    if (focused) ([...activityList.querySelectorAll('button')].find(row => row.dataset.chat === focused) ?? this.dom.sidebarBack).focus({preventScroll:true});
   }
 
   draw(toggledOlder = false) {
@@ -122,6 +240,10 @@ export class SessionSidebar {
     const { query, project, list, workspace, current } = this;
     const name = workspace?.name || 'This workspace';
     const queued = new Map(this.queue.map(entry => [entry.id, entry]));
+    this.activity(name, queued);
+    if (this.projects?.mode) {
+      project.hidden = this.mode !== 'search' || (!query && this.scope === 'all');
+    }
     const briefs = query ? loadBriefs() : {};
     const scoped = this.sessions.filter(s => matchesSessionScope(s.id === current && this.live
       ? { working: this.live.running, pending_interactions: this.live.pending.length } : s, this.scope));
@@ -133,22 +255,30 @@ export class SessionSidebar {
     const focused = document.activeElement;
     const focusId = !toggledOlder && list.contains(focused) && focused.dataset.id ? Number(focused.dataset.id) : null;
     const onMore = this.more && focused === this.more;
-    list.hidden = query || this.scope !== 'all' ? this.foldSearch : this.collapsed;
+    list.hidden = query || this.scope !== 'all' ? this.foldSearch : !project.hidden && this.collapsed;
     project.title = workspace?.path || name;
     project.setAttribute('aria-expanded', String(!list.hidden));
     project.replaceChildren(el('span', '', name));
     if (query || this.scope !== 'all') project.append(el('span', 'meta', String(matching.length)));
     this.rows.clear();
     const nodes = [];
-    let hidden = 0, firstOlder;
+    let hidden = 0, firstOlder, previousDay;
+    let earlier = 0;
+    const today = new Date(this.now).setHours(0,0,0,0);
     for (const [index, s] of matching.entries()) {
       const active = s.id === current;
       const entry = queued.get(s.id);
       const draft = this.drafts.has(s.id);
-      if (!query && index >= RECENT && !active && !draft && s.id !== focusId && !s.working && !s.pending_interactions && !entry) {
+      const day = !s.updated_at_ms ? '' : s.updated_at_ms >= today ? 'Today' : 'Earlier';
+      const position = day === 'Earlier' ? earlier++ : index;
+      if (!query && position >= RECENT && !active && !draft && s.id !== focusId && !s.working && !s.pending_interactions && !entry) {
         hidden++;
         if (!this.older) continue;
         firstOlder ??= s.id;
+      }
+      if (!query && this.scope === 'all' && day) {
+        if (day !== previousDay) nodes.push(el('li', 'side-label', day));
+        previousDay = day;
       }
       const meta = sessionMeta(s, active ? this.live : null, this.now);
       const title = sessionTitle(s);
@@ -157,7 +287,8 @@ export class SessionSidebar {
       button.dataset.id = String(s.id);
       button.title = `${title} · session ${s.id}`;
       const status = entry && !meta.dot ? (entry.state === 'held' ? 'held' : 'queued') : meta.text;
-      const showStatus = !draft || entry || meta.dot || s.goal_state || (active && this.live?.goal);
+      const showStatus = entry || meta.dot || s.goal_state || (active && this.live?.goal);
+      if (status) button.title += ' · ' + status;
       const field = el('span', `meta-field ${meta.tone}`, showStatus ? status : '');
       if (draft) field.append(el('span', 'draft', 'Draft'));
       button.append(el('span', `dot ${meta.dot}`), el('span', 'title', title), field);

@@ -176,7 +176,7 @@ web UI. It starts its own `bonsai serve` per window through `BONSAI_BIN`.
   `web.sh restart` does not, so run `cargo build` first.
 - **New asset file?** Cargo discovers JavaScript, CSS, HTML and SVG files in
   the assets directory. Imports must name literal `./*.js` modules; the build
-  rejects missing or unreachable modules and a gzip total of 107,000 bytes
+  rejects missing or unreachable modules and a gzip total of 109,000 bytes
   or more. Import new modules from the `app.js` graph. Cargo bundles them into
   that entry and keeps the theme bootstrap separate. Run `checks/compiled.sh`
   to test the optimized modules and the bundler.

@@ -73,43 +73,40 @@ bonsai           # terminal UI, as always
 
 ### Switch projects
 
-The sidebar lists agents under collapsible project names. Type a project
-name, agent title, model or session number into **Search**. Click a session to open its chat. **Add folder…** adds a project
-even if it has no Bonsai history. Switching projects preserves drafts while
-their views remain open. If folders have the same name, each label includes
-the shortest parent path that distinguishes it.
+The sidebar shows the current project's chats. **Today** and **Earlier**
+show recent sessions and keep the selected chat, drafts and active work
+visible. Choose **Show older** to see more. **New chat** opens the composer
+in the current project. Choose a model, set approvals and send the first
+message to start the agent.
 
-Choose **+** beside a project to open a blank chat. Click the model name
-and type to filter models by provider or name. Set approvals, mode and
-workspace in the chat and send the first message to create the agent.
+Click the project name at the top to find another folder. Select its star
+to pin it at the top of the switcher across restarts. Pins are stored by
+folder path. When two folders have the same name, the labels include the
+shortest parent path that distinguishes them. Choose **+** beside any
+folder to start a new chat there, or **Add folder** to open a new project.
+Switching preserves drafts while the project stays open.
 
-Use **⋯** to find a session or select **All project history**. Check the
-folder and session count before confirming. This permanently deletes the
-selected history and keeps project files, settings and saved plans.
+**Activity** shows chats from open projects, grouped by **Needs you**,
+**Running**, **Queued** and **Recent**. Select a row to open the chat in
+its own project. Waiting requests take precedence over running work.
+Closed and still-opening projects stay out of the inbox.
 
-Click the current project beside **bonsai** and type a folder name to switch.
-The picker labels each destination **Open** or **Saved**. You can also search
-for projects from the command palette with **⌘K** or **Ctrl+K**.
-In the sidebar, a folded project shows how many chats need your attention.
-On a peer project, press **→** to expand it and **→** again to focus its first
-chat. Press **←** to return to the project heading or collapse it.
+Use the magnifying glass to search across projects by name, chat title,
+model or session number. **Needs you** and **Running** narrow the results
+to live work. **All** includes saved history. Use the arrow keys to
+browse results and Enter to open one. Press **Esc** to clear a query or
+return to chats. The command palette (**⌘K** or **Ctrl+K**) also switches
+projects.
 
-A project that is still starting says **Opening…**. Peer session rows
-show status words as well as dots. Saved history does not claim a current live
-status until opened and refreshed.
-
-The optional **Needs you** and **Running** filters narrow the navigation tree;
-**All** restores it. Search, counts and keyboard travel follow the same scope.
-Running excludes waiting requests. A work scope reveals matching folded projects,
-and All restores the earlier fold state. Saved or still-opening projects stay out of
-live-work filters, and the picker still offers every other available project.
-Changing a filter neither opens a project nor sends a message or approval.
-Older desktop shells without filter support keep these controls hidden.
+Open **⋯** at the bottom of the sidebar for **Saved plans** and
+**Manage history**. You can also use **⋯** beside a folder in the switcher
+to manage its history. Choose a session or **All project history** and
+check the folder and session count before confirming. Deletion permanently
+removes the selected history and keeps project files, settings and saved plans.
 
 Use **Mission Control** in the sidebar or press **G then M** to see the
-current project's board. The project picker beside **bonsai** switches
-between boards. **New chat**, **Needs you**, usage, queue controls, review
-and approvals always belong to the selected project.
+current project's board. Usage, queue controls, review and approvals
+belong to the selected project.
 
 The app reads task titles and session metadata from the local CLI using
 `bonsai ui --history-json`. This read-only command lists local paths and
@@ -118,7 +115,7 @@ Bonsai skips missing folders and starts servers for historical projects
 only when you open them. Each project keeps its own workspace trust and
 server credentials. Use the same source revision for the app and CLI.
 
-With multiple projects open, choose **Close this project…** in the picker
+With multiple projects open, choose **⋯ → Close this project…**
 to stop one server and remove the folder from automatic reopening. Its
 saved chats remain available. Closing the window stops all servers.
 Bonsai remembers the last chat in each open project and falls back to the

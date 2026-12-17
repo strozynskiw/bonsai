@@ -30,30 +30,43 @@
   </header>
 
   <nav class="sidebar" id="session-panel" aria-label="Sessions" tabindex="-1">
-    <div class="sidebar-head">
-      <label class="visually-hidden" for="filter">Filter sessions</label>
-      <svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></svg>
-      <input id="filter" type="search" placeholder="Filter sessions" autocomplete="off" aria-controls="sessions"
-        title="Search by name, workspace, task, model or #number" aria-describedby="filter-help">
-      <span class="visually-hidden" id="filter-help">Search by name, workspace, task, model or #number. Use the arrow keys to browse results and Enter to open.</span>
-
+    <div class="side-head">
+      <button id="project-switch" class="project-name" type="button" aria-expanded="false" hidden>Projects</button>
+      <button id="search-open" class="icon-button" type="button" aria-label="Search chats" title="Search chats" aria-expanded="false"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></svg></button>
     </div>
-    <a id="all-sessions" class="all-sessions" href="/"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v5H3zM14 15h7v5h-7z"/></svg>Mission Control</a>
-    <button class="all-sessions" id="saved-plans" type="button"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M5 3h14v18l-7-5-7 5Z"/></svg>Saved plans</button>
-    <div class="session-scopes" id="session-scopes" role="group" aria-label="Filter sessions by status">
-      <button type="button" data-scope="all" aria-pressed="true">All</button>
-      <button type="button" data-scope="needs" aria-pressed="false">Needs you</button>
-      <button type="button" data-scope="running" aria-pressed="false">Running</button>
+    <div class="side-tools" id="side-tools">
+      <button id="new-session" class="all-sessions" type="button" title="New chat"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 4v16M4 12h16"/></svg>New chat</button>
+      <button id="activity-open" class="all-sessions" type="button" aria-expanded="false"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2 14 6 4h12l4 10v6H2zM2 14h6l2 3h4l2-3h6"/></svg>Activity<span id="activity-count" class="meta"></span></button>
     </div>
-    <div class="project-heading">Projects</div>
-    <div class="project-list">
-    <div class="project">
-      <div class="project-row"><button class="project-name" id="project-name" type="button" aria-expanded="true" aria-controls="sessions">This workspace</button>
-        <button id="manage-history" class="icon-button" type="button" title="Manage project history" aria-label="Manage project history">⋯</button>
-        <button id="new-session" class="icon-button" type="button" aria-label="New agent" title="New agent">+</button>
+    <button class="all-sessions" type="button" id="sidebar-back" hidden>‹ Back to chats</button>
+    <div id="side-search" hidden>
+      <div class="sidebar-head">
+        <label class="visually-hidden" for="filter">Filter sessions</label>
+        <input id="filter" type="search" placeholder="Filter sessions" autocomplete="off" aria-controls="sessions"
+          title="Search by name, workspace, task, model or #number" aria-describedby="filter-help">
+        <span class="visually-hidden" id="filter-help">Search by name, workspace, task, model or #number. Use the arrow keys to browse results and Enter to open.</span>
       </div>
-      <ul class="session-list" id="sessions"></ul>
+      <div class="session-scopes" id="session-scopes" hidden role="group" aria-label="Filter sessions by status">
+        <button type="button" data-scope="all" aria-pressed="true">All</button>
+        <button type="button" data-scope="needs" aria-pressed="false">Needs you</button>
+        <button type="button" data-scope="running" aria-pressed="false">Running</button>
+      </div>
     </div>
+    <div class="project-heading" hidden></div>
+    <div class="project-list">
+      <div class="project">
+        <button class="project-name" id="project-name" type="button" aria-expanded="true" aria-controls="sessions">This workspace</button>
+        <ul class="session-list" id="sessions"></ul>
+      </div>
+      <ul class="session-list" id="activity-list" hidden></ul>
+    </div>
+    <div id="sidebar-options" hidden>
+      <button class="all-sessions" id="saved-plans" type="button"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M5 3h14v18l-7-5-7 5Z"/></svg>Saved plans</button>
+      <button id="manage-history" class="all-sessions" type="button">Manage history</button>
+    </div>
+    <div class="side-footer">
+      <a id="all-sessions" class="all-sessions" href="/"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v5H3zM14 15h7v5h-7z"/></svg>Mission Control</a>
+      <button id="sidebar-more" class="icon-button" type="button" aria-controls="sidebar-options" aria-expanded="false" aria-label="More options" title="More options">⋯</button>
     </div>
     <div id="divider" role="separator" aria-label="Sidebar width" aria-orientation="vertical" aria-controls="session-panel" aria-valuemin="224" aria-valuemax="400" aria-valuenow="264" tabindex="0" title="Drag or use arrow keys to resize. Double-click to reset."></div>
   </nav>

@@ -32,3 +32,15 @@ assert.equal(matchesSessionScope({working:true},'running'),true);
 assert.equal(matchesSessionScope({queued:true},'running'),false);
 assert.equal(matchesSessionScope({working:false},'needs'),false);
 assert.equal(matchesSessionScope({},'unknown'),true);
+
+// Two projects can have the same session id. Local live status only replaces
+// the corresponding local snapshot, and closed projects cannot report work.
+const { activityRows } = await import(`${dir}/sidebar.js`);
+const peer = {label:'other',agents:[{id:1,working:true},{id:2,queued:true},{id:3,updated_at_ms:30}]};
+const groups = activityRows([{id:1, working:true},{id:2},{id:3,updated_at_ms:20},{id:4,updated_at_ms:40}],
+  [peer,{...peer,current:true},{...peer,saved:true},{...peer,loading:true}],new Set([2]),1,
+  {running:true,pending:[{kind:'permission'}]});
+assert.deepEqual(groups.get('Needs you').map(r=>r.session.id), [1]);
+assert.deepEqual(groups.get('Running').map(r=>r.peer),[peer]);
+assert.equal(groups.get('Queued').length,2);
+assert.deepEqual(groups.get('Recent').map(r=>r.session.updated_at_ms),[40,30,20]);
