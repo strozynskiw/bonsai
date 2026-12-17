@@ -176,7 +176,7 @@ web UI. It starts its own `bonsai serve` per window through `BONSAI_BIN`.
   `web.sh restart` does not, so run `cargo build` first.
 - **New asset file?** Cargo discovers JavaScript, CSS, HTML and SVG files in
   the assets directory. Imports must name literal `./*.js` modules; the build
-  rejects missing or unreachable modules and a gzip total of 109,000 bytes
+  rejects missing or unreachable modules and a gzip total of 112,000 bytes
   or more. Import new modules from the `app.js` graph. Cargo bundles them into
   that entry and keeps the theme bootstrap separate. Run `checks/compiled.sh`
   to test the optimized modules and the bundler.
@@ -194,6 +194,12 @@ web UI. It starts its own `bonsai serve` per window through `BONSAI_BIN`.
   size. Agents beyond it queue in the page (`agents_busy`).
 
 ## Preserving CSS appearance
+
+For Mission Control, start a fresh trusted mock run with `web.sh start --agents 2`.
+Run `node .agents/skills/verifier-web/checks/mission-control.cjs` with
+Playwright available, optionally passing `--webkit`. It checks simultaneous
+questions and permissions, switching views, queue removal and recorded timing.
+Stop the isolated run afterward.
 
 For a CSS-only cleanup, use the optional live [appearance checker](checks/visual.md).
 It compares an explicit accepted stylesheet with the served stylesheet, saves

@@ -104,9 +104,28 @@ to manage its history. Choose a session or **All project history** and
 check the folder and session count before confirming. Deletion permanently
 removes the selected history and keeps project files, settings and saved plans.
 
-Use **Mission Control** in the sidebar or press **G then M** to see the
-current project's board. Usage, queue controls, review and approvals
-belong to the selected project.
+### Mission Control
+
+Choose **Mission Control** in the sidebar or press **G then M** to see the
+current project. The sidebar moves into the **Show sessions** drawer.
+**New chat** still opens the composer directly.
+
+- **Decision desk** opens first. Select an agent to see its current request,
+  recent activity, progress and available actions. Use **[** and **]** to
+  move between waiting requests, or **J** and **K** to step through agents.
+  **Open chat** takes you to the full conversation.
+- **Work board** shows pending decisions alongside running, queued, paused
+  and finished work. Choose **Review changes** for an idle worktree.
+  **Pause goal** and **Resume goal** control ongoing goals. **Stop run**
+  asks before interrupting an ordinary run and leaves existing changes intact.
+- **Run timeline** shows the latest task per agent over 30 minutes, two
+  hours or one day. Select a row to inspect it. Stripes show time since
+  the app first saw a pending request. Dashes mark a queued start. Missing
+  timestamps and tasks that ended before the window are labeled separately.
+
+Use the filter to find agents by title, task, model or session number
+(for example, `#42`). The Work board keeps approval requests visible even
+when the filter narrows the other lanes.
 
 The app reads task titles and session metadata from the local CLI using
 `bonsai ui --history-json`. This read-only command lists local paths and

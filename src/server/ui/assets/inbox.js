@@ -189,8 +189,7 @@ export class InboxView {
     this.retry.setAttribute('aria-label', 'Retry loading waiting prompts');
     this.retry.addEventListener('click', hooks.retry);
     this.status.append(this.statusText, this.retry);
-    const foot = el('p', 'meta inbox-foot', 'No approve-all. Each answer is bound to its run and consumed once.');
-    root.replaceChildren(head, this.status, this.list, foot);
+    root.replaceChildren(head, this.status, this.list);
     /** Cards by entry key, kept across renders so focus and state survive. @type {Map<string, {node: HTMLElement, age: HTMLElement, open: HTMLButtonElement}>} */
     this.cards = new Map();
   }
@@ -198,6 +197,15 @@ export class InboxView {
   /** The cards, in order, for [ and ] focus stepping. */
   get cardNodes() {
     return [...this.list.children];
+  }
+
+  showOnly(id) {
+    let count = 0;
+    for (const card of this.cardNodes) {
+      card.hidden = id !== null && card.dataset.sessionId !== String(id);
+      if (!card.hidden) count++;
+    }
+    this.root.hidden = !count && this.status.hidden;
   }
 
   /** Rebuild from the shared answers after reading a request in chat. */

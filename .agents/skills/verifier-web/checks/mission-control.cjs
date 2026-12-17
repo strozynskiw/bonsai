@@ -1,0 +1,76 @@
+// Run on a fresh verifier workspace with two slots and a trusted scratch repository.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const playwright = require(process.env.BONSAI_PLAYWRIGHT_MODULE || 'playwright-core');
+
+async function check() {
+  const root = path.resolve(__dirname, '../../../../target/web-verification');
+  const run = fs.realpathSync(path.join(root, 'current'));
+  assert.ok(run.startsWith(root + path.sep) && fs.existsSync(path.join(run, 'mock-url')));
+  const url = new URL(fs.readFileSync(path.join(run, 'url'), 'utf8').trim());
+  assert.equal(url.protocol, 'http:');
+  assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
+  const browser = process.argv.includes('--webkit')
+    ? await playwright.webkit.launch() : await playwright.chromium.launch({channel:'chrome'});
+  const page = await browser.newPage({viewport:{width:1250,height:800}, reducedMotion:'reduce'});
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  const mode = name => page.getByRole('button', {name, exact:true}).click();
+  const send = async text => {
+    await page.fill('#spawn-text', text);
+    await page.press('#spawn-text', 'Enter');
+    await page.waitForSelector('#conversation');
+  };
+  try {
+    await page.goto(url.href);
+    await page.waitForSelector('#spawn-text');
+    assert.equal(await page.locator('#sessions .session').count(), 0);
+    await send('ask checks');
+    await page.waitForSelector('.pending .option');
+    await page.click('#new-session');
+    await send('write example.txt');
+    await page.waitForSelector('.pending .button.primary');
+    await page.click('#new-session');
+    await send('Queued task');
+    await page.click('#all-sessions');
+    await page.waitForSelector('.queued .mission-pick');
+    await page.waitForFunction(() => document.querySelectorAll('.needs .mission-pick').length === 2);
+    await page.locator('.needs .mission-pick').filter({hasText:'ask checks'}).click();
+    const option = page.locator('.inbox-card .option').first();
+    await option.click();
+    await mode('Work board');
+    await page.waitForFunction(() => document.querySelectorAll('.inbox-card:not([hidden])').length === 2);
+    await mode('Run timeline');
+    assert.equal(await option.getAttribute('aria-pressed'), 'true');
+    await page.selectOption('.mission-tools select', '120');
+    await page.waitForSelector('.run-track .queued');
+    await page.locator('.queued .mission-pick').click();
+    await mode('Remove from queue');
+    await page.waitForSelector('.queued .mission-pick', {state:'detached'});
+    await mode('Decision desk');
+    await page.keyboard.press(']');
+    await page.waitForSelector('.inbox-card:focus');
+    await page.keyboard.press(']');
+    await page.waitForSelector('.inbox-card:focus');
+    await page.locator('.needs .mission-pick').filter({hasText:'ask checks'}).click();
+    assert.equal(await option.getAttribute('aria-pressed'), 'true');
+    await mode('Answer');
+    await page.waitForSelector('.inbox-card:visible .target');
+    await mode('Deny');
+    await page.waitForSelector('.inbox-card', {state:'detached'});
+    await mode('Run timeline');
+    await page.waitForSelector('.run-track .done');
+    assert.deepEqual(errors, []);
+    console.log('PASS concurrent question and approval, preserved answer, queue removal, prompt stepping and recorded task timing');
+  } catch (error) {
+    await page.screenshot({path:path.join(run,'mission-error.png')});
+    throw error;
+  } finally { await browser.close(); }
+}
+
+check().catch(error => {
+  console.error(error.message.replace(/#launch=\S+/g, '[redacted]'));
+  process.exitCode = 1;
+});

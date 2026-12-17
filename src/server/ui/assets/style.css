@@ -166,8 +166,12 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .brand { display: inline-flex; align-items: center; gap: 8px; justify-content: center; min-width: 28px; min-height: 32px; color: var(--text); text-decoration: none; font-weight: 600; }
 .brand .glyph { color: var(--accent); width: 23px; height: 23px; }
 @media (min-width: 761px) {
-  .shell:not(.focused,.reviewing) .topbar { grid-column: 2 / -1; }
-  .shell:not(.focused,.reviewing) .topbar .brand { display: none; }
+  .shell.home { grid-template-columns: minmax(0,1fr); }
+  .shell.home > .sidebar { display: none; }
+  .shell.home .mission { grid-column: 1; }
+  .home .topbar .brand span { max-width: 20vw; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+  .shell:not(.focused,.reviewing,.home) .topbar { grid-column: 2 / -1; }
+  .shell:not(.focused,.reviewing,.home) .topbar .brand { display: none; }
 }
 .topbar :is(.settings-open, .notify-toggle, .panel-open), #attach-image {
   display: inline-grid; place-items: center; padding: 0; width: 32px; height: 32px;
@@ -920,14 +924,108 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 
 /* Mission control */
 
-.mission { grid-column: 2 / -1; grid-row: 2; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; grid-template-rows: minmax(0, 1fr); overflow: hidden; }
-.mission-scroll { display: grid; grid-template-columns: 300px minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; }
-.mission-scroll > .mission-main { grid-column: 2; grid-row: 1; }
-.mission-scroll > .inbox { grid-column: 1; grid-row: 1; }
-.mission-main { overflow-y: auto; padding: 20px; display: grid; align-content: start; grid-template-columns: minmax(0, 1fr) auto; gap: 20px 12px; min-height: 0; min-width: 0; container-type: inline-size; }
-.mission-main > button { grid-area: 1 / 2; justify-self: end; }
-.mission-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; min-width: 0; grid-row: 1; grid-column: 1; }
-.mission-tools input { min-width: 0; max-width: 220px; }
+.mission { grid-column: 2 / -1; grid-row: 2; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); min-height: 0; min-width: 0; container: mission / inline-size; }
+.mission-main, .mission-tools, .mission-modes { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.mission-main { flex-wrap: wrap; padding: 14px 20px; border-bottom: 1px solid var(--hairline); }
+.mission-main > button { margin-left: auto; }
+.mission-tools { flex: 1; justify-content: end; flex-wrap: wrap; }
+.mission-tools input { flex: 1 1 110px; min-width: 90px; max-width: 180px; }
+.mission-tools select { color: var(--text-2); background: var(--surface); border-radius: 6px; border: 1px solid var(--border); padding: 6px; }
+.mission-tools .meta { font-variant-numeric: tabular-nums; }
+.mission-modes { background: var(--rail); padding: 3px; border-radius: 10px; gap: 2px; }
+.mission-modes .button { font-size: var(--type-small); border: none; background: transparent; padding: 5px 11px; color: var(--muted); font-weight: 500; white-space: normal; }
+.mission-modes .button:hover { color: var(--text); }
+.mission-modes [aria-pressed=true] { color: var(--text); background: var(--surface-active); box-shadow: 0 1px 3px var(--shadow); }
+.mission-scroll { overflow: auto; overscroll-behavior: contain; }
+.mission-inspect { min-width: 0; padding: 24px clamp(20px,4cqw,52px); }
+.mission-info .card { position: relative; display: flex; flex-direction: column; gap: 12px; padding: 0; border: none; background: transparent; }
+.mission-info .card-head { display: flex; flex-wrap: wrap; padding-right: 112px; min-height: 36px; }
+.mission-info .card-title { font-size: 1.3rem; line-height: 1.3; letter-spacing: -.025em; }
+.mission-info .card-open { position: absolute; right: 0; top: 0; width: auto; border: 1px solid var(--border); font-size: var(--type-small); padding: 7px 12px; }
+.mission-info .card-activity { font: var(--type-body)/1.55 var(--sans); }
+.mission-info .card-foot { justify-content: start; gap: 16px; }
+.mission-info .card-cancel { align-self: start; border: 1px solid var(--border); border-radius: 8px; font-size: var(--type-small); color: var(--text); }
+.mission-info .card-held { padding: 0; }
+.mission-log:not(:empty) { border-top: 1px solid var(--hairline); margin-top: 24px; padding-top: 18px; }
+.mission-log h2 { margin: 0 0 10px; font-size: var(--type-small); font-weight: 600; }
+.mission-log > div { display: flex; align-items: baseline; gap: 10px; justify-content: space-between; font-size: var(--type-small); padding: 5px 0; color: var(--text-2); }
+.mission-log span:first-child { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mission-pick, .run-axis { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; background: none; width: 100%; padding: 10px 12px; font-size: var(--type-small); text-align: left; border: none; border-radius: 8px; }
+.mission-pick { cursor: pointer; }
+.mission-pick:hover { background: var(--surface); }
+.mission-pick[aria-pressed=true] { background: var(--surface-active); font-weight: 600; }
+.mission-pick:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
+.mission-name, .mission-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mission-sub { font-size: var(--type-meta); font-weight: 400; color: var(--meta); margin-top: 2px; }
+.mission-state { font-size: var(--type-meta); overflow-wrap: anywhere; }
+.mission[data-view=desk] .mission-scroll { display: grid; grid-template-columns: clamp(245px,34%,385px) minmax(0,1fr); overflow: hidden; }
+.mission[data-view=desk] .board { overflow: auto; padding: 12px; background: var(--rail); border-right: 1px solid var(--hairline); }
+.mission[data-view=desk] .mission-inspect { overflow: auto; }
+.mission:not([data-view=board]) .column { display: block; }
+.mission:not([data-view=board]) .column > .label { font-size: var(--type-meta); font-weight: 550; margin: 14px 12px 5px; }
+.mission:not([data-view=board]) .column:first-child > .label { margin-top: 5px; }
+.mission:not([data-view=board]) .column:not(.needs) > .label { color: var(--meta); }
+.mission:not([data-view=board]) .inbox { margin-top: 18px; }
+.mission:not([data-view=board]) .inbox > .label { display: none; }
+.mission:not([data-view=board]) .prompt.inbox-card { padding: 18px; background: var(--surface); border-color: var(--hairline); gap: 14px; }
+.mission:not([data-view=board]) .prompt.inbox-card .actions .button { flex: 0 1 auto; }
+.mission:not([data-view=board]) .inbox-source { display: none; }
+.mission-inspect:has(.inbox-status:not([hidden])) { min-height: 60px; }
+.mission[data-view=timeline] .mission-inspect { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 18px 32px; }
+.mission[data-view=timeline] .mission-inspect .inbox { margin: 0; }
+.mission[data-view=timeline] .mission-log { margin: 0; }
+.mission[data-view=timeline] .inbox:not([hidden]) + .mission-log { grid-column: 1/-1; }
+.mission-info .card-head .dot { display: none; }
+.mission[data-view=board] .mission-scroll { display: flex; align-items: start; gap: 18px; padding: 20px; }
+.mission[data-view=board] .mission-inspect { order: -1; flex: 0 0 clamp(230px,32%,385px); padding: 0; }
+.mission[data-view=board] .mission-inspect:has(.inbox[hidden]) { display: none; }
+.mission[data-view=board] .board { display: grid; flex: 1; grid-template-columns: repeat(auto-fit,minmax(min(100%,245px),1fr)); gap: 16px; align-items: start; min-width: 0; }
+.mission-lane { display: grid; min-width: 0; gap: 20px; }
+.mission[data-view=board] .board:empty { display: none; }
+.mission[data-view=board] .board:empty + .mission-inspect { flex: 1; max-width: 720px; }
+.mission.no-selection .board { grid-column: 1/-1; }
+.mission.no-selection .mission-inspect:has(.inbox[hidden]) { display: none; }
+.mission[data-view=timeline] .board { padding: 14px 20px; border-bottom: 1px solid var(--hairline); }
+.mission[data-view=timeline] .column > .label { display: none; }
+.mission[data-view=timeline] .mission-pick, .run-axis { display: grid; align-items: center; grid-template-columns: minmax(130px,24%) 1fr 114px; }
+.run-axis { color: var(--meta); font-size: var(--type-meta); }
+.run-scale { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+.run-track { display: flex; align-items: center; position: relative; height: 22px; background: linear-gradient(to right,var(--hairline) 1px,transparent 1px) 0 0 / 25% 100%; color: var(--meta); font-weight: 400; font-size: var(--type-meta); overflow: hidden; }
+.run-track span { position: absolute; height: 10px; min-width: 3px; border-radius: 3px; background: var(--link); transform: translateX(-2px); }
+.run-track .done { background: var(--added); }
+.run-track .paused { background: var(--removed); }
+.run-track .waiting { background: repeating-linear-gradient(115deg,var(--attention) 0 3px,color-mix(in srgb,var(--attention) 30%,var(--bg)) 3px 6px); }
+.run-track .queued { height: 3px; background: repeating-linear-gradient(90deg,var(--meta) 0 3px,transparent 3px 6px); }
+.run-key { padding: 10px 12px; }
+.needs .mission-state, .needs .mission-sub { color: var(--attention); }
+.running .mission-state { color: var(--link); }
+.done .mission-state, .review-next .mission-state { color: var(--added); }
+@container mission (max-width: 870px) {
+  .mission-tools { order: 2; flex: 1 1 100%; justify-content: start; }
+  .mission[data-view=board] .mission-scroll { padding: 14px; gap: 12px; }
+}
+@container mission (max-width: 640px) {
+  .mission[data-view=desk] .mission-scroll, .mission[data-view=board] .mission-scroll { display: block; overflow: auto; }
+  .mission[data-view=desk] .board { border: none; }
+  .mission[data-view=desk] .mission-inspect, .mission[data-view=timeline] .mission-inspect { padding: 16px; }
+  .mission[data-view=board] .mission-scroll { display: flex; flex-direction: column; align-items: stretch; }
+  .mission[data-view=board] .mission-inspect { flex: none; }
+  .mission-main { padding: 10px; gap: 8px; }
+  .mission-tools input { max-width: none; height: 32px; }
+  .mission-tools .meta { font-size: .71rem; }
+  .mission-modes { flex: 1 1 100%; }
+  .mission-modes .button { flex: 1; padding-inline: 5px; }
+  .mission-tools { flex: 1; order: 0; gap: 6px; }
+  .mission[data-view=timeline] .board { padding: 8px; }
+  .mission[data-view=timeline] .mission-inspect { display: block; }
+  .mission[data-view=timeline] .mission-inspect .inbox, .mission[data-view=timeline] .mission-log { margin-top: 16px; }
+  .mission[data-view=timeline] .mission-pick, .run-axis { grid-template-columns: 1fr auto; gap: 2px; }
+  .run-track, .run-scale { grid-column: 1/-1; grid-row: 2; }
+  .run-axis > span { display: none; }
+  .mission-info .card-head { padding-right: 0; }
+  .mission-info .card-open { position: static; align-self: start; }
+}
+@media (max-width: 760px) { .mission { grid-column: 1; } }
 .card-progress { display: flex; flex-direction: column; gap: 4px; }
 .card-progress progress { display: block; appearance: none; width: 100%; height: 4px; border: 0; border-radius: 2px; overflow: hidden; background: var(--hairline); accent-color: var(--accent); }
 .card-progress progress::-webkit-progress-bar { background: var(--hairline); }
@@ -938,12 +1036,9 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .card-verification.attention, .verification.attention { color: var(--attention); }
 .card-verification.error, .verification.error { color: var(--error); }
 .card-verification.muted, .verification.muted { color: var(--muted); }
-/* Approvals inbox: the left rail of Mission control (mockup c). */
-.inbox { background: var(--surface); border-right: 1px solid var(--hairline); padding: 20px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
-.inbox > .label { margin: 0; color: var(--text); font-size: var(--type-small); font-weight: 600; }
-.inbox-count { color: var(--attention); font-family: var(--mono); font-size: var(--type-meta); font-weight: 400; }
-.inbox[hidden] + .mission-main { grid-column: 1 / -1; }
-.inbox:not([hidden]) + .mission-main .needs .column-empty { display: none; }
+.inbox { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.inbox > .label { margin: 0; color: var(--attention); font-weight: 600; font-size: var(--type-body); }
+.inbox-count { font-size: var(--type-meta); font-weight: 400; }
 .inbox-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .inbox-status .button { min-height: 32px; }
 .inbox-list { display: flex; flex-direction: column; gap: 12px; }
@@ -973,10 +1068,10 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .spawn-goal input { margin: 0; accent-color: var(--accent); }
 .spawn-error { color: var(--error); }
 @media (max-width: 760px) { #new-chat { grid-column: 1; padding-inline: 10px; } }
-.board { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 16px; align-items: start; grid-column: 1 / -1; }
+
 .column { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.board .column:only-child { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); align-items: start; gap: 12px; }
-.board .column:only-child > :not(.card) { grid-column: 1 / -1; }
+.mission[data-view=board] .board > .column:only-child { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); align-items: start; gap: 12px; }
+.mission[data-view=board] .board > .column:only-child > :not(.card) { grid-column: 1 / -1; }
 .column .label { margin: 0 0 4px; }
 .column > .label { font-size: var(--type-body); font-weight: 600; align-items: baseline; gap: 8px; justify-content: space-between; }
 .column.running > .label { color: var(--accent); }
@@ -1013,18 +1108,6 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .card-cancel:hover { color: var(--text-2); text-decoration: underline; }
 .card-cancel.strong { color: var(--attention); }
 .card-held { margin: 0; padding: 0 12px 8px; color: var(--attention); font-size: var(--type-meta); }
-@media (max-width: 760px) {
-  /* The rail stacks above the board; an empty inbox takes no room. */
-  .mission-main { overflow: visible; flex: none; }
-  .inbox { border-right: 0; border-bottom: 1px solid var(--hairline); overflow: visible; flex: none; }
-}
-@media (max-width: 760px) {
-  .mission { grid-column: 1; grid-row: 2; }
-  .mission-main, .inbox { padding: 16px; }
-}
-@media (max-width: 760px) {
-  .mission-scroll { display: block; overflow: auto; overscroll-behavior: contain; }
-}
 .review-head { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 20px; border-bottom: 1px solid var(--hairline); max-height: 38dvh; overflow-y: auto; }
 .review-send, .review-history { display: flex; flex-wrap: wrap; gap: 8px; }
 .review-side .review-history { display: none; }
@@ -1228,19 +1311,13 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
   input, textarea, select, .mode select, .spawn textarea { font-size: 1rem; }
   .mode select { padding-top: 8px; padding-bottom: 8px; }
   summary { align-content: center; }
-  .mission-main { padding: 14px 18px 28px; gap: 16px 10px; }
-  .mission-tools { display: contents; }
-  .mission-tools .meta { grid-column: 1 / -1; }
-  .mission-tools input { max-width: none; }
-
-  .board { display: flex; flex-direction: column; gap: 24px; }
   .column { width: 100%; gap: 0; }
   .column > .label { font-size: var(--type-body); color: var(--text-2); margin-bottom: 8px; }
   .card { border: 0; border-radius: 0; border-bottom: 1px solid var(--hairline); background: none; }
   .card-open { padding: 12px 0; border-radius: 0; }
   .card-land { gap: 8px; }
   .card-cancel { padding: 8px; text-align: center; }
-  .inbox { padding: 14px 18px; }
+  .mission-pick, .mission-modes .button { min-height: 44px; }
   .inbox-session { display: flex; align-items: center; }
   .inbox-source { align-items: center; }
   .prompt.inbox-card .actions .button { min-height: 44px; padding: 6px; }

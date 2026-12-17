@@ -83,6 +83,22 @@ export function createWorkspace({ state, dom, $ }) {
   let fresh = false;
   const mission = new MissionView(dom.mission, {
     newAgent,
+    tail: id => state.api.sessionTail(id, 8),
+    control: async (summary, action) => {
+      const id = summary.id;
+      try {
+        if (action === 'stop') {
+          const { run_id: run } = await state.api.sessionTail(id, 1);
+          if (!run || state.sessions.find(s => s.id === id)?.run_started_at_ms !== summary.run_started_at_ms) {
+            setConn('That run has ended.');
+            return;
+          }
+          if (!await confirmInPage('Stop this run?', sessionTitle(summary) + ' · Changes already made will stay.', 'Stop run')) return;
+          await state.api.interrupt(id, run);
+        } else await state.api.goal(id, action);
+      } catch (e) { setConn('Could not ' + action + ': ' + (e.code ?? e.message)); }
+      finally { refreshSessions().catch(() => {}); }
+    },
     spawn: (...args) => spawn(...args),
     open: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
     unqueue: (id) => queueAction(id, false),
@@ -108,6 +124,7 @@ export function createWorkspace({ state, dom, $ }) {
     retry: () => { refreshSessions().catch(() => {}); },
   }, state.responses);
 
+  mission.inbox = inbox;
   const confirmInPage = createConfirmation(dom, $);
   const chat = createConsole({
     state, dom, $, schedule, renderWorkspace: render, setConn, panels, mission, MAC,
@@ -173,6 +190,12 @@ export function createWorkspace({ state, dom, $ }) {
     const queued = s && state.queue.find(entry => entry.id === s.id);
     if (s) fresh = false;
     const home = !s && !!state.api && !state.settings && !state.library && !fresh;
+    const brandName = home ? projects?.name || workspace?.name || 'bonsai' : 'bonsai';
+    const brandLink = dom.shell.querySelector('.topbar .brand');
+    if (brandLink.querySelector('span').textContent !== brandName) {
+      brandLink.querySelector('span').textContent = brandName;
+      brandLink.setAttribute('aria-label', brandName + ' · Mission Control');
+    }
     dom.newChat.hidden = !fresh || state.settings || state.library;
     dom.savedPlans.setAttribute('aria-current', state.library ? 'page' : 'false');
     dom.shell.classList.toggle('fresh', fresh);
@@ -204,12 +227,17 @@ export function createWorkspace({ state, dom, $ }) {
     dom.mission.hidden = !home;
     const restorePrompt = home ? promptFocus(inbox.list, dom.mission) : promptFocus(dom.pending, dom.conversation);
     const restoreCard = home ? missionFocus(dom.mission, mission.filter) : null;
+    if (home) {
+      const entries = inboxEntries(state.sessions, state.inbox.waiting, state.inbox.seen);
+      mission.waits = new Map(entries.slice().reverse().map(e => [e.sessionId, e.seenAt]));
+      inbox.render(entries, state.inbox.status(state.sessions));
+    }
     if (home || fresh) {
       mission.setLimit(state.agentLimit);
       mission.render(state.sessions, state.queue);
     }
     if (home) {
-      inbox.render(inboxEntries(state.sessions, state.inbox.waiting, state.inbox.seen), state.inbox.status(state.sessions));
+      mission.filterPrompts();
       if (state.inboxStep && document.activeElement === inbox.root && inbox.cardNodes.length) {
         const step = state.inboxStep;
         state.inboxStep = null;
@@ -348,6 +376,7 @@ export function createWorkspace({ state, dom, $ }) {
       throw error;
     }
     state.inbox.answered(entry);
+    if (mission.current === entry.sessionId) mission.selected = state.inbox.waiting.keys().next().value;
     schedule();
     refreshSessions().catch(() => {});
   }
@@ -522,6 +551,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   /** Focus the group itself. Enter after navigation must never grant access. */
   function focusPrompt(card) {
+    if (!dom.mission.hidden) mission.revealPrompt(card);
     card.focus({ preventScroll: true });
     card.scrollIntoView({ block: 'nearest' });
   }
@@ -759,7 +789,7 @@ export function createWorkspace({ state, dom, $ }) {
         if (step && !otherView) {
           e.preventDefault();
           if (state.session || fresh) sidebar.step(state.session?.id, step);
-          else mission.cards.at(step > 0 ? 0 : -1)?.click();
+          else mission.step(step);
           return;
         }
         if (e.key === 'g') {

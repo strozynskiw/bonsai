@@ -189,10 +189,10 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
       const base = data.sessions[0], now = Date.now();
       const row = (id,title,extra={}) => ({...base,id,title,working:false,pending_interactions:0,pending_questions:0,pending_requests:[],goal_state:null,goal_objective:null,landed:null,worktree:null,completion_status:null,completion_verification:null,todos:null,updated_at_ms:now,...extra});
       await route.fulfill({ response, json: {...data, next_after:null, agents:{limit:2}, queue:[{id:9005,queue_id:'visual-queue',text:'Document the result',state:'queued',queued_at_ms:now,autonomy:'ask'}], sessions:[
-        row(9001,'Update API examples and check compatibility',{working:true}),
-        row(9002,'Review authentication boundary tests',{worktree:{id:'visual-review',state:'ready'},completion_status:'completed',completion_verification:{status:'passed',freshness:'fresh',total:2,passed:2}}),
+        row(9001,'Update API examples and check compatibility',{working:true,run_started_at_ms:now-600000}),
+        row(9002,'Review authentication boundary tests',{task_started_at_ms:now-1200000,task_ended_at_ms:now-240000,worktree:{id:'visual-review',state:'ready'},completion_status:'completed',completion_verification:{status:'passed',freshness:'fresh',total:2,passed:2}}),
         row(9003,'Investigate an interrupted task',{completion_status:'interrupted'}),
-        row(9004,'Review the pending permission',{working:true,pending_interactions:1,pending_requests:[{run_id:'visual-run',request_id:77}]}),
+        row(9004,'Review the pending permission',{working:true,run_started_at_ms:now-300000,pending_interactions:1,pending_requests:[{run_id:'visual-run',request_id:77}]}),
         row(9005,'Document the result'),
       ]}});
     });
@@ -200,6 +200,10 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
     await page.locator('.brand:visible').first().click();
     await page.locator('.inbox-card').waitFor();
     await matrix('busy');
+    await page.getByRole('button', {name:'Work board', exact:true}).click();
+    await matrix('board');
+    await page.getByRole('button', {name:'Run timeline', exact:true}).click();
+    await matrix('timeline');
     assert.deepEqual(report.errors, []);
     console.log(`PASS ${report.comparisons.length} CSS appearance comparisons; detector sensitivity verified. Images and report: ${output}`);
   } catch (error) {

@@ -6,7 +6,8 @@
 // agent started while every slot is busy waits in the durable server queue.
 // Closing this page does not cancel a start.
 
-import { leaveGuard } from './dom.js';
+import { axis, track } from './run-timeline.js';
+import { button, leaveGuard } from './dom.js';
 import { resizeMessageInput } from './chat.js';
 import { isOffered } from './models.js';
 import { el, formatCost, sessionMeta, sessionTitle, verificationSummary } from './view.js';
@@ -28,7 +29,7 @@ export function matchesSession(summary, brief, filter) {
 
 /**
  * @typedef {{ id: number, queue_id: string, text: string, goal: boolean, queued_at_ms: number, state: 'queued'|'starting'|'held', reason: string|null, autonomy: string }} QueuedAgent
- * @typedef {{ summary: any, column: 'running'|'needs'|'paused'|'done', queued: boolean, held: boolean, heldLevel?: string|null, reason?: string|null, brief: string }} Card
+ * @typedef {{ summary: any, column: 'running'|'needs'|'paused'|'done', queued: boolean, queuedAt?: number, held: boolean, heldLevel?: string|null, reason?: string|null, brief: string }} Card
  */
 
 /**
@@ -67,7 +68,7 @@ export function boardColumns(sessions, queue, briefs, { now = Date.now(), showOl
     if (column === 'done' && !summary.landed &&
         ['failed', 'blocked', 'interrupted', 'budget_exhausted'].includes(summary.completion_status)) column = 'paused';
     const queuedCard = !!entry && !summary.working;
-    columns[column].push({ summary, column, queued: queuedCard, held: queuedCard && isHeld(entry), heldLevel: summary.autonomy, reason: entry?.reason, brief });
+    columns[column].push({ summary, column, queued: queuedCard, queuedAt: entry?.queued_at_ms, held: queuedCard && isHeld(entry), heldLevel: summary.autonomy, reason: entry?.reason, brief });
   }
   // Live runs first, then queued in the order they will start.
   columns.running.sort((a, b) => Number(a.queued) - Number(b.queued) || (queued.get(a.summary.id)?.queued_at_ms ?? 0) - (queued.get(b.summary.id)?.queued_at_ms ?? 0));
@@ -254,6 +255,21 @@ export function missionSections(columns, phone = false) {
   return sections.filter(section => section.cards.length || section.name === (phone ? 'recent' : 'done')).map(section => ({ ...section, empty: COLUMN_EMPTY[section.name] ?? 'No recent agents.' }));
 }
 
+/** Use the same order for navigation and reading, with queued starts in FIFO order.
+ * Work board already has a separate lane for interactive requests. */
+export function controlSections(columns, phone, board) {
+  const running = columns.running.filter(c => !c.queued);
+  const queued = columns.running.filter(c => c.queued);
+  const sections = missionSections({...columns, running}, phone);
+  const live = sections.find(s => s.name === 'running');
+  return [
+    ...(!board ? [{name:'needs',title:'Needs you',cards:columns.needs}] : []),
+    ...(live ? [live] : []),
+    ...(queued.length ? [{name:'queued',title:'Queued',cards:queued}] : []),
+    ...sections.filter(s => s !== live),
+  ];
+}
+
 export class MissionView {
   /**
    * @param {HTMLElement} root
@@ -265,6 +281,9 @@ export class MissionView {
     this.showOlder = false;
     this.limit = 1;
     this.key = '';
+    this.mode = 'desk';
+    this.span = 30 * 60000;
+    this.waits = new Map();
     this.phone = window.matchMedia('(max-width: 600px)');
     this.#build();
     this.phone.addEventListener('change', () => {
@@ -398,16 +417,44 @@ export class MissionView {
     this.filter.addEventListener('input', () => this.refilter());
     this.clear = el('button', 'button', 'Clear filter');
     this.clear.addEventListener('click', this.clearFilter);
-    this.tools.append(this.filter, this.capacity);
+    const modes = el('div', 'mission-modes');
+    modes.setAttribute('role', 'group');
+    modes.setAttribute('aria-label', 'Mission Control view');
+    this.tabs = new Map();
+    for (const [mode, title] of [['desk','Decision desk'], ['board','Work board'], ['timeline','Run timeline']]) {
+      const tab = button(title, () => {
+        this.mode = mode;
+        this.refilter();
+        this.scroll.scrollTop = 0;
+      });
+      this.tabs.set(mode, tab);
+      modes.append(tab);
+    }
+    this.range = el('select');
+    this.range.setAttribute('aria-label', 'Timeline window');
+    for (const [minutes, label] of [[30,'30 min'], [120,'2 hours'], [1440,'24 hours']]) {
+      const option = el('option', '', label);
+      option.value = String(minutes);
+      this.range.append(option);
+    }
+    this.range.onchange = () => {
+      this.span = Number(this.range.value) * 60000;
+      this.refilter();
+    };
+    this.tools.append(this.filter, this.range, this.capacity);
     const create = el('button', 'button primary', '+ New chat');
     create.addEventListener('click', this.hooks.newAgent);
     this.inboxRoot = el('aside', 'inbox');
     this.inboxRoot.setAttribute('aria-label', 'Needs you');
     const content = el('div', 'mission-main');
-    content.append(this.tools, create, this.board);
-    const scroll = el('div', 'mission-scroll');
-    scroll.append(this.inboxRoot, content);
-    this.root.replaceChildren(scroll);
+    content.append(modes, this.tools, create);
+    this.scroll = el('div', 'mission-scroll');
+    this.inspect = el('div', 'mission-inspect');
+    this.info = el('div', 'mission-info');
+    this.log = el('div', 'mission-log');
+    this.inspect.append(this.info, this.inboxRoot, this.log);
+    this.scroll.append(this.board, this.inspect);
+    this.root.replaceChildren(content, this.scroll);
     this.text = text;
     this.start = start;
     this.model = model;
@@ -426,7 +473,7 @@ export class MissionView {
       else this.filter.blur();
     } else if (input && e.key === 'Enter' && this.filter.value.trim()) {
       e.preventDefault();
-      if (!e.repeat) this.cards[0]?.click();
+      if (!e.repeat && this.firstId != null) this.hooks.open(this.firstId);
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const down = e.key === 'ArrowDown';
@@ -505,18 +552,39 @@ export class MissionView {
 
     const briefs = loadBriefs();
     const query = this.filter.value.trim();
-    const key = JSON.stringify([sessions, queue, query, briefs, this.showOlder, this.limit, this.phone.matches, Math.floor(now / 60000)]);
+    const key = JSON.stringify([this.root.hidden, this.mode, this.selected, this.span, ...this.waits, sessions, queue, query, briefs, this.showOlder, this.limit, this.phone.matches, Math.floor(now / 60000)]);
     if (key === this.key) return;
     this.key = key;
     // Keep result activation in sync even when typing and pressing Enter
     // within the same animation frame.
     this.refilter = () => this.render(sessions, queue);
+    const board = this.mode === 'board';
+    const timeline = this.mode === 'timeline';
+    this.root.dataset.view = this.mode;
+    this.range.hidden = !timeline;
+    for (const [mode, tab] of this.tabs) tab.setAttribute('aria-pressed', String(mode === this.mode));
     this.cards = [];
+    this.firstId = null;
     const focused = document.activeElement?.closest?.('[data-session-id]');
     const focusId = focused?.dataset.sessionId;
     const focusAction = document.activeElement?.dataset.cardAction;
     const { columns, olderDone } = boardColumns(sessions, queue, briefs, { now, showOlder: this.showOlder, query });
-    const noMatches = query && !Object.values(columns).some(cards => cards.length);
+    const sections = controlSections(columns, this.phone.matches, board);
+    const list = sections.flatMap(section => section.cards);
+    const chosen = list.find(c => c.summary.id === this.selected) ?? list[0];
+    if (this.current !== chosen?.summary.id) this.inspect.scrollTop = 0;
+    this.current = chosen?.summary.id;
+    this.firstId = list[0]?.summary.id;
+    this.info.hidden = this.log.hidden = board || !chosen;
+    this.info.replaceChildren();
+    this.filterPrompts();
+    this.root.classList.toggle('no-selection', !chosen && !board);
+    if (!chosen || board) this.logKey = '';
+    if (!board && chosen) {
+      this.info.append(this.#card(chosen, now, true));
+      this.#activity(chosen);
+    }
+    const noMatches = query && !list.length && !columns.needs.length;
     this.board.classList.toggle('is-empty', this.tools.hidden || !!noMatches);
     if (this.tools.hidden) {
       const welcome = el('section', 'mission-empty');
@@ -533,7 +601,7 @@ export class MissionView {
     }
     const focusedOlder = this.more && document.activeElement === this.more;
     this.more = null;
-    const sections = missionSections(columns, this.phone.matches);
+    const active = [], finished = [];
     const nodes = sections.filter(section => section.cards.length || ((section.name === 'done' || section.name === 'recent') && olderDone > 0)).map(({ name, title, empty, cards }) => {
       const column = el('section', `column ${name === 'review' ? 'review-next' : name}`);
       column.setAttribute('aria-label', title);
@@ -541,7 +609,7 @@ export class MissionView {
       heading.append(el('span', 'column-count', String(cards.length)));
       column.append(heading);
       if (!cards.length) column.append(el('p', 'meta column-empty', empty));
-      for (const card of cards) column.append(this.#card(card, now));
+      for (const card of cards) column.append(board ? this.#card(card, now) : this.#row(card, now));
       if ((name === 'done' || name === 'recent') && olderDone > 0) {
         const more = el('button', 'show-older', this.showOlder ? 'Hide older' : `Show ${olderDone} older`);
         more.setAttribute('aria-expanded', String(this.showOlder));
@@ -552,31 +620,144 @@ export class MissionView {
         this.more = more;
         column.append(more);
       }
+      if (board) (['running','queued','paused'].includes(name) ? active : finished).push(column);
       return column;
     });
-    this.board.replaceChildren(...(nodes.length ? nodes : [el('p', 'meta', columns.needs.length ? 'Matching requests are in Needs you.' : 'No other agents to show.')]));
+    if (timeline && chosen) {
+      nodes.unshift(axis(now, this.span));
+      nodes.push(el('div', 'run-key meta', 'Latest task · Stripes show observed waiting time · Dashes show queued time'));
+    }
+    if (active.length && finished.length) {
+      this.board.replaceChildren(...[active, finished].map(group => {
+        const lane = el('div', 'mission-lane');
+        lane.append(...group);
+        return lane;
+      }));
+    } else this.board.replaceChildren(...nodes);
     if (focusedOlder) (this.more ?? this.filter).focus({preventScroll:true});
     if (focusId && focusAction) {
       const card = [...this.board.querySelectorAll('[data-session-id]')].find(node => node.dataset.sessionId === focusId);
-      const action = [...(card?.querySelectorAll('[data-card-action]') ?? [])].find(node => node.dataset.cardAction === focusAction && !node.disabled);
-      (action ?? card?.querySelector('.card-open'))?.focus({preventScroll:true});
+      const action = [...this.root.querySelectorAll('[data-card-action]')].find(node =>
+        node.closest('[data-session-id]')?.dataset.sessionId === focusId && node.dataset.cardAction === focusAction && !node.disabled);
+      (action ?? card?.querySelector('button') ?? this.filter).focus({preventScroll:true});
     }
   }
 
+  /** Keep response editors mounted across view switches and refreshes. */
+  filterPrompts() {
+    this.inbox?.showOnly(this.mode === 'board' ? null : this.current);
+  }
+
+  revealPrompt(node) {
+    if (this.mode !== 'board' && node.dataset.sessionId) {
+      this.filter.value = '';
+      this.selected = Number(node.dataset.sessionId);
+      this.refilter();
+    }
+  }
+
+  step(delta) {
+    const index = this.cards.findIndex(button => button.getAttribute('aria-pressed') === 'true');
+    const next = index < 0 ? this.cards.at(delta > 0 ? 0 : -1) : this.cards[index + delta];
+    next?.click();
+    this.board.querySelector('[aria-pressed=true]')?.focus();
+  }
+
+  choose(id) {
+    this.selected = id;
+    this.refilter();
+    if (this.mode === 'timeline' || this.root.clientWidth <= 640) this.inspect.scrollIntoView({block:'start'});
+  }
+
+  #row(card, now) {
+    const {summary:s} = card;
+    const timeline = this.mode === 'timeline';
+    const node = el('div', 'mission-row');
+    node.dataset.sessionId = String(s.id);
+    const pick = button('', () => this.choose(s.id), 'mission-pick');
+    pick.setAttribute('aria-pressed', String(this.current === s.id));
+    pick.dataset.cardAction = 'select';
+    pick.addEventListener('keydown', e => this.navigate(e));
+    const title = sessionTitle(s);
+    pick.title = title;
+    const meta = sessionMeta(s, null, now).text;
+    const status = card.held ? 'Held' : card.queued ? 'Queued' : card.column === 'needs' ? meta
+      : s.working ? 'Running' : landable(s) ? 'Review' : card.column === 'paused' ? cardActivity(card) : 'Done';
+    const name = el('span', 'mission-name', title);
+    pick.append(name);
+    if (timeline) {
+      const bar = track(card, now, this.span, this.waits.get(s.id));
+      if (bar.title) pick.title += ' · ' + bar.title;
+      pick.append(bar, el('span', 'mission-state', status));
+    } else {
+      const sub = card.column === 'needs' ? status : card.queued ? (card.held ? 'Held' : 'Waiting for a slot')
+        : cardVerification(s)?.label || cardActivity(card) || modelLabel(s.model);
+      if (sub) name.append(el('span', 'mission-sub', sub));
+      if (!['needs','paused'].includes(card.column)) pick.append(el('span', 'meta', meta));
+    }
+    node.append(pick);
+    this.cards.push(pick);
+    return node;
+  }
+
+  #activity(card) {
+    if (!this.hooks.tail || this.root.hidden) return;
+    const {summary:s} = card;
+    const key = JSON.stringify([s.id, s.updated_at_ms, s.activity, s.pending_requests, s.working, card.queued]);
+    if (key === this.logKey) return;
+    this.logKey = key;
+    this.log.replaceChildren();
+    clearTimeout(this.timer);
+    if (card.queued) return;
+    // Coalesce keyboard travel. Never append late results to another agent.
+    this.timer = setTimeout(async () => {
+      if (this.root.hidden || this.mode === 'board') { this.logKey = ''; return; }
+      try {
+        const snap = await this.hooks.tail(s.id);
+        if (key !== this.logKey) return;
+        const lines = [];
+        for (const {type,data} of snap.transcript ?? []) {
+          if (type === 'tool_activity' || type === 'execution_group') {
+            for (const tool of type === 'tool_activity' ? [data] : data.tools ?? []) {
+              lines.push([tool.name, tool.status]);
+            }
+          } else if (type === 'assistant_message' && data.text) lines.push([data.text, 'Bonsai']);
+          else if (type === 'completion_report') lines.push(['Run ' + data.status, '']);
+          else if (type === 'user_message') lines.push(['Task received', '']);
+        }
+        if (!lines.length) return;
+        this.log.append(el('h2', '', 'Recent activity'));
+        for (const [text, status] of lines.slice(-4)) {
+          const row = el('div');
+          row.append(el('span', '', text), el('span', 'meta', status));
+          this.log.append(row);
+        }
+      } catch {
+        if (key === this.logKey) this.logKey = '';
+      }
+    }, 140);
+  }
+
   /** @param {Card} card */
-  #card(card, now) {
+  #card(card, now, detail = false) {
     const { summary } = card;
     const node = el('article', `card${card.column === 'needs' ? ' attention' : ''}`);
     node.dataset.sessionId = String(summary.id);
     const open = el('button', 'card-open');
-    this.cards.push(open);
-    open.addEventListener('keydown', e => this.navigate(e));
+    if (!detail) {
+      this.cards.push(open);
+      open.addEventListener('keydown', e => this.navigate(e));
+    }
     open.dataset.cardAction = 'open';
     const meta = card.held ? { dot: '', tone: 'attention', text: 'Held' } : card.queued ? { dot: '', tone: '', text: 'Queued' } : sessionMeta(summary, null, now);
     const head = el('div', 'card-head');
     head.append(el('span', `dot${meta.dot ? ` ${meta.dot}` : ''}`), el('span', 'card-title', sessionTitle(summary)), el('span', `meta-field${meta.tone ? ` ${meta.tone}` : ''}`, meta.text));
-    open.append(head);
-    if (card.brief && card.brief !== summary.title) open.append(el('p', 'card-brief', card.brief));
+    if (detail) {
+      open.textContent = 'Open chat';
+      node.append(head);
+    } else open.append(head);
+    const body = detail ? node : open;
+    if (card.brief && card.brief !== summary.title) body.append(el('p', 'card-brief', card.brief));
     const progress = todoProgress(summary.todos);
     if (progress) {
       const wrapper = el('div', 'card-progress');
@@ -585,24 +766,32 @@ export class MissionView {
       bar.value = progress.completed;
       bar.setAttribute('aria-label', progress.label);
       wrapper.append(bar, el('span', 'meta', progress.label));
-      open.append(wrapper);
+      body.append(wrapper);
     }
-    if (summary.worktree) open.append(el('p', 'card-worktree', landable(summary) ? 'Unmerged worktree · inspect changes' : 'In its own worktree'));
-    else if (landedLabel(summary.landed)) open.append(el('p', `card-landed ${summary.landed.outcome}`, landedLabel(summary.landed)));
+    if (summary.worktree) body.append(el('p', 'card-worktree', landable(summary) ? 'Unmerged worktree · inspect changes' : 'In its own worktree'));
+    else if (landedLabel(summary.landed)) body.append(el('p', `card-landed ${summary.landed.outcome}`, landedLabel(summary.landed)));
     const activity = cardActivity(card);
-    if (activity) open.append(el('p', `card-activity mono${card.column === 'needs' ? ' attention' : ''}`, activity));
+    if (activity) body.append(el('p', `card-activity mono${card.column === 'needs' ? ' attention' : ''}`, activity));
     const evidence = !card.queued && cardVerification(summary);
     if (evidence) {
       const badge = el('p', `card-verification ${evidence.tone}`, evidence.label);
       badge.title = `Last run · ${evidence.detail}`;
-      open.append(badge);
+      body.append(badge);
     }
     const foot = el('div', 'card-foot meta');
     foot.append(el('span', 'card-model mono', modelLabel(summary.model)));
     if (summary.cost_micros != null) foot.append(el('span', 'mono', formatCost(summary.cost_micros)));
-    open.append(foot);
+    body.append(foot);
     open.addEventListener('click', () => this.hooks.open(summary.id));
     node.append(open);
+    if (summary.loaded && !card.queued && card.column !== 'needs') {
+      const action = summary.goal_state === 'active' ? 'pause' : summary.goal_state === 'paused' ? 'resume' : summary.working ? 'stop' : null;
+      if (action) {
+        const control = button(({pause:'Pause goal', resume:'Resume goal', stop:'Stop run'})[action], () => this.hooks.control(summary, action), 'card-cancel');
+        control.dataset.cardAction = action;
+        node.append(control);
+      }
+    }
     if (card.held) {
       node.classList.add('attention');
       node.append(el('p', 'card-held', holdReason(card.reason)));

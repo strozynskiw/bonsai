@@ -199,12 +199,22 @@ async function check() {
       assert.equal(await page.inputValue('#message'), 'Still drafting');
       await page.waitForFunction(() => document.querySelectorAll('#replies button').length === 2);
       await click('#all-sessions');
+      await page.waitForFunction(() => document.querySelectorAll('.mission-pick').length >= 2);
+      await click('.mission-modes button:nth-child(2)');
       await page.waitForFunction(() => document.querySelectorAll('.card-open').length >= 2);
+      await click('.mission-modes button:nth-child(3)');
+      await visible('.run-track');
+      await click('.mission-modes button:first-child');
+      await visible('.mission-info .card-open');
       await page.waitForRequest(r => r.url().endsWith('/messages') && r.postDataJSON().text === 'last', {timeout:30000});
       assert.deepEqual(sent, ['slow', 'next', 'last']);
+      await click('#sessions-open');
       await page.locator('#sessions .session').filter({hasText:'Second task'}).first().click();
       await visible('#message');
       assert.equal(await page.inputValue('#message'), 'Still drafting');
+      // The final POST can precede both SSE attachment and the response. A hidden
+      // Stop button alone also matches that gap, before the queued run starts.
+      await page.locator('.assistant').filter({hasText:'Mock reply: last'}).last().waitFor();
       await page.waitForFunction(() => !document.querySelector('#replies').childElementCount && document.querySelector('#stop').hidden);
       await reply('slow again');
       await visible('#stop');

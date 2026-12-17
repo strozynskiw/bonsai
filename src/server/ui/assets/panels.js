@@ -7,7 +7,7 @@ export function panelState(previous, view, narrow) {
   const chat = view.surface === 'console' && view.sessionId != null;
   const canFocus = chat && !narrow.sessions;
   const focused = canFocus && !!view.focused;
-  const sessions = focused || (narrow.sessions && view.surface !== 'connect');
+  const sessions = view.surface === 'home' || focused || (narrow.sessions && view.surface !== 'connect');
   const context = chat;
   const available = { sessions, context };
   return { key, canFocus, focused, ...available,

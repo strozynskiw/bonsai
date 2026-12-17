@@ -49,7 +49,7 @@ async function measure() {
         await visible('#message', 'back');
         click('#all-sessions');
         await visible('.card-open', 'board');
-        click('#new-session');
+        click('.mission-main > button');
         await visible('#spawn-text:focus', 'composer');
         return sample;
       }));

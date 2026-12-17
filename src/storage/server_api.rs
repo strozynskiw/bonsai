@@ -22,6 +22,9 @@ pub(crate) struct ApiSessionSummary {
     /// A live owner is running a turn.
     pub working: bool,
     pub run_started_at_ms: Option<i64>,
+    /// Bounds of the latest task attempt, independent of the live turn.
+    pub task_started_at_ms: Option<i64>,
+    pub task_ended_at_ms: Option<i64>,
     /// Current goal state (`active`, `paused`, …), if a goal exists.
     pub goal_state: Option<String>,
     /// Bounded objective for the board; full text remains in the session view.
@@ -307,6 +310,7 @@ impl Storage {
                     sessions.provider_id, sessions.model, sessions.server_approval_level,
                     sessions.status = ? AND COALESCE(sessions.last_heartbeat_ms, 0) >= ? AS live,
                     sessions.busy, sessions.active_run_started_at_ms,
+                    task.started_at_ms AS task_start, task.ended_at_ms AS task_end,
                     CASE WHEN json_valid(goal.record_json) THEN json_extract(goal.record_json, '$.state') END AS goal_state,
                     CASE WHEN json_valid(goal.record_json) THEN substr(json_extract(goal.record_json, '$.objective'), 1, 512) END AS goal_objective,
                     COALESCE(todo_counts.total, 0) AS todos_total,
@@ -323,6 +327,10 @@ impl Storage {
              LEFT JOIN session_forks forks ON forks.session_id = sessions.id
              LEFT JOIN session_goals goal ON goal.session_id = sessions.id AND goal.is_current = 1
              LEFT JOIN todo_counts ON todo_counts.session_id = sessions.id
+             LEFT JOIN task_runs task ON task.id = (
+                SELECT id FROM task_runs WHERE session_id = sessions.id
+                ORDER BY started_at_ms DESC, id DESC LIMIT 1
+             )
              LEFT JOIN transcript_blocks report ON report.session_id = sessions.id AND report.seq = (
                 SELECT seq FROM transcript_blocks WHERE session_id = sessions.id AND kind = 'completion_report' ORDER BY seq DESC LIMIT 1
              )
@@ -345,6 +353,8 @@ impl Storage {
             live,
             working: live && row.try_get::<i64, _>("busy")? != 0,
             run_started_at_ms: row.try_get("active_run_started_at_ms")?,
+            task_started_at_ms: row.try_get("task_start")?,
+            task_ended_at_ms: row.try_get("task_end")?,
             goal_state: row.try_get("goal_state")?,
             goal_objective: row.try_get("goal_objective")?,
             todos: TodoProgress {
@@ -403,6 +413,20 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn board_uses_only_the_latest_task_interval() {
+        let fixture = super::super::test_utils::TestStorage::new().await;
+        let storage = &fixture.storage;
+        let id = fixture.start_session().await.as_i64();
+        for end in [10_i64, 15] {
+            sqlx::query("INSERT INTO task_runs(session_id, goal_id, goal, started_at_ms, ended_at_ms, outcome) VALUES (?, 'test', 'task', 5, ?, 'succeeded')")
+                .bind(id).bind(end).execute(&storage.pool).await.unwrap();
+        }
+        let rows = storage.api_session_summaries(&[id]).await.unwrap();
+        assert_eq!(rows[&id].task_started_at_ms, Some(5));
+        assert_eq!(rows[&id].task_ended_at_ms, Some(15));
+    }
 
     #[tokio::test]
     async fn board_metadata_is_bounded_counts_todos_and_uses_only_latest_evidence() {

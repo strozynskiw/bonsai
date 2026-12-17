@@ -103,6 +103,8 @@ pub(super) async fn list_sessions(context: ApiRequest, req: Request) -> Result<R
                 "live": s.live || loaded.contains_key(session),
                 "working": loaded.get(session).map_or(s.working, |agent| agent.working),
                 "run_started_at_ms": s.run_started_at_ms,
+                "task_started_at_ms": s.task_started_at_ms,
+                "task_ended_at_ms": s.task_ended_at_ms,
                 "goal_state": s.goal_state,
                 "goal_objective": s.goal_objective,
                 "todos": loaded.get(session).and_then(|agent| agent.todos).unwrap_or(s.todos),
