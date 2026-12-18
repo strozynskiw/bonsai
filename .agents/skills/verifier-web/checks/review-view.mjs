@@ -25,6 +25,10 @@ class Element extends EventTarget {
     siblings.splice(siblings.indexOf(this), 1);
     this.parentElement = null;
   }
+  replaceWith(node) {
+    this.parentElement.insertBefore(node, this);
+    this.remove();
+  }
   replaceChildren(...nodes) {
     for (const child of [...this.children]) child.remove();
     this.children = [];
@@ -53,6 +57,8 @@ class Element extends EventTarget {
   getClientRects() { return [{}]; }
   focus() { document.activeElement = this; this.dispatchEvent(new Event('focus')); }
   scrollIntoView() {}
+  showModal() { this.open = true; }
+  close() { this.open = false; this.dispatchEvent(new Event('close')); }
   click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }
 }
 globalThis.HTMLTextAreaElement = class extends Element {
@@ -110,7 +116,10 @@ const line = code => {
 };
 open(1);
 line('one').input('Why?');
-click('Ask');
+find('Fix').dispatchEvent(Object.assign(new Event('keydown'), { key: 'ArrowLeft' }));
+assert.equal(document.activeElement, find('Ask'));
+assert.equal(find('Ask').tabIndex, 0);
+assert.equal(find('Fix').tabIndex, -1);
 click('Files');
 assert.equal(root.dataset.pane, 'files');
 assert.equal(find('Files')['aria-pressed'], 'true');
@@ -134,10 +143,23 @@ assert.equal(view.openComments().length, 0);
 document.activeElement.press('Enter', { ctrlKey: true });
 assert.equal(view.openComments().length, 1);
 assert.doesNotMatch(composeMessage(loadComments(1), { id, title: 'test' }), /private/);
+click('Review & send (1)');
+const questionDialog = root.querySelector('.review-batch');
+assert.ok(questionDialog.open);
+assert.equal(questionDialog.all().filter(n => n.className === 'batch-item').length, 1);
+assert.ok(!questionDialog.all().some(n => n.textContent === 'private'));
+wide.matches = false;
+wide.dispatchEvent(new Event('change'));
+assert.equal(root.querySelector('.review-batch'), questionDialog);
+wide.matches = true;
+wide.dispatchEvent(new Event('change'));
+questionDialog.close();
 click('Edit');
 assert.equal(view.openComments().length, 0, 'exclude originals while editing');
 document.activeElement.input('discard');
 document.activeElement.press('Escape');
+assert.ok(commentRow('discard'), 'Escape leaves unfinished text available');
+click('Cancel');
 assert.equal(view.openComments()[0].text, 'Why?');
 click('Edit');
 document.activeElement.input('Revised');
@@ -195,7 +217,13 @@ document.activeElement.press('Enter', { ctrlKey: true });
 assert.deepEqual(view.openComments().map(c => [c.code, c.text]), [['current', 'Worktree draft']]);
 assert.equal(line('moved').value, 'Review the new version');
 document.activeElement.press('Escape');
+assert.equal(view.current.drafts.size, 1);
+click('Cancel');
 assert.equal(view.current.drafts.size, 0);
+click('Delete');
+assert.equal(view.openComments().length, 0);
+click('Undo delete');
+assert.equal(view.openComments()[0].text, 'Worktree draft');
 click('Delete');
 // Sending from stored history resumes that agent, and only that agent.
 const { createSessionViews } = await import(`${dir}/session-views.js`);
@@ -508,7 +536,19 @@ line('one').input('Why this value?');
 click('Ask');
 click('Add to review');
 for (let i = 0; i < 2; i++) {
-  click('Ask separately');
+  click('Review & send (2)');
+  const dialog = root.querySelector('.review-batch');
+  const inputs = dialog.all().filter(n => n.tagName === 'input');
+  assert.equal(inputs.length, 3);
+  assert.ok(find('Send review (2)'));
+  click('Clear');
+  assert.equal(find('Ask read-only (0)').disabled, true);
+  click('Fixes only');
+  assert.ok(find('Send review (1)'));
+  click('Questions only');
+  assert.equal(inputs[0].checked, false);
+  assert.ok(find('Read-only. No files will change.'));
+  click('Ask read-only (1)');
   resume(true);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(asked[i], {id:10, questions:[{location:'a:1',code:'one',text:'Why this value?',source:selection(10,'Why this value?')}]});
@@ -521,8 +561,18 @@ Object.assign(state.session, {state:'running',runId:'ask-10'});
 views.openReview('a');
 assert.ok(find('answering…'));
 assert.equal(find('Send now').disabled, true);
-assert.equal(find('Send 1 open comment').disabled, true);
-assert.ok(find('Saved as drafts. Send when the agent is idle.'));
+click('Review & send (1)');
+assert.equal(find('Send review (1)').disabled, true);
+assert.ok(find('Send when the agent is idle.'));
+const batch = root.querySelector('.review-batch');
+const [fixCheck, newAgent] = batch.all().filter(n => n.tagName === 'input');
+newAgent.checked = true;
+batch.dispatchEvent(new Event('change'));
+assert.equal(find('Start agent (1)').disabled, false);
+fixCheck.checked = false;
+batch.dispatchEvent(new Event('change'));
+assert.equal(find('Start agent (0)').disabled, true);
+batch.close();
 state.session.state = 'idle';
 views.openReview('a');
 line('one').input('Explain this');
@@ -530,7 +580,8 @@ click('Ask');
 click('Add to review');
 let mixed;
 state.api.fixReview = async (id, comments) => { mixed = comments; };
-click('Send 2 open comments');
+click('Review & send (2)');
+click('Send review (2)');
 resume(true);
 await new Promise(resolve => setImmediate(resolve));
 assert.deepEqual(mixed, [
@@ -599,6 +650,15 @@ function through(last, options) {
   end.dispatchEvent(new Event('change'));
 }
 line('after').input('Review both');
+const extend = index => rows()[index].dispatchEvent(Object.assign(new Event('click'), {shiftKey:true}));
+extend(4);
+assert.equal(document.activeElement.value, 'Review both');
+assert.equal(view.entries()[0].code, 'after\nextra\nlast');
+extend(6);
+assert.equal(view.entries().length, 1, 'cannot extend a draft into the next hunk');
+extend(5);
+assert.equal(view.entries()[0].end, 5, 'cannot cross to the removed side');
+assert.equal(view.entries().length, 1);
 through(4, [3, 4, 5]);
 assert.deepEqual(rows().map((n, i) => n.dataset.marked ? i : -1).filter(i => i >= 0), [2, 3]);
 const editor = root.all().find(n => n instanceof HTMLTextAreaElement);
@@ -690,7 +750,7 @@ items.splice(0, items.length, { kind: 'tool', key: 'folders', diff: {
   ...file('src/calc.py', 'sum'), additional_files: [file('tests/calc.py', 'test')],
 } });
 open(14);
-const byLabel = label => root.all().find(n => n['aria-label'] === label);
+const byLabel = label => root.all().find(n => (n['aria-label'] ?? n['aria-description']) === label);
 const search = () => byLabel('Filter changed files by path');
 const typeFilter = value => {
   search().value = value;
@@ -722,7 +782,11 @@ assert.equal(view.path, 'tests/calc.py');
 assert.equal(root.dataset.pane, 'diff');
 assert.equal(document.activeElement, view.diffBody);
 assert.equal(view.diffBody.scrollTop, 0);
-assert.equal(search().value, '');
+assert.equal(search().value, 'TESTS/calc');
+assert.equal(view.stepFile(1), false);
+assert.equal(byLabel('Next file').disabled, true);
+pressFilter('Escape');
+assert.equal(byLabel('Next file').disabled, false);
 assert.equal(find('Viewed')['aria-pressed'], 'false');
 click('Viewed');
 byLabel('Next file').click();
@@ -862,7 +926,7 @@ render();
 assert.ok(find('+ old') && !find('+ new'));
 view.showComment(view.entries().find(entry => entry.end === 2));
 assert.equal(document.activeElement.value, 'Keep the old range');
-document.activeElement.press('Escape');
+document.activeElement.parentElement.all().find(n => n.textContent === 'Cancel').click();
 assert.equal(line('first').value, 'Current code');
 items[0] = {kind:'tool', key:'same', diff:file('b', 'first')};
 view.selectFile('b');
@@ -1234,6 +1298,13 @@ console.log('Sent review links survive fresh origins, paging and live delivery')
   paint();
   const search = () => host.all().find(n => n.dataset.reviewFocus === 'filter');
   const next = () => host.all().find(n => n.textContent === 'Next unviewed →');
+  search().value = 'o';
+  search().dispatchEvent(new Event('input'));
+  assert.equal(filtered.stepFile(-1), true);
+  assert.equal(filtered.path, 'b/two.rs');
+  assert.equal(filtered.stepFile(1), true);
+  assert.equal(filtered.path, 'a/one.rs');
+  assert.equal(search().value, 'o');
   search().value = 'b/';
   search().dispatchEvent(new Event('input'));
   next().click();

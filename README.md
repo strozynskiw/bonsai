@@ -542,6 +542,7 @@ Press **Enter** to comment or **Tab** to move on to the next control.
 Use **Filter files** to search the full path. **Enter** opens the first
 matching text diff and **Esc** clears the filter. Move between file previews
 with **J** (next), **K** (previous) or the arrows beside the file number.
+These shortcuts and **Next unviewed** stay within the filtered results.
 Opening **Review changes** from the run context reopens the last file
 you read in that session. Each file keeps its scroll position until its diff
 changes or you reload the window. Links to specific files and comments
@@ -554,12 +555,14 @@ If you load an earlier page, unchanged diffs regain their check marks
 and scroll positions. Viewing a diff leaves comments, permissions and
 files unchanged. Reloading the window resets the marks.
 
-Select the first line to comment. To include more lines, change the last
-line in the **through** menu. The range stays on the same side of the diff
-and within the current block. Choose **Ask** for a question, **Fix** to
+Select a line to comment. Shift-click a later line to extend the
+selection, or choose the last line in the **through** menu. The range stays
+on the same side of the diff and within the current block.
+Choose **Ask** for a question, **Fix** to
 request a change, or **Note** for a private reminder. **⌘Enter** on macOS
 or **Ctrl+Enter** on Linux saves the comment locally. **Esc** in the
-editor cancels the edit. Switch files or sessions freely and use
+editor returns to the diff and keeps unfinished text. **Cancel** discards
+the edit. Switch files or sessions freely and use
 **Continue editing** in Comments to return to unfinished text. Save it
 before reloading or closing the window. Bonsai asks the browser to warn
 you if any session still has unsaved edits. Some browsers and desktop
@@ -573,21 +576,26 @@ any decisions or send receipts. It never sends a request to the agent.
 Use **Ask read-only** to ask about the selected lines. The current agent
 can inspect code for this reply, with editing, shell and delegation tools
 turned off. The next ordinary chat message uses the session’s usual tools.
-If you have questions and fixes ready, **Ask separately** sends just the
-questions and keeps the fixes as drafts.
 
-Use **Send now** for one fix or **Send … open comments** to send fixes and
-questions together. In the current chat, the agent can edit only files
+Choose **Add to review** to collect comments across files. Open
+**Review & send** to check the file, line range and text of each draft.
+Uncheck any you want to keep for later, or choose **Questions only** or
+**Fixes only** in a mixed review. A selection of questions alone uses
+read-only mode. Private notes and unfinished edits stay out of the list.
+
+Use **Send now** for one fix or **Send review** for a selection with fixes.
+In the current chat, the agent can edit only files
 marked **Fix** for that reply and its retries. The limit covers whole files,
 including lines outside the selection. Normal approvals still apply.
 Shell commands and delegation are disabled for the reply. To run tests,
 ask in a regular chat message afterward.
 
-**New coding agent** hands the review to a separate agent with normal
+**Send to a new coding agent** hands the selection to an agent with normal
 permissions, without the file limits or read-only mode described above.
-You can edit or delete a saved comment until you send it. Private notes,
-drafts, and your acceptance or resolution decisions stay local to the
-current site, including its port.
+You can edit or delete a saved comment until you send it. **Undo delete**
+restores the last deleted comment in that session until you reload.
+Private notes, drafts, and your acceptance or resolution decisions stay
+local to the current site, including its port.
 
 New **Ask** and **Fix** requests sent to the current agent travel with
 the saved chat. Reopen the session in another browser or after a restart
@@ -666,8 +674,8 @@ from that run. Comments sent together share one reply. Use **View in chat**
 to see the full exchange. These links rely on a unique request in the
 loaded chat. Older messages may need to load first.
 
-**Reply** is also available in Review. Resolved comments move to the
-end of the comments list.
+**Reply** is also available in Review. Expand **Resolved** at the end of
+the comments list to revisit a closed thread.
 
 ### Forking and rewinding sessions
 

@@ -11,6 +11,7 @@ export function createSessionViews({ state, dom, schedule, setConn, refreshSessi
 
   function render(s, summary, locked) {
     dom.review.hidden = !(state.reviewing && s && !state.settings && !state.library);
+    if (dom.review.hidden) dom.review.querySelector('.review-batch')?.close();
     dom.plan.hidden = !(state.planning && s && !state.settings && !state.library);
     renderPlanLink(s);
     if (state.reviewing && s && !state.settings && !state.library) review.render(s, sessionTitle(summary ?? { id: s.id }), summary, { locked: locked || state.readOnly });
