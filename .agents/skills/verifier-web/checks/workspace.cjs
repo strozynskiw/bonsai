@@ -144,6 +144,10 @@ async function check() {
       const tab = page.locator('#settings nav').getByRole('button', {name:section});
       await tab.click();
       assert.equal(await tab.getAttribute('aria-pressed'), 'true');
+      if (section === 'Providers') {
+        await page.locator('.provider-connection').getByText('Test connection').click();
+        await page.getByText('Model endpoint responded.', {exact:false}).waitFor();
+      }
     }
     const agentMode = scope => page.locator('#settings [data-field=' + scope + '-mode]').first();
     await agentMode('app').selectOption('plan');
@@ -161,6 +165,8 @@ async function check() {
     await page.setViewportSize({width:355,height:794});
     const model = page.locator('#settings button[data-field=project-model]').first();
     const reset = page.getByRole('button', {name:'Use default for Model'});
+    await reset.waitFor();
+    await model.waitFor();
     const bounds = await model.boundingBox();
     assert.ok(bounds.y + bounds.height <= (await reset.boundingBox()).y);
     assert.ok(await model.evaluate(node => node.scrollHeight <= node.clientHeight + 1));
@@ -174,6 +180,17 @@ async function check() {
     assert.equal(await page.inputValue('#spawn-text'), 'First task\n');
     await click('.spawn-model');
     assert.equal(await page.locator('#palette-list .group').count(), 1, 'One heading for the mock provider');
+    const modelAction = name => page.locator('#model-tools').getByRole('button', {name, exact:true}).click();
+    await modelAction('☆ Favorite');
+    await visible('#model-tools .link-button[aria-pressed=true]');
+    await modelAction('Compare');
+    await key('ArrowDown');
+    assert.match(await page.innerText('#model-spec'), /Attachments/);
+    assert.equal(await page.locator('#model-spec > div').count(), 2);
+    await modelAction('End comparison');
+    await modelAction('Favorites');
+    assert.equal(await page.locator('#palette-list [data-index]').count(), 1);
+    await modelAction('All');
     await page.fill('#palette-input', 'does-not-exist');
     await visible('#palette-list .empty');
     await page.fill('#palette-input', 'mock-model');
@@ -272,8 +289,42 @@ async function check() {
     await click('#confirm-ok');
     await visible('#new-chat');
     await count(0);
+
+    // Use a session-only synthetic key after all chat requests are finished.
+    // The operator endpoint should save it without attempting a paid request.
+    await page.fill('#spawn-text', 'Keep this draft');
+    await click('.spawn-model');
+    await page.fill('#palette-input', 'does-not-exist');
+    await click('#connect-provider');
+    const dialog = page.locator('.provider-dialog');
+    const search = dialog.getByRole('searchbox');
+    await search.fill('claude');
+    await search.press('Enter');
+    const password = dialog.locator('input[type=password]');
+    await password.fill('discard-me');
+    await dialog.getByText('All providers').click();
+    await search.fill('chatgpt');
+    await search.press('Enter');
+    await dialog.getByText('Import Codex login', {exact:true}).click();
+    await visible('.provider-dialog .error');
+    assert.match(await dialog.innerText(), /codex login/);
+    await dialog.getByText('All providers').click();
+    await search.fill('openai api');
+    await search.press('ArrowDown');
+    await key('Enter');
+    assert.equal(await password.inputValue(), '');
+    await password.fill('synthetic-only');
+    await dialog.getByLabel('Credential storage').selectOption('session');
+    await click('.provider-dialog [type=submit]');
+    await dialog.getByText('Choose model').click();
+    assert.deepEqual(await page.locator('#palette-list .group').allTextContents(), ['OpenAI API']);
+    await key('Enter');
+    await visible('#spawn-text:focus');
+    assert.equal(await page.inputValue('#spawn-text'), 'Keep this draft');
+    assert.match(await page.locator('.spawn-model').getAttribute('title'), /^openai · /);
+    await count(0);
     assert.deepEqual(errors, []);
-    console.log('PASS new chat, model search, Mission Control, drafts, panels and confirmed history deletion');
+    console.log('PASS new chat, provider setup, model search, Mission Control, drafts, panels and confirmed history deletion');
   } catch (error) {
     await page.screenshot({path: path.join(run, 'workspace-error.png')});
     throw error;

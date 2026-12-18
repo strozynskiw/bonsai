@@ -74,6 +74,7 @@ export class Api {
     return this.#call('GET', `/sessions?after=${after}&limit=100`);
   }
 
+  testProvider(id) { return this.#call('POST', '/providers/test', {id}); }
   providers() { return this.#call('GET', '/providers'); }
   authorizeProvider(input) { return this.#call('POST', '/providers', input); }
 
@@ -161,8 +162,8 @@ export class Api {
   }
 
   /** @param {number} id @param {string} providerId @param {string} model */
-  setModel(id, providerId, model) {
-    return this.#call('POST', `/sessions/${id}/model`, { request_id: requestId(), provider_id: providerId, model });
+  setModel(id, providerId, model, reload = false) {
+    return this.#call('POST', `/sessions/${id}/model`, { request_id: requestId(), provider_id: providerId, model, ...(reload ? {reload} : {}) });
   }
 
   /** @param {number} id */

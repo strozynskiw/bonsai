@@ -38,7 +38,13 @@ export function localDefaults(path, change, storage = localStorage) {
     const values = JSON.parse(storage.getItem(key) || '{}');
     if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error('Invalid preferences');
     if (change?.project === project) {
-      if (change.value == null) delete values[change.key];
+      const limit = {reviewed:1000, favorites:100, recentModels:8}[change.key];
+      if (limit) {
+        const {id, remove} = change.value;
+        const list = (values[change.key] ?? []).filter(entry => entry !== id);
+        if (!remove) list.unshift(id);
+        values[change.key] = list.slice(0, limit);
+      } else if (change.value == null) delete values[change.key];
       else values[change.key] = change.value;
       storage.setItem(key, JSON.stringify(values));
     }

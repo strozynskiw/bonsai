@@ -66,7 +66,7 @@ assert.deepEqual(calls.at(-1), ['settings']);
 assert.deepEqual(ids(filterCommands(idle, 'yolo')), ['autonomy-yolo']);
 assert.deepEqual(ids(filterCommands(idle, 'goal')), ['goal-edit', 'goal-pause', 'goal-clear']);
 assert.deepEqual(ids(filterCommands(idle, 'pa go')), ['goal-pause']);
-assert.deepEqual(ids(filterCommands(idle, 'auth')), ['session-1']);
+assert.deepEqual(ids(filterCommands(idle, 'auth')), ['session-1', 'authorize']);
 assert.deepEqual(ids(filterCommands(idle, '#1')), ['session-1']);
 const history = [73, 7].map(id => ({id:'session-' + id, group:'Delete', label:'Same title', keywords:'mock'}));
 assert.deepEqual(ids(filterCommands(history, '#7 mock')), ['session-7']);

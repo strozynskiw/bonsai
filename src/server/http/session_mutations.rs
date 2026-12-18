@@ -70,7 +70,10 @@ pub(super) async fn set_model(context: SessionRequest, req: Request) -> Result<R
     let input: ModelMutation = body(req).await?;
     request_id(&input.request_id)?;
     let next = offered(api, &input.provider_id, &input.model).await?;
-    let content = format!("{}\n{}", input.provider_id, input.model);
+    let mut content = format!("{}\n{}", input.provider_id, input.model);
+    if input.reload {
+        content.push_str("\nreload");
+    }
     if let Some(result) = prior(api, "model", session, &input.request_id, &content).await? {
         return Ok(response(result));
     }
@@ -81,7 +84,7 @@ pub(super) async fn set_model(context: SessionRequest, req: Request) -> Result<R
         model: summary.model,
         reasoning: summary.reasoning,
     };
-    if current.provider_id != next.provider_id || current.model != next.model {
+    if input.reload || current.provider_id != next.provider_id || current.model != next.model {
         switch_model(api, sid, &current, &next).await?;
     }
     let result =

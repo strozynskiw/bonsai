@@ -120,7 +120,7 @@ export class SettingsView {
     this.error.setAttribute('role', 'alert');
     const workspace = section('Workspace', 'Connected project and trust');
     const providers = section('Providers', 'Available connections');
-    providers.body.append(button('Manage providers…', hooks.authorize), el('p', 'meta', 'Use an API key, Codex login or custom endpoint.'));
+    providers.body.append(button('+ Connect provider', () => hooks.authorize(), 'button primary'), el('p', 'meta', 'Use an API key, your Codex CLI login or a custom endpoint.'));
     const limits = section('Limits', 'Set by the server operator');
     const notifications = section('Notifications', desktop ? 'Background sessions in this workspace' : 'While this tab is hidden');
     const shortcuts = section('Keyboard shortcuts', 'Navigation keys work outside text fields');
@@ -300,11 +300,12 @@ export class SettingsView {
     this.quickError = el('div', 'error');
     this.quickError.setAttribute('role', 'alert');
     const more = el('div', 'quick-links');
+    const connect = button('+ Connect provider', () => hooks.authorize(), 'link-button');
     for (const name of ['Agent defaults','Providers','Notifications','Shortcuts']) {
       const link = button(name, () => jump(name), 'quiet');
       more.append(link);
     }
-    quick.append(top, this.quickTitle, this.quickFields, alerts.row,
+    quick.append(top, this.quickTitle, this.quickFields, connect, alerts.row,
       el('h3', '', 'Appearance'), theme.row, size.row, this.quickError, more,
       button('All settings', () => jump('Appearance'), 'button'));
     document.body.append(quick);
@@ -330,9 +331,24 @@ export class SettingsView {
     const name = workspace?.name || 'This project';
     this.project.textContent = name;
     this.quickTitle.textContent = name;
-    this.providerList.replaceChildren(groups.length
-      ? rows(groups.map(g => [g.label, g.models.length + (g.models.length === 1 ? ' model' : ' models')]))
-      : el('p', 'meta', models ? 'No connected models yet.' : 'Models unavailable.'));
+    const connections = groups.map(g => {
+      const row = el('div', 'provider-connection');
+      const info = el('div', '', g.label);
+      const count = g.models.length;
+      const manage = button('Manage', () => this.hooks.authorize(g.provider_id), 'link-button');
+      manage.setAttribute('aria-label', 'Manage ' + g.label);
+      info.append(el('div', 'meta', count + (count === 1 ? ' model' : ' models') +
+        (models.default?.provider_id === g.provider_id ? ' · Default provider' : '')));
+      const status = el('div', 'meta');
+      status.setAttribute('role','status');
+      info.append(status);
+      const test = button('Test connection', () => this.hooks.testProvider(g.provider_id, test, status), 'link-button');
+      test.setAttribute('aria-label', 'Test connection to ' + g.label);
+      row.append(info, test, manage);
+      return row;
+    });
+    this.providerList.replaceChildren(...(connections.length ? connections :
+      [el('p', 'meta', models ? 'No providers connected yet.' : 'Models unavailable.')]));
     this.quickFields.replaceChildren();
     const header = el('div', 'pref-line pref-heading meta');
     header.append(el('span', '', 'Setting'), el('span', '', 'All projects'), el('span', '', name));
@@ -352,8 +368,8 @@ export class SettingsView {
         if (key === 'model') {
           const caption = modelName(value ?? models?.default, models);
           control = button(caption, () => this.hooks.pick(value ?? models?.default, save), 'button');
-          control.title = caption;
-          control.disabled = !groups.length;
+          if (!groups.length) control.textContent = 'Connect provider';
+          control.title = control.textContent;
           control.setAttribute('aria-haspopup','dialog');
         } else {
           control = el('select');

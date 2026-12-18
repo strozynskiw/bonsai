@@ -177,13 +177,29 @@ Dock launch may lack environment variables from your shell. The app does
 not load a new folder's `.env` into its server process.
 
 Initial desktop setup runs in a local dialog before the server starts.
-After opening a project, use **Settings → Providers** or `/authorize` to
-connect or update a provider. The browser has the same dialog, and
-`bonsai web` can start without credentials. Model choices refresh after
-success; running agents keep their current model. Codex imports an existing
+In a chat, click the model name and choose **+ Connect provider**. If no
+providers are connected, **Connect provider** appears directly in the composer.
+Search for a service, select it, and follow its instructions. After saving,
+select **Choose model** to use it in the current chat, or **Done** to keep
+the current model. A saved API key is checked on first use.
+
+You can also use Quick settings or `/authorize`. Under **Settings → Providers**,
+choose **Manage** to update a connection. The browser has the same dialog, and
+`bonsai web` can start without credentials. Codex imports an existing
 CLI login on the machine running Bonsai. Both graphical forms render the same
 core schema, including service endpoints, optional context-window overrides and
 credential storage choices from the TUI.
+
+Under **Settings → Providers**, **Test connection** makes a read-only
+discovery request. Some model listings are public or unavailable, so a
+successful probe cannot prove that a particular chat model accepts the key.
+On a failed turn, choose **Reconnect** and **Apply to chat** to reload the
+connection, or **Switch model** to use a different one. Retry separately.
+
+In the picker, use **Favorite** to save up to 100 models and **Recent**
+to revisit the last eight choices. **Compare** holds the first model while you move through
+the list or search. The picker shows catalog capabilities and limits when
+known. Choose **End comparison** to clear the comparison.
 
 ### Notifications and shortcuts
 

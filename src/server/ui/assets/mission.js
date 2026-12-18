@@ -383,6 +383,7 @@ export class MissionView {
     };
     const submit = async () => {
       const value = text.value.trim();
+      if (value && this.models?.groups.length === 0) return model.click();
       if (!value || start.disabled || !autonomy.value) return;
       start.disabled = true;
       this.starting = true;
@@ -535,7 +536,18 @@ export class MissionView {
   /** @param {import('./models.js').Models|null} models */
   setModels(models) {
     this.models = models;
-    this.model.hidden = !this.selection && !models?.groups.length;
+    const empty = models && !models.groups.length;
+    this.model.hidden = !this.selection && !models;
+    this.model.classList.toggle('needs-provider', !!empty);
+    if (empty) {
+      this.modelLabel.hidden = this.model.disabled = false;
+      this.model.textContent = 'Connect provider';
+      this.model.setAttribute('aria-label', this.model.textContent);
+      this.model.title = 'Connect a provider to start a chat';
+      this.unavailable = true;
+      this.updateStart();
+      return;
+    }
     this.model.disabled = !models?.groups.length;
     this.modelLabel.hidden = this.model.hidden;
     const pick = this.selection;

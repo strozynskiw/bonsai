@@ -1,10 +1,10 @@
-import { authorizeProvider } from './providers.js';
+import { authorizeProvider, testConnection } from './providers.js';
 // Coordinate Mission control, navigation, notifications and the shared render loop.
 import { ApiError } from './api.js';
 import { MissionView, forgetBriefs, loadBriefs, missionFocus, todayUsage } from './mission.js';
 import { InboxView, inboxEntries, needsInbox, pendingCount } from './inbox.js';
 import { Notifier, listAlerts, promptIndex, sessionAlerts } from './notify.js';
-import { modelChoices, sessionSelection } from './models.js';
+import { browseModels, sessionSelection } from './models.js';
 import { Palette, buildCommands, wireCompletions } from './palette.js';
 import { ResponsivePanels, wireDivider } from './panels.js';
 import { collectChanges } from './review.js';
@@ -126,6 +126,7 @@ export function createWorkspace({ state, dom, $ }) {
   const settingsView = new SettingsView(dom.settings, {
     home: backToWork,
     authorize: openAuthorization,
+    testProvider: (...args) => testConnection(state.api, ...args),
     refresh: refreshSettings,
     changed: schedule,
     toggleNotifications,
@@ -133,7 +134,7 @@ export function createWorkspace({ state, dom, $ }) {
     setNotificationKind: (kind, enabled) => notifier.setKind(kind, enabled),
     save: savePreference,
     open: openSettings,
-    pick: (current, choose) => palette.open(modelChoices(state.models, current, choose), 'Filter models by provider or name', true),
+    pick: showModels,
   });
 
   // Actions run after construction, once the console and session views are wired.
@@ -191,7 +192,7 @@ export function createWorkspace({ state, dom, $ }) {
   const confirmInPage = createConfirmation(dom, $);
   const chat = createConsole({
     state, dom, $, schedule, renderWorkspace: render, setConn, panels, mission, MAC,
-    refreshSessions, confirmInPage, openReview: (...args) => views.openReview(...args),
+    refreshSessions, confirmInPage, reconnect, pickModel: () => pickModel(false), openReview: (...args) => views.openReview(...args),
   });
   const { select, refreshModels, refreshAutonomy } = chat;
   const { landWorktree } = createLanding({ state, confirmInPage, refreshSessions, setConn, chat });
@@ -457,13 +458,22 @@ export function createWorkspace({ state, dom, $ }) {
     dom.conn.textContent = text;
   }
 
-  function openAuthorization() {
+  function openAuthorization(id, choose, apply) {
     const api = state.api;
-    if (api) authorizeProvider(api, () => {
+    if (api) authorizeProvider(api, async () => {
       if (state.api !== api) return;
-      refreshModels();
-      refreshSessions().catch(() => {});
-    });
+      await refreshModels();
+      return state.models;
+    }, { id, choose, apply });
+  }
+
+  function showModels(current, choose, group) {
+    const connect = () => openAuthorization(null, added => showModels(current, choose, added));
+    const groups = group ? [group] : state.models?.groups;
+    if (!groups?.length) return connect();
+    $('connect-provider').onclick = () => { palette.close(); connect(); };
+    browseModels({palette, $, groups, current, choose, preferences: () => saved.app, save: savePreference,
+      notice:setConn, scope:group ? 'Choose a model from ' + group.label : 'Filter models by name, provider or capability'});
   }
 
   function backToWork() {
@@ -676,10 +686,19 @@ export function createWorkspace({ state, dom, $ }) {
     requestAnimationFrame(() => mission.focus());
   }
 
+  function reconnect(row) {
+    if (!row?.provider_id) return;
+    const choice = sessionSelection(row);
+    openAuthorization(row.provider_id, null, async () => {
+      if (state.session?.id !== row.id) await openWaiting(row.id);
+      if (state.session?.id === row.id) await chat.switchModel(choice.provider_id, choice.model, true);
+    });
+  }
+
   function pickModel(draft) {
     const id = state.session?.id;
-    const current = draft ? mission.selection ?? state.models.default : sessionSelection(state.sessions.find(s => s.id === id));
-    const choices = modelChoices(state.models, current, choice => {
+    const current = draft ? mission.selection ?? state.models?.default : sessionSelection(state.sessions.find(s => s.id === id));
+    showModels(current, choice => {
       if (draft) {
         mission.edited.add('model');
         mission.selection = choice;
@@ -690,7 +709,6 @@ export function createWorkspace({ state, dom, $ }) {
         chat.switchModel(choice.provider_id, choice.model);
       }
     });
-    palette.open(choices, 'Filter models by provider or name', true);
   }
 
   function manageHistory() {
@@ -775,7 +793,7 @@ export function createWorkspace({ state, dom, $ }) {
         select: (id) => select(id).catch((e) => setConn(`Could not open session: ${e.code ?? e.message}`)),
         home: goHome,
         settings: openSettings,
-        authorize: openAuthorization,
+        authorize: () => openAuthorization(),
         library: views.openPlans,
         savePlan: () => {
           if (!s) return;
@@ -802,7 +820,7 @@ export function createWorkspace({ state, dom, $ }) {
   function wire() {
     wireDivider(dom.shell, dom.divider);
     wireCompletions(dom.message, $('slash'), {
-      commands, open: (items, scope) => palette.open(items, scope),
+      commands, open: (items, scope) => scope === 'Switch model' ? pickModel(false) : palette.open(items, scope),
       generation: () => state.selectGeneration,
       search: (query, signal) => state.api.mentions(state.session.id, query, signal),
     });

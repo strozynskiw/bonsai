@@ -18,15 +18,15 @@
         <img src="icon.svg" alt="" width="40" height="40">
         <div>
           <p id="folder" dir="auto"></p>
-          <h1>Choose a provider</h1>
+          <h1 id="heading">Connect a provider</h1>
         </div>
       </header>
-      <p id="reason"></p>
-      <label>Provider<select id="provider" aria-describedby="reason hint" required></select></label>
-      <div id="fields"></div>
-      <p id="hint"></p>
+      <button type="button" id="back" hidden>‹ All providers</button>
+      <p id="hint" role="status"></p>
+      <div id="picker"></div>
+      <fieldset id="fields" hidden></fieldset>
       <p id="error" role="alert"></p>
-      <footer><button type="button" id="cancel">Cancel</button><button id="submit" type="submit">Open folder</button></footer>
+      <footer><button type="button" id="cancel">Cancel</button><button id="submit" type="submit" hidden>Open folder</button></footer>
     </form>
   </main>
 </body>

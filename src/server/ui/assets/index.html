@@ -202,9 +202,12 @@
 <dialog id="palette" class="palette" aria-label="Command palette">
   <div class="palette-search">
     <span aria-hidden="true">&gt;</span>
-    <input id="palette-input" aria-label="Search commands and sessions" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Search commands, models or #session">
+    <input id="palette-input" aria-label="Search commands and sessions" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Search projects, agents, settings or actions">
+    <button type="button" class="link-button" id="connect-provider" aria-haspopup="dialog">+ Connect provider</button>
   </div>
+  <div class="model-tools" id="model-tools"></div>
   <ul id="palette-list" role="listbox" aria-label="Commands"></ul>
+  <div id="model-spec" aria-live="polite"></div>
   <footer>
     <output for="palette-input" aria-live="polite"></output>
     <span class="palette-keys">↑ ↓ Move · Enter Choose · Esc Close</span>

@@ -223,7 +223,16 @@ pub(super) async fn models(context: ApiRequest) -> Result<Response> {
     let selection = api.selection().await;
     let groups: Vec<_> = models
         .iter()
-        .map(|g| json!({"provider_id": g.provider_id, "label": g.label, "models": g.models}))
+        .map(|g| {
+            let capabilities: std::collections::BTreeMap<_, _> = g.models.iter().filter_map(|id| {
+                let model = crate::model_resolution::resolved_model_for_provider_model(
+                    Some(&api.0.catalog), &g.provider_id, id,
+                )?;
+                Some((id, json!({"context": model.context_window, "output": model.output_limit,
+                    "features": model.features, "unverified": model.unverified})))
+            }).collect();
+            json!({"provider_id": g.provider_id, "label": g.label, "models": g.models, "capabilities": capabilities})
+        })
         .collect();
     Ok(response(json!({
         "default": {"provider_id": selection.provider_id,

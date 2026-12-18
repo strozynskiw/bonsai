@@ -39,6 +39,27 @@ impl Change {
             "theme" => !self.project && matches!(v, "system" | "dark" | "light"),
             "density" => !self.project && matches!(v, "comfortable" | "compact"),
             "size" => !self.project && matches!(v, "standard" | "large" | "larger"),
+            "reviewed" | "favorites" | "recentModels" => {
+                !self.project
+                    && self.value.as_object().is_some_and(|obj| {
+                        obj.len() == 2
+                            && obj.get("remove").is_some_and(Value::is_boolean)
+                            && obj.get("id").and_then(Value::as_str).is_some_and(|id| {
+                                !id.is_empty()
+                                    && if self.key == "reviewed" {
+                                        id.len() <= 100
+                                            && id.bytes().all(|b| {
+                                                b.is_ascii_alphanumeric()
+                                                    || matches!(b, b':' | b'_')
+                                            })
+                                    } else {
+                                        id.len() <= 2048
+                                            && id.contains('/')
+                                            && !id.chars().any(char::is_control)
+                                    }
+                            })
+                    })
+            }
             "motion" => !self.project && self.value.is_boolean(),
             "mode" => reset || matches!(v, "code" | "plan"),
             "isolation" => reset || matches!(v, "auto" | "worktree" | "checkout"),
@@ -74,7 +95,30 @@ fn access(dir: &Path, path: &Path, change: Option<Change>) -> Result<View> {
         } else {
             &mut saved.app
         };
-        if change.value.is_null() {
+        // Merge one item under the file lock so a stale webview cannot undo
+        // changes made while another project was active.
+        if matches!(
+            change.key.as_str(),
+            "reviewed" | "favorites" | "recentModels"
+        ) {
+            let limit = match change.key.as_str() {
+                "reviewed" => 1000,
+                "favorites" => 100,
+                _ => 8,
+            };
+            let id = &change.value["id"];
+            let mut list = fields
+                .get(&change.key)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            list.retain(|entry| entry != id);
+            if change.value["remove"] == false {
+                list.insert(0, id.clone());
+            }
+            list.truncate(limit);
+            fields.insert(change.key, Value::Array(list));
+        } else if change.value.is_null() {
             fields.remove(&change.key);
         } else {
             fields.insert(change.key, change.value);
@@ -139,7 +183,14 @@ mod tests {
         };
         set(false, "mode", json!("plan"))?;
         set(true, "mode", json!("code"))?;
+        let edit = |id, remove| set(false, "reviewed", json!({"id":id, "remove":remove}));
+        edit("1:completed:32", false)?;
+        edit("2:failed:34", false)?;
+        edit("1:completed:32", true)?;
+        assert!(edit("bad path", false).is_err());
+        assert!(set(true, "favorites", json!({"id":"mock/m","remove":false})).is_err());
         let other = access(&dir, second, None)?;
+        assert_eq!(other.app["reviewed"], json!(["2:failed:34"]));
         assert_eq!(other.app["mode"], "plan");
         assert!(other.project.is_empty());
         assert!(set(true, "autonomy", json!("yolo")).is_err());

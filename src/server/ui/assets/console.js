@@ -1,4 +1,5 @@
 // Selected session, live events, transcript and composer.
+import { testConnection } from './providers.js';
 import { button } from './dom.js';
 import { ImageDrafts, attachmentPolicy } from './image-drafts.js';
 import { chatFind } from './find.js';
@@ -16,7 +17,7 @@ export const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced:
 
 export function createConsole({
   state, dom, $, schedule, renderWorkspace, setConn, panels, mission, MAC,
-  refreshSessions, confirmInPage, openReview,
+  refreshSessions, confirmInPage, reconnect, pickModel, openReview,
 }) {
   const imageDrafts = new ImageDrafts(() => { drafts.update(); schedule(); });
   const drafts = new ChatDrafts(dom.message, imageDrafts);
@@ -716,6 +717,7 @@ export function createConsole({
     const button = card?.querySelector('.retry-run');
     if (state.retryButton && state.retryButton !== button) {
       state.retryButton.hidden = true;
+      state.retryButton.parentNode?.querySelector('.repair')?.remove();
       state.retryButton.closest('.run-error')?.querySelector('.retry-note')?.setAttribute('hidden', '');
     }
     state.retryButton = button ?? null;
@@ -723,6 +725,22 @@ export function createConsole({
     const saved = state.retries.get(s.id);
     const attempt = saved?.token === target.token ? saved : null;
     button.hidden = false;
+    const summary = state.sessions.find(row => row.id === s.id);
+    let repair = button.parentNode.querySelector('.repair');
+    if (!repair && summary?.provider_id) {
+      repair = el('span','repair');
+      const connect = el('button','link-button','Reconnect');
+      connect.onclick = () => reconnect(state.sessions.find(row => row.id === s.id));
+      const change = el('button','link-button','Switch model');
+      change.onclick = pickModel;
+      const test = el('button','link-button','Test connection');
+      const status = el('span','meta');
+      status.setAttribute('role','status');
+      test.onclick = () => testConnection(state.api, state.sessions.find(row => row.id === s.id)?.provider_id, test, status);
+      repair.append(test, connect, change, status);
+      button.before(repair);
+    }
+    if (repair) repair.hidden = state.readOnly || !!state.switchingModel || isRunning(s);
     button.disabled = !canRetryRun(retryPolicy(s, target));
     const label = attempt?.accepted ? 'Retry requested' : state.sending.has(s.id) ? 'Retrying…' : 'Retry';
     if (button.textContent !== label) button.textContent = label;
@@ -782,6 +800,8 @@ export function createConsole({
     } catch {
       state.models = null;
     }
+    dom.newHeading.textContent = state.models?.groups.length === 0
+      ? 'Connect a provider to start chatting' : 'What are we working on?';
     mission.setModels(state.models);
     state.modelKey = '';
     schedule();
@@ -796,7 +816,8 @@ export function createConsole({
     state.modelKey = key;
     dom.modelWrap.hidden = !show;
     if (!show) return;
-    dom.model.textContent = modelLabel(sessionSelection(summary)?.model ?? summary.model);
+    dom.model.classList.toggle('needs-provider', !state.models.groups.length);
+    dom.model.textContent = state.models.groups.length ? modelLabel(sessionSelection(summary)?.model ?? summary.model) : 'Connect provider';
     dom.model.disabled = locked;
     dom.model.setAttribute('aria-label', 'Model · ' + dom.model.textContent);
     dom.model.title = `${summary.provider_id} · ${summary.model}`;
@@ -809,7 +830,7 @@ export function createConsole({
         : `${summary.model} · switching reloads the session on the new model`;
   }
 
-  async function switchModel(providerId, model) {
+  async function switchModel(providerId, model, reload = false) {
     const s = state.session;
     if (!s || state.readOnly || rewind.flow.blocked(s.id) || isRunning(s) || state.switchingModel) return;
     state.switchingModel = true;
@@ -817,7 +838,7 @@ export function createConsole({
     schedule();
     const detached = detachStream(s.id);
     try {
-      await state.api.setModel(s.id, providerId, model);
+      await state.api.setModel(s.id, providerId, model, reload);
       await refreshSessions();
       // The session was reloaded: reattach to its new runtime.
       if (state.session?.id === s.id) await select(s.id, { live: true });

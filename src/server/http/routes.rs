@@ -12,6 +12,7 @@ pub(super) fn router() -> Router<Api> {
                 .post(workspace::create_session)
                 .delete(workspace::delete_history),
         )
+        .route("/providers/test", post(providers::test_connection))
         .route("/models", get(workspace::models).head(method_not_allowed))
         .route(
             "/providers",

@@ -173,7 +173,7 @@ code, .mono, pre { font-family: var(--mono); font-size: var(--type-code); }
 .pref-line strong { font-size:.875rem; font-weight:520; padding-top:8px; }
 .pref-field { min-width:0; display:flex; flex-direction:column; gap:4px; align-items:start; }
 .pref-line .pref-field > :first-child { display:none; }
-:is(.settings,.quick-settings) :is(.pref-field .button,select) {
+:is(.settings,.quick-settings) :is(.pref-field .button,select), .provider-dialog select {
   appearance:none; padding-right:27px; cursor:pointer;
   background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);
   background-size:5px 5px; background-repeat:no-repeat;
@@ -1532,4 +1532,41 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 
 .provider-dialog { max-height: 90dvh; overflow-y: auto; }
 .provider-dialog fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-.provider-dialog select { width: 100%; margin-top: 6px; }
+.provider-dialog select { width: 100%; margin-top: 6px; padding-right: 27px; background-color: var(--bg); }
+.palette:not(.models) #connect-provider, .provider-dialog p:empty { display: none; }
+#connect-provider { flex: none; min-height: 40px; }
+.provider-connection { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--hairline); }
+.provider-connection button { min-height: 34px; }
+.provider-dialog form > .link-button { margin-bottom: 12px; min-height: 28px; }
+.provider-dialog input[type=search] { font-family: var(--sans); }
+.provider-dialog label { display: block; font-size: var(--type-small); margin-top: 12px; }
+.provider-dialog .meta { margin: 0 0 12px; }
+.provider-options { height: min(41dvh, 336px); overflow-y: auto; overscroll-behavior: contain; }
+.provider-options p { text-align: center; }
+.spawn-model.needs-provider, #model.needs-provider { background: var(--accent); color: var(--on-accent); padding-inline: 12px; font-weight: 600; }
+.spawn-model.needs-provider:enabled:hover, #model.needs-provider:enabled:hover { background-color: var(--accent); filter: brightness(1.08); }
+.provider-options h3 { margin: 16px 8px 5px; font-size: var(--type-meta); font-weight: 500; color: var(--muted); }
+.provider-options button { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 12px; background: none; border: 0; border-radius: 8px; padding: 8px; text-align: left; cursor: pointer; font-size: var(--type-body); outline-offset: -2px; }
+.provider-options button:is(:hover,:focus-visible) { background: var(--surface-active); }
+.provider-options small { display: block; font-size: var(--type-meta); color: var(--muted); }
+.provider-options span:last-child { color: var(--link); font-size: var(--type-small); }
+
+/* The model list keeps a single active option while comparing across filters. */
+.palette:not(.models) :is(.model-tools,#model-spec), #model-spec:empty { display: none; }
+.model-tools, .repair { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.model-tools { padding: 8px 14px; border-bottom: 1px solid var(--hairline); }
+.model-tools .segmented { margin-right: auto; }
+.model-tools button, .repair button { min-height: 32px; }
+.model-tools [aria-pressed=true].link-button { color: var(--accent); }
+#model-spec { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(235px,100%),1fr)); gap: 12px; font-size: var(--type-small); padding: 10px 16px; background: var(--bg); border-top: 1px solid var(--hairline); overflow-wrap: anywhere; max-height: 23dvh; overflow-y: auto; }
+#model-spec strong { font-weight: 550; }
+.provider-connection { flex-wrap: wrap; }
+.provider-connection > div { flex: 1 1 175px; min-width: 0; overflow-wrap: anywhere; }
+.provider-connection [role=status]:not(:empty) { margin-top: 6px; color: var(--text-2); }
+@media (max-width: 760px) {
+  .model-tools { gap: 2px 14px; }
+  .model-tools .segmented { width: 100%; }
+  .model-tools .segmented button { flex: 1; }
+  .palette.models { margin-top: 4dvh; }
+  #palette.models[open] { max-height: 92dvh; }
+}

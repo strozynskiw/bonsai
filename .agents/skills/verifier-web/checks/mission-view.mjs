@@ -148,7 +148,18 @@ const models = {
   default: { provider_id: 'mock', model: 'default-model' },
   groups: [{ provider_id: 'mock', label: 'Mock', models: ['default-model', 'chosen-model'] }],
 };
+view.setModels({groups: []});
+view.text.typeValue('Waiting for setup');
+assert.equal(view.model.textContent, 'Connect provider');
+assert.equal(view.model.disabled, false);
+assert.equal(view.start.disabled, true);
+let setupRequests = 0;
+view.model.addEventListener('click', () => setupRequests++);
+view.text.press('Enter');
+assert.equal(setupRequests, 1, 'Enter opens setup without submitting a draft');
 view.setModels(models);
+assert.equal(view.text.value, 'Waiting for setup');
+assert.equal(view.start.disabled, false);
 assert.equal(view.model.textContent, 'default-model');
 view.selection = {provider_id:'mock', model:'chosen-model'};
 view.setModels({ ...models, default: { provider_id: 'mock', model: 'new-default' } });

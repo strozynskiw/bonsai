@@ -100,7 +100,7 @@ export function buildCommands(ctx, act) {
     );
   }
   commands.push({ id: 'new', group: 'Session', label: 'New agent', keywords: 'chat session create start spawn', run: act.newSession });
-  if (act.authorize) commands.push({ id: 'authorize', group: 'Settings', label: 'Connect a provider…', detail: '/authorize', keywords: 'credentials api key login models', run: act.authorize });
+  if (act.authorize) commands.push({ id: 'authorize', group: 'Settings', label: 'Connect a provider…', detail: '/authorize', keywords: 'add new authorize credentials api key login models', run: act.authorize });
   if (act.settings) commands.push({ id: 'settings', group: 'Go to', label: 'Settings', detail: 'workspace and preferences', keywords: 'shortcuts keyboard notifications appearance density trust limits versions', run: act.settings });
   if (act.library) commands.push({ id: 'plans', group: 'Go to', label: 'Saved plans', detail: 'plan library', keywords: 'plans saved load snapshot', run: act.library });
   if (s || ctx.canGoHome) commands.push({ id: 'home', group: 'Go to', label: 'Mission control', detail: 'g m', keywords: 'home board agents', run: act.home });
@@ -225,10 +225,14 @@ export class Palette {
   /** @param {Command[]} commands */
   open(commands, scope = '', grouped = false) {
     this.grouped = this.choices.grouped = grouped;
+    this.modelEmpty = '';
+    if (!grouped) this.choices.preview = null;
+    this.dialog.setAttribute('aria-label', grouped ? 'Choose model' : 'Command palette');
+    this.choices.list.setAttribute('aria-label', grouped ? 'Models' : 'Commands');
     this.dialog.classList.toggle('models', grouped);
     this.#all = commands;
     this.input.placeholder = scope || this.placeholder;
-    this.input.setAttribute('aria-label', scope || 'Search commands and sessions');
+    this.input.setAttribute('aria-label', scope || this.placeholder);
     this.input.value = '';
     if (!this.dialog.open) {
       this.#returnFocus = document.activeElement;
@@ -238,12 +242,18 @@ export class Palette {
     this.input.focus();
   }
 
+  replaceModels(commands, empty) {
+    this.#all = commands;
+    this.modelEmpty = empty;
+    this.#filter();
+  }
+
   close() {
     if (this.dialog.open) this.dialog.close();
   }
 
   #filter() {
-    this.choices.show(filterCommands(this.#all, this.input.value, this.grouped), this.grouped ? 'No matching models' : 'No matches');
+    this.choices.show(filterCommands(this.#all, this.input.value, this.grouped), this.grouped ? (this.modelEmpty || 'No matching models') : 'No matches');
   }
 }
 
@@ -268,6 +278,15 @@ class CommandList {
     this.#shown = commands;
     this.#render(0, message);
     this.#select(0);
+  }
+
+  // A preference write can finish after the selection or filter changes.
+  refreshDetails() {
+    for (const row of this.list.querySelectorAll('[data-index]')) {
+      const command = this.#shown[Number(row.dataset.index)];
+      row.querySelector('.detail').textContent = command.detail ?? '';
+      row.title = [command.label, command.detail].filter(Boolean).join(' · ');
+    }
   }
 
   // Keep the entire match set navigable, but only mount one page of a
@@ -322,6 +341,7 @@ class CommandList {
 
   #select(index) {
     if (!this.#shown.length) {
+      this.preview?.(null);
       this.input.removeAttribute('aria-activedescendant');
       return;
     }
@@ -334,6 +354,7 @@ class CommandList {
       /** @type {HTMLElement} */ (row.querySelector('.marker')).textContent = on ? '>' : '';
       if (on) row.scrollIntoView({ block: 'nearest' });
     }
+    this.preview?.(this.#shown[this.#selected]);
     this.input.setAttribute('aria-activedescendant', `${this.list.id}-${this.#selected}`);
   }
 

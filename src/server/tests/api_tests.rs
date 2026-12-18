@@ -4363,6 +4363,14 @@ async fn provider_setup_requires_operator_scope_and_never_echoes_credentials() {
             h.get("/providers").send().await.unwrap().status(),
             StatusCode::FORBIDDEN
         );
+        assert_eq!(
+            h.post("/providers/test", json!({"id":"anthropic"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
         let response = h
             .post(
                 "/providers",
@@ -4557,6 +4565,27 @@ async fn provider_setup_refreshes_models_and_keeps_failed_changes_private() {
     let endpoint = h.post("/providers", json!({"id":"openai-compatible", "replace":true,
         "endpoint":"http://127.0.0.1:9/v1", "model":"fixture", "context_window":64000, "persistence":"session"})).send().await.unwrap();
     assert_eq!(endpoint.status(), StatusCode::OK);
+    let probe = h
+        .post("/providers/test", json!({"id":"openai-compatible"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(probe.status(), StatusCode::OK);
+    assert_eq!(
+        probe.json::<Value>().await.unwrap(),
+        json!({"status":"unavailable"})
+    );
+    assert_eq!(
+        h.post(
+            "/providers/test",
+            json!({"id":"openai-compatible","endpoint":"bad"})
+        )
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
     let current = connections.session.lock().await;
     assert_eq!(
         current

@@ -78,7 +78,7 @@ fallback and 406 when neither representation is acceptable. GET and HEAD share
 the selected representation's headers and strong ETag; conditional requests can
 return 304. `Vary: Accept-Encoding` keeps identity and gzip caches separate.
 Only static UI responses use this path; API responses and event streams are
-unchanged. The build rejects an embedded gzip total of 118,000 bytes or more.
+unchanged. The build rejects an embedded gzip total of 132,000 bytes or more.
 
 The server's own origin is always an allowed Origin, so the page can call the
 API with the Bearer token it holds in memory; other origins still need
@@ -196,8 +196,9 @@ correlated to session/run/prompt and consumed once by the engine.
 | DELETE | `/sessions/{id}/queue` | session `control`; `{request_id,queue_id}` removes exactly the displayed pending entry, without starting it or deleting its session. 409 `queue_changed` if it already started or was replaced |
 | POST | `/sessions/{id}/queue/release` | session `control`; `{request_id,queue_id,max_autonomy}` confirms a held start at the approval limit shown by the client and replaces its authorization reference with the current token. 409 `autonomy_changed` if the effective policy is now higher; 409 `queue_changed` for a stale entry |
 | GET | `/sessions?after=0&limit=50` | workspace/scope-filtered list; limit 1–100; each entry has `id`, `title`, `updated_at_ms`, `cost_micros` (null when pricing is unknown), `live`, `working`, `run_started_at_ms`, `task_started_at_ms` and `task_ended_at_ms` (latest task attempt, null when unavailable), `goal_state`, `provider_id`, `model`, `loaded` (this server has it loaded), `pending_interactions` (prompts waiting on it; 0 unless loaded), `pending_questions` (the question subset), `pending_requests` (see [Mission control metadata](#mission-control-metadata)), `completion_status` (latest persisted completion-report status, or `null`), `last_finished` (latest run to finish while loaded), `worktree` (`{id,state}` of its unlanded worktree, or `null`) and `landed` (`{outcome,branch}` of its latest landed worktree, `outcome` being `merged`, `kept` or `discarded` and `branch` the kept branch, while it has no unlanded one; otherwise `null`); the response also carries `agents: {limit, loaded}` |
-| GET | `/models` | `{default:{provider_id,model}, groups:[{provider_id,label,models}]}`: every model of every currently authorized connection; refreshed after provider setup without restarting agents |
+| GET | `/models` | `{default:{provider_id,model}, groups:[{provider_id,label,models,capabilities}]}`: every model of every currently authorized connection; refreshed after provider setup without restarting agents |
 | GET | `/providers` | Operator `providers` scope, workspace-wide only. `{current,persistence,providers:[{id,label,method,setup_method,origin,settings}]}`; methods: `ready`, `key`, `codex`, `endpoint`, `endpoint_key`. Origins omit paths, query strings and credentials. No secrets are returned |
+| POST | `/providers/test` | Operator `providers` scope. Accepts only `{id}` for a connected provider. Performs read-only discovery with a 10-second timeout. Returns `{status}` with reachable, unauthorized, forbidden, quota, rate_limited, unsupported, timeout or unavailable. Never returns raw upstream diagnostics or sends a generation request. A public listing does not validate chat access. |
 | POST | `/providers` | Same operator scope. `{id,key?,endpoint?,model?,replace?,origin?,context_window?,persistence?}` → `{connected:true}`; transactional TUI authorization; a blank endpoint model uses the same model discovery as the TUI. Key and endpoint requirements follow the listed method; `codex` imports the server machine’s CLI cache; `ready` selects an existing connection for new agents. With `replace:true`, use `setup_method` to update an existing connection instead. Sanitized `400 provider_setup_failed` includes a safe explanation. Secret bodies are never stored in admission/idempotency journals. Running agents retain their existing runtime; newly loaded agents use the updated connection state |
 | GET | `/autonomy` | workspace-wide `read`; `{level, ceiling, levels}`: the legacy default and selectable levels (ask up to the operator's saved level) |
 | POST | `/autonomy` | `{request_id,level}`; workspace-wide `control` token; 403 `above_operator_level` past the ceiling |
@@ -206,7 +207,7 @@ correlated to session/run/prompt and consumed once by the engine.
 | GET | `/sessions/{id}?offset=0&limit=100` | paginated transcript, state, mode, goal, pending, usage; loaded sessions also plan/todo/budget |
 | GET | `/sessions/{id}/goal` | current goal and elapsed milliseconds, or `null` when none exists |
 | POST | `/sessions/{id}/goal` | `{request_id,action,objective?}`; set, pause, resume, or clear the goal |
-| POST | `/sessions/{id}/model` | `{request_id,provider_id,model}`; reloads the session on a model `GET /models` offers, only while idle (409 `session_busy`; `slot_busy` or `agents_busy` when it cannot load again yet, the new model then applying on its next load); a failed reload restores the old model (409 `model_switch_failed`) |
+| POST | `/sessions/{id}/model` | `{request_id,provider_id,model,reload?}` (`reload:true` also refreshes unchanged selections after credential replacement). Reloads the session on a model `GET /models` offers, only while idle (409 `session_busy`; `slot_busy` or `agents_busy` when it cannot load again yet, the new model then applying on its next load); a failed reload restores the old model (409 `model_switch_failed`) |
 | POST | `/sessions/{id}/resume` | `{request_id, isolation?}`; claims/loads only, in the checkout or a worktree (see Parallel agents); `isolation: "worktree"` puts a session that is not loaded and has no worktree into a new one, even when the checkout is free (and instead of waiting when it is busy); `isolation: "checkout"` never isolates a fresh session, so it waits (`slot_busy`) while another agent works in the checkout; without `isolation` the placement is automatic; 409 `slot_busy` while it must wait for the checkout, `agents_busy` while every slot works, `worktree_unavailable` when a worktree was asked for and cannot be made |
 | GET | `/sessions/{id}/worktree` | preview of landing, read-only (safe while the agent works): `{session_id, merge: {status, conflicts}, files, omitted}`; `files` are per-file diffs of the worktree (live, or its saved result) against its baseline, in the tool-diff format with secrets redacted; `omitted` lists `{path,added,removed,kind}` shown without content (binary, over 512 KiB, or past 200 files); `merge.status` is `clean` (the checkout still holds the baseline), `three_way`, `applied` (the checkout already holds the result) or `conflicts` with the conflicting paths, as a dry run against the checkout as it is now; 404 `no_worktree`, 409 `worktree_failed` |
 | GET | `/sessions/{id}/mentions?q=src` | File suggestions for chat. Requires workspace-wide `read` and `control` plus saved workspace trust. Returns `{files,partial}` as shown in [the fixture](server-contract.json). See [file suggestions](#file-suggestions) |
@@ -618,6 +619,10 @@ IDs on later reads, using the same IDs to deduplicate live events. Only the
 latest finish per session is available between polls. Older servers may
 omit the field. The independent `completion_status` field still describes
 the latest saved report and can outlive the controller.
+
+Each `GET /models` group maps model IDs to available catalog facts in
+`capabilities`. Entries have `context` and `output` token limits (nullable),
+`features` and `unverified`. Missing entries have unknown capabilities.
 
 Session-list entries also include `goal_objective` (up to 512 characters, or
 null), `todos: {total, completed, in_progress, cancelled}`, `activity` (up to

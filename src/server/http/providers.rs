@@ -24,6 +24,61 @@ pub(super) async fn list(context: ApiRequest) -> Result<Response> {
     })))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Probe {
+    id: String,
+}
+
+/// Probe only an already configured connection, without holding the registry
+/// lock during network I/O or returning upstream diagnostics to the renderer.
+pub(super) async fn test_connection(context: ApiRequest, req: Request) -> Result<Response> {
+    use crate::provider::ProviderFailure;
+    let api = &context.api;
+    authorize(api, &context.id, "providers", None).await?;
+    let Probe { id } = body(req).await?;
+    let connections = api.0.connections.as_ref().ok_or(Failure(
+        StatusCode::NOT_IMPLEMENTED,
+        "provider_setup_unavailable",
+    ))?;
+    let missing = || Failure(StatusCode::BAD_REQUEST, "provider_not_connected");
+    let factory = connections.registry.get(&id).ok_or_else(missing)?;
+    let session = connections
+        .session
+        .lock()
+        .await
+        .session_if_present(&id)
+        .filter(|s| factory.is_authorized(s))
+        .cloned()
+        .ok_or_else(missing)?;
+    authorize(api, &context.id, "providers", None).await?;
+    let status = if matches!(
+        factory.metadata().discovery,
+        crate::model_catalog::DiscoveryKind::Static | crate::model_catalog::DiscoveryKind::Zai
+    ) {
+        "unsupported"
+    } else {
+        match tokio::time::timeout(
+            Duration::from_secs(10),
+            factory.probe_reachability(&session),
+        )
+        .await
+        {
+            Err(_) => "timeout",
+            Ok(Ok(())) => "reachable",
+            Ok(Err(err)) => match err.downcast_ref::<ProviderFailure>() {
+                Some(ProviderFailure::Http { status: 401, .. }) => "unauthorized",
+                Some(ProviderFailure::Http { status: 403, .. }) => "forbidden",
+                Some(ProviderFailure::Http { status: 402, .. }) => "quota",
+                Some(ProviderFailure::Http { status: 429, .. }) => "rate_limited",
+                Some(ProviderFailure::Http { status: 404, .. }) => "unsupported",
+                _ => "unavailable",
+            },
+        }
+    };
+    Ok(response(json!({"status":status})))
+}
+
 pub(super) async fn connect(context: ApiRequest, req: Request) -> Result<Response> {
     let api = &context.api;
     authorize(api, &context.id, "providers", None).await?;

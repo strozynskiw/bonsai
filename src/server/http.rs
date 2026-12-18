@@ -609,6 +609,8 @@ struct CreateSession {
 #[serde(deny_unknown_fields)]
 struct ModelMutation {
     request_id: String,
+    #[serde(default)]
+    reload: bool,
     provider_id: String,
     model: String,
 }
