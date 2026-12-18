@@ -1107,6 +1107,7 @@ export function verificationPanel({ tone, label, detail, checks, reason }) {
   const panel = el('details', 'reply-checks');
   const head = el('summary');
   head.append(title);
+  if (checks.length) head.append(el('span', 'meta', ' · ' + checks.filter(check => check.passed).length + '/' + checks.length + ' passed'));
   panel.append(head, el('div', 'meta', [detail, reason].filter(Boolean).join(' · ')));
   const list = el('ul', 'report-list');
   for (const { command, result, target, passed } of checks) {
@@ -1483,6 +1484,34 @@ export function formatCost(micros) {
 
 export function formatTokens(n) {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n ?? 0);
+}
+
+export function activityText(summary, live) {
+  const count = live?.pending.length ?? summary?.pending_interactions ?? 0;
+  if (count) return 'Waiting for ' + sessionMeta(summary, live).text.replace(/^question$/, 'an answer');
+  const current = live?.todos?.find(t => t.status === 'in_progress')?.content;
+  const total = live?.todos?.length || summary?.todos?.total || summary?.progress_total;
+  const done = live?.todos?.length ? live.todos.filter(t => t.status === 'completed').length
+    : summary?.todos?.completed ?? summary?.progress_done ?? 0;
+  const task = current || live?.status || summary?.activity || summary?.goal_objective || 'Working';
+  const quiet = summary?.quiet_minutes;
+  return (total ? done + '/' + total + ' · ' : '') + task +
+    (quiet >= 2 ? ' · No new events for ' + quiet + ' min' : '');
+}
+
+// Update only the clock nodes. Ticks never rebuild a list or transcript.
+export function updateClocks(now = Date.now()) {
+  for (const clock of document.querySelectorAll('time[data-start]')) {
+    const text = formatDuration(Math.max(0, now - Number(clock.dataset.start)));
+    if (clock.textContent !== text) clock.textContent = text;
+  }
+}
+
+export function runClock(start) {
+  const clock = el('time', 'mono', formatDuration(Math.max(0, Date.now() - start)));
+  clock.title = 'Elapsed this run';
+  clock.dataset.start = String(start);
+  return clock;
 }
 
 function formatDuration(ms) {

@@ -2,7 +2,7 @@
 // bridge resolves cross-project navigation in the owning window.
 import { loadBriefs, matchesSession } from './mission.js';
 import { stepSession } from './route.js';
-import { el, sessionMeta, sessionTitle } from './view.js';
+import { el, sessionMeta, sessionTitle, activityText, runClock } from './view.js';
 
 const RECENT = 3;
 
@@ -194,7 +194,7 @@ export class SessionSidebar {
   render(sessions, queue, workspace, current, live, now = Date.now(), drafts = new Set()) {
     // Streaming tokens don't affect the list. Only compare small, live fields.
     const key = JSON.stringify([workspace?.name, workspace?.path, current, live?.running,
-      live?.goal, live?.pending.map(p => p.kind), Math.floor(now / 60000), ...drafts]);
+      live?.goal, this.mode === 'activity' && live?.status, live?.pending.map(p => p.kind), Math.floor(now / 60000), ...drafts]);
     const peers = this.projects?.peers;
     if (key === this.key && sessions === this.sessions && queue === this.queue && this.peers === peers) return;
     this.peers = peers;
@@ -222,6 +222,19 @@ export class SessionSidebar {
         row.title = sessionTitle(session);
         row.setAttribute('aria-current', String(!peer && session.id === this.current));
         row.append(el('span', 'title', row.title), el('span', 'meta', peer?.name ?? name));
+        if (label === 'Running' || label === 'Needs you') {
+          const live = !peer && session.id === this.current && this.live;
+          const task = activityText(session, live || null);
+          const line = el('span', 'activity-task');
+          if (session.run_started_at_ms) line.append(runClock(session.run_started_at_ms));
+          line.append(el('span', '', task));
+          row.title += ' · ' + task;
+          row.append(line);
+        } else if (label === 'Queued' && !peer && queued.get(session.id)?.state === 'held') {
+          row.append(el('span', 'meta', 'Held · Open Mission Control'));
+        } else if (label === 'Recent' && session.completion_status) {
+          row.lastChild.textContent += ' · ' + session.completion_status.replaceAll('_', ' ');
+        }
         row.onclick = () => {
           this.show();
           if (peer) projects.openChat(peer, session.id);

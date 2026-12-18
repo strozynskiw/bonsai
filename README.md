@@ -342,6 +342,15 @@ request is resolved.
 look under **Recent** for the same status. Finished worktrees stay visible
 until you merge, keep or discard them.
 
+Open **Inbox** to work through requests, issues and completed runs. The
+desktop includes open projects and the latest saved results from closed
+projects. **Respond** opens the waiting card in its own project. Prompt text
+and decisions stay there. **Mark reviewed** hides a result in this window
+until you restore it under **Reviewed** or the agent finishes new work.
+**Activity** shows running time, progress and what each agent is waiting for.
+Use **⌘K** or **Ctrl+K** to find agents by project, name or session number,
+jump to a settings page or run an action.
+
 The **Needs you** count includes approvals and questions across the workspace.
 Click it to open the inbox without losing your chat draft. Select the session
 name on a request to see that exact prompt in chat. Outside a text field,

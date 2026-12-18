@@ -106,6 +106,7 @@ pub(crate) struct LoadedAgent {
     pub(crate) last_finished: Option<FinishedRun>,
     pub(crate) todos: Option<crate::storage::server_api::TodoProgress>,
     pub(crate) activity: Option<String>,
+    pub(crate) quiet_ms: Option<u128>,
     pub(crate) cost_micros: Option<u64>,
 }
 
@@ -287,10 +288,10 @@ impl AgentPool {
             .collect();
         let mut agents = Vec::with_capacity(controllers.len());
         for (id, controller) in controllers {
-            let (pending, activity, cost_micros, last_finished) = controller
+            let (pending, (activity, quiet_ms), cost_micros, last_finished) = controller
                 .snapshot()
                 .await
-                .map_or((Vec::new(), None, None, None), |(control, sink)| {
+                .map_or((Vec::new(), (None, None), None, None), |(control, sink)| {
                     let requests = control
                         .pending
                         .iter()
@@ -322,6 +323,7 @@ impl AgentPool {
                 last_finished,
                 todos: controller.todo_progress().await,
                 activity,
+                quiet_ms,
                 cost_micros,
             });
         }

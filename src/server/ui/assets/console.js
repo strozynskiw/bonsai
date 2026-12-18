@@ -12,7 +12,7 @@ import { holdReason, modelLabel, sendKey } from './mission.js';
 import { sessionSelection } from './models.js';
 import { RewindDialog } from './rewind.js';
 import { applyEvent, applySnapshot, emptySession, isRunning, prependTranscript, recordAnswer } from './store.js';
-import { completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderPending, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
+import { activityText, runClock, completionLinks, editFiles, renderTool, reportTools, reportVerification, verificationPanel, FILE_TOOLS, answeredLine, captureToolDisclosures, el, waitNotice, runSummary, renderContext, renderPending, renderTranscript, restoreToolDisclosures, sessionTitle } from './view.js';
 
 export const MODE_LABELS = { ask: 'Ask', conservative: 'Conservative', balanced: 'Balanced', 'auto-accept': 'Auto-accept', yolo: 'Yolo' };
 
@@ -194,8 +194,17 @@ export function createConsole({
       state.pendingKey = pendingKey;
       renderPending(dom.pending, state.readOnly ? [] : pending, answer, s?.id, s?.runId, state.responses);
     }
-    dom.statusLine.textContent = s?.status ?? '';
     const running = isRunning(s);
+    const task = running ? activityText(summary, s) : '';
+    const start = running && summary?.working && summary.run_started_at_ms;
+    const activityKey = JSON.stringify([start, task]);
+    if (state.activityKey !== activityKey) {
+      state.activityKey = activityKey;
+      dom.statusLine.replaceChildren();
+      if (start) dom.statusLine.append(runClock(start));
+      if (task) dom.statusLine.append(el('span', '', task));
+      dom.statusLine.title = task;
+    }
     dom.runSummary.hidden = !s || state.settings || state.library;
     if (!dom.runSummary.hidden) {
       const { status, detail } = runSummary(s, state, queued);
@@ -725,6 +734,49 @@ export function createConsole({
     if (note.textContent !== message) note.textContent = message;
   }
 
+  // The inbox may be looking at a different chat. Use its own snapshot and
+  // request identity, without selecting the chat or replacing its draft.
+  async function recoverRow(row) {
+    const id = row.id;
+    const api = state.api;
+    const stale = 'This run changed. Open the chat to check its latest state.';
+    if (state.sending.has(id) || rewind.flow.blocked(id) || replies.get(id)?.interrupt) return 'This chat is busy.';
+    state.sending.add(id);
+    schedule();
+    try {
+      await refreshSessions();
+      const latest = state.sessions.find(s => s.id === id);
+      if (state.api !== api || !latest || latest.working || latest.pending_interactions ||
+          latest.completion_status !== row.completion_status || latest.task_ended_at_ms !== row.task_ended_at_ms ||
+          latest.last_finished?.run_id !== row.last_finished?.run_id || state.queue.some(q => q.id === id)) return stale;
+      if (!latest.loaded) await api.resume(id);
+      const session = applySnapshot(emptySession(id), await api.sessionTail(id));
+      const target = retryTarget(session);
+      if (!target || target.runId !== (row.last_finished?.run_id ?? null) ||
+          session.pending.length || !!target.interrupted !== (row.completion_status === 'interrupted') ||
+          state.api !== api || rewind.flow.blocked(id)) return stale;
+      let attempt = state.retries.get(id);
+      if (attempt?.token !== target.token) {
+        attempt = {token:target.token, request:requestId(), accepted:false};
+        state.retries.set(id, attempt);
+      }
+      if (!attempt.accepted) {
+        const text = target.interrupted ? RETRY_MESSAGE.replace('failed run', 'interrupted run') : RETRY_MESSAGE;
+        await api.retry(id, text, attempt.request, target.runId);
+        attempt.accepted = true;
+        attempt.message = 'Recovery requested.';
+      }
+      return 'Recovery requested. Completed work is kept.';
+    } catch (e) {
+      if (e.code === 'message_conflict') return stale;
+      if (e.status === 409) return 'This workspace is busy. Open the chat for options.';
+      return 'Recovery not confirmed. Retry to check the same request.';
+    } finally {
+      state.sending.delete(id);
+      schedule();
+    }
+  }
+
   async function retryFailedRun() {
     const s = state.session;
     const target = retryTarget(s);
@@ -1085,6 +1137,8 @@ export function createConsole({
   }
 
   return {
+    recoverable: () => canRetryRun(retryPolicy(state.session, retryTarget(state.session))),
+    recover: retryFailedRun, recoverRow,
     flush: queuedReplies.flush, forget: ids => drafts.forget(ids),
     get draftIds() { return drafts.ids; },
     render: renderConsole, wire, reflow, revealItem, select, ensureLive, switchDraft, stop, focusConsole, find: find.open,

@@ -316,7 +316,17 @@ option { background: var(--surface); color: var(--text); }
 .side-footer .all-sessions { margin: 0; flex: 1; min-width: 0; padding-right: 2px; color: var(--muted); font-size: var(--type-small); }
 #new-session { color: var(--text); font-weight: 550; }
 #new-session .glyph { color: var(--accent); }
-#activity-count { margin-left: auto; }
+#activity-count, #inbox-count { margin-left: auto; }
+#inbox-count, .inbox-result .attention { color: var(--attention); }
+#unified-inbox { width: min(720px, calc(100vw - 24px)); height: min(690px, calc(100dvh - 40px)); }
+#unified-inbox .rewind-head select { min-width: 0; max-width: 55%; text-overflow: ellipsis; font: inherit; color: var(--text-2); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; }
+#unified-inbox .inbox-count { overflow-wrap: anywhere; }
+#unified-inbox .segmented { margin: 14px 18px 0; flex: none; flex-wrap: wrap; }
+#unified-inbox .segmented button { flex: auto; min-height: 34px; padding-inline: 5px; }
+.inbox-result { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 14px 0; border-bottom: 1px solid var(--hairline); }
+.inbox-result > :first-child { flex: 1 1 230px; overflow-wrap: anywhere; }
+.inbox-result .meta { margin-bottom: 4px; }
+.inbox-result .actions { display: flex; gap: 12px; align-items: center; }
 #activity-count.attention { color: var(--attention); }
 #activity-list .session { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; padding-block: 8px; }
 #activity-list .meta { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 400; }
@@ -658,6 +668,9 @@ option { background: var(--surface); color: var(--text); }
 .link-bar.updated { background: var(--surface-active); color: var(--muted); }
 .status-line { padding: 0 var(--inset) 6px; color: var(--meta); font-size: var(--type-meta); min-height: 0; }
 .status-line:empty { display: none; }
+.activity-task, .status-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: var(--type-small); color: var(--text-2); }
+.activity-task span, .status-line span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+time[data-start] { flex: none; font-variant-numeric: tabular-nums; color: var(--accent); }
 .wait-bar { display: flex; align-items: center; gap: 14px; margin: 0 var(--inset) 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; color: var(--muted); font-size: var(--type-small); }
 .wait-bar > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .wait-bar .button { flex: none; }
@@ -1566,7 +1579,24 @@ input::placeholder, textarea::placeholder { color: var(--meta); opacity: 1; }
 .provider-connection { flex-wrap: wrap; }
 .provider-connection > div { flex: 1 1 175px; min-width: 0; overflow-wrap: anywhere; }
 .provider-connection [role=status]:not(:empty) { margin-top: 6px; color: var(--text-2); }
+#unified-inbox .rewind-body { flex: 1; padding-top: 6px; }
+.inbox-result { padding: 16px 10px; gap: 8px 16px; }
+.inbox-result:focus-visible, .inbox-card:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; border-radius: 6px; }
+.inbox-result .actions { flex-wrap: wrap; gap: 2px 14px; }
+.inbox-result .actions button { min-height: 34px; }
+.inbox-result .result-name { font-weight: 560; }
+.inbox-result[data-group="3"] .meta strong { color: var(--accent); }
+.result-facts, .result-notes, .inbox-feedback { margin-top: 5px; font-size: var(--type-small); color: var(--text-2); }
+.result-notes { flex: 1 0 100%; padding: 10px 14px; background: var(--bg); border-radius: 8px; overflow-wrap: anywhere; }
+.result-notes div + div { margin-top: 6px; }
+.inbox-keys, .inbox-feedback:not(:empty) { padding: 10px 18px; border-top: 1px solid var(--hairline); }
+.inbox-feedback:empty { display: none; }
 @media (max-width: 760px) {
+  .inbox-keys { display: none; }
+  #unified-inbox .segmented { display: grid; grid-template-columns: repeat(3,1fr); gap: 1px; background: var(--hairline); }
+  #unified-inbox .segmented button { border: 0; min-height: 40px; background-color: var(--surface); }
+  #unified-inbox .segmented button[aria-pressed=true] { background-color: var(--surface-active); }
+  .inbox-result .actions button, .model-tools button, .repair button { min-height: 44px; }
   .model-tools { gap: 2px 14px; }
   .model-tools .segmented { width: 100%; }
   .model-tools .segmented button { flex: 1; }

@@ -31,6 +31,8 @@ pub(crate) struct ApiSessionSummary {
     pub goal_objective: Option<String>,
     pub todos: TodoProgress,
     pub completion_verification: VerificationSummary,
+    pub changed_files: i64,
+    pub caveats: i64,
     /// The connection and model the session runs on next.
     pub provider_id: String,
     pub model: String,
@@ -317,6 +319,8 @@ impl Storage {
                     COALESCE(todo_counts.completed, 0) AS todos_completed,
                     COALESCE(todo_counts.in_progress, 0) AS todos_in_progress,
                     COALESCE(todo_counts.cancelled, 0) AS todos_cancelled,
+                    COALESCE(CASE WHEN json_valid(report.metadata_json) THEN json_array_length(report.metadata_json, '$.changed_files') END, 0) AS changed_files,
+                    COALESCE(CASE WHEN json_valid(report.metadata_json) THEN json_array_length(report.metadata_json, '$.caveats') END, 0) AS caveats,
                     CASE WHEN json_valid(report.metadata_json) THEN json_extract(report.metadata_json, '$.status') END AS completion_status,
                     CASE WHEN json_valid(report.metadata_json) THEN json_extract(report.metadata_json, '$.verification.status') END AS verification_status,
                     CASE WHEN json_valid(report.metadata_json) THEN json_extract(report.metadata_json, '$.verification_evidence.freshness') END AS verification_freshness,
@@ -386,6 +390,8 @@ impl Storage {
             },
             provider_id: row.try_get("provider_id")?,
             model: row.try_get("model")?,
+            changed_files: row.try_get("changed_files")?,
+            caveats: row.try_get("caveats")?,
             completion_status: row.try_get("completion_status")?,
             approval_level: row
                 .try_get::<Option<String>, _>("server_approval_level")?

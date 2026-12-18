@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+const dir = process.argv[2] ?? fileURLToPath(new URL('../../../../src/server/ui/assets', import.meta.url));
+const { inboxRows } = await import(dir + '/triage.js');
+const { moveReply, replyQueue } = await import(dir + '/replies.js');
+const { activityText } = await import(dir + '/view.js');
+const { filterCommands } = await import(dir + '/palette.js');
+
+const waiting = {id: 1, working: true, pending_interactions: 2, pending_questions: 1, completion_status: 'failed'};
+const peers = [
+  {label:'self', current:true, agents:[waiting]},
+  {label:'loading', loading:true, agents:[waiting]},
+  {label:'live', agents:[waiting, {id:2, completion_status:'failed'}]},
+  {label:'closed', saved:true, agents:[waiting, {id:3, completion_status:'completed'}]},
+];
+const rows = inboxRows([waiting, {id:2, completion_status:'interrupted', task_ended_at_ms:11},
+  {id:3, completion_status:'failed'}, {id:4, working:true, completion_status:'completed'}], peers, [{id:3}]);
+assert.deepEqual(rows.map(r => r.label), ['1 approval · 1 question','1 approval · 1 question','Interrupted','Failed','Completed','Working']);
+assert.equal(new Set(rows.map(r => r.key)).size, rows.length);
+assert.equal(activityText(waiting), 'Waiting for 2 requests');
+assert.equal(activityText({progress_done:1,progress_total:3}), '1/3 · Working');
+assert.equal(activityText({}, {pending:[],todos:[{content:'Index',status:'completed'},{content:'Test',status:'in_progress'}]}), '1/2 · Test');
+const peer = {id:'peer-project-7', sessionId:7, group:'Agent', label:'Build', keywords:'Peach'};
+assert.deepEqual(filterCommands([peer], 'peach #7'), [peer]);
+assert.deepEqual(filterCommands([peer], '#71'), []);
+
+const a = {text:'A',level:'ask',images:[{key:'one'}]}, b = {text:'B',level:'balanced',images:[]};
+const queue = {items:[a,b], run:'start'};
+assert.ok(moveReply(queue, b, 0));
+assert.equal(moveReply(queue, {}, 1), false);
+assert.deepEqual(queue.items, [b,a]);
+const drafts = {replies:new Map([[1,queue]]), update(){}};
+const sent = [];
+const state = {sending:new Set(), api:{async message(...args) { sent.push(args); return {run_id:'next'}; }}};
+const { flush } = replyQueue({state, drafts, blocked:()=>false, schedule(){}});
+const row = {id:1,last_finished:{run_id:'start',status:'completed'}};
+queue.editing = a;
+flush([row]);
+assert.equal(sent.length,0);
+queue.editing = null;
+flush([{...row,pending_interactions:1}]);
+assert.equal(sent.length,0);
+flush([row]); flush([row]);
+assert.equal(moveReply(queue,a,0),false);
+await Promise.resolve();
+assert.equal(sent.length,1);
+assert.deepEqual(sent[0].slice(0,4), [1,'B','balanced',[]]);
+assert.equal(sent[0][4].after, 'start');
+assert.ok(sent[0][4].request);
+assert.deepEqual(queue.items,[a]);
+const stopped = {id:1,last_finished:{run_id:'next',status:'interrupted'}};
+flush([stopped]);
+assert.ok(queue.paused);
+queue.paused = false;
+queue.interrupt = true;
+flush([stopped]);
+await Promise.resolve();
+assert.deepEqual(sent[1].slice(0,4),[1,'A','ask',a.images]);
+assert.equal(sent[1][4].after, 'next');
+assert.notEqual(sent[0][4].request, sent[1][4].request);
+assert.equal(drafts.replies.size,0);
+console.log('Inbox scope, activity, peer search and reply delivery checks passed');
+
+const { resultFacts, resultDetails } = await import(dir + '/outcomes.js');
+const { localDefaults } = await import(dir + '/defaults.js');
+const { modelFacts, modelChoices } = await import(dir + '/models.js');
+const { testConnection } = await import(dir + '/providers.js');
+const { failureHint } = await import(dir + '/chat.js');
+
+const stored = new Map();
+const storage = { getItem:k => stored.get(k), setItem:(k,v) => stored.set(k,v) };
+const save = (key,id,remove=false) => localDefaults('one',{project:false,key,value:{id,remove}},storage).app;
+const first = {id: 42, task_ended_at_ms:11, completion_status:'failed'};
+const key = (row, peer=false) => inboxRows(peer ? [] : [row], peer ? [{label:'other',agents:[row]}] : [], [])[0].reviewId;
+save('reviewed', key(first));
+assert.deepEqual(localDefaults('two',null,storage).app.reviewed, [key(first,true)]);
+assert.notEqual(key({...first,task_ended_at_ms:12}), key(first));
+assert.deepEqual(save('reviewed',key(first),true).reviewed, []);
+for (let i=0;i<10;i++) save('recentModels','provider/'+i);
+assert.deepEqual(save('recentModels','provider/4').recentModels, [4,9,8,7,6,5,3,2].map(n=>'provider/'+n));
+save('favorites','provider/same');
+assert.deepEqual(save('favorites','other/same').favorites,['other/same','provider/same']);
+const spec = {context:64000,features:['attachment','tool-call']};
+assert.match(modelFacts(spec), /64,000 context.*Attachments.*Tools/);
+assert.match(modelFacts(undefined), /No capability/);
+const options = modelChoices({groups:[{provider_id:'a',label:'A',models:['chat','text'],capabilities:{chat:spec}}]},null,()=>{});
+assert.deepEqual(filterCommands(options,'tools attachments',true).map(o=>o.id),['a/chat']);
+const proof = {status:'passed',freshness:'fresh',total:3,passed:3};
+assert.equal(resultFacts({changed_files:1,completion_verification:proof}),'1 file changed · 3 checks passed');
+assert.match(resultFacts({completion_verification:{...proof,freshness:'stale'}}),/stale/);
+assert.match(resultFacts({todos:{total:5,completed:2,cancelled:1}}),/2 remaining/);
+const remote = {id:8, completion_status:'completed', checks_failed:true, checks_total:2, checks_passed:1,
+  progress_total:4, progress_done:1, progress_cancelled:1};
+assert.equal(inboxRows([], [{label:'peer',agents:[remote]}], [])[0].group, 1);
+assert.match(resultFacts(remote),/Verification failed.*1[/]2 passed.*2 remaining/);
+assert.match(activityText({quiet_minutes:4}),/No new events for 4 min/);
+assert.doesNotMatch(activityText({quiet_minutes:1}),/No new events/);
+const transcript = [{type:'assistant_message',data:{text:'another turn'}},
+  {type:'user_message',data:{text:'fix the bug'}},
+  {type:'completion_report',data:{status:'interrupted',changed_files:[{path:'app.js'}]}}];
+assert.deepEqual(resultDetails({transcript,todos:[{status:'pending',content:'Verify'}]},'interrupted'),
+  ['fix the bug','app.js','Next · Verify']);
+assert.match(resultDetails({transcript},'completed')[0],/changed/);
+assert.match(failureHint('HTTP 401'),/reconnect/);
+assert.match(failureHint('HTTP 429'),/Wait/);
+const probe = {}, status = {};
+await testConnection({testProvider:async () => ({status:'unauthorized'})},'a',probe,status);
+assert.match(status.textContent,/Login rejected/);
+await testConnection({testProvider:async () => { throw new Error('secret'); }},'a',probe,status);
+assert.doesNotMatch(status.textContent,/secret/);
+assert.equal(probe.disabled,false);

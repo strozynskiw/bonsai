@@ -131,6 +131,8 @@ export class SettingsView {
       ['Chat commands', '/ at message start'], ['Mention a file', '@ then filename'], ['Send message', 'Enter'], ['New line', 'Shift+Enter'],
       ['Stop run', mod + '.'], ['Focus mode in chat', mod + '\\'], ['Mission control', 'G then M'],
       ['Find sessions or agents', 'G then S'], ['Browse session results', '↑ / ↓ then Enter'],
+      ['Inbox', mod + 'I'], ['Move between inbox items', 'J / K'], ['Open focused item', 'Enter'],
+      ['Focus first action', 'A'], ['Review changes', 'G then R'], ['Choose model', mod + 'Shift+M'],
       ['Previous / next session', 'K / J'], ['Previous / next request', '[ / ]'],
     ];
     if (desktop) {

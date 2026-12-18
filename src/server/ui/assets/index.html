@@ -18,7 +18,7 @@
     <span class="meta mono" id="session-detail"></span>
     <div class="run-summary" id="run-summary" hidden><span id="run-state"></span><span id="run-progress"></span></div>
     <span class="spacer"></span>
-    <button id="needs-you" type="button" title="Open the approval inbox in Mission control" hidden>Needs you <span class="mono"></span></button>
+    <button id="needs-you" type="button" title="Open inbox" hidden>Needs you <span class="mono"></span></button>
     <span class="meta mono" id="usage"></span>
     <button class="panel-open" id="find-open" type="button" aria-label="Find in chat" aria-controls="chat-find" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></svg></button>
     <button class="panel-open" id="focus-mode" type="button" aria-label="Focus mode" aria-pressed="false" hidden><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg></button>
@@ -36,7 +36,8 @@
     </div>
     <div class="side-tools" id="side-tools">
       <button id="new-session" class="all-sessions" type="button" title="New chat"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 4v16M4 12h16"/></svg>New chat</button>
-      <button id="activity-open" class="all-sessions" type="button" aria-expanded="false"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2 14 6 4h12l4 10v6H2zM2 14h6l2 3h4l2-3h6"/></svg>Activity<span id="activity-count" class="meta"></span></button>
+      <button id="inbox-open" class="all-sessions" type="button" aria-haspopup="dialog"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2 14 6 4h12l4 10v6H2zM2 14h6l2 3h4l2-3h6"/></svg>Inbox<span id="inbox-count" class="meta"></span></button>
+      <button id="activity-open" class="all-sessions" type="button" aria-expanded="false"><svg class="glyph" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Activity<span id="activity-count" class="meta"></span></button>
     </div>
     <button class="all-sessions" type="button" id="sidebar-back" hidden>‹ Back to chats</button>
     <div id="side-search" hidden>
@@ -227,6 +228,7 @@
   </form>
 </dialog>
 
+<dialog id="unified-inbox" class="rewind-dialog" aria-labelledby="inbox-title"></dialog>
 <dialog id="rewind" class="rewind-dialog" aria-labelledby="rewind-title"></dialog>
 
 <dialog id="connect" class="connect">

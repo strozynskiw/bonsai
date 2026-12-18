@@ -35,6 +35,15 @@ async function checkProjects(page) {
   await picker.waitFor();
   assert.equal(await page.locator('#project-choices button').count(), 0, 'only local sessions are mounted by default');
   assert.match(await page.innerText('#activity-count'), /1 waiting/);
+  await page.click('#inbox-open');
+  const inbox = page.locator('#unified-inbox');
+  assert.match(await inbox.innerText(), /1 approval.*Orchard · Archive/s);
+  await inbox.getByText('Respond').click();
+  assert.deepEqual(await page.evaluate(() => window.switches.pop()), {type:'switch', label:'project-1', destination:{inbox:2}});
+  await page.click('#palette-open');
+  await page.fill('#palette-input', 'archive reference #98');
+  await page.press('#palette-input', 'Enter');
+  assert.deepEqual(await page.evaluate(() => window.switches.pop()), {type:'switch', label:'project-1', destination:{chat:98}});
   await page.click('#activity-open');
   const activity = page.locator('#activity-list');
   assert.equal(await activity.locator('.session').count(), 5);
@@ -86,6 +95,98 @@ async function checkProjects(page) {
   await tree.evaluate(node => { node.scrollTop = 0; });
 }
 
+// Standalone so the interrupted run and its edited file use a fresh project.
+async function checkSupervision(page) {
+  const inbox = page.locator('#unified-inbox');
+  const action = name => inbox.getByRole('button', {name, exact:true});
+  const key = value => page.keyboard.press(value);
+  let recoveries = 0, messages = 0;
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/messages')) {
+      messages++;
+      if (request.postDataJSON().retry) recoveries++;
+    }
+  });
+  const send = async text => {
+    await page.fill('#message', text);
+    await page.press('#message', 'Enter');
+    await page.waitForFunction(() => !document.querySelector('#message').value);
+  };
+  await page.fill('#spawn-text', 'ask format');
+  await page.press('#spawn-text', 'Enter');
+  await page.waitForSelector('#pending .option');
+  await key('Control+i');
+  await inbox.locator('.option').first().waitFor();
+  await key('j');
+  await key('a');
+  await inbox.locator('.option:focus').waitFor();
+  await key('Enter');
+  await action('Summary').click();
+  await inbox.getByText('Answer received.', {exact:true}).waitFor();
+  await action('Mark reviewed').click();
+  await action('Reviewed 1').click();
+  await action('Restore').click();
+  await key('Escape');
+
+  await send('progress showcase');
+  await page.waitForSelector('#stop:visible');
+  await page.click('#inbox-open');
+  await inbox.locator('.result-facts').filter({hasText:/1\/4.*Update the interface/}).waitFor();
+  await key('Escape');
+  await page.click('#stop');
+  await page.waitForSelector('#resume-turn');
+  await page.click('#inbox-open');
+  await action('Resume').click();
+  await inbox.getByText(/Recovery requested/).waitFor();
+  await action('Mark reviewed').waitFor();
+  await key('Escape');
+  await page.waitForFunction(() => document.querySelector('#stop').hidden &&
+    [...document.querySelectorAll('.assistant')].some(n => n.textContent.includes('Continue my last request')));
+  assert.equal(recoveries, 1);
+
+  await send('failure showcase');
+  await page.waitForSelector('#pending button:not([hidden]),.retry-run:visible');
+  const allow = page.getByText('Allow once', {exact:true}).first();
+  if (await allow.isVisible()) await allow.click();
+  await page.waitForSelector('.retry-run:visible');
+  await page.fill('#message', 'Unsent draft');
+  const before = messages;
+  await page.click('.repair button:has-text("Test connection")');
+  await page.getByText('Model endpoint responded.', {exact:false}).waitFor();
+  await page.click('.repair button:has-text("Reconnect")');
+  const dialog = page.locator('.provider-dialog');
+  await dialog.locator('input[type=password]').fill('synthetic-only');
+  await dialog.getByLabel('Credential storage').selectOption('session');
+  await dialog.locator('[type=submit]').click();
+  const change = () => page.waitForResponse(r => r.url().endsWith('/model') && r.request().method() === 'POST');
+  const reload = change();
+  await dialog.getByText('Apply to chat').click();
+  assert.equal((await reload).status(), 200);
+  await page.waitForSelector('.retry-run:visible');
+  await page.click('.repair button:has-text("Switch model")');
+  await page.fill('#palette-input', 'mock-text-model');
+  const switched = change();
+  await key('Enter');
+  assert.equal((await switched).status(), 200);
+  await page.waitForFunction(() => document.querySelector('#model').textContent.includes('mock-text-model'));
+  assert.equal(messages, before);
+  assert.equal(await page.inputValue('#message'), 'Unsent draft');
+
+  await page.click('#inbox-open');
+  await action('Summary').click();
+  await inbox.getByText('recovery-proof.txt', {exact:true}).waitFor();
+  await page.setViewportSize({width:390, height:844});
+  assert.ok(await inbox.evaluate(node => node.scrollWidth <= node.clientWidth));
+  await action('Retry').click();
+  await inbox.getByText(/Recovery requested/).waitFor();
+  await action('Mark reviewed').waitFor();
+  await inbox.locator('.inbox-result[data-group="2"]').waitFor({timeout:25000});
+  await action('Summary').click();
+  await inbox.getByText(/No completed tool call was replayed/).waitFor();
+  assert.equal(recoveries, 2);
+  assert.equal(await page.inputValue('#message'), 'Unsent draft');
+}
+
 async function check() {
   const root = path.resolve(__dirname, '../../../../target/web-verification');
   const run = fs.realpathSync(path.join(root, 'current'));
@@ -119,6 +220,12 @@ async function check() {
     await page.goto(launch);
     await visible('#new-chat .spawn-model');
     await visible('#sessions .empty-list');
+    if (process.argv.includes('--supervision')) {
+      await checkSupervision(page);
+      assert.deepEqual(errors, []);
+      console.log('PASS inbox, live progress, resume, reconnect, model switch and retry with draft');
+      return;
+    }
     if (desktop) await checkProjects(page);
     const panel = await page.locator('#session-panel').boundingBox();
     assert.ok(panel.y < 90 && panel.y + panel.height === 800, 'The tree fills the sidebar below the header');

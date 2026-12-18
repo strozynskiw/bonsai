@@ -97,6 +97,7 @@ struct State {
     followups: Option<Followups>,
     inspections: std::collections::BTreeMap<String, ToolInspection>,
     activity: Option<String>,
+    last_event: Option<std::time::Instant>,
 }
 
 #[derive(Debug)]
@@ -108,6 +109,7 @@ struct Followups {
 
 impl State {
     fn emit(&mut self, events: &broadcast::Sender<OrderedEvent>, event: SessionEvent) {
+        self.last_event = Some(std::time::Instant::now());
         self.sequence = self.sequence.saturating_add(1);
         let event = OrderedEvent {
             sequence: self.sequence,
@@ -198,12 +200,31 @@ impl SessionSink {
     }
 
     /// Compact live progress for the board, without materializing a transcript.
-    pub(crate) fn activity(&self) -> Option<String> {
-        self.state
+    pub(crate) fn activity(&self) -> (Option<String>, Option<u128>) {
+        let state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .activity
-            .clone()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let quiet = state.last_event.map(|at| at.elapsed().as_millis());
+        let task = state
+            .todos
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|todo| todo.status == crate::todo::TodoStatus::InProgress)
+            .map(|todo| {
+                let mut text = todo.content.clone();
+                crate::util::ansi::strip_terminal_controls_in_place(&mut text);
+                crate::redact::redact_in_place(&mut text);
+                text
+            });
+        let activity = match (&state.activity, task) {
+            (Some(status), Some(task)) if *status != task => format!("{status} · {task}"),
+            (Some(status), _) => status.clone(),
+            (None, Some(task)) => task,
+            (None, None) => return (None, quiet),
+        };
+        (Some(activity.chars().take(160).collect()), quiet)
     }
 
     /// Current-runtime references only. Archived records must never be rebound

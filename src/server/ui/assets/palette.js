@@ -3,7 +3,7 @@
 // rule) and details sit in their own right-aligned column.
 
 /**
- * @typedef {{ id: string, group: string, label: string, detail?: string, keywords?: string, run: () => void }} Command
+ * @typedef {{ id: string, group: string, label: string, sessionId?: number, detail?: string, keywords?: string, run: () => void }} Command
  */
 
 const PAGE_SIZE = 12;
@@ -15,7 +15,7 @@ const PAGE_SIZE = 12;
  *
  * @param {{
  *   session: null | { id: number, running: boolean, readOnly: boolean, stopping: boolean, goalState: string|null, hasChanges: boolean, worktree?: boolean, canMoveToWorktree?: boolean },
- *   sessions: { id: number, title: string, meta: string }[],
+ *   sessions: { id: number, title: string, meta: string, project?: string }[],
  *   autonomy: null | { level: string, levels: { id: string, label: string, summary: string }[] },
  *   models?: null | { current: { provider_id: string, model: string } | null, choices: { provider_id: string, label: string, model: string }[] },
  *   mac: boolean, focused?: boolean, pending?: number, canGoHome?: boolean,
@@ -42,8 +42,8 @@ export function buildCommands(ctx, act) {
   const commands = [];
   const mod = ctx.mac ? '⌘' : 'Ctrl+';
   const s = ctx.session;
-  if (ctx.pending && act.inbox) {
-    commands.push({ id: 'inbox', group: 'Go to', label: 'Open inbox', detail: `${ctx.pending} waiting`,
+  if (ctx.pending != null && act.inbox) {
+    commands.push({ id: 'inbox', group: 'Go to', label: 'Open inbox', detail: ctx.pending ? `${ctx.pending} waiting` : 'Requests and results',
       keywords: 'needs you pending requests approvals questions', run: act.inbox });
   }
   if (s && !s.readOnly) {
@@ -121,7 +121,7 @@ export function buildCommands(ctx, act) {
     const here = other.id === s?.id;
     commands.push({ id: `session-${other.id}`, group: 'Go to', label: other.title,
       detail: [`#${other.id}`, here ? 'current' : other.meta].filter(Boolean).join(' · '),
-      keywords: `session #${other.id} ${other.meta}`, run: here ? act.currentSession : () => act.select(other.id) });
+      keywords: `session agent chat #${other.id} ${other.meta} ${other.project ?? ''}`, run: here ? act.currentSession : () => act.select(other.id) });
   }
   // Keep the catalog after navigation. Switching reloads an idle session.
   if (s && !s.readOnly && !s.running && ctx.models && act.model) {
@@ -155,14 +155,15 @@ export function filterCommands(commands, query, grouped = false) {
   // a similarly named chat or a model whose name includes the same digits.
   const number = words.find(word => /^#\d+$/.test(word));
   const first = words[0];
+  const exact = words.join(' ');
   const startsWord = new RegExp(`(^|[\\s:#/._-])${escape(first)}`);
   const scored = [];
   commands.forEach((command, index) => {
-    if (number && command.id !== 'session-' + number.slice(1)) return;
+    if (number && command.id !== 'session-' + number.slice(1) && String(command.sessionId) !== number.slice(1)) return;
     const label = command.label.toLowerCase();
     const haystack = `${label} ${command.group.toLowerCase()} ${(command.keywords ?? '').toLowerCase()}`;
     if (!words.every((word) => word === number || haystack.includes(word))) return;
-    const rank = label.startsWith(first) ? 0 : startsWord.test(label) ? 1 : 2;
+    const rank = label === exact || command.group.toLowerCase() + ' ' + label === exact ? -1 : label.startsWith(first) ? 0 : startsWord.test(label) ? 1 : 2;
     scored.push({ command, rank, index });
   });
   if (!grouped) scored.sort((a, b) => a.rank - b.rank || a.index - b.index);

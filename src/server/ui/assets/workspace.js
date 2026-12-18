@@ -2,6 +2,7 @@ import { authorizeProvider, testConnection } from './providers.js';
 // Coordinate Mission control, navigation, notifications and the shared render loop.
 import { ApiError } from './api.js';
 import { MissionView, forgetBriefs, loadBriefs, missionFocus, todayUsage } from './mission.js';
+import { createInbox } from './triage.js';
 import { InboxView, inboxEntries, needsInbox, pendingCount } from './inbox.js';
 import { Notifier, listAlerts, promptIndex, sessionAlerts } from './notify.js';
 import { browseModels, sessionSelection } from './models.js';
@@ -15,7 +16,7 @@ import { ThemeController } from './theme.js';
 import { SessionSidebar, matchesSessionScope } from './sidebar.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt } from './route.js';
 import { isRunning } from './store.js';
-import { el, formatCost, waitNotice, formatTokens, promptFocus, sessionMeta, sessionTitle } from './view.js';
+import { el, updateClocks, formatCost, waitNotice, formatTokens, promptFocus, sessionMeta, sessionTitle } from './view.js';
 import { createConsole, MODE_LABELS } from './console.js';
 import { createSessionViews } from './session-views.js';
 import { createLanding, createConfirmation } from './landing.js';
@@ -189,6 +190,45 @@ export function createWorkspace({ state, dom, $ }) {
   }, state.responses);
 
   mission.inbox = inbox;
+  const unified = createInbox({
+    state, projects, $, answer: answerFromInbox, open: openWaiting,
+    preferences: () => saved.app, save: savePreference,
+    recover: row => chat.recoverRow(row), reconnect,
+    switchModel: async row => {
+      await openWaiting(row.id);
+      if (state.session?.id === row.id) pickModel(false);
+    },
+    fix: async row => {
+      await openWaiting(row.id);
+      if (state.session?.id !== row.id) return;
+      chat.focusConsole(() => {
+        if (!dom.message.value) {
+          dom.message.value = 'Investigate the failed checks from the last run, fix the cause and rerun those checks.';
+          dom.message.dispatchEvent(new Event('input'));
+        } else chat.notice('Your draft is still here. Send or clear it before drafting a fix request.');
+        dom.message.focus();
+      });
+    },
+    refresh: () => refreshSessions().catch(() => {}),
+    invalidate: () => {
+      // Chat and Mission Control retain their own DOM for the same draft.
+      // Rebuild it on return, including multiple-choice selections.
+      state.pendingKey = null;
+      inbox.leave();
+      schedule();
+    },
+    review: id => select(id).then(() => state.session?.id === id && views.openReview(null))
+      .catch(e => setConn(e.code ?? e.message)),
+  });
+  function showInbox(id) {
+    if (!state.api) return;
+    if (quick.open) quick.close();
+    if (palette.isOpen) palette.close();
+    panels.close({ restoreFocus: false });
+    unified.show(id);
+  }
+  if (notifier.native) notifier.native.inbox = showInbox;
+  $('inbox-open').onclick = () => showInbox();
   const confirmInPage = createConfirmation(dom, $);
   const chat = createConsole({
     state, dom, $, schedule, renderWorkspace: render, setConn, panels, mission, MAC,
@@ -252,8 +292,9 @@ export function createWorkspace({ state, dom, $ }) {
       approvalPolicy = state.autonomy;
       mission.applyDefaults(agentDefaults(saved, state.autonomy), state.models);
     }
+    unified.render();
     sidebar.render(state.sessions, state.queue, projects?.name ? {...workspace, name:projects.name} : workspace, s?.id,
-      live && { pending: live.pending, running: isRunning(live), goal: live.goal?.state }, Date.now(), chat.draftIds);
+      live && { pending: live.pending, status: live.status, todos: live.todos, running: isRunning(live), goal: live.goal?.state }, Date.now(), chat.draftIds);
     const summary = s && state.sessions.find((x) => x.id === s.id);
     const queued = s && state.queue.find(entry => entry.id === s.id);
     if (s) fresh = false;
@@ -373,6 +414,7 @@ export function createWorkspace({ state, dom, $ }) {
     try {
       for (;;) {
         const page = !after && first || await state.api.listSessions(after);
+        if (generation !== state.sessionsGeneration) return;
         if (page.agents?.limit) state.agentLimit = page.agents.limit;
         all.push(...page.sessions);
         queue.push(...(page.queue ?? []));
@@ -388,6 +430,10 @@ export function createWorkspace({ state, dom, $ }) {
       throw error;
     }
     if (generation !== state.sessionsGeneration) return;
+    for (const row of all) {
+      row.quiet_minutes = Math.floor((row.quiet_ms ?? 0) / 60000);
+      delete row.quiet_ms;
+    }
     projects?.publish(all, queue);
     // Keep prompt excerpts local. Only published titles cross the desktop bridge.
     const briefs = loadBriefs();
@@ -416,24 +462,32 @@ export function createWorkspace({ state, dom, $ }) {
       chat.ensureLive().catch(() => {});
     }
     schedule();
-    if (!state.session && !document.hidden) {
+    if (((!state.session && !state.library && !state.settings && !fresh) || unified.visible) && !document.hidden) {
       refreshInbox().catch(() => {});
     }
   }
 
   /** Reads the prompts of every session the list says is waiting on you. */
   async function refreshInbox() {
+    // A request is immutable for a given session, run and request id.
+    // Reuse matching bodies while polling. Never infer identity from a count.
     const request = state.inbox.begin(state.sessions);
     if (!request) return;
     const { generation, ids } = request;
     schedule();
     const results = await Promise.all(
-      ids.map((id) =>
-        state.api
+      ids.map((id) => {
+        const cached = state.inbox.waiting.get(id);
+        const row = state.sessions.find(s => s.id === id);
+        if (cached && row.pending_requests?.length === cached.pending.length &&
+            row.pending_interactions === cached.pending.length) {
+          return [id, {run_id:cached.runId, pending:cached.pending}];
+        }
+        return state.api
           .sessionTail(id, 1)
           .then((snap) => [id, snap])
-          .catch(() => [id, null]),
-      ),
+          .catch(() => [id, null]);
+      }),
     );
     if (!state.inbox.finish(generation, results)) return;
     schedule();
@@ -762,6 +816,7 @@ export function createWorkspace({ state, dom, $ }) {
         sessions: state.sessions.map((summary) => ({
           id: summary.id,
           title: sessionTitle(summary),
+          project: projects?.name || state.about?.workspace?.name,
           meta: [chat.draftIds.has(summary.id) && 'Draft', sessionMeta(summary, null).text].filter(Boolean).join(' · '),
         })),
         autonomy: s && !state.readOnly && !chat.rewindBlocked(s.id) && state.sessionAutonomy && {
@@ -780,7 +835,7 @@ export function createWorkspace({ state, dom, $ }) {
         canGoHome: fresh || state.settings || state.library,
       },
       {
-        toggleFocus, find: () => chat.focusConsole(chat.find), stop: () => chat.stop(run), inbox: () => openInbox(1),
+        toggleFocus, find: () => chat.focusConsole(chat.find), stop: () => chat.stop(run), inbox: () => showInbox(),
         review: () => views.openReview(null),
         rewind: chat.openRewind,
         fork: chat.openFork,
@@ -814,7 +869,30 @@ export function createWorkspace({ state, dom, $ }) {
   function openPalette() {
     if (!state.api) return;
     panels.close({ restoreFocus: false });
-    palette.open([...commands(), ...projects?.commands?.() ?? []]);
+    const shortcuts = [
+      {id:'activity', group:'Go to', label:'Agent activity', keywords:'progress running queue blockers', run:() => {
+        if (panels.state.sessions) panels.open('sessions');
+        sidebar.show('activity');
+      }},
+    ];
+    if (state.sessions.length) shortcuts.push({id:'history', group:'Go to', label:'Manage history', keywords:'delete remove project agent sessions', run:manageHistory});
+    const project = projects?.name || state.about?.workspace?.name;
+    if (project) shortcuts.push({id:'project', group:'Project', label:project, keywords:'current folder', run:() => goHome()});
+    const terms = {
+      Appearance: 'theme light dark density font text size motion',
+      Providers: 'models connections authorize keys',
+      Shortcuts: 'keyboard keys commands',
+      'Agent defaults': 'model permission autonomy isolation worktree',
+      Notifications: 'alerts background sounds',
+      Project: 'workspace trust limits versions about',
+    };
+    for (const label of settingsView.tabs.keys()) {
+      shortcuts.push({id:'settings-' + label, group:'Settings', label, keywords:terms[label], run:() => openSettings(label)});
+    }
+    if (!state.settings && !state.library && chat.recoverable()) {
+      shortcuts.push({id:'recover', group:'Run', label:'Continue last request', keywords:'retry resume interrupted failed', run:chat.recover});
+    }
+    palette.open([...shortcuts, ...commands(), ...projects?.commands?.(true) ?? []]);
   }
 
   function wire() {
@@ -826,13 +904,16 @@ export function createWorkspace({ state, dom, $ }) {
     });
     chat.wire(views.exportSession);
     window.addEventListener('focus', schedule);
+    setInterval(() => {
+      if (!document.hidden && (isRunning(state.session) || unified.visible || !dom.activityList.hidden)) updateClocks();
+    }, 1000);
     notifier.ready?.then(schedule, () => setConn('Desktop alerts are unavailable. Reopen this workspace to retry.'));
     dom.paletteOpen.textContent = MAC ? '⌘K' : 'Ctrl K';
     dom.paletteOpen.setAttribute('aria-label', 'Command palette · ' + dom.paletteOpen.textContent);
     panels.layout.setAttribute('aria-keyshortcuts', MAC ? 'Meta+\\' : 'Control+\\');
     panels.layout.addEventListener('click', toggleFocus);
     dom.paletteOpen.addEventListener('click', openPalette);
-    dom.needsYou.addEventListener('click', () => openInbox(1));
+    dom.needsYou.addEventListener('click', () => showInbox());
     dom.settingsOpen.addEventListener('click', (e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
       e.preventDefault();
@@ -857,6 +938,19 @@ export function createWorkspace({ state, dom, $ }) {
         return;
       }
       if (palette.isOpen || dom.confirm.open || panels.isOpen) return;
+      if (state.api && (e.metaKey || e.ctrlKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (!e.shiftKey && key === 'i') {
+          e.preventDefault();
+          if (!e.repeat) showInbox();
+          return;
+        }
+        if (e.shiftKey && key === 'm' && (fresh || (state.session && !dom.model.disabled)) && !state.settings && !state.library) {
+          e.preventDefault();
+          if (!e.repeat) pickModel(fresh);
+          return;
+        }
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === ',' && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         openSettings();
@@ -909,6 +1003,11 @@ export function createWorkspace({ state, dom, $ }) {
             if (panels.state.sessions) panels.open('sessions');
             sidebar.show('search');
           }
+          return;
+        }
+        if (leader && e.key === 'r' && state.session && !otherView) {
+          e.preventDefault();
+          views.openReview(null);
           return;
         }
         if (leader && e.key === 'm') {

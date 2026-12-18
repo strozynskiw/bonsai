@@ -201,6 +201,14 @@ Playwright available, optionally passing `--webkit`. It checks simultaneous
 questions and permissions, switching views, queue removal and recorded timing.
 Stop the isolated run afterward.
 
+For inbox recovery, start a fresh trusted mock run. Run
+`node .agents/skills/verifier-web/checks/workspace.cjs --supervision` with
+Playwright and Chrome available. This answers a question, restores a reviewed
+result, interrupts and resumes work, reconnects the mock provider with a
+session-only test key and retries a failed run with a draft in the composer.
+Stop the run afterward. Use a separate fresh run with `--desktop` in place
+of `--supervision` to check project switching and model comparisons.
+
 For a CSS-only cleanup, use the optional live [appearance checker](checks/visual.md).
 It compares an explicit accepted stylesheet with the served stylesheet, saves
 paired screenshots and a report, and rejects appearance changes. Keep the

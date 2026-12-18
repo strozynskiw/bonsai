@@ -238,6 +238,7 @@ for (const button of changed.all('button')) assert.equal(completionLinks.get(but
   };
   const node = review(tool);
   assert.ok(labels(node.all('span')).includes('Verification failed'));
+  assert.ok(labels(node.all('span')).includes(' · 0/3 passed'));
   assert.ok(labels(node.all('span')).includes('failed · exit 101 · 2 attempts'));
   assert.ok(labels(node.all('span')).includes('not run · environment blocked'));
   assert.ok(labels(node.all('span')).includes('timed out'));

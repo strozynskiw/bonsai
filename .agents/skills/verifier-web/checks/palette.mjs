@@ -95,7 +95,7 @@ assert.deepEqual(ids(filterCommands(idle, '(')), []);
   assert.deepEqual(calls.pop(), ['currentSession']);
   assert.equal(filterCommands(all, 'session question').length, 2);
   assert.equal(filterCommands(all, 'needs you')[0].detail, '2 waiting');
-  assert.deepEqual(slashCommands('/inbox', idle), []);
+  assert.equal(slashCommands('/inbox', buildCommands(ctx(null, { pending: 0 }), act))[0].id, 'inbox');
   slashCommands('/inbox', all)[0].run();
   assert.deepEqual(calls.pop(), ['inbox']);
 }

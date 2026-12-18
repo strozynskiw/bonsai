@@ -22,6 +22,41 @@ pub(crate) struct Agent {
     pending_interactions: u32,
     #[serde(default)]
     queued: bool,
+    #[serde(default)]
+    pending_questions: u32,
+    completion_status: Option<Outcome>,
+    run_started_at_ms: Option<u64>,
+    task_ended_at_ms: Option<u64>,
+    #[serde(default)]
+    progress_done: u32,
+    #[serde(default)]
+    progress_total: u32,
+    #[serde(default)]
+    progress_cancelled: u32,
+    #[serde(default)]
+    checks_failed: bool,
+    #[serde(default)]
+    changed_files: Option<u32>,
+    #[serde(default)]
+    checks_passed: u32,
+    #[serde(default)]
+    checks_total: u32,
+    #[serde(default)]
+    verified: bool,
+    #[serde(default)]
+    quiet_minutes: u32,
+}
+
+/// Only coarse state crosses project boundaries, never prompt or tool text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Completed,
+    Unverified,
+    Failed,
+    Blocked,
+    Interrupted,
+    BudgetExhausted,
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,6 +157,7 @@ pub(crate) enum Destination {
     New,
     History,
     Chat(u64),
+    Inbox(u64),
 }
 
 #[derive(Debug, Deserialize)]
@@ -247,7 +283,12 @@ pub(crate) fn switch(app: &AppHandle, label: &str, destination: Destination) {
         _ => None,
     };
     attention::focus(app, label, id, None);
+    let argument = match destination {
+        Destination::Inbox(id) => id.to_string(),
+        _ => String::new(),
+    };
     let action = match destination {
+        Destination::Inbox(_) => "inbox",
         Destination::Board => "home",
         Destination::New => "newAgent",
         Destination::History => "manageHistory",
@@ -260,13 +301,18 @@ pub(crate) fn switch(app: &AppHandle, label: &str, destination: Destination) {
             })
     {
         let _ = view.eval(format!(
-            "if (location.origin === {origin}) window.__BONSAI_DESKTOP__?.{action}?.()"
+            "if (location.origin === {origin}) window.__BONSAI_DESKTOP__?.{action}?.({argument})"
         ));
     }
 }
 
 fn available(agents: Option<&[Agent]>, destination: &Destination) -> bool {
     match destination {
+        Destination::Inbox(id) => agents.is_some_and(|items| {
+            items
+                .iter()
+                .any(|a| a.id == *id && a.pending_interactions > 0)
+        }),
         Destination::Chat(id) => agents.is_some_and(|items| items.iter().any(|a| a.id == *id)),
         _ => true,
     }
@@ -461,6 +507,29 @@ mod tests {
             items[1].agents.as_deref(),
             &Destination::Chat(7)
         ));
+    }
+
+    #[test]
+    fn inbox_navigation_requires_an_actual_waiting_agent() {
+        let agent: Agent = serde_json::from_value(serde_json::json!({
+            "id": 7, "working": true, "pending_interactions": 1, "pending_questions": 1,
+            "progress_total": 3, "progress_done": 2
+        }))
+        .unwrap();
+        assert!(!available(None, &Destination::Inbox(7)));
+        let agents = [agent];
+        assert!(available(Some(&agents), &Destination::Inbox(7)));
+        assert!(!available(Some(&agents), &Destination::Inbox(8)));
+        assert!(!available(
+            workspace("/a", "idle").agents.as_deref(),
+            &Destination::Inbox(7)
+        ));
+        assert!(
+            serde_json::from_str::<Agent>(
+                r#"{"id":7,"working":true,"completion_status":"private text"}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]

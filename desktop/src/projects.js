@@ -94,12 +94,25 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
     return projects.some(p => !p.current && !p.loading && !p.saved);
   }
 
-  function commands() {
+  function commands(includeAgents = false) {
     const items = projects.filter(p => !p.current && !p.loading).sort(pinnedFirst).map(p => ({
       id: 'project-' + p.label, group: 'Project', label: p.name,
       detail: p.saved ? 'Saved' : 'Open', keywords: 'switch folder ' + (p.saved ? 'saved' : 'open'),
       run: () => switchTo(p, shell.classList.contains('home') ? 'board' : 'resume'),
     }));
+    if (includeAgents) for (const project of projects) {
+      if (project.current || project.loading) continue;
+      for (const agent of project.agents ?? []) {
+        items.push({
+          id: 'peer-' + project.label + '-' + agent.id, sessionId: agent.id, group: 'Agent',
+          label: agent.title?.trim() || 'Session ' + agent.id,
+          detail: project.name + ' · #' + agent.id,
+          keywords: ['session chat', project.name, agent.model, agent.pending_interactions ? 'waiting' :
+            agent.working ? 'running' : agent.completion_status].join(' '),
+          run: () => switchTo(project, { chat:agent.id }),
+        });
+      }
+    }
     items.push({id:'pick', group:'Project', label:'Add folder…', run:() => act({type:'pick'})});
     if (canClose()) {
       items.push({id:'close', group:'Project', label:'Close this project…', detail:current.name, run:() => act({type:'close'})});
@@ -386,6 +399,7 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       draw();
     },
     get peers() { return projects; },
+    openInbox(p, id) { switchTo(p, { inbox:id }); },
     openChat(p, id) { switchTo(p, { chat:id }); },
     get name() { return current?.name; },
     cleared() {
@@ -420,7 +434,14 @@ window.__BONSAI_DESKTOP__.projects = (home, matchesScope = () => true, newAgent,
       const agents = sessions?.map(s => ({
         id: s.id, title: s.title, model: s.model, working: !!s.working,
         pending_interactions: s.pending_interactions ?? 0, queued: queued.has(s.id),
-        updated_at_ms: s.updated_at_ms,
+        updated_at_ms: s.updated_at_ms, pending_questions: s.pending_questions ?? 0,
+        completion_status: s.completion_status, task_ended_at_ms: s.task_ended_at_ms,
+        run_started_at_ms: s.run_started_at_ms, progress_done: s.todos?.completed ?? 0,
+        progress_total: s.todos?.total ?? 0, progress_cancelled: s.todos?.cancelled ?? 0,
+        changed_files: s.changed_files, checks_failed: s.completion_verification?.status === 'failed',
+        checks_passed:s.completion_verification?.passed ?? 0, checks_total:s.completion_verification?.total ?? 0,
+        verified:s.completion_verification?.status === 'passed' && s.completion_verification?.freshness === 'fresh',
+        quiet_minutes:s.quiet_minutes ?? 0,
       })).sort((a, b) => b.updated_at_ms - a.updated_at_ms) ?? null;
       const key = JSON.stringify(agents);
       if (published === key) return;

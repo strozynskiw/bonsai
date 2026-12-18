@@ -89,7 +89,31 @@ Switching preserves drafts while the project stays open.
 **Activity** shows chats from open projects, grouped by **Needs you**,
 **Running**, **Queued** and **Recent**. Select a row to open the chat in
 its own project. Waiting requests take precedence over running work.
-Closed and still-opening projects stay out of the inbox.
+The activity list shows elapsed time, progress and blockers. Closed
+projects stay out of this live view.
+
+**Inbox** groups requests, issues, completed work and running agents. Filter by project or
+by outcome. Answer a question or approve a command on its card. For a
+request in another project, **Respond** switches to that project's inbox
+and focuses the agent. Only the owning project reads the prompt and sends
+the decision. Saved projects contribute recorded outcomes only.
+**Summary** shows the last reply, files, checks, caveats and next task when
+recorded. **Review** opens changes. **Ask to fix** drafts a request for failed
+checks without sending it. **Retry** and **Resume** recheck the run before
+continuing. A new run gets its own review status. **Mark reviewed** moves a
+result to **Reviewed** and **Restore** returns it to the active list.
+The desktop remembers up to 1,000 reviewed results across launches.
+The browser saves this preference locally for the same origin.
+
+**Working** shows elapsed time and active tasks. After two minutes without
+events, Bonsai shows the quiet interval. Long tools can still be working.
+
+While a chat is running, edit, move or remove replies above the composer.
+**Stop & send** asks before interrupting work. **Send now** sends an idle
+reply. If a response was lost, **Check delivery** uses the original request
+ID. Active goals still receive steering at a model boundary.
+After an interruption, check the recap in chat and select **Resume** to
+continue with existing changes.
 
 Use the magnifying glass to search across projects by name, chat title,
 model or session number. **Needs you** and **Running** narrow the results
@@ -129,7 +153,7 @@ when the filter narrows the other lanes.
 
 The app reads task titles and session metadata from the local CLI using
 `bonsai ui --history-json`. This read-only command lists local paths and
-session metadata without reading transcripts. It is unavailable over HTTP.
+session metadata, including the latest recorded completion status. It is unavailable over HTTP.
 Bonsai skips missing folders and starts servers for historical projects
 only when you open them. Each project keeps its own workspace trust and
 server credentials. Use the same source revision for the app and CLI.
@@ -239,14 +263,20 @@ app with test support or a browser that allows notifications.
 | Send a message | Enter or ⌘Enter | Enter or Ctrl+Enter |
 | Start a new line | Shift+Enter | Shift+Enter |
 | Stop the current run (asks before interrupting file changes) | ⌘. | Ctrl+. |
+| Open inbox | ⌘I | Ctrl+I |
+| Move through inbox cards and focus actions | J / K then A | J / K then A |
+| Open focused card | Enter | Enter |
+| Choose model | ⌘Shift+M | Ctrl+Shift+M |
+| Review changes outside text fields | G then R | G then R |
 | Previous or next request outside text fields | `[` or `]` | `[` or `]` |
 | Find sessions or agents outside text fields | `g` then `s` | `g` then `s` |
 | Previous or next chat outside text fields | `k` or `j` | `k` or `j` |
 | Return to Mission control outside text fields | `g` then `m` | `g` then `m` |
 
 In the palette, type a session number such as `#7` to jump to a session.
-Search for **Open inbox** to see waiting requests in the current workspace.
-You can also type `/inbox` at the start of a message when requests are waiting.
+Include a project name to narrow the results. Search for a settings page
+or an action such as **Agent activity**. Choose **Open inbox** or type
+`/inbox` at the start of a message to browse requests and results.
 
 The desktop tray counts sessions with pending requests across open projects.
 **Needs you** counts individual requests in the current workspace.

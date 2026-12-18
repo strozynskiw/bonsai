@@ -7413,6 +7413,14 @@ async fn desktop_history_lists_task_titles_across_projects_without_creating_a_da
     assert!(Storage::desktop_history(&missing).await.unwrap().is_empty());
     assert!(!missing.exists());
     let first = fixture.start_session().await;
+    let task = storage
+        .start_task_run(first, None, "Prepare changes")
+        .await
+        .unwrap();
+    storage
+        .finish_task_run(task.id, TaskOutcome::Succeeded, None)
+        .await
+        .unwrap();
     storage
         .set_session_summary(first, "Review changes")
         .await
@@ -7433,7 +7441,10 @@ async fn desktop_history_lists_task_titles_across_projects_without_creating_a_da
     assert_eq!(entries[1]["agent"]["title"], "Review changes");
     assert_ne!(entries[0]["project"], entries[1]["project"]);
     assert_ne!(entries[0]["path"], entries[1]["path"]);
-    assert_eq!(entries[0]["agent"].as_object().unwrap().len(), 5);
+    assert_eq!(entries[0]["agent"].as_object().unwrap().len(), 8);
+    assert!(entries[0]["agent"]["task_ended_at_ms"].is_null());
+    assert!(entries[1]["agent"]["task_ended_at_ms"].is_number());
+    assert_eq!(entries[1]["agent"]["checks_failed"], false);
 }
 
 #[tokio::test]

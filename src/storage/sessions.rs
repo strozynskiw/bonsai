@@ -27,6 +27,9 @@ pub(crate) struct HistoryAgent {
     pub title: String,
     pub model: String,
     pub working: bool,
+    pub completion_status: Option<String>,
+    pub task_ended_at_ms: Option<i64>,
+    pub checks_failed: bool,
     pub updated_at_ms: i64,
 }
 
@@ -42,8 +45,16 @@ impl Storage {
         let mut connection = sqlx::SqliteConnection::connect_with(&options).await?;
         let rows = sqlx::query(
             "SELECT p.id AS project, p.path, s.id, s.summary, s.updated_at_ms,
+                    CASE WHEN json_valid(report.metadata_json) THEN json_extract(report.metadata_json, '$.status') END AS completion_status,
+                    COALESCE(CASE WHEN json_valid(report.metadata_json) THEN json_extract(report.metadata_json, '$.verification.status') END = 'failed', 0) AS checks_failed,
+                    (SELECT ended_at_ms FROM task_runs WHERE session_id = s.id
+                     ORDER BY started_at_ms DESC, id DESC LIMIT 1) AS task_ended_at_ms,
                     s.model, s.busy AND s.status = ? AND COALESCE(s.last_heartbeat_ms,0) >= ? AS working
              FROM projects p JOIN sessions s ON p.id = s.project_id
+             LEFT JOIN transcript_blocks report ON report.session_id = s.id AND report.seq = (
+                 SELECT seq FROM transcript_blocks WHERE session_id = s.id AND kind = 'completion_report'
+                 ORDER BY seq DESC LIMIT 1
+             )
              WHERE s.kind = 'task' ORDER BY s.updated_at_ms DESC, s.id DESC"
         )
         .bind(SessionStatus::Active.as_db_str())
@@ -59,6 +70,9 @@ impl Storage {
                         title: row.try_get("summary")?,
                         model: row.try_get("model")?,
                         working: row.try_get("working")?,
+                        completion_status: row.try_get("completion_status")?,
+                        task_ended_at_ms: row.try_get("task_ended_at_ms")?,
+                        checks_failed: row.try_get("checks_failed")?,
                         updated_at_ms: row.try_get("updated_at_ms")?,
                     },
                 })

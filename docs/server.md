@@ -626,7 +626,9 @@ Each `GET /models` group maps model IDs to available catalog facts in
 
 Session-list entries also include `goal_objective` (up to 512 characters, or
 null), `todos: {total, completed, in_progress, cancelled}`, `activity` (up to
-160 characters of sanitized live progress, null when not running here), and
+160 characters of sanitized live progress including the current task when
+available), `quiet_ms` (elapsed time since the last live event, otherwise null),
+`changed_files` and `caveats` (counts from the latest completion), and
 `completion_verification: {status, freshness, passed, total}`. Verification is
 derived only from the latest persisted completion report; a later report with
 no checks clears earlier verification. Missing or older freshness evidence is

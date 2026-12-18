@@ -216,7 +216,7 @@ fn open_at(app: &AppHandle, path: &Path, destination: projects::Destination) {
         _ => "/",
     };
     let resume = match destination {
-        projects::Destination::Chat(id) => Some(id),
+        projects::Destination::Chat(id) | projects::Destination::Inbox(id) => Some(id),
         projects::Destination::Board
         | projects::Destination::New
         | projects::Destination::History => Some(0),

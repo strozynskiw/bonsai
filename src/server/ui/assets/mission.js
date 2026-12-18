@@ -177,7 +177,8 @@ export function cardActivity(card) {
       // The card header already names the kind and count of requests.
       return '';
     case 'running':
-      return summary.activity?.trim() || '▸ working';
+      return (summary.activity?.trim() || '▸ working') +
+        (summary.quiet_minutes >= 2 ? ' · No new events for ' + summary.quiet_minutes + ' min' : '');
     case 'paused':
       if (summary.goal_state === 'active') return 'Ready to start';
       if (PAUSED.has(summary.goal_state)) return summary.goal_state === 'paused' ? 'paused by you' : summary.goal_state;
