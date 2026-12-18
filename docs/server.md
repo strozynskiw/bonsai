@@ -78,7 +78,7 @@ fallback and 406 when neither representation is acceptable. GET and HEAD share
 the selected representation's headers and strong ETag; conditional requests can
 return 304. `Vary: Accept-Encoding` keeps identity and gzip caches separate.
 Only static UI responses use this path; API responses and event streams are
-unchanged. The build rejects an embedded gzip total of 112,000 bytes or more.
+unchanged. The build rejects an embedded gzip total of 118,000 bytes or more.
 
 The server's own origin is always an allowed Origin, so the page can call the
 API with the Bearer token it holds in memory; other origins still need
@@ -87,8 +87,11 @@ API with the Bearer token it holds in memory; other origins still need
 Settings shows this server's workspace trust and agent limits read-only.
 Trust remains TUI-only; changing the agent limit requires restarting the server
 with `--agents`. Notification event choices (approval, question, done, failed)
-and comfortable/compact density are saved in browser storage. They do not
-change server policy. Browser notifications require an explicit opt-in.
+and appearance are saved in browser storage. **Agent defaults** stores
+new-chat defaults for this browser origin and overrides by workspace path.
+Changing a default leaves existing sessions and server policy unchanged.
+The desktop app stores these preferences across server port changes.
+Browser notifications require an explicit opt-in.
 Session alerts fire only while the tab is hidden. **Send test alert** in
 Settings checks delivery in the foreground without using session data.
 The [desktop app](desktop.md#notifications-and-shortcuts)

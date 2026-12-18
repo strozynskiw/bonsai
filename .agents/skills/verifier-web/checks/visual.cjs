@@ -141,8 +141,9 @@ const clean = value => String(value).replace(/#launch=[A-Za-z0-9_-]+/g, '#launch
     });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.locator('#settings-open').click();
+    await page.getByRole('button', {name:'All settings'}).click();
     await page.locator('#settings').waitFor({ state: 'visible' });
-    await matrix('settings', async () => page.locator('#settings').evaluate(n => { n.scrollTop = 0; }));
+    await matrix('settings', async () => page.locator('.settings-page').evaluate(n => { n.scrollTop = 0; }));
     await page.goBack();
     await page.locator('#new-chat').waitFor({ state: 'visible' });
     await page.setViewportSize({ width: 1440, height: 900 });

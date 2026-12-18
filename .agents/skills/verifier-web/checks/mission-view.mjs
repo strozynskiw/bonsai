@@ -173,3 +173,22 @@ phone.matches = false;
 view.render([{ id: 8, updated_at_ms: now, completion_status: 'completed', worktree: { id: 'ready' } }], [], now);
 assert.equal(view.board.children[0].className, 'column review-next', 'the lane must not inherit full-screen Review layout');
 console.log('mission view checks passed');
+
+// A model and autonomy picked for one draft survive a preference refresh.
+// The next successful submission returns the form to the saved defaults.
+view.setAutonomy({levels:[{id:'ask'}, {id:'balanced'}]});
+const defaults = {mode:'code', isolation:'auto', goal:false, autonomy:'ask', model:models.default};
+view.applyDefaults(defaults, models);
+view.autonomy.value = 'balanced';
+view.autonomy.dispatchEvent(new Event('change'));
+view.selection = {provider_id:'mock', model:'chosen-model'};
+view.edited.add('model');
+view.applyDefaults(defaults, models);
+assert.equal(view.autonomy.value, 'balanced');
+assert.equal(view.model.textContent, 'chosen-model');
+view.text.typeValue('One-off choices');
+view.text.press('Enter');
+finish(true);
+await Promise.resolve();
+assert.equal(view.autonomy.value, 'ask');
+assert.equal(view.model.textContent, 'default-model');

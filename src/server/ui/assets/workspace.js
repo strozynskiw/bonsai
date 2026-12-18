@@ -10,6 +10,7 @@ import { ResponsivePanels, wireDivider } from './panels.js';
 import { collectChanges } from './review.js';
 import { planIsEmpty, saveState } from './plan.js';
 import { SettingsView, loadDensity, loadTextSize, saveDensity, saveTextSize } from './settings.js';
+import { agentDefaults, localDefaults } from './defaults.js';
 import { ThemeController } from './theme.js';
 import { SessionSidebar, matchesSessionScope } from './sidebar.js';
 import { isPlainKey, parseRoute, routePath, stepPrompt } from './route.js';
@@ -53,6 +54,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   async function openWaiting(id, target) {
     if (!state.api || (state.session?.id !== id && !state.sessions.some(s => s.id === id))) return;
+    if (quick.open) quick.close();
     if (palette.isOpen) palette.close();
     panels.close({ restoreFocus: false });
     if (state.session?.id !== id || (target && state.dormant)) {
@@ -66,6 +68,61 @@ export function createWorkspace({ state, dom, $ }) {
     chat.focusConsole(() => focusRequest(state.session, target));
   }
 
+  let saved = {app:{}, project:{}};
+  let revision = 0;
+  let saving = Promise.resolve();
+  const nativePrefs = notifier.native?.preferences;
+  function applyPreferences(next) {
+    saved = next;
+    const {app} = saved;
+    const root = document.documentElement.dataset;
+    root.density = app.density ?? loadDensity();
+    root.textSize = app.size ?? loadTextSize();
+    root.motion = app.motion ? 'reduce' : 'system';
+    if (app.theme && theme.preference !== app.theme) {
+      theme.preference = app.theme;
+      theme.apply();
+    }
+    mission.applyDefaults(agentDefaults(saved, state.autonomy), state.models);
+    schedule();
+  }
+
+  async function readPreferences() {
+    const generation = ++revision;
+    try {
+      await saving;
+      const next = nativePrefs ? await nativePrefs() : localDefaults(state.about?.workspace?.path);
+      if (generation === revision) applyPreferences(next);
+    } catch {
+      settingsView.preferenceError.textContent = 'Could not load preferences. Check storage and reopen Settings.';
+      schedule();
+    }
+  }
+
+  async function savePreference(change) {
+    const {key, value, project} = change;
+    if (key === 'autonomy' && value !== 'ask') {
+      const level = value ?? saved.app.autonomy ?? 'ask';
+      const choice = state.autonomy?.levels.find(l => l.id === level);
+      if (level !== 'ask' && choice && !await confirmInPage('Use ' + MODE_LABELS[level] +
+          ' for new chats' + (project ? ' in this project?' : ' by default?'), choice.summary, 'Apply')) {
+        settingsView.agentKey = '';
+        return;
+      }
+    }
+    revision++;
+    const write = async () => {
+      if (nativePrefs) return applyPreferences(await nativePrefs(change));
+      if (key === 'size') document.documentElement.dataset.textSize = saveTextSize(value);
+      else if (key === 'density') document.documentElement.dataset.density = saveDensity(value);
+      else if (key === 'theme') theme.set(value);
+      else applyPreferences(localDefaults(state.about?.workspace?.path, change));
+    };
+    const task = saving.then(write);
+    saving = task.catch(() => { settingsView.agentKey = ''; });
+    return task;
+  }
+
   const settingsView = new SettingsView(dom.settings, {
     home: backToWork,
     authorize: openAuthorization,
@@ -74,9 +131,9 @@ export function createWorkspace({ state, dom, $ }) {
     toggleNotifications,
     testAlert: () => notifier.test(),
     setNotificationKind: (kind, enabled) => notifier.setKind(kind, enabled),
-    setDensity: (value) => { document.documentElement.dataset.density = saveDensity(value); },
-    setTextSize: (value) => { document.documentElement.dataset.textSize = saveTextSize(value); },
-    setTheme: (value) => theme.set(value),
+    save: savePreference,
+    open: openSettings,
+    pick: (current, choose) => palette.open(modelChoices(state.models, current, choose), 'Filter models by provider or name', true),
   });
 
   // Actions run after construction, once the console and session views are wired.
@@ -114,6 +171,12 @@ export function createWorkspace({ state, dom, $ }) {
   });
 
   dom.newChat.append(mission.form);
+  let approvalPolicy;
+  const quick = settingsView.quick;
+  if (nativePrefs) {
+    readPreferences();
+    window.addEventListener('focus', readPreferences);
+  }
   const brand = document.querySelector('.brand').cloneNode(true);
   brand.querySelector('span').remove();
   dom.projectSwitch.before(brand);
@@ -184,6 +247,10 @@ export function createWorkspace({ state, dom, $ }) {
     const s = state.session;
     const live = liveSession();
     const workspace = state.about?.workspace;
+    if (approvalPolicy !== state.autonomy) {
+      approvalPolicy = state.autonomy;
+      mission.applyDefaults(agentDefaults(saved, state.autonomy), state.models);
+    }
     sidebar.render(state.sessions, state.queue, projects?.name ? {...workspace, name:projects.name} : workspace, s?.id,
       live && { pending: live.pending, running: isRunning(live), goal: live.goal?.state }, Date.now(), chat.draftIds);
     const summary = s && state.sessions.find((x) => x.id === s.id);
@@ -220,10 +287,15 @@ export function createWorkspace({ state, dom, $ }) {
     dom.library.hidden = !state.library;
     dom.settings.hidden = !state.settings;
     dom.settingsOpen.hidden = !state.api;
-    if (state.settings) dom.settingsOpen.setAttribute('aria-current', 'page');
-    else dom.settingsOpen.removeAttribute('aria-current');
-    if (state.settings) settingsView.render({ about: state.about, loading: state.aboutLoading, error: state.aboutError,
-      notifications: { busy: notifier.busy, supported: notifier.supported, enabled: notifier.enabled, blocked: notifier.blocked, kinds: notifier.kinds }, density: loadDensity(), theme: theme.preference });
+    if (state.settings || quick.open) settingsView.render({
+      saved, models: state.models, autonomy: state.autonomy,
+      about: state.about, loading: state.aboutLoading, error: state.aboutError,
+      notifications: { busy: notifier.busy, supported: notifier.supported, enabled: notifier.enabled,
+        blocked: notifier.blocked, kinds: notifier.kinds },
+      density: document.documentElement.dataset.density,
+      size: document.documentElement.dataset.textSize ?? 'standard',
+      motion: saved.app.motion, theme: theme.preference,
+    });
     dom.mission.hidden = !home;
     const restorePrompt = home ? promptFocus(inbox.list, dom.mission) : promptFocus(dom.pending, dom.conversation);
     const restoreCard = home ? missionFocus(dom.mission, mission.filter) : null;
@@ -401,8 +473,11 @@ export function createWorkspace({ state, dom, $ }) {
     requestAnimationFrame(() => (fresh ? mission.text : state.session ? dom.conversation : dom.mission).focus({preventScroll:true}));
   }
 
-  function openSettings() {
+  function openSettings(page = 'Appearance') {
     if (!state.api) return;
+    if (quick.open) quick.close();
+    panels.close({ restoreFocus: false });
+    settingsView.show(page);
     state.settings = true;
     state.library = false;
     state.libraryOpenGeneration += 1;
@@ -417,7 +492,10 @@ export function createWorkspace({ state, dom, $ }) {
     state.aboutLoading = true;
     state.aboutError = '';
     schedule();
-    try { state.about = await state.api.about(); }
+    try {
+      state.about = await state.api.about();
+      if (!nativePrefs) await readPreferences();
+    }
     catch (e) { state.aboutError = e.code ?? 'connection_error'; }
     finally { state.aboutLoading = false; schedule(); }
   }
@@ -486,6 +564,7 @@ export function createWorkspace({ state, dom, $ }) {
 
   /** Shows what an address names: on load, and on back/forward. */
   async function applyRoute(route) {
+    if (quick.open) quick.close();
     if (palette.isOpen) palette.close();
     if (route.fresh) { newAgent(); return; }
     if (route.settings) { openSettings(); return; }
@@ -602,6 +681,7 @@ export function createWorkspace({ state, dom, $ }) {
     const current = draft ? mission.selection ?? state.models.default : sessionSelection(state.sessions.find(s => s.id === id));
     const choices = modelChoices(state.models, current, choice => {
       if (draft) {
+        mission.edited.add('model');
         mission.selection = choice;
         mission.setModels(state.models);
         mission.focus();
@@ -738,7 +818,9 @@ export function createWorkspace({ state, dom, $ }) {
     dom.settingsOpen.addEventListener('click', (e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
       e.preventDefault();
-      openSettings();
+      quick.showModal();
+      quick.scrollTop = 0;
+      schedule();
     });
     dom.notify.addEventListener('click', async () => {
       try { await toggleNotifications(); }
@@ -757,6 +839,11 @@ export function createWorkspace({ state, dom, $ }) {
         return;
       }
       if (palette.isOpen || dom.confirm.open || panels.isOpen) return;
+      if ((e.metaKey || e.ctrlKey) && e.key === ',' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        openSettings();
+        return;
+      }
       if (state.session && !state.reviewing && !state.planning && !state.library && !state.settings &&
           (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
@@ -847,10 +934,9 @@ export function createWorkspace({ state, dom, $ }) {
     window.addEventListener('popstate', () => {
       if (state.api) applyRoute(parseRoute(window.location.pathname));
     });
-    window.addEventListener('storage', () => {
+    window.addEventListener('storage', event => {
       notifier.reconcilePreferences();
-      document.documentElement.dataset.density = loadDensity();
-      document.documentElement.dataset.textSize = loadTextSize();
+      if (!nativePrefs && (!event.key || /^bonsai[.](defaults|textSize|density)/.test(event.key))) readPreferences();
       schedule();
     });
     for (const link of document.querySelectorAll('.brand, #all-sessions')) link.addEventListener('click', (e) => {

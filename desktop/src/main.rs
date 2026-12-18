@@ -16,6 +16,7 @@
 
 mod attention;
 mod engine;
+mod preferences;
 mod projects;
 mod recent;
 mod server;
@@ -164,6 +165,7 @@ fn initialization_script(
                 shortcut: {shortcut},
                 promptTargets: true,
                 testAlert: true,
+                preferences: (change = null) => window.__TAURI_INTERNALS__.invoke('preferences', {{change}}),
                 send: event => window.__TAURI_INTERNALS__.invoke('attention', {{event}})
             }};
             {projects}
@@ -360,6 +362,7 @@ fn build_view(
             .webview(label)
             .remote(format!("{origin}/*"))
             .permission("allow-attention")
+            .permission("allow-preferences")
             .permission("allow-projects"),
     )?;
     let url = format!("{origin}{route}").parse()?;
@@ -516,6 +519,7 @@ fn main() -> Result<()> {
         .manage(Shell::default())
         .invoke_handler(tauri::generate_handler![
             attention::attention,
+            preferences::preferences,
             projects::projects,
             setup::provider_setup
         ])

@@ -129,11 +129,44 @@ async function check() {
     assert.equal(await page.getAttribute('#divider', 'aria-valuenow'), '264');
     await page.fill('#spawn-text', 'First task');
     await click('#settings-open');
-    for (const section of ['Appearance', 'Providers', 'Notifications', 'Shortcuts', 'Project']) {
+    const quick = page.locator('.quick-settings[open]');
+    await quick.getByLabel('Theme').selectOption('light');
+    await visible('html[data-theme=light] .quick-settings');
+    await quick.getByRole('button', {name:'All settings'}).click();
+    await click('.theme-choice:has(.theme-scene.dark)');
+    await visible('html[data-theme=dark] #settings');
+    await click('.theme-choice:has(.system)');
+    await click('#settings .settings-choice input');
+    await visible('html[data-motion=reduce] #settings');
+    await click('#settings .settings-choice input');
+    await visible('html[data-motion=system] #settings');
+    for (const section of ['Appearance', 'Providers', 'Notifications', 'Shortcuts', 'Project', 'Agent defaults']) {
       const tab = page.locator('#settings nav').getByRole('button', {name:section});
       await tab.click();
       assert.equal(await tab.getAttribute('aria-pressed'), 'true');
     }
+    const agentMode = scope => page.locator('#settings [data-field=' + scope + '-mode]').first();
+    await agentMode('app').selectOption('plan');
+    await page.waitForFunction(() => document.querySelector('.spawn-mode').value === 'plan');
+    await agentMode('project').selectOption('code');
+    await page.waitForFunction(() => document.querySelector('.spawn-mode').value === 'code');
+    await page.getByRole('button', {name:'Use default for Agent'}).click();
+    await page.waitForFunction(() => document.querySelector('.spawn-mode').value === 'plan');
+    await agentMode('app').selectOption('code');
+    await page.waitForFunction(() => document.querySelector('.spawn-mode').value === 'code');
+    await click('#settings [data-field=project-model]');
+    await page.fill('#palette-input', 'mock-text-model');
+    await key('Enter');
+    await page.waitForFunction(() => document.querySelector('.spawn-model').textContent === 'mock-text-model');
+    await page.setViewportSize({width:355,height:794});
+    const model = page.locator('#settings button[data-field=project-model]').first();
+    const reset = page.getByRole('button', {name:'Use default for Model'});
+    const bounds = await model.boundingBox();
+    assert.ok(bounds.y + bounds.height <= (await reset.boundingBox()).y);
+    assert.ok(await model.evaluate(node => node.scrollHeight <= node.clientHeight + 1));
+    await reset.click();
+    await page.waitForFunction(() => document.querySelector('.spawn-model').textContent === 'mock-model');
+    await page.setViewportSize({width:1250,height:800});
     await click('.settings-back');
     await visible('#spawn-text:focus');
     assert.equal(await page.inputValue('#spawn-text'), 'First task');
@@ -161,6 +194,7 @@ async function check() {
     await click('.library-head .link-button');
     await visible('#conversation');
     await click('#settings-open');
+    await quick.getByRole('button', {name:'All settings'}).click();
     await visible('#settings-title');
     await key('Escape');
     await visible('#conversation');

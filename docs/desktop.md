@@ -141,6 +141,27 @@ Bonsai remembers the last chat in each open project and falls back to the
 most recently updated chat. An empty project opens a blank chat.
 Interrupted runs don't automatically resume.
 
+### Settings
+
+The gear opens **Quick settings** beside the chat. Pick **All settings**
+or press **⌘,** on macOS (**Ctrl+,** elsewhere) for the full library.
+Escape returns to your work. Appearance includes a chat preview, theme,
+text size, density and reduced motion.
+
+In **Agent defaults**, compare **All projects** with the current folder.
+Choose a model, Code or Plan, approval level, workspace and whether to
+keep working. **Use default** removes an individual override. The desktop
+app saves these choices in its app configuration directory. Project
+overrides follow the folder path, even if another project has the same
+name. They apply to new chats. Existing sessions and selections you
+already made in a draft keep their settings.
+
+The model picker searches connected providers. An unavailable model
+blocks sending until you choose an available one. Approval levels are
+limited by the server, with Ask as the fallback. Yolo can only be chosen
+for an individual agent. Alerts still require separate permission per
+project.
+
 ### Provider setup
 
 The desktop app checks your global Bonsai provider and model when opening

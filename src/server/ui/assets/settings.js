@@ -1,8 +1,8 @@
-// Workspace settings (SPEC §5.7). Server policy is read-only; notification
-// choices and density are local to this browser and never grant authority.
+// Shared settings library and quick drawer. Server policy stays read-only.
 import { button, el } from './dom.js';
 import { formatCost } from './view.js';
 import { NOTIFICATION_KINDS, desktop } from './notify.js';
+import { agentDefaults, approvalChoices, modelName, AGENT_FIELDS } from './defaults.js';
 import { THEMES } from './theme.js';
 
 const DENSITY_KEY = 'bonsai.density';
@@ -112,14 +112,14 @@ export class SettingsView {
     title.id = 'settings-title';
     title.tabIndex = -1;
     this.refresh = button('Refresh', hooks.refresh);
-    head.append(title, this.refresh);
+
     const back = button('← Back', hooks.home, 'link-button settings-back');
     this.status = el('p', 'meta settings-status');
     this.status.setAttribute('role', 'status');
     this.error = el('p', 'error');
     this.error.setAttribute('role', 'alert');
     const workspace = section('Workspace', 'Connected project and trust');
-    const providers = section('Providers', 'Connect models for this and other projects');
+    const providers = section('Providers', 'Available connections');
     providers.body.append(button('Manage providers…', hooks.authorize), el('p', 'meta', 'Use an API key, Codex login or custom endpoint.'));
     const limits = section('Limits', 'Set by the server operator');
     const notifications = section('Notifications', desktop ? 'Background sessions in this workspace' : 'While this tab is hidden');
@@ -127,7 +127,7 @@ export class SettingsView {
     const mac = /Mac|iPhone|iPad/.test(navigator.platform);
     const mod = mac ? '⌘' : 'Ctrl+';
     const keys = [
-      ['Command palette', mod + 'K'], ['Browse palette results', 'Page Up / Page Down'],
+      ['Settings', mod + ','], ['Command palette', mod + 'K'], ['Browse palette results', 'Page Up / Page Down'],
       ['Chat commands', '/ at message start'], ['Mention a file', '@ then filename'], ['Send message', 'Enter'], ['New line', 'Shift+Enter'],
       ['Stop run', mod + '.'], ['Focus mode in chat', mod + '\\'], ['Mission control', 'G then M'],
       ['Find sessions or agents', 'G then S'], ['Browse session results', '↑ / ↓ then Enter'],
@@ -138,7 +138,7 @@ export class SettingsView {
       keys.push(['Open waiting session', mod + (mac ? '⇧J' : 'Shift+J')], ['Open folder', mod + 'O']);
     }
     shortcuts.body.append(rows(keys));
-    const appearance = section('Appearance', 'Saved in this browser');
+
     const about = section('About', 'Bonsai server');
     this.workspace = workspace.body;
     this.limits = limits.body;
@@ -156,13 +156,14 @@ export class SettingsView {
       this.kindInputs.set(id, choice.input);
       kinds.append(choice.row);
     }
-    this.master.addEventListener('change', async () => {
+    const toggleAlerts = async () => {
       this.toggling = true;
-      this.master.disabled = true;
+      this.master.disabled = this.quickAlerts.disabled = true;
       await this.#change(() => hooks.toggleNotifications(), this.alertError);
       this.toggling = false;
       hooks.changed();
-    });
+    };
+    this.master.addEventListener('change', toggleAlerts);
     this.alertError = el('p', 'error');
     this.alertError.setAttribute('role', 'alert');
     this.testError = el('p', 'error');
@@ -184,41 +185,216 @@ export class SettingsView {
       }
     });
     notifications.body.append(master.row, this.notice, this.test, this.testError, this.alertError, kinds);
-    const theme = preferenceSelect('Theme', THEMES, value => this.#change(() => hooks.setTheme(value)));
-    const size = preferenceSelect('Text size', TEXT_SIZES, value => this.#change(() => hooks.setTextSize(value)));
-    this.size = size.input;
-    const density = preferenceSelect('Density', DENSITIES, value => this.#change(() => hooks.setDensity(value)));
-    this.theme = theme.input;
-    this.density = density.input;
-    appearance.body.append(theme.row, size.row, density.row);
+    const appearance = section('Appearance', desktop ? 'Application' : 'This browser');
+    const choices = el('div', 'theme-choices');
+    this.themes = new Map();
+    for (const [id, label] of THEMES) {
+      const tile = button('', () => this.#save('theme', id), 'theme-choice');
+      const scene = el('span', 'theme-scene ' + id);
+      scene.setAttribute('aria-hidden', 'true');
+      for (const color of id === 'system' ? ['light', 'dark'] : [id]) {
+        const sample = el('span', color);
+        sample.append(el('i'), el('i'), el('i'), el('i'));
+        scene.append(sample);
+      }
+      tile.append(scene, el('span', '', label));
+      choices.append(tile);
+      this.themes.set(id, tile);
+    }
+    const segment = (name, key, values) => {
+      const row = el('div', 'settings-choice');
+      const group = el('div', 'pref-group');
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', name);
+      row.append(el('span', '', name), group);
+      for (const [id, label] of values) group.append(button(label, () => this.#save(key, id), 'quiet'));
+      appearance.body.append(row);
+      return value => values.forEach(([id], i) => group.children[i].setAttribute('aria-pressed', String(id === value)));
+    };
+    appearance.body.append(choices);
+    this.showSize = segment('Text size', 'size', TEXT_SIZES);
+    this.showDensity = segment('Density', 'density', DENSITIES);
+    const motion = checkbox('Reduce motion', 'Limit animation and smooth scrolling throughout Bonsai.');
+    this.motion = motion.input;
+    motion.input.addEventListener('change', () => this.#save('motion', motion.input.checked));
+    const preview = el('div', 'pref-preview');
+    preview.append(el('strong', '', 'Bonsai'), el('span', 'meta', '2 files changed'),
+      el('p', '', 'Fixed session restore. All 12 tests passed.'));
+    appearance.body.append(motion.row, el('p', 'meta', 'Chat preview'), preview);
+
     this.preferenceError = el('p', 'error');
     this.preferenceError.setAttribute('role', 'alert');
-    const inner = el('div', 'settings-inner');
-    const menu = el('nav', 'session-scopes');
+    this.providerList = el('div');
+    providers.body.append(this.providerList);
+    const defaults = section('Agent defaults', 'Applies to new chats only');
+    this.grid = defaults.body;
+    this.project = el('strong', 'settings-folder');
+    const menu = el('nav', 'settings-nav');
     menu.setAttribute('aria-label', 'Settings');
+    const content = el('div', 'settings-content');
+    const library = el('div', 'settings-library');
+    const page = el('div', 'settings-page');
+    head.append(title);
+    menu.append(head, el('span', 'meta', 'Application'));
     const pages = [
-      ['Project', workspace, limits, about],
-      ['Providers', providers],
-      ['Appearance', appearance],
-      ['Notifications', notifications],
-      ['Shortcuts', shortcuts],
+      ['Appearance', 'M12 3a9 9 0 1 0 .1 0M12 3v18M15 5v14M18 7v10', appearance],
+      ['Providers', 'M9 2v6m6-6v6M4 8h16M6 8v4a6 6 0 1 0 12 0V8M12 18v4', providers],
+      ['Shortcuts', 'M2 5h20v14H2zM6 10h1m4 0h1m4 0h1M8 15h8', shortcuts],
+      ['Agent defaults', 'M3 6h4m4 0h10M3 18h10m4 0h4M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0', defaults],
+      ['Notifications', 'M5 10a7 7 0 1 1 14 0c0 4 2 6 2 7H3c0-1 2-3 2-7Zm5 10q2 2 4 0', notifications],
+      ['Project', 'M2 4h7l3 3h10v13H2z', workspace, limits, about],
     ];
-    const content = el('div');
-    inner.append(back, head, this.status, this.error, menu, this.preferenceError, content);
-    for (const [label, ...sections] of pages) {
-      const show = () => {
-        for (const item of menu.children) item.setAttribute('aria-pressed', String(item === tab));
-        content.replaceChildren(...sections.map(section => section.node));
-      };
-      const tab = button(label, show, 'quiet');
+    this.tabs = new Map();
+    this.show = name => {
+      const sections = pages.find(([label]) => label === name).slice(2);
+      for (const [label, tab] of this.tabs) tab.setAttribute('aria-pressed', String(label === name));
+      this.category.value = name;
+      content.replaceChildren(...sections.map(section => section.node));
+      page.scrollTop = 0;
+    };
+    for (const [label, path] of pages) {
+      if (label === 'Agent defaults') menu.append(this.project);
+      const tab = button('', () => this.show(label), 'quiet');
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('viewBox','0 0 24 24');
+      svg.setAttribute('aria-hidden','true');
+      const line = document.createElementNS(ns, 'path');
+      line.setAttribute('d', path);
+      svg.append(line);
+      tab.append(svg, el('span', '', label));
+      this.tabs.set(label, tab);
       menu.append(tab);
-      if (menu.children.length === 1) show();
     }
-    root.replaceChildren(inner);
+    const category = preferenceSelect('Settings', pages.map(([label]) => [label, label]), name => this.show(name));
+    this.category = category.input;
+    const mobile = el('div', 'settings-mobile');
+    mobile.append(category.row, button('Back', hooks.home, 'quiet'));
+    menu.append(back);
+    workspace.node.append(this.refresh, this.status, this.error);
+    page.append(this.preferenceError, content);
+    library.append(mobile, menu, page);
+    root.replaceChildren(library);
     this.title = title;
+    this.show('Appearance');
+
+    const quick = this.quick = el('dialog', 'quick-settings');
+    quick.setAttribute('aria-label', 'Quick settings');
+    const top = el('div', 'settings-head');
+    const close = button('×', () => quick.close(), 'quiet');
+    close.setAttribute('aria-label', 'Close quick settings');
+    top.append(el('h2', '', 'Quick settings'), close);
+    const jump = name => {
+      quick.close();
+      hooks.open(name);
+    };
+    this.quickFields = el('div', 'quick-fields');
+    this.quickTitle = el('h3');
+    const theme = preferenceSelect('Theme', THEMES, v => this.#save('theme', v));
+    const size = preferenceSelect('Text size', TEXT_SIZES, v => this.#save('size', v));
+    this.theme = theme.input;
+    this.size = size.input;
+    const alerts = checkbox('Desktop alerts');
+    this.quickAlerts = alerts.input;
+    alerts.input.addEventListener('change', toggleAlerts);
+    this.quickError = el('div', 'error');
+    this.quickError.setAttribute('role', 'alert');
+    const more = el('div', 'quick-links');
+    for (const name of ['Agent defaults','Providers','Notifications','Shortcuts']) {
+      const link = button(name, () => jump(name), 'quiet');
+      more.append(link);
+    }
+    quick.append(top, this.quickTitle, this.quickFields, alerts.row,
+      el('h3', '', 'Appearance'), theme.row, size.row, this.quickError, more,
+      button('All settings', () => jump('Appearance'), 'button'));
+    document.body.append(quick);
+    quick.addEventListener('click', e => {
+      if (e.target === quick && e.clientX < quick.getBoundingClientRect().left) quick.close();
+    });
   }
 
-  focus() { this.title.focus(); }
+  #save(key, value, project = false) {
+    return this.#change(() => this.hooks.save({key, value, project}));
+  }
+
+  #agents(saved, models, autonomy, workspace) {
+    const groups = models?.groups ?? [];
+    const approvals = approvalChoices(autonomy);
+    const signature = JSON.stringify([saved, models?.default, approvals, workspace?.path]);
+    if (signature === this.agentKey && this.groups === models?.groups) return;
+    this.groups = models?.groups;
+    this.agentKey = signature;
+    const current = this.quick.open ? this.quickFields : this.grid;
+    const buttons = () => [...current.querySelectorAll('button,select')];
+    const focus = buttons().includes(document.activeElement) && document.activeElement.dataset.field;
+    const name = workspace?.name || 'This project';
+    this.project.textContent = name;
+    this.quickTitle.textContent = name;
+    this.providerList.replaceChildren(groups.length
+      ? rows(groups.map(g => [g.label, g.models.length + (g.models.length === 1 ? ' model' : ' models')]))
+      : el('p', 'meta', models ? 'No connected models yet.' : 'Models unavailable.'));
+    this.quickFields.replaceChildren();
+    const header = el('div', 'pref-line pref-heading meta');
+    header.append(el('span', '', 'Setting'), el('span', '', 'All projects'), el('span', '', name));
+    this.grid.replaceChildren(header);
+    const app = agentDefaults({app:saved.app}, autonomy);
+    const effective = agentDefaults(saved, autonomy);
+    for (const [key, label, options] of AGENT_FIELDS) {
+      const inherited = !Object.hasOwn(saved.project, key);
+      const list = options ?? approvals;
+      const field = (project, quick = false) => {
+        const scope = project ? name : 'All projects';
+        const value = (project ? effective : app)[key];
+        const node = el('div', 'pref-field' + (project && !inherited ? ' overridden' : ''));
+        const title = el('span', 'meta', quick ? (key === 'model' ? 'New chat model' : 'New chat approvals') : scope);
+        const save = v => this.#save(key, v, project);
+        let control;
+        if (key === 'model') {
+          const caption = modelName(value ?? models?.default, models);
+          control = button(caption, () => this.hooks.pick(value ?? models?.default, save), 'button');
+          control.title = caption;
+          control.disabled = !groups.length;
+          control.setAttribute('aria-haspopup','dialog');
+        } else {
+          control = el('select');
+          for (const [id, text, help] of list) {
+            const item = el('option', '', text);
+            item.value = String(id);
+            if (help) item.title = help;
+            control.append(item);
+          }
+          control.value = String(value);
+          control.disabled = !list.length;
+          control.addEventListener('change', () => save(list[control.selectedIndex][0]));
+        }
+        control.dataset.field = (project ? 'project-' : 'app-') + key;
+        control.disabled ||= project && !workspace?.path;
+        const description = (quick ? title.textContent : label) + ' · ' + scope;
+        control.setAttribute('aria-label', key === 'model' ? description + ' · ' + control.textContent : description);
+        node.append(title, control);
+        if (project && inherited) node.append(el('span', 'meta', 'Uses default'));
+        else if (project || key === 'model' && value) {
+          const reset = button(project ? 'Use default' : 'Use server default', () => save(null), 'link-button');
+          reset.setAttribute('aria-label', reset.textContent + ' for ' + label);
+          reset.dataset.field = control.dataset.field;
+          node.append(reset);
+        }
+        return node;
+      };
+      const line = el('div', 'pref-line');
+      line.append(el('strong', '', label), field(false), field(true));
+      this.grid.append(line);
+      if (key === 'model' || key === 'autonomy') this.quickFields.append(field(true, true));
+    }
+    const summary = approvals.find(([id]) => id === effective.autonomy)?.[2];
+    const restricted = (saved.project.autonomy ?? saved.app.autonomy ?? 'ask') !== effective.autonomy;
+    const info = restricted ? 'The saved approval level is unavailable here. New agents will ask first.'
+      : summary ? 'Approvals in ' + name + ' · ' + summary : 'Waiting for approval levels…';
+    this.grid.append(el('p', 'meta', info));
+    if (focus) buttons().find(b => b.dataset.field === focus)?.focus({preventScroll:true});
+  }
+
+  focus() { (this.category.offsetWidth ? this.category : this.title).focus(); }
 
   async #change(action, message = this.preferenceError) {
     message.textContent = '';
@@ -239,7 +415,8 @@ export class SettingsView {
       : 'All events are off. Select events to receive alerts.');
   }
 
-  render({ about, loading, error, notifications, density, theme }) {
+  render({ about, loading, error, notifications, density, theme, size, motion, saved, models, autonomy }) {
+    if (saved) this.#agents(saved, models, autonomy, about?.workspace);
     this.refresh.disabled = loading;
     this.status.textContent = loading ? 'Reading workspace details…' : '';
     this.error.textContent = error ? settingsError(error) : '';
@@ -270,8 +447,15 @@ export class SettingsView {
     this.master.disabled = !!this.testing || !notifications.supported || notifications.blocked || notifications.busy || this.toggling;
     this.notice.textContent = this.alertStatus(notifications);
     for (const [id, input] of this.kindInputs) { input.disabled = !!notifications.busy; input.checked = notifications.kinds[id]; }
-    this.density.value = density;
-    this.size.value = loadTextSize();
+    this.quickAlerts.checked = this.master.checked;
+    this.quickAlerts.disabled = this.master.disabled;
+    this.quickError.textContent = this.preferenceError.textContent || this.alertError.textContent ||
+      (this.master.disabled ? this.notice.textContent : '');
+    this.showDensity(density);
+    this.showSize(size);
+    for (const [id, tile] of this.themes) tile.setAttribute('aria-pressed', String(id === theme));
+    this.motion.checked = motion;
+    this.size.value = size;
     this.theme.value = theme;
   }
 }

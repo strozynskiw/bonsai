@@ -1,0 +1,49 @@
+// Device preferences are separate from server policy and session state.
+import { isOffered, pickerLabel } from './models.js';
+import { ISOLATIONS, MODES, LEVEL_LABELS } from './mission.js';
+
+export const AGENT_FIELDS = [
+  ['model', 'Model'], ['mode', 'Agent', MODES], ['autonomy', 'Approvals'],
+  ['isolation', 'Workspace', ISOLATIONS], ['goal', 'Keep working', [[false, 'Off'], [true, 'Until done']]],
+];
+
+export function approvalChoices(info) {
+  return (info?.levels ?? []).filter(({id}) => id !== 'yolo' && Object.hasOwn(LEVEL_LABELS, id))
+    .map(({id, summary}) => [id, LEVEL_LABELS[id], summary]);
+}
+
+export function agentDefaults(saved, info) {
+  const values = { ...saved.app, ...saved.project };
+  const pick = values.model;
+  const settings = { model: typeof pick?.provider_id === 'string' && typeof pick.model === 'string'
+    ? {provider_id: pick.provider_id, model: pick.model} : null };
+  for (const [key, , list] of AGENT_FIELDS.slice(1)) {
+    const choices = list ?? approvalChoices(info);
+    settings[key] = choices.find(([id]) => id === values[key])?.[0] ?? (list?.[0][0] ?? 'ask');
+  }
+  return settings;
+}
+
+export function modelName(pick, models) {
+  if (!pick) return 'Server default';
+  const group = models?.groups.find(g => g.provider_id === pick.provider_id);
+  const name = pickerLabel(pick.provider_id, pick.model, new Set(group?.models));
+  return (group?.label ?? pick.provider_id) + ' · ' + name +
+    (models && !isOffered(models, pick.provider_id, pick.model) ? ' (unavailable)' : '');
+}
+
+export function localDefaults(path, change, storage = localStorage) {
+  const read = project => {
+    const key = project ? 'bonsai.defaults:' + path : 'bonsai.defaults';
+    const values = JSON.parse(storage.getItem(key) || '{}');
+    if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error('Invalid preferences');
+    if (change?.project === project) {
+      if (change.value == null) delete values[change.key];
+      else values[change.key] = change.value;
+      storage.setItem(key, JSON.stringify(values));
+    }
+    return values;
+  };
+  if (change?.project && !path) throw 'Wait for project details before saving.';
+  return {app:read(false), project:path ? read(true) : {}};
+}

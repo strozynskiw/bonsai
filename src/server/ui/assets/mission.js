@@ -17,7 +17,7 @@ const PAUSED = new Set(['paused', 'blocked', 'usage-limited', 'budget-limited'])
 const BRIEFS_KEY = 'bonsai.briefs';
 const BRIEFS_KEPT = 100;
 const LEVELS = ['ask', 'conservative', 'balanced', 'auto-accept', 'yolo'];
-const LEVEL_LABELS = {ask:'Ask',conservative:'Conservative',balanced:'Balanced','auto-accept':'Auto-accept',yolo:'Yolo'};
+export const LEVEL_LABELS = {ask:'Ask',conservative:'Conservative',balanced:'Balanced','auto-accept':'Auto-accept',yolo:'Yolo'};
 
 /** Match the same session details on the board and in the console sidebar. */
 export function matchesSession(summary, brief, filter) {
@@ -337,7 +337,7 @@ export class MissionView {
     const autonomy = el('select', 'spawn-autonomy');
     autonomy.setAttribute('aria-label','New agent autonomy');
     autonomy.disabled = true;
-    autonomy.title = 'Approval level for this agent only; defaults to Ask';
+    autonomy.title = 'Approval level for this agent only';
     const note = el('span', 'meta spawn-note');
     const error = el('span', 'spawn-error');
     error.setAttribute('role', 'alert');
@@ -363,6 +363,24 @@ export class MissionView {
     actions.append(goalLabel, note, error);
     form.append(text, fields, actions);
     this.form = form;
+    const inputs = {isolation, mode, goal, autonomy};
+    this.edited = new Set();
+    for (const [key, input] of Object.entries(inputs)) {
+      input.addEventListener('change', () => this.edited.add(key));
+    }
+    // A one-off picker change belongs to this draft, even across a refresh.
+    this.applyDefaults = (values, models) => {
+      this.defaults = values;
+      for (const [key, input] of Object.entries(inputs)) {
+        if (this.edited.has(key)) continue;
+        if (key === 'goal') goal.checked = values.goal;
+        else if (key !== 'autonomy' || this.autonomy?.options.length) input.value = values[key];
+      }
+      describe();
+      describeMode();
+      if (!this.edited.has('model')) this.selection = values.model;
+      this.setModels(models);
+    };
     const submit = async () => {
       const value = text.value.trim();
       if (!value || start.disabled || !autonomy.value) return;
@@ -376,8 +394,12 @@ export class MissionView {
           if (text.value.trim() === value) {
             text.value = '';
             resizeMessageInput(text);
-            autonomy.value = 'ask';
-            goal.checked = false;
+            this.edited.clear();
+            if (this.defaults) this.applyDefaults(this.defaults, this.models);
+            else {
+              autonomy.value = 'ask';
+              goal.checked = false;
+            }
           }
         }
       } catch (e) {
@@ -512,6 +534,7 @@ export class MissionView {
 
   /** @param {import('./models.js').Models|null} models */
   setModels(models) {
+    this.models = models;
     this.model.hidden = !this.selection && !models?.groups.length;
     this.model.disabled = !models?.groups.length;
     this.modelLabel.hidden = this.model.hidden;

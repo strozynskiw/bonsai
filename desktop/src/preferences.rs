@@ -1,0 +1,153 @@
+//! Shared desktop preferences and overrides for the calling webview's project.
+//! The renderer never supplies a path or reads another project's settings.
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tauri::{Manager, Webview};
+
+type Fields = BTreeMap<String, Value>;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Saved {
+    app: Fields,
+    projects: BTreeMap<PathBuf, Fields>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct View {
+    app: Fields,
+    project: Fields,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Change {
+    project: bool,
+    key: String,
+    value: Value,
+}
+
+impl Change {
+    fn valid(&self) -> bool {
+        let v = self.value.as_str().unwrap_or_default();
+        let reset = self.value.is_null();
+        match self.key.as_str() {
+            "theme" => !self.project && matches!(v, "system" | "dark" | "light"),
+            "density" => !self.project && matches!(v, "comfortable" | "compact"),
+            "size" => !self.project && matches!(v, "standard" | "large" | "larger"),
+            "motion" => !self.project && self.value.is_boolean(),
+            "mode" => reset || matches!(v, "code" | "plan"),
+            "isolation" => reset || matches!(v, "auto" | "worktree" | "checkout"),
+            "autonomy" => reset || matches!(v, "ask" | "conservative" | "balanced" | "auto-accept"),
+            "goal" => reset || self.value.is_boolean(),
+            "model" => {
+                reset
+                    || self.value.as_object().is_some_and(|obj| {
+                        obj.len() == 2
+                            && ["provider_id", "model"].iter().all(|k| {
+                                obj.get(*k)
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|s| !s.is_empty() && s.len() <= 1024)
+                            })
+                    })
+            }
+            _ => false,
+        }
+    }
+}
+
+fn access(dir: &Path, path: &Path, change: Option<Change>) -> Result<View> {
+    let file = dir.join("preferences.json");
+    let mut saved: Saved = match std::fs::read(&file) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
+        Err(e) => return Err(e.into()),
+    };
+    if let Some(change) = change {
+        ensure!(change.valid(), "Invalid preference");
+        let fields = if change.project {
+            saved.projects.entry(path.to_owned()).or_default()
+        } else {
+            &mut saved.app
+        };
+        if change.value.is_null() {
+            fields.remove(&change.key);
+        } else {
+            fields.insert(change.key, change.value);
+        }
+        saved.projects.retain(|_, fields| !fields.is_empty());
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!("preferences-{}.tmp", std::process::id()));
+        std::fs::write(&tmp, serde_json::to_vec(&saved)?)?;
+        std::fs::rename(tmp, file)?;
+    }
+    Ok(View {
+        app: saved.app,
+        project: saved.projects.remove(path).unwrap_or_default(),
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn preferences(
+    webview: Webview,
+    change: Option<Change>,
+) -> Result<View, &'static str> {
+    static FILE: Mutex<()> = Mutex::new(());
+    const ERROR: &str = "Could not access desktop preferences.";
+    let dir = webview
+        .app_handle()
+        .path()
+        .app_config_dir()
+        .map_err(|_| ERROR)?;
+    let shell = webview.state::<crate::Shell>();
+    let path = shell
+        .open
+        .lock()
+        .map_err(|_| ERROR)?
+        .get(webview.label())
+        .ok_or("Project closed.")?
+        .path
+        .clone();
+    let _guard = FILE.lock().map_err(|_| ERROR)?;
+    access(&dir, &path, change).map_err(|_| ERROR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn desktop_defaults_are_shared_but_overrides_stay_local() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("bonsai-settings-{}", std::process::id()));
+        let first = Path::new("/a/example");
+        let second = Path::new("/b/example");
+        let set = |project, key: &str, value| {
+            access(
+                &dir,
+                first,
+                Some(Change {
+                    project,
+                    key: key.to_owned(),
+                    value,
+                }),
+            )
+        };
+        set(false, "mode", json!("plan"))?;
+        set(true, "mode", json!("code"))?;
+        let other = access(&dir, second, None)?;
+        assert_eq!(other.app["mode"], "plan");
+        assert!(other.project.is_empty());
+        assert!(set(true, "autonomy", json!("yolo")).is_err());
+        assert!(set(true, "theme", json!("dark")).is_err());
+        assert!(set(false, "model", json!({"api_key":"bad"})).is_err());
+        assert_eq!(access(&dir, first, None)?.project["mode"], "code");
+        assert!(set(true, "mode", Value::Null)?.project.is_empty());
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+}

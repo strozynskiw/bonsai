@@ -7,3 +7,8 @@ commands.allow = ["attention"]
 identifier = "allow-projects"
 description = "Share agent summaries and switch between projects opened in this desktop window."
 commands.allow = ["projects"]
+
+[[permission]]
+identifier = "allow-preferences"
+description = "Manage appearance, new chat defaults and this project's overrides."
+commands.allow = ["preferences"]

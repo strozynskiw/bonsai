@@ -47,7 +47,7 @@ class Element extends EventTarget {
   replaceChildren(...nodes) { this.children = nodes; }
   setAttribute(name, value) { this[name] = value; }
 }
-globalThis.document = { createElement: () => new Element() };
+globalThis.document = { body: new Element(), createElement: () => new Element(), createElementNS: () => new Element() };
 const notifications = { supported: true, enabled: false, kinds: { done: false } };
 let attempts = 0, accept, fail;
 const update = () => settings.render({ notifications });
@@ -99,3 +99,31 @@ notifications.enabled = false;
 update();
 assert.doesNotMatch(settings.notice.textContent, /Test sent/);
 console.log('Notification test, feedback and retry checks passed');
+
+const {localDefaults, agentDefaults, approvalChoices, modelName} = await import(`${dir}/defaults.js`);
+const policy = {levels:[{id:'ask'}, {id:'balanced'}, {id:'yolo'}, {id:'future'}]};
+assert.deepEqual(approvalChoices(policy).map(([id]) => id), ['ask', 'balanced']);
+const change = (key, value, project = false) => localDefaults('/one/app', {key, value, project}, storage);
+change('mode', 'plan');
+change('mode', 'code', true);
+change('goal', true);
+change('goal', false, true);
+const all = change('autonomy', 'balanced');
+assert.equal(agentDefaults(all, policy).autonomy, 'balanced');
+assert.equal(agentDefaults(all, {levels:[{id:'ask'}]}).autonomy, 'ask');
+assert.equal(agentDefaults(change('autonomy', 'yolo', true), policy).autonomy, 'ask');
+assert.equal(agentDefaults(change('autonomy', null, true), policy).autonomy, 'balanced');
+const second = localDefaults('/two/app', null, storage);
+assert.deepEqual(second.project, {});
+assert.equal(agentDefaults(second, policy).mode, 'plan');
+assert.equal(agentDefaults(second, policy).goal, true);
+assert.equal(agentDefaults(all, policy).mode, 'code');
+assert.equal(agentDefaults(all, policy).goal, false);
+assert.equal(agentDefaults(change('mode', null, true), policy).mode, 'plan');
+assert.equal(agentDefaults(change('isolation', 'unknown'), policy).isolation, 'auto');
+const selection = {provider_id:'mock', model:'mock/test'};
+assert.deepEqual(agentDefaults(change('model', selection, true), policy).model, selection);
+assert.match(modelName(selection, {groups:[]}), /unavailable/);
+assert.equal(modelName(selection, {groups:[{provider_id:'mock', label:'Mock',models:['mock/test']}]}), 'Mock · test');
+assert.throws(() => localDefaults('', {project:true, key:'mode', value:'plan'}, storage));
+console.log('Shared defaults, model availability, policy ceiling and project scope passed');
