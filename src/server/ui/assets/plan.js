@@ -7,7 +7,7 @@
 import { el } from './view.js';
 import { renderMarkdown } from './markdown.js';
 import { PlanCommentView, renderPlanText, selectionFromRange, sourceSelection } from './plan-selection.js';
-import { planTasks, taskState, taskDetailsNode, renderBoard, renderGraph } from './plan-graph.js';
+import { planTasks, progressNode, taskState, taskDetailsNode, renderBoard, renderGraph } from './plan-graph.js';
 
 /** @typedef {{heading: string, body: string}} Section */
 /** @typedef {{text: string, done: boolean, status?: 'todo'|'in_progress'|'done', id?: string, files?: string[], depends_on?: string[]}} Task */
@@ -318,10 +318,10 @@ export class PlanView {
   }
 
   renderHead(title, mode, plan, can, canSave) {
-    const back = el('button', 'plan-back', `← ${title}`);
+    const back = el('button', 'plan-back', '← Chat');
+    back.title = title;
     back.addEventListener('click', () => this.actions.close());
     const badge = el('span', `plan-badge ${mode === 'planning' ? 'planning' : ''}`, mode === 'planning' ? 'Plan mode · read-only' : 'Coding mode');
-    const name = el('span', 'plan-title', plan?.title?.trim() || 'Untitled plan');
     const tabs = el('div', 'plan-tabs');
     tabs.setAttribute('role', 'tablist');
     for (const label of ['Document', 'Board', 'Graph']) {
@@ -360,7 +360,7 @@ export class PlanView {
     start.addEventListener('click', () => this.start(null));
     const actions = el('div', 'plan-actions');
     actions.append(library, exportButton, savedStatus, save, start);
-    this.head.replaceChildren(back, badge, name, tabs, actions);
+    this.head.replaceChildren(back, badge, tabs, actions);
   }
 
   renderOutline(plan, drafting, savedPlans, libraryError) {
@@ -424,6 +424,8 @@ export class PlanView {
       return;
     }
     inner.append(plan.title ? renderPlanText(el('h1'), plan.title, { kind: 'title' }) : el('h1', '', 'Untitled plan'));
+    const projected = planTasks(plan);
+    if (projected.length) inner.prepend(progressNode(projected));
     const part = (key, ...children) => {
       const box = el('section', `plan-part${key === drafting ? ' drafting' : ''}`);
       box.dataset.part = key;
@@ -456,30 +458,32 @@ export class PlanView {
         go.addEventListener('click', () => this.start(i));
         head.append(go);
       }
-      inner.append(part(`phase-${i}`, head, this.taskList(plan, i, editable)));
+      inner.append(part(`phase-${i}`, head, this.taskList(plan, i, editable, projected)));
     });
-    if (!plan.phases?.length && plan.tasks?.length) inner.append(part('tasks', el('h3', 'plan-phase', 'Tasks'), this.taskList(plan, null, editable)));
+    if (!plan.phases?.length && plan.tasks?.length) inner.append(part('tasks', el('h3', 'plan-phase', 'Tasks'), this.taskList(plan, null, editable, projected)));
     if (plan.questions?.length) {
       const list = el('ul', 'plan-questions');
       plan.questions.forEach((q, index) => list.append(renderPlanText(el('li'), q, { kind: 'question', index })));
       inner.append(part('questions', el('h2', 'plan-heading', 'Open questions'), list));
     }
+    // Show a new plan from the top. Follow subsequent edits as they arrive.
+    const follow = drafting && this.doc.querySelector('[data-part]');
     this.doc.replaceChildren(inner);
     if (this.pendingFocus) {
       const node = this.doc.querySelector(this.pendingFocus);
       node?.focus({ preventScroll: true }); node?.scrollIntoView({ block: 'center' });
       this.pendingFocus = null;
-    } else if (drafting) this.doc.querySelector(`[data-part="${drafting}"]`)?.scrollIntoView({ block: 'nearest' });
+    } else if (follow) this.doc.querySelector(`[data-part="${drafting}"]`)?.scrollIntoView({ block: 'nearest' });
   }
 
   /**
    * A phase's (or the flat plan's) tasks, each with a status checkbox. The
    * text is the planner's to change; the status is the user's too.
    * @param {Plan} plan @param {number|null} phase @param {boolean} editable
+   * @param {ReturnType<typeof planTasks>} projected
    */
-  taskList(plan, phase, editable) {
+  taskList(plan, phase, editable, projected) {
     const tasks = (phase == null ? plan.tasks : plan.phases[phase].tasks) ?? [];
-    const projected = planTasks(plan);
     const list = el('ul', 'plan-tasks');
     tasks.forEach((task, index) => {
       const li = el('li', task.done ? 'done' : '');
@@ -496,8 +500,8 @@ export class PlanView {
       text.append(renderPlanText(el('span', 'task-label'), task.text, { kind: 'task', phase, index }, true));
       const row = projected.find(t => t.phase === phase && t.index === index);
       if (taskState(task) === 'in_progress') text.append(el('div', 'meta', 'In progress'));
-      text.append(taskDetailsNode(row, projected));
-      li.append(mark, text);
+      text.append(taskDetailsNode(row, projected, li));
+      li.append(mark, el('span', 'meta mono', '#' + row.number), text);
       list.append(li);
     });
     return list;

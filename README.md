@@ -698,6 +698,12 @@ the result cannot be confirmed, use **Check rewind result** to check the
 same request before continuing. Checkpoint rewind is available on macOS and
 Linux.
 
+In the plan document, **In progress** jumps to work already underway.
+When no unblocked task is in progress, **Next ready** takes you to the
+first unfinished task whose prerequisites are complete. Select a task
+number under **Waiting on** or **After** to find that prerequisite in the
+current view. These links also work in Board, Graph and saved plans.
+
 Open **Saved plans** from the sidebar to browse the current project's plans.
 Use **Back** in Saved plans or Settings to return to your work. A draft
 stays in the original chat while you browse.

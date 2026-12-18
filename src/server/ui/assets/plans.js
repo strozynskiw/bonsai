@@ -3,7 +3,7 @@
 import { button, el } from './dom.js';
 import { renderMarkdown } from './markdown.js';
 import { findingWhere, orderFindings } from './plan.js';
-import { planTasks, taskState, taskDetailsNode, STATE_LABEL } from './plan-graph.js';
+import { planTasks, progressNode, taskState, taskDetailsNode, STATE_LABEL } from './plan-graph.js';
 
 export function planLabel(summary) { return summary?.title?.trim() || 'Untitled plan'; }
 
@@ -192,6 +192,7 @@ export class PlanLibraryView {
       body.append(el('h3', '', section.heading), renderMarkdown(section.body ?? ''));
     }
     const projected = planTasks(plan);
+    if (projected.length) body.prepend(progressNode(projected));
     const tasks = (heading, items, phase = null) => {
       body.append(el('h3', '', heading));
       const list = el('ul', 'library-tasks');
@@ -201,8 +202,9 @@ export class PlanLibraryView {
         mark.setAttribute('aria-label', STATE_LABEL[taskState(task)]);
         const text = el('div');
         text.append(renderMarkdown(task.text));
-        text.append(taskDetailsNode(projected.find(t=>t.phase===phase && t.index===index),projected));
-        row.append(mark, text);
+        const item = projected.find(t => t.phase === phase && t.index === index);
+        text.append(taskDetailsNode(item, projected, row));
+        row.append(mark, el('span', 'meta mono', '#' + item.number), text);
         list.append(row);
       }
       body.append(list);

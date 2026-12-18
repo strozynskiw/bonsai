@@ -12,16 +12,48 @@ export function planTasks(plan) {
     ...task, phase, index, group, state: taskState(task), number: rows.length + 1,
     key: task.id ? `id:${task.id}` : `legacy:${phase ?? 'flat'}:${index}`,
   }));
-  add(plan?.tasks, null, 'Tasks');
+  if (!plan?.phases?.length) add(plan?.tasks, null, 'Tasks');
   (plan?.phases ?? []).forEach((phase, index) => add(phase.tasks, index, phase.name));
+  // Positions are local to this projection. Resolve stable IDs again on every revision.
+  const numbers = new Map(rows.filter(t => t.id).map(t => [t.id, t.number]));
+  for (const task of rows) task.after = (task.depends_on ?? []).map(id => numbers.get(id));
   return rows;
 }
 
 export function taskDetails(task, rows) {
-  const byId = new Map(rows.filter(t => t.id).map(t => [t.id, t]));
-  const dependencies = (task.depends_on ?? []).map(id => byId.get(id));
-  return { files: task.files ?? [], after: dependencies.map(t => t ? `#${t.number}` : '?'),
-    blocked: task.state !== 'done' && dependencies.some(t => !t || t.state !== 'done') };
+  return { files: task.files ?? [], after: task.after,
+    blocked: task.state !== 'done' && task.after.some(n => rows[n - 1]?.state !== 'done') };
+}
+
+export function taskProgress(rows) {
+  const ready = rows.filter(t => t.state !== 'done' && !taskDetails(t, rows).blocked);
+  return { done: rows.filter(t => t.state === 'done').length,
+    next: ready.find(t => t.state === 'in_progress') ?? ready[0] };
+}
+
+function taskLink(task, label) {
+  const link = el('button', 'link-button', label);
+  link.title = STATE_LABEL[task.state] + ' · ' + task.text;
+  link.setAttribute('aria-label', label + ' · ' + link.title);
+  link.addEventListener('click', () => {
+    const target = link.closest('.plan-doc, .library-document')?.querySelector('[data-task-number="' + task.number + '"]');
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'center', inline: 'center' });
+  });
+  return link;
+}
+
+export function progressNode(rows) {
+  const { done, next } = taskProgress(rows);
+  const line = el('div', 'task-progress meta', done + ' of ' + rows.length + ' done');
+  const bar = el('progress');
+  bar.max = rows.length;
+  bar.value = done;
+  bar.setAttribute('aria-label', 'Tasks completed');
+  line.append(bar);
+  if (next) line.append(taskLink(next, (next.state === 'in_progress' ? 'In progress' : 'Next ready') + ' · #' + next.number));
+  else if (done < rows.length) line.append('Waiting on dependencies');
+  return line;
 }
 
 /** Topological columns with phase bands; malformed input is bounded and shown. */
@@ -76,16 +108,25 @@ export function graphLayout(rows, suppliedGroups = null) {
 
 export function planGroups(plan, rows = planTasks(plan)) {
   const groups = [];
-  if (plan?.tasks?.length || !plan?.phases?.length) groups.push({phase:null,name:'Tasks',tasks:rows.filter(t=>t.phase==null)});
+  if (!plan?.phases?.length) groups.push({phase:null,name:'Tasks',tasks:rows.filter(t=>t.phase==null)});
   (plan?.phases ?? []).forEach((phase,index)=>groups.push({phase:index,name:phase.name,tasks:rows.filter(t=>t.phase===index)}));
   return groups;
 }
 
-function detailsNode(task, rows) {
+function detailsNode(task, rows, container) {
+  container.tabIndex = -1;
+  container.dataset.taskNumber = String(task.number);
   const details = taskDetails(task, rows);
   const node = el('div', 'plan-task-details');
   if (details.files.length) node.append(el('div', 'mono', details.files.join(', ')));
-  if (details.after.length) node.append(el('div', '', `After ${details.after.join(', ')}${details.blocked ? ' · waiting' : ''}`));
+  if (details.after.length) {
+    const links = el('div', '', details.blocked ? 'Waiting on ' : 'After ');
+    details.after.forEach((n, i) => {
+      if (i) links.append(', ');
+      links.append(n ? taskLink(rows[n - 1], '#' + n) : 'missing task');
+    });
+    node.append(links);
+  }
   return node;
 }
 
@@ -116,7 +157,7 @@ function taskCard(task, rows, actions, graph = false) {
   open.append(label);
   open.title = 'Show this task in Document';
   open.addEventListener('click', () => actions.inspect(task));
-  card.append(head, open, detailsNode(task, rows));
+  card.append(head, open, detailsNode(task, rows, card));
   return card;
 }
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 const dir=process.argv[2]??fileURLToPath(new URL('../../../../src/server/ui/assets',import.meta.url));
-const {planTasks,planGroups,graphLayout,taskDetails,taskState}=await import(`${dir}/plan-graph.js`);
+const {planTasks,planGroups,graphLayout,taskDetails,taskState,taskProgress}=await import(`${dir}/plan-graph.js`);
 const {planToMarkdown}=await import(`${dir}/plan.js`);
 const plan={phases:[{name:'Wire',tasks:[{id:'dto',text:'Build DTO',done:false,files:['src/parser.rs']},{id:'map',text:'Translate messages',status:'in_progress',depends_on:['dto']}]},{name:'Tests',tasks:[{id:'test',text:'Test streaming',depends_on:['map']}]},{name:'Empty',tasks:[]}]};
 const rows=planTasks(plan), layout=graphLayout(rows,planGroups(plan,rows));
@@ -11,7 +11,7 @@ assert.equal(layout.edges.length,2);
 assert.ok(layout.nodes[1].x>layout.nodes[0].x);
 assert.ok(layout.nodes[2].x>layout.nodes[1].x);
 assert.ok(layout.nodes[2].y>layout.nodes[0].y,'phases form separate bands');
-assert.deepEqual(taskDetails(rows[1],rows),{files:[],after:['#1'],blocked:true});
+assert.deepEqual(taskDetails(rows[1],rows),{files:[],after:[1],blocked:true});
 assert.equal(taskState({done:true}),'done');
 assert.equal(taskState({done:false,status:'in_progress'}),'in_progress');
 const changed=structuredClone(plan); changed.phases[0].tasks[0].text='Renamed'; changed.phases.reverse();
@@ -32,3 +32,18 @@ assert.match(exported, /- \[-\] Translate messages/);
 assert.match(exported, /ID: dto/);
 assert.match(exported, /Files: src\/parser.rs/);
 assert.match(exported, /After: map/);
+
+// A task number belongs to the displayed revision, never to the saved dependency.
+assert.equal(taskProgress(rows).next.number, 1, 'a blocked in-progress task must wait');
+assert.equal(taskProgress(done).next.number, 2);
+assert.equal(taskProgress(done).done, 1);
+const reordered = planTasks(changed);
+assert.equal(reordered[0].after[0], 3);
+assert.equal(taskProgress(reordered).next.number, 2);
+assert.equal(taskProgress(planTasks(bad)).next, undefined);
+assert.equal(taskProgress(legacy).next.number, 1);
+assert.deepEqual(taskProgress([]), { done: 0, next: undefined });
+const flat = planTasks({tasks:[{text:'A'},{text:'B',status:'in_progress'}]});
+assert.equal(taskProgress(flat).next.number, 2, 'resume work already in progress first');
+assert.equal(taskProgress(flat.map(t => ({...t,state:'done'}))).next, undefined);
+assert.equal(planTasks({...plan,tasks:[{text:'old'}]}).length, 3, 'match the phased document');
