@@ -437,8 +437,11 @@ Press **Enter** to send, or **Shift+Enter** for a new line. **⌘Enter** and
 below your message.
 
 **Queue a reply.** While an agent works, press **Enter** or choose **Queue**.
-Up to ten replies wait above the composer. Choose **Cancel** beside a reply
-to remove it. Each reply starts a new turn after the previous turn succeeds,
+Up to ten replies wait above the composer. Use **Edit**, the arrows or
+**Remove** to change the queue. Editing pauses delivery until Save or Cancel.
+Choose **Stop & send** to interrupt the current run after confirmation and
+send that reply first. Use **Send now** when idle.
+Each reply starts a new turn after the previous turn succeeds,
 even if you switch chats. Stopping a run or a failed delivery pauses the queue.
 Check the transcript before resending. Queued replies live in this window
 and are lost on reload or close.
@@ -458,6 +461,8 @@ To stop a run, select **Stop**, press **⌘.** on macOS or **Ctrl+.** on
 Linux, or choose **Stop the run** in the command palette. If a file change
 is in progress, choose **Stop run** to confirm or press **Esc** to keep
 the agent running. Stopping leaves any changes already made in place.
+An interrupted conversation shows the last request and recorded progress.
+Choose **Resume** to continue from that work in a new turn.
 
 Type `/` at the start of a chat message to see available commands. For
 example, `/model` opens the model picker and `/plan` opens the plan canvas.

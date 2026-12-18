@@ -215,7 +215,7 @@ correlated to session/run/prompt and consumed once by the engine.
 | POST | `/sessions/{id}/review/fixes` | Session `control` on an idle loaded coding session without an active goal. `{request_id,comments:[{intent,path,range,code,text,source?}]}` returns 202 `{run_id,state}`. Include at least one `fix`. Only exact workspace paths with `fix` permit edits for this reply and its retries. An `ask` adds context without granting access to edit. Normal approvals apply. No shell or delegation. Use an empty range for file comments. Malformed batches return 400, conflicts return 409. |
 | GET | `/sessions/{id}/export` | the whole transcript as a download (`content-disposition: attachment; filename="bonsai-session-{id}.md"`), read scope; `?format=markdown` (default: a `##` heading per turn, tool calls as list items with results cut to 40 lines and diffs to 80, the completion report with its check commands) or `?format=json` (`{session_id,title,provider_id,model,updated_at_ms,usage,transcript}` with every entry in the session-read shape; sample under `export` in `server-contract.json`); both formats are redacted and render through the same code as `bonsai export`; a loaded session exports its live transcript; 400 `invalid_format` |
 | POST | `/sessions/{id}/worktree` | `{request_id,action}` with `merge`, `keep` or `discard`; lands an idle session's worktree (`{message}`), unloading it first; 409 `session_busy`, `no_worktree`, `slot_busy` (a merge waits while an agent works in the checkout) or `worktree_failed` with Git's reason (a conflicting merge applies nothing) |
-| POST | `/sessions/{id}/messages` | `{request_id,text,images?,max_autonomy?,retry?:{after_run_id}}` → 202 + run_id, acceptance not completion. An optional canonical `max_autonomy` binds a queued first message to the user's chosen approval limit; 409 `autonomy_changed` if the live policy is higher. It never grants authority. `retry` admits only a new run after the displayed failure, never a follow-up (see Recovery below). Image input and limits are described below |
+| POST | `/sessions/{id}/messages` | `{request_id,text,images?,max_autonomy?,queued_after?,retry?:{after_run_id}}` → 202 + run_id, acceptance not completion. An optional canonical `max_autonomy` binds a queued first message to the user's chosen approval limit; 409 `autonomy_changed` if the live policy is higher. It never grants authority. `queued_after` requires the named run to still be the latest and idle. An outdated reply receives 409 and cannot become a goal follow-up. `retry` admits only a new run after the displayed failure or interruption, never a follow-up (see Recovery below). Image input and limits are described below |
 | GET | `/sessions/{id}/images/{image_id}` | `read` scope and owning-session authorization; a bounded PNG thumbnail, or the original static image with `?original=true`; 404 for absent images. Always authenticated, no-store and nosniff; credentials stay in headers |
 | POST | `/sessions/{id}/mode` | `{request_id,mode}` with `coding` or `planning` (the read-only plan agent, which writes only the plan document); switches a loaded, idle session and keeps its conversation (`{session_id,mode}`); every session's snapshot carries its persisted `mode` (a reload restores it; `start` sets it back to `coding`); 409 `resume_required`, `session_busy` |
 | POST | `/sessions/{id}/plan/tasks` | `{request_id,revision,phase?,index,done}` or `{request_id,revision,phase?,index,status}`: updates one plan task by position (`phase` omitted for flat tasks), only at the displayed `revision` → `{session_id,revision,done,status}`. `status` is `todo`, `in_progress` or `done`; supply exactly one of `done` and `status` (400 `invalid_task_status` otherwise). An unchanged status retains the revision. An idle session saves at once, a running one with its run; the `plan` event follows. 409 `resume_required`, `plan_changed`; 400 `invalid_task` |
@@ -426,7 +426,7 @@ errors remain blocked.
 The console's Retry sends a continuation as a new message with
 `retry: {after_run_id: <the snapshot's run_id>}`. Resume an archived session
 first and use `null` when the newly loaded snapshot has no run id. Admission
-requires the same run id, an idle worker and a failed latest completion without
+requires the same run id, an idle worker and a failed or interrupted latest completion without
 an outstanding controller/persistence failure. Otherwise it returns 409 `message_conflict`; recovery never
 queues into an active goal. A duplicate `request_id` returns its original
 receipt before checking this fence, including after the retry completed.
@@ -435,7 +435,7 @@ This asks the agent to continue the existing conversation and completed work.
 It does not automatically roll back files or replay recorded tool calls. The
 browser keeps unsent drafts, reuses the same
 request id after an uncertain HTTP response, and offers the action only on the
-latest failed turn. Stop, interrupted, blocked and budget-exhausted completions
+latest failed or interrupted turn. Stopped, blocked and budget-exhausted completions
 do not become automatic retries.
 Controller/persistence failures still require local recovery before execution;
 their failed lifecycle state does not expose a Retry action.

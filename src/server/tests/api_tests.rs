@@ -3618,6 +3618,60 @@ async fn http_auth_matrix_host_origin_version_and_limits() {
 }
 
 #[tokio::test]
+async fn interrupted_turn_can_resume_once_and_stale_replies_cannot_steer_it() {
+    let h = HttpFixture::new().await;
+    h.resume().await;
+    let path = format!("/sessions/{}/messages", h.f.id);
+    let first = h.ctl().message(h.f.id, "first", "Hello").await.unwrap();
+    let queued = json!({"request_id":"later","text":"Follow up","queued_after":first.run_id});
+    assert_eq!(
+        h.post(&path, queued.clone()).send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    h.post(
+        &format!("/sessions/{}/interrupt", h.f.id),
+        json!({"request_id":"stop","run_id":first.run_id}),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    wait_http_idle(&h).await;
+    let retry =
+        json!({"request_id":"continue","text":"Continue","retry":{"after_run_id":first.run_id}});
+    let admitted: Value = h
+        .post(&path, retry.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let replay: Value = h
+        .post(&path, retry)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(admitted["run_id"], replay["run_id"]);
+    assert_ne!(admitted["run_id"], first.run_id);
+    h.f.mock.release.notify_one();
+    wait_http_idle(&h).await;
+    assert_eq!(
+        h.post(&path, queued).send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    h.api.0.pool.shutdown(DRAIN_BUDGET).await.unwrap();
+}
+
+#[tokio::test]
 async fn http_interrupt_is_bound_to_the_displayed_run_and_its_receipt() {
     let h = HttpFixture::new().await;
     h.resume().await;

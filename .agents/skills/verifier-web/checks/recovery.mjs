@@ -39,7 +39,10 @@ const recovered = applySnapshot(emptySession(4), { state: 'idle', transcript: [.
 assert.equal(retryTarget(recovered), null, 'a successful completion supersedes an earlier failure');
 for (const status of ['interrupted', 'blocked', 'budget_exhausted', 'unverified']) {
   const stopped = applySnapshot(emptySession(4), { state: 'idle', transcript: [...transcript.slice(0, 2), { type: 'completion_report', data: { status } }] });
-  assert.equal(retryTarget(stopped), null, status);
+  if (status === 'interrupted') {
+    assert.equal(retryTarget(stopped).summary, 'Fix the calculation');
+    assert.equal(retryTarget(stopped).interrupted, true);
+  } else assert.equal(retryTarget(stopped), null, status);
 }
 const noRequest = applySnapshot(emptySession(4), { state: 'failed', transcript: [] });
 assert.equal(retryTarget(noRequest), null, 'startup failure has no request to continue');
@@ -69,3 +72,7 @@ assert.equal(requests[0].body.retry.after_run_id, 'failed-run');
 assert.equal(requests[0].body.request_id, 'same-request');
 assert.match(RETRY_MESSAGE, /completed work/);
 console.log('failed-turn recovery, admission and receipt checks passed');
+const reportOnly = applySnapshot(emptySession(4), {state:'idle', transcript:[transcript[0], transcript[2]],
+  todos:[{status:'in_progress',content:'Verify fixes'}]});
+assert.match(retryTarget(reportOnly).summary,/Verify fixes/);
+assert.equal(retryTarget(reportOnly).key,undefined);

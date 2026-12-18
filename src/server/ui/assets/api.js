@@ -253,15 +253,16 @@ export class Api {
   }
 
   /** @param {number} id @param {string} text */
-  async message(id, text, maxAutonomy = null, images = []) {
+  async message(id, text, maxAutonomy = null, images = [], delivery = null) {
     const imageKey = JSON.stringify(images.map(image => image.key));
-    let pending = this.#messageRequests.get(id);
-    if (!pending || pending.text !== text || pending.maxAutonomy !== maxAutonomy || pending.imageKey !== imageKey) {
+    let pending = delivery ?? this.#messageRequests.get(id);
+    if (!delivery && (!pending || pending.text !== text || pending.maxAutonomy !== maxAutonomy || pending.imageKey !== imageKey)) {
       pending = {text,maxAutonomy,imageKey,request:requestId()};
       this.#messageRequests.set(id, pending);
     }
     try {
       const result = await this.#call('POST', `/sessions/${id}/messages`, {request_id:pending.request,text,
+        ...(delivery ? {queued_after:delivery.after} : {}),
         ...(images.length ? {images:images.map(image => ({name:image.name,mime_type:image.mimeType,data_base64:image.data}))} : {}),
         ...(maxAutonomy == null ? {} : {max_autonomy:maxAutonomy})});
       if (this.#messageRequests.get(id) === pending) this.#messageRequests.delete(id);

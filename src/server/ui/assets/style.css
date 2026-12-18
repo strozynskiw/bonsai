@@ -659,7 +659,7 @@ option { background: var(--surface); color: var(--text); }
 .status-line { padding: 0 var(--inset) 6px; color: var(--meta); font-size: var(--type-meta); min-height: 0; }
 .status-line:empty { display: none; }
 .wait-bar { display: flex; align-items: center; gap: 14px; margin: 0 var(--inset) 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; color: var(--muted); font-size: var(--type-small); }
-.wait-bar > span { flex: 1; }
+.wait-bar > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .wait-bar .button { flex: none; }
 
 .composer, .spawn { position: relative; flex: none; min-width: 0; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); padding: 15px 13px 10px; }
@@ -670,7 +670,10 @@ option { background: var(--surface); color: var(--text); }
 .composer :is(.mode,.model-pick), .spawn-setting { min-width: 0; }
 .spawn-setting:has(.spawn-model), .model-pick { flex: 1; }
 .spawn-setting .meta, #composer-hint:empty { display: none; }
-#replies { max-height: 16dvh; overflow: auto; }
+#replies { max-height: max(130px, 20dvh); overflow: auto; }
+#replies .composer-actions { gap: 6px 12px; border-bottom: 1px solid var(--hairline); padding-bottom: 5px; }
+#replies .link-button { min-width: 24px; min-height: 28px; }
+#replies textarea { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); padding: 8px; border-radius: 6px; font: inherit; }
 #replies .title { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .composer #stop { color: var(--error); }
 :is(.composer,.spawn):focus-within { border-color: var(--control-border); }

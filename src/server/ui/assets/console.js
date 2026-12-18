@@ -1,5 +1,6 @@
 // Selected session, live events, transcript and composer.
 import { testConnection } from './providers.js';
+import { replyQueue } from './replies.js';
 import { button } from './dom.js';
 import { ImageDrafts, attachmentPolicy } from './image-drafts.js';
 import { chatFind } from './find.js';
@@ -129,36 +130,10 @@ export function createConsole({
   const openFork = () => openCheckpoint('fork');
 
   const replies = drafts.replies;
-  const list = $('replies');
-  function removeReply(id, item) {
-    const queue = replies.get(id);
-    if (!queue) return;
-    queue.items.splice(queue.items.indexOf(item), 1);
-    if (!queue.items.length) replies.delete(id);
-    drafts.update();
-    schedule();
-  }
-
-  // A list refresh includes the last finished run even after switching chats.
-  // Never send on a stale idle snapshot, cancellation or failed run.
-  function flush(all) {
-    for (const [id, q] of replies) {
-      const row = all.find(x => x.id === id);
-      if (q.busy || q.paused || state.sending.has(id) || row?.working || row?.pending_interactions || rewind.flow.blocked(id)) continue;
-      if (!q.run || row?.last_finished?.run_id !== q.run || row.last_finished.status !== 'completed' || row.goal_state === 'active') { q.paused = true; continue; }
-      const item = q.items[0];
-      q.busy = true;
-      state.sending.add(id);
-      state.api.message(id, item.text, item.level, item.images).then(receipt => {
-        q.run = receipt.run_id;
-        removeReply(id, item);
-      }).catch(() => { q.paused = true; }).finally(() => {
-        state.sending.delete(id);
-        q.busy = false;
-        schedule();
-      });
-    }
-  }
+  const queuedReplies = replyQueue({
+    state, list: $('replies'), drafts, blocked: id => rewind.flow.blocked(id), schedule,
+    confirm: confirmInPage, refresh: () => refreshSessions().catch(() => {}), hint: flashHint,
+  });
 
   let lastSubmission = null;
   function renderConsole(s, summary, queued, requests) {
@@ -261,24 +236,7 @@ export function createConsole({
     dom.attachmentNote.hidden = !imageNote;
     if (dom.attachmentNote.textContent !== imageNote) dom.attachmentNote.textContent = imageNote || '';
     dom.attach.disabled = !s || state.readOnly;
-    const q = replies.get(s?.id);
-    const rows = q?.items ?? [];
-    for (const [i, item] of rows.entries()) {
-      if (!item.node) {
-        const name = el('span', 'title', item.text || 'Image');
-        name.title = name.textContent;
-        const id = s.id;
-        item.node = el('div', 'composer-actions');
-        item.node.append(el('span','meta'), name, button('Cancel', () => removeReply(id, item), 'link-button'));
-      }
-      const busy = !i && q.busy;
-      const label = busy ? 'Sending…' : q.paused ? 'Not sent' : 'Queued';
-      if (item.node.firstChild.textContent !== label) item.node.firstChild.textContent = label;
-      item.node.lastChild.disabled = busy;
-      item.node.lastChild.setAttribute('aria-label', 'Cancel reply ' + (i + 1));
-    }
-    if (list.childElementCount !== rows.length || list.firstChild !== (rows[0]?.node ?? null))
-      list.replaceChildren(...rows.map(item => item.node));
+    queuedReplies.render(s?.id);
     dom.send.disabled = !canSendMessage({ selected: !!s, text: dom.message.value,
       images: images.length, imagesReady: !imagePolicy,
       readOnly: state.readOnly || rewindBlocked,
@@ -669,7 +627,7 @@ export function createConsole({
       let receipt;
       if ((isRunning(s) || replies.has(s.id)) && s.goal?.state !== 'active') {
         const q = replies.get(s.id) ?? {run:s.runId, items:[]};
-        if (q.paused) return flashHint('Cancel unsent replies first');
+        if (q.paused) return flashHint('Send or remove paused replies first');
         if (q.items.length >= 10) return flashHint('Queue full');
         q.items.push({text, images, level:state.sessionAutonomy?.level ?? "ask"});
         replies.set(s.id, q);
@@ -706,14 +664,31 @@ export function createConsole({
     const attempt = state.retries.get(s?.id);
     return { target, running: isRunning(s), pending: s?.pending.length ?? 0,
       readOnly: state.readOnly || rewind.flow.blocked(s?.id), offline: state.link === 'reconnecting',
-      sending: state.sending.has(s?.id), stopping: s?.stopping,
-      accepted: attempt?.token === target?.token && attempt.accepted };
+      sending: state.sending.has(s?.id) || !!replies.get(s?.id)?.interrupt, stopping: s?.stopping,
+      accepted: !!attempt && attempt.token === target?.token && attempt.accepted };
   }
 
-  /** Recovery lives on the latest error; historical errors have no actions. */
+  const resume = el('div', 'wait-bar');
+  resume.id = 'resume-turn';
+  const recap = el('span');
+  const again = button('Resume', retryFailedRun);
+  resume.append(recap, again);
+  resume.hidden = true;
+  dom.waitBar.before(resume);
+
+  /** Recovery lives on the latest turn; historical errors have no actions. */
   function renderRecovery(s) {
     const target = retryTarget(s);
-    const card = target && state.cache.get(target.key)?.node;
+    resume.hidden = !target || !!target.key || !!replies.get(s?.id)?.interrupt;
+    if (!resume.hidden) {
+      const attempt = state.retries.get(s.id);
+      const note = attempt?.token === target.token ? attempt.message : '';
+      again.textContent = target.interrupted ? 'Resume' : 'Retry';
+      const text = note || (target.interrupted ? 'Interrupted · ' : 'Failed · ') + target.summary;
+      if (recap.textContent !== text) recap.textContent = text;
+      again.disabled = !canRetryRun(retryPolicy(s, target));
+    }
+    const card = target?.key ? state.cache.get(target.key)?.node : null;
     const button = card?.querySelector('.retry-run');
     if (state.retryButton && state.retryButton !== button) {
       state.retryButton.hidden = true;
@@ -746,7 +721,7 @@ export function createConsole({
     if (button.textContent !== label) button.textContent = label;
     const note = card.querySelector('.retry-note');
     note.hidden = false;
-    const message = attempt?.message || (state.readOnly ? 'This session is read-only.' : 'Completed work is kept.');
+    const message = attempt?.message || (state.readOnly ? 'This session is read-only.' : target.summary || 'Completed work is kept.');
     if (note.textContent !== message) note.textContent = message;
   }
 
@@ -768,9 +743,10 @@ export function createConsole({
         attempt.message = 'The session changed. Check its latest state before retrying.';
         return;
       }
-      const receipt = await state.api.retry(s.id, RETRY_MESSAGE, attempt.request, current.runId);
+      const message = current.interrupted ? RETRY_MESSAGE.replace('failed run', 'interrupted run') : RETRY_MESSAGE;
+      const receipt = await state.api.retry(s.id, message, attempt.request, current.runId);
       attempt.accepted = true;
-      attempt.message = receipt.state === 'interrupted' ? 'The retry was interrupted. Check the latest session state.' : 'Retry requested. Completed work is kept.';
+      attempt.message = receipt.state === 'interrupted' ? 'The retry was interrupted. Check the latest session state.' : current.interrupted ? 'Resuming…' : 'Retry requested. Completed work is kept.';
       if (state.session?.id === s.id) {
         state.followTail = true;
         dom.message.focus({ preventScroll: true });
@@ -1109,7 +1085,7 @@ export function createConsole({
   }
 
   return {
-    flush, forget: ids => drafts.forget(ids),
+    flush: queuedReplies.flush, forget: ids => drafts.forget(ids),
     get draftIds() { return drafts.ids; },
     render: renderConsole, wire, reflow, revealItem, select, ensureLive, switchDraft, stop, focusConsole, find: find.open,
     refreshAutonomy, refreshModels, setAutonomyLevel, switchModel, editGoal, goalAction,

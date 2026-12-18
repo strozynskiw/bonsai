@@ -55,6 +55,7 @@ pub(crate) enum MessageIntent<'a> {
         files: &'a [String],
     },
     RetryAfter(Option<&'a str>),
+    QueuedAfter(&'a str),
 }
 
 struct ReviewReply {
@@ -845,8 +846,8 @@ impl Controller {
     /// A replayed request returns its recorded receipt before checking the fence.
     ///
     /// # Errors
-    /// Fails if another run replaced the failure, the session is busy, or the
-    /// latest run did not fail. `None` names a freshly resumed archived session.
+    /// Fails if another run replaced the recoverable turn, the session is busy, or the
+    /// last turn neither failed nor stopped. `None` names a freshly resumed archived session.
     pub(crate) async fn retry_message(
         &self,
         id: SessionId,
@@ -898,6 +899,20 @@ impl Controller {
         }
         let review = match intent {
             MessageIntent::Prompt => None,
+            MessageIntent::QueuedAfter(run) => {
+                let control = loaded.control.lock().await;
+                anyhow::ensure!(
+                    control.run_id.as_deref() == Some(run)
+                        && control.failure.is_none()
+                        && control.pending.is_empty()
+                        && loaded
+                            .worker
+                            .as_ref()
+                            .is_none_or(|worker| worker.is_finished()),
+                    "Queued reply no longer follows the displayed run"
+                );
+                None
+            }
             MessageIntent::Review {
                 display,
                 files,
@@ -945,10 +960,7 @@ impl Controller {
         prompt: &str,
     ) -> Result<Option<ReviewReply>> {
         let control = loaded.control.lock().await;
-        anyhow::ensure!(
-            control.run_id.as_deref() == after_run,
-            "The failed run changed"
-        );
+        anyhow::ensure!(control.run_id.as_deref() == after_run, "The run changed");
         anyhow::ensure!(
             loaded
                 .worker
@@ -958,17 +970,18 @@ impl Controller {
         );
         anyhow::ensure!(control.failure.is_none(), "Session requires local recovery");
         let transcript = loaded.sink.transcript();
-        let failed = transcript
+        let recoverable = transcript
             .iter()
             .rev()
             .find_map(|item| match item {
-                crate::protocol::TranscriptItem::CompletionReport(report) => {
-                    Some(report.status == crate::completion_report::CompletionStatus::Failed)
-                }
+                crate::protocol::TranscriptItem::CompletionReport(report) => Some(matches!(
+                    report.status,
+                    CompletionStatus::Failed | CompletionStatus::Interrupted
+                )),
                 _ => None,
             })
             .unwrap_or(false);
-        anyhow::ensure!(failed, "The latest run did not fail");
+        anyhow::ensure!(recoverable, "The latest run cannot be continued");
         // After a restart only the transcript survives. A matching prefix
         // can only narrow a retry's tools, never grant new capabilities.
         if let Some(text) = transcript.iter().rev().find_map(|item| match item {

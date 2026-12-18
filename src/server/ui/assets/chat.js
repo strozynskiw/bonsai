@@ -11,18 +11,42 @@ export function pendingFollowups(session) {
   return session?.queuedFollowups?.size ?? 0;
 }
 
-/** Only the newest failed turn can offer recovery; earlier errors stay history. */
+/** Only the newest failed or interrupted turn can offer recovery. */
 export function retryTarget(session) {
   if (!session || session.state === 'running' || session.state === 'failed') return null;
   const start = session.items.findLastIndex(item => item.kind === 'user');
   if (start < 0 || (session.items[start].queued && session.items[start].queued !== 'delivered')) return null;
   const tail = session.items.slice(start + 1);
   const report = tail.findLast(item => item.kind === 'completion')?.report;
+  const request = session.items[start].text ?? '';
+  const next = session.todos?.find(t => t.status === 'in_progress') ?? session.todos?.find(t => t.status === 'pending');
+  const remaining = next?.content && 'Next · ' + next.content.trim().replace(/\s+/g,' ').slice(0,100);
+  if (report?.status === 'interrupted') {
+    const runId = session.runId ?? null;
+    const task = request.trim().replace(/\s+/g, ' ') || 'Attached image';
+    const files = report.changed_files?.length || 0;
+    const progress = (session.todos ?? []).filter(t => t.status === 'completed').length;
+    const summary = [task.length > 100 ? task.slice(0, 99) + '…' : task,
+      files && files + (files === 1 ? ' file changed' : ' files changed'),
+      progress && progress + ' tasks done', remaining].filter(Boolean).join(' · ');
+    return { interrupted: true, runId, summary, token: JSON.stringify([runId, request, 'interrupted']) };
+  }
   if (report?.status !== 'failed') return null;
   const error = tail.findLast(item => item.kind === 'error');
-  if (!error) return null;
   const runId = session.runId ?? null;
-  return { key: error.key, runId, token: JSON.stringify([runId, session.items[start]?.text ?? '']) };
+  const summary = [failureHint(error?.text) || report.caveats?.[0] || 'Check provider access or retry.', remaining].filter(Boolean).join(' · ');
+  return { key: error?.key, summary, runId, token: JSON.stringify([runId, session.items[start]?.text ?? '']) };
+}
+
+export function failureHint(message) {
+  const text = (message ?? '').toLowerCase();
+  if (/401|invalid.api.key|unauthori|authentication/.test(text)) return 'Check the provider login or reconnect.';
+  if (/403|forbidden/.test(text)) return 'Check access to this model or switch models.';
+  if (/402|quota|billing/.test(text)) return 'Check the account quota or switch providers.';
+  if (/429|rate.limit/.test(text)) return 'Rate limited. Wait before retrying or switch models.';
+  if (/timeout|timed out|connection|transport/.test(text)) return 'Check the connection and retry.';
+  if (/50[0234]|overloaded/.test(text)) return 'Provider unavailable. Retry later or switch models.';
+  return '';
 }
 
 /** Recovery starts a new run; it must never become goal steering. */
