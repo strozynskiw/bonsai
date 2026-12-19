@@ -27,7 +27,7 @@ mod terminal_emulator;
 use long_session::{LongSessionFixture, LongSessionSample};
 use terminal_emulator::{SharedWriter, TerminalQueries};
 
-const REPORT_SCHEMA_VERSION: u32 = 3;
+const REPORT_SCHEMA_VERSION: u32 = 4;
 const DEFAULT_SAMPLE_COUNT: usize = 5;
 const MIN_SAMPLE_COUNT: usize = 3;
 const MAX_SAMPLE_COUNT: usize = 30;

@@ -19,6 +19,12 @@ const CONNECTION_COUNT: usize = CONNECTION_IDS.len();
 const CONNECTION_NAME_BYTES: usize = 768;
 const ROWS: u16 = 120;
 const BATCH_SIZE: usize = 1;
+/// Items between persistence checks. The TUI coalesces snapshots into one
+/// in-flight write per 500 ms flush tick, so waiting for every item spent
+/// most of each pair on that timer (about 0.5 s per item) without changing
+/// what is measured. Checking periodically still bounds how far rendering
+/// runs ahead of SQLite, and the last item is always checked.
+const PERSIST_EVERY: usize = 50;
 const READY: &str = "PERF_LONG_SESSION_READY";
 /// Watchdog bound for a TUI that stops advancing the workload. Shared release
 /// hosts differ in throughput by more than 2x, so this measures a stall, not
@@ -54,6 +60,7 @@ pub(super) struct LongSessionFixture {
     terminal_rows: u16,
     terminal_cols: u16,
     batch_size: usize,
+    persist_every: usize,
     control_identity: RunIdentity,
     bounded_peak_rss_bytes: U64Distribution,
     pre_eviction_peak_rss_bytes: U64Distribution,
@@ -94,6 +101,7 @@ impl LongSessionFixture {
             terminal_rows: ROWS,
             terminal_cols: TUI_COLS,
             batch_size: BATCH_SIZE,
+            persist_every: PERSIST_EVERY,
             control_identity,
             bounded_peak_rss_bytes,
             pre_eviction_peak_rss_bytes,
@@ -194,9 +202,12 @@ async fn measure(binary: &Path) -> Result<MemorySample> {
         }
         tui.wait_for_transcript(&marker(last))?;
         // A painted command outcome can precede its asynchronous snapshot.
-        // Wait for that write before starting another command, avoiding both
-        // SQLite writer contention and a queue of full snapshots in RSS.
-        tui.wait_for_persisted(&pool, &marker(last)).await?;
+        // Snapshots coalesce on the flush tick rather than queueing, so a
+        // periodic check keeps persistence in step without paying the tick
+        // for every item.
+        if last.is_multiple_of(PERSIST_EVERY) || last == ITEMS {
+            tui.wait_for_persisted(&pool, &marker(last)).await?;
+        }
     }
     // Prove evicted content can be re-materialized, then return to the tail.
     tui.send(b"\t\x1b[H")?;
