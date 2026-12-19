@@ -72,7 +72,8 @@ jobs:
 
   build:
     name: Build ${{ matrix.target }}
-    needs: verify
+    # Starts beside verify: the matrix is the critical path, and publish
+    # still requires verify to pass.
     runs-on: ${{ matrix.runs_on }}
     env:
       BONSAI_RELEASE_PUBLIC_KEY: ${{ vars.BONSAI_RELEASE_PUBLIC_KEY }}
@@ -360,11 +361,12 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [build, sbom, desktop]
+    needs: [verify, build, sbom, desktop]
     # Desktop is skipped until its signing key is configured; a configured
     # desktop build that fails still blocks the release.
     if: >-
-      ${{ always() && needs.build.result == 'success' && needs.sbom.result == 'success'
+      ${{ always() && needs.verify.result == 'success'
+      && needs.build.result == 'success' && needs.sbom.result == 'success'
       && (needs.desktop.result == 'success' || needs.desktop.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
