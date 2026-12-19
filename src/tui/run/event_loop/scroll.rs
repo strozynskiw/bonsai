@@ -32,7 +32,9 @@ pub(super) fn clamp_scrolls(app: &mut AppState, area: Rect) {
         app.modal_ui.modal_scroll = app.modal_ui.modal_scroll.min(max_scroll);
     }
     resolve_context_scroll(app, area);
-    resolve_composer_scroll(app, regions.input);
+    if regions.show_input {
+        resolve_composer_scroll(app, regions.input);
+    }
 }
 
 fn reconcile_model_picker_offsets(app: &mut AppState, area: Rect) {

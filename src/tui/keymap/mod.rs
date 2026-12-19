@@ -239,6 +239,11 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     if let Some(chord) = GLOBAL_CHORDS.iter().find(|chord| chord.matches(&key)) {
         return (chord.intent)(app);
     }
+    if app.scroll.composer_hidden && app.focus == Focus::Input {
+        // Route paging to the transcript without changing a hidden selection,
+        // cursor or completion. Global cancel and quit still work above.
+        return map_unfocused_key(key, app);
+    }
     if let Some(intent) = map_active_completion(key, app) {
         return intent;
     }
@@ -1433,6 +1438,30 @@ mod tests {
             KeyModifiers::CONTROL | KeyModifiers::ALT,
         );
         assert!(matches!(map_key(alt_gr, &app), KeyIntent::Insert('@')));
+    }
+
+    #[test]
+    fn hidden_input_keys_cannot_edit_or_submit_but_can_page_the_transcript() {
+        let mut app = input_app_with_text("/help");
+        app.scroll.composer_hidden = true;
+        for code in [
+            KeyCode::Char('x'),
+            KeyCode::Enter,
+            KeyCode::Backspace,
+            KeyCode::Esc,
+        ] {
+            assert!(matches!(
+                map_key(KeyEvent::new(code, KeyModifiers::NONE), &app),
+                KeyIntent::Noop
+            ));
+        }
+        let page = KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE);
+        assert!(matches!(
+            map_key(page, &app),
+            KeyIntent::Action(AppAction::Scroll(ScrollAction::ScrollCurrent(-8)))
+        ));
+        let cancel = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(matches!(map_key(cancel, &app), KeyIntent::CancelOrQuit));
     }
 
     #[test]

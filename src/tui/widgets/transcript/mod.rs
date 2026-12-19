@@ -219,8 +219,16 @@ pub(crate) fn max_transcript_scroll(app: &AppState, area: Rect) -> usize {
 /// Keep welcome instructions at the top by default while allowing manual
 /// scrolling. Once there are transcript rows, follow the newest message.
 pub(crate) fn clamp_transcript_scroll(app: &mut AppState, area: Rect) -> usize {
-    if let Some(max_scroll) = transcript_scroll_limit(app, area) {
-        app.clamp_current_scroll(max_scroll);
+    let width = area.width.saturating_sub(4).max(20) as usize;
+    if let Some((max_scroll, anchored)) =
+        app.transcript_layout
+            .scroll_bounds(app, width, transcript_viewport_height(area))
+    {
+        if let Some(row) = anchored {
+            app.scroll.transcript_scroll = row;
+        } else {
+            app.clamp_current_scroll(max_scroll);
+        }
         max_scroll
     } else {
         let max_scroll = welcome_scroll_limit(app, area);

@@ -844,6 +844,29 @@ impl TuiLoop {
     /// command input and plain character insertion.
     async fn on_key_event(&mut self, key: crossterm::event::KeyEvent) -> Result<Option<Flow>> {
         let intent = map_key(key, &self.app);
+        if matches!(
+            intent,
+            KeyIntent::Action(AppAction::Modal(
+                ModalAction::OnboardingMove(_) | ModalAction::OnboardingSubmit
+            ))
+        ) && matches!(
+            self.app.modal,
+            Some(ModalKind::Wizard(
+                crate::tui::event::WizardModal::Onboarding {
+                    step: crate::onboarding::FirstRunStep::Autonomy,
+                    ..
+                }
+            ))
+        ) && !crate::tui::widgets::modal::autonomy_choices_fit(
+            self.terminal.terminal_mut().size()?.into(),
+        ) {
+            return Ok(None);
+        }
+        if self.app.scroll.composer_hidden && requires_composer(&intent) {
+            // The composer is not drawn on this short terminal: typing or
+            // Enter here would edit or send a draft nobody can see.
+            return Ok(None);
+        }
         if clears_ctrl_c_prompt(&intent) {
             clear_ctrl_c_prompt(&mut self.app, &mut self.ctrl_c_prompt);
         }
@@ -1117,5 +1140,57 @@ impl TuiLoop {
             self.redraw_requested = true;
         }
         Ok(None)
+    }
+}
+
+/// These intents edit or send the draft or cycle the autonomy indicator.
+/// Drop them when the terminal cannot draw the composer and its footer
+/// (see [`crate::tui::layout::composer_visible`]).
+fn requires_composer(intent: &KeyIntent) -> bool {
+    matches!(
+        intent,
+        KeyIntent::Submit
+            | KeyIntent::SubmitReplacement(_)
+            | KeyIntent::Steer
+            | KeyIntent::Insert(_)
+            | KeyIntent::Action(
+                AppAction::Input(_) | AppAction::Core(CoreAction::CycleApprovalLevel)
+            )
+    )
+}
+
+#[cfg(test)]
+mod hidden_composer_tests {
+    use super::*;
+
+    #[test]
+    fn composer_edits_are_classified() {
+        assert!(requires_composer(&KeyIntent::Submit));
+        assert!(requires_composer(&KeyIntent::SubmitReplacement(
+            "/help".to_string()
+        )));
+        assert!(requires_composer(&KeyIntent::Steer));
+        assert!(requires_composer(&KeyIntent::Action(AppAction::Core(
+            CoreAction::CycleApprovalLevel
+        ))));
+        assert!(requires_composer(&KeyIntent::Insert('x')));
+        assert!(requires_composer(&KeyIntent::Action(AppAction::Input(
+            InputAction::InputChar('x')
+        ))));
+        assert!(!requires_composer(&KeyIntent::CancelOrQuit));
+        assert!(!requires_composer(&KeyIntent::Quit));
+        assert!(!requires_composer(&KeyIntent::Action(AppAction::Scroll(
+            ScrollAction::ScrollCurrent(-1)
+        ))));
+    }
+
+    #[test]
+    fn composer_height_threshold_is_ten_rows() {
+        assert!(!crate::tui::layout::composer_visible(
+            ratatui::layout::Rect::new(0, 0, 80, 9)
+        ));
+        assert!(crate::tui::layout::composer_visible(
+            ratatui::layout::Rect::new(0, 0, 80, 10)
+        ));
     }
 }

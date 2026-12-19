@@ -85,6 +85,16 @@ pub(super) fn normalize_styled_line(line: &Line<'static>) -> Line<'static> {
 /// Wrap styled text at grapheme boundaries, retaining whitespace and styles at
 /// valid grapheme boundaries. A grapheme wider than the target gets its own row.
 pub(super) fn wrap_styled_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+    wrap_styled(line, width, true)
+}
+
+/// Selectable tool output fills the row without moving whole words to the
+/// next line. Its click mapping uses the same grapheme widths.
+pub(super) fn wrap_styled_cells(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+    wrap_styled(line, width, false)
+}
+
+fn wrap_styled(line: &Line<'static>, width: usize, prefer_words: bool) -> Vec<Line<'static>> {
     let styled = StyledText::from_line(line);
     if display_width(&styled.text) <= width {
         return if styled.needs_normalization {
@@ -106,7 +116,7 @@ pub(super) fn wrap_styled_line(line: &Line<'static>, width: usize) -> Vec<Line<'
                 break;
             }
             line_width += grapheme.width;
-            if matches!(&styled.text[grapheme.bytes.clone()], " " | "\t") {
+            if prefer_words && matches!(&styled.text[grapheme.bytes.clone()], " " | "\t") {
                 last_break = Some(line_end + 1);
             }
             line_end += 1;

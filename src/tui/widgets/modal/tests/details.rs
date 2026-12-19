@@ -1497,8 +1497,14 @@ fn diff_preview_wraps_wide_line_and_reaches_the_tail() {
     // Scroll past the end; the modal clamps to the real (wrapped) max.
     let buffer = render_diff_preview_to_buffer(area, diff, u16::MAX);
     let text = buffer_text(&buffer);
+    // The marker may straddle a wrap; join the visible fragments, which the
+    // scrollbar gutter guarantees are all drawn.
+    let joined: String = text
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && !matches!(ch, '│' | '┃' | '┊'))
+        .collect();
     assert!(
-        text.contains("ENDMARKER"),
+        joined.contains("ENDMARKER"),
         "wrapped tail should be reachable at max scroll:\n{text}"
     );
 }

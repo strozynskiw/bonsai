@@ -757,13 +757,41 @@ pub(super) fn wrapped_lines_height(lines: &[Line<'static>], width: usize) -> usi
 /// `inner.height`. Callers pass the *same* lines they render, so the clamp
 /// tracks the drawn content exactly.
 pub(super) fn detail_max_scroll(inner: Rect, lines: &[Line<'static>]) -> u16 {
-    let wrap_width = inner.width.max(1) as usize;
-    let body_height = inner.height.max(1) as usize;
-    let total_rows = lines
+    let text = scroll_text_area(inner, lines);
+    let body_height = text.height.max(1) as usize;
+    char_wrapped_rows(lines, text.width.max(1) as usize).saturating_sub(body_height) as u16
+}
+
+/// Where a scrollable body's text goes: the whole body, less a one-cell
+/// gutter on the right for the scrollbar when the content overflows. Drawing,
+/// scroll limits and click mapping all derive from this, so the bar never
+/// paints over the last column of text and a click maps to what is drawn.
+pub(super) fn scroll_text_area(body_area: Rect, lines: &[Line<'static>]) -> Rect {
+    if body_area.width > 1
+        && char_wrapped_rows(lines, body_area.width as usize) > body_area.height as usize
+    {
+        Rect {
+            width: body_area.width - 1,
+            ..body_area
+        }
+    } else {
+        body_area
+    }
+}
+
+/// Visual rows `lines` take when character-wrapped at `width`, as
+/// [`prewrap_body`] wraps them.
+fn char_wrapped_rows(lines: &[Line<'static>], width: usize) -> usize {
+    lines
         .iter()
-        .map(|line| wrapped_line_count(line, wrap_width) as usize)
-        .sum::<usize>();
-    total_rows.saturating_sub(body_height) as u16
+        .map(|line| {
+            if line.width() <= width {
+                1
+            } else {
+                wrap_line_chars(line, width).len().max(1)
+            }
+        })
+        .sum()
 }
 
 /// Draw the frame, the wrapped header (plus the blank row that separates it from
@@ -836,7 +864,10 @@ pub(super) fn prewrap_body(
         if line.width() <= wrap_width {
             wrapped.push(line.clone());
         } else {
-            wrapped.extend(wrap_line(line, wrap_width));
+            // Character wrapping keeps every grapheme on screen in order,
+            // which `modal_resolve_position` relies on to map a click back to
+            // a text offset; selectable bodies are tool output and diffs.
+            wrapped.extend(wrap_line_chars(line, wrap_width));
         }
     }
     wrapped
@@ -969,19 +1000,22 @@ pub(super) fn render_scroll_body(
 ) -> u16 {
     // The body viewport accounts for wrap width so we can compute the real
     // line count after wrapping and clamp the scroll.
-    let wrap_width = body_area.width.max(1) as usize;
-    let body_height = body_area.height.max(1) as usize;
+    let text_area = scroll_text_area(body_area, body_lines);
+    let wrap_width = text_area.width.max(1) as usize;
+    let body_height = text_area.height.max(1) as usize;
     let wrapped = prewrap_body(body_lines, selection, wrap_width);
     let max_scroll = wrapped.len().saturating_sub(body_height) as u16;
     let scroll = modal_scroll.min(max_scroll);
 
+    // Clear the gutter too: a scrollbar track may leave cells unpainted.
+    f.render_widget(Paragraph::new("").style(theme::panel()), body_area);
+    // Rows already use the same character boundaries as hit testing.
     let body = Paragraph::new(wrapped)
         .style(theme::panel())
-        .wrap(Wrap { trim: false })
         .scroll((scroll, 0));
-    f.render_widget(body, body_area);
+    f.render_widget(body, text_area);
 
-    if max_scroll > 0 {
+    if text_area.width < body_area.width {
         let mut state = ScrollbarState::new(max_scroll as usize + 1)
             .position(scroll as usize)
             .viewport_content_length(body_height);
@@ -1070,6 +1104,13 @@ pub(super) fn section_header(text: &str) -> Line<'static> {
         Span::styled("▎ ", theme::body(theme::palette().tool)),
         Span::styled(text.to_string(), theme::label(theme::palette().tool)),
     ])
+}
+
+/// Wrap a styled line at exactly `width` cells, mid-word if needed. Only for
+/// selectable scroll bodies, whose hit-testing walks the same char-wrapped
+/// rows; prose and table cells use [`wrap_line`].
+fn wrap_line_chars(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+    super::super::text::wrap_styled_cells(line, width)
 }
 
 pub(super) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
@@ -1276,6 +1317,11 @@ pub(crate) fn modal_resolve_position(
     if column < body_area.x || row < body_area.y || row >= body_area.bottom() {
         return None;
     }
+    let text_area = scroll_text_area(body_area, body_lines);
+    if column >= text_area.right() {
+        return None;
+    }
+    let body_area = text_area;
     let wrap_width = body_area.width as usize;
     if wrap_width == 0 {
         return None;
@@ -1307,24 +1353,23 @@ pub(crate) fn modal_resolve_position(
         }
         // Walk the line in wrap_width-wide rows.
         let mut col = 0usize;
-        let mut seg_start = 0usize;
         for (gi, g) in line_graphemes.iter().enumerate() {
             let gw = g.width();
             if col > 0 && col + gw > wrap_width {
-                // This grapheme starts a new wrapped row.
                 if wrapped_row == target_row {
-                    let local_col = col_in_body.min(col);
-                    return Some(flat_offset + seg_start + local_col);
+                    return Some(flat_offset + gi);
                 }
                 wrapped_row += 1;
-                seg_start = gi;
                 col = 0;
             }
             col += gw;
+            // Both cells of a wide glyph refer to the same grapheme.
+            if wrapped_row == target_row && col_in_body < col {
+                return Some(flat_offset + gi);
+            }
         }
         if wrapped_row == target_row {
-            let local_col = col_in_body.min(col);
-            return Some(flat_offset + seg_start + local_col);
+            return Some(flat_offset + line_graphemes.len());
         }
         wrapped_row += 1;
         flat_offset += line_graphemes.len();
@@ -1412,6 +1457,63 @@ pub(crate) fn modal_text_range(plain_text: &str, start: usize, end: usize) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrollbar_gutter_keeps_the_last_text_column_visible() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let lines: Vec<Line<'static>> = (0..10)
+            .map(|row| Line::from(format!("{row:02}|abcdefghijklmnopq")))
+            .collect();
+        let area = Rect::new(0, 0, 20, 4);
+        let mut terminal = Terminal::new(TestBackend::new(20, 4)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                render_scroll_body(frame, area, &lines, None, 0);
+            })
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let text: String = (0..20).map(|x| buffer[(x, 0)].symbol()).collect();
+        // 20 cells less the gutter: 19 cells of text, then the bar.
+        assert!(text.starts_with("00|abcdefghijklmnop"), "{text:?}");
+        assert_eq!(scroll_text_area(area, &lines).width, 19);
+        assert_eq!(buffer[(0, 1)].symbol(), "q");
+        assert_eq!(modal_resolve_position(19, 0, &lines, 0, area), None);
+        // Clicking the second row lands on the wrapped tail `q`.
+        assert_eq!(
+            modal_resolve_position(0, 1, &lines, 0, area),
+            Some(19),
+            "click maps to the drawn wrap"
+        );
+    }
+
+    #[test]
+    fn scrollbar_wrap_and_clicks_use_the_same_graphemes() {
+        let lines = vec![Line::from("a界e\u{301}👨‍👩‍👧‍👦bcd")];
+        let body = Rect::new(0, 0, 5, 1);
+        let text = scroll_text_area(body, &lines);
+        assert_eq!(text.width, 4);
+        let wrapped = prewrap_body(&lines, None, usize::from(text.width));
+        assert_eq!(wrapped[0].to_string(), "a界e\u{301}");
+        assert_eq!(wrapped[1].to_string(), "👨‍👩‍👧‍👦bc");
+        assert_eq!(detail_max_scroll(body, &lines), 2);
+        assert_eq!(modal_resolve_position(2, 0, &lines, 0, body), Some(1));
+        assert_eq!(modal_resolve_position(2, 0, &lines, 1, body), Some(4));
+        assert_eq!(modal_resolve_position(0, 0, &lines, 2, body), Some(6));
+    }
+
+    #[test]
+    fn selectable_bodies_keep_character_wrapping_for_hit_tests() {
+        let rows: Vec<String> = prewrap_body(&[Line::from("abc defgh")], None, 4)
+            .into_iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(rows, vec!["abc ", "defg", "h"]);
+    }
 
     #[test]
     fn split_scrollable_modal_tiles_header_body_footer_on_a_tall_modal() {

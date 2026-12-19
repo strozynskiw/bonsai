@@ -18,6 +18,18 @@ pub struct AppLayout {
     pub show_input: bool,
 }
 
+/// Shortest terminal that still draws the composer.
+const MIN_COMPOSER_HEIGHT: u16 = 10;
+
+/// Whether the frame fits the composer and at least one wide character. Key and paste
+/// handling use the same decision, so a draft is never edited or sent while
+/// the user cannot see it.
+pub(crate) fn composer_visible(area: Rect) -> bool {
+    // Two frame edges, two padding cells, the prompt and a wide glyph.
+    area.height >= MIN_COMPOSER_HEIGHT
+        && area.width >= 4 + crate::tui::widgets::input::PROMPT_WIDTH + 2
+}
+
 pub fn split(area: Rect, surface: PersonaView) -> AppLayout {
     const FOOTER_HEIGHT: u16 = 1;
     // Full composer (border + two input rows) on normal terminals; a one-row
@@ -25,7 +37,7 @@ pub fn split(area: Rect, surface: PersonaView) -> AppLayout {
     // there is no room left for the transcript as well.
     let composer_height: u16 = if area.height >= 18 { 4 } else { 3 };
     let input_height = composer_height + FOOTER_HEIGHT;
-    let show_input = area.height >= 10;
+    let show_input = composer_visible(area);
     // The header is a single status/brand row; the agent/plan switch lives in
     // the composer footer, so there is no second tab row to account for.
     let header_height = 1;
@@ -50,7 +62,6 @@ pub fn split(area: Rect, surface: PersonaView) -> AppLayout {
     cursor += 1;
     let main = chunks[cursor];
     cursor += 1;
-    let input_band = if show_input { chunks[cursor] } else { area };
     let (input, input_footer) = if show_input {
         let input_chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -58,10 +69,11 @@ pub fn split(area: Rect, surface: PersonaView) -> AppLayout {
                 Constraint::Length(composer_height),
                 Constraint::Length(FOOTER_HEIGHT),
             ])
-            .split(input_band);
+            .split(chunks[cursor]);
         (input_chunks[0], input_chunks[1])
     } else {
-        (area, Rect::default())
+        // Mouse hit-testing uses these rectangles even on short terminals.
+        (Rect::default(), Rect::default())
     };
 
     let (main, plan, sidebar) = split_body(main, area.width, surface);
@@ -126,6 +138,8 @@ mod tests {
     fn hides_input_on_short_terminals() {
         let layout = split(Rect::new(0, 0, 100, 8), PersonaView::Todo);
         assert!(!layout.show_input);
+        assert!(layout.input.is_empty());
+        assert!(!split(Rect::new(0, 0, 7, 24), PersonaView::Todo).show_input);
     }
 
     #[test]

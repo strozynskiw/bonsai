@@ -651,6 +651,10 @@ fn append_mode_meta(left: &mut Vec<Span<'static>>, app: &AppState) {
     }
 }
 fn meta_hints(app: &AppState, completion_open: bool) -> Vec<Span<'static>> {
+    // The modal owns Enter and Esc while it is open.
+    if app.modal.is_some() {
+        return Vec::new();
+    }
     // Right: contextual key hints. Kept terse — the full list is `/keys`. The
     // Tab/Shift+Tab hints live on the main screen, so the default state here just
     // shows the running build; only the transient copy/completion states add keys.

@@ -369,7 +369,8 @@ fn draw_tui_frame(terminal: &mut TerminalSession, app: &mut AppState) -> Result<
         tracing::debug!(%err, "failed to reconcile mouse capture to copy-mode flag");
     }
 
-    let terminal_area = terminal.terminal_mut().size()?.into();
+    let terminal_area: ratatui::layout::Rect = terminal.terminal_mut().size()?.into();
+    app.scroll.composer_hidden = !crate::tui::layout::composer_visible(terminal_area);
     clamp_scrolls(app, terminal_area);
 
     terminal
@@ -700,13 +701,14 @@ fn handle_paste_event(
         app.reduce(AppAction::Picker(PickerAction::AgentComposer(
             crate::tui::event::AgentComposerAction::Paste(text),
         )));
-    } else if matches!(app.focus, Focus::Input) && text.trim().is_empty() {
-        // Some terminals deliver an empty bracketed paste when the clipboard
-        // holds only an image; recover it via the clipboard-image path rather
-        // than inserting nothing.
-        crate::tui::runtime_actions::paste_from_clipboard(app, registry, Some(model_catalog));
-    } else {
-        app.reduce(AppAction::Input(InputAction::PasteText(text)));
+    } else if app.modal.is_none() && !app.scroll.composer_hidden {
+        // Only a visible composer may receive an unclaimed paste.
+        if matches!(app.focus, Focus::Input) && text.trim().is_empty() {
+            // Some terminals send an empty bracketed paste for a clipboard image.
+            crate::tui::runtime_actions::paste_from_clipboard(app, registry, Some(model_catalog));
+        } else {
+            app.reduce(AppAction::Input(InputAction::PasteText(text)));
+        }
     }
 }
 

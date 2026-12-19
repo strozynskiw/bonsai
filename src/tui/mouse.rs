@@ -607,6 +607,23 @@ mod tests {
     }
 
     #[test]
+    fn hidden_composer_does_not_capture_transcript_clicks_or_wheel() {
+        let mut app = app_with_focus();
+        app.composer.set_text("draft\n".repeat(20));
+        let area = Rect::new(0, 0, 80, 9);
+        let click = mouse(MouseEventKind::Down(MouseButton::Left), 6, 4);
+        assert!(!matches!(
+            map_mouse(click, &app, area),
+            Some(AppAction::Input(_))
+        ));
+        let wheel = mouse(MouseEventKind::ScrollUp, 6, 4);
+        assert!(matches!(
+            map_mouse(wheel, &app, area),
+            Some(AppAction::Scroll(ScrollAction::ScrollCurrent(-3)))
+        ));
+    }
+
+    #[test]
     fn wheel_in_composer_emits_composer_page() {
         let app = app_with_focus();
         // 80x24 area; the input region from layout::split will be a band

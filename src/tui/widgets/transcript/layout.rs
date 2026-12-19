@@ -63,6 +63,10 @@ pub(crate) struct TranscriptLayoutCache {
 #[derive(Default)]
 struct LayoutState {
     fingerprint: Option<Fingerprint>,
+    /// Keep the original reading position through consecutive resize events.
+    /// Re-anchoring to each newly wrapped row would drift backwards.
+    reading_anchor: Option<ReadingAnchor>,
+    viewport: Option<usize>,
     /// Index-parallel to `AppState::transcript`.
     items: Vec<ItemLayout>,
     /// Prefix sums of `items[..].rows`; `len == items.len() + 1`, reused
@@ -142,6 +146,61 @@ impl ItemLayout {
     }
 }
 
+/// Physical rows change with the sidebar and terminal width. Track the first
+/// visible text within the item instead, even for one multi-page reply.
+struct ReadingAnchor {
+    id: u64,
+    text_offset: usize,
+    blank_rows: usize,
+    projected_row: usize,
+}
+
+impl ReadingAnchor {
+    fn capture(state: &LayoutState, row: usize) -> Option<Self> {
+        let (index, within) = state.locate(row)?;
+        let item = &state.items[index];
+        Some(Self {
+            id: item.id,
+            text_offset: item.lines.get(..within)?.iter().map(text_len).sum(),
+            // Card titles and paragraphs can begin with an empty spacer.
+            blank_rows: item.lines[within..]
+                .iter()
+                .take_while(|line| text_len(line) == 0)
+                .count(),
+            projected_row: row,
+        })
+    }
+
+    fn project(&self, state: &LayoutState) -> Option<usize> {
+        let index = state.items.iter().position(|item| item.id == self.id)?;
+        let item = &state.items[index];
+        let last = item.rows.checked_sub(1)?;
+        let mut remaining = self.text_offset;
+        let within = item.lines.iter().position(|line| {
+            let len = text_len(line);
+            if remaining < len {
+                return true;
+            }
+            remaining -= len;
+            false
+        });
+        let row = within
+            .unwrap_or(item.rows)
+            .saturating_sub(self.blank_rows)
+            .min(last);
+        Some(state.row_offsets[index] + row)
+    }
+}
+
+/// Ignore card rails, rules, padding and spaces consumed at wrap boundaries.
+fn text_len(line: &Line<'_>) -> usize {
+    line.spans
+        .iter()
+        .flat_map(|span| span.content.chars())
+        .filter(|ch| !ch.is_whitespace() && !matches!(ch, '\u{2500}'..='\u{257f}' | '▌'))
+        .count()
+}
+
 /// Minimum rows of rendered lines kept on each side of the viewport.
 const MIN_RESIDENT_ROWS: usize = 400;
 
@@ -178,7 +237,7 @@ impl TranscriptLayoutCache {
         })
     }
 
-    /// The only borrow point: takes the `RefCell` mutably, refreshes stale
+    /// Takes the `RefCell` mutably, refreshes stale
     /// entries, runs `read` against the up-to-date state, and releases the
     /// borrow before returning. Public queries never nest (nothing reachable
     /// from `ensure` or `read` touches the cache again), and every query
@@ -194,6 +253,55 @@ impl TranscriptLayoutCache {
     /// screen exactly like `transcript_lines` used to.
     pub(super) fn total_rows(&self, app: &AppState, width: usize) -> usize {
         self.with(app, width, |state| state.total_rows())
+    }
+
+    /// Capture before the old lines are discarded and restore only on
+    /// resize. Ordinary scrolling and following the tail stay on the fast path.
+    pub(super) fn scroll_bounds(
+        &self,
+        app: &AppState,
+        width: usize,
+        viewport: usize,
+    ) -> Option<(usize, Option<usize>)> {
+        let mut state = self.state.borrow_mut();
+        let scroll = app.current_scroll();
+        let resized = state.fingerprint.is_some_and(|old| old.width != width)
+            || state.viewport.is_some_and(|old| old != viewport);
+        state.viewport = Some(viewport);
+        if app.transcript_autoscroll_enabled()
+            || state
+                .reading_anchor
+                .as_ref()
+                .is_some_and(|a| a.projected_row != scroll)
+        {
+            state.reading_anchor = None;
+        }
+        if resized && !app.transcript_autoscroll_enabled() && state.reading_anchor.is_none() {
+            state.reading_anchor = ReadingAnchor::capture(&state, scroll);
+        }
+        ensure(&mut state, app, width);
+        let rows = state.total_rows();
+        if rows == 0 {
+            state.reading_anchor = None;
+            return None;
+        }
+        let max_scroll = rows.saturating_sub(viewport);
+        if resized
+            && let Some(mut anchor) = state.reading_anchor.take()
+            && let Some(row) = anchor.project(&state)
+        {
+            anchor.projected_row = row.min(max_scroll);
+            state.reading_anchor = Some(anchor);
+        }
+        // When an enlarged viewport temporarily fits the tail, keep the
+        // reader's place instead of silently turning auto-follow back on.
+        Some((
+            max_scroll,
+            state
+                .reading_anchor
+                .as_ref()
+                .map(|a| a.projected_row.min(max_scroll)),
+        ))
     }
 
     /// Scroll resolution plus the visible window's lines in one pass. This is

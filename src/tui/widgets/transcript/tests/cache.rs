@@ -563,3 +563,64 @@ fn the_streaming_tail_stays_resident_while_scrolled_away() {
     let _ = app.transcript_layout.view_window(&app, width, viewport);
     assert_eq!(app.transcript_layout.render_count() - before, 1);
 }
+
+#[test]
+fn resize_preserves_reading_position_in_one_long_reply() {
+    let mut app = test_app();
+    app.transcript
+        .push(assistant(&"Earlier text. ".repeat(120)));
+    let reply = (1..=150).map(|i| format!("**Case {i:03}** — Verify that a padded value is accepted and invalid input returns None.")).collect::<Vec<_>>().join("\n\n");
+    app.transcript.push(assistant(&reply));
+    let wide = Rect::new(0, 0, 103, 20);
+    let narrow = Rect::new(0, 0, 70, 20);
+    clamp_transcript_scroll(&mut app, wide);
+    let rows = app.transcript_layout.all_lines(&app, 99);
+    let original = rows
+        .iter()
+        .position(|row| row.to_string().contains("Case 124"))
+        .expect("numbered paragraph");
+    app.scroll.transcript_scroll = original;
+    app.scroll.transcript_autoscroll = false;
+    for area in [narrow, Rect::new(0, 0, 85, 18), wide] {
+        clamp_transcript_scroll(&mut app, area);
+        let window = app.transcript_layout.view_window(
+            &app,
+            usize::from(area.width - 4),
+            transcript_viewport_height(area),
+        );
+        let top = window.lines[0].to_string();
+        assert!(top.contains("Case 124"), "{top}");
+    }
+    assert_eq!(app.current_scroll(), original);
+    // A user scroll replaces the anchor. Following the bottom takes priority.
+    app.scroll.transcript_scroll = 0;
+    clamp_transcript_scroll(&mut app, narrow);
+    assert_eq!(app.current_scroll(), 0);
+    app.scroll_to_bottom_current();
+    let max = clamp_transcript_scroll(&mut app, wide);
+    assert_eq!(app.current_scroll(), max);
+    assert!(app.transcript_autoscroll_enabled());
+}
+
+#[test]
+fn consecutive_resizes_do_not_drift_or_force_follow() {
+    let mut app = test_app();
+    app.transcript.push(assistant(
+        &"A long paragraph with 日本語 and spaces. ".repeat(120),
+    ));
+    let initial = Rect::new(0, 0, 62, 12);
+    clamp_transcript_scroll(&mut app, initial);
+    app.scroll.transcript_autoscroll = false;
+    app.scroll.transcript_scroll = 27;
+    for width in [65, 78, 70, 81, 92, 63] {
+        clamp_transcript_scroll(&mut app, Rect::new(0, 0, width, 12));
+    }
+    let tall = Rect::new(0, 0, 90, 200);
+    for _ in 0..2 {
+        clamp_transcript_scroll(&mut app, tall);
+        assert_eq!(app.current_scroll(), 0);
+        assert!(!app.transcript_autoscroll_enabled());
+    }
+    clamp_transcript_scroll(&mut app, initial);
+    assert_eq!(app.current_scroll(), 27);
+}

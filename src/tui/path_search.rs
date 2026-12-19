@@ -111,8 +111,15 @@ fn try_index_paths(project_root: &Path) -> Option<Vec<IndexedPath>> {
 fn index_paths(project_root: &Path) -> Vec<IndexedPath> {
     let mut paths = HashSet::new();
     let mut walker = WalkBuilder::new(project_root);
+    // Hidden paths are pruned before descending: `@` mentions refuse any
+    // hidden component at submission, so `.git/hooks/…` could only ever be a
+    // misleading suggestion that outranks `src/`.
     walker
-        .hidden(false)
+        .hidden(true)
+        // Explicit gitignore negations can override the default hidden filter.
+        .filter_entry(|entry| {
+            entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')
+        })
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
@@ -248,6 +255,30 @@ mod tests {
                 choice.path == "src" && matches!(choice.kind, PathKind::Directory)
             })
         );
+    }
+
+    #[test]
+    fn skips_hidden_paths_that_mentions_refuse() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        write_file(
+            &temp.path().join(".git/hooks/sendemail-validate.sample"),
+            "x\n",
+        );
+        write_file(
+            &temp.path().join(".gitignore"),
+            "!.git/\n!.env\n!src/.cache/\n",
+        );
+        write_file(&temp.path().join("src/.cache/secret"), "x\n");
+        write_file(&temp.path().join(".env"), "x\n");
+        write_file(&temp.path().join("src/lib.rs"), "x\n");
+        let paths = index_paths(temp.path());
+        assert!(
+            paths
+                .iter()
+                .all(|entry| entry.path.split('/').all(|part| !part.starts_with('.'))),
+            "{paths:?}"
+        );
+        assert!(paths.iter().any(|entry| entry.path == "src/lib.rs"));
     }
 
     #[test]

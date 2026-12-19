@@ -1,9 +1,7 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-#[cfg(test)]
-use crate::tui::app::ToolStatus;
-use crate::tui::app::{ExecutionGroup, ToolActivity};
+use crate::tui::app::{ExecutionGroup, ToolActivity, ToolStatus};
 
 use super::{
     CommandWorkflow, bash_command_from_args, classify_command_workflow, compact_text,
@@ -101,11 +99,16 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
 
     for activity in &group.tools {
         let class = classify_activity(activity);
-        has_edit |= class.has_edit;
+        // A pending edit may be the current phase, but its arguments
+        // alone are not evidence that the file has been changed.
+        let succeeded_call = matches!(activity.status, ToolStatus::Succeeded);
+        has_edit |=
+            class.has_edit && (succeeded_call || matches!(activity.status, ToolStatus::Running));
         has_verify |= class.has_verify;
         all_summary &= class.is_summary;
 
-        if activity.name == "read"
+        if succeeded_call
+            && activity.name == "read"
             && let Some(path) = path_arg(&activity.arguments)
         {
             read_files.insert(path);
@@ -117,7 +120,8 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
             let stats = diff.stats();
             added_lines = added_lines.saturating_add(stats.added);
             removed_lines = removed_lines.saturating_add(stats.removed);
-        } else if matches!(activity.name.as_str(), "edit" | "write")
+        } else if succeeded_call
+            && matches!(activity.name.as_str(), "edit" | "write")
             && let Some(path) = path_arg(&activity.arguments)
         {
             edited_files.insert(path);
@@ -300,6 +304,58 @@ mod tests {
         assert_eq!(command_label("cargo test --locked"), "cargo test");
         assert_eq!(command_label("/usr/bin/git -C x log"), "git");
         assert_eq!(command_label("   "), "bash");
+    }
+
+    fn activity(name: &str, arguments: &str, status: ToolStatus) -> ToolActivity {
+        let started_at = Instant::now();
+        ToolActivity {
+            id: format!("call-{name}"),
+            name: name.to_string(),
+            arguments: arguments.to_string(),
+            delegated_model: None,
+            tool_result: None,
+            status,
+            result: Some("result".to_string()),
+            diff: None,
+            started_at,
+            finished_at: Some(started_at),
+            timing: Default::default(),
+        }
+    }
+
+    fn group(tools: Vec<ToolActivity>) -> ExecutionGroup {
+        ExecutionGroup {
+            id: 1,
+            finished_at: Some(Instant::now()),
+            tools,
+        }
+    }
+
+    #[test]
+    fn only_completed_changes_are_summarized_as_edited() {
+        let summary = summarize_group(&group(vec![
+            activity("edit", r#"{"path":"pending.rs"}"#, ToolStatus::Running),
+            activity("write", r#"{"path":"aborted.rs"}"#, ToolStatus::Interrupted),
+            activity("edit", r#"{"path":"done.rs"}"#, ToolStatus::Succeeded),
+        ]))
+        .summary(0);
+        assert!(summary.contains("edited done.rs"), "{summary}");
+        assert!(
+            !summary.contains("pending.rs") && !summary.contains("aborted.rs"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn failed_or_denied_calls_are_not_reported_as_done_work() {
+        let summary = summarize_group(&group(vec![
+            activity("edit", r#"{"file_path":"src/nope.rs"}"#, ToolStatus::Failed),
+            activity("read", r#"{"file_path":"src/gone.rs"}"#, ToolStatus::Failed),
+        ]))
+        .summary(0);
+        assert!(!summary.contains("edited"), "{summary}");
+        assert!(!summary.contains("read "), "{summary}");
+        assert!(summary.starts_with("Recover"), "{summary}");
     }
 
     #[test]

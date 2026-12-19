@@ -23,6 +23,9 @@ pub(crate) struct ScrollState {
     pub(crate) composer_follow: bool,
     pub(crate) pending_composer_page: Option<i16>,
     pub(crate) pending_composer_extend: Option<i16>,
+    /// The last frame was too short to draw the composer, so typing, paste
+    /// and Enter must not touch the (invisible) draft.
+    pub(crate) composer_hidden: bool,
     pub(crate) transcript_autoscroll: bool,
     /// Count of assistant replies the user had already seen the last time the
     /// transcript was sitting at the bottom. Frozen the moment they scroll up
@@ -398,6 +401,7 @@ impl Default for ScrollState {
             composer_follow: true,
             pending_composer_page: None,
             pending_composer_extend: None,
+            composer_hidden: false,
             transcript_autoscroll: true,
             transcript_seen_messages: 0,
             scroll_transcript_focus_into_view: false,
