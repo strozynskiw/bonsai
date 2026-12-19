@@ -73,10 +73,11 @@ fn fixture_kinds() -> Vec<ModalKind> {
             .collect::<Vec<_>>()
     };
     vec![
-        ModalKind::Picker(PickerModal::SessionPicker {
-            sessions: vec![session_summary(1, "work", "codex", "gpt-5", "active", 3)],
-            cursor: 0,
-        }),
+        ModalKind::Picker(PickerModal::SessionPicker(
+            crate::tui::session_picker::SessionPicker::new(vec![session_summary(
+                1, "work", "codex", "gpt-5", "active", 3,
+            )]),
+        )),
         ModalKind::Picker(PickerModal::PlanPicker {
             plans: vec![saved_plan(
                 1,

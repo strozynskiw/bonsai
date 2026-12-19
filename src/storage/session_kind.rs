@@ -25,7 +25,9 @@ crate::impl_db_enum!(SessionKind {
 /// Normal task selection or explicit diagnostic access to all identities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionListScope {
-    /// Sessions with meaningful task activity.
+    /// Unarchived tasks eligible for implicit resume.
+    Recent,
+    /// Sessions with meaningful task activity, including archived tasks.
     Tasks,
     /// Includes startup, configuration, and ambiguous legacy records.
     All,

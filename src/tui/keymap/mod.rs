@@ -96,7 +96,7 @@ fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent 
             PickerModal::RewindPicker { .. } => map_rewind_picker_key(key),
             PickerModal::ModelPicker { state, .. } => map_model_picker_key(key, state),
             PickerModal::History(state) => map_history_key(key, state),
-            PickerModal::SessionPicker { .. } => map_session_picker_key(key),
+            PickerModal::SessionPicker(picker) => map_session_picker_key(key, picker.editing()),
             PickerModal::PlanPicker { .. } => map_plan_picker_key(key),
             PickerModal::PlanOpenChoice { .. } => map_plan_open_choice_key(key),
             PickerModal::StartPlanChoice { .. } => map_start_plan_choice_key(key),
@@ -1238,6 +1238,7 @@ mod tests {
             kind: crate::storage::SessionKind::Task,
             lifecycle_diagnostic: None,
             terminal_reason: None,
+            archived_at_ms: None,
             latest_task: None,
             updated_at_ms: 1_000,
             message_count: 1,
@@ -2351,10 +2352,12 @@ mod tests {
     fn session_picker_keys_resume_and_delete() {
         let mut app = app();
         app.modal = Some(ModalKind::Picker(
-            crate::tui::event::PickerModal::SessionPicker {
-                sessions: vec![session_summary(1, "Test session")],
-                cursor: 0,
-            },
+            crate::tui::event::PickerModal::SessionPicker(
+                crate::tui::session_picker::SessionPicker::new(vec![session_summary(
+                    1,
+                    "Test session",
+                )]),
+            ),
         ));
 
         let enter = map_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &app);
@@ -2368,6 +2371,63 @@ mod tests {
             delete,
             KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerDeleteSelected))
         ));
+    }
+
+    #[test]
+    fn session_picker_filters_the_same_rows_for_navigation_and_actions() {
+        use crate::tui::event::PickerModal;
+        use crate::tui::session_picker::SessionPicker;
+        fn press(app: &mut AppState, code: KeyCode) {
+            let KeyIntent::Action(action) = map_key(KeyEvent::new(code, KeyModifiers::NONE), app)
+            else {
+                panic!("unexpected key {code:?}");
+            };
+            app.reduce(action);
+        }
+        fn picker(app: &AppState) -> &SessionPicker {
+            let Some(ModalKind::Picker(PickerModal::SessionPicker(picker))) = &app.modal else {
+                panic!("expected session picker");
+            };
+            picker
+        }
+        let mut app = app();
+        let mut rows = (1..=40)
+            .map(|id| session_summary(id, if id % 2 == 0 { "APQ work" } else { "Other" }))
+            .collect::<Vec<_>>();
+        rows[1].archived_at_ms = Some(42);
+        rows[9].model = "Unique-Model".into();
+        app.modal = Some(ModalKind::Picker(PickerModal::SessionPicker(
+            SessionPicker::new(rows),
+        )));
+        for ch in "/apq".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        assert_eq!(picker(&app).query, "apq");
+        assert_eq!(picker(&app).rows().len(), 19);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::PageDown);
+        assert_eq!(picker(&app).selected().unwrap().id.as_i64(), 20);
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Char('z'));
+        assert!(picker(&app).selected().is_none());
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(picker(&app).selected().unwrap().id.as_i64(), 20);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(picker(&app).query, "apq");
+        assert_eq!(picker(&app).selected().unwrap().id.as_i64(), 2);
+        press(&mut app, KeyCode::Tab);
+        for (query, expected) in [("unique", 10), ("#10", 10), ("#1", 1)] {
+            press(&mut app, KeyCode::Char('/'));
+            while !picker(&app).query.is_empty() {
+                press(&mut app, KeyCode::Backspace);
+            }
+            for ch in query.chars() {
+                press(&mut app, KeyCode::Char(ch));
+            }
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(picker(&app).rows().len(), 1);
+            assert_eq!(picker(&app).selected().unwrap().id.as_i64(), expected);
+        }
     }
 
     #[test]
@@ -4058,10 +4118,9 @@ mod tests {
         // arms own a search box, so `q` must type into the query (mirrors
         // ModelPicker and ApiKeyPrompt).
         assert_q_closes_modal(ModalKind::Picker(
-            crate::tui::event::PickerModal::SessionPicker {
-                sessions: Vec::new(),
-                cursor: 0,
-            },
+            crate::tui::event::PickerModal::SessionPicker(
+                crate::tui::session_picker::SessionPicker::new(Vec::new()),
+            ),
         ));
         assert_q_closes_modal(ModalKind::Picker(
             crate::tui::event::PickerModal::PlanOpenChoice {

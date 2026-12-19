@@ -48,10 +48,7 @@ pub enum PickerModal {
         entries: Vec<ModelOption>,
     },
     History(HistoryPicker),
-    SessionPicker {
-        sessions: Vec<crate::storage::SessionSummary>,
-        cursor: usize,
-    },
+    SessionPicker(crate::tui::session_picker::SessionPicker),
     PlanPicker {
         plans: Vec<crate::storage::SavedPlanSummary>,
         query: String,
@@ -1654,7 +1651,8 @@ pub enum PickerAction {
     UnauthorizeConfirmSubmit,
     ModelPicker(ModelPickerAction),
     History(HistoryAction),
-    SessionPickerMove(i16),
+    SessionBrowse(crate::tui::session_picker::BrowserAction),
+    SessionToggleArchive,
     SessionPickerSubmit,
     SessionPickerDeleteSelected,
     SessionDeleteConfirmSubmit,

@@ -1,33 +1,85 @@
 //! Sessions runtime actions.
 
 use super::*;
+use crate::storage::SessionId;
+use crate::tui::event::PickerModal;
 use crate::tui::event::{EffectAction, ModalAction, PickerAction};
+use crate::tui::run::refresh_session_completion_choices;
+use crate::tui::session_picker::SessionPicker;
 
 pub(super) async fn submit_session_picker(
     app: &mut AppState,
     deps: Arc<RuntimeActionDeps>,
     state: &mut PersistenceCommandState<'_>,
 ) {
-    let Some(ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker { sessions, cursor })) =
-        app.modal.clone()
-    else {
-        tracing::debug!("SessionPickerSubmit ignored: no picker modal");
+    let Some(ModalKind::Picker(PickerModal::SessionPicker(picker))) = &mut app.modal else {
         return;
     };
     if app.task_state.is_busy() {
-        push_command_message(
-            app,
-            CommandOutputKind::Error,
-            "Session resume cannot run while the agent is running.",
-        );
+        picker.notice = "Cannot resume while the agent is running.".into();
         return;
     }
-    let Some(session) = sessions.get(cursor.min(sessions.len().saturating_sub(1))) else {
-        app.reduce(AppAction::Modal(ModalAction::CloseModal));
+    let Some(id) = picker.selected().map(|row| row.id) else {
         return;
     };
-    if let Err(err) = resume_session(session.id, app, deps.persistence_deps(), state).await {
-        push_command_message(app, CommandOutputKind::Error, &format!("{err:#}"));
+    let result = resume_session(id, app, deps.persistence_deps(), state).await;
+    if *state.current_session_id != id {
+        let notice = match result {
+            Err(err) => format!("{err:#}"),
+            Ok(()) => format!("Could not resume #{id}. See the transcript for details."),
+        };
+        refresh_picker(app, &deps, *state.current_session_id, notice).await;
+    }
+}
+
+async fn toggle_archive(app: &mut AppState, deps: &RuntimeActionDeps, current: SessionId) {
+    let Some(ModalKind::Picker(PickerModal::SessionPicker(picker))) = &app.modal else {
+        return;
+    };
+    let Some(row) = picker.selected() else {
+        return;
+    };
+    let notice = match deps
+        .storage
+        .toggle_session_archive(&deps.session_project_root, current, row)
+        .await
+    {
+        Ok(()) if row.archived_at_ms.is_some() => format!("Restored #{} to Recent.", row.id),
+        Ok(()) => format!("Archived #{}. Tab to Archived, then a to restore.", row.id),
+        Err(error) => format!("{error:#}"),
+    };
+    refresh_picker(app, deps, current, notice).await;
+}
+
+async fn refresh_picker(
+    app: &mut AppState,
+    deps: &RuntimeActionDeps,
+    current: SessionId,
+    notice: String,
+) {
+    let root = &deps.session_project_root;
+    refresh_session_completion_choices(app, &deps.storage, root, current).await;
+    match SessionPicker::load(&deps.storage, root, current).await {
+        Ok(rows) => {
+            if let Some(ModalKind::Picker(PickerModal::SessionPicker(picker))) = &mut app.modal {
+                picker.replace(rows);
+                picker.notice = notice;
+            } else {
+                let mut picker = SessionPicker::new(rows);
+                picker.notice = notice;
+                app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+                    PickerModal::SessionPicker(picker),
+                ))));
+            }
+        }
+        Err(error) => {
+            app.reduce(AppAction::Modal(ModalAction::CloseModal));
+            push_command_message(
+                app,
+                CommandOutputKind::Error,
+                &format!("{notice} Failed to refresh sessions: {error:#}"),
+            );
+        }
     }
 }
 
@@ -84,7 +136,10 @@ pub(super) async fn submit_plan_delete_confirm(app: &mut AppState, deps: Arc<Run
 }
 
 pub(super) fn open_selected_session_delete_confirm(app: &mut AppState) {
-    let Some(session) = app.selected_session() else {
+    let Some(ModalKind::Picker(PickerModal::SessionPicker(picker))) = &app.modal else {
+        return;
+    };
+    let Some(session) = picker.selected().cloned() else {
         return;
     };
     // Guard: don't allow deleting the currently active session.
@@ -101,88 +156,36 @@ pub(super) fn open_selected_session_delete_confirm(app: &mut AppState) {
     )));
 }
 
-pub(super) async fn submit_session_delete_confirm(
+async fn submit_session_delete_confirm(
     app: &mut AppState,
-    deps: Arc<RuntimeActionDeps>,
+    deps: &RuntimeActionDeps,
+    current: SessionId,
 ) {
+    use crate::storage::ForgetSessionOutcome;
     let Some(ModalKind::Confirm(crate::tui::event::ConfirmModal::SessionDelete { session })) =
-        app.modal.clone()
+        &app.modal
     else {
         return;
     };
-    match deps
-        .storage
-        .forget_session(&deps.session_project_root, session.id)
-        .await
-    {
-        Ok(crate::storage::ForgetSessionOutcome::Forgotten) => {
-            if Some(session.id) == app.session.id {
-                app.session.id = None;
+    let id = session.id;
+    let notice = if id == current {
+        "Cannot delete the active session.".to_string()
+    } else {
+        match deps
+            .storage
+            .forget_session(&deps.session_project_root, id)
+            .await
+        {
+            Ok(ForgetSessionOutcome::Forgotten) => format!("Deleted session #{id}."),
+            Ok(ForgetSessionOutcome::Live) => format!("Cannot delete live session #{id}."),
+            Ok(ForgetSessionOutcome::NotFound) => format!("Session #{id} not found."),
+            Ok(ForgetSessionOutcome::DifferentProject) => {
+                format!("Session #{id} belongs to another project.")
             }
-            // Refresh the session picker list, removing the deleted session
-            // and excluding the active session.
-            match deps
-                .storage
-                .recent_sessions_for_project(&deps.session_project_root, i64::MAX)
-                .await
-            {
-                Ok(sessions) => {
-                    let active_id = *deps.active_session_id.lock().await;
-                    let sessions: Vec<_> = sessions
-                        .into_iter()
-                        .filter(|s| Some(s.id) != active_id)
-                        .collect();
-                    app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
-                        crate::tui::event::PickerModal::SessionPicker {
-                            sessions,
-                            cursor: 0,
-                        },
-                    ))));
-                    push_command_message(
-                        app,
-                        CommandOutputKind::Status,
-                        &format!("Deleted session \"{}\".", session.name),
-                    );
-                }
-                Err(err) => {
-                    app.reduce(AppAction::Modal(ModalAction::CloseModal));
-                    push_command_message(
-                        app,
-                        CommandOutputKind::Error,
-                        &format!("Session deleted but failed to refresh picker: {err:#}"),
-                    );
-                }
-            }
+            Err(err) => format!("{err:#}"),
         }
-        Ok(crate::storage::ForgetSessionOutcome::Live) => {
-            app.reduce(AppAction::Modal(ModalAction::CloseModal));
-            push_command_message(
-                app,
-                CommandOutputKind::Error,
-                "Cannot delete a live session with an active heartbeat.",
-            );
-        }
-        Ok(crate::storage::ForgetSessionOutcome::NotFound) => {
-            app.reduce(AppAction::Modal(ModalAction::CloseModal));
-            push_command_message(
-                app,
-                CommandOutputKind::Error,
-                &format!("Session #{} not found.", session.id),
-            );
-        }
-        Ok(crate::storage::ForgetSessionOutcome::DifferentProject) => {
-            app.reduce(AppAction::Modal(ModalAction::CloseModal));
-            push_command_message(
-                app,
-                CommandOutputKind::Error,
-                "Session belongs to a different project.",
-            );
-        }
-        Err(err) => {
-            app.reduce(AppAction::Modal(ModalAction::CloseModal));
-            push_command_message(app, CommandOutputKind::Error, &format!("{err:#}"));
-        }
-    }
+    };
+    refresh_picker(app, deps, current, notice).await;
 }
 
 /// Confirmed `/discard` for a *saved* plan: delete the library record, then clear
@@ -227,6 +230,9 @@ pub(super) async fn dispatch(
                 push_command_message(app, CommandOutputKind::Error, &format!("{error:#}"));
             }
         }
+        AppAction::Picker(PickerAction::SessionToggleArchive) => {
+            toggle_archive(app, deps, *state.current_session_id).await;
+        }
         AppAction::Picker(PickerAction::SessionPickerSubmit) => {
             submit_session_picker(app, deps.clone(), state).await;
         }
@@ -250,7 +256,7 @@ pub(super) async fn dispatch(
             submit_plan_delete_confirm(app, deps.clone()).await;
         }
         AppAction::Picker(PickerAction::SessionDeleteConfirmSubmit) => {
-            submit_session_delete_confirm(app, deps.clone()).await;
+            submit_session_delete_confirm(app, deps, *state.current_session_id).await;
         }
         AppAction::Effect(EffectAction::PlanDiscardConfirmSubmit) => {
             submit_plan_discard_confirm(app, deps.clone()).await;

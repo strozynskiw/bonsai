@@ -6,12 +6,11 @@ mod snapshot;
 
 #[cfg(test)]
 pub(in crate::tui::run) use restore::normalize_lost_interactive_terminals;
-pub(in crate::tui) use restore::resume_session;
 pub(in crate::tui::run) use restore::{
-    cached_model_signature, format_interrupted_sessions, refresh_session_completion_choices,
-    resume_latest_prior_session, rotate_persisted_session, set_session_identity_or_default,
-    terminal_session_status,
+    cached_model_signature, format_interrupted_sessions, resume_latest_prior_session,
+    rotate_persisted_session, set_session_identity_or_default, terminal_session_status,
 };
+pub(in crate::tui) use restore::{refresh_session_completion_choices, resume_session};
 #[cfg(unix)]
 pub(in crate::tui) use snapshot::apply_session_rewind;
 #[cfg(test)]

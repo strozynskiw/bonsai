@@ -1,36 +1,73 @@
 use super::common::{ModalCaches, ModalLines, ModalScrollView};
 use super::picker_common::*;
 use super::*;
+use crate::tui::session_picker::{SessionPicker, SessionView, session_title};
 
-pub(super) fn render_session_picker(
-    f: &mut Frame,
-    area: Rect,
-    sessions: &[crate::storage::SessionSummary],
-    cursor: usize,
-) {
-    let footer = vec![
-        Line::from(Span::styled("Current project only", theme::dim())),
-        footer_hint_line(SESSION_PICKER_HINTS),
-    ];
-    render_list_picker(f, area, "Sessions", &[], &footer, |body_area| {
-        let columns = session_columns();
-        let widths = table_widths(body_area.width as usize, sessions, &columns);
-        let mut lines = vec![table_header(&columns, &widths)];
-        if sessions.is_empty() {
-            lines.push(Line::from(Span::styled("No prior sessions", theme::dim())));
-        } else {
-            let cursor = cursor.min(sessions.len().saturating_sub(1));
-            let visible_count = body_area.height.saturating_sub(1).max(1) as usize;
-            lines.extend(table_body_lines(
-                &sessions.iter().collect::<Vec<_>>(),
-                &columns,
-                &widths,
-                cursor,
-                visible_count,
-            ));
-        }
-        lines
-    });
+pub(super) fn render_session_picker(f: &mut Frame, area: Rect, picker: &SessionPicker) {
+    let (recent, archived) = picker.counts();
+    let tab = |label, view| {
+        Span::styled(
+            if view == picker.view {
+                format!(">{label}")
+            } else {
+                format!(" {label}")
+            },
+            if view == picker.view {
+                theme::title()
+            } else {
+                theme::dim()
+            },
+        )
+    };
+    let mut header = vec![Line::from(vec![
+        tab(format!("Recent ({recent})"), SessionView::Recent),
+        Span::raw("   "),
+        tab(format!("Archived ({archived})"), SessionView::Archived),
+    ])];
+    if picker.editing() || !picker.query.is_empty() {
+        header.push(modal_search_header(&picker.query, picker.editing()));
+    }
+    if !picker.notice.is_empty() {
+        header.push(Line::from(Span::styled(
+            picker.notice.clone(),
+            theme::muted(),
+        )));
+    }
+    let footer = [footer_hint_line(session_picker_hints(picker))];
+    render_list_picker(
+        f,
+        area,
+        "Sessions · current project",
+        &header,
+        &footer,
+        |body_area| {
+            let mut columns = session_columns();
+            if body_area.width < 54 {
+                columns.truncate(if body_area.width < 34 { 2 } else { 3 });
+            }
+            let rows = picker.rows().collect::<Vec<_>>();
+            let widths = table_widths(body_area.width as usize, picker.all_rows(), &columns);
+            let mut lines = vec![table_header(&columns, &widths)];
+            if rows.is_empty() {
+                let empty = match picker.view {
+                    SessionView::Recent if recent == 0 => "No prior sessions",
+                    SessionView::Archived if archived == 0 => "No archived sessions",
+                    _ => "No matching sessions",
+                };
+                lines.push(Line::from(Span::styled(empty, theme::dim())));
+            } else {
+                let visible_count = body_area.height.saturating_sub(1).max(1) as usize;
+                lines.extend(table_body_lines(
+                    &rows,
+                    &columns,
+                    &widths,
+                    picker.cursor,
+                    visible_count,
+                ));
+            }
+            lines
+        },
+    );
 }
 
 pub(super) fn render_plan_picker(
@@ -438,7 +475,7 @@ fn session_columns() -> Vec<TableColumn<crate::storage::SessionSummary>> {
             header: "Session",
             width: TableWidth::Flex { min: 6 },
             // Prose: the session title is how a session is recognized, so it wraps.
-            render: CellRender::Wrapped(session_display_name),
+            render: CellRender::Wrapped(session_title),
             style: CellStyle::Text,
         },
         TableColumn {
@@ -494,24 +531,6 @@ fn session_task_style(session: &crate::storage::SessionSummary) -> Style {
         }
     };
     status_style(color)
-}
-
-pub(super) fn session_title(session: &crate::storage::SessionSummary) -> String {
-    let summary = session.summary.trim();
-    if summary.is_empty() {
-        let name = session.name.trim();
-        if name.is_empty() {
-            format!("Untitled session #{}", session.id)
-        } else {
-            name.to_string()
-        }
-    } else {
-        summary.to_string()
-    }
-}
-
-pub(super) fn session_display_name(session: &crate::storage::SessionSummary) -> String {
-    session_title(session)
 }
 
 fn plan_columns() -> Vec<TableColumn<crate::storage::SavedPlanSummary>> {

@@ -79,11 +79,31 @@ be idle.
   ambiguous historical rows remain available for diagnosis; migration never
   deletes them.
 
+## Browse and archive
+
+Run `/sessions` to browse earlier tasks in this project, newest activity first.
+The current session stays out of the list. Use **↑/↓**, **Page Up/Down** or
+**Home/End** to move. Press **/** to filter by title, model or an ID such as
+`#42`. **Enter** keeps the filter and returns to navigation. **Esc** cancels
+the edit. **Tab** switches between Recent and Archived with the same filter.
+
+- In **Recent**, press **a** to archive the selected session or **Enter** to resume it.
+- In **Archived**, press **a** to restore the session without opening it,
+  or **Enter** to restore and resume in one step.
+- **p** opens project history. **Del** opens a separate confirmation for
+  permanent deletion. **Esc** closes the picker.
+
+Archiving preserves the conversation, task outcome, checkpoints and original
+activity time. Archived sessions remain searchable with `/search` and visible
+in project history. A session in use by another process cannot be archived.
+
 ## Resume
 
 - `bonsai -c` resumes the latest session for the project; `bonsai -c <id>`
   a specific one. In the TUI, `/sessions` lists, `/resume [id]` resumes,
   `/forget <id>` deletes, `/search <query>` searches message history.
+  Both `bonsai -c` and `/resume` without an ID skip archived sessions.
+  An explicit ID restores an archived session on successful resume.
   Normal session lists and latest-session resume include task sessions only.
   `/sessions all` shows diagnostic classifications, including startup/configuration
   identities and `legacy_unclassified` rows whose history cannot prove task work.

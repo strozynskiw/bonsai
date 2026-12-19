@@ -132,6 +132,7 @@ const SESSION_SUMMARY_PROJECTION: &str = r#"
               sessions.lifecycle_diagnostic,
               sessions.terminal_reason,
               sessions.updated_at_ms,
+              sessions.archived_at_ms,
               sessions.prompt_token_count,
               sessions.completion_token_count,
               sessions.cache_read_input_token_count,
@@ -260,6 +261,8 @@ pub struct SessionSummary {
     /// Latest durable user task, independent from `status` (process/session
     /// lifecycle). Terminal task rows are immutable across resume.
     pub latest_task: Option<Box<TaskRun>>,
+    /// When the user archived this session, independent of last activity.
+    pub archived_at_ms: Option<i64>,
     pub updated_at_ms: i64,
     pub message_count: i64,
     pub prompt_token_count: i64,

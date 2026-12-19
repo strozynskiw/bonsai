@@ -3021,7 +3021,7 @@ async fn fresh_database_uses_one_current_schema_baseline() {
     // 0001 is the frozen 1.0 baseline (sqlx checksums applied migrations —
     // editing it bricks existing databases); every schema change after it is
     // an additive migration. Bump alongside each new migrations/*.sql file.
-    assert_eq!(migration_count, 28);
+    assert_eq!(migration_count, 29);
     let fork_columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('session_forks') ORDER BY cid")
             .fetch_all(&fixture.storage.pool)
@@ -7492,4 +7492,214 @@ async fn forget_history_checks_reviewed_set_and_rolls_back_live_or_foreign_targe
     assert!(storage.session_summary(second).await.unwrap().is_none());
     assert!(storage.session_summary(foreign).await.unwrap().is_some());
     assert!(other.exists());
+}
+
+#[tokio::test]
+async fn session_archive_upgrade_preserves_existing_tasks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = BonsaiPaths::from_home_dir(dir.path().to_owned());
+    let previous = Migrator::with_migrations(
+        MIGRATOR
+            .iter()
+            .filter(|m| m.version < 29)
+            .cloned()
+            .collect(),
+    );
+    let old = Storage::open_paths_with_migrator(paths.clone(), &previous).await?;
+    let id = old
+        .start_session(dir.path(), "codex", "gpt-5", ReasoningSelection::default())
+        .await?;
+    old.pool.close().await;
+    let upgraded = Storage::open_paths(paths).await?;
+    let rows = upgraded.recent_sessions_for_project(dir.path(), 1).await?;
+    assert_eq!(rows[0].id, id);
+    assert_eq!(rows[0].archived_at_ms, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_archive_survives_restart_and_filters_before_latest_limit() -> Result<()> {
+    let fixture = TestStorage::new().await;
+    let root = fixture.project_path();
+    let storage = &fixture.storage;
+    let earlier = fixture.start_session().await;
+    let newest = fixture.start_session().await;
+    storage
+        .replace_transcript_snapshot(
+            newest,
+            &[TranscriptItem::UserMessage {
+                text: "preserved history".into(),
+            }],
+        )
+        .await?;
+    for id in [earlier, newest] {
+        storage
+            .mark_session_status(id, SessionStatus::Completed)
+            .await?;
+    }
+    let current = SessionId::from_raw(0);
+    let original = storage.session_summary(newest).await?.unwrap();
+    storage
+        .toggle_session_archive(root, current, &original)
+        .await?;
+    let storage = Storage::open_at(storage.db_path()).await?;
+    assert_eq!(
+        storage
+            .latest_prior_session_for_project(root, current)
+            .await?
+            .unwrap()
+            .id,
+        earlier
+    );
+    assert_eq!(
+        storage.recent_sessions_for_project(root, 1).await?[0].id,
+        earlier
+    );
+    let all = storage
+        .sessions_for_project(root, 10, SessionListScope::All)
+        .await?;
+    assert_eq!(
+        storage.search_messages("preserved", 10).await?[0].session_id,
+        newest
+    );
+    let archived = all.iter().find(|row| row.id == newest).unwrap();
+    assert!(archived.archived_at_ms.is_some());
+    assert_eq!(
+        SessionSummary {
+            archived_at_ms: None,
+            ..archived.clone()
+        },
+        original
+    );
+
+    storage
+        .toggle_session_archive(root, current, archived)
+        .await?;
+    assert_eq!(storage.session_summary(newest).await?.unwrap(), original);
+    storage
+        .toggle_session_archive(root, current, &original)
+        .await?;
+    let earlier = storage.session_summary(earlier).await?.unwrap();
+    storage
+        .toggle_session_archive(root, current, &earlier)
+        .await?;
+    assert!(
+        storage
+            .latest_prior_session_for_project(root, current)
+            .await?
+            .is_none()
+    );
+    assert!(
+        storage
+            .recent_sessions_for_project(root, 1)
+            .await?
+            .is_empty()
+    );
+    assert_eq!(
+        storage.claim_session_for_resume(root, newest).await?,
+        ResumeSessionOutcome::Resumed
+    );
+    assert_eq!(
+        storage.recent_sessions_for_project(root, 1).await?[0].id,
+        newest
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_archive_refuses_current_foreign_owned_live_and_stale_targets() -> Result<()> {
+    let fixture = TestStorage::new().await;
+    let storage = &fixture.storage;
+    let root = fixture.project_path();
+    let current = fixture.start_session().await;
+    let id = fixture.start_session().await;
+    let row = storage.session_summary(id).await?.unwrap();
+    assert!(
+        storage
+            .toggle_session_archive(root, id, &row)
+            .await
+            .is_err()
+    );
+    assert!(
+        storage
+            .toggle_session_archive(&root.join("other"), current, &row)
+            .await
+            .is_err()
+    );
+    let owner = storage.try_session_owner(id).unwrap().unwrap();
+    assert!(
+        storage
+            .toggle_session_archive(root, current, &row)
+            .await
+            .is_err()
+    );
+    drop(owner);
+    storage.record_session_heartbeat(id, true).await?;
+    assert!(
+        storage
+            .toggle_session_archive(root, current, &row)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        storage.session_summary(id).await?.unwrap().archived_at_ms,
+        None
+    );
+    storage
+        .mark_session_status(id, SessionStatus::Completed)
+        .await?;
+    let row = storage.session_summary(id).await?.unwrap();
+    storage.toggle_session_archive(root, current, &row).await?;
+    assert!(
+        storage
+            .toggle_session_archive(root, current, &row)
+            .await
+            .is_err()
+    );
+    assert!(
+        storage
+            .session_summary(id)
+            .await?
+            .unwrap()
+            .archived_at_ms
+            .is_some()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_archive_is_restored_only_if_the_entire_switch_commits() -> Result<()> {
+    let fixture = TestStorage::new().await;
+    let storage = &fixture.storage;
+    let root = fixture.project_path();
+    let current = fixture.start_session().await;
+    let id = fixture.start_session().await;
+    let row = storage.session_summary(id).await?.unwrap();
+    storage.toggle_session_archive(root, current, &row).await?;
+    // Claim succeeds, but completing a missing outgoing session fails inside the transaction.
+    assert!(
+        storage
+            .switch_active_session(SessionId::from_raw(0), id, root, SessionStatus::Completed)
+            .await
+            .is_err()
+    );
+    assert!(
+        storage
+            .session_summary(id)
+            .await?
+            .unwrap()
+            .archived_at_ms
+            .is_some()
+    );
+    assert_eq!(
+        storage
+            .switch_active_session(current, id, root, SessionStatus::Completed)
+            .await?,
+        ResumeSessionOutcome::Resumed
+    );
+    assert_eq!(
+        storage.session_summary(id).await?.unwrap().archived_at_ms,
+        None
+    );
+    Ok(())
 }

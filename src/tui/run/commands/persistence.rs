@@ -135,18 +135,10 @@ async fn open_session_picker(
     deps: &PersistenceCommandDeps<'_>,
     current_session_id: SessionId,
 ) -> Result<()> {
-    let sessions = deps
-        .storage
-        .recent_sessions_for_project(deps.project_root, i64::MAX)
-        .await?
-        .into_iter()
-        .filter(|session| session.id != current_session_id)
-        .collect();
+    use crate::tui::session_picker::SessionPicker;
+    let sessions = SessionPicker::load(deps.storage, deps.project_root, current_session_id).await?;
     app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
-        crate::tui::event::PickerModal::SessionPicker {
-            sessions,
-            cursor: 0,
-        },
+        crate::tui::event::PickerModal::SessionPicker(SessionPicker::new(sessions)),
     ))));
     Ok(())
 }

@@ -17,6 +17,7 @@ pub(crate) mod pickers;
 pub(crate) mod provider_manager;
 pub mod run;
 pub(crate) mod runtime_actions;
+pub(crate) mod session_picker;
 pub(crate) mod settings;
 pub(crate) mod skill_manager;
 pub mod task;

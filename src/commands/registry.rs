@@ -1072,7 +1072,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "/sessions",
-        description: "List saved sessions",
+        description: "List saved sessions · / filter, Tab recent/archived, a archive/restore",
         usage_hint: Some("[all]"),
         surface: tui_only("Session persistence commands are a TUI feature."),
         submit: None,

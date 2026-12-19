@@ -314,7 +314,7 @@ impl Sessions {
         };
         let sessions = self
             .storage
-            .recent_sessions_for_project(&root, LIST_LIMIT)
+            .sessions_for_project(&root, LIST_LIMIT, crate::storage::SessionListScope::Tasks)
             .await
             .map_err(internal)?;
         Ok(sessions

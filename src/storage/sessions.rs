@@ -887,12 +887,65 @@ impl Storage {
         Ok(())
     }
 
+    /// Toggle only the archive marker of the exact task shown in the picker.
+    /// The owner lock also protects server sessions with a stale heartbeat.
+    pub(crate) async fn toggle_session_archive(
+        &self,
+        project_path: &Path,
+        current: SessionId,
+        selected: &SessionSummary,
+    ) -> Result<()> {
+        let id = selected.id;
+        anyhow::ensure!(id != current, "Session #{id} is currently open.");
+        let Some(_owner) = self.try_session_owner(id)? else {
+            anyhow::bail!("Session #{id} is live in another process.");
+        };
+        let project_path = canonical_project_path(project_path);
+        let mut tx = self.begin_write().await?;
+        let now = now_ms();
+        let changed = sqlx::query(
+            "UPDATE sessions SET archived_at_ms = CASE WHEN archived_at_ms IS NULL THEN ? END
+             WHERE id = ? AND project_id = (SELECT id FROM projects WHERE path = ?)
+               AND kind = 'task' AND archived_at_ms IS ? AND updated_at_ms = ?
+               AND NOT (status = ? AND last_heartbeat_ms IS NOT NULL AND last_heartbeat_ms >= ?)",
+        )
+        .bind(now)
+        .bind(id.as_i64())
+        .bind(&project_path)
+        .bind(selected.archived_at_ms)
+        .bind(selected.updated_at_ms)
+        .bind(SessionStatus::Active.as_db_str())
+        .bind(now.saturating_sub(super::peers::PEER_LIVENESS_THRESHOLD_MS))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if changed == 0 {
+            tx.rollback().await?;
+            match self.session_target_availability(&project_path, id).await? {
+                SessionTargetAvailability::NotFound => {
+                    anyhow::bail!("Session #{id} no longer exists.")
+                }
+                SessionTargetAvailability::DifferentProject => {
+                    anyhow::bail!("Session #{id} belongs to another project.")
+                }
+                SessionTargetAvailability::Live => {
+                    anyhow::bail!("Session #{id} is live in another process.")
+                }
+                SessionTargetAvailability::Available => {
+                    anyhow::bail!("Session #{id} changed. Review the refreshed list.")
+                }
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn recent_sessions_for_project(
         &self,
         project_path: &Path,
         limit: i64,
     ) -> Result<Vec<SessionSummary>> {
-        self.sessions_for_project(project_path, limit, SessionListScope::Tasks)
+        self.sessions_for_project(project_path, limit, SessionListScope::Recent)
             .await
     }
 
@@ -905,12 +958,15 @@ impl Storage {
     ) -> Result<Vec<SessionSummary>> {
         let project_path = canonical_project_path(project_path);
         let where_clause = match scope {
+            SessionListScope::Recent => {
+                "projects.path = ? AND sessions.kind = 'task' AND sessions.archived_at_ms IS NULL"
+            }
             SessionListScope::Tasks => "projects.path = ? AND sessions.kind = 'task'",
             SessionListScope::All => "projects.path = ?",
         };
         let query = session_summary_query(
             where_clause,
-            "ORDER BY sessions.updated_at_ms DESC\n            LIMIT ?",
+            "ORDER BY sessions.updated_at_ms DESC, sessions.id DESC\n            LIMIT ?",
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(query))
             .bind(project_path)
@@ -929,8 +985,8 @@ impl Storage {
     ) -> Result<Option<SessionSummary>> {
         let project_path = canonical_project_path(project_path);
         let query = session_summary_query(
-            "projects.path = ? AND sessions.kind = 'task' AND sessions.id != ?",
-            "ORDER BY sessions.updated_at_ms DESC\n            LIMIT 1",
+            "projects.path = ? AND sessions.kind = 'task' AND sessions.archived_at_ms IS NULL AND sessions.id != ?",
+            "ORDER BY sessions.updated_at_ms DESC, sessions.id DESC\n            LIMIT 1",
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(query))
             .bind(project_path)
@@ -1407,6 +1463,7 @@ fn session_summary_from_row(row: sqlx::sqlite::SqliteRow) -> Result<SessionSumma
             latest_task: super::task_runs::latest_task_run_from_session_row(&row, id)?
                 .map(Box::new),
             updated_at_ms: row.try_get("updated_at_ms")?,
+            archived_at_ms: row.try_get("archived_at_ms")?,
             message_count: row.try_get("message_count")?,
             prompt_token_count: row.try_get("prompt_token_count")?,
             completion_token_count: row.try_get("completion_token_count")?,
@@ -1449,6 +1506,7 @@ impl SessionClaim<'_> {
             r#"
             UPDATE sessions
             SET status = ?, terminal_reason = NULL, updated_at_ms = ?, ended_at_ms = NULL,
+                archived_at_ms = NULL,
                 provider_id = COALESCE(?, provider_id),
                 model = COALESCE(?, model),
                 reasoning_json = COALESCE(?, reasoning_json),

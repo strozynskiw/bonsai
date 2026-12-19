@@ -1263,6 +1263,7 @@ mod tests {
             kind: crate::storage::SessionKind::Task,
             lifecycle_diagnostic: None,
             terminal_reason: None,
+            archived_at_ms: None,
             latest_task: None,
             updated_at_ms: 0,
             message_count: 0,

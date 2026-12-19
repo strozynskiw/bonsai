@@ -782,34 +782,36 @@ pub(super) fn map_model_picker_key(
     }
 }
 
-pub(super) fn map_session_picker_key(key: KeyEvent) -> KeyIntent {
+pub(super) fn map_session_picker_key(key: KeyEvent, editing: bool) -> KeyIntent {
+    use crate::tui::session_picker::BrowserAction::*;
+    let browse = |action| KeyIntent::Action(AppAction::Picker(PickerAction::SessionBrowse(action)));
     match key.code {
+        KeyCode::Esc if editing => browse(Cancel),
+        KeyCode::Enter if editing => browse(Apply),
+        KeyCode::Backspace if editing => browse(Backspace),
+        KeyCode::Char(ch) if editing => browse(Input(ch)),
+        KeyCode::Delete if editing => KeyIntent::Noop,
+        KeyCode::Char('/') => browse(Edit),
+        KeyCode::Tab | KeyCode::BackTab => browse(SwitchView),
+        KeyCode::Char('a' | 'A') => {
+            KeyIntent::Action(AppAction::Picker(PickerAction::SessionToggleArchive))
+        }
         KeyCode::Char('p' | 'P') => KeyIntent::Action(AppAction::Picker(PickerAction::History(
             crate::tui::event::HistoryAction::Open,
         ))),
-        KeyCode::Esc => KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal)),
-        // q mirrors Esc — close the picker without selecting a session.
-        KeyCode::Char('q') | KeyCode::Char('Q') => {
+        KeyCode::Esc | KeyCode::Char('q' | 'Q') => {
             KeyIntent::Action(AppAction::Modal(ModalAction::CloseModal))
         }
         KeyCode::Enter => KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerSubmit)),
         KeyCode::Delete => {
             KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerDeleteSelected))
         }
-        KeyCode::Up => KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerMove(-1))),
-        KeyCode::Down => KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerMove(1))),
-        KeyCode::PageUp => {
-            KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerMove(-8)))
-        }
-        KeyCode::PageDown => {
-            KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerMove(8)))
-        }
-        KeyCode::Home => {
-            KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerMove(i16::MIN)))
-        }
-        KeyCode::End => {
-            KeyIntent::Action(AppAction::Picker(PickerAction::SessionPickerMove(i16::MAX)))
-        }
+        KeyCode::Up => browse(Move(-1)),
+        KeyCode::Down => browse(Move(1)),
+        KeyCode::PageUp => browse(Move(-8)),
+        KeyCode::PageDown => browse(Move(8)),
+        KeyCode::Home => browse(Move(i16::MIN)),
+        KeyCode::End => browse(Move(i16::MAX)),
         _ => KeyIntent::Noop,
     }
 }

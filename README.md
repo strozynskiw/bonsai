@@ -319,7 +319,11 @@ The session is created when you send the first message.
 
 Hover over a project or tab to its actions. Choose **⋯** to search by title, model or
 `#number`. Choose a session or **All project history**, then confirm deletion.
-In the TUI, run `/sessions` and press **p** to browse projects. Press **Enter**
+In the TUI, run `/sessions` and press **/** to filter by title, model or
+`#ID`. Press **Tab** to switch between Recent and Archived, **a** to
+[archive or restore](docs/sessions.md#browse-and-archive), or **Enter** to resume.
+
+Press **p** in `/sessions` to browse projects. Press **Enter**
 to inspect a project's sessions, **d** on a project or session to review
 deletion, then **y** to confirm or **Esc** to cancel.
 

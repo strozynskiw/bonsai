@@ -120,8 +120,9 @@ fn clamp_open_cursor(kind: &mut ModalKind) {
         ModalKind::Detail(crate::tui::event::DetailModal::Episodes { report, cursor }) => {
             (cursor, report.episodes.len().saturating_sub(1))
         }
-        ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker { sessions, cursor }) => {
-            (cursor, sessions.len().saturating_sub(1))
+        ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker(picker)) => {
+            let max = picker.rows().len().saturating_sub(1);
+            (&mut picker.cursor, max)
         }
         ModalKind::Picker(crate::tui::event::PickerModal::PlanPicker {
             plans,

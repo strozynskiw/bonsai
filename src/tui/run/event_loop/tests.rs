@@ -1612,6 +1612,7 @@ fn session_summary(id: i64) -> crate::storage::SessionSummary {
         kind: crate::storage::SessionKind::Task,
         lifecycle_diagnostic: None,
         terminal_reason: None,
+        archived_at_ms: None,
         latest_task: None,
         updated_at_ms: 1_000,
         message_count: 0,
@@ -3311,7 +3312,7 @@ async fn running_sessions_command_opens_picker() {
     assert!(handled);
     assert!(matches!(
         app.modal,
-        Some(ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker { ref sessions, cursor: 0 })) if sessions.is_empty()
+        Some(ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker(ref picker))) if picker.cursor == 0 && picker.rows().len() == 0
     ));
     assert!(app.queue.queued_inputs.is_empty());
 }
@@ -3372,7 +3373,7 @@ async fn session_picker_delete_end_to_end() {
     // Picker shows 1 session (current active is filtered out)
     assert!(matches!(
         app.modal,
-        Some(ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker { ref sessions, cursor: 0 })) if sessions.len() == 1
+        Some(ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker(ref picker))) if picker.cursor == 0 && picker.rows().len() == 1
     ));
 
     // Simulate Delete keypress: dispatch SessionPickerDeleteSelected
@@ -3423,10 +3424,9 @@ async fn session_picker_delete_end_to_end() {
 
     // Picker refreshed with only the current session
     let (sessions_after, cursor_after) = match &app.modal {
-        Some(ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker {
-            sessions,
-            cursor,
-        })) => (sessions.clone(), *cursor),
+        Some(ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker(picker))) => {
+            (picker.rows(), picker.cursor)
+        }
         other => panic!("expected SessionPicker after delete, got {other:?}"),
     };
     assert_eq!(sessions_after.len(), 0, "deleted session should be gone");
@@ -7233,7 +7233,7 @@ async fn sessions_command_opens_project_picker_empty_state() {
 
     assert!(matches!(
         app.modal,
-        Some(ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker { ref sessions, cursor: 0 })) if sessions.is_empty()
+        Some(ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker(ref picker))) if picker.cursor == 0 && picker.rows().len() == 0
     ));
 }
 

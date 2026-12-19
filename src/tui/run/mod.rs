@@ -90,7 +90,7 @@ pub(super) use commands::{
 pub(super) use event_loop::{open_background_task_list, start_delete_selected_background_task};
 #[cfg(unix)]
 pub(super) use persistence::apply_session_rewind;
-pub(super) use persistence::resume_session;
+pub(super) use persistence::{refresh_session_completion_choices, resume_session};
 
 /// Project paths and optional recovery identity for an interactive run.
 #[derive(Debug, Clone)]

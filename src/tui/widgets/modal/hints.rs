@@ -179,14 +179,41 @@ pub(super) fn history_hints(
         ]
     }
 }
-pub(super) const SESSION_PICKER_HINTS: &[(&str, &str)] = &[
-    ("p", "projects"),
-    ("Up/Down", "move"),
-    ("PgUp/PgDn", "page"),
-    ("Enter", "resume"),
-    ("Del", "delete"),
-    ("Esc", "close"),
-];
+pub(super) fn session_picker_hints(
+    picker: &crate::tui::session_picker::SessionPicker,
+) -> &'static [(&'static str, &'static str)] {
+    if picker.editing() {
+        &[
+            ("Type", "title, model or #ID"),
+            ("Enter", "apply"),
+            ("Esc", "cancel"),
+        ]
+    } else if picker.view == crate::tui::session_picker::SessionView::Archived {
+        &[
+            ("/", "filter"),
+            ("Tab", "recent"),
+            ("a", "restore"),
+            ("Enter", "Restore & resume"),
+            ("↑/↓", "move"),
+            ("PgUp/PgDn", "page"),
+            ("p", "projects"),
+            ("Del", "delete"),
+            ("Esc", "close"),
+        ]
+    } else {
+        &[
+            ("/", "filter"),
+            ("Tab", "archived"),
+            ("a", "archive"),
+            ("Enter", "resume"),
+            ("↑/↓", "move"),
+            ("PgUp/PgDn", "page"),
+            ("p", "projects"),
+            ("Del", "delete"),
+            ("Esc", "close"),
+        ]
+    }
+}
 pub(super) const PLAN_PICKER_HINTS: &[(&str, &str)] = &[
     ("Type", "search"),
     ("Up/Down", "move"),
@@ -374,7 +401,7 @@ pub(super) fn footer_hints(app: &AppState) -> &'static [(&'static str, &'static 
             model_picker_hints(state.active_pane)
         }
         ModalKind::Picker(PickerModal::History(state)) => history_hints(state),
-        ModalKind::Picker(PickerModal::SessionPicker { .. }) => SESSION_PICKER_HINTS,
+        ModalKind::Picker(PickerModal::SessionPicker(picker)) => session_picker_hints(picker),
         ModalKind::Picker(PickerModal::PlanPicker { .. }) => PLAN_PICKER_HINTS,
         ModalKind::Picker(PickerModal::PlanOpenChoice { .. }) => PLAN_OPEN_CHOICE_HINTS,
         ModalKind::Picker(PickerModal::StartPlanChoice { .. }) => START_PLAN_CHOICE_HINTS,

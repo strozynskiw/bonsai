@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Drive the real picker, then verify both automatic and explicit resume.
+set -euo pipefail
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
+e2e_begin "41_session_archive: filter, archive and resume across restarts"
+tui_start 120 32 || e2e_done
+tui_keys "/model" Enter
+expect "model picker opens" "Filter models:"
+tui_keys Left End Right
+tui_keys "mock-model"
+expect "mock model is filtered" "OpenAI Compatible · mock-model"
+tui_keys Enter
+expect_meta "mock model selected" "Coding · mock-model"
+
+# A full list with an older match below the first page, without provider calls.
+python3 - "$E2E_BONSAI_HOME/bonsai.db" <<'PY'
+import sqlite3
+import sys
+import time
+now = int(time.time() * 1000)
+with sqlite3.connect(sys.argv[1]) as db:
+    project, reasoning = db.execute("SELECT project_id, reasoning_json FROM sessions").fetchone()
+    for i in range(1, 31):
+        title = "APQ release" if i == 30 else f"Work item {i}"
+        db.execute(
+            "INSERT INTO sessions(id,project_id,name,provider_id,model,reasoning_json,status,"
+            "started_at_ms,updated_at_ms,summary,conversation_cache_key,kind) "
+            "VALUES(?,?,?,'openai-compatible','mock-model',?,'completed',?,?,?,?,'task')",
+            (100+i, project, title, reasoning, now+i, now+i, title, f"test-{i}"))
+PY
+
+tui_keys "/sessions" Enter
+expect "all tasks available" "Recent (30)"
+tui_keys "/#101" Enter
+expect "ID filter reaches the last page" "Work item 1 "
+tui_keys "/" BSpace BSpace BSpace BSpace "apq" Enter
+expect "shortcut letters enter the filter" "Search: apq"
+tui_keys a
+expect "archived by id" "Archived #130"
+expect "no matches in Recent" "No matching sessions"
+tui_keys Tab
+expect "archive keeps the filter" "APQ release"
+expect "archive names the resume action" "Restore & resume"
+tui_keys a
+expect "restore without opening" "Restored #130"
+tui_keys Tab a
+expect "archive again" "Archived #130"
+tui_keys Escape
+tui_quit
+
+E2E_BONSAI_ARGS=(-c)
+tui_start 120 32 || e2e_done
+expect "latest skips archived after restart" "#129 active"
+tui_keys "/sessions" Enter
+expect "archive count survives restart" "Archived (1)"
+tui_keys Tab "/#130" Enter
+expect "find by id" "APQ release"
+tui_keys Enter
+expect "resume selected archived session" "#130 active"
+tui_keys "/sessions" Enter
+expect "resume restored the session" "Archived (0)"
+tui_keys Escape
+tui_quit
+e2e_done

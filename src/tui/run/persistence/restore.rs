@@ -649,7 +649,7 @@ pub(in crate::tui::run) fn terminal_session_status(status: &SessionStatus) -> Se
     }
 }
 
-pub(in crate::tui::run) async fn refresh_session_completion_choices(
+pub(in crate::tui) async fn refresh_session_completion_choices(
     app: &mut AppState,
     storage: &Storage,
     project_root: &Path,

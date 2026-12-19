@@ -69,7 +69,13 @@ pub(super) fn handle(app: &mut AppState, action: PickerAction) {
                 state.notice.clear();
             }
         }
-        PickerAction::SessionPickerMove(delta) => session_picker_move(app, delta),
+        PickerAction::SessionBrowse(action) => {
+            if let Some(ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker(picker))) =
+                &mut app.modal
+            {
+                picker.update(action);
+            }
+        }
         PickerAction::PlanPicker(action) => plan_picker(app, action),
 
         PickerAction::PlanOpenChoiceMove(delta) => plan_open_choice_move(app, delta),
@@ -81,6 +87,7 @@ pub(super) fn handle(app: &mut AppState, action: PickerAction) {
         | PickerAction::UnauthorizeProviderPickerSubmit
         | PickerAction::UnauthorizeConfirmSubmit
         | PickerAction::ReviewScopePickerSubmit
+        | PickerAction::SessionToggleArchive
         | PickerAction::SessionPickerSubmit
         | PickerAction::SessionPickerDeleteSelected
         | PickerAction::PlanOpenChoiceSubmit
@@ -223,16 +230,6 @@ fn review_scope_picker_move(app: &mut AppState, delta: i16) {
         &mut app.modal
     {
         step_cursor(cursor, delta, crate::agent::ReviewScope::all().len());
-    }
-}
-
-fn session_picker_move(app: &mut AppState, delta: i16) {
-    if let Some(ModalKind::Picker(crate::tui::event::PickerModal::SessionPicker {
-        sessions,
-        cursor,
-    })) = &mut app.modal
-    {
-        step_cursor(cursor, delta, sessions.len());
     }
 }
 

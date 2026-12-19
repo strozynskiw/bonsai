@@ -531,7 +531,9 @@ pub(super) fn render_sessions_to_buffer(
     let mut terminal = Terminal::new(backend).expect("test backend should initialize");
     terminal
         .draw(|frame| {
-            render_session_picker(frame, area, sessions, cursor);
+            let mut picker = crate::tui::session_picker::SessionPicker::new(sessions.to_vec());
+            picker.cursor = cursor;
+            render_session_picker(frame, area, &picker);
         })
         .expect("session picker should render");
     terminal.backend().buffer().clone()
@@ -681,6 +683,7 @@ pub(super) fn session_summary(
         kind: crate::storage::SessionKind::Task,
         lifecycle_diagnostic: None,
         terminal_reason: None,
+        archived_at_ms: None,
         latest_task: None,
         updated_at_ms: current_time_ms(),
         message_count,
