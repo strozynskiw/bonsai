@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager, suppress
 import os
 from pathlib import Path
+import re
 import select
 import signal
 import subprocess
@@ -75,7 +76,8 @@ def xdo(*args):
 
 def command(visible, name):
     xdo("key", "ctrl+k")
-    visible("Search commands and sessions")
+    # WebKitGTK exposes focus on the active result inside the dialog.
+    visible("Command palette")
     xdo("type", name)
     xdo("key", "Return")
 
@@ -91,7 +93,7 @@ def review_chat(visible, project):
     original = "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n"
     source.write_text(original)
     command(visible, "new agent")
-    visible("What should the agent work on?")
+    visible("What should the agent work on?", focused=True)
     xdo("type", "split showcase")
     xdo("key", "ctrl+Return")
     visible("Change calc.py?")
@@ -105,6 +107,10 @@ def review_chat(visible, project):
     command(visible, "write a message")
     visible("Message", focused=True)
     xdo("type", "hello desktop")
+    # Completed tool calls collapse into a summary with a variable duration.
+    visible("Review changes")
+    click(re.compile(r"(?:›\s*)?2 tool calls · 1 file edited.*"))
+    click(re.compile(r"(?:›\s*)?calc\.py Modified .*"))
     click("Comment on calc.py, line 2")
     visible("Comment", focused=True)
     xdo("type", "why does this work?")
@@ -130,7 +136,7 @@ def review_chat(visible, project):
     click("View in chat")
     # The last reply can render before the run finishes. The composer accepts
     # drafts then, but ignores Ctrl+Enter until Send becomes available.
-    visible("Send", enabled=True, role=pyatspi.ROLE_PUSH_BUTTON)
+    visible(re.compile(r"↑?\s*Send"), enabled=True, role=pyatspi.ROLE_PUSH_BUTTON)
     command(visible, "write a message")
     message = visible("Message", focused=True)
     if message.queryText().getText(0, -1) != "hello desktop":
@@ -151,7 +157,7 @@ def wayland_alert(visible, mock, project, mako):
         raise RuntimeError("Could not enable native notifications")
     visible("Alerts on")
     command(visible, "new agent")
-    visible("What should the agent work on?")
+    visible("What should the agent work on?", focused=True)
     # Hold the reply until Settings is in front. A foreground approval
     # intentionally generates no banner, even if a later poll sees it.
     mock.send_signal(signal.SIGSTOP)
@@ -159,7 +165,7 @@ def wayland_alert(visible, mock, project, mako):
         xdo("type", "write notes.txt")
         xdo("key", "ctrl+Return")
         visible("Stop")
-        command(visible, "settings")
+        command(visible, "settings notifications")
         visible("Send test alert")
     finally:
         mock.send_signal(signal.SIGCONT)
@@ -172,7 +178,7 @@ def wayland_alert(visible, mock, project, mako):
     # Move over the top-right banner and give it time to map before clicking.
     xdo("mousemove", "1460", "34", "sleep", "0.5", "click", "1")
     open_request()
-    command(visible, "settings")
+    command(visible, "settings notifications")
     if not visible("Send test alert").queryAction().doAction(0):
         raise RuntimeError("Could not request a test alert")
     test = wait_for("test alert", lambda: next(
@@ -204,6 +210,8 @@ def smoke():
                 return False
             if enabled and not node.getState().contains(pyatspi.STATE_ENABLED):
                 return False
+            if isinstance(label, re.Pattern):
+                return label.fullmatch(node.name or "")
             # WebKit exposes paragraph contents through Text, not the name.
             return node.name == label or (
                 node.getRole() == pyatspi.ROLE_PARAGRAPH
@@ -246,7 +254,8 @@ def smoke():
             env.pop("DISPLAY")
         # Keep the local server's authentication details out of CI logs.
         with (home / "app.log").open("w") as log, running(sys.argv[1], project, cwd=project, env=env, stderr=log) as app:
-            visible("Start your first agent")
+            # Wait for the usable composer, independent of the welcome heading.
+            visible("What should the agent work on?", enabled=True)
             if wayland:
                 wayland_alert(visible, model, project, wm)
             else:
