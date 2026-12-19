@@ -761,6 +761,10 @@ pub enum UiEvent {
     /// budget, or terminal error): withdraw its streamed cells so a retry's
     /// re-stream cannot splice into abandoned text.
     AttemptDiscarded,
+    /// The completed attempt's answer was held back by the run loop
+    /// (truncation, finalization, a pending question, …): withdraw its
+    /// streamed answer cells but keep its reasoning.
+    AssistantRetracted,
     Thinking(String),
     ToolStarted {
         id: String,

@@ -479,6 +479,16 @@ impl OutputSink for TuiSink {
         let _ = self.sender.send(UiEvent::AttemptDiscarded);
     }
 
+    /// The transcript withdraws streamed cells on demand, so answer text
+    /// streams live instead of waiting for the run loop's verdict.
+    fn retracts_streamed_answer(&self) -> bool {
+        true
+    }
+
+    fn assistant_retracted(&self) {
+        let _ = self.sender.send(UiEvent::AssistantRetracted);
+    }
+
     fn thinking(&self, text: &str) {
         let _ = self.sender.send(UiEvent::Thinking(text.to_string()));
     }

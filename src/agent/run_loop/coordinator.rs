@@ -307,7 +307,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         self.agent.caches.last_perf_report = None;
         let deferred_sink = DeferredAssistantSink::new(self.sink.clone());
         let model_sink: SharedSink = deferred_sink.clone();
-        let (response, response_id) = match self
+        let outcome = self
             .agent
             .call_model(
                 &self.tool_registry,
@@ -315,12 +315,19 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
                 &model_sink,
                 self.cancellation_token.clone(),
             )
-            .await?
-        {
-            ModelCallOutcome::Interrupted => {
+            .await;
+        // A call that produced no response delivers none of its answer text;
+        // a live surface must withdraw whatever it already showed.
+        let (response, response_id) = match outcome {
+            Ok(ModelCallOutcome::Response(response, id)) => (response, id),
+            Ok(ModelCallOutcome::Interrupted) => {
+                deferred_sink.discard();
                 return Ok(TurnOutcome::interrupted());
             }
-            ModelCallOutcome::Response(response, id) => (response, id),
+            Err(error) => {
+                deferred_sink.discard();
+                return Err(error);
+            }
         };
 
         self.handle_model_response(response, response_id, deferred_sink)

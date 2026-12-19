@@ -6,29 +6,57 @@ use crate::{
     output::{OutputDeliveryBarrier, OutputSink, SharedSink, ToolCallStart, ToolExecutionStatus},
 };
 
-#[derive(Default)]
-struct DeferredAssistantOutput {
-    /// Accumulated answer text. One growing buffer, not a `Vec` of per-delta
-    /// `String`s: this sink sits on the per-token path of deferred turns, and
-    /// the flush never needed the original delta boundaries — downstream
-    /// sinks only append.
-    text: String,
-    done: bool,
+/// How a model call's answer text reaches the surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnswerDelivery {
+    /// Hold every delta until the run loop decides: `flush` delivers it,
+    /// `discard` drops it unseen. For surfaces that cannot take back text
+    /// they already printed (headless stdout, server and ACP streams).
+    Deferred,
+    /// Forward deltas as they stream; `discard` withdraws what was shown via
+    /// [`OutputSink::assistant_retracted`]. For surfaces that can retract.
+    Live,
 }
 
+#[derive(Default)]
+struct DeferredAssistantOutput {
+    /// Answer text not yet forwarded. One growing buffer, not a `Vec` of
+    /// per-delta `String`s: this sink sits on the per-token path, and the
+    /// flush never needed the original delta boundaries — downstream sinks
+    /// only append. In live mode it holds only a whitespace-only prefix, so
+    /// a blank answer never opens a transcript cell it would have to retract.
+    text: String,
+    /// `assistant_done` arrived while nothing had been forwarded.
+    done: bool,
+    /// Live mode forwarded answer text that a discard must retract.
+    streamed: bool,
+}
+
+/// Wraps one model call's sink so the run loop can decide, once the response
+/// has fully arrived, whether its answer text is delivered or held back.
+/// Reasoning and every other event pass straight through.
 pub(super) struct DeferredAssistantSink {
     inner: SharedSink,
+    delivery: AnswerDelivery,
     assistant: Mutex<DeferredAssistantOutput>,
 }
 
 impl DeferredAssistantSink {
     pub(super) fn new(inner: SharedSink) -> Arc<Self> {
+        let delivery = if inner.retracts_streamed_answer() {
+            AnswerDelivery::Live
+        } else {
+            AnswerDelivery::Deferred
+        };
         Arc::new(Self {
             inner,
+            delivery,
             assistant: Mutex::new(DeferredAssistantOutput::default()),
         })
     }
 
+    /// Deliver the response's answer text: whatever is still buffered (all
+    /// of it when deferred, at most a whitespace prefix when live).
     pub(super) fn flush(&self) {
         let output = self.take_output();
         if !output.text.is_empty() {
@@ -39,8 +67,12 @@ impl DeferredAssistantSink {
         }
     }
 
+    /// Hold the response's answer text back: drop the buffer, and withdraw
+    /// anything a live surface already showed.
     pub(super) fn discard(&self) {
-        let _ = self.take_output();
+        if self.take_output().streamed {
+            self.inner.assistant_retracted();
+        }
     }
 
     fn take_output(&self) -> DeferredAssistantOutput {
@@ -56,14 +88,45 @@ impl OutputSink for DeferredAssistantSink {
         self.inner.wants_context_updates()
     }
 
+    fn retracts_streamed_answer(&self) -> bool {
+        self.inner.retracts_streamed_answer()
+    }
+
+    fn assistant_retracted(&self) {
+        self.inner.assistant_retracted();
+    }
+
     fn assistant_delta(&self, text: &str) {
-        if let Ok(mut output) = self.assistant.lock() {
-            output.text.push_str(text);
+        let Ok(mut output) = self.assistant.lock() else {
+            return;
+        };
+        match self.delivery {
+            AnswerDelivery::Deferred => output.text.push_str(text),
+            AnswerDelivery::Live if output.streamed => {
+                drop(output);
+                self.inner.assistant_delta(text);
+            }
+            AnswerDelivery::Live => {
+                output.text.push_str(text);
+                if output.text.trim().is_empty() {
+                    return;
+                }
+                let pending = std::mem::take(&mut output.text);
+                output.streamed = true;
+                drop(output);
+                self.inner.assistant_delta(&pending);
+            }
         }
     }
 
     fn assistant_done(&self) {
-        if let Ok(mut output) = self.assistant.lock() {
+        let Ok(mut output) = self.assistant.lock() else {
+            return;
+        };
+        if self.delivery == AnswerDelivery::Live && output.streamed {
+            drop(output);
+            self.inner.assistant_done();
+        } else {
             output.done = true;
         }
     }
@@ -78,8 +141,10 @@ impl OutputSink for DeferredAssistantSink {
 
     fn attempt_discarded(&self) {
         // The abandoned attempt's buffered answer text must go with it, or
-        // the retry's deltas would splice onto it at the next flush.
-        self.discard();
+        // the retry's deltas would splice onto it at the next flush. Live
+        // text needs no separate retraction: the inner discard withdraws the
+        // whole attempt.
+        let _ = self.take_output();
         self.inner.attempt_discarded();
     }
 
@@ -167,9 +232,47 @@ mod tests {
     #[derive(Default)]
     struct RecordingSink {
         output: Mutex<Vec<String>>,
+        retracts: bool,
+    }
+
+    impl RecordingSink {
+        fn retracting() -> Self {
+            Self {
+                retracts: true,
+                ..Self::default()
+            }
+        }
+
+        fn take(&self) -> Vec<String> {
+            std::mem::take(
+                &mut *self
+                    .output
+                    .lock()
+                    .expect("recording sink mutex should not be poisoned"),
+            )
+        }
+
+        fn record(&self, event: &str) {
+            self.output
+                .lock()
+                .expect("recording sink mutex should not be poisoned")
+                .push(event.to_string());
+        }
     }
 
     impl OutputSink for RecordingSink {
+        fn retracts_streamed_answer(&self) -> bool {
+            self.retracts
+        }
+
+        fn assistant_retracted(&self) {
+            self.record("retracted");
+        }
+
+        fn attempt_discarded(&self) {
+            self.record("attempt_discarded");
+        }
+
         fn assistant_delta(&self, text: &str) {
             self.output
                 .lock()
@@ -227,5 +330,73 @@ mod tests {
                 .expect("recording sink mutex should not be poisoned"),
             vec!["thinking:working", "delta:hello world", "done"]
         );
+    }
+
+    #[test]
+    fn retracting_surface_streams_answer_live_and_flush_adds_nothing() {
+        let inner = Arc::new(RecordingSink::retracting());
+        let sink = DeferredAssistantSink::new(inner.clone());
+
+        sink.assistant_delta("hello");
+        assert_eq!(inner.take(), vec!["delta:hello"]);
+        sink.assistant_delta(" world");
+        sink.assistant_done();
+        assert_eq!(inner.take(), vec!["delta: world", "done"]);
+
+        sink.flush();
+        assert!(inner.take().is_empty());
+    }
+
+    #[test]
+    fn retracting_surface_discard_withdraws_streamed_answer() {
+        let inner = Arc::new(RecordingSink::retracting());
+        let sink = DeferredAssistantSink::new(inner.clone());
+
+        sink.assistant_delta("partial");
+        sink.discard();
+
+        assert_eq!(inner.take(), vec!["delta:partial", "retracted"]);
+    }
+
+    #[test]
+    fn retracting_surface_holds_a_blank_answer_and_never_retracts_it() {
+        let inner = Arc::new(RecordingSink::retracting());
+        let sink = DeferredAssistantSink::new(inner.clone());
+
+        sink.assistant_delta("\n ");
+        sink.assistant_done();
+        assert!(inner.take().is_empty());
+        sink.discard();
+        assert!(inner.take().is_empty());
+
+        // Text after a blank prefix carries the prefix with it.
+        sink.assistant_delta("\n");
+        sink.assistant_delta("answer");
+        assert_eq!(inner.take(), vec!["delta:\nanswer"]);
+    }
+
+    #[test]
+    fn retracting_surface_attempt_discard_replaces_answer_retraction() {
+        let inner = Arc::new(RecordingSink::retracting());
+        let sink = DeferredAssistantSink::new(inner.clone());
+
+        sink.assistant_delta("doomed");
+        sink.attempt_discarded();
+        // The retry's response is then held back without having streamed.
+        sink.discard();
+
+        assert_eq!(inner.take(), vec!["delta:doomed", "attempt_discarded"]);
+    }
+
+    #[test]
+    fn deferring_surface_discard_drops_answer_unseen() {
+        let inner = Arc::new(RecordingSink::default());
+        let sink = DeferredAssistantSink::new(inner.clone());
+
+        sink.assistant_delta("partial");
+        sink.assistant_done();
+        sink.discard();
+
+        assert!(inner.take().is_empty());
     }
 }

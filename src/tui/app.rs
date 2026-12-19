@@ -51,6 +51,15 @@ pub(crate) use state_groups::{
     SelectionState, SessionInfo, StreamState, WorkspaceInfo,
 };
 
+/// Which streamed transcript cells a retraction withdraws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamedCells {
+    /// A completed attempt whose answer was held back: its reasoning stays.
+    Answer,
+    /// An abandoned attempt: everything it streamed goes.
+    AnswerAndReasoning,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlanPosition {
     pub line: usize,
@@ -834,6 +843,7 @@ impl AppState {
             }
             UiEvent::AttemptStarted => self.begin_stream_attempt(),
             UiEvent::AttemptDiscarded => self.retract_streamed_attempt(),
+            UiEvent::AssistantRetracted => self.retract_streamed_answer(),
             UiEvent::AssistantDone => self.set_activity_phase("Reading the model response…"),
             UiEvent::Thinking(text) => self.set_activity_phase(text),
             UiEvent::ToolStarted {
@@ -1032,19 +1042,41 @@ impl AppState {
             return;
         };
         self.stream.stream_cell_break = false;
+        self.remove_streamed_cells_above(floor, StreamedCells::AnswerAndReasoning);
+    }
+
+    /// Withdraw the streamed answer of a completed attempt that the run loop
+    /// held back instead of delivering (truncation, finalization, a pending
+    /// question, a stale goal lease, …). Same floor as
+    /// [`Self::retract_streamed_attempt`], but the attempt's reasoning stays:
+    /// the model did think it, only its answer is not the turn's response.
+    fn retract_streamed_answer(&mut self) {
+        let Some(floor) = self.stream.attempt_stream_floor.take() else {
+            return;
+        };
+        // Whatever stays below the retracted cells is a finished attempt's;
+        // nothing streamed later may merge into it.
+        self.stream.stream_cell_break = true;
+        self.remove_streamed_cells_above(floor, StreamedCells::Answer);
+    }
+
+    /// Remove `cells` above `floor` (and below any queued tail), keeping the
+    /// transcript focus on the same item or, if it was removed, near the floor.
+    fn remove_streamed_cells_above(&mut self, floor: usize, cells: StreamedCells) {
         let mut index = self.transcript.first_trailing_queued_index();
         let mut removed = 0usize;
         let mut focus = self.selection.transcript_focus;
         let mut focus_lost = false;
         while index > floor {
             index -= 1;
-            if matches!(
-                self.transcript.get(index),
-                Some(
-                    TranscriptItem::AssistantMessage { .. }
-                        | TranscriptItem::ReasoningSummary { .. }
-                )
-            ) {
+            let streamed = match self.transcript.get(index) {
+                Some(TranscriptItem::AssistantMessage { .. }) => true,
+                Some(TranscriptItem::ReasoningSummary { .. }) => {
+                    cells == StreamedCells::AnswerAndReasoning
+                }
+                _ => false,
+            };
+            if streamed {
                 self.transcript.remove(index);
                 removed += 1;
                 match &mut focus {
@@ -3317,6 +3349,55 @@ mod tests {
             TranscriptItem::QueuedUserMessage { .. }
         ));
         assert_eq!(app.selection.transcript_focus, Some(1));
+    }
+
+    #[test]
+    fn answer_retraction_keeps_reasoning_and_earlier_cells() {
+        let mut app = app();
+        // An earlier call's committed answer.
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AttemptStarted)));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
+            "committed answer".to_string(),
+        ))));
+        // This call thinks, streams an answer live, and is held back.
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AttemptStarted)));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::ReasoningDelta(
+            "kept thought".to_string(),
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
+            "held-back answer".to_string(),
+        ))));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDone)));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::Status(
+            "Model response was truncated; continuing the current task.".to_string(),
+        ))));
+        assert_eq!(app.transcript.len(), 4);
+
+        app.reduce(AppAction::Core(CoreAction::Agent(
+            UiEvent::AssistantRetracted,
+        )));
+
+        assert_eq!(app.transcript.len(), 3);
+        assert!(
+            matches!(app.transcript[0], TranscriptItem::AssistantMessage { ref text } if text == "committed answer")
+        );
+        assert!(
+            matches!(app.transcript[1], TranscriptItem::ReasoningSummary { ref text } if text == "kept thought")
+        );
+        assert!(
+            !app.transcript
+                .iter()
+                .any(|item| matches!(item, TranscriptItem::AssistantMessage { text } if text.contains("held-back")))
+        );
+
+        // The continuation streams into a fresh cell rather than merging.
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AttemptStarted)));
+        app.reduce(AppAction::Core(CoreAction::Agent(UiEvent::AssistantDelta(
+            "complete answer".to_string(),
+        ))));
+        assert!(
+            matches!(app.transcript.last(), Some(TranscriptItem::AssistantMessage { text }) if text == "complete answer")
+        );
     }
 
     #[test]

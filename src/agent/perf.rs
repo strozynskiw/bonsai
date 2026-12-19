@@ -169,6 +169,14 @@ impl OutputSink for PerfSink {
         self.inner.attempt_discarded();
     }
 
+    fn retracts_streamed_answer(&self) -> bool {
+        self.inner.retracts_streamed_answer()
+    }
+
+    fn assistant_retracted(&self) {
+        self.inner.assistant_retracted();
+    }
+
     fn thinking(&self, text: &str) {
         self.inner.thinking(text);
     }

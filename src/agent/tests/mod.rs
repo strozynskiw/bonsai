@@ -188,6 +188,7 @@ fn message_content(message: &ChatCompletionRequestMessage) -> String {
         .unwrap_or_default()
 }
 
+mod answer_streaming;
 mod background;
 mod batching;
 mod compaction;

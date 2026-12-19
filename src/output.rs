@@ -132,6 +132,23 @@ pub trait OutputSink: Send + Sync {
     /// withdraw them afterwards so a retry's re-stream cannot splice into
     /// abandoned text. Wrapper sinks drop any buffered copy and forward.
     fn attempt_discarded(&self) {}
+    /// Whether this surface can withdraw answer text it already displayed,
+    /// via [`Self::assistant_retracted`]. The run loop decides what to do
+    /// with a response (deliver it, or hold it back after truncation, a
+    /// pending question, finalization, steering…) only once it has fully
+    /// arrived. Sinks returning `false` (the default: printed stdout, the
+    /// server and ACP event streams) receive answer text only after that
+    /// decision; sinks returning `true` receive it live as it streams and get
+    /// [`Self::assistant_retracted`] when the response is held back.
+    fn retracts_streamed_answer(&self) -> bool {
+        false
+    }
+    /// The answer text streamed since the last [`Self::attempt_started`] will
+    /// not be delivered as the turn's response: withdraw it. Unlike
+    /// [`Self::attempt_discarded`], the attempt itself completed, so its
+    /// reasoning stays visible; only the answer text goes. Sent only to sinks
+    /// whose [`Self::retracts_streamed_answer`] is `true`.
+    fn assistant_retracted(&self) {}
     fn thinking(&self, _text: &str) {}
     fn tool_calls_started(&self, calls: &[ToolCallStart]) {
         for call in calls {
