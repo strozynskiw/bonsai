@@ -209,6 +209,14 @@ session-only test key and retries a failed run with a draft in the composer.
 Stop the run afterward. Use a separate fresh run with `--desktop` in place
 of `--supervision` to check project switching and model comparisons.
 
+For a ten-agent load test, run `.agents/skills/verifier-web/web.sh ten --release`
+with Playwright Core and its WebKit browser installed. Add `--no-build` for a
+freshly built binary. Set `BONSAI_PLAYWRIGHT_MODULE` to the module path if
+needed. The check starts and stops two isolated five-agent projects, relays
+their summaries through a simulated desktop bridge, answers ten requests,
+then interrupts and resumes one of ten active agents. Timings use a local mock.
+Memory is summed server RSS and excludes WebKit and the desktop shell.
+
 For a CSS-only cleanup, use the optional live [appearance checker](checks/visual.md).
 It compares an explicit accepted stylesheet with the served stylesheet, saves
 paired screenshots and a report, and rejects appearance changes. Keep the

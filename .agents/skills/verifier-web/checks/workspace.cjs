@@ -141,7 +141,7 @@ async function checkSupervision(page) {
   await action('Mark reviewed').waitFor();
   await key('Escape');
   await page.waitForFunction(() => document.querySelector('#stop').hidden &&
-    [...document.querySelectorAll('.assistant')].some(n => n.textContent.includes('Continue my last request')));
+    [...document.querySelectorAll('.assistant')].some(n => n.textContent.includes('Three tasks completed')));
   assert.equal(recoveries, 1);
 
   await send('failure showcase');

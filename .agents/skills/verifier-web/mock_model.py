@@ -252,10 +252,17 @@ def plan(payload):
              "function": {"name": name, "arguments": json.dumps(args)}}
             for i, (name, args) in enumerate(calls)
         ]}], 0
-    if "progress showcase" in user.lower() and (has_tool(payload, "todowrite") or has_tool(payload, "discover_tools")):
+    # Resume the interrupted fixture by finishing its actual todo list. A text
+    # echo alone correctly fails the agent's completion check for pending work.
+    resuming = False
+    if user.startswith("Continue my last request after the interrupted run."):
+        requests = [text_of(m.get("content")) for m in messages if m.get("role") == "user"]
+        requests = [text for text in requests if not is_harness_note(text)]
+        resuming = len(requests) >= 2 and "progress showcase" in requests[-2].lower()
+    if ("progress showcase" in user.lower() or resuming) and (has_tool(payload, "todowrite") or has_tool(payload, "discover_tools")):
         start = max((i for i, message in enumerate(messages) if message.get("role") == "user" and not is_harness_note(text_of(message.get("content")))), default=0)
         calls = [call for message in messages[start:] for call in message.get("tool_calls") or []]
-        planned = any(call.get("id", "").startswith("progress-plan-") for call in calls)
+        planned = resuming or any(call.get("id", "").startswith("progress-plan-") for call in calls)
         finished = any(call.get("id", "").startswith("progress-finish-") for call in calls)
         if finished:
             return [{"content": "## Progress recorded\n\nThree tasks completed; one was cancelled. No verification workflow ran."}], 0
@@ -264,6 +271,8 @@ def plan(payload):
         states = ["completed", "completed" if planned else "in_progress", "completed" if planned else "pending", "cancelled"]
         args = {"todos": [{"content": text, "status": status} for text, status in zip(["Inspect the project", "Update the interface", "Review the changes", "Optional extra"], states)]}
         call = {"tool_calls": [{"index": 0, "id": f"progress-{'finish' if planned else 'plan'}-{time.time_ns()}", "type": "function", "function": {"name": "todowrite", "arguments": json.dumps(args)}}]}
+        if resuming:
+            return [call], 0
         return ([{"content": f"Working on step {n}.\n"} for n in range(1, 31)] + [call], 0.5) if planned else ([call], 0)
     if user == "inspection child":
         return [{"content": f"Inspecting scratch file {n}.\n"} for n in range(1, 41)], 0.5

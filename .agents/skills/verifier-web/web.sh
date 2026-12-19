@@ -4,6 +4,7 @@
 # the user's sessions, settings or provider credentials.
 #
 #   web.sh start [--fast|--release] [--no-build] [--agents N] [--untrusted]
+#   web.sh ten [--release] [--no-build]   exercise two five-agent projects with WebKit
 #   web.sh restart      new one-time sign-in link; sessions and files are kept
 #   web.sh stop
 #   web.sh status
@@ -30,7 +31,7 @@ run_dir() {
 alive() { [[ -f "$1" ]] && kill -0 "$(cat "$1")" 2>/dev/null; }
 
 stop_pid() {
-  local file="$1"
+  local file="$1" signal="${2:-INT}"
   if alive "$file"; then
     # Stop every project server in this isolated app before the GUI exits.
     # Otherwise a restored project can retain its lock on the next launch.
@@ -41,7 +42,7 @@ stop_pid() {
         stop_pid "${file%/*}/sidecar.pid"
       done < <(pgrep -P "$(cat "$file")" -x bonsai 2>/dev/null || true)
     fi
-    kill -INT "$(cat "$file")" 2>/dev/null || true
+    kill -s "$signal" "$(cat "$file")" 2>/dev/null || true
     for _ in $(seq 1 50); do alive "$file" || break; sleep 0.1; done
     alive "$file" && kill -9 "$(cat "$file")" 2>/dev/null || true
   fi
@@ -142,6 +143,17 @@ sign-in:  $(cat "$root/url")
 EOF
 }
 
+prepare_opener() {
+  local root="$1" opener
+  # The browser opener is a shim: it records the sign-in link instead.
+  for opener in open xdg-open; do
+    # The opener reads its own argument when the CLI invokes it.
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\nprintf "%%s" "$1" > "%s/url"\n' "$root" > "$root/shim/$opener"
+    chmod +x "$root/shim/$opener"
+  done
+}
+
 cmd_start() {
   local profile=debug build=1 agents=3 trusted=1
   while (( $# )); do
@@ -174,13 +186,7 @@ cmd_start() {
   echo "$agents" > "$root/agents"
   ln -sfn "$root" "$CURRENT"
 
-  # The browser opener is a shim: it records the sign-in link instead.
-  for opener in open xdg-open; do
-    # The opener reads its own argument when the CLI invokes it.
-    # shellcheck disable=SC2016
-    printf '#!/bin/sh\nprintf "%%s" "$1" > "%s/url"\n' "$root" > "$root/shim/$opener"
-    chmod +x "$root/shim/$opener"
-  done
+  prepare_opener "$root"
 
   seed_project "$root/project"
 
@@ -226,7 +232,8 @@ cmd_stop() {
   local root; root="$(run_dir)"
   stop_pid "$root/desktop.pid"
   stop_pid "$root/web.pid"
-  stop_pid "$root/mock.pid"
+  # The background Python process inherits an ignored SIGINT from Bash.
+  stop_pid "$root/mock.pid" TERM
   echo "stopped; files kept in $root"
 }
 
@@ -298,7 +305,29 @@ cmd_shell() {
   (cd "$root/project" && "$@")
 }
 
+# Separate from "current" so a check never stops another verifier run.
+# Both servers use the scratch database, as they do under one desktop shell.
+cmd_ten() (
+  mkdir -p "$RUNS"
+  RUNS="$(mktemp -d "$RUNS/ten-XXXXXXXX")"
+  CURRENT="$RUNS/current"
+  local second="$RUNS/second"
+  trap 'stop_pid "$second/web.pid"; if [[ -L "$CURRENT" ]]; then cmd_stop; fi' EXIT
+  cmd_start "$@" --agents 5 >/dev/null
+  local first
+  first="$(run_dir)"
+  mkdir -p "$second"/{tmp,shim,home}
+  ln -s "$first/bonsai" "$second/bonsai"
+  cp "$first"/{binary,agents,mock-url} "$second/"
+  prepare_opener "$second"
+  seed_project "$second/project"
+  trust_project "$second"
+  launch_server "$second"
+  node "$HERE/checks/ten-agents.cjs" "$first" "$second"
+)
+
 case "${1:-}" in
+  ten) shift; cmd_ten "$@" ;;
   start) shift; cmd_start "$@" ;;
   restart) cmd_restart ;;
   stop) cmd_stop ;;
