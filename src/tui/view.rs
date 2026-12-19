@@ -1562,6 +1562,19 @@ mod tests {
             text.contains("new messages") && text.contains("Ctrl+End"),
             "scrolling up should surface the jump-to-latest pill, got:\n{text}"
         );
+        // The pill sits in the frame's bottom border, not over a chat row.
+        let pill_row = text
+            .lines()
+            .find(|row| row.contains("Ctrl+End"))
+            .expect("pill row");
+        assert!(
+            pill_row.contains('╰') || pill_row.contains('└') || pill_row.contains('─'),
+            "the pill should share the border row: {pill_row:?}"
+        );
+        assert!(
+            !pill_row.contains("reply number"),
+            "the pill must not cover chat text: {pill_row:?}"
+        );
     }
 
     #[test]
@@ -1736,9 +1749,11 @@ mod tests {
             !combined.contains("opencode-zen/big-pickle"),
             "composer footer should use the short model name"
         );
+        // The busy phase is the only live cue for what a run is doing while
+        // its answer is still being generated, so the footer names it.
         assert!(
-            !combined.contains("Running read"),
-            "composer footer should not show the current busy phase"
+            combined.contains("Running read"),
+            "composer footer should show the current busy phase"
         );
     }
 

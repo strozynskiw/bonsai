@@ -711,6 +711,38 @@ fn tool_detail_caps_rendered_diff_rows() {
 }
 
 #[test]
+fn edit_detail_does_not_repeat_the_diff_in_the_result() {
+    let now = std::time::Instant::now();
+    let activity = ToolActivity {
+        id: "call-1".to_string(),
+        name: "edit".to_string(),
+        arguments: r#"{"path":"src/lib.rs"}"#.to_string(),
+        delegated_model: None,
+        tool_result: None,
+        status: ToolStatus::Succeeded,
+        result: Some(format!(
+            "File edited successfully: src/lib.rs\nLines added: 1, Lines removed: 1\n\n{}\n  2: unique-excerpt-line",
+            crate::tool::POST_EDIT_EXCERPT_HEADING
+        )),
+        diff: Some(Box::new(crate::diff::build_file_diff(
+            "src/lib.rs".to_string(),
+            Some("old\n"),
+            "new\n",
+        ))),
+        started_at: now,
+        finished_at: Some(now),
+        timing: Default::default(),
+    };
+
+    let text = rendered_lines_text(&tool_detail_lines(&activity, None, 100));
+    assert!(text.contains("File edited successfully"), "{text}");
+    assert!(
+        !text.contains("changed regions") && !text.contains("unique-excerpt-line"),
+        "the excerpt duplicates the diff: {text}"
+    );
+}
+
+#[test]
 fn tool_detail_preserves_raw_result_line_breaks() {
     let area = Rect::new(0, 0, 80, 18);
     let buffer = render_tool_detail_to_buffer(area, "1: first line\n2: second line\n", 0);

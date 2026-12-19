@@ -349,7 +349,7 @@ pub(super) fn tool_detail_lines(
             format!("· {}", format_duration(activity.duration())),
             theme::body(theme::palette().text),
         ),
-        Span::styled(format!("  · {}", activity.id), theme::dim()),
+        Span::styled(format!(" · {}", activity.id), theme::dim()),
     ])];
 
     // The model of the subagent run an `agent` call launched (its override or
@@ -384,6 +384,14 @@ pub(super) fn tool_detail_lines(
         lines.extend(authorization_section_lines(&authorization));
     }
 
+    // The post-edit excerpt restates the diff above for the model's benefit;
+    // the reader already has the diff.
+    let result_body = result_body.map(|body| match activity.diff {
+        Some(_) => body
+            .split_once(crate::tool::POST_EDIT_EXCERPT_HEADING)
+            .map_or(body.clone(), |(head, _)| head.trim_end().to_string()),
+        None => body,
+    });
     lines.push(Line::from(""));
     lines.extend(tool_result_section_lines(
         activity,

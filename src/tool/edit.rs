@@ -635,6 +635,10 @@ fn apply_edit_mode(
 const POST_EDIT_EXCERPT_MAX_LINES: usize = 40;
 const POST_EDIT_EXCERPT_MAX_CHARS: usize = 2_000;
 
+/// Heads the model-facing post-edit excerpt. The TUI's tool detail stops the
+/// result there, because the diff it already shows covers the same lines.
+pub(crate) const POST_EDIT_EXCERPT_HEADING: &str = "Result after edit (changed regions):";
+
 /// Append a compact, line-numbered view of the file *after* the edit (the
 /// changed regions only) to an [`ToolOutput::Edit`] summary. This gives the
 /// model the resulting content directly, removing the usual "re-read to confirm
@@ -686,7 +690,7 @@ fn post_edit_excerpt(diff: &crate::diff::FileDiff) -> Option<String> {
     if body.trim().is_empty() {
         return None;
     }
-    let mut excerpt = format!("Result after edit (changed regions):\n{body}");
+    let mut excerpt = format!("{POST_EDIT_EXCERPT_HEADING}\n{body}");
     if truncated {
         excerpt.push_str("  … (excerpt truncated; read the file for the full view)\n");
     }

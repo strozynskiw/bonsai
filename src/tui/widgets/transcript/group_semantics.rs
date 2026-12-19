@@ -15,6 +15,7 @@ enum ExecutionPhase {
     Verify,
     Recover,
     Summarize,
+    Ask,
 }
 
 impl ExecutionPhase {
@@ -25,6 +26,7 @@ impl ExecutionPhase {
             Self::Verify => "Verify",
             Self::Recover => "Recover",
             Self::Summarize => "Summarize",
+            Self::Ask => "Ask",
         }
     }
 }
@@ -94,6 +96,7 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
     let mut has_edit = false;
     let mut has_verify = false;
     let mut all_summary = !group.tools.is_empty();
+    let mut all_questions = !group.tools.is_empty();
     let mut added_lines = 0usize;
     let mut removed_lines = 0usize;
 
@@ -106,6 +109,7 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
             class.has_edit && (succeeded_call || matches!(activity.status, ToolStatus::Running));
         has_verify |= class.has_verify;
         all_summary &= class.is_summary;
+        all_questions &= activity.name == "question";
 
         if succeeded_call
             && activity.name == "read"
@@ -144,7 +148,11 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
         }
     }
 
-    let phase = if has_edit {
+    // A group that only asked the user is neither inspection nor recovery,
+    // even when the question was cancelled.
+    let phase = if all_questions {
+        ExecutionPhase::Ask
+    } else if has_edit {
         ExecutionPhase::Edit
     } else if has_verify {
         ExecutionPhase::Verify
@@ -413,6 +421,19 @@ mod tests {
         )]))
         .summary(0);
         assert!(summary.starts_with("Summarize"), "{summary}");
+    }
+
+    #[test]
+    fn a_question_only_group_is_labelled_ask() {
+        for status in [ToolStatus::Succeeded, ToolStatus::Failed] {
+            let summary = summarize_group(&group(vec![activity(
+                "question",
+                r#"{"question":"Which?","options":[]}"#,
+                status,
+            )]))
+            .summary(0);
+            assert!(summary.starts_with("Ask"), "{status:?}: {summary}");
+        }
     }
 
     #[test]

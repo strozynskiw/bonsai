@@ -283,6 +283,50 @@ fn tool_card_summarizes_question_options_without_raw_json() {
 }
 
 #[test]
+fn answered_question_row_records_the_choice() {
+    let now = std::time::Instant::now();
+    let question = |result: &str| ToolActivity {
+        id: "q-1".to_string(),
+        name: "question".to_string(),
+        arguments: serde_json::json!({
+            "question": "Which approach should I take?",
+            "options": [{"label": "Fast"}, {"label": "Careful"}]
+        })
+        .to_string(),
+        delegated_model: None,
+        tool_result: None,
+        status: ToolStatus::Succeeded,
+        result: Some(result.to_string()),
+        diff: None,
+        started_at: now,
+        finished_at: Some(now),
+        timing: Default::default(),
+    };
+    let row = |result: &str| -> String {
+        transcript_lines_for_activity(&question(result), 140)
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|s| s.content.as_ref())
+            .collect()
+    };
+
+    assert!(
+        row("Selected: Careful").contains("→ Careful"),
+        "{}",
+        row("Selected: Careful")
+    );
+    let timed_out = row(
+        "Question timed out. Automatically assumed recommended option: Fast. This was not a user response or permission approval; the user may correct it while work continues.",
+    );
+    assert!(timed_out.contains("→ Fast (timed out)"), "{timed_out}");
+    assert!(!timed_out.contains("This was not"), "{timed_out}");
+    let pending = row(
+        "Question #3 pending. Continue independent work; the response will be delivered automatically.",
+    );
+    assert!(pending.contains("→ pending"), "{pending}");
+}
+
+#[test]
 fn arg_summary_colors_file_paths() {
     let lines = arg_summary_lines(r#"{"file_path":"src/main.rs","limit":40}"#);
 

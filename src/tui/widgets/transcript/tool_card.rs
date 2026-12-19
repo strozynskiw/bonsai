@@ -381,6 +381,16 @@ pub(super) fn tool_activity_summary_spans(
         arg_spans.extend(target);
     } else if activity.name == "question" {
         arg_spans.extend(question_summary_spans(&activity.arguments));
+        if let Some(answer) = question_answer(activity) {
+            arg_spans.push(Span::styled(
+                "  → ".to_string(),
+                Style::default().fg(theme::palette().dim),
+            ));
+            arg_spans.push(Span::styled(
+                compact_text(&answer, budget),
+                Style::default().fg(theme::palette().success),
+            ));
+        }
     } else if let Some((key, text)) = primary_arg_value(&activity.arguments) {
         arg_spans.push(Span::raw(" ".to_string()));
         arg_spans.extend(primary_arg_spans(
@@ -523,6 +533,33 @@ fn edit_target_spans(activity: &ToolActivity, budget: usize) -> Option<Vec<Span<
         ));
     }
     Some(spans)
+}
+
+/// What the user answered, so the transcript records the decision instead of
+/// only the question. Reads the question tool's own result wording.
+fn question_answer(activity: &ToolActivity) -> Option<String> {
+    if activity.status != ToolStatus::Succeeded {
+        return None;
+    }
+    let result = activity.result.as_deref()?;
+    result.lines().map(str::trim).find_map(|line| {
+        if let Some(labels) = line.strip_prefix("Selected: ") {
+            Some(labels.to_string())
+        } else if let Some(text) = line.strip_prefix("Custom answer: ") {
+            Some(format!("\"{text}\""))
+        } else if let Some(rest) =
+            line.strip_prefix("Question timed out. Automatically assumed recommended option: ")
+        {
+            let label = rest
+                .split_once(". This was not")
+                .map_or(rest, |(label, _)| label);
+            Some(format!("{label} (timed out)"))
+        } else if line.starts_with("Question #") && line.contains(" pending.") {
+            Some("pending".to_string())
+        } else {
+            None
+        }
+    })
 }
 
 pub(super) fn question_summary_spans(arguments: &str) -> Vec<Span<'static>> {

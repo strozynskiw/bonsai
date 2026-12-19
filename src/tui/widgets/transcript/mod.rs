@@ -178,8 +178,9 @@ pub(crate) fn jump_to_bottom_pill(app: &AppState, area: Rect) -> Option<(Rect, S
     pill_rect(area, &compact).map(|rect| (rect, compact))
 }
 
-/// Centered single-row rect for `label`, pinned just above the transcript's
-/// bottom border. `None` when the frame is too small to host the pill.
+/// Centered single-row rect for `label`, set into the transcript's bottom
+/// border so it never hides a row of chat. `None` when the frame is too small
+/// to host the pill.
 fn pill_rect(area: Rect, label: &str) -> Option<Rect> {
     let pill_width = UnicodeWidthStr::width(label) as u16 + 2;
     let inner_width = area.width.saturating_sub(2);
@@ -188,7 +189,7 @@ fn pill_rect(area: Rect, label: &str) -> Option<Rect> {
     }
     Some(Rect {
         x: area.x + 1 + (inner_width - pill_width) / 2,
-        y: area.bottom().saturating_sub(2),
+        y: area.bottom().saturating_sub(1),
         width: pill_width,
         height: 1,
     })

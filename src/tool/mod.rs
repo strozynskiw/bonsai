@@ -37,6 +37,7 @@ pub(crate) mod schema;
 pub(crate) mod search;
 #[cfg(unix)]
 mod secure_fs;
+pub(crate) use edit::POST_EDIT_EXCERPT_HEADING;
 #[cfg(unix)]
 pub(crate) use secure_fs::open_checkpoint_file;
 pub(crate) mod set_session_title;

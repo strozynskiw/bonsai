@@ -189,8 +189,40 @@ fn placeholder_line(width: usize, view: crate::tui::event::View) -> Line<'static
             PROMPT,
             theme::block(theme::palette().border_active, theme::palette().panel_dark),
         ),
-        Span::styled(fill(hint, width), theme::composer_placeholder()),
+        Span::styled(
+            fill(
+                &fit_placeholder(hint, width.saturating_sub(PROMPT_WIDTH as usize)),
+                width,
+            ),
+            theme::composer_placeholder(),
+        ),
     ])
+}
+
+/// The placeholder cut at a word boundary with `…` when the composer is too
+/// narrow, instead of clipped mid-word by the frame.
+fn fit_placeholder(hint: &str, width: usize) -> String {
+    if hint.chars().count() <= width {
+        return hint.to_string();
+    }
+    let budget = width.saturating_sub(1);
+    let mut out = String::new();
+    for word in hint.split(' ') {
+        let candidate = if out.is_empty() {
+            word.to_string()
+        } else {
+            format!("{out} {word}")
+        };
+        if candidate.chars().count() > budget {
+            break;
+        }
+        out = candidate;
+    }
+    let out = out.trim_end_matches([',', '—', ' ']).to_string();
+    if out.is_empty() {
+        return hint.chars().take(budget).collect::<String>() + "…";
+    }
+    out + "…"
 }
 
 fn composer_lines(
@@ -604,12 +636,16 @@ fn append_model_meta(left: &mut Vec<Span<'static>>, app: &AppState) {
     if app.resources.mcp_loading > 0 {
         left.push(view::mcp_loading_span(app));
     }
+    // What the run is doing right now ("Calling model", "Running bash"):
+    // the spinner alone can't tell a slow model from a stuck tool, and the
+    // answer text only appears once the response is complete.
     if app.task_state.is_busy()
-        && let Some(phase) = &app.activity.phase
-        && phase.starts_with("Loading MCP ")
+        && app.notices.shutdown.is_none()
+        && let Some(phase) = app.activity.phase.as_deref().map(str::trim)
+        && !phase.is_empty()
     {
         push_sep(left, " · ");
-        left.push(Span::styled(phase.clone(), theme::dim()));
+        left.push(Span::styled(view::truncate_phase(phase, 32), theme::dim()));
     }
     // Reasoning is only worth a token when it deviates from the model default —
     // attach it to the model so a terse value like `thinking` has context.
@@ -710,6 +746,8 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
         .sum()
 }
 
+const MIN_TRUNCATED_CELLS: usize = 3;
+
 fn truncate_spans(spans: &mut Vec<Span<'static>>, width: usize) {
     let mut remaining = width;
     spans.retain_mut(|span| {
@@ -718,26 +756,40 @@ fn truncate_spans(spans: &mut Vec<Span<'static>>, width: usize) {
         }
         let span_width = UnicodeWidthStr::width(span.content.as_ref());
         if span_width > remaining {
+            // Keep a cell for `…` so a cut word reads as cut, not as a typo.
+            let budget = remaining - 1;
             let mut used = 0;
-            let truncated = span
+            let mut truncated = span
                 .content
                 .graphemes(true)
                 .take_while(|grapheme| {
                     let next = used + UnicodeWidthStr::width(*grapheme);
-                    if next > remaining {
+                    if next > budget {
                         return false;
                     }
                     used = next;
                     true
                 })
                 .collect::<String>();
+            remaining = 0;
+            // A one- or two-cell stub ("b…") says nothing; drop the item.
+            if used < MIN_TRUNCATED_CELLS {
+                return false;
+            }
+            truncated.push('…');
             span.content = truncated.into();
-            remaining = remaining.saturating_sub(used);
         } else {
             remaining = remaining.saturating_sub(span_width);
         }
         true
     });
+    // Never end on a bare separator once the item after it was cut.
+    while spans
+        .last()
+        .is_some_and(|span| matches!(span.content.trim(), "" | "·" | "→"))
+    {
+        spans.pop();
+    }
 }
 
 fn reasoning_meta_label(reasoning: crate::provider::ReasoningSelection) -> &'static str {
@@ -1268,6 +1320,35 @@ mod tests {
     }
 
     #[test]
+    fn narrow_placeholder_ends_at_a_word() {
+        assert_eq!(
+            fit_placeholder("Ask the agent to inspect, edit, test, or explain...", 45),
+            "Ask the agent to inspect, edit, test, or…"
+        );
+        assert_eq!(fit_placeholder("short", 45), "short");
+        assert_eq!(fit_placeholder("Unbreakable", 5), "Unbr…");
+    }
+
+    #[test]
+    fn running_meta_line_names_the_current_phase() {
+        let mut app = AppState::new(
+            "deepseek",
+            "deepseek-flash".into(),
+            "workspace".into(),
+            None,
+        );
+        app.task_state = crate::tui::event::TaskState::Running;
+        app.activity.phase = Some("Running bash".into());
+        let text = line_text(&meta_line(&app, 130, false));
+        assert!(text.contains("deepseek-flash · Running bash"), "{text}");
+        app.activity.phase = Some(String::new());
+        assert!(!line_text(&meta_line(&app, 130, false)).contains("· ·"));
+        app.task_state = crate::tui::event::TaskState::Idle;
+        app.activity.phase = Some("Running bash".into());
+        assert!(!line_text(&meta_line(&app, 130, false)).contains("Running bash"));
+    }
+
+    #[test]
     fn mcp_loading_is_visible_while_composer_remains_ready() {
         let mut app = AppState::new(
             "deepseek",
@@ -1443,8 +1524,32 @@ mod tests {
 
         truncate_spans(&mut spans, 5);
 
-        assert_eq!(spans_width(&spans), 4);
-        assert_eq!(line_text(&Line::from(spans)), "模型");
+        assert_eq!(spans_width(&spans), 5);
+        assert_eq!(line_text(&Line::from(spans)), "模型…");
+
+        // Too narrow for even one wide grapheme plus `…`: the item goes.
+        let mut spans = vec![Span::styled("模型".to_string(), theme::composer_meta())];
+        truncate_spans(&mut spans, 3);
+        assert_eq!(line_text(&Line::from(spans)), "");
+    }
+
+    #[test]
+    fn span_truncation_drops_stubs_and_dangling_separators() {
+        let mut spans = vec![
+            Span::raw("mock-model"),
+            Span::raw(" · "),
+            Span::raw("balanced"),
+        ];
+        truncate_spans(&mut spans, 15);
+        assert_eq!(line_text(&Line::from(spans)), "mock-model");
+
+        let mut spans = vec![
+            Span::raw("mock-model"),
+            Span::raw(" · "),
+            Span::raw("balanced"),
+        ];
+        truncate_spans(&mut spans, 18);
+        assert_eq!(line_text(&Line::from(spans)), "mock-model · bala…");
     }
 
     #[test]
