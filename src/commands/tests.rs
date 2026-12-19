@@ -2414,6 +2414,71 @@ fn model_display_alias_argument_selects_remote_target() {
     assert_eq!(run_target.remote_model_id.as_ref(), "qwen/qwen3.6-35b-a3b");
 }
 
+#[test]
+fn per_mode_selection_resolves_uncatalogued_connection_model() {
+    // Regression: a mode records `connection:model` for the model it used. A
+    // compatible endpoint's model that the catalog does not list must still
+    // resolve from another provider, or switching back to that mode silently
+    // keeps the other mode's model.
+    let mut store = session_store();
+    let dir = tempdir().unwrap();
+    let provider_dir = dir.path().join("providers");
+    let model_dir = dir.path().join("models");
+    std::fs::create_dir_all(&provider_dir).unwrap();
+    std::fs::create_dir_all(&model_dir).unwrap();
+    std::fs::write(
+        provider_dir.join("openai-compatible.toml"),
+        r#"
+            [[connections]]
+            id = "openai-compatible"
+            display_name = "OpenAI Compatible"
+            auth = "optional-api-key"
+            transport = "openai-chat"
+            default_base_url = "http://localhost:1234/v1"
+        "#,
+    )
+    .unwrap();
+    let catalog = crate::model_catalog::ModelCatalog::from_spec(
+        crate::model_catalog::load_catalog_with_user_dirs(&provider_dir, &model_dir).unwrap(),
+    );
+    let registry = std::sync::Arc::new(crate::provider::ProviderRegistry::from_catalog(&catalog));
+    store.ensure_provider("openai-compatible");
+    store.session_mut("openai-compatible").model = "mock-model".to_string();
+    assert_ne!(store.current_kind_id(), "openai-compatible");
+
+    let selection = super::resolve_model_selection(
+        registry.as_ref(),
+        &store,
+        Some(&catalog),
+        "openai-compatible:mock-model",
+    )
+    .expect("the connection's configured model should resolve");
+    assert_eq!(selection.provider_id, "openai-compatible");
+    assert_eq!(selection.model, "mock-model");
+
+    // `/model` records the canonical id, connection-prefixed.
+    let canonical = super::resolve_model_selection(
+        registry.as_ref(),
+        &store,
+        Some(&catalog),
+        "openai-compatible:openai-compatible/mock-model",
+    )
+    .expect("the recorded canonical form should resolve");
+    assert_eq!(canonical.provider_id, "openai-compatible");
+    assert_eq!(canonical.model, "mock-model");
+
+    assert!(
+        super::resolve_model_selection(
+            registry.as_ref(),
+            &store,
+            Some(&catalog),
+            "openai-compatible:not-listed",
+        )
+        .is_none(),
+        "a model the connection does not list must not resolve"
+    );
+}
+
 #[tokio::test]
 async fn model_opens_picker_without_switching_when_current_provider_unauthorized() {
     let mut agent = agent();

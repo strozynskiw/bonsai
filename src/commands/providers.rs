@@ -63,6 +63,9 @@ pub(crate) fn resolve_model_selection(
     if let Some(selection) = resolve_connection_model(registry, catalog, input) {
         return Some(selection);
     }
+    if let Some(selection) = resolve_listed_connection_model(registry, session, catalog, input) {
+        return Some(selection);
+    }
     if let Some(selection) = resolve_canonical_model(registry, session, catalog, input) {
         return Some(selection);
     }
@@ -129,6 +132,42 @@ fn resolve_connection_model(
         model_id: Some(resolved.model_id),
         model: model.to_string(),
     })
+}
+
+/// `connection:model` for a model the catalog does not know but the
+/// connection itself lists — a compatible endpoint's discovered models, or the
+/// session's configured model. This is the form `current_model_selection_input`
+/// records per working mode, so without it a mode switch back to such a model
+/// silently fails to resolve and the other mode's model sticks.
+fn resolve_listed_connection_model(
+    registry: &ProviderRegistry,
+    session: &SessionStore,
+    catalog: Option<&ModelCatalog>,
+    input: &str,
+) -> Option<ResolvedModelSelection> {
+    let (connection, model) = input.split_once(':')?;
+    let factory = registry.lookup(connection)?;
+    let provider_id = factory.metadata().id.to_string();
+    let configured = session
+        .session_if_present(&provider_id)
+        .map(|provider_session| provider_session.model.as_str())
+        .unwrap_or_default();
+    // The recorded form is usually the canonical id, `<connection>/<model>`,
+    // while the connection lists the bare model name.
+    let bare = model
+        .strip_prefix(provider_id.as_str())
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(model);
+    let models =
+        available_model_ids_for_provider(catalog, &provider_id, factory.metadata(), configured);
+    let listed = models
+        .into_iter()
+        .find(|listed| listed == model || listed == bare)?;
+    Some(resolved_selection_for_provider_model(
+        catalog,
+        &provider_id,
+        listed,
+    ))
 }
 
 fn resolve_canonical_model(
