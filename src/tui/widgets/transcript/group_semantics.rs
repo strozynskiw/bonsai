@@ -133,12 +133,14 @@ pub(super) fn summarize_group(group: &ExecutionGroup) -> ExecutionGroupSemantics
             // Workflow-aware names ("test", "lint") win; a plain shell call falls
             // back to the program it ran instead of the generic "bash".
             let name = tool_activity_display_name(activity);
-            let label = if name == "bash" {
-                command_label(&command)
+            if name == "bash" {
+                // A chain (`ls && git status`) lists every program it ran.
+                for segment in command_segments(&command) {
+                    push_unique(&mut command_labels, command_label(segment));
+                }
             } else {
-                name
-            };
-            push_unique(&mut command_labels, label);
+                push_unique(&mut command_labels, name);
+            }
         }
     }
 
@@ -203,7 +205,9 @@ fn classify_activity(activity: &ToolActivity) -> ActivityClass {
 }
 
 fn is_summary_tool(name: &str) -> bool {
-    name == "todo_write" || name == "set_session_title" || name.starts_with("plan_")
+    matches!(name, "todowrite" | "todo_write")
+        || name == "set_session_title"
+        || name.starts_with("plan_")
 }
 
 fn path_arg(arguments: &str) -> Option<String> {
@@ -230,6 +234,37 @@ fn group_duration(group: &ExecutionGroup) -> Option<Duration> {
         .map(|activity| activity.finished_at.unwrap_or_else(Instant::now))
         .max()?;
     Some(finished_at.saturating_duration_since(started_at))
+}
+
+/// The simple commands of a shell chain or pipeline, split on `&&`, `||`,
+/// `;`, `|` and newlines (a lone `&`, as in `2>&1`, does not split). Quoting
+/// is not parsed: this only feeds a display label.
+fn command_segments(command: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let bytes = command.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let separator = match bytes[index] {
+            b'&' if bytes.get(index + 1) == Some(&b'&') => 2,
+            b'|' if bytes.get(index + 1) == Some(&b'|') => 2,
+            b'|' | b';' | b'\n' => 1,
+            _ => 0,
+        };
+        if separator > 0 {
+            segments.push(&command[start..index]);
+            index += separator;
+            start = index;
+        } else {
+            index += 1;
+        }
+    }
+    segments.push(&command[start..]);
+    segments
+        .into_iter()
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .collect()
 }
 
 /// Short, human label for a shell command: the program, plus its subcommand
@@ -332,6 +367,17 @@ mod tests {
     }
 
     #[test]
+    fn chained_commands_list_every_program() {
+        let summary = summarize_group(&group(vec![activity(
+            "bash",
+            r#"{"command":"ls -la && git status | head; cargo test 2>&1"}"#,
+            ToolStatus::Succeeded,
+        )]))
+        .summary(0);
+        assert!(summary.contains("cmds: ls, git status +2"), "{summary}");
+    }
+
+    #[test]
     fn only_completed_changes_are_summarized_as_edited() {
         let summary = summarize_group(&group(vec![
             activity("edit", r#"{"path":"pending.rs"}"#, ToolStatus::Running),
@@ -356,6 +402,17 @@ mod tests {
         assert!(!summary.contains("edited"), "{summary}");
         assert!(!summary.contains("read "), "{summary}");
         assert!(summary.starts_with("Recover"), "{summary}");
+    }
+
+    #[test]
+    fn todowrite_counts_as_bookkeeping() {
+        let summary = summarize_group(&group(vec![activity(
+            "todowrite",
+            r#"{"todos":[]}"#,
+            ToolStatus::Succeeded,
+        )]))
+        .summary(0);
+        assert!(summary.starts_with("Summarize"), "{summary}");
     }
 
     #[test]

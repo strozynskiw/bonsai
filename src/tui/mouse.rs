@@ -105,9 +105,12 @@ fn scroll_action(
         return None;
     }
     // Wheel over the composer drives the composer's own page scroll when
-    // the input has focus. Otherwise fall through to the
+    // the input has focus and the draft overflows. Otherwise fall through to the
     // usual plan / sidebar / transcript routing.
-    if regions.input.contains((column, row).into()) && app.focus == Focus::Input {
+    if regions.input.contains((column, row).into())
+        && app.focus == Focus::Input
+        && input::composer_overflows(app, regions.input)
+    {
         return Some(AppAction::Scroll(ScrollAction::ComposerPage(
             if delta < 0 { -1 } else { 1 },
         )));
@@ -625,7 +628,11 @@ mod tests {
 
     #[test]
     fn wheel_in_composer_emits_composer_page() {
-        let app = app_with_focus();
+        let mut app = app_with_focus();
+        for _ in 0..20 {
+            app.reduce(AppAction::Input(InputAction::InputChar('x')));
+            app.reduce(AppAction::Input(InputAction::InsertNewline));
+        }
         // 80x24 area; the input region from layout::split will be a band
         // at the bottom. We just need *some* point inside the input area.
         let area = Rect::new(0, 0, 80, 24);
@@ -643,6 +650,23 @@ mod tests {
             down,
             Some(AppAction::Scroll(ScrollAction::ComposerPage(1)))
         ));
+    }
+
+    #[test]
+    fn wheel_in_fitting_composer_scrolls_transcript() {
+        let app = app_with_focus();
+        let area = Rect::new(0, 0, 80, 24);
+        let regions = crate::tui::layout::split(area, app.surface());
+        let (col, row) = (regions.input.x + 2, regions.input.y + 1);
+
+        let up = map_mouse(mouse(MouseEventKind::ScrollUp, col, row), &app, area);
+        assert!(
+            matches!(
+                up,
+                Some(AppAction::Scroll(ScrollAction::ScrollCurrent(delta))) if delta < 0
+            ),
+            "an empty draft has nothing to page: {up:?}"
+        );
     }
 
     #[test]

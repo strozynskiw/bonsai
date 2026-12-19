@@ -260,7 +260,31 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         Focus::Plan => map_plan_key(key, app),
         Focus::Modal => None,
     };
-    focused.unwrap_or_else(|| map_unfocused_key(key, app))
+    if let Some(intent) = focused {
+        return intent;
+    }
+    match map_unfocused_key(key, app) {
+        // Typing while a pane other than the composer has focus would
+        // otherwise be silently dropped: the user starts a message after
+        // Tab-ing away, presses Enter, and the text is gone. Characters no
+        // pane binding claims go to the composer, which takes focus.
+        KeyIntent::Noop if !matches!(app.focus, Focus::Input | Focus::Modal) => {
+            typed_char(key).map_or(KeyIntent::Noop, KeyIntent::Insert)
+        }
+        intent => intent,
+    }
+}
+
+/// The printable character an unmodified or shifted key types, if any.
+fn typed_char(key: KeyEvent) -> Option<char> {
+    match key {
+        KeyEvent {
+            code: KeyCode::Char(ch),
+            modifiers,
+            ..
+        } if !ch.is_control() && (modifiers - KeyModifiers::SHIFT).is_empty() => Some(ch),
+        _ => None,
+    }
 }
 
 fn map_active_completion(key: KeyEvent, app: &AppState) -> Option<KeyIntent> {
@@ -1421,26 +1445,6 @@ mod tests {
     }
 
     #[test]
-    fn modified_and_control_chars_do_not_enter_composer() {
-        let mut app = app();
-        app.focus = Focus::Input;
-
-        for key in [
-            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT),
-            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::SUPER),
-            KeyEvent::new(KeyCode::Char('\u{1b}'), KeyModifiers::NONE),
-        ] {
-            assert!(matches!(map_key(key, &app), KeyIntent::Noop));
-        }
-
-        let alt_gr = KeyEvent::new(
-            KeyCode::Char('@'),
-            KeyModifiers::CONTROL | KeyModifiers::ALT,
-        );
-        assert!(matches!(map_key(alt_gr, &app), KeyIntent::Insert('@')));
-    }
-
-    #[test]
     fn hidden_input_keys_cannot_edit_or_submit_but_can_page_the_transcript() {
         let mut app = input_app_with_text("/help");
         app.scroll.composer_hidden = true;
@@ -1462,6 +1466,26 @@ mod tests {
         ));
         let cancel = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert!(matches!(map_key(cancel, &app), KeyIntent::CancelOrQuit));
+    }
+
+    #[test]
+    fn modified_and_control_chars_do_not_enter_composer() {
+        let mut app = app();
+        app.focus = Focus::Input;
+
+        for key in [
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::SUPER),
+            KeyEvent::new(KeyCode::Char('\u{1b}'), KeyModifiers::NONE),
+        ] {
+            assert!(matches!(map_key(key, &app), KeyIntent::Noop));
+        }
+
+        let alt_gr = KeyEvent::new(
+            KeyCode::Char('@'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        );
+        assert!(matches!(map_key(alt_gr, &app), KeyIntent::Insert('@')));
     }
 
     #[test]
@@ -3399,6 +3423,32 @@ mod tests {
             down,
             KeyIntent::Action(AppAction::Scroll(ScrollAction::ComposerPage(1)))
         ));
+    }
+
+    #[test]
+    fn typing_outside_the_composer_goes_to_the_composer() {
+        for focus in [Focus::Transcript, Focus::Todo, Focus::Plan] {
+            let mut app = app();
+            app.focus = focus;
+            let typed = map_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE), &app);
+            assert!(
+                matches!(typed, KeyIntent::Insert('n')),
+                "{focus:?}: {typed:?}"
+            );
+            let shifted = map_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT), &app);
+            assert!(matches!(shifted, KeyIntent::Insert('N')), "{focus:?}");
+            // Ctrl chords and pane bindings are not text.
+            let ctrl = map_key(
+                KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
+                &app,
+            );
+            assert!(matches!(ctrl, KeyIntent::Noop), "{focus:?}: {ctrl:?}");
+            let top = map_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE), &app);
+            assert!(
+                !matches!(top, KeyIntent::Insert(_)),
+                "{focus:?}: g stays bound"
+            );
+        }
     }
 
     #[test]

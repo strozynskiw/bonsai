@@ -413,12 +413,12 @@ fn turn_flags(turn: &UsageTurnReport) -> Vec<String> {
             .actual_cache_read_percent
             .map(|percent| {
                 let tenths = percent.saturating_mul(10);
-                format!("{}.{}", tenths / 10, tenths % 10)
+                format!("{}.{}%", tenths / 10, tenths % 10)
             })
             .unwrap_or_else(|| "n/a".to_string());
         let expected_tenths = expected.saturating_mul(10);
         flags.push(format!(
-            "cache exp {}.{}%/read {}%",
+            "cache exp {}.{}%/read {}",
             expected_tenths / 10,
             expected_tenths % 10,
             actual

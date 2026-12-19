@@ -202,8 +202,22 @@ fn resolve_composer_scroll(app: &mut AppState, input_area: Rect) {
     let content_width = input::body_content_width(input_area) as usize;
 
     if let Some(delta) = app.scroll.pending_composer_page.take() {
-        let row_delta = delta * body_visible as i16;
-        app.scroll.composer_scroll = clamped_scroll(app.scroll.composer_scroll, row_delta);
+        if app.scroll.pending_composer_extend.is_none()
+            && composer_max_scroll(app, body_visible, content_width) == 0
+        {
+            // Nothing to page in a draft that fits: PgUp/PgDn page the
+            // transcript instead, so the most common scroll-back keys work
+            // from the default composer focus.
+            app.scroll.composer_follow = true;
+            app.reduce(crate::tui::event::AppAction::Scroll(
+                crate::tui::event::ScrollAction::ScrollCurrent(
+                    delta.saturating_mul(TRANSCRIPT_PAGE_ROWS),
+                ),
+            ));
+        } else {
+            let row_delta = delta * body_visible as i16;
+            app.scroll.composer_scroll = clamped_scroll(app.scroll.composer_scroll, row_delta);
+        }
     }
 
     if let Some(delta) = app.scroll.pending_composer_extend.take() {
@@ -219,6 +233,9 @@ fn resolve_composer_scroll(app: &mut AppState, input_area: Rect) {
     let max_scroll = composer_max_scroll(app, body_visible, content_width);
     app.clamp_composer_scroll(max_scroll);
 }
+
+/// Rows a PgUp/PgDn moves the transcript; matches the unfocused keymap.
+const TRANSCRIPT_PAGE_ROWS: i16 = 8;
 
 /// Largest valid `composer_scroll` offset for the current text. Computed from
 /// the same visual row count used by the renderer, including the cursor-only

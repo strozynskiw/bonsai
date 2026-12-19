@@ -905,9 +905,16 @@ impl TuiLoop {
                     return Ok(Some(flow));
                 }
             }
-            KeyIntent::Insert(ch) => self
-                .app
-                .reduce(AppAction::Input(InputAction::InputChar(ch))),
+            KeyIntent::Insert(ch) => {
+                // Typing from another pane hands focus back to the composer
+                // first; the keymap only does that with no modal open.
+                if self.app.modal.is_none() && self.app.focus != Focus::Input {
+                    self.app
+                        .reduce(AppAction::Core(CoreAction::SetFocus(Focus::Input)));
+                }
+                self.app
+                    .reduce(AppAction::Input(InputAction::InputChar(ch)));
+            }
             KeyIntent::Noop => {}
         }
         Ok(None)

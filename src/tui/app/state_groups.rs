@@ -163,6 +163,10 @@ pub(crate) struct RunActivity {
     /// Tool calls currently executing in this turn, in `started_at` order.
     /// More than one entry means the agent is running concurrent tool calls.
     pub(crate) active_tools: Vec<(String, Instant)>,
+    /// The unfinished-work line the last run ended with. A follow-up turn
+    /// that ends on the same gap (the same todo still in progress) stays
+    /// quiet instead of appending an identical note after every answer.
+    pub(crate) last_incomplete_line: Option<String>,
 }
 
 /// Transient status-line notices, toasts and hints (never persisted).

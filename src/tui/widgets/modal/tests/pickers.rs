@@ -553,7 +553,7 @@ fn session_picker_wraps_a_long_title_instead_of_clipping_it() {
     let rows = text.lines().collect::<Vec<_>>();
     let first = rows
         .iter()
-        .position(|row| row.contains("This session ti"))
+        .position(|row| row.contains("This session"))
         .expect("the title's first fragment renders");
     assert!(
         rows[first + 1..]
@@ -1348,7 +1348,7 @@ fn subtask_override_block_is_reachable_at_max_scroll() {
     let buffer = render_subtasks_to_buffer(area, &subtasks, 0, u16::MAX, Some(("explorer", over)));
     let text = buffer_text(&buffer);
     assert!(
-        text.contains("Override (all explorer runs") && text.contains("opus [default]"),
+        text.contains("Override (all explorer") && text.contains("opus [default]"),
         "wrapped override should be reachable at max scroll:\n{text}"
     );
 }

@@ -421,6 +421,18 @@ pub(crate) fn body_content_width(area: Rect) -> u16 {
         .max(1)
 }
 
+/// Whether the draft overflows the composer body in `area`, so wheel and
+/// page keys over it page the draft rather than the transcript. Counts rows
+/// against the chip-expanded display text, like the renderer.
+pub(crate) fn composer_overflows(app: &AppState, area: Rect) -> bool {
+    let display = app.composer.display();
+    composer_visual_row_count(
+        &display.text,
+        display.to_display(app.composer.cursor),
+        body_content_width(area) as usize,
+    ) > body_visible_rows(area) as usize
+}
+
 fn push_sep(spans: &mut Vec<Span<'static>>, sep: &'static str) {
     spans.push(Span::styled(sep.to_string(), theme::composer_meta()));
 }
@@ -667,7 +679,8 @@ fn meta_hints(app: &AppState, completion_open: bool) -> Vec<Span<'static>> {
             ("Esc", " dismiss"),
         ]
     } else if matches!(app.task_state, crate::tui::event::TaskState::Running) {
-        let mut hints = vec![("Enter", " send  ")];
+        // Ctrl+C was the one way to stop a run with no on-screen hint.
+        let mut hints = vec![("Ctrl+C", " stop  "), ("Enter", " send  ")];
         if app.last_queued_input().is_some() {
             hints.push(("Esc", " steer"));
         }
@@ -1150,7 +1163,7 @@ mod tests {
 
         let text = line_text(&meta_line(&app, 120, false));
 
-        assert!(text.contains("Enter send"), "{text}");
+        assert!(text.contains("Ctrl+C stop  Enter send"), "{text}");
         assert!(!text.contains("Esc steer"), "{text}");
         assert!(!text.contains("Tab queue"), "{text}");
     }

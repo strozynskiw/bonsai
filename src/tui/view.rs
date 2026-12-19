@@ -54,13 +54,14 @@ fn header_line(app: &AppState, show_input: bool, width: usize) -> Line<'static> 
     // workspace badges without losing the usage gauge.
     if let Some(report) = &app.latest_context_report {
         let title_width = spans_width(&spans);
-        let label_width = context_chip_label(report, width).chars().count();
+        let hint = header_chip_hint(app, show_input, width);
+        let label_width = context_chip_label(report, hint).chars().count();
         if let Some(offset) = context_chip_x_offset(title_width, label_width, width) {
             spans.push(Span::styled(
                 " ".repeat(offset.saturating_sub(title_width)),
                 theme::base(),
             ));
-            spans.extend(context_chip_spans(report, width));
+            spans.extend(context_chip_spans(report, hint));
         }
     }
 
@@ -171,7 +172,10 @@ pub(crate) fn header_context_chip_rect(
     }
     let report = app.latest_context_report.as_ref()?;
     let title_width = header_title_width(app, show_input, area.width as usize);
-    let label = context_chip_label(report, area.width as usize);
+    let label = context_chip_label(
+        report,
+        header_chip_hint(app, show_input, area.width as usize),
+    );
     let label_width = label.chars().count();
     let offset = context_chip_x_offset(title_width, label_width, area.width as usize)?;
     let x = area.x.saturating_add(offset as u16);
@@ -184,6 +188,27 @@ pub(crate) fn header_context_chip_rect(
         width: (label_width as u16).min(area.right().saturating_sub(x)),
         height: 1,
     })
+}
+
+/// The width the context chip is labelled for. The chip's optional details
+/// (cost, cache, token counts) give way before the project and branch badges
+/// do: the widest detail tier that still leaves the left side its natural
+/// width wins, else the bare `ctx N%`. Without this an 80-column header kept
+/// `cost n/a (unpriced model)` and cut the branch to `⎇ …`.
+fn header_chip_hint(app: &AppState, show_input: bool, width: usize) -> usize {
+    let Some(report) = &app.latest_context_report else {
+        return width;
+    };
+    let mut natural = header_prefix_spans(app, show_input);
+    natural.push(Span::styled("✦ bonsai", theme::title()));
+    natural.extend(header_session_spans(app));
+    append_header_workspace_spans(&mut natural, app, usize::MAX);
+    let natural_width = spans_width(&natural);
+    [width, 111, 87, 71]
+        .into_iter()
+        .filter(|hint| *hint <= width)
+        .find(|hint| natural_width + 3 + context_chip_label(report, *hint).chars().count() <= width)
+        .unwrap_or(0)
 }
 
 fn context_chip_label(report: &crate::agent::ContextReport, width: usize) -> String {
@@ -199,7 +224,8 @@ fn header_left_spans(app: &AppState, show_input: bool, width: usize) -> Vec<Span
     spans.push(Span::styled("✦ bonsai", theme::title()));
     spans.extend(header_session_spans(app));
     let available_width = app.latest_context_report.as_ref().map_or(width, |report| {
-        width.saturating_sub(context_chip_label(report, width).chars().count() + 3)
+        let hint = header_chip_hint(app, show_input, width);
+        width.saturating_sub(context_chip_label(report, hint).chars().count() + 3)
     });
     append_header_workspace_spans(&mut spans, app, available_width);
     spans
@@ -217,7 +243,15 @@ fn header_session_spans(app: &AppState) -> Vec<Span<'static>> {
 
 fn header_session_label(app: &AppState) -> Option<String> {
     let session_id = app.session.id?;
-    let status = app.session.status.label();
+    // A run that answered but left todos open is stored as failed for the
+    // completion guard; the header calls that what it is, not a failure.
+    let status = if app.session.status == crate::storage::SessionStatus::Failed
+        && app.activity.last_incomplete_line.is_some()
+    {
+        "incomplete"
+    } else {
+        app.session.status.label()
+    };
     Some(match app.view {
         crate::tui::event::View::Plan => format!("#{session_id}"),
         crate::tui::event::View::Agent => format!("#{session_id} {status}"),
@@ -1447,6 +1481,23 @@ mod tests {
             "header chip should render, got {text:?}"
         );
         assert!(!text.contains("CONTEXT"), "sidebar card should be hidden");
+    }
+
+    #[test]
+    fn header_drops_chip_details_before_workspace_badges() {
+        let mut app = AppState::new("codex", "gpt-5.5".to_string(), "bonsai".to_string(), None);
+        app.workspace.cwd = "/home/dev/proj".to_string();
+        app.workspace.branch = Some("feature/header".to_string());
+        app.latest_context_report = Some(context_report(84_000, 120_000));
+        let text: String = header_line(&app, true, 80)
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(text.contains("feature/header"), "{text:?}");
+        assert!(text.contains("proj"), "{text:?}");
+        assert!(text.contains("ctx 70%"), "{text:?}");
+        assert!(text.chars().count() <= 80, "{text:?}");
     }
 
     #[test]

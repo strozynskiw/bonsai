@@ -1113,57 +1113,148 @@ fn wrap_line_chars(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     super::super::text::wrap_styled_cells(line, width)
 }
 
+/// Wrap a styled line to `width` columns, breaking at spaces. A word wider
+/// than the whole width is hard-broken; whitespace at a wrap point is dropped,
+/// while the line's own leading indentation is kept. Styles survive per span.
 pub(super) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     if width == 0 {
         return vec![line.clone()];
     }
-    use unicode_width::UnicodeWidthChar;
-    let mut out = Vec::new();
-    let mut current_spans: Vec<Span<'static>> = Vec::new();
-    let mut current_width = 0usize;
+    let mut wrapper = WordWrapper::new(width);
     for span in &line.spans {
-        let text = span.content.as_ref();
-        let mut remaining: &str = text;
-        while !remaining.is_empty() {
-            let available = width.saturating_sub(current_width);
-            if available == 0 {
-                out.push(Line::from(std::mem::take(&mut current_spans)));
-                current_width = 0;
-                continue;
-            }
-            let mut split_byte = remaining.len();
-            let mut split_width = 0usize;
-            for (byte_idx, ch) in remaining.char_indices() {
-                let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-                if split_width + ch_width > available {
-                    break;
-                }
-                split_width += ch_width;
-                split_byte = byte_idx + ch.len_utf8();
-                if split_width == available {
-                    break;
-                }
-            }
-            if split_byte == 0 {
-                break;
-            }
-            let (chunk, rest) = remaining.split_at(split_byte);
-            current_spans.push(Span::styled(chunk.to_string(), span.style));
-            current_width += split_width;
-            remaining = rest;
-            if !remaining.is_empty() {
-                out.push(Line::from(std::mem::take(&mut current_spans)));
-                current_width = 0;
-            }
+        for token in split_word_tokens(span.content.as_ref()) {
+            wrapper.push(token, span.style);
         }
     }
-    if !current_spans.is_empty() {
-        out.push(Line::from(current_spans));
-    }
-    if out.is_empty() {
-        out.push(Line::from(""));
+    let mut out = wrapper.finish();
+    for wrapped in &mut out {
+        wrapped.style = line.style;
     }
     out
+}
+
+/// Whitespace runs and non-whitespace runs, in order.
+fn split_word_tokens(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let first = rest.chars().next()?;
+        let is_space = first.is_whitespace();
+        let end = rest
+            .char_indices()
+            .find(|(_, ch)| ch.is_whitespace() != is_space)
+            .map_or(rest.len(), |(index, _)| index);
+        let (token, tail) = rest.split_at(end);
+        rest = tail;
+        Some(token)
+    })
+}
+
+/// Greedy word wrapper behind [`wrap_line`].
+struct WordWrapper {
+    width: usize,
+    out: Vec<Line<'static>>,
+    spans: Vec<Span<'static>>,
+    used: usize,
+    /// Whitespace seen since the last word, emitted only if the next word
+    /// lands on the same row.
+    pending_space: Vec<(String, Style)>,
+    pending_space_width: usize,
+    /// Still on the first row before any word: leading indentation is kept.
+    at_line_start: bool,
+}
+
+impl WordWrapper {
+    fn new(width: usize) -> Self {
+        Self {
+            width,
+            out: Vec::new(),
+            spans: Vec::new(),
+            used: 0,
+            pending_space: Vec::new(),
+            pending_space_width: 0,
+            at_line_start: true,
+        }
+    }
+
+    fn push(&mut self, token: &str, style: Style) {
+        use unicode_width::UnicodeWidthStr;
+        if token.chars().next().is_some_and(char::is_whitespace) {
+            self.pending_space_width += token.width();
+            self.pending_space.push((token.to_string(), style));
+            return;
+        }
+        let word_width = token.width();
+        if self.used > 0 && self.used + self.pending_space_width + word_width > self.width {
+            self.break_row();
+        } else {
+            self.flush_space();
+        }
+        if word_width <= self.width.saturating_sub(self.used) {
+            self.append(token, word_width, style);
+        } else {
+            self.hard_break(token, style);
+        }
+        self.at_line_start = false;
+    }
+
+    /// Emit the pending whitespace on the current row, clipped to the width.
+    fn flush_space(&mut self) {
+        use unicode_width::UnicodeWidthStr;
+        for (space, style) in std::mem::take(&mut self.pending_space) {
+            let room = self.width.saturating_sub(self.used);
+            let take: String = space.chars().take(room).collect();
+            if !take.is_empty() {
+                self.used += take.width();
+                self.spans.push(Span::styled(take, style));
+            }
+        }
+        self.pending_space_width = 0;
+    }
+
+    fn break_row(&mut self) {
+        self.out.push(Line::from(std::mem::take(&mut self.spans)));
+        self.used = 0;
+        self.pending_space.clear();
+        self.pending_space_width = 0;
+    }
+
+    fn append(&mut self, text: &str, text_width: usize, style: Style) {
+        self.used += text_width;
+        self.spans.push(Span::styled(text.to_string(), style));
+    }
+
+    fn hard_break(&mut self, word: &str, style: Style) {
+        use unicode_width::UnicodeWidthChar;
+        let mut chunk = String::new();
+        let mut chunk_width = 0usize;
+        for ch in word.chars() {
+            let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if self.used + chunk_width + ch_width > self.width && (self.used + chunk_width) > 0 {
+                let text = std::mem::take(&mut chunk);
+                if !text.is_empty() {
+                    self.append(&text, chunk_width, style);
+                }
+                chunk_width = 0;
+                self.break_row();
+            }
+            chunk.push(ch);
+            chunk_width += ch_width;
+        }
+        if !chunk.is_empty() {
+            self.append(&chunk, chunk_width, style);
+        }
+    }
+
+    fn finish(mut self) -> Vec<Line<'static>> {
+        if self.at_line_start {
+            // A whitespace-only line keeps its (clipped) whitespace.
+            self.flush_space();
+        }
+        if !self.spans.is_empty() || self.out.is_empty() {
+            self.out.push(Line::from(self.spans));
+        }
+        self.out
+    }
 }
 
 pub(crate) fn question_prompt_metrics(
@@ -1458,6 +1549,51 @@ pub(crate) fn modal_text_range(plain_text: &str, start: usize, end: usize) -> St
 mod tests {
     use super::*;
 
+    fn wrapped_text(line: Line<'static>, width: usize) -> Vec<String> {
+        wrap_line(&line, width)
+            .into_iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wrap_line_breaks_at_spaces_not_mid_word() {
+        let rows = wrapped_text(Line::from("open the native terminal pane"), 18);
+        assert_eq!(rows, vec!["open the native", "terminal pane"]);
+    }
+
+    #[test]
+    fn wrap_line_hard_breaks_only_words_wider_than_the_row() {
+        let rows = wrapped_text(Line::from("see abcdefghijklmnop end"), 8);
+        assert_eq!(rows, vec!["see", "abcdefgh", "ijklmnop", "end"]);
+    }
+
+    #[test]
+    fn wrap_line_keeps_leading_indent_and_span_styles() {
+        let bold = Style::default().add_modifier(ratatui::style::Modifier::BOLD);
+        let line = Line::from(vec![
+            Span::raw("  key "),
+            Span::styled("context lifecycle", bold),
+        ]);
+        let wrapped = wrap_line(&line, 14);
+        let rows: Vec<String> = wrapped
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(rows, vec!["  key context", "lifecycle"]);
+        assert!(wrapped[1].spans.iter().all(|span| span.style == bold));
+    }
+
     #[test]
     fn scrollbar_gutter_keeps_the_last_text_column_visible() {
         use ratatui::{Terminal, backend::TestBackend};
@@ -1513,6 +1649,12 @@ mod tests {
             })
             .collect();
         assert_eq!(rows, vec!["abc ", "defg", "h"]);
+    }
+
+    #[test]
+    fn wrap_line_keeps_empty_and_fitting_lines_whole() {
+        assert_eq!(wrapped_text(Line::from(""), 10), vec![""]);
+        assert_eq!(wrapped_text(Line::from("a b"), 10), vec!["a b"]);
     }
 
     #[test]

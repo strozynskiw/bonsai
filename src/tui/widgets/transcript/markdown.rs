@@ -78,7 +78,9 @@ impl MarkdownDocument {
                 if let Some(table) = &mut self.table {
                     table.push_text(&code);
                 } else {
-                    self.styled(code.to_string(), md_bold(theme::palette().command));
+                    // Regular weight: bold body text is cream and close in
+                    // hue, so a bold code span read as just more emphasis.
+                    self.styled(code.to_string(), md(theme::palette().command));
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
@@ -95,10 +97,17 @@ impl MarkdownDocument {
             Event::Html(html) | Event::InlineHtml(html) => {
                 self.spans.push(Span::styled(html.to_string(), self.style));
             }
-            Event::TaskListMarker(checked) => self.styled(
-                if checked { "[x] " } else { "[ ] " },
-                md(theme::palette().muted),
-            ),
+            Event::TaskListMarker(checked) => {
+                let checkbox = if checked { "[x] " } else { "[ ] " };
+                // A task item's checkbox replaces the bullet (same width)
+                // instead of following it: `[x] done`, not `•   [x] done`.
+                if self.marker.as_deref() == Some(BULLET_MARKER) {
+                    self.marker = Some(checkbox.to_string());
+                    push_block_prefix(&mut self.spans, self.quote_depth, &mut self.marker);
+                } else {
+                    self.styled(checkbox, md(theme::palette().muted));
+                }
+            }
             Event::InlineMath(math) | Event::DisplayMath(math) => {
                 self.styled(math.to_string(), md_bold(theme::palette().muted));
             }
@@ -139,7 +148,7 @@ impl MarkdownDocument {
                 self.flush_paragraph();
                 self.marker = Some(match self.lists.last().copied().flatten() {
                     Some(next) => format!("{next:>2}. "),
-                    None => "•   ".to_string(),
+                    None => BULLET_MARKER.to_string(),
                 });
             }
             Tag::CodeBlock(kind) => {
@@ -323,11 +332,14 @@ pub(super) enum Block {
     Table(MarkdownTable),
 }
 
+/// Unordered list item marker; task items swap it for their checkbox.
+const BULLET_MARKER: &str = "•   ";
+
 /// True when a paragraph's leading span (after an optional quote bar) is a
 /// bullet or ordered-list marker emitted by [`push_block_prefix`].
 fn starts_with_list_marker(spans: &[Span<'static>]) -> bool {
     let is_marker = |text: &str| {
-        text == "•   "
+        matches!(text, BULLET_MARKER | "[x] " | "[ ] ")
             || (text.ends_with(". ")
                 && text[..text.len() - 2]
                     .trim_start()

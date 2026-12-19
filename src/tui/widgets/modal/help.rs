@@ -46,6 +46,8 @@ pub(super) fn command_help_rows(
 /// Two command columns need room for a legible description beside each label;
 /// below this width the board reads better as one wider column.
 const TWO_COLUMN_MIN_WIDTH: u16 = 110;
+/// Blank columns between the two halves of the command board.
+const COLUMN_GUTTER: u16 = 3;
 
 /// The board's title row, scrollable body and footer inside the modal frame.
 fn command_help_regions(area: Rect) -> (Rect, Rect, Rect) {
@@ -69,10 +71,16 @@ fn command_help_columns(rows: &[HelpRow], body: Rect) -> Vec<(Rect, Vec<Line<'st
     }
     let columns = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        // The gutter keeps the left column's last word from running straight
+        // into the right column's command name.
+        .constraints([
+            Constraint::Fill(1),
+            Constraint::Length(COLUMN_GUTTER),
+            Constraint::Fill(1),
+        ])
         .split(body);
     let split = rows.len().div_ceil(2);
-    [(columns[0], &rows[..split]), (columns[1], &rows[split..])]
+    [(columns[0], &rows[..split]), (columns[2], &rows[split..])]
         .into_iter()
         .map(|(area, commands)| (area, command_help_lines(commands, area.width as usize)))
         .collect()
@@ -104,10 +112,14 @@ pub(super) fn render_command_help(f: &mut Frame, area: Rect, app: &AppState) {
 
     let scroll = app.modal_ui.modal_scroll;
     for (column, lines) in command_help_columns(&rows, body) {
+        // The taller column sets the shared scroll range; a shorter one stops
+        // at its own last row instead of scrolling it out of view.
+        let own_max = u16::try_from(lines.len().saturating_sub(usize::from(column.height)))
+            .unwrap_or(u16::MAX);
         f.render_widget(
             Paragraph::new(lines)
                 .style(theme::panel())
-                .scroll((scroll, 0)),
+                .scroll((scroll.min(own_max), 0)),
             column,
         );
     }
@@ -208,7 +220,8 @@ const KEY_GROUPS: &[(&str, &[(&str, &str)])] = &[
         "Navigation",
         &[
             ("↑ / ↓", "move or scroll where available"),
-            ("PgUp / PgDn", "page detailed views"),
+            ("PgUp / PgDn", "page the chat, a long draft, or a view"),
+            ("Type anywhere", "text goes to the composer"),
             ("Click outside", "dismiss with that modal's Esc action"),
             ("Click / Drag", "select; double-click copies a word"),
         ],

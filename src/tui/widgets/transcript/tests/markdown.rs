@@ -378,3 +378,29 @@ fn parses_tool_result_truncation_marker() {
     assert!(preview.contains("[truncated] 123 chars total"));
     assert!(preview.contains("hello"));
 }
+
+#[test]
+fn task_list_checkbox_replaces_the_bullet() {
+    let lines = rendered_text(render_markdown(
+        "- [x] tests pass\n- [ ] docs updated\n- plain item",
+        40,
+    ));
+    assert_eq!(
+        lines,
+        ["[x] tests pass", "[ ] docs updated", "•   plain item"]
+    );
+}
+
+#[test]
+fn inline_code_is_distinct_from_bold_text() {
+    let lines = render_markdown("**two** and `Err`", 40);
+    let style_of = |needle: &str| {
+        lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .find(|span| span.content.contains(needle))
+            .map(|span| span.style)
+            .expect("span present")
+    };
+    assert_ne!(style_of("two"), style_of("Err"));
+}

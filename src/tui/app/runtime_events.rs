@@ -236,6 +236,15 @@ impl AppState {
             // sentence `status_line` owns; `Completed` and `Waiting`
             // stay silent. Guard details remain in storage/headless.
             Ok(outcome) => {
+                let incomplete = matches!(outcome, AgentRunOutcome::Incomplete(_))
+                    .then(|| outcome.status_line())
+                    .flatten();
+                let repeated =
+                    incomplete.is_some() && incomplete == self.activity.last_incomplete_line;
+                self.activity.last_incomplete_line = incomplete;
+                if repeated {
+                    return;
+                }
                 if let Some(text) = outcome.status_line() {
                     self.push_transcript_item(TranscriptItem::CommandOutput {
                         kind: CommandOutputKind::Status,

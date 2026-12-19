@@ -152,9 +152,9 @@ fn hang_wrap(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
     };
     let indent: usize = prefix.iter().map(Span::width).sum();
     if prefix.is_empty() || indent + MIN_DETAIL_WIDTH > width {
-        return wrap_step_line(&line, width);
+        return super::common::wrap_line(&line, width);
     }
-    let chunks = wrap_step_line(&Line::from(detail.clone()), width - indent);
+    let chunks = super::common::wrap_line(&Line::from(detail.clone()), width - indent);
     chunks
         .into_iter()
         .enumerate()
@@ -168,150 +168,6 @@ fn hang_wrap(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
             Line::from(spans).style(line.style)
         })
         .collect()
-}
-
-/// Wrap a styled line to `width` columns, breaking at spaces. A word wider
-/// than the whole width is hard-broken; whitespace at a wrap point is dropped,
-/// while the line's own leading indentation is kept. Styles survive per span.
-fn wrap_step_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
-    if width == 0 {
-        return vec![line.clone()];
-    }
-    let mut wrapper = WordWrapper::new(width);
-    for span in &line.spans {
-        for token in split_word_tokens(span.content.as_ref()) {
-            wrapper.push(token, span.style);
-        }
-    }
-    let mut out = wrapper.finish();
-    for wrapped in &mut out {
-        wrapped.style = line.style;
-    }
-    out
-}
-
-/// Whitespace runs and non-whitespace runs, in order.
-fn split_word_tokens(text: &str) -> impl Iterator<Item = &str> {
-    let mut rest = text;
-    std::iter::from_fn(move || {
-        let first = rest.chars().next()?;
-        let is_space = first.is_whitespace();
-        let end = rest
-            .char_indices()
-            .find(|(_, ch)| ch.is_whitespace() != is_space)
-            .map_or(rest.len(), |(index, _)| index);
-        let (token, tail) = rest.split_at(end);
-        rest = tail;
-        Some(token)
-    })
-}
-
-/// Greedy word wrapper behind [`wrap_step_line`].
-struct WordWrapper {
-    width: usize,
-    out: Vec<Line<'static>>,
-    spans: Vec<Span<'static>>,
-    used: usize,
-    /// Whitespace seen since the last word, emitted only if the next word
-    /// lands on the same row.
-    pending_space: Vec<(String, Style)>,
-    pending_space_width: usize,
-    /// Still on the first row before any word: leading indentation is kept.
-    at_line_start: bool,
-}
-
-impl WordWrapper {
-    fn new(width: usize) -> Self {
-        Self {
-            width,
-            out: Vec::new(),
-            spans: Vec::new(),
-            used: 0,
-            pending_space: Vec::new(),
-            pending_space_width: 0,
-            at_line_start: true,
-        }
-    }
-
-    fn push(&mut self, token: &str, style: Style) {
-        use unicode_width::UnicodeWidthStr;
-        if token.chars().next().is_some_and(char::is_whitespace) {
-            self.pending_space_width += token.width();
-            self.pending_space.push((token.to_string(), style));
-            return;
-        }
-        let word_width = token.width();
-        if self.used > 0 && self.used + self.pending_space_width + word_width > self.width {
-            self.break_row();
-        } else {
-            self.flush_space();
-        }
-        if word_width <= self.width.saturating_sub(self.used) {
-            self.append(token, word_width, style);
-        } else {
-            self.hard_break(token, style);
-        }
-        self.at_line_start = false;
-    }
-
-    /// Emit the pending whitespace on the current row, clipped to the width.
-    fn flush_space(&mut self) {
-        use unicode_width::UnicodeWidthStr;
-        for (space, style) in std::mem::take(&mut self.pending_space) {
-            let room = self.width.saturating_sub(self.used);
-            let take: String = space.chars().take(room).collect();
-            if !take.is_empty() {
-                self.used += take.width();
-                self.spans.push(Span::styled(take, style));
-            }
-        }
-        self.pending_space_width = 0;
-    }
-
-    fn break_row(&mut self) {
-        self.out.push(Line::from(std::mem::take(&mut self.spans)));
-        self.used = 0;
-        self.pending_space.clear();
-        self.pending_space_width = 0;
-    }
-
-    fn append(&mut self, text: &str, text_width: usize, style: Style) {
-        self.used += text_width;
-        self.spans.push(Span::styled(text.to_string(), style));
-    }
-
-    fn hard_break(&mut self, word: &str, style: Style) {
-        use unicode_width::UnicodeWidthChar;
-        let mut chunk = String::new();
-        let mut chunk_width = 0usize;
-        for ch in word.chars() {
-            let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-            if self.used + chunk_width + ch_width > self.width && (self.used + chunk_width) > 0 {
-                let text = std::mem::take(&mut chunk);
-                if !text.is_empty() {
-                    self.append(&text, chunk_width, style);
-                }
-                chunk_width = 0;
-                self.break_row();
-            }
-            chunk.push(ch);
-            chunk_width += ch_width;
-        }
-        if !chunk.is_empty() {
-            self.append(&chunk, chunk_width, style);
-        }
-    }
-
-    fn finish(mut self) -> Vec<Line<'static>> {
-        if self.at_line_start {
-            // A whitespace-only line keeps its (clipped) whitespace.
-            self.flush_space();
-        }
-        if !self.spans.is_empty() || self.out.is_empty() {
-            self.out.push(Line::from(self.spans));
-        }
-        self.out
-    }
 }
 
 /// Packs `footer_hint_line` key/label pairs into rows, breaking only between
@@ -446,13 +302,10 @@ fn model_lines(app: &AppState) -> Vec<Line<'static>> {
         "Choose a model",
         "Each provider starts on a sensible default; switching is one command away.",
     );
-    lines.push(Line::from(vec![
-        Span::styled("Current  ", theme::muted()),
-        Span::styled(
-            format!("{} / {}", app.provider, app.model),
-            theme::body(theme::palette().text),
-        ),
-    ]));
+    lines.push(key_value_line(
+        "Current",
+        &format!("{} / {}", app.provider, app.model),
+    ));
     lines.push(Line::from(""));
     lines.push(hint_line(
         "/model",
@@ -606,12 +459,13 @@ fn choice_line(selected: bool, label: &str, detail: &str) -> Line<'static> {
 }
 
 /// A command teaser: the slash command in the tool accent (matching /help),
-/// the payoff dimmed.
+/// the payoff dimmed. The command column is as wide as [`choice_line`]'s label
+/// column, so details line up whether a step mixes hints and choices or not.
 fn hint_line(command: &'static str, detail: &'static str) -> Line<'static> {
     Line::from(vec![
         Span::styled("  ", theme::dim()),
         Span::styled(
-            format!("{command:<12}"),
+            format!("{command:<24}"),
             theme::label(theme::palette().tool),
         ),
         Span::styled(detail, theme::dim()),
@@ -620,7 +474,7 @@ fn hint_line(command: &'static str, detail: &'static str) -> Line<'static> {
 
 fn key_value_line(key: &str, value: &str) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!("{key:<13}"), theme::muted()),
+        Span::styled(format!("  {key:<24}"), theme::muted()),
         Span::styled(value.to_string(), theme::body(theme::palette().text)),
     ])
 }
@@ -786,57 +640,6 @@ mod tests {
         ] {
             println!("{}", rendered_at_size(step, step.default_choice(), 120, 32));
         }
-    }
-
-    fn wrapped_text(line: Line<'static>, width: usize) -> Vec<String> {
-        wrap_step_line(&line, width)
-            .into_iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect()
-            })
-            .collect()
-    }
-
-    #[test]
-    fn wrap_line_breaks_at_spaces_not_mid_word() {
-        let rows = wrapped_text(Line::from("open the native terminal pane"), 18);
-        assert_eq!(rows, vec!["open the native", "terminal pane"]);
-    }
-
-    #[test]
-    fn wrap_line_hard_breaks_only_words_wider_than_the_row() {
-        let rows = wrapped_text(Line::from("see abcdefghijklmnop end"), 8);
-        assert_eq!(rows, vec!["see", "abcdefgh", "ijklmnop", "end"]);
-    }
-
-    #[test]
-    fn wrap_line_keeps_leading_indent_and_span_styles() {
-        let bold = Style::default().add_modifier(ratatui::style::Modifier::BOLD);
-        let line = Line::from(vec![
-            Span::raw("  key "),
-            Span::styled("context lifecycle", bold),
-        ]);
-        let wrapped = wrap_step_line(&line, 14);
-        let rows: Vec<String> = wrapped
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect()
-            })
-            .collect();
-        assert_eq!(rows, vec!["  key context", "lifecycle"]);
-        assert!(wrapped[1].spans.iter().all(|span| span.style == bold));
-    }
-
-    #[test]
-    fn wrap_line_keeps_empty_and_fitting_lines_whole() {
-        assert_eq!(wrapped_text(Line::from(""), 10), vec![""]);
-        assert_eq!(wrapped_text(Line::from("a b"), 10), vec!["a b"]);
     }
 
     #[test]
