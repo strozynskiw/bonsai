@@ -25,7 +25,7 @@ Everything below is new.
 | P1 #5 tool rows hide outcomes | **Not changed.** Existing tests deliberately keep failure details off the row, so this is a design decision to make, not a bug. |
 | P1 #6 group mislabels | **Fixed.** Chained commands list every program. Failed, denied or interrupted reads and edits no longer count as `read`/`edited`. `todowrite` is classed as bookkeeping (the check looked for `todo_write`). |
 | P1 #7 `failed` pill, repeated unfinished-work note | **Fixed.** The header says `incomplete`, and an identical note is not re-appended. |
-| P1 #8 live working row | Not done (feature). The running footer now also shows `Ctrl+C stop`. |
+| P1 #8 live working row | **Partly done.** The running footer shows `Ctrl+C stop` and the current phase (`Calling model`, `Running bash`), which was hidden whenever the composer was visible. A row inside the transcript is still open. |
 | P2 markdown | **Fixed.** Checkboxes replace the bullet. Inline code is no longer bold. |
 | P2 header priority | **Fixed.** Cost, cache and token details drop before the project and branch. |
 | P2 `/perf` `n/a%` | **Fixed.** |
@@ -35,8 +35,22 @@ Everything below is new.
 | tui-review §3 `edited` on denial | **Fixed** (see #6). |
 | tui-review §4 scrollbar covers last cell | **Fixed.** Overflowing modal bodies reserve a one-cell gutter, shared by drawing, scroll limits and click mapping. |
 | tui-review §6 hidden files in `@` | **Fixed.** The path index prunes hidden entries, matching the mention resolver. |
-| tui-review §5 scroll anchoring on reflow | Not done: needs a source-position anchor in the layout cache. |
+| tui-review §5 scroll anchoring on reflow | **Fixed** in `3d793252` (transcript anchors to the text being read). |
 | P2 redesign items (#11–13) | Not done: redesign, not bugs. |
+
+### Second pass (2026-12-19)
+
+| Finding | Status |
+| --- | --- |
+| Answered question rows don't record the answer | **Fixed.** The row ends with `→ Careful`, `→ Fast (timed out)` or `→ pending`. |
+| A question-only group is labelled `Inspect` (or `Recover` when cancelled) | **Fixed.** It is labelled `Ask`. |
+| Edit detail repeats the diff as "Result after edit (changed regions)" | **Fixed.** The detail stops the result at that excerpt when a diff is shown. The model still receives the excerpt. |
+| Jump-to-latest pill covers a chat row | **Fixed.** It sits in the transcript's bottom border. |
+| Status line clips words mid-word (`sandb`) or leaves stubs (`b…`) | **Fixed.** Cut items end in `…`; items with under 3 cells left, and the separators before them, are dropped. |
+| Composer placeholder clipped mid-word on narrow terminals | **Fixed.** It ends at a word with `…`. |
+| Answer text does not stream; it appears all at once when the response ends | **Open: agent design.** `DeferredAssistantSink` (`src/agent/run_loop/coordinator.rs`) holds answer text until the agent decides whether to keep it (truncation, retries, pending questions, finalization). Thinking streams live. Streaming live would need retraction on every surface (the TUI already supports it; headless stdout cannot), so it is an agent-level change. |
+| Context chip fill splits `ctx` at low usage | Left as is: deliberate gauge design. |
+| Tool-detail header shows the raw `call_…` id | Left as is: useful for log correlation. |
 
 ## Verdict
 
