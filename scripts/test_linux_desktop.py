@@ -84,10 +84,22 @@ def command(visible, name):
 
 def review_chat(visible, project):
     import pyatspi
+    from gi.repository import GLib
 
-    def click(label, role=None):
-        if not visible(label, role=role).queryAction().doAction(0):
-            raise RuntimeError(f"Could not activate {label}")
+    def click(label, role=None, enabled=False):
+        # A re-render can replace the node between lookup and activation, so
+        # look it up again until one activation succeeds.
+        def activate():
+            node = visible(label, role=role, enabled=enabled)
+            try:
+                return node.queryAction().doAction(0)
+            except GLib.Error:
+                return False
+
+        try:
+            wait_for(f"{label} to activate", activate)
+        except TimeoutError:
+            raise RuntimeError(f"Could not activate {label}") from None
 
     source = project / "calc.py"
     original = "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n"
@@ -116,7 +128,9 @@ def review_chat(visible, project):
     xdo("type", "why does this work?")
     # The autonomy menu also has an Ask option.
     click("Ask", pyatspi.ROLE_RADIO_BUTTON)
-    click("Ask read-only")
+    # Both send actions stay disabled until the previous run finishes, which
+    # can be after its last reply renders.
+    click("Ask read-only", enabled=True)
     visible("Read-only review complete. The addition returns the sum of both inputs.")
     if source.read_text() != edited:
         raise RuntimeError("The read-only question changed calc.py")
@@ -126,7 +140,7 @@ def review_chat(visible, project):
     click("Comment on calc.py, line 3")
     visible("Comment", focused=True)
     xdo("type", "simplify return")
-    click("Send now")
+    click("Send now", enabled=True)
     visible("Change calc.py?")
     click("Allow once")
     visible("Updated calc.py to return the sum directly. Please review the second edit.")
