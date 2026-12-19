@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bonsai · Terminal review</title>
+<style>*{box-sizing:border-box}
+:root{--ink:#172e24;--dim:#58675d;--rule:#d6d9cd;--moss:#245e40;--paper:#f8f8f2;--mono:ui-monospace,Menlo,Consolas,monospace}
+body{margin:0;font:16px/1.48 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--paper);color:var(--ink)}
+a{color:inherit;text-underline-offset:.2em} button,a{touch-action:manipulation}
+button{color:inherit;font:inherit;cursor:pointer;background:transparent;border:0;text-align:left;padding:0}
+:is(button,a):focus-visible{outline:3px solid #bd6a35;outline-offset:3px}
+a:hover,button:hover{color:var(--moss);text-decoration:underline}
+.shell{max-width:1600px;margin:auto;padding:0 clamp(16px,4.4vw,82px)}
+header,.tools,.end,.label,.figurebar{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{height:80px;border-bottom:1px solid var(--rule);font-size:14px}
+header strong{font:700 21px var(--mono);letter-spacing:-.7px}header strong b{color:#56804b}
+header .slash{color:#839287;margin:0 10px}header a{margin-left:20px}
+.layout{display:grid;grid-template-columns:215px minmax(0,1fr);gap:clamp(26px,4vw,80px);padding:36px 0}
+nav{align-self:start;position:sticky;top:24px}
+.group,.phase,.label,.figurebar,.key,.num{font:12px/1.4 var(--mono);color:var(--dim)}
+.group,.phase,.label,.figurebar{letter-spacing:.07em;text-transform:uppercase}
+.group{margin:23px 0 7px}.group:first-child{margin-top:0}
+nav a{display:flex;align-items:center;gap:12px;text-decoration:none;padding:9px 10px;font-size:15px;margin-left:-10px}
+nav a[aria-current]{background:#e5edde;color:#214f35;font-weight:600}
+nav a[aria-current] .num{color:var(--moss);font-weight:bold;font-size:0}
+nav a[aria-current] .num:before{content:"> ";white-space:pre;font-size:13px}
+.key{border-top:1px solid var(--rule);margin-top:24px;padding-top:16px;line-height:1.75}
+.phase{color:var(--moss);font-weight:600}
+h1{font:500 clamp(31px,3.55vw,55px)/1.07 Georgia,serif;letter-spacing:-.035em;margin:10px 0 12px;text-wrap:balance}
+p{margin:0}.lede{max-width:78ch;color:#425147;line-height:1.52;font-size:clamp(15px,1.18vw,18px)}
+.tools{margin:25px 0 10px;align-items:center;flex-wrap:wrap;border-top:1px solid var(--rule);padding-top:12px}
+#frames{display:flex;gap:4px;flex-wrap:wrap}
+.tools button{font-size:14px;padding:7px 11px;min-height:36px;border-radius:4px}
+.tools button[aria-pressed=true]{background:#224d36;color:#fff;text-decoration:none}
+.tools #compare{border:1px solid #99ae9b;white-space:nowrap}
+figure{min-width:0;margin:0}
+.figurebar{background:#242823;color:#d4decf;font-size:11px;padding:9px 14px;letter-spacing:.045em}
+.figurebar a:hover{color:white}
+.stage{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-items:start}
+.stage.compare{grid-template-columns:repeat(2,minmax(0,1fr))}
+.screen{background:#121212;display:flex;justify-content:center;align-items:center;width:100%;padding:clamp(6px,1vw,16px);min-height:160px;container-type:inline-size}
+img{display:block;width:100%;height:auto;max-height:clamp(350px,53vh,740px);object-fit:contain}
+.screen a{width:100%;display:flex;justify-content:center;cursor:zoom-in}
+.compare img{max-height:clamp(300px,47vh,600px)}
+figcaption{font-size:14px;color:#47574c;margin-top:9px;max-width:95ch}
+.proposed{background:#30553b;color:#f2f7e9}
+pre{margin:0;padding:14px 0;color:#e4e6df;font:clamp(8px,3.4cqw,18px)/1.35 var(--mono);white-space:pre;font-variant-ligatures:none}
+pre b{font-weight:500;color:#9ac475}pre strong{color:#f9f9ee}pre em{font-style:normal;color:#efbf78}pre i{font-style:normal;color:#a6c7ea}pre span{color:#b6b9b0}
+.change{margin:22px 0 25px;display:grid;grid-template-columns:125px minmax(0,75ch);align-items:baseline;gap:12px}
+.label{color:var(--moss);font-weight:600}
+.end{border-top:1px solid var(--rule);padding:16px 0;font-size:14px}
+.end a{text-decoration:none}.end a:hover{text-decoration:underline}
+footer{padding:17px 0 30px;border-top:1px solid var(--rule);font-size:13px;color:var(--dim)}
+@media(max-width:1020px){.layout{grid-template-columns:174px minmax(0,1fr);gap:16px}.shell{padding:0 22px}nav a{font-size:14px;gap:8px}.stage.compare{grid-template-columns:1fr}}
+@media(max-width:760px){.layout{display:block;padding:0}.shell{padding:0 15px}header{height:61px;font-size:13px}header strong{font-size:17px}header a{margin:0}header a+ a,header .slash,header .subtitle,.group,.key{display:none}nav{display:flex;gap:6px;overflow-x:auto;position:static;padding:11px 1px;border-bottom:1px solid var(--rule);margin-bottom:20px}nav a{white-space:nowrap;flex-shrink:0;margin:0}.tools{margin:16px 0 10px;padding-top:8px;gap:6px}.tools button{padding:7px 9px;font-size:13px}.change{display:block}.label{margin-bottom:6px}.figurebar{font-size:10px;padding:9px}.end{font-size:13px}.screen{min-height:100px}img{max-height:none}}
+@media(prefers-color-scheme:dark){:root{--paper:#181d19;--ink:#e7eddf;--dim:#a1b1a3;--rule:#424a42;--moss:#b3d493}.lede,figcaption{color:#c2cdc1}header strong b{color:var(--moss)}nav a[aria-current]{background:#2b4333;color:var(--ink)}.tools button[aria-pressed=true]{background:#a7cd99;color:#132315}}</style>
+<div class="shell">
+<header>
+  <div><strong><b>✦</b> bonsai</strong><span class="slash">/</span><span class="subtitle">Terminal review</span></div>
+  <div><a href="README.md">Implementation plan ↗</a><a href="timings.csv">Timings ↗</a></div>
+</header>
+<div class="layout">
+  <nav aria-label="Findings">
+    <div class="group">First fixes</div>
+    <a href="#approval"><span class="num">01</span>Edit approval</a>
+    <a href="#invisible"><span class="num">02</span>Hidden draft</a>
+    <a href="#policy-small"><span class="num">03</span>Setup choices</a>
+    <div class="group">Next fixes</div>
+    <a href="#wrapped"><span class="num">04</span>Tool output</a>
+    <a href="#scroll-a"><span class="num">05</span>Reading position</a>
+    <a href="#mention-s"><span class="num">06</span>File mentions</a>
+    <div class="group">Light redesign</div>
+    <a href="#models"><span class="num">07</span>Compact controls</a>
+    <a href="#plan-small"><span class="num">08</span>Planning</a>
+    <div class="group">Preserve</div>
+    <a href="#skip"><span class="num">09</span>What to keep</a>
+    <div class="key">← → &nbsp; Screenshots<br>J K &nbsp; Findings</div>
+  </nav>
+  <main>
+    <noscript><p>Open the <a href="README.md">written review</a> for direct screenshot links.</p></noscript>
+    <div id="phase" class="phase"></div><h1 id="title"></h1><p class="lede" id="summary"></p>
+    <div class="tools"><div id="frames" role="group" aria-label="Original screenshots"></div><button type="button" id="compare" aria-pressed="false"></button></div>
+    <div id="stage" class="stage" aria-live="polite"></div>
+    <div class="change"><div class="label">Proposed fix</div><p id="fix"></p></div>
+    <div class="end"><a id="prev"></a><a id="next"></a></div>
+  </main>
+</div>
+<footer>Original Bonsai v0.8.0 · 29 terminal screenshots · 4 design sketches · macOS arm64 · xterm.js · disposable Git project · scripted local provider</footer>
+</div>
+<script>
+const chapters=[
+  {
+    "label": "Edit approval",
+    "phase": "First fixes",
+    "title": "Did the edit happen?",
+    "text": "Bonsai says “edited” before approval and after a denial. The dialog offers Enter to approve while the footer says “Enter send”. I checked the file on disk after each decision.",
+    "fix": "Show the target as pending until the tool returns. Let the dialog own the Enter hint and reserve “edited” for a confirmed change.",
+    "frames": [
+      [
+        "approval",
+        "Waiting",
+        "80×24",
+        "Read the modal, then the edit group and the lower-right corner. Three different messages describe one pending decision."
+      ],
+      [
+        "denial",
+        "Denied",
+        "80×24",
+        "After D, the group reports both a failed tool and an edited file. The file still contained value.parse().ok()."
+      ],
+      [
+        "diff-focus",
+        "Approved",
+        "80×24",
+        "On a second request I approved once. The result shows +1 −1. With the group selected, the footer only offers copy and clear."
+      ],
+      [
+        "diff-open",
+        "Diff",
+        "80×24",
+        "Enter expands the group. With the child selected, d reveals the actual edit. The numbered before and after lines are worth keeping."
+      ]
+    ],
+    "sketch": "<b>╭─ Edit request ────────────────────────────╮</b>\n<b>│</b> Allow an edit to <strong>src/parser.rs</strong>?          <b>│</b>\n<b>│</b>                                          <b>│</b>\n<b>│</b> <strong>Enter</strong> once   <strong>S</strong> session   <strong>P</strong> project       <b>│</b>\n<b>│</b> <strong>Esc</strong> deny     <strong>N</strong> never                     <b>│</b>\n<b>╰──────────────────────────────────────────╯</b>\n\n<em>? Awaiting approval</em>  src/parser.rs\n\n<span>● Coding · mock-model · ask · no-net</span>"
+  },
+  {
+    "label": "Hidden draft",
+    "phase": "First fixes",
+    "title": "A prompt can leave unseen.",
+    "text": "At nine rows the input field disappears, but typing and submission still work. I sent a real request to the local mock provider from the hidden composer.",
+    "fix": "Keep one borderless input line and a visible cursor. If no line fits, hold the draft and prevent submission until the terminal is taller.",
+    "frames": [
+      [
+        "invisible",
+        "Typed",
+        "80×9",
+        "I typed “Explain @src/parser.rs”. The terminal only shows the header and transcript."
+      ],
+      [
+        "visible",
+        "One row taller",
+        "80×10",
+        "Increasing the height by one row reveals the intact prompt and file completion."
+      ],
+      [
+        "submitted",
+        "Sent",
+        "80×9",
+        "I shrank back to nine rows and pressed Enter. The prompt becomes the chat title and the session completes."
+      ]
+    ],
+    "sketch": "<b>✦ bonsai</b>   #1   grove                   <span>ctx 5%</span>\n<span>╭─ Chat ─────────────────────────────────────╮</span>\n<span>│</span> Model switched to mock-model.              <span>│</span>\n<span>│</span>                                            <span>│</span>\n<span>│</span>                                            <span>│</span>\n<span>╰────────────────────────────────────────────╯</span>\n<b>&gt;</b> Explain <i>@src/parser.rs</i>▏\n<span>● Coding · ask · no-net</span>             <b>Enter</b> send"
+  },
+  {
+    "label": "Setup choices",
+    "phase": "First fixes",
+    "title": "The selection moved offscreen.",
+    "text": "At 50×12 the selected autonomy level and the controls disappear below the frame. The PNGs before and after one Down press were identical. Widening the terminal revealed the change.",
+    "fix": "Pin the controls and keep the selected option and its consequences visible. Let the tree and introductory text yield space first.",
+    "frames": [
+      [
+        "policy-small",
+        "Small",
+        "50×12",
+        "Step 6 shows only the first two options. The selected row is below the bottom border, even after pressing Down."
+      ],
+      [
+        "policy-default",
+        "Before shrinking",
+        "120×34",
+        "The default selection was balanced. At this size the choice, its consequences and the controls fit."
+      ],
+      [
+        "policy-reveal",
+        "After Down",
+        "100×28",
+        "The marker moved to auto-accept. I moved it back to ask before continuing."
+      ],
+      [
+        "welcome-guide",
+        "Setup finished",
+        "100×28",
+        "The message says setup is ready, but the model still needs authorization. Put the next command in the message."
+      ]
+    ],
+    "sketch": "<b>╭─ Choose autonomy ─────────────────── 6/7 ─╮</b>\n<b>│</b>                                          <b>│</b>\n<b>│</b>   ask                                    <b>│</b>\n<b>│</b>   conservative                           <b>│</b>\n<b>│</b>   balanced                               <b>│</b>\n<b>│</b> <b>&gt;</b> <strong>auto-accept</strong>                            <b>│</b>\n<b>│</b>   yolo                                   <b>│</b>\n<b>│</b>                                          <b>│</b>\n<b>│</b> <em>Also allows rm, push, installs, network.</em> <b>│</b>\n<b>│</b> <strong>↑↓</strong> choose    <strong>Enter</strong> continue   <strong>Esc</strong> later  <b>│</b>\n<b>╰──────────────────────────────────────────╯</b>"
+  },
+  {
+    "label": "Tool output",
+    "phase": "Next fixes",
+    "title": "The missing digit is under the scrollbar.",
+    "text": "A file of repeating digits made this visible. Each wrapped read result jumps from 6 to 8. When the same modal is tall enough to lose its scrollbar, the 7 returns.",
+    "fix": "Reserve one cell for the scrollbar. Use the same remaining text width for wrapping, scroll limits, selection and copy.",
+    "frames": [
+      [
+        "wrapped",
+        "Scrollbar",
+        "80×24",
+        "Follow row 01 from the right edge to the next line. The final visible digit is 6. The next line begins with 8."
+      ],
+      [
+        "uncovered",
+        "No scrollbar",
+        "80×46",
+        "Same file and same width. At this height the first fragment ends in 7. Open the full PNG to inspect individual cells."
+      ]
+    ]
+  },
+  {
+    "label": "Reading position",
+    "phase": "Next fixes",
+    "title": "One column moved me back 41 cases.",
+    "text": "I scrolled up in a single 150-paragraph answer, then widened the terminal by one column. The empty TODO pane appeared. The first visible case changed from 124 to 083.",
+    "fix": "Track the passage within the message through reflow. Keep the jump action out of the text and show the sidebar when it has work to display.",
+    "frames": [
+      [
+        "scroll-a",
+        "Before",
+        "103×26",
+        "Case 124 is the first visible case. The jump action also covers the middle of case 132."
+      ],
+      [
+        "scroll-b",
+        "After",
+        "104×26",
+        "No scrolling between these two captures. A 34-column pane opens and case 083 is now at the top."
+      ],
+      [
+        "width103",
+        "At bottom",
+        "103×26",
+        "With bottom-follow enabled, the full width shows nine cases, 142–150."
+      ],
+      [
+        "width104",
+        "At bottom + 1",
+        "104×26",
+        "The same answer shows six cases, 145–150. The empty TODO pane takes a third of the width."
+      ]
+    ]
+  },
+  {
+    "label": "File mentions",
+    "phase": "Next fixes",
+    "title": "The first suggestion cannot be attached.",
+    "text": "Typing @s in a fresh repository ranks a hidden Git hook ahead of src/. The mention resolver rejects hidden components. A test cache filled the entire popup with unusable entries.",
+    "fix": "Skip hidden directories before ranking. Keep the submission checks. The measured popup timing gives little reason to replace the matcher.",
+    "frames": [
+      [
+        "mention-s",
+        "Git fixture",
+        "80×24",
+        "Tab accepted .git/hooks/sendemail-validate.sample. The first relevant source result is third."
+      ],
+      [
+        "perfhidden",
+        "20,000 hidden files",
+        "120×34",
+        "All five visible rows belong to a hidden test cache. Median time to popup output was 1.93 ms, compared with 1.25 ms before adding the cache."
+      ]
+    ]
+  },
+  {
+    "label": "Compact controls",
+    "phase": "Light redesign",
+    "title": "Make room for the action.",
+    "text": "At 80 columns, the model picker explains navigation twice. At 64 columns, the cancel hint disappears. Settings also cuts a key label in half.",
+    "fix": "Keep one legend with complete actions. On narrow screens show the active list, the selected provider and the next step. Retain the leading > marker.",
+    "frames": [
+      [
+        "models",
+        "Models",
+        "80×24",
+        "Provider names wrap inside a narrow column. Pane navigation competes with the footer and model information."
+      ],
+      [
+        "models-compact",
+        "Narrow models",
+        "64×16",
+        "OpenAI Compatible breaks mid-word. The bottom hint ends at Enter select."
+      ],
+      [
+        "settings-small",
+        "Settings",
+        "54×16",
+        "The selected network value is visible, but the legend ends in “chan”. Esc close is missing."
+      ],
+      [
+        "sessions",
+        "Sessions",
+        "80×24",
+        "Long titles wrap mid-word. Give the selected title the space used by lower-priority columns."
+      ]
+    ],
+    "sketch": "<b>╭─ Models ─────────────────────────────────╮</b>\n<b>│</b> OpenAI Compatible  /  <strong>Model</strong>   /   Effort <b>│</b>\n<b>│</b>                                          <b>│</b>\n<b>│</b> Find  ▏                                  <b>│</b>\n<b>│</b>                                          <b>│</b>\n<b>│</b> <b>&gt;</b> <strong>mock-model</strong>                 ~120k ctx   <b>│</b>\n<b>│</b>                                          <b>│</b>\n<b>│</b> <em>Unverified live model</em>  ·  unpriced       <b>│</b>\n<b>│</b> <strong>Tab</strong> pane   <strong>Enter</strong> select   <strong>Esc</strong> cancel     <b>│</b>\n<b>╰──────────────────────────────────────────╯</b>"
+  },
+  {
+    "label": "Planning",
+    "phase": "Light redesign",
+    "title": "Keep the split when it earns its space.",
+    "text": "The wide plan makes file ownership, dependencies and task status easy to scan. In a 64-column terminal, the chat on the left has only 21 columns including its frame.",
+    "fix": "Keep the wide split. At small sizes, give the focused pane the full width and keep its sibling one focus change away. Preserve both scroll positions and the draft.",
+    "frames": [
+      [
+        "plan-small",
+        "Split terminal",
+        "64×18",
+        "The task list wraps across several lines while the left column can show only a few words per line."
+      ],
+      [
+        "plan-wide",
+        "Wide terminal",
+        "120×32",
+        "The implementation notes and all four tasks are visible together, with dependencies directly under the tasks."
+      ]
+    ]
+  },
+  {
+    "label": "What to keep",
+    "phase": "Preserve",
+    "title": "Keep the tree and the working draft.",
+    "text": "Bonsai already has a recognizable start screen, a readable diff and useful keyboard behavior. A small redesign should protect those strengths.",
+    "fix": "Keep the first-run tree, previewable palettes, queue and cancellation semantics. Use Enter queue while running to distinguish it from immediate submission.",
+    "frames": [
+      [
+        "skip",
+        "Quick start",
+        "120×34",
+        "Skipping setup opens a grouped list of practical commands, with the original tree on the right."
+      ],
+      [
+        "theme",
+        "Paper preview",
+        "80×24",
+        "The active row previews the whole palette. Esc makes this easy to explore."
+      ],
+      [
+        "running",
+        "Queued",
+        "80×24",
+        "The queued message and unsent draft are distinct. The footer could name Enter queue more precisely."
+      ],
+      [
+        "interrupted",
+        "Interrupted",
+        "80×24",
+        "Ctrl+C interrupted the turn and left “Keep the same return type.” in the composer."
+      ]
+    ]
+  }
+];
+const get=id=>document.getElementById(id);
+let section=0,frame=0,comparing=false;
+const links=[...document.querySelectorAll('nav a')];
+function picture([id,label,size,caption]){
+  const src='images/'+id+'.png';
+  return '<figure><div class="figurebar"><span>Original · '+size+'</span><a target="_blank" rel="noopener" href="'+src+'">Full PNG ↗</a></div>'+
+    '<div class="screen"><a target="_blank" rel="noopener" href="'+src+'"><img alt="'+label+' · '+caption.replaceAll('"','&quot;')+'" src="'+src+'"></a></div><figcaption>'+caption+'</figcaption></figure>';
+}
+function showFrame(){
+  const item=chapters[section], frames=item.frames;
+  [...get('frames').children].forEach((el,i)=>el.setAttribute('aria-pressed',String(i===frame)));
+  get('compare').textContent=comparing?'Single view':item.sketch?'Compare sketch':'Compare captures';
+  get('compare').setAttribute('aria-pressed',String(comparing));
+  let content=picture(frames[frame]);
+  if(comparing){
+    if(item.sketch)content+='<figure><div class="figurebar proposed">Layout sketch · proposed</div><div class="screen"><pre>'+item.sketch+'</pre></div><figcaption>Proposed layout only. The original build is shown in the PNG.</figcaption></figure>';
+    else content+=picture(frames[frame%2?frame-1:frame+1]);
+  }
+  get('stage').classList.toggle('compare',comparing);
+  get('stage').innerHTML=content;
+}
+function change(){
+  section=Math.max(0,chapters.findIndex(c=>c.frames[0][0]===location.hash.slice(1)));
+  const item=chapters[section];
+  frame=0; comparing=false;
+  links.forEach((a,i)=>{if(i===section)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});
+  const current=links[section];
+  if(innerWidth<=760)current.parentElement.scrollLeft=current.offsetLeft-20;
+  get('phase').textContent='0'+(section+1)+' / 09   ·   '+item.phase;
+  get('title').textContent=item.title;
+  get('summary').textContent=item.text;
+  get('fix').textContent=item.fix;
+  get('frames').replaceChildren(...item.frames.map((f,i)=>{
+    const b=document.createElement('button');b.textContent=f[1];
+    b.onclick=()=>{frame=i;showFrame()};return b;
+  }));
+  const prev=chapters[(section+chapters.length-1)%chapters.length],next=chapters[(section+1)%chapters.length];
+  get('prev').textContent='← '+prev.label;get('prev').href='#'+prev.frames[0][0];
+  get('next').textContent=next.label+' →';get('next').href='#'+next.frames[0][0];
+  document.title=item.label+' · Bonsai terminal review';
+  showFrame();scrollTo(0,0);
+}
+get('compare').onclick=()=>{comparing=!comparing;showFrame()};
+addEventListener('keydown',e=>{
+  if(e.ctrlKey||e.altKey||e.metaKey||e.shiftKey)return;
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+    e.preventDefault();
+    const length=chapters[section].frames.length;
+    frame=(frame+length+(e.key==='ArrowRight'?1:-1))%length;showFrame();
+    if(get('frames').contains(document.activeElement))get('frames').children[frame].focus();
+  }else if(e.key==='j'||e.key==='k'){location.hash=get(e.key==='j'?'next':'prev').hash}
+});
+addEventListener('hashchange',change);
+change();
+</script>
+</html>
