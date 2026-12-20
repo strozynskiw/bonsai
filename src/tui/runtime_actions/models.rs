@@ -475,6 +475,63 @@ pub(super) async fn dispatch(
         AppAction::Effect(EffectAction::SubtaskOverrideModel) => {
             override_selected_subtask_model(app, deps.clone()).await;
         }
+        AppAction::Effect(EffectAction::ReturnToPickerParent) => {
+            if let Some(parent) = app.modal_ui.picker_parent.take() {
+                if matches!(
+                    app.modal,
+                    Some(ModalKind::Picker(
+                        crate::tui::event::PickerModal::ThemePicker { .. }
+                    ))
+                ) {
+                    theme::cancel_theme_picker(app);
+                }
+                if let ModalKind::Wizard(crate::tui::event::WizardModal::Onboarding {
+                    step, ..
+                }) = parent.as_ref()
+                {
+                    app.onboarding.first_run_step = Some(*step);
+                }
+                app.reduce(AppAction::Modal(ModalAction::OpenModal(*parent)));
+            }
+        }
+        AppAction::Effect(EffectAction::UseCodingModel) => {
+            if app.active_mode() != crate::agent::AgentMode::Planning {
+                return ControlFlow::Break(());
+            }
+            let target = deps
+                .session_store
+                .lock()
+                .await
+                .mode_model("coding")
+                .map(str::to_owned);
+            let Some(ModalKind::Picker(crate::tui::event::PickerModal::ModelPicker {
+                entries,
+                state,
+            })) = app.modal.as_ref()
+            else {
+                return ControlFlow::Break(());
+            };
+            if !matches!(state.target, crate::tui::app::ModelPickerTarget::Session) {
+                return ControlFlow::Break(());
+            }
+            let selected = target
+                .as_deref()
+                .and_then(|target| {
+                    entries.iter().find(|entry| {
+                        entry.selection_input().as_deref() == Some(target)
+                            || target.split_once(':').is_some_and(|(provider, model)| {
+                                provider == entry.provider_id && entry.matches_model(model)
+                            })
+                    })
+                })
+                .cloned();
+            if let Some(entry) = selected {
+                let reasoning = entry.reasoning;
+                select_session_model(app, deps, entry, reasoning);
+            } else {
+                app.set_session_toast("No connected Coding model saved. Choose a model first.");
+            }
+        }
         AppAction::Effect(EffectAction::StartRefresh) => {
             start_refresh(app, deps.clone()).await;
         }

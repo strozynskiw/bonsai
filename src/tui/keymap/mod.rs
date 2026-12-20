@@ -72,6 +72,22 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         };
     }
 
+    if key.code == KeyCode::Esc && app.modal_ui.picker_parent.is_some() {
+        return KeyIntent::Action(AppAction::Effect(
+            crate::tui::event::EffectAction::ReturnToPickerParent,
+        ));
+    }
+    if key.code == KeyCode::F(6)
+        && key.modifiers.is_empty()
+        && key.kind == KeyEventKind::Press
+        && app.active_mode() == crate::agent::AgentMode::Planning
+        && matches!(app.modal.as_ref(), Some(ModalKind::Picker(PickerModal::ModelPicker { state, .. }))
+            if matches!(state.target, crate::tui::app::ModelPickerTarget::Session))
+    {
+        return KeyIntent::Action(AppAction::Effect(
+            crate::tui::event::EffectAction::UseCodingModel,
+        ));
+    }
     if let Some(ModalKind::Wizard(WizardModal::Onboarding { step, .. })) = &app.modal {
         return map_onboarding_key(key, *step);
     }

@@ -54,7 +54,8 @@ impl FirstRunStep {
             Self::WorkspaceTrust => 2,
             Self::Sandbox => SANDBOX_CHOICES,
             Self::Autonomy => crate::tool::ApprovalLevel::ALL.len(),
-            Self::Provider | Self::Model | Self::FirstPrompt => 1,
+            Self::Provider | Self::Model => 3,
+            Self::FirstPrompt => 1,
         }
     }
 

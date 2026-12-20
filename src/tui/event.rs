@@ -1616,6 +1616,8 @@ pub enum ModalAction {
 #[derive(Debug, Clone)]
 pub enum EffectAction {
     AnswerConfirmation(bool),
+    ReturnToPickerParent,
+    UseCodingModel,
     /// `/refresh` — open the live refresh-status modal and spawn the async
     /// driver. Runtime handler (`runtime_actions`) owns the spawn.
     StartRefresh,

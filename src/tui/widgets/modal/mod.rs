@@ -293,7 +293,21 @@ fn render_picker(item: &PickerModal, f: &mut Frame, modal: Rect, app: &AppState)
             cursor,
         } => render_unauthorize_provider_picker(f, modal, offset, providers, query, *cursor),
         PickerModal::ModelPicker { entries, state } => {
-            render_model_picker(f, modal, state, entries)
+            render_model_picker(f, modal, state, entries);
+            if app.active_mode() == crate::agent::AgentMode::Planning
+                && matches!(state.target, crate::tui::app::ModelPickerTarget::Session)
+            {
+                f.render_widget(
+                    Paragraph::new(" Planning · F6 use Coding model ")
+                        .style(theme::label(theme::palette().tool)),
+                    Rect::new(
+                        modal.x.saturating_add(2),
+                        modal.y,
+                        modal.width.saturating_sub(4).min(32),
+                        modal.height.min(1),
+                    ),
+                );
+            }
         }
         PickerModal::History(state) => render_history(f, modal, state),
         PickerModal::SessionPicker(picker) => render_session_picker(f, modal, picker),
@@ -391,7 +405,9 @@ fn render_manager(item: &ManagerModal, f: &mut Frame, modal: Rect, app: &AppStat
             searching,
             cursor,
         } => render_permissions_manager(f, modal, rows, filter, *searching, *cursor),
-        ManagerModal::Settings { rows, cursor } => render_settings(f, modal, rows, *cursor),
+        ManagerModal::Settings { rows, cursor } => {
+            render_settings(f, modal, rows, *cursor, app.notices.project_reload_pending)
+        }
         ManagerModal::McpServers { rows, cursor } => {
             render_mcp_servers(f, modal, app, rows, *cursor)
         }

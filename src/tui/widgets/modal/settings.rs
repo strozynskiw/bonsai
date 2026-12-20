@@ -24,7 +24,13 @@ struct SettingsTableLayout {
 /// Render `/settings` as a full-screen responsive surface. Wide terminals split
 /// complete sections across two columns; narrow terminals use one windowed list.
 /// Both layouts keep the focused row visible and hide folded section contents.
-pub(super) fn render_settings(f: &mut Frame, area: Rect, rows: &[SettingsRow], cursor: usize) {
+pub(super) fn render_settings(
+    f: &mut Frame,
+    area: Rect,
+    rows: &[SettingsRow],
+    cursor: usize,
+    restart: bool,
+) {
     let panel = theme::frame("Settings", true).style(theme::panel());
     let inner = panel.inner(area);
     f.render_widget(panel, area);
@@ -40,7 +46,7 @@ pub(super) fn render_settings(f: &mut Frame, area: Rect, rows: &[SettingsRow], c
     }
     let cursor = cursor.min(rows.len().saturating_sub(1));
 
-    let footer = settings_footer();
+    let footer = settings_footer(restart);
     let footer_height = (footer.len() as u16).min(content.height);
     let regions = Layout::default()
         .direction(Direction::Vertical)
@@ -373,10 +379,14 @@ fn pad_control(spans: &mut Vec<Span<'static>>, width: usize, table: SettingsTabl
     }
 }
 
-fn settings_footer() -> Vec<Line<'static>> {
+fn settings_footer(restart: bool) -> Vec<Line<'static>> {
     vec![
         Line::from(Span::styled(
-            "Enter toggles sections or opens a picker. Choices apply live.",
+            if restart {
+                "Live settings · Restart to load trusted project features · Esc returns from a picker"
+            } else {
+                "Choices apply live · Esc returns from a picker · Credential storage applies to new sign-ins"
+            },
             theme::dim(),
         )),
         super::common::footer_hint_line(SETTINGS_HINTS),

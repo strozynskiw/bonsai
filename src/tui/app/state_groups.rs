@@ -102,6 +102,7 @@ pub(crate) struct PlanRunState {
 /// Modal body state: scroll, selection, render caches and picker hand-offs.
 #[derive(Default)]
 pub(crate) struct ModalUiState {
+    pub(crate) picker_parent: Option<Box<crate::tui::event::ModalKind>>,
     pub(crate) confirmation: Option<crate::tui::event::PendingConfirmation>,
     pub(crate) modal_return_focus: Option<Focus>,
     pub(crate) modal_scroll: u16,
@@ -174,6 +175,7 @@ pub(crate) struct RunActivity {
 /// Transient status-line notices, toasts and hints (never persisted).
 #[derive(Default)]
 pub(crate) struct Notices {
+    pub(crate) project_reload_pending: bool,
     pub(crate) task_list_status: Option<String>,
     pub(crate) shutdown: Option<String>,
     /// Self-update hint ("updated to vX — restart to apply" / "update vX

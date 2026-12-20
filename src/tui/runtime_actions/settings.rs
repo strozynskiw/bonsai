@@ -429,6 +429,7 @@ pub(super) async fn activate_setting(
     tasks: &mut TaskController,
 ) {
     use crate::tui::event::{SettingId, SettingsRow};
+    let parent = app.modal.clone().map(Box::new);
     let selected = match app.modal.as_mut() {
         Some(ModalKind::Manager(crate::tui::event::ManagerModal::Settings { rows, cursor })) => {
             match rows.get_mut(*cursor) {
@@ -464,6 +465,9 @@ pub(super) async fn activate_setting(
             cycle_setting(app, deps, tasks, 1).await;
         }
         _ => {}
+    }
+    if matches!(app.modal, Some(ModalKind::Picker(_))) {
+        app.modal_ui.picker_parent = parent;
     }
 }
 

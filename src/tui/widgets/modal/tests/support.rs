@@ -837,7 +837,7 @@ pub(super) fn render_settings_to_buffer(
     let mut terminal = Terminal::new(backend).expect("test backend should initialize");
     terminal
         .draw(|frame| {
-            render_settings(frame, area, rows, cursor);
+            render_settings(frame, area, rows, cursor, false);
         })
         .expect("settings should render");
     terminal.backend().buffer().clone()

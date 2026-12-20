@@ -44,7 +44,38 @@ pub(super) async fn submit_first_run_step(app: &mut AppState, deps: Arc<RuntimeA
     let cursor = *cursor;
     match step {
         FirstRunStep::CredentialStorage => save_credential_storage(app, &deps, cursor).await,
-        FirstRunStep::Provider => explain_provider_setup(app),
+        FirstRunStep::Provider | FirstRunStep::Model if cursor < 2 => {
+            let parent = app.modal.clone().map(Box::new);
+            let connect = (step == FirstRunStep::Provider) == (cursor == 0);
+            let providers = {
+                let session = deps.session_store.lock().await;
+                crate::commands::authorize_provider_choices(&deps.registry, &session)
+            };
+            if connect || !providers.iter().any(|entry| entry.authorized) {
+                app.onboarding.first_run_step = Some(FirstRunStep::Provider);
+                app.reduce(AppAction::Modal(ModalAction::OpenModal(ModalKind::Picker(
+                    crate::tui::event::PickerModal::AuthorizeProviderPicker {
+                        providers,
+                        query: String::new(),
+                        cursor: 0,
+                        offset: Default::default(),
+                    },
+                ))));
+            } else {
+                app.onboarding.first_run_step = Some(FirstRunStep::Model);
+                crate::tui::run::open_cached_model_picker(
+                    app,
+                    deps.session_store.clone(),
+                    deps.registry.clone(),
+                    deps.model_catalog.clone(),
+                )
+                .await;
+            }
+            if matches!(app.modal, Some(ModalKind::Picker(_))) {
+                app.modal_ui.picker_parent = parent;
+            }
+        }
+        FirstRunStep::Provider => open_first_run_step(app, FirstRunStep::Model),
         FirstRunStep::Model => confirm_model_setup(app, &deps).await,
         FirstRunStep::WorkspaceTrust => confirm_workspace_trust(app, &deps, cursor).await,
         FirstRunStep::Sandbox => confirm_sandbox_setup(app, &deps, cursor).await,
@@ -74,18 +105,7 @@ async fn save_credential_storage(app: &mut AppState, deps: &RuntimeActionDeps, c
     }
 }
 
-fn explain_provider_setup(app: &mut AppState) {
-    // Informational step: the wizard teaches /authorize instead of
-    // launching it, so Enter just advances. If the user leaves the
-    // wizard here and authorizes later, the event-loop transition
-    // hook resumes it at the Model step.
-    open_first_run_step(app, crate::onboarding::FirstRunStep::Model);
-}
-
 async fn confirm_model_setup(app: &mut AppState, deps: &RuntimeActionDeps) {
-    // Informational step: the provider default is kept and /model is
-    // taught rather than opened. Confirming the checkpoint here keeps
-    // a resumed wizard from replaying the step.
     if let Err(error) = deps
         .storage
         .mark_first_run_checkpoint(crate::onboarding::FirstRunCheckpoint::ModelConfirmed)
@@ -145,6 +165,7 @@ async fn confirm_workspace_trust(app: &mut AppState, deps: &RuntimeActionDeps, c
         return;
     }
     if state == crate::workspace_trust::WorkspaceTrust::Trusted {
+        app.notices.project_reload_pending = true;
         push_command_message(
             app,
             CommandOutputKind::Status,
@@ -230,11 +251,12 @@ fn finish_first_run_setup(app: &mut AppState) {
     app.onboarding.first_run_step = Some(crate::onboarding::FirstRunStep::FirstPrompt);
     app.reduce(AppAction::Modal(ModalAction::CloseModal));
     app.reduce(AppAction::Core(CoreAction::SetFocus(Focus::Input)));
-    push_command_message(
-        app,
-        CommandOutputKind::Status,
-        "Setup is ready. Send a prompt; onboarding completes after a successful run.",
-    );
+    let message = if app.active_provider_needs_authorization() {
+        "Use /authorize to connect this provider or /model to choose a connected model. Then send your first prompt."
+    } else {
+        "Send your first prompt to finish setup. Onboarding completes after a successful run."
+    };
+    push_command_message(app, CommandOutputKind::Status, message);
 }
 
 async fn persist_sandbox_review(

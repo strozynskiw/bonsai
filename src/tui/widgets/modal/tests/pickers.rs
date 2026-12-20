@@ -94,6 +94,38 @@ fn provider_manager_scrolls_only_at_window_edges() {
 }
 
 #[test]
+fn long_model_ids_keep_the_last_selected_revision_visible() {
+    let entries = (1..=90)
+        .map(|id| {
+            model_picker_entry(
+                "local",
+                "Local",
+                &format!("project-planner-extended-context-latest-qwen-instruct-2026-12-{id:02}"),
+            )
+        })
+        .collect::<Vec<_>>();
+    for (width, height) in [(140, 40), (180, 55), (220, 65)] {
+        let area = Rect::new(0, 0, width, height);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let picker = crate::tui::app::ModelPickerState {
+            active_pane: ModelPickerPane::Model,
+            cursor: entries.len() - 1,
+            ..Default::default()
+        };
+        terminal
+            .draw(|frame| render_model_picker(frame, area, &picker, &entries))
+            .unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(
+            text.lines()
+                .any(|line| line.contains("> project") && line.contains("-90")),
+            "{width} {text}"
+        );
+        assert!(text.contains("-89"), "{width} {text}");
+    }
+}
+
+#[test]
 fn model_picker_provider_column_uses_names_and_scrolls_rows() {
     let area = Rect::new(0, 0, 82, 11);
     let entries = vec![

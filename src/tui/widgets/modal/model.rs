@@ -55,7 +55,10 @@ fn render_provider_pane(
             let entry = &provider_rows[idx];
             row_line(
                 idx == provider_cursor,
-                entry.provider_label.clone(),
+                compact_identifier(
+                    &entry.provider_label,
+                    usize::from(pane_body(area).width.saturating_sub(2)),
+                ),
                 None,
                 true,
             )
@@ -95,7 +98,7 @@ fn render_model_pane(
         lines.push(Line::from(Span::styled(empty_message, theme::dim())));
         lines
     } else {
-        let inner_width = area.width.saturating_sub(2) as usize;
+        let inner_width = usize::from(pane_body(area).width);
         picker_viewport_rows(
             model_row_count,
             model_cursor,
@@ -148,13 +151,14 @@ fn render_reasoning_pane(
             )
             .map(|idx| {
                 let reasoning = reasoning_choices[idx];
-                let detail = reasoning_picker_detail(entry, reasoning);
-                row_line(
-                    idx == picker.reasoning_cursor,
-                    reasoning.to_string(),
-                    detail,
-                    true,
-                )
+                let width = usize::from(pane_body(area).width.saturating_sub(2));
+                let label = compact_identifier(&reasoning.to_string(), width);
+                let remaining =
+                    width.saturating_sub(unicode_width::UnicodeWidthStr::width(label.as_str()) + 2);
+                let detail = reasoning_picker_detail(entry, reasoning)
+                    .map(|text| truncate_ascii(&text, remaining))
+                    .filter(|text| !text.is_empty());
+                row_line(idx == picker.reasoning_cursor, label, detail, true)
             })
             .collect::<Vec<_>>()
         })
@@ -391,13 +395,48 @@ fn model_picker_filter_line(filter: &str, width: usize) -> Line<'static> {
     ])
 }
 
+/// Long model IDs often differ only in their revision suffix. Preserve
+/// both ends, counting terminal cells and keeping graphemes intact.
+fn compact_identifier(label: &str, width: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+
+    let label = label.replace(['\n', '\r', '\t'], " ");
+    if label.width() <= width {
+        return label;
+    }
+    if width < 3 {
+        return truncate_ascii(&label, width);
+    }
+    let mut tail = label.len();
+    let mut remaining = width - 1;
+    let suffix_budget = remaining / 2;
+    for (offset, g) in label.grapheme_indices(true).rev() {
+        if width - 1 - remaining + g.width() > suffix_budget {
+            break;
+        }
+        remaining -= g.width();
+        tail = offset;
+    }
+    let mut head = 0;
+    for g in label[..tail].graphemes(true) {
+        if g.width() > remaining {
+            break;
+        }
+        remaining -= g.width();
+        head += g.len();
+    }
+    format!("{}…{}", &label[..head], &label[tail..])
+}
+
 /// One compact row per model: name first, then context + capability icons.
 fn model_row_line(selected: bool, entry: &ModelOption, width: usize) -> Line<'static> {
     use unicode_width::UnicodeWidthStr;
 
     let marker = if selected { "> " } else { "  " };
     let label_style = theme::body(theme::palette().text);
-    let shortcut_badges = shortcut_badges_for_model(entry);
+    let shortcut_badges = shortcut_badges_for_model(entry)
+        .filter(|badges| UnicodeWidthStr::width(badges.as_str()) + 6 <= width);
     let shortcut_width = shortcut_badges
         .as_ref()
         .map(|value| UnicodeWidthStr::width(value.as_str()))
@@ -439,10 +478,8 @@ fn model_row_line(selected: bool, entry: &ModelOption, width: usize) -> Line<'st
 
     let mut spans = vec![
         Span::styled(marker, theme::muted()),
-        // Model label (identifier): the row's metadata and badges keep their
-        // cells, and the picker column wraps the whole row if it still overflows.
         Span::styled(
-            truncate_ascii(entry.picker_model_label(), name_width),
+            compact_identifier(entry.picker_model_label(), name_width),
             label_style,
         ),
     ];

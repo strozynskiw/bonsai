@@ -422,6 +422,7 @@ impl AppState {
     /// the modal.
     pub(crate) fn open_modal(&mut self, kind: ModalKind, return_to: ModalReturn) {
         self.modal_ui.confirmation = None;
+        self.modal_ui.picker_parent = None;
         self.modal_ui.modal_scroll = 0;
         self.modal_ui.modal_return_focus = match return_to {
             ModalReturn::Input => None,
@@ -441,6 +442,7 @@ impl AppState {
     /// [`Self::open_modal`]. Drops the modal draft and clears its body caches.
     pub(crate) fn dismiss_modal(&mut self) {
         self.modal_ui.confirmation = None;
+        self.modal_ui.picker_parent = None;
         self.modal = None;
         self.modal_ui.modal_scroll = 0;
         self.modal_ui.modal_selection = None;

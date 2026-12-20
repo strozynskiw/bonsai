@@ -29,8 +29,8 @@ pub(super) fn render_onboarding(
     }
     let mut lines = match step {
         FirstRunStep::CredentialStorage => credential_lines(cursor),
-        FirstRunStep::Provider => provider_lines(),
-        FirstRunStep::Model => model_lines(app),
+        FirstRunStep::Provider => provider_lines(cursor),
+        FirstRunStep::Model => model_lines(app, cursor),
         FirstRunStep::WorkspaceTrust => workspace_trust_lines(cursor),
         FirstRunStep::Sandbox => sandbox_lines(app, cursor),
         FirstRunStep::Autonomy => autonomy_lines(cursor),
@@ -43,7 +43,8 @@ pub(super) fn render_onboarding(
     }
     lines.push(super::common::footer_hint_line(onboarding_hints(step)));
 
-    let show_tree = inner.width >= TREE_MIN_WIDTH + CONTENT_MIN_WIDTH
+    let show_tree = !app.modes.screen_reader_mode
+        && inner.width >= TREE_MIN_WIDTH + CONTENT_MIN_WIDTH
         && inner.height > crate::tui::widgets::bonsai::MIN_AREA.1;
     if show_tree {
         // The real procedural bonsai (the site hero) grows with setup: each
@@ -278,7 +279,7 @@ fn credential_lines(cursor: usize) -> Vec<Line<'static>> {
     lines
 }
 
-fn provider_lines() -> Vec<Line<'static>> {
+fn provider_lines(cursor: usize) -> Vec<Line<'static>> {
     let mut lines = intro(
         "Connect a provider",
         "A provider is where your prompts run: Anthropic, OpenAI, a gateway, or your own machine.",
@@ -289,15 +290,21 @@ fn provider_lines() -> Vec<Line<'static>> {
         "add a local model server (Ollama, LM Studio…)",
     ));
     lines.push(Line::from(""));
+    lines.push(choice_line(cursor == 0, "Connect", "open /authorize"));
     lines.push(choice_line(
-        true,
-        "Continue",
-        "connect whenever you're ready",
+        cursor == 1,
+        "Use connected model",
+        "choose a model",
+    ));
+    lines.push(choice_line(
+        cursor == 2,
+        "Later",
+        "continue without connecting",
     ));
     lines
 }
 
-fn model_lines(app: &AppState) -> Vec<Line<'static>> {
+fn model_lines(app: &AppState, cursor: usize) -> Vec<Line<'static>> {
     let mut lines = intro(
         "Choose a model",
         "Each provider starts on a sensible default; switching is one command away.",
@@ -316,11 +323,9 @@ fn model_lines(app: &AppState) -> Vec<Line<'static>> {
         "SMOL mode: trims tools + context for small models",
     ));
     lines.push(Line::from(""));
-    lines.push(choice_line(
-        true,
-        "Continue",
-        "keep the current model for now",
-    ));
+    lines.push(choice_line(cursor == 0, "Choose model", "open /model"));
+    lines.push(choice_line(cursor == 1, "Connect", "open /authorize"));
+    lines.push(choice_line(cursor == 2, "Later", "keep current model"));
     lines
 }
 
@@ -506,10 +511,21 @@ mod tests {
     }
 
     fn rendered_at_size(step: FirstRunStep, cursor: usize, width: u16, height: u16) -> String {
+        rendered_for_reader(step, cursor, width, height, false)
+    }
+
+    fn rendered_for_reader(
+        step: FirstRunStep,
+        cursor: usize,
+        width: u16,
+        height: u16,
+        screen_reader: bool,
+    ) -> String {
         let area = Rect::new(0, 0, width, height);
         let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))
             .expect("test backend should initialize");
-        let app = AppState::new("codex", "gpt-test".to_string(), ".".to_string(), None);
+        let mut app = AppState::new("codex", "gpt-test".to_string(), ".".to_string(), None);
+        app.modes.screen_reader_mode = screen_reader;
         terminal
             .draw(|frame| render_onboarding(frame, area, &app, step, cursor))
             .expect("onboarding should render");
@@ -557,28 +573,24 @@ mod tests {
     }
 
     #[test]
-    fn provider_step_teaches_authorize_instead_of_launching_it() {
+    fn provider_step_offers_authorization_and_deferral() {
         let text = rendered(FirstRunStep::Provider, 0);
         assert!(text.contains("/authorize"));
         assert!(text.contains("/wizard"));
         assert!(text.contains("Ollama"));
-        assert!(
-            text.contains("> Continue"),
-            "the only action is moving on; /authorize is taught, not run"
-        );
+        assert!(text.contains("> Connect"));
+        assert!(text.contains("Later"));
     }
 
     #[test]
-    fn model_step_teaches_model_command_instead_of_opening_the_picker() {
+    fn model_step_offers_model_picker_and_deferral() {
         let text = rendered(FirstRunStep::Model, 0);
         assert!(text.contains("/model"));
         assert!(text.contains("/smol"));
         assert!(text.contains("SMOL mode"));
         assert!(text.contains("codex / gpt-test"), "shows the kept default");
-        assert!(
-            text.contains("> Continue"),
-            "the only action is moving on; /model is taught, not opened"
-        );
+        assert!(text.contains("> Choose model"));
+        assert!(text.contains("Later"));
     }
 
     #[test]
@@ -616,6 +628,13 @@ mod tests {
     /// much of the bonsai is revealed at a given step.
     fn tree_cells(text: &str) -> usize {
         text.chars().filter(|&c| c == '▀' || c == '▄').count()
+    }
+
+    #[test]
+    fn screen_reader_setup_omits_decorative_tree() {
+        let text = rendered_for_reader(FirstRunStep::FirstPrompt, 0, 180, 55, true);
+        assert!(text.contains("/model"));
+        assert_eq!(tree_cells(&text), 0);
     }
 
     #[test]
