@@ -2,7 +2,7 @@
 //! Validate the entire pipeline before fetching anything. Neither the command
 //! string nor the returned data is ever interpreted as shell input.
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{Context, Result, ensure};
@@ -29,6 +29,17 @@ struct Filter {
     words: Vec<String>,
 }
 
+// trusted_executable has already checked the canonical file's owner and mode.
+// Ubuntu 26.04 links system coreutils into a separate directory. Only accept
+// the exact applet requested by the filter grammar there.
+fn system_filter_path(path: &Path, program: &str) -> bool {
+    path.starts_with("/usr/bin")
+        || path.starts_with("/bin")
+        || (cfg!(target_os = "linux")
+            && path.parent() == Some(Path::new("/usr/lib/cargo/bin/coreutils"))
+            && path.file_name() == Some(program.as_ref()))
+}
+
 impl<'a> Pipeline<'a> {
     pub fn parse(command: &'a str) -> Option<Self> {
         if command.len() > 4096 || command.contains(['\n', '\r', '\0']) {
@@ -48,7 +59,7 @@ impl<'a> Pipeline<'a> {
             }
             let words = filter_words(part)?;
             let executable = trusted_executable(&words[0])?;
-            if !executable.starts_with("/usr/bin") && !executable.starts_with("/bin") {
+            if !system_filter_path(&executable, &words[0]) {
                 return None;
             }
             filters.push(Filter { executable, words });
@@ -218,6 +229,21 @@ impl Filter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ubuntu_coreutils_links_must_match_the_requested_filter() {
+        let head = Path::new("/usr/lib/cargo/bin/coreutils/head");
+        assert_eq!(system_filter_path(head, "head"), cfg!(target_os = "linux"));
+        assert!(!system_filter_path(head, "sort"));
+        assert!(!system_filter_path(
+            Path::new("/usr/lib/cargo/bin/head"),
+            "head"
+        ));
+        assert!(!system_filter_path(
+            Path::new("/tmp/coreutils/head"),
+            "head"
+        ));
+    }
 
     #[test]
     fn filter_grammar_is_independent_of_the_producer() {
