@@ -10,6 +10,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, broadcast, oneshot};
 use tokio::task::JoinSet;
 
+use crate::process_group::ProcessGroupGuard;
 use crate::sandbox::CommandSandbox;
 use crate::util::utf8::decode_stream_chunk;
 
@@ -328,10 +329,11 @@ impl BackgroundTaskRegistry {
                 command
             )
         })?;
+        // Cancellation can happen at register_task, before run_task is polled.
+        let group = ProcessGroupGuard::new(child.id());
         if let Some(on_spawn) = on_spawn {
             on_spawn();
         }
-        let pid = child.id();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (stop_sender, stop_receiver) = oneshot::channel();
@@ -355,7 +357,7 @@ impl BackgroundTaskRegistry {
             self.clone(),
             task_id,
             child,
-            pid,
+            group,
             timeout_secs,
             stop_receiver,
             output_readers,
@@ -849,12 +851,12 @@ async fn run_task(
     registry: Arc<BackgroundTaskRegistry>,
     task_id: String,
     mut child: Child,
-    pid: Option<u32>,
+    mut group: ProcessGroupGuard,
     timeout_secs: u64,
     mut stop_receiver: oneshot::Receiver<()>,
     output_readers: JoinSet<()>,
 ) {
-    let mut kill_guard = ProcessGroupKillGuard::new(pid);
+    let pid = child.id();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
     let (status, exit_code, timed_out) = loop {
         match child.try_wait() {
@@ -879,8 +881,16 @@ async fn run_task(
         }
     };
 
+    // A shell may exit on TERM while a descendant ignores it and keeps
+    // the output pipes open. Finish the group before draining those pipes.
+    if !matches!(
+        status,
+        BackgroundTaskStatus::Stopped | BackgroundTaskStatus::TimedOut
+    ) {
+        group.disarm();
+    }
+    drop(group);
     drain_output_readers(output_readers, OUTPUT_DRAIN_GRACE_PERIOD).await;
-    kill_guard.disarm();
     registry
         .finish(&task_id, status, exit_code, timed_out)
         .await;
@@ -898,34 +908,6 @@ async fn drain_output_readers(mut readers: JoinSet<()>, grace_period: Duration) 
 
     readers.abort_all();
     while readers.join_next().await.is_some() {}
-}
-
-#[derive(Debug)]
-struct ProcessGroupKillGuard {
-    pid: Option<u32>,
-    armed: bool,
-}
-
-impl ProcessGroupKillGuard {
-    fn new(pid: Option<u32>) -> Self {
-        Self { pid, armed: true }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for ProcessGroupKillGuard {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        #[cfg(unix)]
-        if let Some(pid) = self.pid {
-            crate::process_group::force_kill_group(pid);
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1291,6 +1273,26 @@ mod tests {
 
         assert_eq!(stopped.status, BackgroundTaskStatus::Stopped);
         assert_process_exits(child_pid).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_reaps_descendant_that_ignores_term_after_shell_exits() {
+        let registry = Arc::new(BackgroundTaskRegistry::new());
+        let root = tempfile::tempdir().unwrap();
+        let task = registry
+            .start(
+                "/bin/sh",
+                r#"sh -c 'trap "" TERM; echo $$ > child.pid; exec sleep 15' & wait"#,
+                root.path(),
+                30,
+            )
+            .await
+            .unwrap();
+        let pid = read_pid_file(&root.path().join("child.pid")).await;
+        let stopped = registry.stop(&task.id).await.unwrap();
+        assert_eq!(stopped.status, BackgroundTaskStatus::Stopped);
+        assert_process_exits(pid).await;
     }
 
     #[tokio::test]

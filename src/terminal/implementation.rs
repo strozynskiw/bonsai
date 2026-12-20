@@ -24,6 +24,7 @@ const MAX_LIVE_CONTEXT_TERMINALS: usize = 4;
 const OUTPUT_CHANNEL_CAPACITY: usize = 32;
 const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_WAIT: Duration = Duration::from_secs(3);
+const HANGUP_GRACE: Duration = Duration::from_millis(300);
 const DEFAULT_ROWS: u16 = 24;
 const DEFAULT_COLS: u16 = 80;
 
@@ -495,6 +496,9 @@ impl TerminalRegistry {
             master,
             confined,
         } = self.spawn_terminal(shell, command, cwd, on_spawn)?;
+        // portable-pty starts a new session on Unix. Its child PID is the
+        // process group ID, including any commands spawned by the shell.
+        let group = crate::process_group::ProcessGroupGuard::new(child.process_id());
         let killer = Arc::new(StdMutex::new(child.clone_killer()));
         let master = Arc::new(StdMutex::new(master));
         let writer = Arc::new(StdMutex::new(writer));
@@ -533,6 +537,7 @@ impl TerminalRegistry {
             registry: self.clone(),
             id,
             child,
+            group,
             killer,
             master,
             timeout_secs,
@@ -1181,6 +1186,7 @@ enum CompletionCause {
 }
 
 struct TerminalSupervisor {
+    group: crate::process_group::ProcessGroupGuard,
     registry: Arc<TerminalRegistry>,
     id: String,
     child: Box<dyn portable_pty::Child + Send + Sync>,
@@ -1196,6 +1202,7 @@ async fn supervise_terminal(supervisor: TerminalSupervisor) {
         registry,
         id,
         mut child,
+        mut group,
         killer,
         master,
         timeout_secs,
@@ -1203,28 +1210,34 @@ async fn supervise_terminal(supervisor: TerminalSupervisor) {
         mut output_task,
     } = supervisor;
     let mut waiter = tokio::task::spawn_blocking(move || child.wait());
-    let mut exit_status = None;
-    let cause = tokio::select! {
+    let (cause, exit_status) = tokio::select! {
         result = &mut waiter => {
-            exit_status = joined_exit_status(result);
-            CompletionCause::Natural
+            group.disarm();
+            (CompletionCause::Natural, joined_exit_status(result))
         }
         _ = tokio::time::sleep(Duration::from_secs(timeout_secs)) => {
-            kill_child(killer.clone()).await;
-            CompletionCause::TimedOut
+            (CompletionCause::TimedOut, None)
         }
-        _ = &mut stop_receiver => {
-            kill_child(killer.clone()).await;
-            CompletionCause::Stopped
-        }
+        _ = &mut stop_receiver => (CompletionCause::Stopped, None),
     };
 
-    if exit_status.is_none() {
-        exit_status = match tokio::time::timeout(STOP_WAIT, &mut waiter).await {
+    let exit_status = if matches!(cause, CompletionCause::Natural) {
+        exit_status
+    } else {
+        // On Unix the cloned PTY killer sends only SIGHUP to the leader.
+        // Allow a clean exit, then stop any survivors (including descendants)
+        // before waiting for EOF. Never poll a completed JoinHandle twice.
+        kill_child(killer).await;
+        let result = tokio::time::timeout(HANGUP_GRACE, &mut waiter).await;
+        drop(group);
+        match result {
             Ok(result) => joined_exit_status(result),
-            Err(_) => None,
-        };
-    }
+            Err(_) => tokio::time::timeout(STOP_WAIT - HANGUP_GRACE, waiter)
+                .await
+                .ok()
+                .and_then(joined_exit_status),
+        }
+    };
 
     registry.release_io(&id).await;
     drop(master);
@@ -1757,6 +1770,41 @@ mod tests {
             .expect("PTY fixture should stop");
 
         assert_eq!(stopped.status, TerminalStatus::Stopped);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_reaps_pty_child_that_ignores_hangup() {
+        let registry = Arc::new(TerminalRegistry::new());
+        let root = tempfile::tempdir().unwrap();
+        let started = registry
+            .start(
+                "/bin/sh",
+                "trap '' HUP; echo $$ > child.pid; exec sleep 15",
+                root.path(),
+                30,
+                None,
+            )
+            .await
+            .unwrap();
+        let pid = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Ok(text) = tokio::fs::read_to_string(root.path().join("child.pid")).await
+                    && let Ok(pid) = text.trim().parse::<i32>()
+                {
+                    break nix::unistd::Pid::from_raw(pid);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("child should install its HUP trap");
+        let stopped = registry.stop(&started.id).await.unwrap();
+        assert_eq!(stopped.status, TerminalStatus::Stopped);
+        assert_eq!(
+            nix::sys::signal::kill(pid, None),
+            Err(nix::errno::Errno::ESRCH)
+        );
     }
 
     #[cfg(unix)]
