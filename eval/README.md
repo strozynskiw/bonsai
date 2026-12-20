@@ -540,6 +540,65 @@ metrics.
 
 Use `--json` to also print the report JSON to stdout for CI ingestion.
 
+## Three-scope parallel delegation (#144)
+
+The offline benchmark sets the 30% release gate. The release workflow runs
+it once against the Linux x86-64 shipping binary and saves the JSON as the
+`parallel-delegation` workflow artifact. `scripts/ci-check.sh` runs the same
+gate locally. [#276](https://github.com/strozynskiw/bonsai/issues/276)
+tracks live-model timings separately. They do not block a release.
+
+Run the headless CLI against a local scripted provider with Python 3.10+.
+The benchmark uses a temporary project and database and needs no credentials.
+Run on an idle machine for comparable timings.
+
+```sh
+cargo build --release --locked
+python3 -m unittest eval.test_parallel_delegation
+mkdir -p target/eval
+python3 eval/parallel_delegation.py > target/eval/parallel-delegation.json
+```
+
+By default the runner alternates which mode goes first across three pairs.
+Use `--pairs 1` for a smoke test or `--binary PATH` to select another build.
+Each fresh session gets the same three `explore` calls, a 100,000-token cap
+and a 10-second tool limit. Only the concurrency setting changes from one
+to three. Two untimed controls check that a one-token cap stops all children
+and a deliberate parent reread registers exactly once.
+
+The JSON records the conflict plan from the batching trace. Both modes can
+plan a width of three before budget limits apply. To measure overlap, the
+provider times each child's second request after checking that it received
+the expected file contents. Scripted delays make parallel children finish in
+reverse order. The runner checks completion order in SQLite, then verifies
+the parent received and persisted all three results in declaration order.
+
+The command exits nonzero on missing evidence or a failed check. Every
+parallel trial must overlap at least two children. All measured trials must
+have zero parent rereads. Median parallel CLI wall time must be at least 30%
+below the fastest serial run. The most expensive parallel run may use at
+most 1.25 times the tokens of the cheapest serial run.
+
+Token totals include the parent and all children. The mock charges one token
+per four serialized bytes, rounded up separately for each request and response
+delta. The runner reconciles these charges with each usage lane and the CLI
+total. These results measure scheduling and accounting under simulated load.
+Live model latency, tokenization and prices require separate qualification.
+
+In the [offline qualification run](evidence/parallel-delegation-offline.json),
+median parallel wall time was 0.853 s against the fastest serial time of
+1.959 s, a 56.45% reduction. Both modes used 27,249 synthetic tokens per run.
+
+The [live DeepSeek Flash results](evidence/parallel-delegation-deepseek-flash.json)
+cover three pairs on the same release binary with reasoning off. All three
+children overlapped in every parallel trial. The parent received the correct
+results in order with zero rereads. Token use stayed within one token of the
+serial baseline. Median parallel wall time was 3.746 s against the fastest
+serial time of 4.835 s, a 22.5% reduction. The report includes all six
+runs and cache-aware cost estimates. A separate
+[latency investigation](evidence/parallel-delegation-latency.md) compares
+live HTTP timings with local replay of the same responses.
+
 ## External benchmark adapters
 
 `bonsai eval adapter` runs the normal structured headless surface inside a

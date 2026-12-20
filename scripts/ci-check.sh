@@ -13,6 +13,10 @@ cargo test --locked || echo "WARNING: some tests failed (check output above)"
 echo "=== release build ==="
 RUSTFLAGS="-D warnings" cargo build --release --locked
 
+echo "=== offline delegation performance gate ==="
+python3 -m unittest eval.test_parallel_delegation
+python3 eval/parallel_delegation.py
+
 echo "=== eval: release gating ==="
 cargo run --locked -- eval \
   --mode mock \

@@ -1,0 +1,276 @@
+{
+  "evaluation": "parallel-delegation-v1",
+  "provider": "loopback-mock",
+  "binary_sha256": "049a5e6302511fe78c95842d5f30b3791c7e3dff24a3619ea36f0cca20ea4038",
+  "one_token_control": "exhausted_before_children",
+  "token_source": "synthetic, one token per four serialized bytes rounded up",
+  "limits": {
+    "max_session_billed_tokens": 100000,
+    "max_tool_seconds": 10
+  },
+  "delays_ms": {
+    "routing": 800,
+    "cache": 630,
+    "retry": 460
+  },
+  "control_rereads": 1,
+  "trials": [
+    {
+      "width": 1,
+      "planned_widths": [
+        3
+      ],
+      "wall_ms": 1958.941,
+      "child_request_intervals_ms": {
+        "routing": [
+          33.567,
+          834.221
+        ],
+        "cache": [
+          845.391,
+          1476.907
+        ],
+        "retry": [
+          1486.941,
+          1949.022
+        ]
+      },
+      "peak_overlap": 1,
+      "completion_order": [
+        "routing",
+        "cache",
+        "retry"
+      ],
+      "result_order": [
+        "routing",
+        "cache",
+        "retry"
+      ],
+      "parent_rereads": 0,
+      "tokens_by_lane": {
+        "parent": 7982,
+        "routing": 6426,
+        "cache": 6420,
+        "retry": 6421
+      },
+      "total_tokens": 27249
+    },
+    {
+      "width": 3,
+      "planned_widths": [
+        3
+      ],
+      "wall_ms": 853.068,
+      "child_request_intervals_ms": {
+        "retry": [
+          37.207,
+          502.239
+        ],
+        "cache": [
+          44.567,
+          675.185
+        ],
+        "routing": [
+          36.056,
+          836.852
+        ]
+      },
+      "peak_overlap": 3,
+      "completion_order": [
+        "retry",
+        "cache",
+        "routing"
+      ],
+      "result_order": [
+        "routing",
+        "cache",
+        "retry"
+      ],
+      "parent_rereads": 0,
+      "tokens_by_lane": {
+        "parent": 7982,
+        "routing": 6426,
+        "cache": 6420,
+        "retry": 6421
+      },
+      "total_tokens": 27249
+    },
+    {
+      "width": 3,
+      "planned_widths": [
+        3
+      ],
+      "wall_ms": 852.826,
+      "child_request_intervals_ms": {
+        "retry": [
+          37.197,
+          502.22
+        ],
+        "cache": [
+          36.141,
+          671.175
+        ],
+        "routing": [
+          33.899,
+          838.931
+        ]
+      },
+      "peak_overlap": 3,
+      "completion_order": [
+        "retry",
+        "cache",
+        "routing"
+      ],
+      "result_order": [
+        "routing",
+        "cache",
+        "retry"
+      ],
+      "parent_rereads": 0,
+      "tokens_by_lane": {
+        "parent": 7982,
+        "routing": 6426,
+        "cache": 6420,
+        "retry": 6421
+      },
+      "total_tokens": 27249
+    },
+    {
+      "width": 1,
+      "planned_widths": [
+        3
+      ],
+      "wall_ms": 1972.434,
+      "child_request_intervals_ms": {
+        "routing": [
+          33.844,
+          838.861
+        ],
+        "cache": [
+          849.662,
+          1481.193
+        ],
+        "retry": [
+          1492.316,
+          1956.904
+        ]
+      },
+      "peak_overlap": 1,
+      "completion_order": [
+        "routing",
+        "cache",
+        "retry"
+      ],
+      "result_order": [
+        "routing",
+        "cache",
+        "retry"
+      ],
+      "parent_rereads": 0,
+      "tokens_by_lane": {
+        "parent": 7982,
+        "routing": 6426,
+        "cache": 6420,
+        "retry": 6421
+      },
+      "total_tokens": 27249
+    },
+    {
+      "width": 1,
+      "planned_widths": [
+        3
+      ],
+      "wall_ms": 1972.757,
+      "child_request_intervals_ms": {
+        "routing": [
+          31.297,
+          836.326
+        ],
+        "cache": [
+          847.678,
+          1481.815
+        ],
+        "retry": [
+          1494.01,
+          1957.229
+        ]
+      },
+      "peak_overlap": 1,
+      "completion_order": [
+        "routing",
+        "cache",
+        "retry"
+      ],
+      "result_order": [
+        "routing",
+        "cache",
+        "retry"
+      ],
+      "parent_rereads": 0,
+      "tokens_by_lane": {
+        "parent": 7982,
+        "routing": 6426,
+        "cache": 6420,
+        "retry": 6421
+      },
+      "total_tokens": 27249
+    },
+    {
+      "width": 3,
+      "planned_widths": [
+        3
+      ],
+      "wall_ms": 854.382,
+      "child_request_intervals_ms": {
+        "retry": [
+          41.822,
+          506.848
+        ],
+        "cache": [
+          34.661,
+          669.685
+        ],
+        "routing": [
+          33.694,
+          838.721
+        ]
+      },
+      "peak_overlap": 3,
+      "completion_order": [
+        "retry",
+        "cache",
+        "routing"
+      ],
+      "result_order": [
+        "routing",
+        "cache",
+        "retry"
+      ],
+      "parent_rereads": 0,
+      "tokens_by_lane": {
+        "parent": 7982,
+        "routing": 6426,
+        "cache": 6420,
+        "retry": 6421
+      },
+      "total_tokens": 27249
+    }
+  ],
+  "best_serial_ms": 1958.941,
+  "median_parallel_ms": 853.068,
+  "speedup_percent": 56.45,
+  "best_serial_tokens": 27249,
+  "max_parallel_tokens": 27249,
+  "token_ratio": 1.0,
+  "checks": {
+    "planned_together": true,
+    "serial_baseline": true,
+    "actual_overlap": true,
+    "reverse_completion": true,
+    "declared_result_order": true,
+    "no_parent_rereads": true,
+    "wall_time": true,
+    "token_cost": true
+  },
+  "passed": true
+}

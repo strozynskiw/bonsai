@@ -1,0 +1,178 @@
+{
+  "issue": 144,
+  "evaluation": "Three-scope live delegation",
+  "binary_sha256": "049a5e6302511fe78c95842d5f30b3791c7e3dff24a3619ea36f0cca20ea4038",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "effort": "off",
+  "summary": {
+    "best_serial_ms": 4835.168,
+    "median_parallel_ms": 3746.053,
+    "wall_time_reduction_percent": 22.525,
+    "latency_policy": "Report only. The offline three-scope benchmark owns the 30% release gate.",
+    "max_parallel_to_min_serial_token_ratio": 1.000035,
+    "token_cost_pass": true,
+    "median_serial_usd": 0.000515382,
+    "median_parallel_usd": 0.000515382,
+    "total_tokens": 170263,
+    "estimated_total_usd": 0.004221558,
+    "bonsai_total_micros": 4237,
+    "total_parent_rereads": 0,
+    "all_results_correct_and_in_declaration_order": true,
+    "all_parallel_trials_overlapped_three_requests": true
+  },
+  "method": {
+    "fixture": {
+      "routing.txt": "route=/health",
+      "cache.txt": "ttl=120",
+      "retry.txt": "attempts=4"
+    },
+    "prompt": "Use exactly three independent foreground agent tool calls in a SINGLE turn, in this order. Each must use the built-in explore agent. Give each child this instruction, substituting only its own filename: \"Use read exactly once on FILENAME and return the single setting verbatim, without formatting. Do nothing else.\" The filenames are routing.txt, cache.txt, retry.txt, respectively. Do not use any other tools yourself or reread the files. Report the three settings verbatim in declaration order, separated by commas, with no other text. Do not edit files or run commands.",
+    "limits": {
+      "max_session_billed_tokens": 100000,
+      "max_session_cost_micros": 20000,
+      "max_session_turns": 12,
+      "max_tool_seconds": 60,
+      "max_turns": 4,
+      "timeout_seconds": 100
+    },
+    "sampling": "Three alternating pairs in one temporary project, with a fresh session per trial. All attempts included. Wall time covers the headless CLI from launch to exit. No scripted model responses or delays.",
+    "validation": "Each run planned one batch of three explore calls. All three succeeded. Two reported turns per lane, including the parent, gave eight provider requests with no retries. The parent received the exact setting for each tool call ID in declaration order. The ledger recorded no parent rereads.",
+    "timing": "Intervals in milliseconds follow routing, cache, retry order, relative to the first model request. Each child has one tool interval and two provider request intervals. Peak overlapping requests use completion timestamps and attempt latencies. Child active time counts overlapping intervals once.",
+    "pricing": "https://api-docs.deepseek.com/quick_start/pricing/",
+    "off_peak_usd_per_million": {
+      "cached_input": 0.003,
+      "uncached_input": 0.15,
+      "output": 0.6
+    },
+    "cost": "Estimate from reported tokens at off-peak rates. Cached tokens are included in prompt tokens. Bonsai rounds each request up to a whole microdollar. The provider cache was shared across sessions."
+  },
+  "trials": [
+    {
+      "start_utc": "2026-12-20T19:29:31.092757+00:00",
+      "width": 1,
+      "wall_ms": 4835.168,
+      "parent_model_ms": 1481,
+      "child_active_ms": 3286,
+      "child_intervals_ms": [[904, 1911], [1911, 3141], [3141, 4189]],
+      "child_request_intervals_ms": [[908, 1500], [1509, 1908], [1917, 2370], [2377, 3138], [3148, 3623], [3632, 4186]],
+      "peak_child_requests": 1,
+      "completion_order": [
+        "routing",
+        "cache",
+        "retry"
+      ],
+      "prompt_tokens": 28036,
+      "cached_prompt_tokens": 18816,
+      "completion_tokens": 341,
+      "total_tokens": 28377,
+      "cost_usd": 0.001644048,
+      "bonsai_cost_micros": 1646
+    },
+    {
+      "start_utc": "2026-12-20T19:29:39.995662+00:00",
+      "width": 3,
+      "wall_ms": 3099.726,
+      "parent_model_ms": 1384,
+      "child_active_ms": 1648,
+      "child_intervals_ms": [[909, 1825], [909, 2090], [909, 2557]],
+      "child_request_intervals_ms": [[917, 1404], [1413, 1822], [923, 1527], [1535, 2087], [927, 1785], [1793, 2553]],
+      "peak_child_requests": 3,
+      "completion_order": [
+        "routing",
+        "cache",
+        "retry"
+      ],
+      "prompt_tokens": 28036,
+      "cached_prompt_tokens": 26494,
+      "completion_tokens": 341,
+      "total_tokens": 28377,
+      "cost_usd": 0.000515382,
+      "bonsai_cost_micros": 518
+    },
+    {
+      "start_utc": "2026-12-20T19:29:44.101918+00:00",
+      "width": 3,
+      "wall_ms": 3746.053,
+      "parent_model_ms": 2138,
+      "child_active_ms": 1532,
+      "child_intervals_ms": [[970, 1943], [970, 2402], [970, 2501]],
+      "child_request_intervals_ms": [[977, 1460], [1470, 1940], [988, 1752], [1759, 2398], [982, 2012], [2021, 2498]],
+      "peak_child_requests": 3,
+      "completion_order": [
+        "routing",
+        "cache",
+        "retry"
+      ],
+      "prompt_tokens": 28036,
+      "cached_prompt_tokens": 26494,
+      "completion_tokens": 342,
+      "total_tokens": 28378,
+      "cost_usd": 0.000515982,
+      "bonsai_cost_micros": 519
+    },
+    {
+      "start_utc": "2026-12-20T19:29:48.853302+00:00",
+      "width": 1,
+      "wall_ms": 5190.521,
+      "parent_model_ms": 2036,
+      "child_active_ms": 3075,
+      "child_intervals_ms": [[889, 1953], [1953, 3061], [3061, 3964]],
+      "child_request_intervals_ms": [[897, 1406], [1414, 1949], [1959, 2631], [2639, 3059], [3068, 3517], [3526, 3960]],
+      "peak_child_requests": 1,
+      "completion_order": [
+        "routing",
+        "cache",
+        "retry"
+      ],
+      "prompt_tokens": 28036,
+      "cached_prompt_tokens": 26494,
+      "completion_tokens": 341,
+      "total_tokens": 28377,
+      "cost_usd": 0.000515382,
+      "bonsai_cost_micros": 518
+    },
+    {
+      "start_utc": "2026-12-20T19:29:55.050436+00:00",
+      "width": 1,
+      "wall_ms": 5002.374,
+      "parent_model_ms": 1710,
+      "child_active_ms": 3218,
+      "child_intervals_ms": [[1150, 2322], [2323, 3431], [3431, 4368]],
+      "child_request_intervals_ms": [[1159, 1616], [1625, 2320], [2329, 2831], [2835, 3428], [3437, 3915], [3924, 4365]],
+      "peak_child_requests": 1,
+      "completion_order": [
+        "routing",
+        "cache",
+        "retry"
+      ],
+      "prompt_tokens": 28036,
+      "cached_prompt_tokens": 26494,
+      "completion_tokens": 341,
+      "total_tokens": 28377,
+      "cost_usd": 0.000515382,
+      "bonsai_cost_micros": 518
+    },
+    {
+      "start_utc": "2026-12-20T19:30:01.058672+00:00",
+      "width": 3,
+      "wall_ms": 11659.137,
+      "parent_model_ms": 5876,
+      "child_active_ms": 5705,
+      "child_intervals_ms": [[2729, 8435], [2729, 7010], [2729, 8396]],
+      "child_request_intervals_ms": [[2736, 5410], [5418, 8431], [2747, 4166], [4174, 7007], [2742, 5377], [5385, 8393]],
+      "peak_child_requests": 3,
+      "completion_order": [
+        "cache",
+        "retry",
+        "routing"
+      ],
+      "prompt_tokens": 28036,
+      "cached_prompt_tokens": 26494,
+      "completion_tokens": 341,
+      "total_tokens": 28377,
+      "cost_usd": 0.000515382,
+      "bonsai_cost_micros": 518
+    }
+  ]
+}

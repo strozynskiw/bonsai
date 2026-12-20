@@ -137,6 +137,21 @@ jobs:
       - name: Smoke release binary
         run: |
           target/${{ matrix.target }}/release/bonsai --version
+      - name: Gate read-only delegation on the offline three-scope benchmark
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
+        run: |
+          python3 -m unittest eval.test_parallel_delegation
+          mkdir -p target/eval
+          python3 eval/parallel_delegation.py --binary target/${{ matrix.target }}/release/bonsai-shipping \
+            | tee target/eval/parallel-delegation.json
+      - name: Upload delegation benchmark evidence
+        if: always() && matrix.target == 'x86_64-unknown-linux-gnu'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: parallel-delegation
+          path: target/eval/parallel-delegation.json
+          if-no-files-found: warn
       - name: Measure and compare release binary performance
         env:
           BONSAI_PERF_BINARY: target/${{ matrix.target }}/release/bonsai-shipping
