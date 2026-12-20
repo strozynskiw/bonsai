@@ -2,27 +2,32 @@
 
 ## Install
 
-**From binaries (recommended)** — one line, no Rust toolchain required. The
-installer detects your platform, verifies the download against the release's
-Ed25519-signed manifest, and installs to `~/.local/bin` (override with
-`BONSAI_INSTALL_DIR`; pin a release with `BONSAI_VERSION=v0.2.0`):
+**From binaries (recommended)** — no Rust toolchain required. The installer
+selects the newest published CLI release, including prereleases, detects your
+platform, and verifies the download against the release's Ed25519-signed
+manifest. It installs to `~/.local/bin` by default.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/strozynskiw/bonsai/master/install.sh | sh
 ```
 
-**From source** — with Cargo (requires a recent stable Rust toolchain):
+**From source** — with a recent stable Rust toolchain, build the current
+`master` branch using Cargo.
 
 ```sh
-cargo install --git https://github.com/strozynskiw/bonsai.git --tag v0.2.0 --locked
+cargo install --git https://github.com/strozynskiw/bonsai.git --locked bonsai
 ```
 
-Install the latest development state from `master`, or update an existing
-source installation (`--force` reinstalls when the version is unchanged):
+To reinstall from source when the package version hasn't changed, add
+`--force` before `bonsai`.
 
-```sh
-cargo install --git https://github.com/strozynskiw/bonsai.git --locked --force bonsai
-```
+**Choosing a specific version** — copy a CLI tag from
+[GitHub Releases](https://github.com/strozynskiw/bonsai/releases), including
+the leading `v`. Replace `vX.Y.Z` with that tag in either option below.
+
+- For the binary installer, replace `| sh` with `| BONSAI_VERSION=vX.Y.Z sh`.
+  Set `BONSAI_INSTALL_DIR` on the same `sh` command to change the destination.
+- For a source build, insert `--tag vX.Y.Z` before `--locked`.
 
 Bonsai is developed and tested on macOS 13+ (Apple Silicon and Intel) and Ubuntu
 22.04+ (x86-64 and arm64); other glibc distributions are best effort. Windows,
