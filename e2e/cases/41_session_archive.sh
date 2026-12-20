@@ -27,6 +27,7 @@ with sqlite3.connect(sys.argv[1]) as db:
             "started_at_ms,updated_at_ms,summary,conversation_cache_key,kind) "
             "VALUES(?,?,?,'openai-compatible','mock-model',?,'completed',?,?,?,?,'task')",
             (100+i, project, title, reasoning, now+i, now+i, title, f"test-{i}"))
+    db.execute("UPDATE sessions SET status = 'failed' WHERE id = 130")
 PY
 
 tui_keys "/sessions" Enter
@@ -50,15 +51,22 @@ tui_quit
 
 E2E_BONSAI_ARGS=(-c)
 tui_start 120 32 || e2e_done
-expect "latest skips archived after restart" "#129 active"
+expect "latest skips archived after restart" "#129 completed"
 tui_keys "/sessions" Enter
 expect "archive count survives restart" "Archived (1)"
 tui_keys Tab "/#130" Enter
 expect "find by id" "APQ release"
 tui_keys Enter
-expect "resume selected archived session" "#130 active"
+expect "resume selected archived session" "#130 failed"
 tui_keys "/sessions" Enter
 expect "resume restored the session" "Archived (0)"
 tui_keys Escape
 tui_quit
+if python3 - "$E2E_BONSAI_HOME/bonsai.db" <<'PYTEST'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    assert db.execute("SELECT status FROM sessions WHERE id=130").fetchone() == ("failed",)
+PYTEST
+then _pass "read-only resume preserves failure on exit"
+else _fail "opening the session changed its outcome"; fi
 e2e_done

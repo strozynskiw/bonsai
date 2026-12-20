@@ -23,8 +23,9 @@ tui_keys "/yolo on" Enter
 expect_meta "yolo marker appears"         "· yolo"
 forbid_meta "yolo is distinct from auto"  "auto-accept"
 
-echo "/autonomy ask (quiet — no marker):"
+echo "/autonomy ask:"
 tui_keys "/autonomy ask" Enter
+expect_meta "explicit approval marker" "· ask"
 forbid_meta "auto-accept cleared"         "· auto-accept"
 forbid_meta "yolo cleared"                "· yolo"
 

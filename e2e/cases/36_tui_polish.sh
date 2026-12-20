@@ -31,7 +31,7 @@ expect "theme is selectable under Appearance" "> theme"
 tui_keys Enter
 expect "theme action opens the theme picker" "Themes"
 tui_keys Escape
-tui_keys "/settings" Enter
+expect "picker returns to settings" "Settings"
 tui_keys Home Down Down Down Down Down Down Down Down
 expect "budget section can receive focus" "> [+] Budgets"
 tui_keys Enter

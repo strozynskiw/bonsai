@@ -23,7 +23,7 @@ tui_keys Left End Right
 tui_keys "mock-model" Enter
 expect_meta "mock model selected" "Coding · mock-model"
 tui_keys "/goal Explain GOAL_CONVERSATION with code evidence" Enter
-expect_meta "goal accepts conversation" "Enter send"
+expect_meta "goal accepts conversation" "Enter queue"
 expect "goal timer is visible during pursuit" "goal active ·"
 tui_keys "Discard WITHDRAWN_TOKEN" Enter
 expect "withdrawable follow-up is staged" "WITHDRAWN_TOKEN"

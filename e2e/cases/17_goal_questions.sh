@@ -23,6 +23,7 @@ expect "question opens while the run remains active" "Select cache strategy"
 expect "recommended choice is visible" "Persistent (Recommended)"
 tui_keys Tab
 expect_meta "hiding the question exposes the composer" "Coding · mock-model"
+expect_meta "hidden question remains actionable" "Waiting for you · /questions"
 tui_keys "/questions" Enter
 expect "pending question reopens" "Select cache strategy"
 tui_keys Down Enter

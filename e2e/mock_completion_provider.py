@@ -22,7 +22,7 @@ class CompletionServer(ThreadingHTTPServer):
         self.server_name = "127.0.0.1"
         self.server_port = self.server_address[1]
 
-    def __init__(self, address, request_log, truncate_first=False, literal_think=False, unverified=False):
+    def __init__(self, address, request_log, truncate_first=False, literal_think=False, unverified=False, reject_first=False):
         super().__init__(address, CompletionHandler)
         self.request_log = request_log
         self.request_count = 0
@@ -30,6 +30,7 @@ class CompletionServer(ThreadingHTTPServer):
         self.truncate_first = truncate_first
         self.literal_think = literal_think
         self.unverified = unverified
+        self.reject_first = reject_first
 
     def record_request(self, payload):
         with self.request_lock:
@@ -61,6 +62,15 @@ class CompletionHandler(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(content_length))
         request_id = self.server.record_request(payload)
         self.close_connection = True
+        if self.server.reject_first and request_id == 1:
+            body = json.dumps({"error": {"message": "fixture rejected parameter"}}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -73,6 +83,9 @@ class CompletionHandler(BaseHTTPRequestHandler):
             else "No change was needed; "
             f"deterministic request-{request_id} complete."
         )
+        if self.server.unverified and request_id > 2:
+            # The next session receives only a claim, with no tool call.
+            answer = "Wszystkie testy przeszły."
         chunks = [
             {
                 "choices": [
@@ -120,11 +133,11 @@ class CompletionHandler(BaseHTTPRequestHandler):
 
 def main():
     if len(sys.argv) not in (3, 4) or (
-        len(sys.argv) == 4 and sys.argv[3] not in ("--truncate-first", "--literal-think", "--unverified")
+        len(sys.argv) == 4 and sys.argv[3] not in ("--truncate-first", "--literal-think", "--unverified", "--reject-first")
     ):
         raise SystemExit(
             "usage: mock_completion_provider.py <ready-file> <request-log> "
-            "[--truncate-first|--literal-think|--unverified]"
+            "[--truncate-first|--literal-think|--unverified|--reject-first]"
         )
     ready_file = Path(sys.argv[1])
     request_log = Path(sys.argv[2])
@@ -135,6 +148,7 @@ def main():
         truncate_first=mode == "--truncate-first",
         literal_think=mode == "--literal-think",
         unverified=mode == "--unverified",
+        reject_first=mode == "--reject-first",
     ) as server:
         ready_file.write_text(
             f"http://127.0.0.1:{server.server_port}/v1", encoding="utf-8"

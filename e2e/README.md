@@ -69,6 +69,38 @@ The "chat is ready" signal is the composer meta line `● Coding · … ` (or
 `Planning ·`).
 `tui_start` blocks on it instead of sleeping a fixed interval.
 
+## Release latency and accessibility
+
+Run the optional benchmark from the repository root with an absolute
+`CARGO_TARGET_DIR` if you use a custom build directory.
+
+```bash
+cargo build --release --locked
+bash e2e/tests/large_terminal.sh
+```
+
+The benchmark uses a fresh verifier session and a local provider. It sends
+two warmup keys and 26 timed keys at 140×40, 180×55 and 220×65, then repeats
+after ten turns containing 500 Markdown paragraphs. The CSV records each
+delay in milliseconds from launching tmux send-keys to matching PTY output.
+This includes process startup and scheduling time. Compare runs at similar
+machine load. The benchmark checks the echoed text and sets no timing gate.
+
+Case 43 checks the text and reading order exposed by `--screen-reader`.
+For a manual VoiceOver check, use a fresh verifier session with
+`./e2e/verifier.sh -- --screen-reader --reduced-motion`. Check that setup
+speaks the selected choice, Esc returns to the composer, and typing
+`/help` and filtering for `/models` announces the active command.
+Confirm that Enter inserts the command without running it. Check the
+spoken order again after resizing the terminal.
+
+On macOS this optional test round-trips the text selected by `/copy`
+through a private AppKit pasteboard. It leaves the general clipboard alone.
+
+```bash
+cargo test --locked selected_command_round_trips_on_private_macos_pasteboard -- --ignored
+```
+
 ## Layout
 
 ```
@@ -78,6 +110,8 @@ e2e/
   lib.sh        # isolated env, tmux driver, render-aware assertions
   tests/
     verifier_isolation.sh # parent-state byte-identity + credential scrub guard
+    large_terminal.sh     # opt-in release benchmark with a loopback provider
+    terminal_latency.py   # key echo measurements on the verifier pane
   cases/
     00_startup.sh          # boots to chat; compact header on a short terminal
     01_execution_modes.sh  # /autonomy, /yolo, Alt+M  (idle-/yolo regression guard)
@@ -96,6 +130,10 @@ e2e/
     18_context_continuity.sh # memory provenance, rolling compaction, restore, fallback, resume
     25_composer_emacs_keys.sh # composer shortcuts, multiline edits, Unicode, /keys
     36_tui_polish.sh       # onboarding skip/resume and grouped settings at two sizes
+    39_followup_delivery.sh # resume, explicit restore, no automatic resend
+    40_tui_regressions.sh  # reflow, folded output, and project approval
+    42_recovery_and_help.sh # model setup, command insertion, explicit retry
+    43_accessibility.sh    # labelled screen-reader output at 220×65
   mock_streaming_provider.py # deterministic loopback SSE provider
   mock_context_provider.py   # finite context-continuity and oversized-summary scenarios
 ```

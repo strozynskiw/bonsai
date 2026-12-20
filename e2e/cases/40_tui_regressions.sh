@@ -54,7 +54,7 @@ resize_terminal() {
 }
 
 tui_start 50 12 'Welcome to Bonsai' keep || e2e_done
-tui_keys Enter Enter Enter
+tui_keys Enter End Enter End Enter
 tui_keys Down Enter Enter
 expect "default autonomy is visible" "> balanced"
 tui_keys Down
@@ -133,7 +133,24 @@ tui_keys Tab
 tui_keys "Edit the first line of src/numbers.txt" Enter
 expect "edit requires permission" "workspace-write"
 forbid "a pending edit is not a change" "edited src/numbers.txt"
-forbid "permission owns Enter" "Enter send"
+forbid "permission owns Enter" "Enter queue"
+tui_keys C-a C-p C-n M-s
+expect "modified approval keys leave the request pending" "workspace-write"
+if cmp -s "$E2E_HOME/original" src/numbers.txt; then
+  _pass "modified keys did not authorize a write"
+else
+  _fail "modified keys authorized a write"
+fi
+tui_keys p
+expect "permanent allow needs confirmation" "Y save project allow rule"
+tui_keys Enter C-y
+expect "Enter and Ctrl+Y cannot save a project rule" "Y save project allow rule"
+# Separate events: ESC immediately followed by n encodes Alt+n on a PTY.
+tui_keys Escape
+forbid "back clears the allow confirmation" "Y save project allow rule"
+tui_keys n
+expect "permanent deny needs confirmation" "Y save project deny rule"
+tui_keys Escape
 tx set-buffer "obscured"
 tx paste-buffer -p -t "$E2E_SESSION"
 tui_keys d
@@ -148,8 +165,8 @@ else
 fi
 tui_keys "Try the edit again." Enter
 expect "retry requests permission" "workspace-write"
-tui_keys a
-expect "approval processed" "Second decision received."
+tui_keys p y
+expect "confirmed project rule authorizes the retry" "Second decision received."
 expect "completed edit is reported" "edited src/numbers.txt"
 if grep -q '^AA |' src/numbers.txt; then
   _pass "approved edit changed the file"

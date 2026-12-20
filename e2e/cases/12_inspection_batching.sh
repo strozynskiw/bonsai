@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# Real terminal coverage for inspection batching (#143): the advisory must
-# reach the wire after a singleton streak, declarations must be recorded, and
-# the per-turn batch diagnostics must persist.
+# Track inspection batching without injecting steering into model requests.
 #
 # Run via ./e2e/run.sh cases/12_inspection_batching.sh — the scripted provider
 # reads repo-relative paths, so the pane's cwd must be this directory.
 set -uo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
 E2E_ASSERT_TRIES=120
-e2e_begin "${E2E_BATCHING_CASE_NAME:-12_inspection_batching: advisory, declarations, and diagnostics}"
+e2e_begin "${E2E_BATCHING_CASE_NAME:-12_inspection_batching: declarations, and diagnostics}"
 
 provider_ready="$E2E_HOME/provider-url"
 provider_requests="$E2E_HOME/provider-requests.jsonl"
@@ -94,12 +92,11 @@ expect "first singleton read renders" "lib.sh"
 expect "batched pair renders" "01_execution_modes.sh"
 expect "final answer renders" "Inspection batching verified"
 
-# Wire evidence: the advisory is a conversation message, so it must appear in
-# the payload that follows the third consecutive singleton turn.
-request_assert "advisory reaches the wire after the streak" 4 \
-  '"Inspection batching advisory:" in json.dumps(payload)'
-request_assert "advisory carries the untrusted versions frame" 4 \
-  '"inspection batching versions" in json.dumps(payload)'
+# A singleton streak is diagnostic only. Retain the model's own declaration.
+request_assert "no advisory after the streak" 4 \
+  '"Inspection batching advisory:" not in json.dumps(payload)'
+request_assert "no injected versions frame" 4 \
+  '"inspection batching versions" not in json.dumps(payload)'
 request_assert "model declaration is echoed back" 4 \
   '"Inspection dependency:" in json.dumps(payload)'
 request_assert "no advisory before the streak" 3 \
@@ -111,8 +108,8 @@ cp -p "$provider_requests" "$E2E_EVIDENCE/provider-requests.jsonl"
 # Persistence evidence: one diagnostics row per inspection turn.
 database_assert "diagnostics persist for every inspection turn" \
   "SELECT COUNT(*) FROM usage_turns WHERE inspection_batch_json IS NOT NULL" 4
-database_assert "the advisory is recorded exactly once" \
-  "SELECT COUNT(*) FROM usage_turns WHERE inspection_batch_json LIKE '%\"advisory_emitted\":true%'" 1
+database_assert "no advisory is recorded" \
+  "SELECT COUNT(*) FROM usage_turns WHERE inspection_batch_json LIKE '%\"advisory_emitted\":true%'" 0
 database_assert "the parallel turn is classified as batched" \
   "SELECT json_extract(inspection_batch_json, '\$.classification') FROM usage_turns \
    WHERE json_extract(inspection_batch_json, '\$.classification') = 'batched'" "batched"

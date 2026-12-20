@@ -2,6 +2,9 @@
 # Persistent MCP and skill toggles through the real managers.
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
+# The first /mcp waits for a separate stdio process to finish initialization.
+# Keep polling for the rendered state on loaded machines, without a fixed sleep.
+E2E_ASSERT_TRIES=80
 e2e_begin "32_persistent_extension_toggles"
 
 mkdir -p "$E2E_HOME/workspace" "$E2E_BONSAI_HOME"

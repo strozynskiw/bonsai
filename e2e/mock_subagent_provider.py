@@ -13,6 +13,9 @@ class SubagentServer(BatchingServer):
         super().record_request(payload)
         names = [tool["function"]["name"] for tool in payload.get("tools", [])]
         if "agent" not in names:
+            if any("DISCOVERY_FIXTURE" in str(m.get("content")) for m in payload["messages"]):
+                # Stop after one discovery, even if the schema failed to load.
+                return 2 if any(m["role"] == "tool" for m in payload["messages"]) else 8
             if any(
                 message.get("role") == "system"
                 and "SCOPED_SKILL_AGENT" in message.get("content", "")
@@ -28,15 +31,13 @@ class SubagentServer(BatchingServer):
                     return 6
                 return 4
             return 2
-        if not any(name.startswith("mcp__") for name in names):
-            return 7
         calls = {call.get("id"): call.get("function", {}).get("name")
                  for message in payload["messages"]
                  for call in message.get("tool_calls") or []}
         if any(message.get("role") == "tool" and calls.get(message.get("tool_call_id")) == "agent"
                for message in payload["messages"]):
             return 3
-        return 1
+        return 1 if any(name.startswith("mcp__") for name in names) else 7
 
 
 def serve_mcp():
@@ -72,7 +73,8 @@ def main():
     SCRIPT[1] = ("", [
         {"name": "agent", "arguments": json.dumps({
             "agent": name,
-            "prompt": "Read-only analysis: report the fixture result without tool calls.",
+            "prompt": ("DISCOVERY_FIXTURE: load the question schema without asking a question."
+                       if name == "explore" else "Read-only analysis: report the fixture result."),
             "run_in_background": True,
         })}
         for name in ("explore", "research", "review", "security-review", "skill-reader")
@@ -83,6 +85,7 @@ def main():
     SCRIPT[5] = ("Loaded trace-fixture.", [])
     SCRIPT[6] = ("The skill did not load.", [])
     SCRIPT[7] = ("", [{"name": "discover_tools", "arguments": '{"query":"regression"}'}])
+    SCRIPT[8] = ("", [{"name": "discover_tools", "arguments": '{"query":"question"}'}])
     with SubagentServer(("127.0.0.1", 0), request_log) as server:
         ready_file.write_text(f"http://127.0.0.1:{server.server_port}/v1", encoding="utf-8")
         server.serve_forever()

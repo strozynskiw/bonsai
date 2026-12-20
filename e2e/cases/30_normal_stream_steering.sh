@@ -23,7 +23,7 @@ tui_keys "mock-model" Enter
 expect_meta "mock model selected" "Coding · mock-model"
 tui_keys "/yolo on" Enter
 tui_keys "Explain STEERING_ORIGINAL" Enter
-expect_meta "first response is streaming" "Enter send"
+expect_meta "first response is streaming" "Enter queue"
 tui_keys "Also mention STEERING_FOLLOWUP." Enter
 expect "follow-up is staged" "STEERING_FOLLOWUP"
 touch "$provider_release"
@@ -42,5 +42,5 @@ PY
 then _pass "normal follow-up reached the active run before the stale tool"
 else _fail "normal follow-up delivery"; fi
 cp "$provider_requests" "$E2E_EVIDENCE/provider-requests.jsonl"
-tui_keys "/quit" Enter
+tui_quit
 e2e_done

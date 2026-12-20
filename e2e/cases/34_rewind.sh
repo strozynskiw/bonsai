@@ -38,6 +38,11 @@ tui_keys "/rewind" Enter
 expect "picker lists the second prompt" "Restore to before a prompt"
 expect "conversation key is visible" "v conversation"
 tui_keys v
+expect "rewind previews scope" "Conversation only"
+expect "rewind requests confirmation" "Y confirm rewind"
+tui_keys Escape
+expect "cancelling keeps checkpoint picker" "Restore to before a prompt"
+tui_keys v y
 expect "rewind result is visible" "Rewound the conversation"
 expect "earlier answer stays visible" "First fixture answer"
 forbid "second answer was removed" "Second fixture answer"

@@ -73,7 +73,7 @@ while True:
         # Ignore a final partial JSONL row while the provider is appending it.
         requests = [json.loads(line) for line in stream if line.endswith("\n")]
     children = [p for p in requests if "agent" not in names(p)]
-    if (len(children) >= 6 and any(loaded_skill(p) for p in children)) or time.monotonic() >= deadline:
+    if (len(children) >= 7 and any(loaded_skill(p) for p in children)) or time.monotonic() >= deadline:
         break
     time.sleep(0.05)
 with open(sys.argv[2], "w", encoding="utf-8") as evidence:
@@ -88,16 +88,39 @@ assert any(call.get("function", {}).get("name") == "discover_tools"
 results = "\n".join(str(m.get("content", "")) for p in parents for m in p["messages"] if m.get("role") == "tool")
 for name in ("explore", "research", "review", "security-review", "skill-reader"):
     assert f"({name}). I will resume when it finishes." in results, f"{name} did not launch in background: {results}"
-assert len(children) >= 6, f"only {len(children)} child requests observed"
+assert len(children) >= 7, f"only {len(children)} child requests observed"
 assert all(not t["function"]["name"].startswith("mcp__") for p in children for t in p.get("tools", [])), "child inherited MCP"
 for child in children:
     system = system_text(child)
     assert "## Skills" in system and "trace-fixture" in system
     available = system.split("## Available tools\n", 1)[1].splitlines()[0]
     assert [name.strip("`") for name in available.split(", ")] == names(child)
+    for tool in child.get("tools", []):
+        if tool["function"]["name"] == "discover_tools":
+            description = tool["function"]["description"]
+            assert "terminal" not in description and "MCP" not in description, description
+            assert "question" in description or "already loaded" in description, description
 scoped = [p for p in children if "SCOPED_SKILL_AGENT" in system_text(p)]
 assert len(scoped) == 2 and all(names(p) == ["read", "skill"] for p in scoped)
 assert loaded_skill(scoped[1]), "scoped skill did not load"
+# Count each invocation once, rather than counting a growing conversation
+# prefix repeatedly. The restricted skill reader should never need discovery.
+def calls(payloads, name):
+    return {call["id"] for payload in payloads for msg in payload["messages"]
+            for call in msg.get("tool_calls") or [] if call["function"]["name"] == name}
+
+explore = [p for p in children if any("DISCOVERY_FIXTURE" in str(m.get("content"))
+                                     for m in p["messages"] if m["role"] == "user")]
+assert len(explore) == 2
+assert "question" not in names(explore[0]) and "question" in names(explore[1])
+assert len(calls(explore, "discover_tools")) == 1
+assert not calls(scoped, "discover_tools")
+discoveries = len(calls(children, "discover_tools"))
+print(f"delegation: {len(children)} child requests, {discoveries} child discoveries, "
+      f"{len(calls(parents, 'discover_tools'))} parent discoveries, "
+      f"skill loaded on request {next(i for i, p in enumerate(scoped, 1) if loaded_skill(p))}")
+assert discoveries == 1 and len(calls(scoped, "skill")) == 1
+assert len(calls(parents, "discover_tools")) == 1
 print("PASS: delegated grants matched the prompts and the scoped skill loaded")
 PY
 # Closing the pane makes the shared screen-settle helper fail under errexit.

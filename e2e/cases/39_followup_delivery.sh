@@ -35,12 +35,17 @@ import sys
 with sqlite3.connect(sys.argv[1]) as db:
     session = db.execute('SELECT MAX(id) FROM sessions').fetchone()[0]
     seq = db.execute('SELECT COALESCE(MAX(seq),-1)+1 FROM transcript_blocks WHERE session_id=?',(session,)).fetchone()[0]
-    for offset, (state, text) in enumerate([
-        ('delivered','Previously received follow-up'),
-        ('interrupted','Unsent follow-up sentinel'),
-        ('unknown','Unknown delivery sentinel'),
+    for offset, (state, text, recovery) in enumerate([
+        ('delivered','Previously received follow-up',None),
+        ('interrupted','Explain [Text 1: 4 lines] please','text'),
+        ('interrupted','[Text 2: 8 lines]','requires_attachments'),
+        ('interrupted','Unsent follow-up sentinel',None),
+        ('unknown','Unknown delivery sentinel',None),
     ]):
-        metadata = json.dumps({'run_id':'recorded-run','request_id':state,'state':state})
+        receipt = {'run_id':'recorded-run','request_id':str(offset),'state':state}
+        if recovery:
+            receipt.update(run_id='tui-recorded', recovery=recovery)
+        metadata = json.dumps(receipt)
         db.execute("INSERT INTO transcript_blocks(session_id,seq,kind,title,body,metadata_json) VALUES (?,?,'followup','',?,?)",(session,seq+offset,text,metadata))
     print(session)
 PY
@@ -51,17 +56,43 @@ tui_start 140 40 || e2e_done
 expect "received follow-up keeps its label" "you · Delivered"
 expect "unsent follow-up stays visible" "Not delivered (run ended)"
 expect "uncertain receipt stays explicit" "Delivery unknown (run interrupted)"
+tui_keys F3
+expect_input "explicit recovery restores only confirmed unsent text" "Unsent follow-up sentinel"
+tui_keys Escape
 tui_keys "Continue the saved conversation" Enter
 expect "new explicit reply appears" "deterministic request-2 complete"
 expect_meta "resumed turn returns to idle" "● Coding · mock-model"
+tui_keys F3
+expect_input "cancelling the draft keeps recovery available" "Unsent follow-up sentinel"
+tui_keys Enter
+expect "explicit resend gets a reply" "deterministic request-3 complete"
+expect "original interruption remains visible" "Not delivered in original run · resent"
+expect_meta "resend settles" "● Coding · mock-model"
+tui_quit || e2e_done
+tui_start 140 40 || e2e_done
+expect "resend receipt survives restart" "Not delivered in original run · resent"
+tui_keys F3
+expect_input "F3 restores the earlier literal text" "Explain [Text 1: 4 lines] please"
+expect "missing payload does not block the earlier message" "Skipped 1 unavailable"
+forbid "farewell is transient" "Goodbye!"
+tui_keys Enter
+expect "earlier resend gets a reply" "deterministic request-4 complete"
+expect_meta "second resend settles" "● Coding · mock-model"
+tui_keys F3
+expect "only the unavailable attachment remains" "Attachments unavailable"
+forbid_input "F3 skips confirmed resends" "Explain [Text 1: 4 lines] please"
 tui_quit || e2e_done
 if python3 - "$provider_requests" <<'PY'
 import json
 import sys
 with open(sys.argv[1],encoding='utf-8') as stream:
     requests = [json.loads(line) for line in stream if line.strip()]
-assert len(requests) == 2, 'resume must not automatically prompt'
-payload = json.dumps(requests[-1].get('messages',[]))
+assert len(requests) == 4, 'resume must not automatically prompt'
+assert "Unsent follow-up sentinel" in requests[2]["messages"][-1]["content"]
+assert "Explain [Text 1: 4 lines] please" in requests[3]["messages"][-1]["content"]
+assert "Explain [Text 1: 4 lines] please" not in json.dumps(requests[:3])
+assert "[Text 2: 8 lines]" not in json.dumps(requests)
+payload = json.dumps(requests[1].get('messages',[]))
 assert 'Unsent follow-up sentinel' not in payload
 assert 'Unknown delivery sentinel' not in payload
 PY
