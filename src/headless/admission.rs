@@ -9,7 +9,6 @@ use crate::storage::{
 };
 use crate::task_intent::TaskPromptKind;
 use anyhow::Context;
-use tokio_util::sync::CancellationToken;
 
 enum AdmissionFailure {
     Verification(String),
@@ -79,7 +78,7 @@ impl HeadlessRun {
         )
         .await;
         let limits = RunLimits::from_budget(core.run_budget).with_timeout(self.config.timeout);
-        let cancellation = CancellationToken::new();
+        let cancellation = self.sink.run_cancellation();
         let lease = match core
             .run_session
             .begin(RunRequest {

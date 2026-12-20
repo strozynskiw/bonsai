@@ -73,6 +73,11 @@ web-search env vars are read at startup too.
 
 ## Output formats
 
+On Unix, closing the last reader of a stdout pipe cancels the active run,
+even while Bonsai is buffering an answer. This also applies to JSON output
+and `--report brief`. If a downstream program such as `head` may exit early
+and you want the run to finish, redirect stdout to a file and read that file.
+
 Every JSON object and stream event carries `schema_version: 1`; the
 [compatibility contract](compatibility.md) governs changes. Human-readable
 text and TUI layout are *not* machine-readable surfaces.

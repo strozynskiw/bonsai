@@ -342,6 +342,8 @@ pub(crate) async fn run(config: HeadlessConfig) -> Result<HeadlessRunOutcome, He
         return run_brief(config).await;
     }
     let sink = Arc::new(HeadlessSink::stdio(config.output_format));
+    #[cfg(unix)]
+    let _stdout_watch = sink.watch_output_pipe(io::stdout());
     let result = run_with_recovery(config, sink.clone(), None).await;
     match result {
         Ok(outcome) => Ok(outcome),
@@ -423,6 +425,8 @@ async fn run_rewind(
 async fn run_brief(config: HeadlessConfig) -> Result<HeadlessRunOutcome, HeadlessError> {
     let summary_cap = config.managed.summary_cap();
     let sink = Arc::new(HeadlessSink::silent());
+    #[cfg(unix)]
+    let _stdout_watch = sink.watch_output_pipe(io::stdout());
     let mut workspace = managed::BriefWorkspace::default();
     let result = run_with_recovery(config, sink.clone(), Some(&mut workspace)).await;
     let (report, result) = match (sink.take_managed_capture(), result) {

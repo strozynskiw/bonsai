@@ -20,6 +20,7 @@ pub(crate) struct HeadlessSink {
     assistant_output: StdMutex<String>,
     assistant_line_open: StdMutex<bool>,
     write_error: StdMutex<Option<String>>,
+    stdout_closed: CancellationToken,
     recorder: TranscriptRecorder,
     completion_evidence: crate::completion_report::CompletionEvidenceCollector,
     managed_capture: StdMutex<Option<managed::ManagedCapture>>,
@@ -84,6 +85,7 @@ impl HeadlessSink {
             assistant_output: StdMutex::new(String::new()),
             assistant_line_open: StdMutex::new(false),
             write_error: StdMutex::new(None),
+            stdout_closed: CancellationToken::new(),
             recorder: TranscriptRecorder::default(),
             completion_evidence: crate::completion_report::CompletionEvidenceCollector::default(),
             managed_capture: StdMutex::new(None),
@@ -201,26 +203,67 @@ impl HeadlessSink {
         Ok(())
     }
 
+    /// Stop streaming work when the downstream reader exits. Interrupting a
+    /// single run must not invalidate the sink or cancel a subsequent run.
+    pub(super) fn run_cancellation(&self) -> CancellationToken {
+        self.stdout_closed.child_token()
+    }
+
+    /// Answer text can be buffered until the entire response is accepted.
+    /// Detect a lost reader even when there is no write to report BrokenPipe.
+    #[cfg(unix)]
+    pub(super) fn watch_output_pipe(
+        &self,
+        output: impl std::os::fd::AsFd + Send + 'static,
+    ) -> Option<RunWatch> {
+        use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+        use nix::sys::stat::{SFlag, fstat};
+
+        let kind = SFlag::from_bits_truncate(fstat(&output).ok()?.st_mode) & SFlag::S_IFMT;
+        if !matches!(kind, SFlag::S_IFIFO | SFlag::S_IFSOCK) {
+            return None;
+        }
+        let closed = self.stdout_closed.clone();
+        Some(RunWatch::new(tokio::spawn(async move {
+            // macOS requires an interest bit to report HUP. Writable is the
+            // normal state, so use a nonblocking check and sleep between polls.
+            let mut fds = [PollFd::new(output.as_fd(), PollFlags::POLLOUT)];
+            let lost = PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL;
+            while !closed.is_cancelled() {
+                if poll(&mut fds, PollTimeout::ZERO).is_ok()
+                    && fds[0]
+                        .revents()
+                        .is_some_and(|events| events.intersects(lost))
+                {
+                    closed.cancel();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        })))
+    }
+
     fn write_stdout(&self, text: &str) {
-        self.write_to(&self.stdout, text);
+        if let Err(err) = Self::write_to(&self.stdout, text) {
+            if err.kind() == io::ErrorKind::BrokenPipe {
+                self.stdout_closed.cancel();
+            }
+            self.remember_write_error(err.to_string());
+        }
     }
 
     fn write_stderr(&self, text: &str) {
-        self.write_to(&self.stderr, text);
+        if let Err(err) = Self::write_to(&self.stderr, text) {
+            self.remember_write_error(err.to_string());
+        }
     }
 
-    fn write_to(&self, writer: &SharedWriter, text: &str) {
-        match writer.lock() {
-            Ok(mut writer) => {
-                if let Err(err) = writer
-                    .write_all(text.as_bytes())
-                    .and_then(|()| writer.flush())
-                {
-                    self.remember_write_error(err.to_string());
-                }
-            }
-            Err(err) => self.remember_write_error(format!("output lock poisoned: {err}")),
-        }
+    fn write_to(writer: &SharedWriter, text: &str) -> io::Result<()> {
+        let mut writer = writer
+            .lock()
+            .map_err(|err| io::Error::other(format!("output lock poisoned: {err}")))?;
+        writer.write_all(text.as_bytes())?;
+        writer.flush()
     }
 
     fn write_json_stdout<T: Serialize>(&self, value: &T) -> Result<()> {
@@ -565,6 +608,55 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn buffered_answer_is_cancelled_only_after_the_last_reader_leaves() {
+        let sink = HeadlessSink::silent();
+        let run = sink.run_cancellation();
+        assert!(
+            sink.watch_output_pipe(tempfile::tempfile().unwrap())
+                .is_none()
+        );
+        let (reader, writer) = nix::unistd::pipe().unwrap();
+        let second_reader = reader.try_clone().unwrap();
+        let _watch = sink.watch_output_pipe(writer).unwrap();
+        drop(reader);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!run.is_cancelled());
+        drop(second_reader);
+        tokio::time::timeout(Duration::from_secs(1), run.cancelled())
+            .await
+            .expect("reader disconnect should interrupt even a silent run");
+    }
+
+    #[test]
+    fn broken_stdout_cancels_the_run_but_closed_stderr_does_not() {
+        struct ClosedPipe;
+        impl Write for ClosedPipe {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let sink = HeadlessSink::new(
+            OutputFormat::StreamJson,
+            Box::new(ClosedPipe),
+            Box::new(ClosedPipe),
+        );
+        sink.run_cancellation().cancel();
+        let run = sink.run_cancellation();
+        sink.write_stderr("warning");
+        assert!(sink.finish_pending_writes().is_err());
+        assert!(!run.is_cancelled());
+        sink.emit_progress("streaming");
+        assert!(run.is_cancelled());
+        assert!(sink.finish_pending_writes().is_err());
+    }
 
     #[derive(Clone)]
     struct BufferWriter {
