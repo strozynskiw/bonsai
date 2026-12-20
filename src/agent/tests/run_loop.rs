@@ -5795,6 +5795,184 @@ async fn switching_provider_reuses_the_persisted_conversation_cache_key() {
 }
 
 #[tokio::test]
+async fn rejected_opening_is_absent_from_retry_and_episode_but_prior_turns_survive() {
+    let fixture = TestFixture::new();
+    let provider = MockProvider::new(vec![
+        Err(ProviderFailure::http(400, "invalid", None)),
+        finished_response("First answer"),
+        Err(ProviderFailure::http(422, "invalid", None)),
+        Err(ProviderFailure::http(400, "invalid", None)),
+        Err(ProviderFailure::http(401, "no credentials", None)),
+        Err(ProviderFailure::http(413, "body too large", None)),
+        finished_response("Last answer"),
+    ]);
+    let requests = provider.requests();
+    let mut agent = Agent::new(
+        Box::new(provider),
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    let store = crate::episode::SharedEpisodeStore::default();
+    agent.set_episode_store(store.clone());
+    for (i, input) in [
+        "REJECTED_A<pasted-text-1>REMOVE_ME</pasted-text-1>",
+        "Explain SQLite",
+        "REJECTED_B",
+        "REJECTED_C",
+        "REJECTED_D",
+        "REJECTED_E",
+        "Explain indexes",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let result = agent
+            .run(input, CancellationToken::new(), Arc::new(StdoutSink))
+            .await;
+        assert_eq!(result.is_err(), input.contains("REJECTED"), "{result:?}");
+        if i == 0 {
+            assert!(store.lock().unwrap().active().is_none());
+            assert!(!agent.can_retry_last_turn());
+        }
+        let history = serde_json::to_string(agent.context_messages()).unwrap();
+        assert!(!history.contains("REJECTED_") && !history.contains("REMOVE_ME"));
+    }
+    let requests = requests.lock().await;
+    assert_eq!(requests.len(), 7);
+    let last = serde_json::to_string(&requests[6]).unwrap();
+    assert!(
+        last.contains("Explain SQLite")
+            && last.contains("First answer")
+            && last.contains("Explain indexes")
+    );
+    assert!(!last.contains("REJECTED_") && !last.contains("REMOVE_ME"));
+}
+
+#[tokio::test]
+async fn retry_after_provider_error_preserves_the_write_and_refuses_replayed_tools() {
+    let fixture = TestFixture::new();
+    let write = |id| {
+        Ok(StreamedResponse {
+            tool_calls: vec![test_tool_call(
+                id,
+                "write",
+                r#"{"path":"once.txt","content":"first"}"#,
+            )],
+            terminal: crate::provider::StreamTerminal::Completed(
+                crate::provider::FinishReason::ToolCalls,
+            ),
+            ..Default::default()
+        })
+    };
+    let provider = MockProvider::new(vec![
+        write("write-1"),
+        Err(ProviderFailure::http(400, "result rejected", None)),
+        write("write-2"),
+        finished_response("The original write completed."),
+        finished_response("New answer"),
+    ]);
+    let tools = provider.tool_names();
+    let requests = provider.requests();
+    let mut agent = Agent::new(
+        Box::new(provider),
+        write_registry(&fixture.project_root),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    let err = agent
+        .run(
+            "Original instruction",
+            CancellationToken::new(),
+            Arc::new(StdoutSink),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.is::<crate::provider::AfterToolResult>(), "{err:#}");
+    assert!(err.is::<ProviderFailure>());
+    let path = fixture.project_root.join("once.txt");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+    std::fs::write(&path, "later edit").unwrap();
+    agent.begin_retry_last_turn().await.unwrap();
+    let err = agent
+        .run_current_context(CancellationToken::new(), Arc::new(StdoutSink))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("No tool ran"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "later edit");
+    agent.begin_retry_last_turn().await.unwrap();
+    agent
+        .run_current_context(CancellationToken::new(), Arc::new(StdoutSink))
+        .await
+        .unwrap();
+    agent
+        .run(
+            "A new question",
+            CancellationToken::new(),
+            Arc::new(StdoutSink),
+        )
+        .await
+        .unwrap();
+    let tools = tools.lock().await;
+    assert!(
+        !tools[0].is_empty() && tools[2].is_empty() && tools[3].is_empty() && !tools[4].is_empty()
+    );
+    let requests = requests.lock().await;
+    assert_eq!(user_messages_in(&requests[3]), ["Original instruction"]);
+    assert!(
+        requests[3]
+            .iter()
+            .any(|message| matches!(message, ChatCompletionRequestMessage::Tool(_)))
+    );
+}
+
+#[tokio::test]
+async fn rejection_after_a_tool_result_keeps_the_accepted_turn() {
+    let fixture = TestFixture::new();
+    let provider = MockProvider::new(vec![
+        Ok(StreamedResponse {
+            tool_calls: vec![test_tool_call("check", "missing_tool", "{}")],
+            terminal: crate::provider::StreamTerminal::Completed(
+                crate::provider::FinishReason::Stop,
+            ),
+            ..Default::default()
+        }),
+        Err(ProviderFailure::http(400, "invalid", None)),
+    ]);
+    let mut agent = Agent::new(
+        Box::new(provider),
+        empty_registry(),
+        empty_registry(),
+        fixture.read_tracker.clone(),
+        String::new(),
+        fixture.project_root.clone(),
+    )
+    .unwrap();
+    agent
+        .run(
+            "Original instruction",
+            CancellationToken::new(),
+            Arc::new(StdoutSink),
+        )
+        .await
+        .unwrap_err();
+    let history = serde_json::to_string(agent.context_messages()).unwrap();
+    assert!(history.contains("Original instruction") && history.contains("missing_tool"));
+    assert!(
+        agent
+            .context_messages()
+            .iter()
+            .any(|message| matches!(message, ChatCompletionRequestMessage::Tool(_)))
+    );
+}
+
+#[tokio::test]
 async fn interrupted_provider_response_records_interrupted_usage_turn() {
     let fixture = TestFixture::new();
     let provider = Box::new(MockProvider::new(vec![]));
@@ -5810,6 +5988,12 @@ async fn interrupted_provider_response_records_interrupted_usage_turn() {
 
     agent.record_usage(None, true);
 
+    let perf = agent.perf_report_text();
+    assert!(
+        perf.contains("Last turn interrupted. Partial measurements only."),
+        "{perf}"
+    );
+    assert!(!perf.contains("Run the agent once"));
     let report = agent.context_report();
     assert_eq!(report.usage_turns.len(), 1);
     assert_eq!(

@@ -6,8 +6,13 @@ pub(super) async fn run(
     cancellation: RunCancellation,
     sink: SharedSink,
     queued_messages: Option<&mut mpsc::UnboundedReceiver<QueuedUserMessageCommand>>,
-    session_title_policy: SessionTitleRunPolicy,
+    opening: Option<OpeningPrompt>,
 ) -> Result<AgentRunResult> {
+    let session_title_policy = opening
+        .as_ref()
+        .map_or(SessionTitleRunPolicy::ContinuationOrAutomatic, |prompt| {
+            prompt.policy
+        });
     TurnCoordinator::new(
         agent,
         cancellation,
@@ -15,7 +20,7 @@ pub(super) async fn run(
         queued_messages,
         session_title_policy,
     )?
-    .run()
+    .run(opening)
     .await
 }
 
@@ -43,6 +48,7 @@ struct TurnCoordinator<'agent, 'receiver> {
 #[derive(Default)]
 struct TurnState {
     turns_started: usize,
+    reply_only: bool,
     policies: TurnPolicies,
 }
 
@@ -155,6 +161,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         session_title_policy: SessionTitleRunPolicy,
     ) -> Result<Self> {
         let state = TurnState {
+            reply_only: std::mem::take(&mut agent.completion.reply_only_retry),
             policies: TurnPolicies::new(session_title_policy),
             ..TurnState::default()
         };
@@ -214,6 +221,13 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
     }
 
     fn refresh_tool_registry(&mut self) -> Result<()> {
+        if self.state.reply_only {
+            self.tool_registry = Arc::new(ToolRegistry::new());
+            self.tool_schema = self.agent.tool_schema_for_registry(&self.tool_registry);
+            self.agent
+                .set_run_tool_schema(Some(self.tool_schema.clone()));
+            return Ok(());
+        }
         let base = Self::project_goal_tool(
             self.agent
                 .tool_registry_for_current_task()
@@ -248,7 +262,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         Ok(())
     }
 
-    async fn run(mut self) -> Result<AgentRunResult> {
+    async fn run(mut self, mut opening: Option<OpeningPrompt>) -> Result<AgentRunResult> {
         if !self.cancellation_token.is_cancelled() {
             self.accept_queued_steering().await?;
         }
@@ -261,7 +275,19 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         while self.agent.budget.unlimited_turns || self.state.turns_started < max_iterations {
             self.refresh_tool_registry()?;
             self.state.begin_turn();
-            match self.advance_turn().await? {
+            let turn = self.advance_turn().await;
+            // A later rejection may follow successful tool calls. Keep that
+            // history intact, including the user request that authorized it.
+            if let Some(prompt) = opening.take()
+                && let Err(error) = &turn
+                && error
+                    .downcast_ref::<crate::provider::ProviderFailure>()
+                    .is_some_and(crate::provider::ProviderFailure::rejected_input)
+            {
+                prompt.discard(self.agent);
+                self.agent.emit_context_updated(&self.sink);
+            }
+            match turn? {
                 TurnOutcome::Continue => {}
                 TurnOutcome::Finished(result) => {
                     if matches!(result, AgentRunResult::Completed(_)) {
@@ -327,6 +353,11 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
             }
             Err(error) => {
                 deferred_sink.discard();
+                if error.is::<crate::provider::ProviderFailure>()
+                    && self.agent.awaiting_tool_reply()
+                {
+                    return Err(error.context(crate::provider::AfterToolResult));
+                }
                 return Err(error);
             }
         };
@@ -396,6 +427,14 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
                 .await;
         }
 
+        // Some compatible endpoints emit calls even with no tool schemas.
+        // Never dispatch them during answer recovery.
+        if self.state.reply_only {
+            deferred_sink.discard();
+            bail!(
+                "The model requested another action during answer recovery. No tool ran. Send a new instruction to authorize more work."
+            );
+        }
         deferred_sink.flush();
         // A human message may arrive while the provider is streaming. Preserve
         // the complete assistant/tool-result group, but never execute calls

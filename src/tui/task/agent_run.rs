@@ -154,7 +154,17 @@ impl RunFailure<'_> {
                     TaskTerminalReasonCode::ExecutionFailure
                 };
                 let detail = crate::provider::agent_failure_detail(&err);
-                Err(self.fail(code, &detail).await)
+                let mut error = self.fail(code, &detail).await;
+                if err.is::<crate::provider::AfterToolResult>() {
+                    error.title = UiError::AFTER_TOOLS.into();
+                    error.detail.push_str("\n\nCheck the tool results above. Use /retry for an answer from those results without running tools again. Send a new instruction for more actions.");
+                } else if err
+                    .downcast_ref::<crate::provider::ProviderFailure>()
+                    .is_some_and(crate::provider::ProviderFailure::rejected_input)
+                {
+                    error.title = UiError::INVALID_REQUEST.into();
+                }
+                Err(error)
             }
         }
     }

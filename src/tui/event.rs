@@ -1017,6 +1017,8 @@ pub struct UiError {
 }
 
 impl UiError {
+    pub(crate) const INVALID_REQUEST: &str = "Provider rejected the request";
+    pub(crate) const AFTER_TOOLS: &str = "Provider failed after tool use";
     pub fn new(title: impl Into<String>, detail: impl Into<String>) -> Self {
         Self {
             title: title.into(),

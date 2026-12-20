@@ -243,12 +243,28 @@ pub(crate) enum ProviderLimitKind {
 /// Result type for provider response streaming.
 pub type ProviderResult<T> = std::result::Result<T, ProviderFailure>;
 
+/// Preserves the underlying provider error while distinguishing an already
+/// accepted turn from a prompt rejected at admission.
+#[derive(Debug, Error)]
+#[error("The provider failed after a tool result was recorded")]
+pub(crate) struct AfterToolResult;
+
 /// Format a terminal provider failure with the same recovery guidance on every
 /// product surface.
 pub(crate) fn agent_failure_detail(error: &anyhow::Error) -> String {
     let mut detail = format!("{error:#}");
     if let Some(hint) = error
         .downcast_ref::<ProviderFailure>()
+        .filter(|failure| {
+            !error.is::<AfterToolResult>()
+                || !matches!(
+                    failure,
+                    ProviderFailure::Http {
+                        status: 400 | 422,
+                        ..
+                    }
+                )
+        })
         .and_then(ProviderFailure::user_action_hint)
     {
         detail.push_str("\n\nAction: ");
@@ -258,6 +274,18 @@ pub(crate) fn agent_failure_detail(error: &anyhow::Error) -> String {
 }
 
 impl ProviderFailure {
+    /// The provider explicitly refused this input. Timeouts, lost connections
+    /// and rate limits retain their separate retry and recovery policy.
+    pub(crate) fn rejected_input(&self) -> bool {
+        matches!(
+            self,
+            Self::Http {
+                status: 400 | 401 | 403 | 413 | 422,
+                ..
+            }
+        )
+    }
+
     pub fn is_retryable(&self) -> bool {
         if self.limit_kind() == Some(ProviderLimitKind::Quota) {
             return false;
@@ -445,6 +473,14 @@ impl ProviderFailure {
             | Self::Http { status: 404, .. } => Some(
                 "The selected model or provider endpoint is no longer available. Choose an available target with /model or /provider, then retry.",
             ),
+            Self::Http { status: 413, .. } => Some(
+                "The request is too large. Shorten the prompt or attachments, or compact the conversation before retrying.",
+            ),
+            Self::Http {
+                status: 400 | 422, ..
+            } => Some(
+                "The provider rejected the request. Edit the prompt or choose another model with /model before trying again.",
+            ),
             Self::Transport { .. } => Some(
                 "The provider could not be reached after bounded retries. Check the network, provider status, and configured endpoint, then resume the session.",
             ),
@@ -484,6 +520,9 @@ mod provider_failure_tests {
     fn permanent_provider_failures_include_actionable_hints() {
         let unauthorized = ProviderFailure::http(401, "expired", None);
         let forbidden = ProviderFailure::http(403, "denied", None);
+        let invalid = ProviderFailure::http(400, "unsupported parameter", None);
+        let detail = super::agent_failure_detail(&anyhow::Error::new(invalid));
+        assert!(detail.contains("unsupported parameter") && detail.contains("/model"));
         let unavailable = ProviderFailure::http(503, "down", None);
         let removed_target = ProviderFailure::http(404, "model not found", None);
         let offline = ProviderFailure::transport("offline");

@@ -5,6 +5,21 @@ impl Agent {
         self.last_retryable_turn
     }
 
+    /// A tool result without a following answer is already part of the
+    /// conversation. Ignore named environment notes, including on resume.
+    pub(super) fn awaiting_tool_reply(&self) -> bool {
+        self.messages
+            .iter()
+            .rev()
+            .find_map(|message| match message {
+                ChatCompletionRequestMessage::Tool(_) => Some(true),
+                ChatCompletionRequestMessage::Assistant(_) => Some(false),
+                message if is_human_user_message(message) => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+
     /// Arm a new attempt of the latest human turn without adding the user
     /// prompt to context a second time.
     ///
@@ -21,6 +36,13 @@ impl Agent {
         self.begin_verification_observation_window();
         self.set_planning_advisory(None);
         self.retry_completion_task();
+        if self.awaiting_tool_reply() {
+            self.completion.reply_only_retry = true;
+            self.push_harness_note(
+                "Recover the answer from the recorded tool results. No tools are available on this retry. Report what actually succeeded, any failures, and any remaining work. Do not repeat the actions.",
+            );
+            return Ok(());
+        }
         self.arm_self_review_for_coding_task("retry the latest user request")
             .await;
         self.push_harness_note(

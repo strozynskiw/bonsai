@@ -282,6 +282,31 @@ fn build_assistant_message(response: &StreamedResponse) -> Result<ChatCompletion
     ))
 }
 
+/// Only the messages contributed by the opening prompt. Preflight can
+/// compact older turns, so an index or a saved history length is not enough.
+struct OpeningPrompt {
+    policy: SessionTitleRunPolicy,
+    ids: Vec<String>,
+    previously_retryable: bool,
+}
+
+impl OpeningPrompt {
+    fn discard(self, agent: &mut Agent) {
+        if let Some(mut ledger) = agent.episode_ledger() {
+            ledger.discard_rejected_opening(&self.ids);
+        }
+        for index in (0..agent.message_ids.len()).rev() {
+            if self.ids.contains(&agent.message_ids[index]) {
+                let id = agent.message_ids.remove(index);
+                agent.messages.remove(index);
+                agent.read_evidence.mention_read_evidence.remove(&id);
+            }
+        }
+        agent.last_retryable_turn = self.previously_retryable;
+        agent.caches.last_prompt_estimate = None;
+    }
+}
+
 struct BatchContext<'a> {
     tool_registry: &'a Arc<ToolRegistry>,
     sink: &'a SharedSink,
@@ -293,11 +318,7 @@ struct BatchContext<'a> {
 impl Agent {
     /// Shared preamble of [`Self::run`] and [`Self::run_with_queue`]: arm the
     /// turn with the fresh user input before either hands off to the run loop.
-    async fn begin_run(
-        &mut self,
-        input: &UserInput,
-        sink: &SharedSink,
-    ) -> Result<SessionTitleRunPolicy> {
+    async fn begin_run(&mut self, input: &UserInput, sink: &SharedSink) -> Result<OpeningPrompt> {
         #[cfg(unix)]
         self.checkpoint_before_prompt(input, sink).await;
         // A human-submitted turn resets the peer hop chain (anti-loop): only
@@ -311,6 +332,8 @@ impl Agent {
             .await;
         self.refresh_execution_policy_snapshot();
         self.set_planning_advisory(None);
+        let start = self.message_ids.len();
+        let previously_retryable = self.last_retryable_turn;
         let explicit_goal = self
             .goal
             .snapshot()
@@ -356,7 +379,11 @@ impl Agent {
         // state is left behind for a turn the model never sees.
         self.inject_recalled_memory(&input.text).await;
         self.emit_context_updated(sink);
-        Ok(SessionTitleRunPolicy::for_human_prompt(&input.text))
+        Ok(OpeningPrompt {
+            policy: SessionTitleRunPolicy::for_human_prompt(&input.text),
+            ids: self.message_ids[start..].to_vec(),
+            previously_retryable,
+        })
     }
 
     pub async fn run(
@@ -543,14 +570,14 @@ impl Agent {
             sink.thinking("Loading MCP resources…");
         }
         let result = crate::tool::read_docs::during_turn(async {
-            let session_title_policy = match input {
+            let opening = match input {
                 Some(input) => tokio::select! {
                     _ = foreground.cancelled() => return Ok(AgentRunResult::Interrupted(String::new())),
-                    result = self.begin_run(input, &sink) => result?,
+                    result = self.begin_run(input, &sink) => Some(result?),
                 },
-                None => SessionTitleRunPolicy::ContinuationOrAutomatic,
+                None => None,
             };
-            self.run_with_turn_context(cancellation, sink, queued_messages, session_title_policy)
+            self.run_with_turn_context(cancellation, sink, queued_messages, opening)
                 .await
         })
         .await;
@@ -569,20 +596,14 @@ impl Agent {
         cancellation: RunCancellation,
         sink: SharedSink,
         queued_messages: Option<&mut mpsc::UnboundedReceiver<QueuedUserMessageCommand>>,
-        session_title_policy: SessionTitleRunPolicy,
+        opening: Option<OpeningPrompt>,
     ) -> Result<AgentRunResult> {
         let goal = self.goal.active_run_lease().await;
         self.goal_run_id = goal.as_ref().map(|goal| goal.record.id.clone());
         self.goal_run_lease = goal.clone();
         #[cfg(unix)]
         let journal = self.rewind_journal();
-        let run = coordinator::run(
-            self,
-            cancellation,
-            sink.clone(),
-            queued_messages,
-            session_title_policy,
-        );
+        let run = coordinator::run(self, cancellation, sink.clone(), queued_messages, opening);
         #[cfg(unix)]
         let result = match journal {
             Some(journal) => journal.scope(run).await,

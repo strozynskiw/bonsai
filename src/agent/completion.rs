@@ -571,6 +571,7 @@ pub(super) struct CompletionGuardState {
     verification_relevant_mutation: bool,
     pending_work_started: bool,
     continuation_used: bool,
+    pub(super) reply_only_retry: bool,
     goal_progress_revision: u64,
     goal_recovery_checkpoint: Option<u64>,
     goal_stagnant_reports: usize,

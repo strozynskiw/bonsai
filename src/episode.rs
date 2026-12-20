@@ -445,6 +445,14 @@ impl EpisodeLedger {
         seq
     }
 
+    /// Drop an episode opened by a prompt rejected before its first response.
+    pub(crate) fn discard_rejected_opening(&mut self, ids: &[String]) {
+        self.episodes.retain(|episode| {
+            episode.status() != EpisodeStatus::Active
+                || !ids.iter().any(|id| id == episode.start_stable_id())
+        });
+    }
+
     /// Close the active episode (bookkeeping only — zero wire-byte change).
     /// Returns the closed episode's seq, or `None` when nothing was active.
     pub fn close_active(
