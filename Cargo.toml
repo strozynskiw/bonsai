@@ -78,7 +78,9 @@ jiff = "1.1.0"
 keyring = "4.2.0"
 anyhow = "1.0.105"
 thiserror = "2.0.21"
-crossterm = "0.29.0"
+# The Unix poll backend returns to the frame loop on EOF. The mio backend
+# retries zero-length reads forever when a PTY closes mid-poll.
+crossterm = { version = "0.29.0", features = ["use-dev-tty"] }
 ratatui = "0.30.2"
 async-trait = "0.1"
 futures = "0.3.34"

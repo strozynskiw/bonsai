@@ -76,8 +76,13 @@ Run the optional benchmark from the repository root with an absolute
 
 ```bash
 cargo build --release --locked
+python3 e2e/tests/terminal_disconnect.py
 bash e2e/tests/large_terminal.sh
 ```
+
+The disconnect test closes a 220×65 PTY during the initial keyboard probe
+and after a keystroke with redirected stdin. Both runs must exit promptly.
+Pass `--binary /path/to/bonsai` to test a different build.
 
 The benchmark uses a fresh verifier session and a local provider. It sends
 two warmup keys and 26 timed keys at 140×40, 180×55 and 220×65, then repeats
@@ -112,6 +117,7 @@ e2e/
     verifier_isolation.sh # parent-state byte-identity + credential scrub guard
     large_terminal.sh     # opt-in release benchmark with a loopback provider
     terminal_latency.py   # key echo measurements on the verifier pane
+    terminal_disconnect.py # startup hangup and redirected stdin
   cases/
     00_startup.sh          # boots to chat; compact header on a short terminal
     01_execution_modes.sh  # /autonomy, /yolo, Alt+M  (idle-/yolo regression guard)

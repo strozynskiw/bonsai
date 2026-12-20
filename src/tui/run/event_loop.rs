@@ -195,66 +195,63 @@ fn thread_cpu_time() -> Option<Duration> {
 /// 3 checks ≈ 150ms at the 50ms frame cadence — enough to shrug off a spurious
 /// reading, fast enough that a dead tty never gets a chance to spin.
 const TTY_HANGUP_CONSECUTIVE_LIMIT: u8 = 3;
-/// Cadence of the watchdog thread's tty liveness check. With the 3-reading
-/// debounce, a dead terminal force-exits the process within ~1.5s.
+/// Once the frame loop can handle disconnects, allow it to cancel live work
+/// before the last-resort watchdog fires.
 const TTY_WATCHDOG_INTERVAL: Duration = Duration::from_millis(500);
 
-/// Detects the controlling terminal dying out from under the TUI *before* the
-/// crossterm poll is entered. This must run pre-poll: when a pty master closes
-/// without a catchable signal reaching us (e.g. the tmux server hosting the
-/// pane is SIGKILLed), the slave fd reads EOF forever and crossterm's internal
-/// drain loop treats `Ok(0)` as progress — `event::poll` never returns, so no
-/// post-poll health check can ever observe the failure. Orphaned sessions spun
-/// at 100% CPU for hours inside that loop. A zero-timeout `poll(2)` on the pty
-/// slave reports `POLLHUP` at kernel level, no signal required.
-///
-/// The fd polled is **stdin**, not `/dev/tty`: on macOS the `/dev/tty` alias
-/// device does not implement poll and reports `POLLNVAL` even on a perfectly
-/// healthy terminal (verified empirically in a live pane), which this check
-/// would read as a dead terminal and exit on the spot.
+/// Watch a real PTY descriptor even when crossterm reads /dev/tty because
+/// stdin was redirected. On macOS polling the /dev/tty alias reports POLLNVAL
+/// even while the controlling terminal is healthy.
+#[derive(Clone)]
 struct TtyHangupWatch {
-    /// Whether stdin was a terminal when the watch was armed. When it is not
-    /// (redirected stdin), the watch is disabled rather than risking hangup
-    /// verdicts about an fd that is not the terminal crossterm reads.
-    enabled: bool,
+    tty: Option<Arc<std::os::fd::OwnedFd>>,
     consecutive_hangups: u8,
 }
 
 impl TtyHangupWatch {
     fn open() -> Self {
         use std::io::IsTerminal;
+        use std::os::fd::AsFd;
+
+        let (stdin, stdout, stderr) = (io::stdin(), io::stdout(), io::stderr());
+        let tty = [stdin.as_fd(), stdout.as_fd(), stderr.as_fd()]
+            .into_iter()
+            .find(|fd| {
+                fd.is_terminal()
+                    && !nix::unistd::ttyname(fd).is_ok_and(|path| path == Path::new("/dev/tty"))
+            })
+            .and_then(|fd| fd.try_clone_to_owned().ok())
+            .map(Arc::new);
         Self {
-            enabled: std::io::stdin().is_terminal(),
+            tty,
             consecutive_hangups: 0,
         }
     }
 
-    /// Last-resort guard on its own OS thread: force-exit the process once the
-    /// controlling terminal is gone. The in-loop check above only helps when
-    /// the run loop is still turning — but the loop is usually *inside*
-    /// `event::poll` at the moment the pty dies, and crossterm never returns
-    /// from it (see [`TtyHangupWatch`]), so no in-loop code can run again. A
-    /// plain thread needs no cooperation from the wedged loop.
-    ///
-    /// `process::exit` skips the graceful teardown (the session row stays
-    /// `Active` and is promoted to `Interrupted` on the next launch — accurate
-    /// for a killed terminal) and orphans any still-running background task
-    /// children. That is the acceptable cost of never leaving an invisible
-    /// bonsai spinning at 100% CPU for hours. Exits with 129 (128+SIGHUP), the
-    /// code the default SIGHUP disposition would have produced.
-    fn spawn_watchdog_thread() {
-        std::thread::spawn(|| {
-            let mut watch = Self::open();
-            loop {
-                std::thread::sleep(TTY_WATCHDOG_INTERVAL);
-                if watch.poll_hangup() {
-                    tracing::warn!(
-                        "controlling terminal hung up and the run loop cannot observe it; force-exiting"
-                    );
-                    std::process::exit(129);
+    /// The startup keyboard probe can block before the first frame. Keep an
+    /// independent fallback until the frame loop hands off to bounded teardown.
+    fn spawn_watchdog_thread(&self) -> std::sync::mpsc::Sender<Duration> {
+        use std::sync::mpsc::RecvTimeoutError;
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        if self.tty.is_some() {
+            let mut watch = self.clone();
+            std::thread::spawn(move || {
+                let mut interval = EVENT_POLL_TIMEOUT;
+                loop {
+                    match receiver.recv_timeout(interval) {
+                        Ok(next) => interval = next,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                        Err(RecvTimeoutError::Timeout) if watch.poll_hangup() => {
+                            tracing::warn!("terminal disconnected and the TUI did not shut down");
+                            std::process::exit(129);
+                        }
+                        Err(RecvTimeoutError::Timeout) => {}
+                    }
                 }
-            }
-        });
+            });
+        }
+        sender
     }
 
     /// One zero-timeout liveness check (~1µs). Returns `true` once the tty has
@@ -262,10 +259,9 @@ impl TtyHangupWatch {
     fn poll_hangup(&mut self) -> bool {
         use std::os::fd::AsFd;
 
-        if !self.enabled {
+        let Some(tty) = &self.tty else {
             return false;
-        }
-        let stdin = std::io::stdin();
+        };
         // POLLIN interest is required: Linux reports POLLHUP/POLLERR even for
         // an empty interest set, but macOS reports nothing at all unless some
         // event was requested (verified empirically on a closed-master pty:
@@ -273,7 +269,7 @@ impl TtyHangupWatch {
         // never consumes input, and only the hangup/error bits are examined
         // below, so pending keystrokes neither trip this check nor get eaten.
         let mut fds = [nix::poll::PollFd::new(
-            stdin.as_fd(),
+            tty.as_fd(),
             nix::poll::PollFlags::POLLIN,
         )];
         let hung_up = match nix::poll::poll(&mut fds, nix::poll::PollTimeout::ZERO) {
@@ -2429,7 +2425,10 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         recovery_id,
         accessibility,
     } = runtime;
+    let tty_hangup_watch = TtyHangupWatch::open();
+    let watchdog = tty_hangup_watch.spawn_watchdog_thread();
     let terminal = TerminalSession::enter(accessibility.screen_reader)?;
+    let _ = watchdog.send(TTY_WATCHDOG_INTERVAL);
     startup.record("terminal_setup");
     let cwd = session_project_root
         .file_name()
@@ -2686,7 +2685,6 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         custom_agents: app.resources.custom_agents.clone(),
     });
     let termination_requested = install_termination_signal_handler(&mut background_spawns);
-    TtyHangupWatch::spawn_watchdog_thread();
     let background_events = background_tasks.subscribe();
     let terminal_events = terminals.subscribe();
     let background_wake_events = background_wakes.subscribe();
@@ -2705,7 +2703,6 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
     let deferred_ui_event = None;
     let terminal_input = TerminalInput::default();
     let terminal_input_health = TerminalInputHealth::default();
-    let tty_hangup_watch = TtyHangupWatch::open();
     let next_persistence_flush = Instant::now();
     let redraw_requested = true;
     let next_redraw_at = Instant::now();
@@ -2859,9 +2856,16 @@ pub(super) async fn run(runtime: TuiRuntime) -> Result<()> {
         attention: crate::tui::attention::AttentionTracker::default(),
         notify: crate::tui::attention::NotifyMode::from_env(),
     };
-    frame_loop.drive().await?;
-    shutdown_tui(frame_loop).await?;
-    Ok(())
+    let result = frame_loop.drive().await;
+    // Once out of the input loop, let the bounded shutdown finish. Killing
+    // Bonsai during the TERM grace period would leave its children behind.
+    drop(watchdog);
+    if result.is_err() {
+        // A terminal write can fail before the next hangup check.
+        frame_loop.tasks.abort();
+        prepare_termination_shutdown(&mut frame_loop.app);
+    }
+    result.and(shutdown_tui(frame_loop).await)
 }
 
 /// Seed the current session's title from the user's first prompt when no title

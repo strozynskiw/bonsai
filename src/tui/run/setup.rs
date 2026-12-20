@@ -410,7 +410,8 @@ fn drain_pending_terminal_events() {
     let mut drained = 0usize;
     while drained < TERMINAL_EVENT_DRAIN_LIMIT
         && started_at.elapsed() < TERMINAL_EVENT_DRAIN_BUDGET
-        && event::poll(Duration::from_millis(0)).unwrap_or(false)
+        // Crossterm's poll backend skips even buffered events at zero timeout.
+        && event::poll(Duration::from_millis(1)).unwrap_or(false)
     {
         let _ = event::read();
         drained = drained.saturating_add(1);

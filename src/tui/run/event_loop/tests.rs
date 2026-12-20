@@ -2017,6 +2017,29 @@ async fn superseded_background_flush_cannot_overwrite_newer_snapshot() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn tty_hangup_debounces_master_close_and_preserves_input() {
+    let pair = nix::pty::openpty(None, None).unwrap();
+    let mut watch = TtyHangupWatch {
+        tty: Some(Arc::new(pair.slave)),
+        consecutive_hangups: 0,
+    };
+    nix::unistd::write(&pair.master, b"x\n").unwrap();
+    for _ in 0..TTY_HANGUP_CONSECUTIVE_LIMIT {
+        assert!(!watch.poll_hangup());
+    }
+    let mut input = [0; 2];
+    let tty = watch.tty.as_deref().unwrap();
+    assert_eq!(nix::unistd::read(tty, &mut input).unwrap(), 2);
+    assert_eq!(&input, b"x\n");
+    drop(pair.master);
+    for _ in 1..TTY_HANGUP_CONSECUTIVE_LIMIT {
+        assert!(!watch.poll_hangup());
+    }
+    assert!(watch.poll_hangup());
+}
+
 #[test]
 fn terminal_input_health_tolerates_normal_empty_polls() {
     let mut health = TerminalInputHealth::default();

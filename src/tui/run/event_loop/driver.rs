@@ -99,8 +99,7 @@ pub(super) struct TuiLoop {
 }
 
 impl TuiLoop {
-    /// Runs frames until one asks to exit. An `Err` skips the orderly
-    /// shutdown, exactly as `?` inside the old inline loop did.
+    /// Run until exit or error. The caller owns teardown in both cases.
     pub(super) async fn drive(&mut self) -> Result<()> {
         loop {
             if matches!(self.tick().await?, Flow::Exit) {
@@ -160,6 +159,17 @@ impl TuiLoop {
     /// Restores raw mode, reaps a finished snapshot flush, and handles
     /// termination, Ctrl+C expiry and selection auto-scroll.
     async fn begin_frame(&mut self, frame: &mut Frame) -> Result<Option<Flow>> {
+        // Avoid drawing, restoring raw mode or reading EOF during debounce.
+        if self.tty_hangup_watch.poll_hangup() {
+            tracing::warn!("terminal disconnected; exiting TUI");
+            self.tasks.abort();
+            prepare_termination_shutdown(&mut self.app);
+            return Ok(Some(Flow::Exit));
+        }
+        if self.tty_hangup_watch.consecutive_hangups > 0 {
+            tokio::time::sleep(EVENT_POLL_TIMEOUT).await;
+            return Ok(Some(Flow::Continue));
+        }
         match self.terminal.ensure_raw_mode() {
             Ok(true) => {
                 tracing::warn!(
@@ -674,7 +684,7 @@ impl TuiLoop {
         Ok(())
     }
 
-    /// Draws when due, then checks exit, terminal hangup and the slow-frame watchdog.
+    /// Draws when due, then checks exit and the slow-frame watchdog.
     async fn draw_and_watch(&mut self, frame: &mut Frame) -> Result<Option<Flow>> {
         if frame.needs_redraw {
             self.redraw_requested = true;
@@ -704,19 +714,6 @@ impl TuiLoop {
                 pending_task = self.tasks.is_busy(),
                 "TUI exiting; run loop broken"
             );
-            return Ok(Some(Flow::Exit));
-        }
-
-        // Liveness-check the tty BEFORE entering the crossterm poll: with the
-        // terminal dead, `event::poll` can spin on EOF internally and never
-        // return, so this is the last point where the loop can still exit.
-        if self.tty_hangup_watch.poll_hangup() {
-            tracing::warn!(
-                consecutive_hangups = self.tty_hangup_watch.consecutive_hangups,
-                "controlling terminal hung up; exiting TUI"
-            );
-            self.tasks.abort();
-            prepare_termination_shutdown(&mut self.app);
             return Ok(Some(Flow::Exit));
         }
 

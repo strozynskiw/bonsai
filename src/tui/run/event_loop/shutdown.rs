@@ -61,10 +61,7 @@ pub(super) async fn drain_background_spawns(spawns: &mut tokio::task::JoinSet<()
 /// attributable in the trace. Takes ownership of the handles the loop no
 /// longer needs, so this is genuinely their last use.
 ///
-/// `terminal.restore()?` can return early, in which case the steps below it
-/// (final persistence, drops, storage close) never run — matching `run`'s
-/// prior behavior when this was inline: a restore failure always skipped the
-/// rest of teardown rather than trying to limp through it.
+/// A failed terminal restore is reported after persistence and storage cleanup.
 pub(super) async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
     let driver::TuiLoop {
         mut terminal,
@@ -87,9 +84,10 @@ pub(super) async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
     background_spawns.abort_all();
     drain_background_spawns(&mut background_spawns).await;
 
+    // Stop owned processes before waiting on any extension hook.
+    stop_background_work(current_session_id, &mut app, &background_tasks, &terminals).await;
     run_session_end_hooks(current_session_id, &agent).await;
     let session_end_summary = shutdown_summary(current_session_id, &app, &agent);
-    stop_background_work(current_session_id, &mut app, &background_tasks, &terminals).await;
     // A quitting session can never fire its wake subscriptions again — notify
     // waiters now so none stays parked on a session that cleanly exited (the
     // requester-side sweep would catch it anyway, but only after the liveness
@@ -104,15 +102,20 @@ pub(super) async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
 
     record_session_exit(current_session_id, &app, &storage).await;
     let terminal_started_at = Instant::now();
-    terminal.restore()?;
+    let restore = terminal.restore();
     tracing::info!(
         session_id = %current_session_id,
         elapsed_ms = elapsed_ms(terminal_started_at),
         "TUI terminal restore completed"
     );
-    if let Some(summary) = session_end_summary {
-        println!("{summary}");
-        println!("{}", format_resume_hint(current_session_id));
+    if restore.is_ok()
+        && let Some(summary) = session_end_summary
+    {
+        let _ = writeln!(
+            io::stdout(),
+            "{summary}\n{}",
+            format_resume_hint(current_session_id)
+        );
     }
 
     finish_periodic_flush(
@@ -132,7 +135,7 @@ pub(super) async fn shutdown_tui(frame_loop: driver::TuiLoop) -> Result<()> {
     )
     .await;
     release_resources(current_session_id, app, agent, storage, shutdown_started_at).await;
-    Ok(())
+    restore
 }
 
 fn log_shutdown_stats(current_session_id: SessionId, app: &AppState) {
