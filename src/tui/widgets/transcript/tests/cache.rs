@@ -64,6 +64,19 @@ fn fill(app: &AppState, width: usize) -> usize {
 }
 
 #[test]
+fn ending_a_turn_preserves_two_thousand_unchanged_rows() {
+    let _guard = theme_guard();
+    let mut app = test_app();
+    app.transcript
+        .extend((0..2000).map(|_| assistant("unchanged")));
+    assert_eq!(fill(&app, 80), 2000);
+    app.reduce(crate::tui::event::AppAction::Core(
+        crate::tui::event::CoreAction::Agent(crate::tui::event::UiEvent::Interrupted),
+    ));
+    assert_eq!(fill(&app, 80), 0);
+}
+
+#[test]
 fn unchanged_state_renders_nothing() {
     let _guard = theme_guard();
     let mut app = test_app();

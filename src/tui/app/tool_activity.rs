@@ -101,23 +101,31 @@ impl AppState {
     /// still Running except background bash — which is deliberately kept alive
     /// past the turn, so it is excluded here. A lingering tool that already
     /// recorded a result is treated as succeeded (it produced output); one with
-    /// no result was cut off, so it is marked failed. Walks with `iter_mut`,
-    /// bumping every item's layout-cache revision — acceptable because this
-    /// fires once per turn end, not per frame.
+    /// no result was cut off, so it is marked failed. Borrow only changed rows
+    /// mutably to preserve the layout cache for the rest of the transcript.
     pub(super) fn reconcile_orphaned_running_tools(&mut self, finished_at: Instant) {
         // One wall-clock stamp for the whole reconciliation pass; each orphaned
         // call gets its first (and only) terminal finish here.
         let wall_finished_at_ms = crate::util::time::now_ms();
-        for item in &mut self.transcript {
-            let tools = match item {
+        let orphan = |activity: &ToolActivity| {
+            matches!(activity.status, ToolStatus::Running) && !is_background_bash_call(activity)
+        };
+        for index in 0..self.transcript.len() {
+            let needs_update = match &self.transcript[index] {
+                TranscriptItem::ToolActivity(activity) => orphan(activity),
+                TranscriptItem::ExecutionGroup(group) => group.tools.iter().any(orphan),
+                _ => false,
+            };
+            if !needs_update {
+                continue;
+            }
+            let tools = match &mut self.transcript[index] {
                 TranscriptItem::ToolActivity(activity) => std::slice::from_mut(activity),
                 TranscriptItem::ExecutionGroup(group) => group.tools.as_mut_slice(),
                 _ => continue,
             };
             for activity in tools {
-                if !matches!(activity.status, ToolStatus::Running)
-                    || is_background_bash_call(activity)
-                {
+                if !orphan(activity) {
                     continue;
                 }
                 activity.status = if activity.result.is_some() {
@@ -465,7 +473,10 @@ mod tool_timing_tests {
         let timing = app.tool_activity("call-1").unwrap().timing;
         assert!(timing.finished_at_ms.is_some());
 
-        // A second pass must not move the stamp.
+        // A second pass must not move the stamp or invalidate cached rows.
+        let stamps = app.transcript.stamps().to_vec();
+        app.reconcile_orphaned_running_tools(Instant::now());
+        assert_eq!(app.transcript.stamps(), stamps);
         app.reduce(crate::tui::event::AppAction::Core(CoreAction::Agent(
             crate::tui::event::UiEvent::Interrupted,
         )));
