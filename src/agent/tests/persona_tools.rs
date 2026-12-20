@@ -188,6 +188,13 @@ async fn review_advertises_the_granted_tools_and_only_loadable_resources() {
         assert!(system.contains(&format!("`{name}`")));
     }
     assert!(!system.contains("## Subagents"));
+    let projected = registry_with(&["read", "discover_tools"]);
+    agent.set_run_tool_schema(Some(agent.tool_schema_for_registry(&projected)));
+    assert_tool_inventory(&agent);
+    agent.refresh_system_context_message();
+    assert_tool_inventory(&agent);
+    agent.set_run_tool_schema(None);
+    assert_tool_inventory(&agent);
     assert!(system.contains("## Skills\n- deploy"));
 }
 

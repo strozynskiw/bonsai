@@ -1071,16 +1071,15 @@ impl Agent {
         let prompt = if self.pure_mode {
             pure_coding_system_prompt()
         } else if self.is_delegated_lane() {
-            return Cow::Owned(with_tool_inventory(
-                delegated_system_prompt(),
-                &self.tool_registry,
-            ));
+            return Cow::Owned(
+                self.with_tool_inventory(delegated_system_prompt(), &self.tool_registry),
+            );
         } else if self.smol_applies_to_mode(mode) {
             smol_coding_system_prompt()
         } else {
             let prompt = persona::persona_for(mode).system_prompt();
             if matches!(mode, AgentMode::Review | AgentMode::Planning) {
-                return Cow::Owned(with_tool_inventory(prompt, &self.registry_for_mode(mode)));
+                return Cow::Owned(self.with_tool_inventory(prompt, &self.registry_for_mode(mode)));
             }
             prompt
         };
@@ -1955,7 +1954,7 @@ impl Agent {
     }
 
     fn custom_persona_prompt(&self, instructions: &str) -> String {
-        self.system_prompt_with_suffix(&with_tool_inventory(instructions, &self.tool_registry))
+        self.system_prompt_with_suffix(&self.with_tool_inventory(instructions, &self.tool_registry))
     }
 
     /// Enable per-turn refresh of the volatile project state (git status). Only

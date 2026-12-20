@@ -3,15 +3,63 @@
 use super::AgentMode;
 use crate::tool::ToolRegistry;
 
-/// Advertise the actual grants in provider schema order.
-pub(super) fn with_tool_inventory(prompt: &str, registry: &ToolRegistry) -> String {
-    let tools = registry
-        .names()
-        .map(|name| format!("`{name}`"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let tools = if tools.is_empty() { "None." } else { &tools };
-    format!("{prompt}\n\n## Available tools\n{tools}")
+impl super::Agent {
+    /// Use the provider's projection while a run is active. The dispatch
+    /// registry may include additional tools behind lazy discovery.
+    pub(super) fn with_tool_inventory(&self, prompt: &str, registry: &ToolRegistry) -> String {
+        let names;
+        let tools = match &self.active_run_tool_schema {
+            Some(schema) => schema.names(),
+            None => {
+                names = registry.names().collect::<Vec<_>>();
+                &names
+            }
+        };
+        let tools = if tools.is_empty() {
+            "None.".to_string()
+        } else {
+            format!("`{}`", tools.join("`, `"))
+        };
+        format!("{prompt}\n\n## Available tools\n{tools}")
+    }
+
+    pub(super) fn set_run_tool_schema(&mut self, schema: Option<super::ToolSchemaPayload>) {
+        let inventory = !self.pure_mode
+            && (self.is_delegated_lane()
+                || !matches!(
+                    self.active_persona,
+                    super::ActivePersona::Builtin(AgentMode::Coding)
+                ));
+        let changed = inventory
+            && self
+                .active_run_tool_schema
+                .as_ref()
+                .map(super::ToolSchemaPayload::names)
+                != schema.as_ref().map(super::ToolSchemaPayload::names);
+        // A mode transition can append a notice, and scoped review replies
+        // install a different prompt. Only replace our generated prefix.
+        let previous = changed.then(|| self.active_system_message());
+        self.active_run_tool_schema = schema;
+        use async_openai::types::chat::{
+            ChatCompletionRequestMessage::System, ChatCompletionRequestSystemMessageContent::Text,
+        };
+        let Some(System(previous)) = previous else {
+            return;
+        };
+        let System(next) = self.active_system_message() else {
+            return;
+        };
+        if let (Text(previous), Text(next)) = (previous.content, next.content)
+            && previous != next
+            && let Some(System(message)) = self.messages.first_mut()
+            && let Text(text) = &mut message.content
+            && text.starts_with(&previous)
+        {
+            text.replace_range(..previous.len(), &next);
+            self.caches.last_prompt_estimate = None;
+            self.caches.last_sent_prompt_estimate = None;
+        }
+    }
 }
 
 pub(super) fn delegated_system_prompt() -> &'static str {

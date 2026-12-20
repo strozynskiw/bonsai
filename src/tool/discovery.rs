@@ -43,7 +43,32 @@ struct DiscoveryProjection {
 
 struct DiscoverTools {
     available: Vec<String>,
+    description: String,
     enabled: Arc<Mutex<BTreeSet<String>>>,
+}
+
+// Only advertise tools from this run's filtered registry. Keep MCP tools as
+// one capability so descriptions stay bounded even with large remote catalogs.
+fn discovery_description(available: &[String], enabled: &BTreeSet<String>) -> String {
+    let capabilities = available
+        .iter()
+        .filter(|name| !enabled.contains(*name))
+        .map(|name| match name.as_str() {
+            name if name.starts_with("mcp__") => "MCP (search by server name)",
+            name if name.starts_with("plan_") => "plan",
+            "tasks" => "tasks (background jobs)",
+            "terminal" => "terminal (interactive shells)",
+            "question" => "question (multiple-choice ask)",
+            name => name,
+        })
+        .collect::<BTreeSet<_>>();
+    if capabilities.is_empty() {
+        return "All additional tools granted for this task are already loaded.".to_string();
+    }
+    format!(
+        "Find additional tools for this task. Available via discovery: {}. Matching schemas load on the next model turn.",
+        capabilities.into_iter().collect::<Vec<_>>().join(", ")
+    )
 }
 
 impl ToolDiscovery {
@@ -77,6 +102,7 @@ impl ToolDiscovery {
             return Ok((base.clone(), base));
         }
         let dispatch = base.with_extra(Arc::new(DiscoverTools {
+            description: discovery_description(&available, &enabled),
             available,
             enabled: self.enabled.clone(),
         }))?;
@@ -100,7 +126,7 @@ impl Tool for DiscoverTools {
     }
 
     fn description(&self) -> &str {
-        "Find and load additional tools for the current task. Search by name or capability: webfetch, tasks (background jobs), terminal (interactive shells), question (multiple-choice ask), plan, peers, recall, memory, or an MCP server name. Matching tool schemas become available in the next model turn."
+        &self.description
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -236,12 +262,18 @@ mod tests {
         assert!(dispatch.get("peers").is_some());
         assert!(advertised.get("peers").is_none());
         let tool = dispatch.get(DISCOVERY_NAME).unwrap();
+        assert!(tool.description().contains("peers"));
+        assert!(!tool.description().contains("terminal"));
+        assert!(!tool.description().contains("MCP"));
         assert_eq!(tool.parallel_policy(), ParallelPolicy::Serialized);
         tool.execute(serde_json::json!({"query":"peers"}))
             .await
             .unwrap();
         let (_, updated) = discovery.project(base.clone()).unwrap();
         assert!(updated.get("peers").is_some());
+        let loaded = updated.get(DISCOVERY_NAME).unwrap();
+        assert!(loaded.description().contains("already loaded"));
+        assert!(!loaded.description().contains("peers"));
 
         let message = tool
             .execute(serde_json::json!({"query":"peers background wait"}))

@@ -178,7 +178,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         let mut tool_discovery = crate::tool::discovery::ToolDiscovery::default();
         let (tool_registry, advertised) = tool_discovery.project(tool_registry)?;
         let tool_schema = agent.tool_schema_for_registry(&advertised);
-        agent.active_run_tool_schema = Some(tool_schema.clone());
+        agent.set_run_tool_schema(Some(tool_schema.clone()));
         Ok(Self {
             agent,
             cancellation_token: cancellation.foreground_token(),
@@ -225,7 +225,8 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         let (dispatch, advertised) = self.tool_discovery.project(registry)?;
         self.tool_registry = dispatch;
         self.tool_schema = self.agent.tool_schema_for_registry(&advertised);
-        self.agent.active_run_tool_schema = Some(self.tool_schema.clone());
+        self.agent
+            .set_run_tool_schema(Some(self.tool_schema.clone()));
         Ok(())
     }
 

@@ -596,7 +596,7 @@ impl Agent {
         }
         self.goal_run_id = None;
         self.goal_run_lease = None;
-        self.active_run_tool_schema = None;
+        self.set_run_tool_schema(None);
         if self.execution_lane.kind == ExecutionLaneKind::Parent
             && let Some(interaction) = &self.interaction
         {
