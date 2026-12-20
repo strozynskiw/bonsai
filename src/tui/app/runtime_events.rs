@@ -6,6 +6,31 @@ use crate::tui::event::{CommandEvent, ModalEvent, RunEvent, UpdateEvent, Workspa
 
 type RunResult = Result<AgentRunOutcome, UiError>;
 
+/// Only report a pass when the checks succeeded on the delivered workspace.
+fn check_summary(
+    run: &crate::verification::VerificationRunRecord,
+    freshness: crate::completion_report::CompletionVerificationFreshness,
+) -> &'static str {
+    use crate::completion_report::CompletionVerificationFreshness as Freshness;
+    use crate::verification::VerificationRunStatus as Status;
+    match (run.status, freshness) {
+        (Status::Failed, _) => "Checks failed · review the output before retrying.",
+        (Status::Blocked, _) => "Checks blocked · resolve the blocker and run /test.",
+        (_, Freshness::Stale) => "Checks outdated · run /test on the current files.",
+        (Status::Unstable, _) => "Checks unstable · rerun /test.",
+        (Status::Passed, Freshness::Fresh)
+            if !run.checks.is_empty()
+                && run.checks.iter().all(|check| {
+                    check.status == crate::verification::VerificationCheckStatus::Passed
+                        && check.exit_code == Some(0)
+                }) =>
+        {
+            "Checks passed on the delivered files."
+        }
+        _ => "Checks incomplete · run /test to confirm.",
+    }
+}
+
 impl AppState {
     pub(super) fn apply_runtime_event(&mut self, event: RuntimeEvent) {
         match event {
@@ -30,9 +55,13 @@ impl AppState {
     fn apply_run_event(&mut self, event: RunEvent) {
         match event {
             RunEvent::Started => self.start_agent_activity(),
-            // Completion reports remain available to headless and persistence
-            // consumers, but are not interactive transcript cards.
-            RunEvent::CompletionReport(report) => drop(report),
+            RunEvent::CompletionReport(report) => {
+                self.activity.check_summary = report
+                    .verification
+                    .as_ref()
+                    .zip(report.verification_evidence.as_ref())
+                    .map(|(run, evidence)| (run.status, check_summary(run, evidence.freshness)));
+            }
             RunEvent::Finished(result) => self.apply_agent_finish(result),
             RunEvent::PersonaModelApplied(selection) => {
                 let selection = *selection;
@@ -227,6 +256,7 @@ impl AppState {
         }
     }
     fn show_run_outcome(&mut self, result: RunResult) {
+        let check_summary = self.activity.check_summary.take();
         match result {
             Err(err) => {
                 self.push_transcript_item(TranscriptItem::Error { error: err });
@@ -245,7 +275,15 @@ impl AppState {
                 if repeated {
                     return;
                 }
-                if let Some(text) = outcome.status_line() {
+                let line = match (&outcome, check_summary) {
+                    (
+                        AgentRunOutcome::Failed,
+                        Some((crate::verification::VerificationRunStatus::Failed, summary)),
+                    )
+                    | (AgentRunOutcome::Completed, Some((_, summary))) => Some(summary.into()),
+                    _ => outcome.status_line(),
+                };
+                if let Some(text) = line {
                     self.push_transcript_item(TranscriptItem::CommandOutput {
                         kind: CommandOutputKind::Status,
                         text,
@@ -313,6 +351,7 @@ impl AppState {
     }
 
     fn start_agent_activity(&mut self) {
+        self.activity.check_summary = None;
         self.plan_run.pending_safe_plan_start_confirmation = false;
         self.session.status = SessionStatus::Active;
         self.session.terminal_reason = None;
@@ -392,5 +431,41 @@ impl AppState {
             format!("Removed {task_id}.")
         };
         self.notices.task_list_status = Some(status);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_summary;
+    use crate::completion_report::CompletionVerificationFreshness as Freshness;
+    use crate::verification::{
+        VerificationCheck, VerificationCheckStatus, VerificationKind, VerificationRunRecord,
+        VerificationRunStatus as Status,
+    };
+
+    #[test]
+    fn checks_require_fresh_successful_evidence_for_every_command() {
+        let check = VerificationCheck {
+            name: "tests".into(),
+            command: "cargo test".into(),
+        };
+        let mut run =
+            VerificationRunRecord::running(VerificationKind::Test, &[check.clone(), check]);
+        run.status = Status::Passed;
+        for check in &mut run.checks {
+            check.status = VerificationCheckStatus::Passed;
+            check.exit_code = Some(0);
+        }
+        assert!(check_summary(&run, Freshness::Fresh).starts_with("Checks passed"));
+        assert!(check_summary(&run, Freshness::Stale).starts_with("Checks outdated"));
+        for code in [None, Some(1)] {
+            run.checks[1].exit_code = code;
+            assert!(check_summary(&run, Freshness::Fresh).starts_with("Checks incomplete"));
+        }
+        run.status = Status::Failed;
+        assert!(check_summary(&run, Freshness::Blocked).starts_with("Checks failed"));
+        run.status = Status::Passed;
+        run.checks.clear();
+        assert!(check_summary(&run, Freshness::Fresh).starts_with("Checks incomplete"));
     }
 }

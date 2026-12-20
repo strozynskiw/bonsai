@@ -1285,34 +1285,25 @@ async fn capture_completion_baseline(
 async fn build_completion_report(
     context: &CompletionRunContext,
     baseline: CompletionEvidenceBaseline,
-    outcome: &crate::tui::event::AgentRunOutcome,
+    outcome: &mut crate::tui::event::AgentRunOutcome,
     runtime: Option<&SessionRuntimeBudget>,
     session_id: Option<SessionId>,
     active_run_ms: u64,
 ) -> Option<CompletionReport> {
-    let (base_status, budget_exhaustion) = match outcome {
-        crate::tui::event::AgentRunOutcome::Completed => (CompletionStatus::Completed, None),
-        crate::tui::event::AgentRunOutcome::Incomplete(failure) => (
-            match failure.outcome {
-                crate::agent::CompletionFailureOutcome::Unverified => CompletionStatus::Unverified,
-                crate::agent::CompletionFailureOutcome::Blocked => CompletionStatus::Blocked,
-                crate::agent::CompletionFailureOutcome::Failed => CompletionStatus::Failed,
-                crate::agent::CompletionFailureOutcome::Cancelled => CompletionStatus::Interrupted,
-            },
-            None,
-        ),
-        crate::tui::event::AgentRunOutcome::Failed => (CompletionStatus::Failed, None),
-        crate::tui::event::AgentRunOutcome::Interrupted => (CompletionStatus::Interrupted, None),
-        crate::tui::event::AgentRunOutcome::BudgetExhausted(reason) => {
-            (CompletionStatus::BudgetExhausted, Some(*reason))
-        }
-        crate::tui::event::AgentRunOutcome::Waiting(_) => return None,
-    };
+    use crate::tui::event::AgentRunOutcome;
+    if matches!(outcome, AgentRunOutcome::Waiting(_)) {
+        return None;
+    }
     let (completion_guard, verification, review, usage, session_budget) = {
         let mut agent = context.agent.lock().await;
         agent
             .revalidate_verification_for_delivery(baseline.verification_runs)
             .await;
+        if matches!(outcome, AgentRunOutcome::Completed)
+            && let Some(failure) = agent.unconfirmed_requested_verification()
+        {
+            *outcome = AgentRunOutcome::Incomplete(failure);
+        }
         (
             agent.completion_guard_trace(),
             run_local_last(agent.verification_runs(), baseline.verification_runs),
@@ -1322,6 +1313,24 @@ async fn build_completion_report(
                 .session_budget_usage()
                 .with_session_wall_ms(active_run_ms),
         )
+    };
+    let (base_status, budget_exhaustion) = match outcome {
+        AgentRunOutcome::Completed => (CompletionStatus::Completed, None),
+        AgentRunOutcome::Incomplete(failure) => (
+            match failure.outcome {
+                crate::agent::CompletionFailureOutcome::Unverified => CompletionStatus::Unverified,
+                crate::agent::CompletionFailureOutcome::Blocked => CompletionStatus::Blocked,
+                crate::agent::CompletionFailureOutcome::Failed => CompletionStatus::Failed,
+                crate::agent::CompletionFailureOutcome::Cancelled => CompletionStatus::Interrupted,
+            },
+            None,
+        ),
+        AgentRunOutcome::Failed => (CompletionStatus::Failed, None),
+        AgentRunOutcome::Interrupted => (CompletionStatus::Interrupted, None),
+        AgentRunOutcome::BudgetExhausted(reason) => {
+            (CompletionStatus::BudgetExhausted, Some(*reason))
+        }
+        AgentRunOutcome::Waiting(_) => return None,
     };
     let authorization_decisions = match (runtime, session_id, baseline.authorization_decision_id) {
         (Some(runtime), Some(session_id), Some(baseline_id)) => {

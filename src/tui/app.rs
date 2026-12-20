@@ -1271,7 +1271,7 @@ mod tests {
             [TranscriptItem::CommandOutput {
                 kind: CommandOutputKind::Status,
                 text,
-            }] if text == "Agent finished without confirmed verification."
+            }] if text == "Requested checks not confirmed · run /test or the requested command."
         ));
     }
 

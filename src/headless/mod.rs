@@ -1321,6 +1321,7 @@ mod tests {
         Success,
         DelayedSuccess,
         Blocker,
+        UnsupportedTestPass,
     }
 
     struct ScenarioFactory {
@@ -1359,8 +1360,12 @@ mod tests {
                 ProviderScenario::RemovedTarget => {
                     Err(ProviderFailure::http(404, "selected model not found", None))
                 }
-                ProviderScenario::Blocker => {
-                    let content = "Done: none\nOpen questions: API\nBLOCKER: Keep the v1 API?";
+                ProviderScenario::Blocker | ProviderScenario::UnsupportedTestPass => {
+                    let content = if scenario == ProviderScenario::UnsupportedTestPass {
+                        "Wszystkie testy przeszły."
+                    } else {
+                        "Done: none\nOpen questions: API\nBLOCKER: Keep the v1 API?"
+                    };
                     sink.assistant_delta(content);
                     sink.assistant_done();
                     Ok(StreamedResponse {
@@ -1611,6 +1616,28 @@ mod tests {
             .take_managed_capture()
             .expect("managed run records its verdict");
         (outcome, capture)
+    }
+
+    #[tokio::test]
+    async fn unsupported_test_claim_cannot_return_a_successful_exit_code() {
+        let fixture = TestStorage::new().await;
+        let (factory, _, attempts) = scenario_factory(ProviderScenario::UnsupportedTestPass);
+        let outcome = run_headless_scenario(
+            &fixture,
+            headless_test_config("Odpal testy", None),
+            scenario_runtime(factory),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.exit_code(), 1);
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        let snapshot = fixture
+            .storage
+            .load_session_snapshot(outcome.session_id)
+            .await
+            .unwrap()
+            .expect("saved session");
+        assert_eq!(snapshot.summary.status, SessionStatus::Unverified);
     }
 
     #[tokio::test]

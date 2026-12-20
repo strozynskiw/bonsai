@@ -510,12 +510,125 @@ async fn completion_rejects_missing_or_failed_requested_script() {
 }
 
 #[tokio::test]
+async fn a_claim_of_passing_tests_needs_evidence_independent_of_the_prompt() {
+    use crate::agent::completion::{CompletionGuardDisposition, CompletionGuardVerdict};
+
+    let fixture = TestFixture::new();
+    let mut agent = verification_agent(&fixture);
+    for prompt in [
+        "Odpal testy i podaj wynik.",
+        "Puść testy.",
+        "Przetestuj zmiany.",
+        "Czy możesz uruchomić testy?",
+        "Proszę o sprawdzenie.",
+        "A completely unrelated prompt",
+    ] {
+        agent.begin_inferred_completion_task(prompt);
+        let verdict = agent
+            .completion_guard_verdict("Odpowiedź 2. Wszystkie testy przeszły.")
+            .await;
+        let CompletionGuardVerdict::Reject(failure) = verdict else {
+            panic!("expected unverified result for {prompt}");
+        };
+        assert_eq!(
+            failure.outcome,
+            crate::agent::CompletionFailureOutcome::Unverified
+        );
+        let trace = agent.completion_guard_trace().expect("completion trace");
+        assert_eq!(trace.disposition, CompletionGuardDisposition::Unverified);
+        assert_eq!(trace.verification_is_unresolved(), Some(true));
+        assert_eq!(trace.attempts.len(), 1);
+        assert_eq!(trace.attempts[0].gaps, failure.gaps);
+    }
+    agent.begin_inferred_completion_task("Nie uruchamiaj testów. Wyjaśnij procedurę.");
+    assert!(matches!(
+        agent
+            .completion_guard_verdict("Use the test command.")
+            .await,
+        CompletionGuardVerdict::Accept
+    ));
+    assert!(agent.unconfirmed_requested_verification().is_none());
+}
+
+#[tokio::test]
+async fn only_current_passing_tests_can_confirm_a_claim() {
+    use crate::agent::completion::{CompletionCheckEvidence, CompletionGuardVerdict};
+
+    let fixture = TestFixture::new();
+    init_repo(&fixture.project_root);
+    commit_file(&fixture.project_root, "source.rs", "before\n", "baseline");
+    let mut agent = verification_agent(&fixture);
+    agent.begin_inferred_completion_task("Odpal testy");
+    for (id, command) in [("build", "cargo check"), ("test", "cargo test")] {
+        let call = test_tool_call(
+            id,
+            "bash",
+            &serde_json::json!({"command": command}).to_string(),
+        );
+        agent
+            .capture_pending_verification_bindings(std::slice::from_ref(&call))
+            .await;
+        agent
+            .record_verification_tool_result(
+                &call,
+                &command_result(0),
+                crate::output::ToolExecutionStatus::Succeeded,
+            )
+            .await;
+        let verdict = agent.completion_guard_verdict("All tests passed.").await;
+        let trace = agent.completion_guard_trace().expect("completion trace");
+        let evidence = &trace.attempts.last().unwrap().evidence.verification;
+        if id == "build" {
+            assert!(matches!(verdict, CompletionGuardVerdict::Reject(_)));
+            assert_eq!(evidence, &CompletionCheckEvidence::Missing);
+        } else {
+            assert!(matches!(verdict, CompletionGuardVerdict::Accept));
+            assert_eq!(evidence, &CompletionCheckEvidence::Satisfied);
+        }
+    }
+
+    assert!(agent.unconfirmed_requested_verification().is_none());
+    std::fs::write(fixture.project_root.join("source.rs"), "after\n").unwrap();
+    agent.revalidate_verification_for_delivery(0).await;
+    assert!(agent.unconfirmed_requested_verification().is_some());
+    assert!(matches!(
+        agent.completion_guard_verdict("All tests passed.").await,
+        CompletionGuardVerdict::Reject(_)
+    ));
+    let trace = agent.completion_guard_trace().expect("completion trace");
+    assert_eq!(
+        trace.attempts.last().unwrap().evidence.verification,
+        CompletionCheckEvidence::Stale
+    );
+}
+
+#[tokio::test]
+async fn implicit_post_edit_check_does_not_change_delivery_status() {
+    let fixture = TestFixture::new();
+    let mut agent = verification_agent(&fixture);
+    agent.begin_inferred_completion_task("Fix the feature.");
+    agent.note_completion_workspace_mutation();
+    assert!(agent.unconfirmed_requested_verification().is_none());
+}
+
+#[tokio::test]
 async fn missing_requested_checks_complete_but_stay_recorded_in_the_report() {
     let fixture = TestFixture::new();
     let mut agent = verification_agent(&fixture);
     let prompt = "Fix the feature, run cargo test and run sh check_task.sh.";
     agent.begin_inferred_completion_task(prompt);
     agent.begin_requested_shell_checks(prompt, None);
+    let failure = agent
+        .unconfirmed_requested_verification()
+        .expect("unverified delivery");
+    assert_eq!(
+        failure.outcome,
+        crate::agent::CompletionFailureOutcome::Unverified
+    );
+    assert_eq!(
+        failure.gaps,
+        vec![crate::agent::CompletionGap::VerificationMissing]
+    );
     // Isolate the missing requested checks from the unobserved mutation.
     agent.note_completion_workspace_mutation();
     let verdict = agent.completion_guard_verdict("Done.").await;

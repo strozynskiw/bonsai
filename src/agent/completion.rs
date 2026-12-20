@@ -137,7 +137,10 @@ impl TaskCompletionContract {
         if let Some(contract) = review_comment_contract(prompt) {
             return contract;
         }
-        let clauses = completion_prose(prompt);
+        let clauses = unquoted_prose(prompt)
+            .lines()
+            .map(normalized_words)
+            .collect::<Vec<_>>();
         if clauses.first().is_some_and(|clause| {
             starts_with_command(
                 action_directive(clause),
@@ -153,7 +156,9 @@ impl TaskCompletionContract {
         let mutation = continuation
             || workspace_mutation
             || contains_directive_clause(&clauses, OTHER_MUTATION_DIRECTIVES);
-        let verification = contains_directive_clause(&clauses, VERIFICATION_DIRECTIVES);
+        let verification = clauses
+            .iter()
+            .any(|clause| directive_matches(clause, names_verification_workflow));
         let generic_action = contains_directive_clause(&clauses, GENERIC_ACTION_DIRECTIVES);
         let monitoring = contains_directive_clause(&clauses, MONITORING_DIRECTIVES);
         let review = contains_directive_clause(&clauses, REVIEW_DIRECTIVES);
@@ -306,6 +311,7 @@ pub enum CompletionGap {
     VerificationMissing,
     VerificationStale,
     VerificationBlocked(String),
+    TestPassUnconfirmed,
     ReviewMissing,
     ReviewStale,
     ReviewBlocked(String),
@@ -333,6 +339,7 @@ impl CompletionGap {
             Self::VerificationMissing => "required verification is missing".to_string(),
             Self::VerificationStale => "verification is stale".to_string(),
             Self::VerificationBlocked(reason) => format!("verification blocked: {reason}"),
+            Self::TestPassUnconfirmed => "no passing test result for the current files".to_string(),
             Self::ReviewMissing => "required self-review disposition is missing".to_string(),
             Self::ReviewStale => "self-review evidence is stale".to_string(),
             Self::ReviewBlocked(reason) => format!("self-review blocked: {reason}"),
@@ -381,6 +388,8 @@ pub(crate) fn only_goal_continuation_gaps(gaps: &[CompletionGap]) -> bool {
 /// Supporting prose signals extracted from the candidate final response.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CompletionResponseSignals {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) claimed_test_pass: bool,
     pub(crate) promises_future_action: bool,
     pub(crate) explicit_blocker: bool,
     pub(crate) explicit_cancellation: bool,
@@ -412,7 +421,9 @@ impl CompletionGuardFailure {
             && gaps.iter().all(|gap| {
                 matches!(
                     gap,
-                    CompletionGap::VerificationMissing | CompletionGap::VerificationStale
+                    CompletionGap::VerificationMissing
+                        | CompletionGap::VerificationStale
+                        | CompletionGap::TestPassUnconfirmed
                 )
             });
         let outcome = if unverified {
@@ -422,7 +433,10 @@ impl CompletionGuardFailure {
         } else {
             CompletionFailureOutcome::Failed
         };
-        let detail = if unverified {
+        let detail = if unverified && gaps.contains(&CompletionGap::TestPassUnconfirmed) {
+            "The model reported passing tests, but no matching test result confirms that claim."
+                .to_string()
+        } else if unverified {
             "Work completed; verification not confirmed. Run verification before relying on these changes."
                 .to_string()
         } else {
@@ -780,7 +794,7 @@ impl Agent {
         // review check reads as permanently missing from then on.
         self.finalize_pending_self_review(response);
         let signals = response_signals(response);
-        let evidence = self.completion_decision_evidence(signals).await;
+        let mut evidence = self.completion_decision_evidence(signals).await;
         // Verification/review evidence is reported, but only an explicit goal
         // run waits on it: the harness cannot reliably see checks the model ran
         // itself, and Tier A showed it downgrading 41 of 42 passing runs (#265).
@@ -809,6 +823,22 @@ impl Agent {
             && reports_unfinished_goal_work(response, &goal.objective)
         {
             gaps.push(CompletionGap::GoalWorkRemaining);
+        }
+        // An assertion in the answer is a delivery check, never authority to
+        // run tools or start a goal retry. Preserve any stronger existing gap.
+        if signals.claimed_test_pass {
+            let tests = self.test_pass_evidence();
+            if tests != CompletionCheckEvidence::Satisfied {
+                if gaps.is_empty() {
+                    gaps.push(CompletionGap::TestPassUnconfirmed);
+                }
+                evidence.verification = tests;
+            } else if matches!(
+                evidence.verification,
+                CompletionCheckEvidence::NotRequired | CompletionCheckEvidence::Skipped(_)
+            ) {
+                evidence.verification = tests;
+            }
         }
         let ordinal = self.completion.attempts.len().saturating_add(1);
         self.completion.attempts.push(CompletionGuardAttempt {
@@ -982,6 +1012,59 @@ impl Agent {
             .verification_runs
             .get(self.completion.verification_baseline..)
             .unwrap_or_default()
+    }
+
+    /// Only a test run from this task can substantiate a pass. A build,
+    /// explicit skip or an earlier task's successful run cannot.
+    fn test_pass_evidence(&self) -> CompletionCheckEvidence {
+        let run = self
+            .current_completion_verification_runs()
+            .iter()
+            .rev()
+            .find(|run| run.kind == crate::verification::VerificationKind::Test);
+        match run.map(Self::verification_run_evidence) {
+            None | Some(CompletionCheckEvidence::Skipped(_)) => CompletionCheckEvidence::Missing,
+            Some(evidence) => evidence,
+        }
+    }
+
+    /// Report a missing requested check at delivery without forcing another model turn.
+    /// Implicit post-edit checks remain advisory for ordinary tasks.
+    pub(crate) fn unconfirmed_requested_verification(&self) -> Option<CompletionGuardFailure> {
+        // The workspace can still change between the agent verdict and delivery.
+        if self
+            .completion
+            .attempts
+            .last()
+            .is_some_and(|attempt| attempt.response_signals.claimed_test_pass)
+            && self.test_pass_evidence() != CompletionCheckEvidence::Satisfied
+        {
+            return Some(CompletionGuardFailure::from_gaps(vec![
+                CompletionGap::TestPassUnconfirmed,
+            ]));
+        }
+        if !self.task_requires_explicit_verification()
+            && self.verification.requested_shell_checks.is_empty()
+            && self.verification.requested_cargo_checks.is_empty()
+        {
+            return None;
+        }
+        let gap = match self.completion_verification_evidence() {
+            CompletionCheckEvidence::Missing => CompletionGap::VerificationMissing,
+            CompletionCheckEvidence::Stale => CompletionGap::VerificationStale,
+            CompletionCheckEvidence::Blocked(reason)
+                if self
+                    .current_completion_verification_runs()
+                    .last()
+                    .is_some_and(|run| {
+                        run.status == crate::verification::VerificationRunStatus::Blocked
+                    }) =>
+            {
+                CompletionGap::VerificationBlocked(reason)
+            }
+            _ => return None,
+        };
+        Some(CompletionGuardFailure::from_gaps(vec![gap]))
     }
 
     pub(super) fn completion_verification_evidence(&self) -> CompletionCheckEvidence {
@@ -1344,6 +1427,7 @@ fn unfinished_clause(clause: &str, objective_words: &str, reporting: bool) -> bo
 fn response_signals(response: &str) -> CompletionResponseSignals {
     let normalized = normalized_words(response);
     CompletionResponseSignals {
+        claimed_test_pass: claims_passing_tests(response),
         promises_future_action: contains_any_phrase(
             &normalized,
             &[
@@ -1457,7 +1541,7 @@ fn review_comment_contract(prompt: &str) -> Option<TaskCompletionContract> {
 
 // Keep quoted examples and command arguments opaque to the directive scan.
 // Punctuation inside paths such as calc.py does not end a clause.
-fn completion_prose(prompt: &str) -> Vec<String> {
+fn unquoted_prose(prompt: &str) -> String {
     let mut prose = String::with_capacity(prompt.len());
     let mut quoted_until = None;
     let mut previous_is_word = false;
@@ -1485,13 +1569,17 @@ fn completion_prose(prompt: &str) -> Vec<String> {
             || matches!(character, '.' | '?' | '!')
                 && characters.peek().is_none_or(|next| next.is_whitespace())
         {
+            // A question can request work, but cannot attest to its success.
+            if character == '?' {
+                prose.push('?');
+            }
             prose.push('\n');
         } else {
             prose.push(character);
         }
         previous_is_word = character.is_alphanumeric();
     }
-    prose.lines().map(normalized_words).collect()
+    prose
 }
 
 /// Clauses that ask for an answer without any tool use.
@@ -1598,24 +1686,54 @@ const OTHER_MUTATION_DIRECTIVES: &[&str] = &[
     "zacznij pracować nad",
 ];
 
-/// Clauses that ask for tests, checks or a build.
-const VERIFICATION_DIRECTIVES: &[&str] = &[
-    "run tests",
-    "run the tests",
-    "run checks",
-    "run cargo test",
-    "run cargo check",
-    "run cargo build",
-    "cargo test",
-    "cargo check",
-    "cargo build",
-    "test",
-    "verify",
-    "build",
-    "sprawdz testy",
-    "sprawdź testy",
-    "uruchom testy",
-];
+/// Recognize explicit workflow names using the same vocabulary as /test
+/// and /build. Free-form prompts are for the model to interpret.
+fn names_verification_workflow(clause: &str) -> bool {
+    let label = if let Some(target) = clause.strip_prefix("run ") {
+        let target = target.strip_prefix("the ").unwrap_or(target);
+        let name = target.split_whitespace().next().unwrap_or_default();
+        name.strip_suffix('s').unwrap_or(name)
+    } else {
+        clause.split_whitespace().next().unwrap_or_default()
+    };
+    label == "verify" || crate::verification::VerificationKind::from_label(label).is_some()
+}
+
+/// An explicit success assertion creates an evidence obligation regardless
+/// of the user's wording. Never run commands based on answer text.
+fn claims_passing_tests(response: &str) -> bool {
+    let mut fenced = false;
+    let prose = response
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start();
+            if line.starts_with("```") || line.starts_with("~~~") {
+                fenced = !fenced;
+                return false;
+            }
+            !fenced && !line.starts_with('>')
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    unquoted_prose(&prose)
+        .lines()
+        .filter(|line| !line.ends_with('?'))
+        .map(normalized_words)
+        .any(|sentence| {
+            let mut words = sentence.split_whitespace();
+            let first = words.next();
+            let subject = match first {
+                Some("all" | "wszystkie") => words.next(),
+                _ => first,
+            };
+            matches!(
+                (subject, words.next(), words.next()),
+                (Some("tests"), Some("passed"), _)
+                    | (Some("tests"), Some("pass"), None)
+                    | (Some("testy"), Some("przeszły" | "przeszly"), _)
+            )
+        })
+}
 
 /// Verbs that ask the agent to keep watching or to wait.
 const MONITORING_DIRECTIVES: &[&str] = &[
@@ -1673,6 +1791,23 @@ fn contains_directive_clause(clauses: &[String], commands: &[&str]) -> bool {
 }
 
 fn clause_requests_command(text: &str, commands: &[&str]) -> bool {
+    directive_matches(text, |clause| {
+        commands.iter().any(|command| {
+            clause == *command
+                || clause
+                    .strip_prefix(command)
+                    .and_then(|tail| tail.strip_prefix(' '))
+                    .is_some_and(|tail| {
+                        !starts_with_command(
+                            tail,
+                            &["nothing", "no", "not", "neither", "if", "only if"],
+                        )
+                    })
+        })
+    })
+}
+
+fn directive_matches(text: &str, matches: impl Fn(&str) -> bool) -> bool {
     let text = action_directive(text);
     if starts_with_command(
         text,
@@ -1691,21 +1826,7 @@ fn clause_requests_command(text: &str, commands: &[&str]) -> bool {
         return false;
     }
 
-    let affirmative = |clause: &str| {
-        let clause = action_directive(clause);
-        commands.iter().any(|command| {
-            clause == *command
-                || clause
-                    .strip_prefix(command)
-                    .and_then(|tail| tail.strip_prefix(' '))
-                    .is_some_and(|tail| {
-                        !starts_with_command(
-                            tail,
-                            &["nothing", "no", "not", "neither", "if", "only if"],
-                        )
-                    })
-        })
-    };
+    let affirmative = |clause: &str| matches(action_directive(clause));
     if affirmative(text) {
         return true;
     }
@@ -2068,6 +2189,33 @@ mod tests {
             TaskCompletionContract::inferred("Read the notes, then create a summary file."),
             TaskCompletionContract::workspace_action()
         );
+    }
+
+    #[test]
+    fn unsupported_test_claims_are_distinct_from_quotes_and_negations() {
+        for text in [
+            "All tests passed.",
+            "Tests passed.",
+            "All tests passed. Anything else?",
+            "Wszystkie testy przeszły.",
+        ] {
+            assert!(claims_passing_tests(text), "{text}");
+        }
+        for text in [
+            "Testy nie przeszły.",
+            "Czy testy przeszły?",
+            "Testy przeszły?",
+            "Tests passed?",
+            "Tests pass if the fixture is valid.",
+            "Tests did not pass.",
+            "> All tests passed.",
+            "`Tests passed`",
+            "\"Wszystkie testy przeszły.\"",
+            "```text\nAll tests passed.\n```",
+            "Nie uruchamiam testów.",
+        ] {
+            assert!(!claims_passing_tests(text), "{text}");
+        }
     }
 
     #[test]

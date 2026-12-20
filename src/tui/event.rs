@@ -851,7 +851,19 @@ impl AgentRunOutcome {
                     "Agent stopped: unresolved blocker."
                 }
                 crate::agent::CompletionFailureOutcome::Unverified => {
-                    "Agent finished without confirmed verification."
+                    if failure
+                        .gaps
+                        .contains(&crate::agent::CompletionGap::TestPassUnconfirmed)
+                    {
+                        "No passing test result for the current files · run /test to verify."
+                    } else if failure
+                        .gaps
+                        .contains(&crate::agent::CompletionGap::VerificationStale)
+                    {
+                        "Checks outdated · run /test on the current files."
+                    } else {
+                        "Requested checks not confirmed · run /test or the requested command."
+                    }
                 }
                 crate::agent::CompletionFailureOutcome::Failed => {
                     match failure.gaps.iter().find_map(|gap| match gap {
@@ -1858,6 +1870,15 @@ mod tests {
 
     #[test]
     fn guard_rejection_lines_follow_the_typed_outcome() {
+        assert_eq!(
+            incomplete(
+                CompletionFailureOutcome::Unverified,
+                vec![CompletionGap::TestPassUnconfirmed],
+            )
+            .status_line()
+            .as_deref(),
+            Some("No passing test result for the current files · run /test to verify.")
+        );
         let cases = [
             (
                 CompletionFailureOutcome::Cancelled,
@@ -1869,7 +1890,7 @@ mod tests {
             ),
             (
                 CompletionFailureOutcome::Unverified,
-                "Agent finished without confirmed verification.",
+                "Requested checks not confirmed · run /test or the requested command.",
             ),
         ];
         for (outcome, expected) in cases {

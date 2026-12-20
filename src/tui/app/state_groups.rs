@@ -149,6 +149,7 @@ pub(crate) struct ModeFlags {
 /// Timing and progress of the current (or last finished) agent run.
 #[derive(Default)]
 pub(crate) struct RunActivity {
+    pub(crate) check_summary: Option<(crate::verification::VerificationRunStatus, &'static str)>,
     pub(crate) started_at: Option<Instant>,
     pub(crate) completed_elapsed: Option<Duration>,
     /// Live reading of the run's timing ledger, shown beside the run timer.
