@@ -108,7 +108,7 @@ def review_chat(visible, project):
     visible("What should the agent work on?", focused=True)
     xdo("type", "split showcase")
     xdo("key", "ctrl+Return")
-    visible("Change calc.py?")
+    visible("Allow these file changes?")
     click("Allow once")
     visible("Open the calc.py diff to compare the changes.")
     edited = source.read_text()
@@ -141,7 +141,7 @@ def review_chat(visible, project):
     visible("Comment", focused=True)
     xdo("type", "simplify return")
     click("Send now", enabled=True)
-    visible("Change calc.py?")
+    visible("Allow these file changes?")
     click("Allow once")
     visible("Updated calc.py to return the sum directly. Please review the second edit.")
     if source.read_text() != original:
@@ -163,7 +163,7 @@ def wayland_alert(visible, mock, project, mako):
     def open_request():
         visible("Allow once")
         visible("Deny")
-        visible("Change notes.txt?", focused=True)
+        visible("Allow these file changes?", focused=True)
         if (project / "notes.txt").exists():
             raise RuntimeError("Opening the request approved the write")
 
