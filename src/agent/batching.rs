@@ -99,6 +99,25 @@ pub(super) fn tool_call_batches_with_yolo(
         .collect()
 }
 
+/// A detached delegation can still be reading the checkout after its
+/// launch batch has returned. Apply the same whole-tree conflict rule.
+pub(super) fn conflicts_with_detached_read(
+    call: &ToolCall,
+    registry: &ToolRegistry,
+    project_root: &Path,
+) -> bool {
+    // Keep the parent's background task controls usable while readers run.
+    if call.name == "tasks"
+        && registry
+            .get("tasks")
+            .is_some_and(|tool| tool.effect_policy() == crate::tool::ToolEffectPolicy::LocalState)
+    {
+        return false;
+    }
+    let accesses = tool_call_accesses(&call.name, &call.arguments, registry, project_root, false);
+    conflicts(&accesses, &[ToolAccess::ReadPath(PathBuf::from("."))])
+}
+
 fn conflicts(left: &[ToolAccess], right: &[ToolAccess]) -> bool {
     left.iter()
         .any(|left| right.iter().any(|right| accesses_conflict(left, right)))
@@ -179,11 +198,13 @@ fn tool_call_accesses(
     // a fan-out of them runs in parallel (each modeled as a whole-tree read,
     // which still serializes against a real write in the same turn). A
     // write-capable target — or one that can't be resolved — stays serialized.
-    if matches!(name, "agent" | "task") {
-        let read_only = registry
-            .get(name)
-            .and_then(|tool| tool.delegation_is_read_only(&args))
-            .unwrap_or(false);
+    let tool = registry.get(name);
+    if matches!(name, "agent" | "task")
+        || tool
+            .as_ref()
+            .is_some_and(|tool| tool.effect_policy() == crate::tool::ToolEffectPolicy::Delegated)
+    {
+        let read_only = tool.and_then(|tool| tool.delegation_is_read_only(&args)) == Some(true);
         return if read_only {
             vec![ToolAccess::ReadPath(PathBuf::from("."))]
         } else {
@@ -191,27 +212,32 @@ fn tool_call_accesses(
         };
     }
 
-    declared_accesses(name, &args, registry, project_root)
+    declared_accesses(name, &args, tool.as_deref(), project_root)
 }
 
 fn declared_accesses(
     name: &str,
     args: &serde_json::Value,
-    registry: &ToolRegistry,
+    tool: Option<&dyn crate::tool::Tool>,
     project_root: &Path,
 ) -> Vec<ToolAccess> {
     // Tool-declared policy decides how the call conflicts with others.
     // `Serialized` => GlobalWrite (conflicts with everything).
     // `AlwaysSafe` => Independent (no shared state).
-    // `PathScoped` => per-tool path inference, falling back to
-    // Independent when the args are unparseable or no path is present.
-    match registry.get(name).map(|t| t.parallel_policy()) {
+    // `PathScoped` => per-tool path inference.
+    match tool.map(|t| t.parallel_policy()) {
         Some(ParallelPolicy::Serialized) => vec![ToolAccess::GlobalWrite],
         Some(ParallelPolicy::AlwaysSafe) => vec![ToolAccess::Independent],
-        // A registered path-scoped tool with no inferable path keeps the
-        // author-declared parallel default.
+        // A new tool with effects and no path rule must stay serialized.
         Some(ParallelPolicy::PathScoped) => {
-            path_scoped_accesses(name, args, project_root, ToolAccess::Independent)
+            let fallback = if tool
+                .is_some_and(|t| t.effect_policy() == crate::tool::ToolEffectPolicy::ReadOnly)
+            {
+                ToolAccess::Independent
+            } else {
+                ToolAccess::GlobalWrite
+            };
+            path_scoped_accesses(name, args, project_root, fallback)
         }
         // Not in the registry: the built-in read/write/etc. names still
         // path-scope (so unregistered-but-known calls behave), but a genuinely
@@ -248,11 +274,10 @@ fn path_scoped_accesses(
                     project_root,
                 ))]
             })
-            .unwrap_or_else(|| vec![ToolAccess::Independent]),
-        // No path-based rule for this name. A registered path-scoped tool
-        // keeps its author-declared parallelism; a genuinely unknown tool name
-        // serializes — `unknown_fallback` carries that distinction so an
-        // unrecognized call never races against other side effects in a turn.
+            // Dispatch can still recover a missing path from file_path,
+            // file, filename or a double-encoded payload. Never treat a
+            // potential write as independent of an active reader.
+            .unwrap_or_else(|| vec![ToolAccess::GlobalWrite]),
         _ => vec![unknown_fallback],
     }
 }

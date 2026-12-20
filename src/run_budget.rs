@@ -96,6 +96,35 @@ impl RunBudgetExhaustion {
     }
 }
 
+/// Shared ceiling for the foreground scheduler and the runner's semaphore.
+pub(crate) const MAX_CONCURRENT_SUBAGENTS: usize = 5;
+
+/// The remaining metered resources for a batch or a single delegation.
+/// Time is bounded independently by the parent deadline and each tool timeout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ChildBudget {
+    pub(crate) billed_tokens: Option<u64>,
+    pub(crate) cost_micros: Option<u64>,
+    /// A configured limit lacks exact usage or pricing. Keep such work serial.
+    pub(crate) incomplete: bool,
+}
+
+impl ChildBudget {
+    /// Reserve disjoint shares in declaration order, including rounding remainders.
+    pub(crate) fn share(self, index: usize, count: usize) -> Self {
+        debug_assert!(index < count);
+        let divide = |total: u64| {
+            let count = count as u64;
+            total / count + u64::from((index as u64) < total % count)
+        };
+        Self {
+            billed_tokens: self.billed_tokens.map(divide),
+            cost_micros: self.cost_micros.map(divide),
+            ..self
+        }
+    }
+}
+
 /// Optional limits applied to foreground runs and their resumable session.
 ///
 /// Every field is opt-in. `max_session_*` limits consume the persisted usage
@@ -112,6 +141,7 @@ pub(crate) struct RunBudget {
     pub(crate) max_generation_seconds: Option<u64>,
     pub(crate) max_output_chars: Option<usize>,
     pub(crate) max_tool_seconds: Option<u64>,
+    pub(crate) max_parallel_subagents: Option<usize>,
     pub(crate) max_session_turns: Option<usize>,
     pub(crate) max_session_billed_tokens: Option<u64>,
     pub(crate) max_session_output_chars: Option<usize>,
@@ -258,6 +288,12 @@ impl SessionBudgetUsage {
 }
 
 impl RunBudget {
+    pub(crate) fn parallel_subagents(self) -> usize {
+        self.max_parallel_subagents
+            .unwrap_or(MAX_CONCURRENT_SUBAGENTS)
+            .clamp(1, MAX_CONCURRENT_SUBAGENTS)
+    }
+
     /// Validate values loaded from persistent storage.
     ///
     /// # Errors
@@ -269,6 +305,11 @@ impl RunBudget {
         validate_positive("max_generation_seconds", self.max_generation_seconds)?;
         validate_positive("max_output_chars", self.max_output_chars)?;
         validate_positive("max_tool_seconds", self.max_tool_seconds)?;
+        if let Some(width) = self.max_parallel_subagents
+            && !(1..=MAX_CONCURRENT_SUBAGENTS).contains(&width)
+        {
+            bail!("max_parallel_subagents must be between 1 and {MAX_CONCURRENT_SUBAGENTS}");
+        }
         validate_positive("max_session_turns", self.max_session_turns)?;
         validate_positive("max_session_billed_tokens", self.max_session_billed_tokens)?;
         validate_positive("max_session_output_chars", self.max_session_output_chars)?;
@@ -439,6 +480,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reservations_distribute_remainders_without_overbooking() {
+        let available = ChildBudget {
+            billed_tokens: Some(11),
+            cost_micros: Some(2),
+            incomplete: false,
+        };
+        let shares = [0, 1, 2].map(|i| available.share(i, 3));
+        assert_eq!(shares.map(|s| s.billed_tokens), [Some(4), Some(4), Some(3)]);
+        assert_eq!(shares.map(|s| s.cost_micros), [Some(1), Some(1), Some(0)]);
+        assert_eq!(available.share(0, 1), available);
+        assert_eq!(ChildBudget::default().share(2, 3), ChildBudget::default());
+    }
+
+    #[test]
     fn default_leaves_every_budget_unset() {
         assert_eq!(
             RunBudget::default(),
@@ -448,6 +503,7 @@ mod tests {
                 max_generation_seconds: None,
                 max_output_chars: None,
                 max_tool_seconds: None,
+                max_parallel_subagents: None,
                 max_session_turns: None,
                 max_session_billed_tokens: None,
                 max_session_output_chars: None,
@@ -469,6 +525,7 @@ mod tests {
             max_generation_seconds: Some(180),
             max_output_chars: Some(64_000),
             max_tool_seconds: Some(120),
+            max_parallel_subagents: Some(2),
             max_session_turns: Some(500),
             max_session_billed_tokens: Some(2_000_000),
             max_session_output_chars: Some(1_000_000),

@@ -1,18 +1,12 @@
 use super::*;
 use crate::recovery::rewind::RewindJournal;
-use crate::storage::Storage;
 
 #[derive(Debug, Default)]
 pub(super) struct TurnCheckpointState {
-    storage: Option<Storage>,
     active: Option<(i64, RewindJournal)>,
 }
 
 impl Agent {
-    pub(crate) fn enable_turn_checkpoints(&mut self, storage: Storage) {
-        self.rewind.storage = Some(storage);
-    }
-
     pub(super) fn clear_active_checkpoint(&mut self) {
         self.rewind.active = None;
     }
@@ -21,7 +15,7 @@ impl Agent {
         let Some(position) = input.checkpoint_position else {
             return;
         };
-        let Some(storage) = self.rewind.storage.as_ref() else {
+        let Some(storage) = self.session_storage.as_ref() else {
             return;
         };
         let Some(session) = self.parent_session_id() else {
@@ -58,7 +52,7 @@ impl Agent {
     }
 
     pub(super) async fn persist_turn_checkpoint(&self) -> Result<()> {
-        if let (Some(storage), Some((id, journal))) = (&self.rewind.storage, &self.rewind.active) {
+        if let (Some(storage), Some((id, journal))) = (&self.session_storage, &self.rewind.active) {
             storage
                 .finish_turn_checkpoint(*id, &journal.snapshot()?)
                 .await?;

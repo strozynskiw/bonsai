@@ -342,7 +342,7 @@ pub(super) fn registry_grants_mutation(registry: &ToolRegistry) -> bool {
 /// A detached or parallel child must not be able to change external state.
 /// The question tool is a known non-mutating interaction and keeps its
 /// existing support for asking the user from a background child.
-pub(super) fn registry_allows_background(registry: &ToolRegistry) -> bool {
+pub(super) fn registry_is_read_only(registry: &ToolRegistry) -> bool {
     !registry_grants_mutation(registry)
         && registry.names().all(|name| {
             registry.get(&name).is_some_and(|tool| {

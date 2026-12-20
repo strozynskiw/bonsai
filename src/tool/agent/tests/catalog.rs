@@ -4,7 +4,7 @@ use super::*;
 fn delegated_capabilities_default_to_serializing_external_and_internal_effects() {
     let read_only = sub_registry_with(&["read"]);
     assert!(!registry_grants_mutation(&read_only));
-    assert!(registry_allows_background(&read_only));
+    assert!(registry_is_read_only(&read_only));
     for name in [
         "terminal",
         "future_effect",
@@ -13,11 +13,11 @@ fn delegated_capabilities_default_to_serializing_external_and_internal_effects()
     ] {
         let registry = sub_registry_with(&[name]);
         assert!(registry_grants_mutation(&registry), "{name}");
-        assert!(!registry_allows_background(&registry), "{name}");
+        assert!(!registry_is_read_only(&registry), "{name}");
     }
     let question = sub_registry_with(&["question"]);
     assert!(!registry_grants_mutation(&question));
-    assert!(registry_allows_background(&question));
+    assert!(registry_is_read_only(&question));
 }
 
 #[test]

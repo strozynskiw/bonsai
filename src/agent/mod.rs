@@ -14,7 +14,6 @@ use async_openai::types::chat::{
     ChatCompletionRequestUserMessageArgs, ChatCompletionRequestUserMessageContent,
     ChatCompletionRequestUserMessageContentPart, ChatCompletionTool, FunctionCall, ImageUrl,
 };
-use futures::future::join_all;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
@@ -370,6 +369,7 @@ pub(crate) struct SessionBudget {
     pub(crate) max_generation_duration: Option<Duration>,
     pub(crate) max_streamed_chars: Option<usize>,
     pub(crate) max_tool_duration: Option<Duration>,
+    pub(crate) max_parallel_subagents: usize,
     pub(crate) max_session_billed_tokens: Option<u64>,
     pub(crate) max_session_turns: Option<usize>,
     pub(crate) max_session_output_chars: Option<usize>,
@@ -463,6 +463,7 @@ pub(crate) struct ReadEvidenceMap {
 type ProviderFallbackModelObserver = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub struct Agent {
+    session_storage: Option<crate::storage::Storage>,
     #[cfg(unix)]
     rewind: rewind::TurnCheckpointState,
     pub(crate) goal: crate::goal::GoalService,
@@ -761,6 +762,7 @@ impl Agent {
         self.budget.max_generation_duration = budget.max_generation_duration();
         self.budget.max_streamed_chars = budget.max_output_chars;
         self.budget.max_tool_duration = budget.max_tool_duration();
+        self.budget.max_parallel_subagents = budget.parallel_subagents();
         self.budget.max_session_billed_tokens = budget.max_session_billed_tokens;
         self.budget.max_session_turns = budget.max_session_turns;
         self.budget.max_session_output_chars = budget.max_session_output_chars;
@@ -2054,6 +2056,7 @@ mod builder;
 mod compaction;
 mod completion;
 mod controls;
+mod delegation_budget;
 mod episodes;
 mod finalization;
 mod goal;

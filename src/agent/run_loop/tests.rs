@@ -198,7 +198,8 @@ async fn parallel_or_bound_check_rejects_arguments_rewritten_after_planning() {
                 hooks: hooks.clone(),
                 tool_origin: None,
                 max_tool_duration: None,
-                remaining_billed_tokens: None,
+                child_budget: Default::default(),
+                delegation_cancellation: None,
                 timing: Arc::new(crate::timing::TimingLedger::system(
                     crate::timing::TimingPolicy::ActiveCompute,
                 )),
@@ -476,7 +477,8 @@ async fn tool_runtime_budget_interrupts_a_stalled_tool() {
             hooks: Arc::new(crate::hooks::HookEngine::disabled()),
             tool_origin: None,
             max_tool_duration: Some(Duration::from_millis(10)),
-            remaining_billed_tokens: None,
+            child_budget: Default::default(),
+            delegation_cancellation: None,
             timing: std::sync::Arc::new(crate::timing::TimingLedger::system(
                 crate::timing::TimingPolicy::ActiveCompute,
             )),
@@ -513,7 +515,8 @@ async fn zero_duration_budget_wins_over_ready_tool_execution() {
             hooks: Arc::new(crate::hooks::HookEngine::disabled()),
             tool_origin: None,
             max_tool_duration: Some(Duration::ZERO),
-            remaining_billed_tokens: None,
+            child_budget: Default::default(),
+            delegation_cancellation: None,
             timing: std::sync::Arc::new(crate::timing::TimingLedger::system(
                 crate::timing::TimingPolicy::ActiveCompute,
             )),
@@ -1923,7 +1926,8 @@ async fn only_resolver_selected_calls_are_rewritten_and_labelled() {
                 hooks: Arc::new(crate::hooks::HookEngine::disabled()),
                 tool_origin: None,
                 max_tool_duration: None,
-                remaining_billed_tokens: None,
+                child_budget: Default::default(),
+                delegation_cancellation: None,
                 timing: std::sync::Arc::new(crate::timing::TimingLedger::system(
                     crate::timing::TimingPolicy::ActiveCompute,
                 )),

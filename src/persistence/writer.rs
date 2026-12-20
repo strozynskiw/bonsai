@@ -358,6 +358,17 @@ impl SnapshotTransaction<'_, '_, '_> {
         let (usage, turns) = if let Some(agent) = snapshot.agent {
             (agent.usage(), agent.usage_turns())
         } else if let Some(usage) = snapshot.fallback_usage {
+            // A busy UI can still be showing the pre-delegation report when
+            // the engine has already checkpointed a child's billed turns.
+            let latest: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(MAX(seq), 0) FROM usage_turns WHERE session_id = ?",
+            )
+            .bind(self.session_id.as_i64())
+            .fetch_one(&mut **self.tx)
+            .await?;
+            if latest > usage.turns.last().map_or(0, |turn| turn.seq as i64) {
+                return Ok(GroupWrite::Skipped);
+            }
             (&usage.usage, usage.turns.as_slice())
         } else {
             return Ok(GroupWrite::Skipped);

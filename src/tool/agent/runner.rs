@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use super::catalog::SubagentRunLimits;
+use super::catalog::{SubagentRunLimits, registry_is_read_only};
 use super::lifecycle::{ActiveSubagentRun, CancelSubagentOnDrop};
 use crate::agent::{
     ActiveModelIdentity, Agent, AgentRunResult, ExecutionLane, ExecutionLaneKind, UsageTotals,
@@ -18,6 +18,7 @@ use crate::model_catalog::ConnectionId;
 use crate::output::SharedSink;
 use crate::provider::{PromptEstimator, Provider};
 use crate::resource::skill::{SharedSkillRegistry, SkillRegistry, shared_registry, snapshot};
+use crate::run_budget::MAX_CONCURRENT_SUBAGENTS;
 use crate::self_review::SelfReviewMode;
 use crate::subagent::{
     RecordingSink, SubagentModelChain, SubagentRegistry, SubagentRunGuard, SubagentStatus,
@@ -25,8 +26,6 @@ use crate::subagent::{
 use crate::tool::read_evidence::DelegatedReadEvidence;
 use crate::tool::{ProjectInfoRuntime, ReadTracker, ToolRegistry};
 
-/// Most subagents allowed to run at once across a turn.
-const MAX_CONCURRENT_SUBAGENTS: usize = 5;
 const SELF_REVIEW_MAX_ITERATIONS: usize = 12;
 const SELF_REVIEW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(360);
 // Self-review runs the same slow reasoning models through the same "budget
@@ -166,6 +165,9 @@ pub(super) struct SubagentRunSpec {
     pub(super) instructions: String,
     pub(super) task: String,
     pub(super) registry: Arc<ToolRegistry>,
+    // A skipped grant leaves a narrower registry, but the original target
+    // still cannot be classified as read-only for concurrent dispatch.
+    pub(super) unresolved_grant: Option<String>,
     pub(super) model_chain: SubagentModelChain,
     pub(super) lane_kind: ExecutionLaneKind,
     pub(super) limits: SubagentRunLimits,
@@ -174,7 +176,7 @@ pub(super) struct SubagentRunSpec {
 #[derive(Clone, Default)]
 pub(crate) struct SelfReviewRunOptions {
     pub(crate) model_override: Option<crate::subagent::SubagentModelOverride>,
-    pub(crate) remaining_billed_tokens: Option<u64>,
+    pub(crate) child_budget: crate::run_budget::ChildBudget,
     pub(crate) effect_observer: Option<SharedSink>,
 }
 
@@ -182,7 +184,7 @@ impl std::fmt::Debug for SelfReviewRunOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SelfReviewRunOptions")
             .field("model_override", &self.model_override)
-            .field("remaining_billed_tokens", &self.remaining_billed_tokens)
+            .field("child_budget", &self.child_budget)
             .field("effect_observer", &self.effect_observer.is_some())
             .finish()
     }
@@ -435,6 +437,7 @@ impl SubagentRunner {
             instructions: instructions.to_string(),
             task: task.to_string(),
             registry,
+            unresolved_grant: None,
             model_chain: SubagentModelChain::single(options.model_override),
             lane_kind: ExecutionLaneKind::SelfReview,
             limits: SubagentRunLimits {
@@ -453,7 +456,7 @@ impl SubagentRunner {
                 subtask_id.clone(),
                 cancellation,
                 true,
-                options.remaining_billed_tokens,
+                options.child_budget,
                 options.effect_observer,
             )
             .await;
@@ -475,15 +478,15 @@ impl SubagentRunner {
         Vec<UsageTurn>,
         Vec<DelegatedReadEvidence>,
     ) {
-        self.run_new_with_billed_token_budget(spec, cancellation, None, None)
+        self.run_new_with_budget(spec, cancellation, Default::default(), None)
             .await
     }
 
-    pub(super) async fn run_new_with_billed_token_budget(
+    pub(super) async fn run_new_with_budget(
         &self,
         spec: SubagentRunSpec,
         cancellation: CancellationToken,
-        remaining_billed_tokens: Option<u64>,
+        child_budget: crate::run_budget::ChildBudget,
         effect_observer: Option<SharedSink>,
     ) -> (
         Result<String>,
@@ -504,7 +507,7 @@ impl SubagentRunner {
             subtask_id,
             cancellation,
             true,
-            remaining_billed_tokens,
+            child_budget,
             effect_observer,
         )
         .await
@@ -531,7 +534,14 @@ impl SubagentRunner {
             async move {
                 let _active_run = active_run;
                 let (result, _totals, _turns, _evidence) = runner
-                    .run_registered(spec, subtask_id, token, false, None, effect_observer)
+                    .run_registered(
+                        spec,
+                        subtask_id,
+                        token,
+                        false,
+                        Default::default(),
+                        effect_observer,
+                    )
                     .await;
                 if let Err(err) = result {
                     tracing::error!(%err, "subagent execution failed");
@@ -547,7 +557,7 @@ impl SubagentRunner {
         subtask_id: String,
         cancellation: CancellationToken,
         track_active: bool,
-        remaining_billed_tokens: Option<u64>,
+        child_budget: crate::run_budget::ChildBudget,
         effect_observer: Option<SharedSink>,
     ) -> SubagentRunOutput {
         // A child token lets this nested run be cancelled from the parent token,
@@ -566,6 +576,12 @@ impl SubagentRunner {
 
         // These set-up failures happen before any model request, so no usage was
         // incurred; report zero-but-priced usage so absorbing it stays a no-op.
+        if child_budget.billed_tokens == Some(0) || child_budget.cost_micros == Some(0) {
+            return Self::fail_setup(
+                &guard,
+                anyhow::anyhow!("No session token or cost allowance remains for this subagent"),
+            );
+        }
         let tools = match self.scoped_run_tools(&spec.registry) {
             Ok(tools) => tools,
             Err(err) => return Self::fail_setup(&guard, err),
@@ -594,7 +610,7 @@ impl SubagentRunner {
             &subtask_id,
             tools,
             run_config,
-            remaining_billed_tokens,
+            child_budget,
         ) {
             Ok(subagent) => subagent,
             Err(err) => return Self::fail_setup(&guard, err),
@@ -626,7 +642,15 @@ impl SubagentRunner {
         spec: &mut SubagentRunSpec,
         cancel: &CancellationToken,
     ) -> Result<(tokio::sync::SemaphorePermit<'_>, SubagentProviderConfig), SubagentStatus> {
-        let permit = self.acquire_run_slot(cancel).await?;
+        // Detached runs and other callers of this runner can outlive
+        // the planner's batch. Reserve the entire pool atomically for a
+        // writer so two writers cannot each hold a partial reservation.
+        let permits = if spec.unresolved_grant.is_none() && registry_is_read_only(&spec.registry) {
+            1
+        } else {
+            MAX_CONCURRENT_SUBAGENTS as u32
+        };
+        let permit = self.acquire_run_slot(permits, cancel).await?;
         let config =
             (self.provider_factory)(spec.label.clone(), std::mem::take(&mut spec.model_chain));
         tokio::select! {
@@ -637,12 +661,13 @@ impl SubagentRunner {
     }
     async fn acquire_run_slot(
         &self,
+        permits: u32,
         cancel: &CancellationToken,
     ) -> Result<tokio::sync::SemaphorePermit<'_>, SubagentStatus> {
         let permit = tokio::select! {
-        biased;
-        _=cancel.cancelled()=>return Err(SubagentStatus::Cancelled),
-        permit=self.semaphore.acquire()=>permit.map_err(|_|SubagentStatus::Failed)?,
+            biased;
+            _ = cancel.cancelled() => return Err(SubagentStatus::Cancelled),
+            permit = self.semaphore.acquire_many(permits) => permit.map_err(|_| SubagentStatus::Failed)?,
         };
         if cancel.is_cancelled() {
             return Err(SubagentStatus::Cancelled);
@@ -685,7 +710,7 @@ impl SubagentRunner {
         subtask_id: &str,
         tools: ScopedRunTools,
         run_config: SubagentProviderConfig,
-        remaining_billed_tokens: Option<u64>,
+        child_budget: crate::run_budget::ChildBudget,
     ) -> Result<Agent> {
         let ScopedRunTools {
             run_registry,
@@ -716,7 +741,8 @@ impl SubagentRunner {
         .max_iterations(max_iterations)
         .run_budget(crate::run_budget::RunBudget {
             max_turns: Some(max_iterations),
-            max_session_billed_tokens: remaining_billed_tokens,
+            max_session_billed_tokens: child_budget.billed_tokens,
+            max_session_cost_micros: child_budget.cost_micros,
             ..crate::run_budget::RunBudget::default()
         })
         .context_budget_tokens(context_budget_tokens)
@@ -761,8 +787,13 @@ impl SubagentRunner {
         guard: &SubagentRunGuard,
         sink: SharedSink,
     ) -> SubagentRunOutput {
-        let (outcome, limit_expired) =
-            Self::run_with_conclusion(&mut subagent, spec, run_cancellation, sink).await;
+        // Let a cooperative provider observe cancellation and return any final
+        // usage. A stalled provider must still release the agent immediately.
+        let (outcome, limit_expired) = tokio::select! {
+            biased;
+            outcome = Self::run_with_conclusion(&mut subagent, spec, run_cancellation, sink) => outcome,
+            _ = run_cancellation.cancelled() => (Ok(Ok(AgentRunResult::Interrupted(String::new()))), false),
+        };
         // `run` borrows `&mut subagent`, so once the future resolves (success,
         // error, or timeout-drop) the subagent is readable again — capture its
         // usage here so every branch below can return it.
@@ -828,7 +859,7 @@ impl SubagentRunner {
     ) {
         let timeout = spec.limits.timeout;
         let initial_cancellation = run_cancellation.child_token();
-        let run = subagent.run(&spec.task, initial_cancellation.clone(), sink.clone());
+        let run = Box::pin(subagent.run(&spec.task, initial_cancellation.clone(), sink.clone()));
         let mut outcome = tokio::time::timeout(timeout, run).await;
         if outcome.is_err() {
             initial_cancellation.cancel();
@@ -845,7 +876,7 @@ impl SubagentRunner {
                 run_cancellation.child_token(),
                 sink,
             );
-            outcome = tokio::time::timeout(spec.limits.conclude_timeout, conclude).await;
+            outcome = tokio::time::timeout(spec.limits.conclude_timeout, Box::pin(conclude)).await;
         }
 
         (outcome, limit_expired)
@@ -864,6 +895,10 @@ impl SubagentRunner {
         );
         let registry = Arc::new(registry.filtered(|_| true)).snapshot_extensions();
         let isolated = (self.registry_factory)(&registry, runtime.clone(), read_tracker)?;
+        anyhow::ensure!(
+            !registry_is_read_only(&registry) || registry_is_read_only(&isolated),
+            "Subagent tools gained effects while preparing a read-only run"
+        );
         Ok((isolated, runtime))
     }
 }

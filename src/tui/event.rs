@@ -613,6 +613,7 @@ pub enum SettingId {
     BudgetGenerationTime,
     BudgetOutput,
     BudgetToolTime,
+    BudgetParallelSubagents,
     BudgetSessionBilledTokens,
     BudgetSessionTurns,
     BudgetSessionOutput,

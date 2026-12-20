@@ -296,6 +296,9 @@ impl Agent {
     pub(super) fn session_budget_exhaustion(
         &self,
     ) -> Option<crate::run_budget::RunBudgetExhaustion> {
+        if let Some(exhaustion) = super::delegation_budget::exhaustion() {
+            return Some(exhaustion);
+        }
         if let (Some(limit_tokens), Some(used_tokens)) = (
             self.budget.max_session_billed_tokens,
             self.usage.exact_session_billed_tokens(),

@@ -413,32 +413,55 @@ async fn read_only_agent_can_run_in_background() {
 }
 
 #[tokio::test]
-async fn billed_token_cap_rejects_background_agent_launch() {
-    let tool =
-        agent_tool_with_background_wake(empty_sub_registry(), Arc::new(AgentRegistry::empty()));
-    let context = crate::tool::ToolExecutionContext::new(
-        "call-1".to_string(),
-        Arc::new(crate::output::StdoutSink),
-    )
-    .with_remaining_billed_tokens(Some(100));
-
-    let error = tool
-        .execute_with_context(
-            serde_json::json!({
-                "agent": "explore",
-                "prompt": "where is main",
-                "run_in_background": true
-            }),
-            context,
+async fn session_spend_caps_reject_background_agent_launch() {
+    use crate::run_budget::ChildBudget;
+    for (budget, reason) in [
+        (
+            ChildBudget {
+                billed_tokens: Some(100),
+                ..Default::default()
+            },
+            "cumulative billed-token hard limit",
+        ),
+        (
+            ChildBudget {
+                cost_micros: Some(100),
+                ..Default::default()
+            },
+            "session cost limit",
+        ),
+        (
+            ChildBudget {
+                incomplete: true,
+                ..Default::default()
+            },
+            "incomplete budget accounting",
+        ),
+    ] {
+        let tool =
+            agent_tool_with_background_wake(empty_sub_registry(), Arc::new(AgentRegistry::empty()));
+        let context = crate::tool::ToolExecutionContext::new(
+            "call-1".to_string(),
+            Arc::new(crate::output::StdoutSink),
         )
-        .await
-        .unwrap_err()
-        .to_string();
+        .with_child_budget(budget);
+        let error = tool
+            .execute_with_context(
+                serde_json::json!({
+                    "agent": "explore",
+                    "prompt": "where is main",
+                    "run_in_background": true
+                }),
+                context,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
 
-    assert!(error.contains("cumulative billed-token hard limit"));
-    assert!(tool.runner.subagents().list().is_empty());
+        assert!(error.contains(reason));
+        assert!(tool.runner.subagents().list().is_empty());
+    }
 }
-
 #[tokio::test]
 async fn background_without_wake_loop_runs_synchronously() {
     #[derive(Default)]
@@ -870,6 +893,7 @@ async fn self_review_timeout_gets_one_bounded_conclude_turn() {
                 instructions: "review".to_string(),
                 task: "task".to_string(),
                 registry: empty_sub_registry(),
+                unresolved_grant: None,
                 model_chain: SubagentModelChain::default(),
                 lane_kind: ExecutionLaneKind::SelfReview,
                 limits: SubagentRunLimits {
@@ -927,6 +951,7 @@ async fn conclude_timeout_returns_bounded_partial_evidence() {
                 instructions: "explore".to_string(),
                 task: "task".to_string(),
                 registry: empty_sub_registry(),
+                unresolved_grant: None,
                 model_chain: SubagentModelChain::default(),
                 lane_kind: ExecutionLaneKind::Subagent,
                 limits: SubagentRunLimits {
@@ -1077,4 +1102,78 @@ async fn subagent_run_registries_do_not_share_read_evidence() {
         .to_string();
 
     assert!(err.contains("must be read before overwriting"), "{err}");
+}
+
+#[test]
+fn isolated_registry_cannot_upgrade_a_reader_to_a_writer() {
+    let source = sub_registry_with(&["read"]);
+    let runner = SubagentRunner::new_with_registry_factory(
+        factory(),
+        source.clone(),
+        sub_registry_with(&["write"]),
+        Arc::new(|_, _, _| Ok(sub_registry_with(&["read", "write"]))),
+        Arc::new(ProjectInfoRuntime::new(None)),
+        Arc::new(SubagentRegistry::new()),
+        std::env::temp_dir(),
+    );
+    let error = runner
+        .registry_for_run(&source, ReadTracker::new())
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("gained effects"));
+}
+
+#[tokio::test]
+async fn concurrent_dispatches_cannot_admit_another_child_alongside_a_writer() {
+    // Exercise the runner directly, without the parent batcher's ordering.
+    let (started, mut admissions) = tokio::sync::mpsc::unbounded_channel();
+    let runner = SubagentRunner::new(
+        Arc::new(move |name, _| {
+            started.send(name).unwrap();
+            Box::pin(std::future::pending())
+        }),
+        empty_sub_registry(),
+        sub_registry_with(&["write"]),
+        ReadTracker::new(),
+        Arc::new(ProjectInfoRuntime::new(None)),
+        Arc::new(SubagentRegistry::new()),
+        std::env::temp_dir(),
+    );
+    let custom = custom_registry(&[
+        (
+            "fixer",
+            "---\nname: fixer\ndescription: d\ntools: [write]\n---\nprompt",
+        ),
+        (
+            "unresolved",
+            "---\nname: unresolved\ndescription: d\ntools: [missing_tool]\n---\nprompt",
+        ),
+    ]);
+    let tool = AgentTool::new(
+        runner.clone(),
+        crate::resource::agent::shared_registry(custom),
+    );
+    let launch = |name| Box::pin(tool.execute(serde_json::json!({"agent":name,"prompt":"work"})));
+    for target in ["fixer", "unresolved"] {
+        let mut reader = launch("explore");
+        let mut writer = launch(target);
+        let mut other_writer = launch("fixer");
+        let mut last = launch("review");
+        assert!(futures::poll!(&mut reader).is_pending());
+        assert_eq!(admissions.try_recv().unwrap(), "explore");
+        assert!(futures::poll!(&mut writer).is_pending());
+        assert!(admissions.is_empty());
+        drop(reader);
+        assert!(futures::poll!(&mut writer).is_pending());
+        assert_eq!(admissions.try_recv().unwrap(), target);
+        assert!(futures::poll!(&mut other_writer).is_pending());
+        assert!(futures::poll!(&mut last).is_pending());
+        assert!(admissions.is_empty());
+        drop(other_writer);
+        drop(writer);
+        assert!(futures::poll!(&mut last).is_pending());
+        assert_eq!(admissions.try_recv().unwrap(), "review");
+        drop(last);
+        assert!(!runner.has_active_runs());
+    }
 }

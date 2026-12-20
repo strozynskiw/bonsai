@@ -331,6 +331,10 @@ impl Agent {
         self.usage.absorb_turns(turns);
     }
 
+    pub(crate) fn enable_session_checkpoints(&mut self, storage: crate::storage::Storage) {
+        self.session_storage = Some(storage);
+    }
+
     pub(crate) fn set_execution_lane(&mut self, lane: ExecutionLane) {
         if self.execution_lane != lane {
             #[cfg(unix)]

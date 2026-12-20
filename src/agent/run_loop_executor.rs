@@ -241,9 +241,7 @@ fn json_type_name(value: &Value) -> &'static str {
     }
 }
 
-/// Report a single tool's completion to the sink from inside the concurrent
-/// task, so each tool finishes individually with its own execution time instead
-/// of all batch members "finishing" together after `join_all` returns.
+/// Report a settled call without waiting for the slowest sibling.
 pub(super) fn report_tool_completion(
     sink: &SharedSink,
     tool_call: &ToolCall,
@@ -302,11 +300,10 @@ fn truncate_command_result(rendered: &str, max_chars: usize) -> String {
     format!("{preview}\n\n{notice}\n\n{footer}")
 }
 
-/// Synthetic tool results for a batch dropped (or never started) by mid-batch
-/// cancellation. The assistant message already references every tool-call id, so
-/// each one still needs a reply or the next request is malformed; the UI's
-/// active tools are cleared wholesale on interrupt, so no per-tool finish is
-/// emitted here.
+pub(super) const INTERRUPTED_TOOL_MESSAGE: &str = "Error: tool interrupted before completion.";
+
+/// Balance calls in later batches that were never started. Only started
+/// calls receive a terminal event on the sink.
 pub(super) fn interrupted_tool_results(
     batch: Vec<ToolCall>,
 ) -> Vec<(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)> {
@@ -315,7 +312,7 @@ pub(super) fn interrupted_tool_results(
         .map(|tool_call| {
             (
                 tool_call,
-                ToolOutput::Text("Error: tool interrupted before completion.".to_string()),
+                ToolOutput::Text(INTERRUPTED_TOOL_MESSAGE.to_owned()),
                 crate::output::ToolExecutionStatus::Interrupted,
             )
         })

@@ -56,13 +56,28 @@ Built-ins (read-only, reserved ids):
 
 Mechanics:
 
-- **Concurrency** — up to 5 subagents run at once; read-only delegations in
-  one turn batch in parallel. `run_in_background: true` detaches a
-  delegation (`sub-N` in `/tasks`); the parent parks and wakes on
+- **Concurrency** — `/settings` → `parallel agents` lets 1–5 independent
+  read-only delegations run together in the foreground (default 5).
+  They split the remaining [session token and cost limits](sessions.md#budgets).
+  With both spending limits off, `run_in_background: true` detaches a
+  read-only delegation (`sub-N` in `/tasks`). The parent parks and wakes on
   completion in the TUI and server. Headless runs the delegation synchronously
   when background mode is requested and reports that fallback.
-  Agents granted terminal control or external-effect tools
-  run in the foreground and serialize against other work.
+- **Shared checkout** — `agent` and its alias `task` can run together only
+  when Bonsai resolves both targets and confirms their tools are read-only.
+  A parent write or a write-capable delegation waits for all earlier
+  readers in the session, including detached readers. An unknown agent
+  fails before launch. If a custom agent lists an unavailable tool, Bonsai
+  skips that grant and runs the agent alone in the foreground. It rejects
+  requests to detach such an agent.
+- **Changing direction** — an explicit replacement such as “Scratch that.
+  Summarize what you found.” interrupts unfinished foreground read-only
+  subagents and skips later calls from the old turn. Completed results and
+  reported usage stay in the session. A follow-up such as “Also check the
+  tests” waits for the current group to finish. Pausing, clearing, or
+  replacing a goal stops foreground research for that goal, even if you
+  immediately resume it. Detached subagents follow the existing
+  [foreground and whole-run controls](tui.md#keybindings).
 - **Bounded** — built-ins use fixed compiled budgets; custom subagents
   default to 75 turns (cap 500 via `max_turns`) / 30 min. On exhaustion the
   subagent gets one tools-disabled "conclude now" turn, so even a timeout

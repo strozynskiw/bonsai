@@ -1,7 +1,9 @@
 //! Tool-batch orchestration and individual tool-call execution for the agent
 //! run loop.
 
+use super::settlement::ToolCallResult;
 use super::*;
+use futures::FutureExt;
 
 fn verification_binding_arguments_changed(
     before: &serde_json::Value,
@@ -21,10 +23,11 @@ pub(super) struct ToolCallEnv {
     pub(super) tool_rejections: ToolRejections,
     pub(super) sink: SharedSink,
     pub(super) cancellation_token: CancellationToken,
+    pub(super) delegation_cancellation: Option<CancellationToken>,
     pub(super) hooks: Arc<crate::hooks::HookEngine>,
     pub(super) tool_origin: Option<String>,
     pub(super) max_tool_duration: Option<Duration>,
-    pub(super) remaining_billed_tokens: Option<u64>,
+    pub(super) child_budget: crate::run_budget::ChildBudget,
     pub(super) timing: crate::timing::SharedTimingLedger,
 }
 
@@ -35,60 +38,6 @@ struct PreparedTool {
 }
 
 impl Agent {
-    /// Run one batch concurrently, selected against `cancellation_token` so a
-    /// mid-batch cancel returns synthetic interrupted results instead of
-    /// waiting out the slowest call. `*interrupted_mid_tools` is set on that
-    /// path so the caller stops issuing further batches this turn.
-    pub(super) async fn run_tool_batch(
-        &mut self,
-        batch: Vec<ToolCall>,
-        env: &ToolCallEnv,
-        interrupted_mid_tools: &mut bool,
-    ) -> Vec<(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)> {
-        let ToolCallEnv {
-            sink,
-            cancellation_token,
-            ..
-        } = env;
-        let started_calls = batch
-            .iter()
-            .map(|tool_call| {
-                ToolCallStart::new(
-                    tool_call.id.clone(),
-                    tool_call.name.clone(),
-                    tool_call.arguments.clone(),
-                )
-            })
-            .collect::<Vec<_>>();
-        sink.tool_calls_started(&started_calls);
-
-        // `cloned()` is required, not redundant: each `tool_call` is moved into
-        // its async closure while `batch` itself is still moved into
-        // `interrupted_tool_results(batch)` on the cancel arm below.
-        let batch_is_parallel = batch.len() > 1;
-        let pending = join_all(batch.iter().cloned().map(|tool_call| {
-            let authorization_context =
-                crate::tool::AuthorizationCallContext::new(tool_call.id.clone(), sink.clone());
-            crate::tool::with_authorization_call_context(
-                authorization_context,
-                Self::execute_single_tool_call(env.clone(), tool_call, batch_is_parallel),
-            )
-        }));
-        let (results, denials) = crate::interaction::observe_permission_denials(async {
-            tokio::select! {
-                biased;
-                _ = cancellation_token.cancelled() => {
-                    *interrupted_mid_tools = true;
-                    interrupted_tool_results(batch)
-                }
-                results = pending => results,
-            }
-        })
-        .await;
-        self.note_completion_permission_denials(denials);
-        results
-    }
-
     /// Run one tool call to completion: reject it outright (planning-research
     /// or repeated-inspection budget), report it unknown, fail to parse its
     /// arguments, or execute it — in that order, each a guard clause rather
@@ -97,45 +46,61 @@ impl Agent {
         env: ToolCallEnv,
         tool_call: ToolCall,
         batch_is_parallel: bool,
-    ) -> (ToolCall, ToolOutput, crate::output::ToolExecutionStatus) {
+    ) -> ToolCallResult {
         env.sink.thinking(&format!("Running {}", tool_call.name));
-        let (mut result, status) =
-            match Self::prepare_tool_execution(&env, &tool_call, batch_is_parallel).await {
-                Err(outcome) => *outcome,
-                Ok(PreparedTool {
-                    tool,
-                    hook_name,
-                    args,
-                }) => {
-                    let tool_cancellation = env.cancellation_token.child_token();
-                    let mut context = crate::tool::ToolExecutionContext::new(
-                        tool_call.id.clone(),
-                        env.sink.clone(),
-                    )
-                    .with_cancellation_token(tool_cancellation.clone())
-                    .with_remaining_billed_tokens(env.remaining_billed_tokens)
-                    .with_timing(env.timing);
-                    if let Some(background_wakes) = env.background_wakes {
-                        context = context.with_background_wakes(background_wakes);
-                    }
-                    if let Some(origin) = env.tool_origin {
-                        context = context.with_origin(origin);
-                    }
-
-                    let (mut result, status) = Self::run_authorized_tool(
-                        tool,
-                        args,
-                        context,
-                        &tool_call,
-                        env.max_tool_duration,
-                        &tool_cancellation,
-                        &env.tool_rejections,
-                    )
-                    .await;
-                    run_post_tool_hook(&env.hooks, &env.sink, &hook_name, &mut result).await;
-                    (result, status)
+        let preparation = env
+            .delegation_cancellation
+            .as_ref()
+            .unwrap_or(&env.cancellation_token);
+        let prepared = tokio::select! {
+            biased;
+            _ = preparation.cancelled() => Err(Box::new(CallStop::interrupted().into_outcome())),
+            prepared = Self::prepare_tool_execution(&env, &tool_call, batch_is_parallel) => prepared,
+        };
+        let (mut result, status) = match prepared {
+            Err(outcome) => *outcome,
+            Ok(PreparedTool {
+                tool,
+                hook_name,
+                args,
+            }) => {
+                // Check the final arguments after hook rewrites. A replacement
+                // request must not tear down a mutation already in progress.
+                let cancellation = match &env.delegation_cancellation {
+                    Some(token) if tool.delegation_is_read_only(&args) == Some(true) => token,
+                    _ => &env.cancellation_token,
+                };
+                let tool_cancellation = cancellation.child_token();
+                let mut context =
+                    crate::tool::ToolExecutionContext::new(tool_call.id.clone(), env.sink.clone())
+                        .with_cancellation_token(tool_cancellation.clone())
+                        .with_child_budget(env.child_budget)
+                        .with_timing(env.timing);
+                if let Some(background_wakes) = env.background_wakes {
+                    context = context.with_background_wakes(background_wakes);
                 }
-            };
+                if let Some(origin) = env.tool_origin {
+                    context = context.with_origin(origin);
+                }
+
+                let (mut result, status) = Self::run_authorized_tool(
+                    tool,
+                    args,
+                    context,
+                    &tool_call,
+                    env.max_tool_duration,
+                    &tool_cancellation,
+                    &env.tool_rejections,
+                )
+                .await;
+                tokio::select! {
+                    biased;
+                    _ = cancellation.cancelled() => {},
+                    () = run_post_tool_hook(&env.hooks, &env.sink, &hook_name, &mut result) => {},
+                }
+                (result, status)
+            }
+        };
         // PostToolUse can append arbitrary hook context. This final boundary
         // normalizes both that context and the original tool result before any
         // sink, model context, or persisted snapshot can observe either: raw
@@ -143,7 +108,6 @@ impl Agent {
         // to consume, and masking must happen after those are gone (see
         // `ToolOutput::sanitize_for_context`).
         result.sanitize_for_context();
-        report_tool_completion(&env.sink, &tool_call, &result, status);
 
         (tool_call, result, status)
     }
@@ -217,6 +181,17 @@ impl Agent {
             Err(stop) => return Err(Box::new(stop.into_outcome())),
         };
 
+        // The batcher saw the original payload. A delegation must still be
+        // read-only after argument repair, hooks and live tool discovery.
+        if batch_is_parallel
+            && effect_policy == crate::tool::ToolEffectPolicy::Delegated
+            && tool.delegation_is_read_only(&args) != Some(true)
+        {
+            return Err(Box::new((
+                ToolOutput::Text("Cannot confirm a read-only subagent for this parallel call. Retry the delegation separately.".into()),
+                crate::output::ToolExecutionStatus::Skipped,
+            )));
+        }
         Ok(PreparedTool {
             tool,
             hook_name,
@@ -273,6 +248,7 @@ impl Agent {
             max_tool_duration,
             tool_cancellation,
             &tool_call.name,
+            tool.effect_policy() == crate::tool::ToolEffectPolicy::Delegated,
         )
         .await
         {
@@ -304,6 +280,13 @@ struct CallStop {
 }
 
 impl CallStop {
+    fn interrupted() -> Self {
+        Self {
+            message: INTERRUPTED_TOOL_MESSAGE.to_owned(),
+            status: crate::output::ToolExecutionStatus::Interrupted,
+        }
+    }
+
     fn into_outcome(self) -> (ToolOutput, crate::output::ToolExecutionStatus) {
         (ToolOutput::Text(self.message), self.status)
     }
@@ -398,33 +381,52 @@ async fn run_pre_tool_hook(
 
 /// Await a tool's execution under its optional runtime budget. Past the
 /// budget the tool is cancelled and the call ends as interrupted.
-async fn within_runtime_budget<T>(
-    execution: impl std::future::Future<Output = T>,
+async fn within_runtime_budget(
+    execution: impl std::future::Future<Output = Result<ToolOutput>>,
     max_tool_duration: Option<Duration>,
     tool_cancellation: &CancellationToken,
     tool_name: &str,
-) -> std::result::Result<T, CallStop> {
-    let Some(limit) = max_tool_duration else {
-        return Ok(execution.await);
-    };
-    tokio::select! {
+    delegated: bool,
+) -> std::result::Result<Result<ToolOutput>, CallStop> {
+    if tool_cancellation.is_cancelled() {
+        return Err(CallStop::interrupted());
+    }
+    tokio::pin!(execution);
+    let stop = tokio::select! {
         biased;
-        _ = async {
+        _ = tool_cancellation.cancelled() => CallStop::interrupted(),
+        limit = async {
+            let Some(limit) = max_tool_duration else {
+                return std::future::pending::<Duration>().await;
+            };
             if !limit.is_zero() {
                 tokio::time::sleep(limit).await;
             }
+            limit
         } => {
             tool_cancellation.cancel();
-            Err(CallStop {
+            CallStop {
                 message: format!(
                     "Error: tool '{tool_name}' exceeded its {}s runtime budget and was cancelled.",
                     limit.as_secs()
                 ),
                 status: crate::output::ToolExecutionStatus::Interrupted,
-            })
+            }
         }
-        result = execution => Ok(result),
+        result = &mut execution => return Ok(result),
+    };
+    // A scoped runner can settle its already billed turns synchronously once
+    // cancelled. Never wait for an uncooperative provider or re-poll a shell.
+    if delegated
+        && max_tool_duration != Some(Duration::ZERO)
+        && let Some(Ok(mut output)) = execution.now_or_never()
+        && let ToolOutput::TextWithUsage { text, status, .. } = &mut output
+    {
+        *text = stop.message;
+        *status = stop.status;
+        return Ok(Ok(output));
     }
+    Err(stop)
 }
 
 /// Present a successful result the way preflight planned it: a precomputed
@@ -523,10 +525,7 @@ fn observe_rewind_effect(tool: &dyn crate::tool::Tool, args: &serde_json::Value)
 
 /// Whether one planned call is a delegation (`agent`/`task`).
 ///
-/// The batcher serializes delegations, and the run loop attributes a
-/// delegation-only batch to the child lane instead of the tool lane. Both
-/// decisions read the tool's own declared effect policy through this one
-/// predicate so they cannot drift apart.
+/// Timing and checkpointing use the same declared effect policy.
 pub(super) fn is_delegation_call(tool_registry: &ToolRegistry, tool_call: &ToolCall) -> bool {
     tool_registry
         .get(&tool_call.name)

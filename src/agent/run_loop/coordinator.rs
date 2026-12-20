@@ -841,6 +841,7 @@ impl<'agent, 'receiver> TurnCoordinator<'agent, 'receiver> {
         response: StreamedResponse,
         response_id: crate::provider::ResponseId,
     ) -> Result<TurnOutcome> {
+        super::settlement::checkpoint_child_progress(self.agent).await;
         let has_other_tool = response
             .tool_calls
             .iter()

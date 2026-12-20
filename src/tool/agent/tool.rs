@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::catalog::{
     SubagentRunLimits, builtin_agent, builtin_settings_model_chain, custom_subagent_limits,
-    frontmatter_model_chain, grantable_agent_tool, merged_agent_entries,
-    registry_allows_background, registry_grants_mutation,
+    frontmatter_model_chain, grantable_agent_tool, merged_agent_entries, registry_grants_mutation,
+    registry_is_read_only,
 };
 use super::runner::{SubagentRunSpec, SubagentRunner};
 use crate::agent::ExecutionLaneKind;
@@ -77,7 +77,7 @@ impl AgentTool {
         &self,
         args: serde_json::Value,
         cancellation: CancellationToken,
-        remaining_billed_tokens: Option<u64>,
+        child_budget: crate::run_budget::ChildBudget,
         effect_observer: Option<crate::output::SharedSink>,
     ) -> Result<ToolOutput> {
         let AgentToolArgs {
@@ -115,19 +115,14 @@ impl AgentTool {
             );
         }
         if run_in_background && self.runner.has_background_wake() {
-            return self.start_background(
-                resolved,
-                prompt,
-                remaining_billed_tokens,
-                effect_observer,
-            );
+            return self.start_background(resolved, prompt, child_budget, effect_observer);
         }
         let (result, usage, usage_turns, delegated_read_evidence) = self
             .runner
-            .run_new_with_billed_token_budget(
+            .run_new_with_budget(
                 resolved.into_run_spec(prompt),
                 cancellation,
-                remaining_billed_tokens,
+                child_budget,
                 effect_observer,
             )
             .await;
@@ -155,15 +150,25 @@ impl AgentTool {
         &self,
         resolved: ResolvedAgent,
         prompt: String,
-        remaining_billed_tokens: Option<u64>,
+        child_budget: crate::run_budget::ChildBudget,
         effect_observer: Option<crate::output::SharedSink>,
     ) -> Result<ToolOutput> {
-        if remaining_billed_tokens.is_some() {
+        if child_budget.cost_micros.is_some() || child_budget.incomplete {
+            anyhow::bail!(
+                "run_in_background is unavailable with a session cost limit or incomplete budget accounting. Run the subagent synchronously."
+            );
+        }
+        if child_budget.billed_tokens.is_some() {
             anyhow::bail!(
                 "run_in_background is unavailable while a cumulative billed-token hard limit is configured; run the subagent synchronously so its allowance can be enforced and absorbed before more work starts."
             );
         }
-        if !registry_allows_background(&resolved.registry) {
+        if let Some(name) = &resolved.unresolved_grant {
+            anyhow::bail!(
+                "Cannot confirm read-only access for unavailable tool '{name}'. Run the subagent synchronously."
+            );
+        }
+        if !registry_is_read_only(&resolved.registry) {
             anyhow::bail!(
                 "run_in_background is only supported for read-only subagents; run mutating subagents synchronously so permission prompts and edits stay in the active turn."
             );
@@ -213,6 +218,7 @@ impl AgentTool {
                 name: spec.name.to_string(),
                 instructions: spec.instructions.to_string(),
                 registry: self.runner.read_only_registry().clone(),
+                unresolved_grant: None,
                 model_chain: settings
                     .as_ref()
                     .map(builtin_settings_model_chain)
@@ -223,10 +229,12 @@ impl AgentTool {
         }
         match custom_agents.get(name) {
             Some(def) if def.enabled && def.allows_subagent() => {
+                let (registry, unresolved_grant) = self.scoped_registry(def.tools.as_deref())?;
                 return Ok(ResolvedAgent {
                     name: def.name.clone(),
                     instructions: def.instructions.clone(),
-                    registry: self.scoped_registry(def.tools.as_deref())?,
+                    registry,
+                    unresolved_grant,
                     model_chain: frontmatter_model_chain(def),
                     limits: custom_subagent_limits(def.max_turns),
                 });
@@ -257,12 +265,16 @@ impl AgentTool {
     /// unscoped delegation stays safe). A declared name that isn't grantable, or
     /// isn't in the subagent's full registry, is skipped (surfaced separately by
     /// `/agents`) rather than failing the whole delegation.
-    fn scoped_registry(&self, tools: Option<&[String]>) -> Result<Arc<ToolRegistry>> {
+    fn scoped_registry(
+        &self,
+        tools: Option<&[String]>,
+    ) -> Result<(Arc<ToolRegistry>, Option<String>)> {
         let Some(tools) = tools else {
-            return Ok(self.runner.read_only_registry().clone());
+            return Ok((self.runner.read_only_registry().clone(), None));
         };
         let full_registry = self.runner.full_registry();
         let mut registry = ToolRegistry::new();
+        let mut unresolved = None;
         for name in tools {
             if let Some(tool) = grantable_agent_tool(full_registry, name) {
                 registry.register(tool);
@@ -272,9 +284,11 @@ impl AgentTool {
                 anyhow::bail!(
                     "MCP tools are still loading; retry this delegation after discovery finishes"
                 );
+            } else {
+                unresolved.get_or_insert_with(|| name.clone());
             }
         }
-        Ok(Arc::new(registry))
+        Ok((Arc::new(registry), unresolved))
     }
 }
 pub(super) fn outside_project_path_in_prompt(prompt: &str, project_root: &Path) -> Option<PathBuf> {
@@ -386,17 +400,25 @@ pub(super) struct ResolvedAgent {
     pub(super) name: String,
     pub(super) instructions: String,
     pub(super) registry: Arc<ToolRegistry>,
+    unresolved_grant: Option<String>,
     pub(super) model_chain: SubagentModelChain,
     pub(super) limits: SubagentRunLimits,
 }
 
 impl ResolvedAgent {
+    fn is_read_only(&self) -> Option<bool> {
+        self.unresolved_grant
+            .is_none()
+            .then(|| registry_is_read_only(&self.registry))
+    }
+
     fn into_run_spec(self, task: String) -> SubagentRunSpec {
         SubagentRunSpec {
             label: self.name,
             instructions: self.instructions,
             task,
             registry: self.registry,
+            unresolved_grant: self.unresolved_grant,
             model_chain: self.model_chain,
             lane_kind: ExecutionLaneKind::Subagent,
             limits: self.limits,
@@ -480,14 +502,14 @@ All paths must stay in-project."
         let name = args.get("agent").and_then(|value| value.as_str())?;
         // An unresolvable target yields `None`, so the batcher serializes it.
         let resolved = self.resolve(name).ok()?;
-        Some(registry_allows_background(&resolved.registry))
+        resolved.is_read_only()
     }
 
     async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput> {
         // No execution context here, so no parent token is available — fall back
         // to a detached one. The run loop always calls `execute_with_context`,
         // which forwards the real token.
-        self.run_delegation(args, CancellationToken::new(), None, None)
+        self.run_delegation(args, CancellationToken::new(), Default::default(), None)
             .await
     }
 
@@ -502,7 +524,7 @@ All paths must stay in-project."
         self.run_delegation(
             args,
             cancellation,
-            context.remaining_billed_tokens(),
+            context.child_budget(),
             Some(context.sink().clone()),
         )
         .await

@@ -250,7 +250,8 @@ variables are listed in [Providers](providers.md#built-in-connections).
 `/settings` covers the main runtime preferences without file editing: model,
 autonomy, self-review, context (smol), default credential store, appearance
 (serenity, theme), per-run budgets (max turns, run time, generation, output,
-tool time), session budgets (turns, output, compute, cost), session alerts
+tool time, parallel agents), session budgets (tokens, turns, output, compute,
+cost), session alerts
 (tokens, turns, time, cost), and sandbox (confinement, network). Hard budgets
 are off by default; session alerts ship conservative soft defaults you can
 raise or disable per row, and command-line limits still override saved values

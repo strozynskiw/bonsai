@@ -158,8 +158,20 @@ time alerts keep warning.
 provider attempt), `output` (streamed chars per attempt), `tool time` (per
 tool call — a stalled call is cancelled without killing the run).
 
+**Parallel agents** in `/settings` limits independent foreground delegations
+to 1–5 at a time (default 5). Choose 1 to run them serially. Each group
+splits the remaining session tokens and cost equally, with any remainder
+assigned in request order. Unused shares become available to the next group.
+Each child keeps its own timeout and shares the parent deadline.
+
+Bonsai checks the child's share and the group's reported spend before the
+next provider request. Responses already in flight can exceed a limit.
+If usage or pricing is missing for a configured limit, subsequent groups
+run serially until exact accounting is available. Detached subagents are
+unavailable with either spending limit enabled.
+
 **Per-session** (cumulative across resumes, consuming the persisted ledger —
-including output from failed provider retries): `session turns`,
+including output from failed provider retries): `session tokens`, `session turns`,
 `session output`, `session compute` (the [selected clock](timing.md) — active
 compute by default, so permission and `question` waits do not exhaust it),
 `session cost`.

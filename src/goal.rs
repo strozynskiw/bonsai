@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use crate::storage::{SessionId, Storage};
 
@@ -108,9 +109,19 @@ pub(crate) struct GoalRunLease {
     pub(crate) record: GoalRecord,
     revision: u64,
     completion_claimed: Arc<AtomicBool>,
+    invalidated: CancellationToken,
 }
 
 impl GoalRunLease {
+    /// Wake in-flight work even if a paused goal immediately resumes.
+    pub(crate) fn invalidation(&self) -> CancellationToken {
+        self.invalidated.child_token()
+    }
+
+    pub(crate) fn is_invalidated(&self) -> bool {
+        self.invalidated.is_cancelled()
+    }
+
     pub(crate) fn invalidate_completion_claim(&self) {
         self.completion_claimed.store(false, Ordering::Release);
     }
@@ -120,12 +131,18 @@ impl GoalRunLease {
 struct GoalData {
     record: Option<GoalRecord>,
     revision: u64,
+    invalidated: CancellationToken,
     binding: Option<(Storage, SessionId)>,
     automatic_work_suspended: bool,
     change_listener: Option<Arc<dyn Fn(Option<GoalRecord>) + Send + Sync>>,
 }
 
 impl GoalData {
+    fn advance_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        std::mem::take(&mut self.invalidated).cancel();
+    }
+
     fn notify_change(&self) {
         if let Some(listener) = &self.change_listener {
             listener(self.record.clone());
@@ -166,9 +183,9 @@ impl GoalService {
     pub(crate) async fn detach(&self) {
         self.cancel_start();
         let mut data = self.0.lock().await;
-        let revision = data.revision.wrapping_add(1);
+        data.advance_revision();
         *data = GoalData {
-            revision,
+            revision: data.revision,
             ..GoalData::default()
         };
     }
@@ -206,6 +223,7 @@ impl GoalService {
             .map(|record| GoalRunLease {
                 record: record.clone(),
                 revision: data.revision,
+                invalidated: data.invalidated.clone(),
                 completion_claimed: Arc::new(AtomicBool::new(false)),
             })
     }
@@ -273,7 +291,7 @@ impl GoalService {
     /// requires an explicit resume; budget and blocked states survive intact.
     pub(crate) async fn bind(&self, storage: Storage, session_id: SessionId) -> anyhow::Result<()> {
         let mut data = self.0.lock().await;
-        data.revision = data.revision.wrapping_add(1);
+        data.advance_revision();
         self.cancel_start();
         // A failed target load must never leave a control handle attached to
         // the outgoing session after the UI has switched session identity.
@@ -315,7 +333,7 @@ impl GoalService {
         };
         let mut data = self.0.lock().await;
         Self::save(&data, Some(&record)).await?;
-        data.revision = data.revision.wrapping_add(1);
+        data.advance_revision();
         data.automatic_work_suspended = false;
         data.record = Some(record.clone());
         data.notify_change();
@@ -325,7 +343,7 @@ impl GoalService {
     pub(crate) async fn clear(&self) -> anyhow::Result<()> {
         let mut data = self.0.lock().await;
         Self::save(&data, None).await?;
-        data.revision = data.revision.wrapping_add(1);
+        data.advance_revision();
         data.automatic_work_suspended = true;
         data.record = None;
         data.notify_change();
@@ -387,7 +405,7 @@ impl GoalService {
         record.reason = reason.map(|text| crate::redact::redact(text).chars().take(2048).collect());
         record.updated_at_ms = crate::util::time::now_ms();
         Self::save(&data, Some(&record)).await?;
-        data.revision = data.revision.wrapping_add(1);
+        data.advance_revision();
         data.automatic_work_suspended = state != GoalState::Active;
         data.record = Some(record);
         data.notify_change();

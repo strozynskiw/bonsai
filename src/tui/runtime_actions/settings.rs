@@ -282,6 +282,7 @@ fn setting_axis(id: crate::tui::event::SettingId) -> Option<crate::tui::event::M
         | SettingId::BudgetGenerationTime
         | SettingId::BudgetOutput
         | SettingId::BudgetToolTime
+        | SettingId::BudgetParallelSubagents
         | SettingId::BudgetSessionBilledTokens
         | SettingId::BudgetSessionTurns
         | SettingId::BudgetSessionOutput

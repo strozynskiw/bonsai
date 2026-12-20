@@ -198,9 +198,10 @@ Delegate a focused sub-task to a subagent; only its final conclusion returns
 to the parent conversation. Params: `agent` (name), `prompt`,
 `run_in_background`. Built-in subagents (`explore`, `review`, `research`,
 `security-review`) are read-only; custom agents get only their
-frontmatter-granted tools. Read-only delegations batch in parallel;
-write-capable ones serialize. Results carry nested token usage and delegated
-read evidence. Subagents cannot spawn subagents. See
+frontmatter-granted tools. Each confirmed read-only delegation counts as a
+read of the entire checkout until it finishes, even in the background.
+Write-capable and unresolved targets serialize. Results carry nested token
+usage and delegated read evidence. Subagents cannot spawn subagents. See
 [Agents and modes](agents.md).
 
 ---
@@ -320,7 +321,7 @@ collision with a built-in visibly degrades that server rather than shadowing.
 | Class | Tools |
 | --- | --- |
 | `ReadPath` | read, read_region, read_symbol, glob, grep, symbol_search; read-only `agent` delegations |
-| `WritePath` | write, edit (→ `GlobalWrite` in yolo) |
+| `WritePath` | write, edit (→ `GlobalWrite` in yolo or without a canonical `path` argument) |
 | `GlobalWrite` | apply_patch, bash (default), terminal, todowrite, set_session_title, tasks, peers, question, memory_write, recall, start_new_plan, goal_complete, all `plan_*`, write-capable/unresolvable `agent`, unparseable/unknown calls, blocking-hook-matched tools |
 | `ParallelBash` | bash with `parallel:true` or `run_in_background:true` |
 | `Independent` | project_info, git, skill, webfetch, websearch |

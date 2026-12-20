@@ -49,6 +49,14 @@ impl AgentStateSnapshot {
         }
     }
 
+    pub(crate) fn set_usage_totals(&mut self, usage: UsageTotals) {
+        self.usage = usage;
+    }
+
+    pub(crate) fn context_mut(&mut self) -> &mut ContextMessageSnapshot {
+        &mut self.context
+    }
+
     pub(crate) fn context(&self) -> &ContextMessageSnapshot {
         &self.context
     }

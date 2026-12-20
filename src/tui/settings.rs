@@ -22,6 +22,7 @@ const BUDGET_TURN_VALUES: &[&str] = &["off", "25", "50", "100", "250"];
 const BUDGET_RUN_TIME_VALUES: &[&str] = &["off", "5m", "15m", "30m", "60m"];
 const BUDGET_GENERATION_TIME_VALUES: &[&str] = &["off", "1m", "3m", "5m", "10m"];
 const BUDGET_OUTPUT_VALUES: &[&str] = &["off", "32k", "64k", "128k", "256k"];
+const PARALLEL_SUBAGENT_VALUES: &[&str] = &["1", "2", "3", "4", "5"];
 const BUDGET_TOOL_TIME_VALUES: &[&str] = &["off", "30s", "2m", "5m", "10m"];
 const BUDGET_SESSION_TOKEN_VALUES: &[&str] = &["off", "100k", "250k", "500k", "1M", "5M", "10M"];
 const BUDGET_SESSION_TURN_VALUES: &[&str] = &["off", "100", "250", "500", "1000"];
@@ -165,6 +166,13 @@ fn append_run_limits(rows: &mut Vec<SettingsRow>, app: &AppState) {
         values: BUDGET_TOOL_TIME_VALUES,
         current: duration_index(BUDGET_TOOL_TIME_VALUES, app.run_budget.max_tool_seconds),
         note: Some("per tool call".to_string()),
+    });
+    rows.push(SettingsRow::Choice {
+        id: SettingId::BudgetParallelSubagents,
+        key: "parallel agents",
+        values: PARALLEL_SUBAGENT_VALUES,
+        current: app.run_budget.parallel_subagents() - 1,
+        note: Some("foreground, 1 = serial".to_string()),
     });
 }
 
@@ -400,6 +408,10 @@ pub(crate) fn update_run_budget(
         }
         SettingId::BudgetToolTime => {
             budget.max_tool_seconds = parse_optional(label, parse_duration_seconds)
+        }
+        SettingId::BudgetParallelSubagents => {
+            budget.max_parallel_subagents = Some(label.parse().ok()?);
+            budget.validate().ok()?;
         }
         SettingId::BudgetSessionBilledTokens => {
             budget.max_session_billed_tokens = parse_optional(label, parse_token_count)
@@ -651,6 +663,21 @@ mod tests {
         );
         assert_eq!(choice_current(&rows, SettingId::BudgetSessionTime), Some(3));
         assert_eq!(choice_current(&rows, SettingId::BudgetSessionCost), Some(3));
+    }
+
+    #[test]
+    fn parallel_agents_default_to_the_runner_ceiling_and_reject_invalid_widths() {
+        let mut app = app();
+        let id = SettingId::BudgetParallelSubagents;
+        let rows = seed_settings_rows(&app, smol_profile(crate::smol::SmolPreference::Off));
+        assert_eq!(choice_current(&rows, id), Some(4));
+        for label in ["0", "6", "off"] {
+            assert!(update_run_budget(app.run_budget, id, label).is_none());
+        }
+        app.run_budget = update_run_budget(app.run_budget, id, "2").unwrap();
+        assert_eq!(app.run_budget.max_parallel_subagents, Some(2));
+        let rows = seed_settings_rows(&app, smol_profile(crate::smol::SmolPreference::Off));
+        assert_eq!(choice_current(&rows, id), Some(1));
     }
 
     #[test]

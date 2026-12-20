@@ -1,0 +1,320 @@
+//! Foreground tool settlement and recovery of interrupted delegations.
+
+use super::tools::is_delegation_call;
+use super::*;
+use futures::future::join_all;
+
+pub(super) type ToolCallResult = (ToolCall, ToolOutput, crate::output::ToolExecutionStatus);
+
+/// A foreground child pauses between billed turns until the parent has
+/// checkpointed the new usage. Detached work runs in its own task and never
+/// inherits this channel.
+struct ChildProgress {
+    call_id: String,
+    totals: UsageTotals,
+    turns: Vec<UsageTurn>,
+    resume: tokio::sync::oneshot::Sender<()>,
+}
+
+enum BatchEvent {
+    Progress(ChildProgress),
+    Finished(usize, Box<ToolCallResult>),
+}
+
+tokio::task_local! {
+    static CHILD_PROGRESS: mpsc::UnboundedSender<BatchEvent>;
+}
+
+pub(super) async fn checkpoint_child_progress(child: &Agent) {
+    if child.execution_lane.kind != ExecutionLaneKind::Subagent {
+        return;
+    }
+    let Ok(sender) = CHILD_PROGRESS.try_with(Clone::clone) else {
+        return;
+    };
+    let Some(call_id) = crate::tool::current_tool_call_id() else {
+        return;
+    };
+    let (resume, checkpointed) = tokio::sync::oneshot::channel();
+    if sender
+        .send(BatchEvent::Progress(ChildProgress {
+            call_id,
+            totals: child.usage_totals(),
+            turns: child.usage_turns().to_vec(),
+            resume,
+        }))
+        .is_ok()
+    {
+        let _ = checkpointed.await;
+    }
+}
+
+#[derive(Default)]
+struct DelegationProgress {
+    // The append-only ledger keeps its original sequence numbers across
+    // sibling completions. Totals remain provisional until each call settles.
+    active: HashMap<String, (usize, UsageTotals)>,
+    checkpointed: bool,
+}
+
+impl DelegationProgress {
+    fn totals(&self, parent: UsageTotals) -> UsageTotals {
+        let mut usage = SessionUsage::default();
+        usage.absorb_totals(parent);
+        for (_, child) in self.active.values() {
+            usage.absorb_totals(*child);
+        }
+        usage.totals()
+    }
+}
+
+impl Agent {
+    /// Settle each call independently so cancellation only interrupts unfinished
+    /// work. The conversation still receives replies in declaration order.
+    pub(super) async fn run_tool_batch(
+        &mut self,
+        batch: Vec<ToolCall>,
+        env: &ToolCallEnv,
+        interrupted_mid_tools: &mut bool,
+        queued_messages: &mut QueuedMessageState<'_, '_>,
+        launch_group_id: Option<&str>,
+    ) -> Vec<ToolCallResult> {
+        let ToolCallEnv {
+            sink,
+            cancellation_token,
+            ..
+        } = env;
+        let started_calls = batch
+            .iter()
+            .map(|tool_call| {
+                ToolCallStart::new(
+                    tool_call.id.clone(),
+                    tool_call.name.clone(),
+                    tool_call.arguments.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        sink.tool_calls_started(&started_calls);
+
+        let parallel = batch.len() > 1;
+        let durable = launch_group_id.is_some()
+            && self.session_storage.is_some()
+            && self.parent_session_id().is_some();
+        let (sender, mut events) = mpsc::unbounded_channel();
+        let count = batch
+            .iter()
+            .filter(|call| is_delegation_call(&env.tool_registry, call))
+            .count();
+        let delegation_cancellation = (count > 0
+            && (queued_messages.receiver.is_some() || self.goal_run_lease.is_some()))
+        .then(|| cancellation_token.child_token());
+        let mut ordinal = 0;
+        let calls = join_all(batch.into_iter().enumerate().map(|(index, call)| {
+            let sender = sender.clone();
+            let mut env = env.clone();
+            let delegate = is_delegation_call(&env.tool_registry, &call);
+            if delegate {
+                env.delegation_cancellation = delegation_cancellation.clone();
+                env.child_budget = env.child_budget.share(ordinal, count);
+                ordinal += 1;
+            }
+            async move {
+                let checkpoint = durable && delegate;
+                let context =
+                    crate::tool::AuthorizationCallContext::new(call.id.clone(), sink.clone());
+                let execution = crate::tool::with_authorization_call_context(
+                    context,
+                    Self::execute_single_tool_call(env, call, parallel),
+                );
+                let result = if checkpoint {
+                    CHILD_PROGRESS.scope(sender.clone(), execution).await
+                } else {
+                    execution.await
+                };
+                let _ = sender.send(BatchEvent::Finished(index, Box::new(result)));
+            }
+        }));
+        drop(sender);
+        let calls = crate::agent::delegation_budget::run_wave(env.child_budget, count, calls);
+
+        let invalidation = self
+            .goal_run_lease
+            .as_ref()
+            .map(crate::goal::GoalRunLease::invalidation);
+        let calls = async move {
+            tokio::pin!(calls);
+            if let Some(token) = delegation_cancellation {
+                tokio::select! {
+                    biased;
+                    _ = async {
+                        match invalidation {
+                            Some(goal) => goal.cancelled().await,
+                            None => std::future::pending().await,
+                        }
+                    } => token.cancel(),
+                    _ = queued_messages.wait_for_replacement() => token.cancel(),
+                    _ = &mut calls => return,
+                }
+            }
+            // Keep polling the same futures: their terminal events carry all
+            // usage and completed siblings must not be reported a second time.
+            calls.await;
+        };
+
+        // Drive the tools even while SQLite is busy. A sibling may need to
+        // finish an authorization write before the checkpoint can take the lock.
+        let settle = async {
+            let mut settled = Vec::with_capacity(started_calls.len());
+            let mut ledger = DelegationProgress::default();
+            while let Some(event) = events.recv().await {
+                let (index, (call, result, status)) = match event {
+                    BatchEvent::Progress(update) => {
+                        let ChildProgress {
+                            call_id,
+                            totals,
+                            turns,
+                            resume,
+                        } = update;
+                        let previous = ledger.active.insert(call_id.clone(), (turns.len(), totals));
+                        self.absorb_child_turns(&call_id, &turns, previous, launch_group_id);
+                        self.checkpoint_delegations(&settled, &mut ledger, sink, false)
+                            .await;
+                        let _ = resume.send(());
+                        continue;
+                    }
+                    BatchEvent::Finished(index, result) => (index, *result),
+                };
+                let previous = ledger.active.remove(&call.id);
+                if let Some(totals) = result
+                    .usage_totals()
+                    .or_else(|| previous.map(|(_, usage)| usage))
+                {
+                    self.absorb_usage_totals(totals);
+                }
+                if let Some(turns) = result.usage_turns() {
+                    self.absorb_child_turns(&call.id, turns, previous, launch_group_id);
+                }
+                let checkpoint = durable
+                    && is_delegation_call(&env.tool_registry, &call)
+                    && !matches!(result, ToolOutput::SubagentStarted { .. });
+                settled.push((index, (call, result, status)));
+                if checkpoint {
+                    self.checkpoint_delegations(&settled, &mut ledger, sink, true)
+                        .await;
+                }
+                if let Some((_, (call, result, status))) = settled.last() {
+                    report_tool_completion(sink, call, result, *status);
+                }
+            }
+            settled.sort_unstable_by_key(|(index, _)| *index);
+            settled.into_iter().map(|(_, outcome)| outcome).collect()
+        };
+        let (results, denials) = crate::interaction::observe_permission_denials(async {
+            // Keep the nested agent future small on the parent run-loop stack.
+            let (_, results) = tokio::join!(Box::pin(calls), Box::pin(settle));
+            results
+        })
+        .await;
+        *interrupted_mid_tools |= cancellation_token.is_cancelled();
+        self.note_completion_permission_denials(denials);
+        results
+    }
+
+    async fn checkpoint_delegations(
+        &self,
+        settled: &[(usize, ToolCallResult)],
+        ledger: &mut DelegationProgress,
+        sink: &SharedSink,
+        result_changed: bool,
+    ) {
+        let Some(storage) = &self.session_storage else {
+            return;
+        };
+        let Some(session) = self.parent_session_id() else {
+            return;
+        };
+        let ticket = crate::persistence::SnapshotTicket::new(storage, session);
+        let totals = ledger.totals(self.usage_totals());
+        let result = async {
+            let writer = ticket
+                .lock()
+                .await
+                .context("delegation checkpoint was superseded")?;
+            if ledger.checkpointed && !result_changed {
+                // The parent context has not changed since the preceding
+                // checkpoint. Avoid rewriting the conversation on every read.
+                return writer.persist_child_usage(totals, self.usage_turns()).await;
+            }
+            let mut state = crate::persistence::AgentStateSnapshot::capture(self);
+            state.set_usage_totals(totals);
+            self.balance_checkpoint_calls(state.context_mut(), settled)?;
+            writer.persist_agent_checkpoint(&state).await
+        }
+        .await;
+        ledger.checkpointed = result.is_ok();
+        if let Err(error) = result {
+            sink.status(&format!("Could not checkpoint delegated result: {error:#}"));
+        }
+    }
+
+    /// Keep a complete provider turn on disk without exposing provisional
+    /// replies to the running agent. Each completion replaces its placeholder.
+    fn balance_checkpoint_calls(
+        &self,
+        context: &mut ContextMessageSnapshot,
+        settled: &[(usize, ToolCallResult)],
+    ) -> Result<()> {
+        let Some(index) = context
+            .messages
+            .iter()
+            .rposition(|message| matches!(message, ChatCompletionRequestMessage::Assistant(_)))
+        else {
+            return Ok(());
+        };
+        let Some(calls) = assistant_tool_calls(&context.messages[index]) else {
+            return Ok(());
+        };
+        let answered = context.messages[index + 1..]
+            .iter()
+            .filter_map(tool_message_call_id)
+            .collect::<HashSet<_>>();
+        let mut next = self.next_message_id;
+        for call in calls {
+            if answered.contains(&call.call_id) {
+                continue;
+            }
+            let content = settled
+                .iter()
+                .find(|(_, (tool, _, _))| tool.id == call.call_id)
+                .map_or(INTERRUPTED_TOOL_MESSAGE, |(_, (_, output, _))| {
+                    output.rendered_summary()
+                });
+            let reply = ChatCompletionRequestToolMessageArgs::default()
+                .content(content)
+                .tool_call_id(call.call_id)
+                .build()?;
+            context
+                .messages
+                .push(ChatCompletionRequestMessage::Tool(reply));
+            context.ids.push(format_context_message_id(next));
+            next = next.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    fn absorb_child_turns(
+        &mut self,
+        call_id: &str,
+        turns: &[UsageTurn],
+        previous: Option<(usize, UsageTotals)>,
+        launch_group_id: Option<&str>,
+    ) {
+        // A terminal result contains the complete child ledger again.
+        let consumed = previous.map_or(0, |(count, _)| count);
+        let mut attributed = turns.get(consumed..).unwrap_or_default().to_vec();
+        for turn in &mut attributed {
+            turn.attach_parent_context(call_id, launch_group_id);
+        }
+        self.absorb_usage_turns(&attributed);
+    }
+}

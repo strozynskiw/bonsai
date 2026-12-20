@@ -115,6 +115,50 @@ pub(crate) struct SnapshotWriteGuard<'a> {
 }
 
 impl SnapshotWriteGuard<'_> {
+    /// Append usage to an already balanced foreground delegation checkpoint.
+    pub(crate) async fn persist_child_usage(
+        &self,
+        totals: crate::agent::UsageTotals,
+        turns: &[crate::agent::UsageTurn],
+    ) -> anyhow::Result<()> {
+        self.storage
+            .with_session_snapshot_tx("delegated usage", async |tx, now| {
+                self.storage
+                    .update_session_usage_in_tx(tx, self.session_id, &totals, now)
+                    .await?;
+                self.storage
+                    .sync_usage_turns_snapshot_in_tx(tx, self.session_id, turns, now)
+                    .await
+            })
+            .await
+    }
+
+    /// Save the engine while a foreground delegation is still running. The
+    /// surface owns the transcript, todos and plan, so leave those groups alone.
+    pub(crate) async fn persist_agent_checkpoint(
+        &self,
+        agent: &super::AgentStateSnapshot,
+    ) -> anyhow::Result<()> {
+        let plan = crate::plan::PlanDoc::default();
+        let data = SessionSnapshotData {
+            transcript: &[],
+            plan: &plan,
+            todos: &[],
+            agent: Some(agent),
+            fallback_usage: None,
+            ui_peer_delivery_receipts: &[],
+            agent_peer_delivery_receipts: agent.peer_delivery_receipts(),
+        };
+        let unchanged_surface = SessionSnapshotSignatures {
+            transcript: super::transcript_signature(data.transcript),
+            plan: super::plan_signature(data.plan),
+            todo: super::todo_signature(data.todos),
+            ..Default::default()
+        };
+        self.persist(data, unchanged_surface).await?;
+        Ok(())
+    }
+
     /// Persist the snapshot groups and matching delivery receipts atomically.
     ///
     /// # Errors

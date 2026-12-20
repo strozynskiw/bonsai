@@ -220,6 +220,7 @@ fn test_run_spec(
         instructions: instructions.to_string(),
         task: task.to_string(),
         registry,
+        unresolved_grant: None,
         model_chain: SubagentModelChain::default(),
         lane_kind: ExecutionLaneKind::Subagent,
         limits,

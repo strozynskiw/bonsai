@@ -1168,8 +1168,8 @@ pub trait Tool: Send + Sync {
     /// `args` targets a *read-only* subagent. The batcher uses this to run a
     /// fan-out of read-only delegations in parallel (each a whole-tree read,
     /// still serialized against real writes) while keeping write-capable ones
-    /// serialized. `None` — the default — means "not a delegation tool", so the
-    /// batcher falls back to [`parallel_policy`](Self::parallel_policy).
+    /// serialized. For delegation tools, `None` means the target or its
+    /// capabilities could not be resolved and the call must run alone.
     fn delegation_is_read_only(&self, _args: &serde_json::Value) -> Option<bool> {
         None
     }
@@ -1228,10 +1228,9 @@ pub struct ToolExecutionContext {
     /// that spawn nested work (e.g. `agent`) forward it so a parent cancel
     /// reaches the child's own cooperative checks, not only via future-drop.
     cancellation_token: Option<CancellationToken>,
-    /// Exact cache-inclusive token allowance available to nested agent work.
-    /// It is a snapshot, not a shared reservation; callers must serialize
-    /// delegated work whenever a cumulative cap is active.
-    remaining_billed_tokens: Option<u64>,
+    /// This child's share of the remaining session token and cost budgets.
+    /// The agent also tracks reported spending across concurrent children.
+    child_budget: crate::run_budget::ChildBudget,
     /// The active run's timing ledger, when this call belongs to a timed run.
     ///
     /// Tools that block on something other than their own work — a background
@@ -1249,7 +1248,7 @@ impl ToolExecutionContext {
             sink,
             origin: None,
             cancellation_token: None,
-            remaining_billed_tokens: None,
+            child_budget: Default::default(),
             timing: None,
             background_wakes: None,
         }
@@ -1268,8 +1267,8 @@ impl ToolExecutionContext {
     }
 
     #[must_use]
-    pub(crate) fn with_remaining_billed_tokens(mut self, remaining: Option<u64>) -> Self {
-        self.remaining_billed_tokens = remaining;
+    pub(crate) fn with_child_budget(mut self, remaining: crate::run_budget::ChildBudget) -> Self {
+        self.child_budget = remaining;
         self
     }
 
@@ -1331,8 +1330,8 @@ impl ToolExecutionContext {
     }
 
     #[must_use]
-    pub(crate) const fn remaining_billed_tokens(&self) -> Option<u64> {
-        self.remaining_billed_tokens
+    pub(crate) const fn child_budget(&self) -> crate::run_budget::ChildBudget {
+        self.child_budget
     }
 
     #[must_use]

@@ -82,7 +82,7 @@ impl Agent {
         }
     }
 
-    /// Apply one tool result to the conversation: usage bookkeeping, the
+    /// Apply one tool result to the conversation: the
     /// stored context detail, trusted-context and successful-Rust-edit
     /// collection for the batch, read-admission rewriting, and the tool
     /// message (plus a trailing image message) pushed into history.
@@ -92,7 +92,7 @@ impl Agent {
         result: ToolOutput,
         status: crate::output::ToolExecutionStatus,
         sink: &SharedSink,
-        mut batch: ToolResultBatchContext<'_, '_>,
+        mut batch: ToolResultBatchContext<'_>,
     ) -> Result<()> {
         let success = status.is_success();
         self.record_tool_result_effects(&tool_call, &result, status, &mut batch)
@@ -148,7 +148,7 @@ impl Agent {
     }
 
     /// Everything a completed call changes besides the conversation: episode,
-    /// todo and verification observers, usage absorption, delegated read
+    /// todo and verification observers, delegated read
     /// evidence, the stored context detail, trusted context and skill loads,
     /// background-task attachment, read rebaselining after mutations, and the
     /// typed workspace effect fed into verification and review.
@@ -157,7 +157,7 @@ impl Agent {
         tool_call: &ToolCall,
         result: &ToolOutput,
         status: crate::output::ToolExecutionStatus,
-        batch: &mut ToolResultBatchContext<'_, '_>,
+        batch: &mut ToolResultBatchContext<'_>,
     ) {
         let success = status.is_success();
         // Episode title signal: successful title-bearing tools are observed
@@ -172,16 +172,6 @@ impl Agent {
         }
         self.record_verification_tool_result(tool_call, result, status)
             .await;
-        if let Some(usage_totals) = result.usage_totals() {
-            self.absorb_usage_totals(usage_totals);
-        }
-        if let Some(usage_turns) = result.usage_turns() {
-            let mut attributed = usage_turns.to_vec();
-            for turn in &mut attributed {
-                turn.attach_parent_context(&tool_call.id, batch.launch_group_id);
-            }
-            self.absorb_usage_turns(&attributed);
-        }
         if success && let Some(evidence) = result.delegated_read_evidence() {
             self.import_delegated_read_evidence(evidence);
             self.refresh_stale_read_advisory();

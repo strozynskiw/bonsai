@@ -792,6 +792,20 @@ impl SubagentRegistry {
         self.snapshot(id)
     }
 
+    /// Subscribe before checking liveness so a completion between polls
+    /// cannot strand a conflicting foreground call. Lag also triggers a recheck.
+    pub(crate) async fn wait_for_detached_readers(&self) {
+        let mut events = self.subscribe();
+        while self.has_active_detached() {
+            if matches!(
+                events.recv().await,
+                Err(broadcast::error::RecvError::Closed)
+            ) {
+                break;
+            }
+        }
+    }
+
     pub(crate) async fn wait_for_any_detached(&self, max_wait: Duration) -> Vec<SubagentSnapshot> {
         let mut receiver = self.subscribe();
         if max_wait.is_zero()

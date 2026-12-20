@@ -549,11 +549,7 @@ impl Agent {
         crate::tool::SelfReviewRunOptions {
             model_override,
             effect_observer: Some(sink.clone()),
-            remaining_billed_tokens: self.budget.max_session_billed_tokens.and_then(|limit| {
-                self.usage
-                    .exact_session_billed_tokens()
-                    .map(|used| limit.saturating_sub(used))
-            }),
+            child_budget: self.remaining_child_budget(),
         }
     }
 

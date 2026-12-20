@@ -494,18 +494,28 @@ async fn question_only_delegation_does_not_claim_workspace_mutation() {
     );
 }
 
-#[test]
-fn custom_agent_unknown_tool_is_skipped_not_fatal() {
+#[tokio::test]
+async fn custom_agent_unknown_tool_is_skipped_but_prevents_detaching() {
     // An unrecognized tool name is dropped (surfaced separately by `/agents`),
     // not a hard error that would sink the whole delegation.
     let custom = custom_registry(&[(
         "reader",
         "---\nname: reader\ndescription: d\ntools: [read, bogus_tool]\n---\nprompt",
     )]);
-    let tool = agent_tool_with(sub_registry_with(&["read", "grep"]), custom);
+    let tool = agent_tool_with_background_wake(sub_registry_with(&["read", "grep"]), custom);
     let resolved = tool.resolve("reader").unwrap();
     assert!(resolved.registry.get("read").is_some());
     assert!(resolved.registry.get("bogus_tool").is_none());
+    assert_eq!(
+        tool.delegation_is_read_only(&serde_json::json!({"agent":"reader"})),
+        None
+    );
+    let error = tool
+        .execute(serde_json::json!({"agent":"reader","prompt":"work","run_in_background":true}))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("bogus_tool"));
+    assert!(tool.runner.subagents().list().is_empty());
 }
 
 #[tokio::test]

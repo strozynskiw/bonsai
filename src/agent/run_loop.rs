@@ -1,5 +1,6 @@
 use super::*;
 use crate::util::tool_args::normalize_tool_call_arguments_json;
+use futures::FutureExt;
 
 mod context;
 mod coordinator;
@@ -11,6 +12,7 @@ pub(crate) use guards::{ReadGuardBlocker, ReadGuardBlockerReason};
 mod model_call;
 use model_call::ModelCallOutcome;
 pub(super) mod recovery;
+mod settlement;
 mod tools;
 use tools::ToolCallEnv;
 mod verification;
@@ -174,15 +176,29 @@ struct DeferredTurnMessages {
     scoped: Vec<String>,
 }
 
-struct ToolResultBatchContext<'state, 'group> {
+struct ToolResultBatchContext<'state> {
     deferred: &'state mut DeferredTurnMessages,
     successful_rust_edits: &'state mut Vec<PathBuf>,
-    launch_group_id: Option<&'group str>,
 }
 
 impl QueuedMessageState<'_, '_> {
     fn next(&mut self) -> Vec<QueuedUserMessage> {
         next_queued_messages(self.receiver, self.pending, self.cancelled_ids)
+    }
+
+    /// Keep additions and status requests withdrawable until the next turn
+    /// boundary. Only an explicit replacement interrupts ongoing research.
+    async fn wait_for_replacement(&mut self) {
+        loop {
+            let ready = self.wait_for_message().await;
+            let replaces = ready
+                .iter()
+                .any(|message| super::completion::supersedes_goal(&message.input.text));
+            self.pending.extend(ready);
+            if replaces {
+                return;
+            }
+        }
     }
 
     async fn wait_for_message(&mut self) -> Vec<QueuedUserMessage> {
@@ -736,7 +752,6 @@ impl Agent {
                 ToolResultBatchContext {
                     deferred,
                     successful_rust_edits: &mut skipped_rust_edits,
-                    launch_group_id: None,
                 },
             )
             .await?;
@@ -799,10 +814,30 @@ impl Agent {
     ) -> Result<ToolExecutionOutcome> {
         let sink = batch_context.sink;
         let mut outcome = ToolExecutionOutcome::default();
-        let mut batches = planned_batches.into_iter().peekable();
+        let mut batches = std::collections::VecDeque::from(planned_batches);
         let mut deferred = DeferredTurnMessages::default();
         let mut changed_scoped_steering = HashSet::new();
-        while let Some(batch) = batches.next() {
+        while let Some(mut batch) = batches.pop_front() {
+            // Reserve only for this wave. After settlement the ledger includes
+            // actual charges, so unused shares return to the next wave.
+            let mut delegates = batch
+                .iter()
+                .enumerate()
+                .filter(|(_, call)| tools::is_delegation_call(batch_context.tool_registry, call));
+            let child_budget = if delegates.next().is_some() {
+                let budget = self.remaining_child_budget();
+                let width = if budget.incomplete {
+                    1
+                } else {
+                    self.budget.max_parallel_subagents
+                };
+                if let Some((split, _)) = delegates.nth(width - 1) {
+                    batches.push_front(batch.split_off(split));
+                }
+                budget
+            } else {
+                Default::default()
+            };
             let baselines = match self
                 .preflight_batch(
                     &batch,
@@ -816,7 +851,7 @@ impl Agent {
             {
                 Ok(baselines) => baselines,
                 Err(stop) => {
-                    self.stop_batches(stop, batch, &mut batches, sink, &mut deferred, &mut outcome)
+                    self.stop_batches(stop, batch, batches, sink, &mut deferred, &mut outcome)
                         .await?;
                     break;
                 }
@@ -824,8 +859,10 @@ impl Agent {
             let results = self
                 .run_timed_batch(
                     batch,
+                    child_budget,
                     &tool_rejections,
                     &mut outcome.interrupted_mid_tools,
+                    &mut queued_messages,
                     batch_context,
                 )
                 .await;
@@ -839,22 +876,15 @@ impl Agent {
                 )
                 .await?;
 
-            let stop = Self::stop_after_batch(
+            let stop = self.stop_after_batch(
                 batch_wait_reason,
                 &mut outcome,
-                &mut batches,
+                &batches,
                 &mut queued_messages,
             );
             if let Some(stop) = stop {
-                self.stop_batches(
-                    stop,
-                    Vec::new(),
-                    &mut batches,
-                    sink,
-                    &mut deferred,
-                    &mut outcome,
-                )
-                .await?;
+                self.stop_batches(stop, Vec::new(), batches, sink, &mut deferred, &mut outcome)
+                    .await?;
                 self.emit_context_updated(sink);
                 break;
             }
@@ -864,11 +894,19 @@ impl Agent {
     }
 
     fn stop_after_batch(
+        &self,
         batch_wait_reason: Option<WaitReason>,
         outcome: &mut ToolExecutionOutcome,
-        batches: &mut std::iter::Peekable<impl Iterator<Item = Vec<ToolCall>>>,
+        batches: &std::collections::VecDeque<Vec<ToolCall>>,
         queued_messages: &mut QueuedMessageState<'_, '_>,
     ) -> Option<BatchStop> {
+        if self
+            .goal_run_lease
+            .as_ref()
+            .is_some_and(crate::goal::GoalRunLease::is_invalidated)
+        {
+            return Some(BatchStop::GoalInactive);
+        }
         // Between batches: the current batch has run, so only the ones
         // still queued behind it are skipped.
         match batch_wait_reason {
@@ -876,7 +914,9 @@ impl Agent {
                 outcome.wait_reason = Some(reason);
                 Some(BatchStop::PeerWait)
             }
-            None if batches.peek().is_some() => {
+            None if !outcome.interrupted_mid_tools
+                && (!batches.is_empty() || !queued_messages.pending.is_empty()) =>
+            {
                 let queued = queued_messages.next();
                 (!queued.is_empty()).then_some(BatchStop::Steering(queued))
             }
@@ -910,8 +950,10 @@ impl Agent {
     async fn run_timed_batch(
         &mut self,
         batch: Vec<ToolCall>,
+        child_budget: crate::run_budget::ChildBudget,
         tool_rejections: &ToolRejections,
         interrupted_mid_tools: &mut bool,
+        queued_messages: &mut QueuedMessageState<'_, '_>,
         batch_context: &BatchContext<'_>,
     ) -> Vec<(ToolCall, ToolOutput, crate::output::ToolExecutionStatus)> {
         let BatchContext {
@@ -930,14 +972,11 @@ impl Agent {
         let batch_span = self.timing.begin(category, lane, Some(&batch_owner), None);
         let batch_width = batch.len();
         let batch_started = std::time::Instant::now();
-        let remaining_billed_tokens = self.budget.max_session_billed_tokens.and_then(|limit| {
-            self.usage
-                .exact_session_billed_tokens()
-                .map(|used| limit.saturating_sub(used))
-        });
         let results = if *interrupted_mid_tools {
             interrupted_tool_results(batch)
         } else {
+            // A delegation nests another complete agent on this task. Keep the
+            // batch future off the parent stack and bound its recursive type.
             self.run_tool_batch(
                 batch,
                 &ToolCallEnv {
@@ -949,11 +988,15 @@ impl Agent {
                     hooks: self.hooks.clone(),
                     tool_origin: self.tool_origin.clone(),
                     max_tool_duration: self.budget.max_tool_duration,
-                    remaining_billed_tokens,
+                    child_budget,
+                    delegation_cancellation: None,
                     timing: self.timing.clone(),
                 },
                 interrupted_mid_tools,
+                queued_messages,
+                batch_context.launch_group_id.as_deref(),
             )
+            .boxed()
             .await
         };
 
@@ -1064,6 +1107,31 @@ impl Agent {
             && self.goal.snapshot_for_run(lease).await.is_none()
         {
             return Err(BatchStop::GoalInactive);
+        }
+        // A background launch completes its tool call before its reader
+        // releases the checkout. Wait before taking any mutation baselines.
+        if let Some(runner) = &self.subagent_runner
+            && runner.subagents().has_active_detached()
+            && batch.iter().any(|call| {
+                tool_rejections.message_for(call).is_none()
+                    && (conflicts_with_detached_read(call, tool_registry, &self.project_root)
+                        || tool_registry.get(&call.name).is_some_and(|tool| {
+                            self.hooks.tool_may_rewrite(tool.hook_match_name())
+                        }))
+            })
+        {
+            let invalidation = self
+                .goal_run_lease
+                .as_ref()
+                .map(crate::goal::GoalRunLease::invalidation)
+                .unwrap_or_default();
+            tokio::select! {
+                biased;
+                _ = cancellation_token.cancelled() => return Err(BatchStop::Interrupted),
+                _ = invalidation.cancelled() => return Err(BatchStop::GoalInactive),
+                queued = queued_messages.wait_for_message() => return Err(BatchStop::Steering(queued)),
+                _ = runner.subagents().wait_for_detached_readers() => {}
+            }
         }
         self.refresh_scoped_steering_for_batch(
             batch,
@@ -1311,7 +1379,6 @@ impl Agent {
                 ToolResultBatchContext {
                     deferred,
                     successful_rust_edits: &mut successful_rust_edits,
-                    launch_group_id: launch_group_id.as_deref(),
                 },
             )
             .await?;
@@ -1414,7 +1481,7 @@ impl Agent {
         tool_calls: &[ToolCall],
         tool_registry: &ToolRegistry,
     ) -> (Vec<Vec<ToolCall>>, Option<usize>) {
-        let mut serialized_tool_names = tool_calls
+        let serialized_tool_names = tool_calls
             .iter()
             .filter(|call| {
                 let tool = tool_registry.get(&call.name);
@@ -1425,10 +1492,6 @@ impl Agent {
             })
             .map(|call| call.name.clone())
             .collect::<HashSet<_>>();
-        if self.budget.max_session_billed_tokens.is_some() {
-            serialized_tool_names.insert("agent".to_string());
-            serialized_tool_names.insert("task".to_string());
-        }
         let planned_batches = tool_call_batches_with_yolo(
             tool_calls,
             tool_registry,
@@ -1547,12 +1610,15 @@ impl Agent {
         &mut self,
         stop: BatchStop,
         batch: Vec<ToolCall>,
-        remaining: &mut impl Iterator<Item = Vec<ToolCall>>,
+        remaining: impl IntoIterator<Item = Vec<ToolCall>>,
         sink: &SharedSink,
         deferred: &mut DeferredTurnMessages,
         outcome: &mut ToolExecutionOutcome,
     ) -> Result<()> {
-        let skipped_calls = batch.into_iter().chain(remaining.flatten()).collect();
+        let skipped_calls = batch
+            .into_iter()
+            .chain(remaining.into_iter().flatten())
+            .collect();
         self.drain_skipped_calls(skipped_calls, stop.skip_reason(), sink, deferred)
             .await?;
         match stop {

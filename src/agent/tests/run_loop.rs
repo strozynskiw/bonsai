@@ -410,6 +410,10 @@ struct WriteCapableDelegationTool {
 
 #[async_trait::async_trait]
 impl Tool for BackgroundSubagentTool {
+    fn delegation_is_read_only(&self, _: &serde_json::Value) -> Option<bool> {
+        Some(true)
+    }
+
     fn effect_policy(&self) -> crate::tool::ToolEffectPolicy {
         crate::tool::ToolEffectPolicy::Delegated
     }

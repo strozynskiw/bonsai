@@ -202,6 +202,7 @@ impl SessionUsage {
         self.last_turn_cost_micros = None;
         self.last_turn_no_cache_cost_micros = None;
         let mut turn = self.usage_turn_for(usage, pricing, diagnostics);
+        super::delegation_budget::charge(&turn);
         let Some(usage) = usage else {
             self.cost_complete = false;
             self.usage_turns.push(turn);
@@ -280,6 +281,7 @@ impl SessionUsage {
                 .unwrap_or_else(|| schedule.base())
         });
         let turn = self.usage_turn_for(usage, pricing, diagnostics);
+        super::delegation_budget::charge(&turn);
         self.usage_turns.push(turn);
     }
 

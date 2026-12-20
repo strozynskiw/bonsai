@@ -556,8 +556,7 @@ impl RuntimeBuilder {
         }
         let mut agent = agent_builder.build()?;
         startup.record("agent");
-        #[cfg(unix)]
-        agent.enable_turn_checkpoints(storage.clone());
+        agent.enable_session_checkpoints(storage.clone());
         agent.set_timing_ledger(timing.clone());
         if matches!(surface, SurfaceKind::Headless | SurfaceKind::Server) {
             agent.set_mode(AgentMode::Coding);
