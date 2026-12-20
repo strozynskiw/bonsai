@@ -57,15 +57,21 @@ successful remote count replaces the allowance. Ordinary over-budget rejection
 uses high-confidence estimates. See
 [Models](models.md#token-counting-and-cost).
 
-Thresholds use the input window left after reserving response headroom. Outside
-SMOL, the reserve is 16k tokens on windows of at least 64k and scales down to
-25% on smaller windows (for example, a 12k window reserves 3k rather than 8k):
+GC and automatic compaction use the **input window** left after reserving
+space for the response. The default profile reserves 25% of the full window,
+up to 16,000 tokens. SMOL reserves one eighth of the window, bounded to
+512–2,000 tokens and capped at the window size.
 
-| Trigger | Default | Smol |
+| Setting | Default | SMOL |
 | --- | --- | --- |
-| Continuous GC reclaim | 75% | 35% |
-| Automatic compaction | 95% | 50% |
-| Compaction target | 50% | 35% |
+| Continuous GC trigger (% of input window) | 75% | 70% |
+| Automatic compaction trigger (% of input window) | 95% | 85% |
+| Compaction target (% of full window) | 50% | 50% |
+
+For example, with a 12,000-token window, SMOL reserves 1,500 tokens.
+GC starts at 7,350 input tokens and automatic compaction at 8,925.
+Both profiles aim for 6,000 tokens after compaction. The target can never
+exceed the available input window.
 
 ## Continuous GC
 
@@ -156,10 +162,15 @@ tracking, byte-identical disabled tool arrays, no persistence).
 ## Smol mode
 
 `/smol` (or the Context row in `/settings`) switches to a compact profile
-for small models: lower compaction thresholds and reserve, a reduced system
-prompt (read/write/edit/bash/terminal/todowrite/set_session_title tools),
-no repo map or built-in skill/subagent/memory indices, 2 KiB steering cap,
-deterministic compaction summaries only, and memory recall off.
+for small models. SMOL uses lower trigger percentages for GC and automatic
+compaction while keeping the same [compaction target](#token-accounting).
+Automatic summaries are deterministic and memory recall is off.
+
+The base tool set includes `read`, `write`, `edit`, `bash`, `terminal`,
+`todowrite` and `set_session_title`. The shorter system prompt keeps up to
+2,048 characters from each steering file and lists user skills when available.
+It omits the repo map and the built-in skill, subagent and memory indices.
+
 `BONSAI_SMOL=on|off` overrides the saved choice for one process, which is
 how headless runs and evals select it.
 
