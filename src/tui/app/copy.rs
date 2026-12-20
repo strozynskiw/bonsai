@@ -277,6 +277,47 @@ mod tests {
     }
 
     #[test]
+    fn shift_end_starts_at_the_focused_row_and_replaces_plan_selection() {
+        let mut app = app();
+        let (clipboard, copied) = fake_clipboard();
+        app.set_clipboard(clipboard);
+        app.plan.edit().add_task("copy this task");
+        app.reduce(AppAction::Transcript(TranscriptAction::PlanClick {
+            position: PlanPosition {
+                line: 1,
+                grapheme: 8,
+                width: 80,
+            },
+            kind: SelectionKind::Word,
+            column: 0,
+            row: 0,
+        }));
+        assert!(app.selection.plan.is_some());
+        for text in ["earlier", "focused", "last"] {
+            app.transcript
+                .push(TranscriptItem::AssistantMessage { text: text.into() });
+        }
+        app.focus = Focus::Transcript;
+        app.set_transcript_focus(1);
+        app.reduce(AppAction::Transcript(
+            TranscriptAction::ExtendTranscriptCursor(i16::MAX),
+        ));
+        assert!(app.selection.plan.is_none());
+        let selection = app.selection.transcript.unwrap();
+        assert_eq!(selection.anchor.item, 1);
+        assert_eq!(selection.caret.item, 2);
+        let text = copied_text(&copied).unwrap();
+        assert!(
+            text.contains("focused") && text.contains("last") && !text.contains("earlier"),
+            "{text}"
+        );
+        app.reduce(AppAction::Transcript(
+            TranscriptAction::ExtendTranscriptCursor(i16::MIN),
+        ));
+        assert_eq!(app.selection.transcript.unwrap().caret.item, 0);
+    }
+
+    #[test]
     fn transcript_drag_copy_uses_exact_selected_text() {
         let mut app = app();
         let (clipboard, copied) = fake_clipboard();
@@ -499,6 +540,46 @@ mod tests {
 
         assert_eq!(copied_text(&copied), None);
         assert!(app.notices.copy.is_none());
+    }
+
+    /// Optional native round trip without reading or overwriting the user's clipboard.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires Swift and a macOS pasteboard service"]
+    fn selected_command_round_trips_on_private_macos_pasteboard() {
+        use std::process::Command;
+
+        let mut app = app();
+        let (clipboard, copied) = fake_clipboard();
+        app.set_clipboard(clipboard);
+        let literal = r#"cargo test --locked -- "żółć" ..."#;
+        app.composer.set_text(format!("{literal} skip"));
+        app.composer.set_selection(0, literal.chars().count());
+        assert!(app.handle_copy_command("/copy"));
+        let selected = copied_text(&copied).unwrap();
+        assert_eq!(selected, literal);
+        let output = Command::new("/usr/bin/swift")
+            .args([
+                "-e",
+                r#"
+                import AppKit
+                let board = NSPasteboard.withUniqueName()
+                defer { board.releaseGlobally() }
+                let text = ProcessInfo.processInfo.environment["BONSAI_COPY_FIXTURE"]!
+                guard board.setString(text, forType: .string),
+                      let copy = board.string(forType: .string) else { exit(1) }
+                FileHandle.standardOutput.write(Data(copy.utf8))
+            "#,
+            ])
+            .env("BONSAI_COPY_FIXTURE", selected)
+            .output()
+            .expect("run the private pasteboard probe");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, literal.as_bytes());
     }
 
     #[test]

@@ -8896,6 +8896,27 @@ fn clamp_scrolls_preserves_manual_context_modal_page_scroll() {
 }
 
 #[test]
+fn chat_page_tracks_viewport_after_resize_and_keeps_two_rows() {
+    let mut app = app();
+    app.transcript = vec![TranscriptItem::AssistantMessage {
+        text: (0..400).map(|i| format!("row {i}\n\n")).collect(),
+    }]
+    .into();
+    for area in [Rect::new(0, 0, 220, 65), Rect::new(0, 0, 104, 28)] {
+        app.reduce(AppAction::Scroll(ScrollAction::ScrollBottom));
+        clamp_scrolls(&mut app, area);
+        let before = app.scroll.transcript_scroll;
+        let main = crate::tui::layout::split(area, app.surface()).main;
+        app.reduce(AppAction::Scroll(ScrollAction::ComposerPage(-1)));
+        clamp_scrolls(&mut app, area);
+        assert_eq!(
+            before - app.scroll.transcript_scroll,
+            usize::from(main.height - 4)
+        );
+    }
+}
+
+#[test]
 fn clamp_scrolls_clears_todo_focus_when_sidebar_is_hidden() {
     let mut app = app();
     app.focus = Focus::Todo;

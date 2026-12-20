@@ -407,11 +407,20 @@ fn render_linear_tool(
         label.push_str(&format!(": {key}={}", compact_text(&value, 96)));
     }
 
-    let mut body = activity
-        .result
-        .as_deref()
-        .map(tool_result_body)
-        .unwrap_or_default();
+    let mut body = match activity.result.as_deref() {
+        Some(text)
+            if activity.name == "read" && text.starts_with(crate::agent::REUSED_READ_MARKER) =>
+        {
+            "Reused read · unchanged".to_string()
+        }
+        Some(text) if activity.name == "read" && text.lines().count() > 1 => {
+            let output = tool_result_body(text);
+            label.push_str(&format!(" ({} lines)", output.lines().count()));
+            output
+        }
+        Some(text) => tool_result_body(text),
+        None => String::new(),
+    };
     if let Some(diff) = &activity.diff {
         let stats = diff.stats();
         if !body.is_empty() {
@@ -422,12 +431,28 @@ fn render_linear_tool(
             stats.added, stats.removed
         ));
     }
-    linear_block(&label, &body, width, options)
+    // Source and command output are literal. A Markdown paragraph would
+    // collapse newlines and a code fence would introduce decorative borders.
+    linear_block_lines(
+        &label,
+        body.lines().map(|line| Line::from(line.to_string())),
+        width,
+        options,
+    )
 }
 
 fn linear_block(
     label: &str,
     body: &str,
+    width: usize,
+    options: TranscriptRenderOptions<'_>,
+) -> Vec<Line<'static>> {
+    linear_block_lines(label, render_markdown(body, width), width, options)
+}
+
+fn linear_block_lines(
+    label: &str,
+    body: impl IntoIterator<Item = Line<'static>>,
     width: usize,
     options: TranscriptRenderOptions<'_>,
 ) -> Vec<Line<'static>> {
@@ -450,7 +475,7 @@ fn linear_block(
     }));
 
     let mut selection_cursor = 0usize;
-    for (line_index, line) in render_markdown(body, width).into_iter().enumerate() {
+    for (line_index, line) in body.into_iter().enumerate() {
         if line_index > 0 {
             selection_cursor += 1;
         }

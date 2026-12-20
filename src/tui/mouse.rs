@@ -32,12 +32,36 @@ fn modal_scrim_dismiss(kind: &ModalKind) -> AppAction {
 pub fn map_mouse(mouse: MouseEvent, app: &AppState, area: Rect) -> Option<AppAction> {
     if let Some(kind) = app.modal.as_ref() {
         return match mouse.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                if matches!(
+                    kind,
+                    ModalKind::Detail(crate::tui::event::DetailModal::CommandHelp)
+                ) =>
+            {
+                Some(AppAction::Modal(ModalAction::MoveHelp(
+                    if mouse.kind == MouseEventKind::ScrollUp {
+                        -3
+                    } else {
+                        3
+                    },
+                )))
+            }
             MouseEventKind::ScrollUp => Some(AppAction::Scroll(ScrollAction::ScrollModal(-3))),
             MouseEventKind::ScrollDown => Some(AppAction::Scroll(ScrollAction::ScrollModal(3))),
             MouseEventKind::Down(MouseButton::Left) => {
                 // A click outside the modal frame dismisses it like Esc.
                 let modal_rect = modal::modal_area(area, kind);
                 if !modal_rect.contains((mouse.column, mouse.row).into()) {
+                    if app.modal_ui.confirmation.is_some() {
+                        return Some(AppAction::Effect(
+                            crate::tui::event::EffectAction::AnswerConfirmation(false),
+                        ));
+                    }
+                    if app.modal_ui.picker_parent.is_some() {
+                        return Some(AppAction::Effect(
+                            crate::tui::event::EffectAction::ReturnToPickerParent,
+                        ));
+                    }
                     return Some(modal_scrim_dismiss(kind));
                 }
                 // Try body text selection first (double-click word, triple-click line).

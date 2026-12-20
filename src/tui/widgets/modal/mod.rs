@@ -80,6 +80,7 @@ use context_turns::*;
 use detail::*;
 use doctor::*;
 use episodes::*;
+pub(crate) use help::filtered_help_rows;
 use help::*;
 use hints::*;
 use list_detail::*;

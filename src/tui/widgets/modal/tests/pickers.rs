@@ -330,7 +330,7 @@ fn command_help_scrolls_to_the_last_command_on_a_short_terminal() {
             !top.contains(&last),
             "{area:?}: the roster overflows: {top}"
         );
-        assert!(top.contains("Up/Down scroll"), "{area:?}: {top}");
+        assert!(top.contains("Up/Down move"), "{area:?}: {top}");
 
         let max = max_modal_scroll(&app, area).expect("the board reports its clamp");
         assert!(max > 0, "{area:?}");
@@ -858,7 +858,8 @@ fn help_modal_advertises_start_and_save() {
     for chord in crate::tui::keymap::GLOBAL_CHORDS {
         assert!(text.contains(chord.label), "/keys omits {}", chord.label);
     }
-    assert!(!text.contains("F5"));
+    assert!(text.contains("F4 / F5"));
+    assert!(text.contains("edit rejected prompt / choose model"));
     assert!(!text.contains("Ctrl+O"));
 }
 

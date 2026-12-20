@@ -225,6 +225,14 @@ mod tests {
     }
 
     #[test]
+    fn paper_secondary_text_remains_dark_after_quantization() {
+        let paper = super::super::builtin_by_name("paper").unwrap();
+        let adapted = adapt(paper, ColorMode::Xterm256);
+        // Both candidate grays (#5f5f5f and #626262) clear 4.5:1 on #eee.
+        assert!(matches!(adapted.dim, Color::Indexed(59 | 241)));
+    }
+
+    #[test]
     fn adapt_xterm256_yields_only_indexed() {
         let forest = super::super::builtin_by_name("forest").unwrap();
         let adapted = adapt(forest, ColorMode::Xterm256);

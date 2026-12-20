@@ -62,6 +62,8 @@ fn transcript_click(
 ) {
     if app.is_selectable_item(position.item) {
         app.focus = Focus::Transcript;
+        app.selection.plan = None;
+        app.composer.clear_selection();
         app.selection.group_tool = None;
         app.selection.transcript_focus = Some(position.item);
         app.scroll.transcript_autoscroll = false;
@@ -90,6 +92,8 @@ fn transcript_drag(
 ) {
     if app.is_selectable_item(position.item) {
         app.focus = Focus::Transcript;
+        app.selection.plan = None;
+        app.composer.clear_selection();
         app.selection.group_tool = None;
         app.selection.transcript_focus = Some(position.item);
         app.scroll.transcript_autoscroll = false;
@@ -113,9 +117,10 @@ fn plan_click(
     row: u16,
 ) {
     app.focus = Focus::Plan;
+    app.composer.clear_selection();
+    app.selection.transcript_focus = None;
     app.selection.transcript = None;
     app.selection.group_tool = None;
-    app.selection.transcript_focus = None;
     match kind {
         SelectionKind::Word => {
             app.selection.plan = crate::tui::widgets::plan::word_selection(app, position)
@@ -148,6 +153,8 @@ fn plan_click(
 
 fn plan_drag(app: &mut AppState, position: crate::tui::app::PlanPosition, scroll_delta: i16) {
     app.focus = Focus::Plan;
+    app.composer.clear_selection();
+    app.selection.transcript_focus = None;
     app.selection.transcript = None;
     app.selection.group_tool = None;
     if scroll_delta != 0 {
@@ -246,6 +253,8 @@ fn pointer_selection_end(app: &mut AppState) {
 
 fn extend_transcript_cursor(app: &mut AppState, delta: i16) {
     if matches!(app.focus, Focus::Transcript) {
+        app.selection.plan = None;
+        app.composer.clear_selection();
         app.extend_transcript_cursor(delta);
         app.auto_copy_text_selection();
     }
@@ -253,6 +262,8 @@ fn extend_transcript_cursor(app: &mut AppState, delta: i16) {
 
 fn transcript_select_all(app: &mut AppState) {
     if matches!(app.focus, Focus::Transcript) {
+        app.selection.plan = None;
+        app.composer.clear_selection();
         app.select_all_transcript();
         app.auto_copy_text_selection();
     }
@@ -260,18 +271,12 @@ fn transcript_select_all(app: &mut AppState) {
 
 fn clear_selection(app: &mut AppState) {
     app.modal_ui.modal_selection = None;
-    if matches!(app.focus, Focus::Input) {
-        app.composer.clear_selection();
-    } else if matches!(app.focus, Focus::Plan) {
-        app.selection.plan = None;
-    } else {
-        app.selection.transcript = None;
-        if matches!(app.focus, Focus::Transcript) {
-            app.selection.group_tool = None;
-            app.selection.transcript_focus = None;
-            app.scroll.scroll_transcript_focus_into_view = false;
-        }
-    }
+    app.composer.clear_selection();
+    app.selection.plan = None;
+    app.selection.transcript = None;
+    app.selection.group_tool = None;
+    app.selection.transcript_focus = None;
+    app.scroll.scroll_transcript_focus_into_view = false;
 }
 
 fn move_transcript_focus(app: &mut AppState, delta: i16) {

@@ -493,7 +493,14 @@ fn format_perf_report(report: Option<&PerfReport>, context: &ContextReport) -> S
     } else {
         lines.push("Performance: last model call".to_string());
         lines.push(
-            "No performance data yet. Run the agent once, then use /perf or /cost.".to_string(),
+            match context.usage_turns.last().map(|turn| turn.status) {
+                Some(UsageTurnStatus::Interrupted) => {
+                    "Last turn interrupted. Partial measurements only."
+                }
+                Some(_) => "Detailed timing unavailable. Session usage is shown below.",
+                None => "No performance data yet. Run the agent once, then use /perf or /cost.",
+            }
+            .to_string(),
         );
     }
     lines.push(String::new());
@@ -506,6 +513,15 @@ fn format_perf_report(report: Option<&PerfReport>, context: &ContextReport) -> S
 
 fn append_model_perf(lines: &mut Vec<String>, report: &PerfReport) {
     lines.push("Performance: last model call".to_string());
+    let (stage, duration) = if report.provider.total_duration >= report.preflight.total_duration {
+        ("provider", report.provider.total_duration)
+    } else {
+        ("preflight", report.preflight.total_duration)
+    };
+    lines.push(format!(
+        "longest stage    {stage} · {}",
+        format_duration(duration)
+    ));
     lines.push(format!(
         "preflight        {} total | token count {} ({})",
         format_duration(report.preflight.total_duration),

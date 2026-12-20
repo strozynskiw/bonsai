@@ -27,8 +27,6 @@ pub fn render(f: &mut Frame, area: Rect, footer_area: Rect, app: &AppState) {
     let block = theme::frame("Input", matches!(app.focus, Focus::Input));
     let inner = block.inner(area);
 
-    f.render_widget(block, area);
-
     let body_width = inner.width as usize;
 
     // Render against the chip-expanded display text (sentinels → `[Text N]`
@@ -64,6 +62,21 @@ pub fn render(f: &mut Frame, area: Rect, footer_area: Rect, app: &AppState) {
         keep,
         content_width,
     );
+    let block = if total > keep {
+        let end = start + keep;
+        let hint = if area.width >= 42 {
+            " · Esc clear draft"
+        } else {
+            ""
+        };
+        theme::frame(
+            format!("Input · {}–{end}/{total}{hint}", start + 1),
+            matches!(app.focus, Focus::Input),
+        )
+    } else {
+        block
+    };
+    f.render_widget(block, area);
     let mut visible: Vec<Line<'static>> = content.into_iter().skip(start).take(keep).collect();
     if let Some(line) = visible.first_mut()
         && let Some(prompt) = line.spans.first_mut()
@@ -639,7 +652,13 @@ fn append_model_meta(left: &mut Vec<Span<'static>>, app: &AppState) {
     // What the run is doing right now ("Calling model", "Running bash"):
     // the spinner alone can't tell a slow model from a stuck tool, and the
     // answer text only appears once the response is complete.
-    if app.task_state.is_busy()
+    if app.modal_ui.hidden_question.is_some() && app.modal.is_none() {
+        push_sep(left, " · ");
+        left.push(Span::styled(
+            "Waiting for you · /questions",
+            theme::body(theme::palette().todo),
+        ));
+    } else if app.task_state.is_busy()
         && app.notices.shutdown.is_none()
         && let Some(phase) = app.activity.phase.as_deref().map(str::trim)
         && !phase.is_empty()
@@ -702,21 +721,46 @@ fn meta_hints(app: &AppState, completion_open: bool) -> Vec<Span<'static>> {
     // Right: contextual key hints. Kept terse — the full list is `/keys`. The
     // Tab/Shift+Tab hints live on the main screen, so the default state here just
     // shows the running build; only the transient copy/completion states add keys.
-    let hints: Vec<(&str, &str)> = if app.has_copyable_selection() {
-        vec![("/copy", " row  "), ("Esc", " clear")]
-    } else if completion_open {
+    let steer;
+    let hints: Vec<(&str, &str)> = if completion_open {
         vec![
             ("↑/↓", " choose  "),
             ("Tab", " accept  "),
             ("Esc", " dismiss"),
         ]
+    } else if app.has_copyable_selection() {
+        vec![("/copy", " row  "), ("Esc", " clear")]
     } else if matches!(app.task_state, crate::tui::event::TaskState::Running) {
         // Ctrl+C was the one way to stop a run with no on-screen hint.
-        let mut hints = vec![("Ctrl+C", " stop  "), ("Enter", " send  ")];
+        let mut hints = vec![("Ctrl+C", " stop  "), ("Enter", " queue  ")];
+        if !app.composer.chips.is_empty() {
+            hints.push(("F2", " preview  "));
+        }
         if app.last_queued_input().is_some() {
-            hints.push(("Esc", " steer"));
+            steer = format!(
+                " steer {} · interrupt & send",
+                app.queue.queued_inputs.len()
+            );
+            hints.push(("Esc", &steer));
         }
         hints
+    } else if !app.composer.chips.is_empty() {
+        vec![("F2", " preview")]
+    } else if app.activity.rejected.is_some() {
+        vec![("F4", " edit & retry  "), ("F5", " model")]
+    } else if app.active_provider_needs_authorization() {
+        // Leave the warning readable on short lines. Prefer an already
+        // connected provider when one can be selected immediately.
+        if app
+            .choices
+            .provider_choices
+            .iter()
+            .any(|entry| entry.authorized)
+        {
+            vec![("/model", "")]
+        } else {
+            vec![("/authorize", "")]
+        }
     } else {
         // Trailing version tag keeps the running build visible at a glance; a
         // self-update notice takes its place for the rest of the session.
@@ -1196,7 +1240,7 @@ mod tests {
 
         assert!(text.contains("/copy row"));
         assert!(text.contains("Esc clear"));
-        assert!(!text.contains("Enter send"));
+        assert!(!text.contains("Enter queue"));
     }
 
     #[test]
@@ -1211,7 +1255,7 @@ mod tests {
 
         let text = line_text(&meta_line(&app, 120, false));
 
-        assert!(text.contains("Ctrl+C stop  Enter send"), "{text}");
+        assert!(text.contains("Ctrl+C stop  Enter queue"), "{text}");
         assert!(!text.contains("Esc steer"), "{text}");
         assert!(!text.contains("Tab queue"), "{text}");
     }
@@ -1236,7 +1280,7 @@ mod tests {
 
         let text = line_text(&meta_line(&app, 120, false));
 
-        assert!(text.contains("Enter send  Esc steer"), "{text}");
+        assert!(text.contains("Enter queue  Esc steer"), "{text}");
     }
 
     #[test]
@@ -1562,6 +1606,23 @@ mod tests {
         app.scroll.composer_follow = false;
 
         assert!(composer_cursor_position(area(40, 3), &app).is_none());
+    }
+
+    #[test]
+    fn hidden_input_rows_are_counted_in_the_frame() {
+        let mut terminal = Terminal::new(TestBackend::new(72, 5)).unwrap();
+        let mut app = AppState::new("codex", "model".into(), "workspace".into(), None);
+        app.composer.set_text("a\nb\nc\nd".into());
+        app.scroll.composer_follow = true;
+        terminal
+            .draw(|frame| render(frame, Rect::new(0, 0, 72, 4), Rect::new(0, 4, 72, 1), &app))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let title: String = (0..72).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(
+            title.contains("3–4/4") && title.contains("Esc clear draft"),
+            "{title}"
+        );
     }
 
     #[test]

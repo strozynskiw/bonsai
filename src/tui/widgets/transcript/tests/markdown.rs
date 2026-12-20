@@ -1,6 +1,12 @@
 use super::*;
 
 #[test]
+fn unquoted_commands_preserve_flags_quotes_and_ellipses() {
+    let command = r#"cargo test --locked -- "a...b" 'literal' ---"#;
+    assert_eq!(rendered_text(render_markdown(command, 80)), [command]);
+}
+
+#[test]
 fn headings_have_a_visible_section_marker() {
     let lines = rendered_text(render_markdown("## Summary", 40));
     assert_eq!(lines, ["▎ Summary"]);

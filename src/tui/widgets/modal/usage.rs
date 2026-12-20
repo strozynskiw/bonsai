@@ -237,6 +237,19 @@ fn inspection_line(stats: &crate::storage::InspectionBatchingStats) -> Line<'sta
 
 fn activity_lines(dashboard: &UsageDashboard, inner_width: usize) -> Vec<Line<'static>> {
     let mut lines = vec![activity_summary(dashboard)];
+    let lifetime = &dashboard.lifetime;
+    let known = format_cost_micros(lifetime.cost_micros.max(0) as u64);
+    let coverage = match lifetime.unknown_cost_sessions {
+        0 => format!(" Total spend {known} · all sessions priced"),
+        count if lifetime.cost_micros <= 0 => {
+            format!(" Total spend unknown · {count} unpriced sessions")
+        }
+        count => format!(" Known spend {known} · partial · {count} unpriced sessions"),
+    };
+    lines.push(Line::from(Span::styled(
+        coverage,
+        theme::body(theme::palette().text),
+    )));
     append_runtime_metrics(&mut lines, dashboard);
     append_heatmap(&mut lines, dashboard, inner_width);
     lines

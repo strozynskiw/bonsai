@@ -9,14 +9,16 @@ pub(super) fn render_task_list(
     tasks: &[BackgroundTaskSnapshot],
     cursor: usize,
 ) {
-    let status = app
-        .notices
-        .task_list_status
-        .clone()
-        .unwrap_or_else(|| "Del stops and removes the selected task.".to_string());
+    let status = app.notices.task_list_status.clone().unwrap_or_else(|| {
+        if tasks.is_empty() {
+            String::new()
+        } else {
+            "Del stops and removes the selected task.".to_string()
+        }
+    });
     let footer_lines = vec![
         Line::from(Span::styled(status, theme::dim())),
-        footer_hint_line(TASK_HINTS),
+        footer_hint_line(task_hints(tasks.is_empty())),
     ];
     render_list_detail_modal(
         f,

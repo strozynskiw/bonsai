@@ -156,6 +156,30 @@ pub fn map_key(key: KeyEvent, app: &AppState) -> KeyIntent {
 fn map_modal_key(modal: &ModalKind, key: KeyEvent, app: &AppState) -> KeyIntent {
     match modal {
         ModalKind::Detail(detail) => match detail {
+            DetailModal::CommandHelp => {
+                let action = match key.code {
+                    KeyCode::Esc => ModalAction::CloseModal,
+                    KeyCode::Char('q' | 'Q') if app.modal_ui.help_filter.is_empty() => {
+                        ModalAction::CloseModal
+                    }
+                    KeyCode::Up => ModalAction::MoveHelp(-1),
+                    KeyCode::Down => ModalAction::MoveHelp(1),
+                    KeyCode::PageUp => ModalAction::MoveHelp(-8),
+                    KeyCode::PageDown => ModalAction::MoveHelp(8),
+                    KeyCode::Home => ModalAction::MoveHelp(i16::MIN),
+                    KeyCode::End => ModalAction::MoveHelp(i16::MAX),
+                    KeyCode::Backspace => ModalAction::FilterHelp(None),
+                    KeyCode::Enter if key.kind == KeyEventKind::Press => {
+                        ModalAction::InsertHelpCommand
+                    }
+                    _ => {
+                        return typed_char(key).map_or(KeyIntent::Noop, |ch| {
+                            KeyIntent::Action(AppAction::Modal(ModalAction::FilterHelp(Some(ch))))
+                        });
+                    }
+                };
+                KeyIntent::Action(AppAction::Modal(action))
+            }
             DetailModal::QuestionPrompt { .. } => map_question_prompt_key(key),
             DetailModal::ApiKeyPrompt { .. } => map_api_key_prompt_key(key, app),
             DetailModal::Refresh { .. } => map_refresh_key(key),
@@ -315,7 +339,7 @@ pub(crate) const GLOBAL_CHORDS: &[GlobalChord] = &[
 
 /// Primary (non-modal) keymap. Reached only when no modal is open. Layers are
 /// tried in priority order: global chords, the open completion popover, Esc
-/// steering a queued message, the focused pane, then pane-agnostic scrolling.
+/// clearing a selection or steering a queue, the focused pane, then scrolling.
 fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     if let Some(chord) = GLOBAL_CHORDS.iter().find(|chord| chord.matches(&key)) {
         return (chord.intent)(app);
@@ -347,7 +371,19 @@ fn map_primary_key(key: KeyEvent, app: &AppState) -> KeyIntent {
     if let Some(intent) = map_active_completion(key, app) {
         return intent;
     }
+    if key.code == KeyCode::Esc && app.has_copyable_selection() {
+        if app.focus == Focus::Transcript {
+            if let Some(intent) = map_group_key(key, app) {
+                return intent;
+            }
+            if app.selection.transcript.is_none() && app.selection.transcript_focus.is_some() {
+                return KeyIntent::Action(AppAction::Core(CoreAction::SetFocus(Focus::Input)));
+            }
+        }
+        return KeyIntent::Action(AppAction::Transcript(TranscriptAction::ClearSelection));
+    }
     if key.code == KeyCode::Esc
+        && key.kind == KeyEventKind::Press
         && matches!(app.task_state, TaskState::Running)
         && app.last_queued_input().is_some()
     {
@@ -1034,11 +1070,11 @@ fn map_unfocused_key(key: KeyEvent, app: &AppState) -> KeyIntent {
         KeyEvent {
             code: KeyCode::PageUp,
             ..
-        } => scroll_action(app, -8),
+        } => page_action(app, -1),
         KeyEvent {
             code: KeyCode::PageDown,
             ..
-        } => scroll_action(app, 8),
+        } => page_action(app, 1),
         KeyEvent {
             code: KeyCode::Home,
             ..
@@ -1080,6 +1116,14 @@ fn map_unfocused_key(key: KeyEvent, app: &AppState) -> KeyIntent {
 
 fn input_is_model_shortcut_command(input: &str) -> bool {
     crate::model_role::ModelShortcutKey::from_command(input.trim()).is_some()
+}
+
+fn page_action(app: &AppState, direction: i16) -> AppAction {
+    let rows = match app.focus {
+        Focus::Todo | Focus::Plan => 8,
+        _ => app.scroll.transcript_page_rows,
+    };
+    scroll_action(app, direction * rows)
 }
 
 fn scroll_action(app: &AppState, delta: i16) -> AppAction {
@@ -3580,6 +3624,16 @@ mod tests {
         let intent = map_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &app);
 
         assert!(matches!(intent, KeyIntent::Steer));
+        app.focus = Focus::Transcript;
+        app.selection.transcript_focus = Some(0);
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        let KeyIntent::Action(action) = map_key(esc, &app) else {
+            panic!("Esc must clear the row first")
+        };
+        app.reduce(action);
+        assert!(!app.has_copyable_selection());
+        assert!(app.last_queued_input().is_some());
+        assert!(matches!(map_key(esc, &app), KeyIntent::Steer));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use crate::tui::memory_manager::{MemoryAddWizardState, MemoryWizardField, Memory
 use crate::tui::theme;
 
 use super::common::{footer_hint_line, render_modal_chrome, render_wizard_chrome};
-use super::hints::{MEMORY_MANAGER_HINTS, memory_wizard_hints};
+use super::hints::{memory_hints, memory_wizard_hints};
 use super::list_detail::render_detail_pane;
 use super::list_detail::{ListDetailSplit, list_detail_panes, list_detail_shell_regions};
 use super::picker_common::{FieldCaret, FormField, form_field_lines};
@@ -46,7 +46,7 @@ pub(super) fn render_memory_manager(
     rows: &[MemoryEntry],
     cursor: usize,
 ) {
-    let footer_lines = vec![footer_hint_line(MEMORY_MANAGER_HINTS)];
+    let footer_lines = vec![footer_hint_line(memory_hints(rows.is_empty()))];
     let shell = list_detail_shell_regions(area);
     render_modal_chrome(f, area, MANAGER_TITLE, &shell, &[], &footer_lines);
     let (list_area, detail_area) = list_detail_panes(shell.body, ListDetailSplit::Horizontal);
@@ -140,7 +140,7 @@ fn manager_header_lines(rows: &[MemoryEntry]) -> Vec<Line<'static>> {
     vec![
         Line::from(vec![
             Span::styled(
-                count_label(rows.len(), "entry"),
+                entry_count_label(rows.len()),
                 theme::body(theme::palette().text),
             ),
             Span::styled("  ", theme::dim()),
@@ -477,12 +477,8 @@ pub(super) fn wizard_preview_lines(state: &MemoryAddWizardState) -> Vec<Line<'st
     lines
 }
 
-fn count_label(count: usize, noun: &str) -> String {
-    if count == 1 {
-        format!("1 {noun}")
-    } else {
-        format!("{count} {noun}s")
-    }
+fn entry_count_label(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "entry" } else { "entries" })
 }
 
 fn normalize_blank(text: &str) -> String {

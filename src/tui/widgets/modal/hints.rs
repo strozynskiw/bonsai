@@ -21,6 +21,30 @@ pub(super) const MCP_HINTS: &[(&str, &str)] = &[
     ("PgUp/PgDn", "methods"),
     ("Esc", "close"),
 ];
+pub(super) fn mcp_hints(empty: bool) -> &'static [(&'static str, &'static str)] {
+    if empty {
+        &[("r", "reload"), ("Esc", "close")]
+    } else {
+        MCP_HINTS
+    }
+}
+
+pub(super) fn task_hints(empty: bool) -> &'static [(&'static str, &'static str)] {
+    if empty {
+        &[("Esc", "close")]
+    } else {
+        TASK_HINTS
+    }
+}
+
+pub(super) fn memory_hints(empty: bool) -> &'static [(&'static str, &'static str)] {
+    if empty {
+        &[("a", "add"), ("Esc", "close")]
+    } else {
+        MEMORY_MANAGER_HINTS
+    }
+}
+
 /// The onboarding wizard's keys.
 const ONBOARDING_HINTS: &[(&str, &str)] = &[
     ("Up/Down", "choose"),
@@ -82,7 +106,7 @@ pub(super) fn memory_wizard_hints(
 /// The command board's keys. `Tab` is deliberately absent: the board is a reading
 /// surface and its mapper ignores it, which the two-way hint test enforces.
 pub(super) const COMMAND_HELP_HINTS: &[(&str, &str)] =
-    &[("Up/Down", "scroll"), ("Enter", "run"), ("Esc", "close")];
+    &[("Up/Down", "move"), ("Enter", "insert"), ("Esc", "close")];
 /// The review-scope choice's keys.
 pub(super) const REVIEW_SCOPE_HINTS: &[(&str, &str)] =
     &[("Up/Down", "move"), ("Enter", "review"), ("Esc", "cancel")];
@@ -485,12 +509,14 @@ pub(super) fn footer_hints(app: &AppState) -> &'static [(&'static str, &'static 
         }) => permissions_hints(*searching, filter),
         ModalKind::Manager(ManagerModal::ProviderDetail { .. }) => PROVIDER_DETAIL_HINTS,
         ModalKind::Manager(ManagerModal::SkillManager { .. }) => SKILL_HINTS,
-        ModalKind::Manager(ManagerModal::MemoryManager { .. }) => MEMORY_MANAGER_HINTS,
+        ModalKind::Manager(ManagerModal::MemoryManager { rows, .. }) => {
+            memory_hints(rows.is_empty())
+        }
         ModalKind::Manager(ManagerModal::Settings { .. }) => SETTINGS_HINTS,
-        ModalKind::Manager(ManagerModal::McpServers { .. }) => MCP_HINTS,
+        ModalKind::Manager(ManagerModal::McpServers { rows, .. }) => mcp_hints(rows.is_empty()),
         ModalKind::Manager(ManagerModal::SandboxStatus { .. }) => SANDBOX_HINTS,
         ModalKind::Manager(ManagerModal::Doctor { .. }) => DOCTOR_HINTS,
-        ModalKind::Manager(ManagerModal::TaskList { .. }) => TASK_HINTS,
+        ModalKind::Manager(ManagerModal::TaskList { tasks, .. }) => task_hints(tasks.is_empty()),
         ModalKind::Manager(ManagerModal::PeerList { .. }) => PEERS_HINTS,
         ModalKind::Manager(ManagerModal::SubtaskList { pane, .. }) => subtask_hints(*pane),
         ModalKind::Confirm(crate::tui::event::ConfirmModal::Unauthorize { .. })

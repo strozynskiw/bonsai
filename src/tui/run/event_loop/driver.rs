@@ -423,6 +423,12 @@ impl TuiLoop {
             );
             frame.needs_redraw = true;
         }
+        if let Some(id) = self.app.modal_ui.hidden_question
+            && !self.interaction.is_pending(id).await
+        {
+            self.app.modal_ui.hidden_question = None;
+            frame.needs_redraw = true;
+        }
         frame.needs_redraw |= apply_interaction_request(&mut self.app, &mut self.interaction_rx);
         frame.needs_redraw |= super::goal::maybe_start_goal(
             &mut self.app,

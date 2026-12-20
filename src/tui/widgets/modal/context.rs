@@ -1,5 +1,5 @@
 use super::common::*;
-use super::picker_common::pad_ascii;
+use super::picker_common::{pad_ascii, truncate_ascii};
 use super::*;
 
 /// Column widths shared by the wire section rows and the Raw JSON row.
@@ -35,6 +35,21 @@ pub(super) fn context_header_lines(
     lines.push(context_view_selector_line(mode));
     lines.push(context_usage_bar_line(report, bar_width));
     lines.push(context_usage_summary_line(report));
+    if let Some((role, tokens)) = context_role_segments(report)
+        .into_iter()
+        .max_by_key(|(_, value)| *value)
+        && tokens > 0
+    {
+        let summary = format!(
+            "Largest share · {} · ~{} tokens",
+            role.label(),
+            group_thousands(tokens)
+        );
+        lines.push(Line::from(Span::styled(
+            truncate_ascii(&summary, bar_width),
+            theme::body(p.text),
+        )));
+    }
     if let Some(warning) =
         crate::context_view::telemetry::CostTelemetry::from_report(report).context_warning
     {

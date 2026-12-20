@@ -280,7 +280,7 @@ const PAPER: Palette = Palette {
     peer_block: Color::Rgb(219, 230, 246),
     text: Color::Rgb(43, 47, 38),
     muted: Color::Rgb(92, 100, 84),
-    dim: Color::Rgb(132, 138, 118),
+    dim: Color::Rgb(98, 103, 90),
     user: Color::Rgb(86, 116, 26),
     assistant: Color::Rgb(56, 58, 48),
     progress: Color::Rgb(146, 116, 60),

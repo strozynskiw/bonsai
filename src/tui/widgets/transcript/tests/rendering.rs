@@ -605,7 +605,7 @@ fn screen_reader_mode_uses_linear_labels_and_expands_tool_groups() {
                     delegated_model: None,
                     tool_result: None,
                     status: ToolStatus::Succeeded,
-                    result: Some("file contents".to_string()),
+                    result: Some("file contents\nnext line\nlast line".to_string()),
                     diff: None,
                     started_at: now,
                     finished_at: Some(now),
@@ -630,11 +630,26 @@ fn screen_reader_mode_uses_linear_labels_and_expands_tool_groups() {
 
     let rendered = rendered_text(transcript_lines(&app, 80)).join("\n");
     assert!(rendered.contains("You:\nplease inspect"), "{rendered}");
+    assert!(rendered.contains("3 lines"), "{rendered}");
+    assert!(
+        rendered.contains("file contents\nnext line\nlast line"),
+        "{rendered}"
+    );
     assert!(
         rendered.contains("Tool read (done): file_path=src/main.rs"),
         "{rendered}"
     );
-    assert!(rendered.contains("file contents"), "{rendered}");
+    if let TranscriptItem::ExecutionGroup(group) = &mut app.transcript[1] {
+        group.tools[0].result = Some(format!(
+            "{} src/main.rs — unchanged since tool call_99",
+            crate::agent::REUSED_READ_MARKER
+        ));
+    }
+    let reused = rendered_text(transcript_lines(&app, 80)).join("\n");
+    assert!(
+        reused.contains("Reused read · unchanged") && !reused.contains("call_99"),
+        "{reused}"
+    );
     assert!(
         rendered.contains("Tool test (running): command=cargo test"),
         "{rendered}"

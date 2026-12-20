@@ -211,7 +211,7 @@ fn resolve_composer_scroll(app: &mut AppState, input_area: Rect) {
             app.scroll.composer_follow = true;
             app.reduce(crate::tui::event::AppAction::Scroll(
                 crate::tui::event::ScrollAction::ScrollCurrent(
-                    delta.saturating_mul(TRANSCRIPT_PAGE_ROWS),
+                    delta.saturating_mul(app.scroll.transcript_page_rows),
                 ),
             ));
         } else {
@@ -233,9 +233,6 @@ fn resolve_composer_scroll(app: &mut AppState, input_area: Rect) {
     let max_scroll = composer_max_scroll(app, body_visible, content_width);
     app.clamp_composer_scroll(max_scroll);
 }
-
-/// Rows a PgUp/PgDn moves the transcript; matches the unfocused keymap.
-const TRANSCRIPT_PAGE_ROWS: i16 = 8;
 
 /// Largest valid `composer_scroll` offset for the current text. Computed from
 /// the same visual row count used by the renderer, including the cursor-only

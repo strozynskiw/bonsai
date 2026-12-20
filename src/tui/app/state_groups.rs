@@ -17,6 +17,8 @@ use super::{
 /// Scroll offsets, follow flags and pending scroll requests.
 pub(crate) struct ScrollState {
     pub(crate) transcript_scroll: usize,
+    /// Last measured viewport minus two rows of reading overlap.
+    pub(crate) transcript_page_rows: i16,
     pub(crate) sidebar_scroll: u16,
     pub(crate) plan_scroll: u16,
     pub(crate) composer_scroll: u16,
@@ -104,7 +106,10 @@ pub(crate) struct PlanRunState {
 #[derive(Default)]
 pub(crate) struct ModalUiState {
     pub(crate) picker_parent: Option<Box<crate::tui::event::ModalKind>>,
+    pub(crate) help_filter: String,
+    pub(crate) help_cursor: Option<usize>,
     pub(crate) confirmation: Option<crate::tui::event::PendingConfirmation>,
+    pub(crate) hidden_question: Option<u64>,
     pub(crate) modal_return_focus: Option<Focus>,
     pub(crate) modal_scroll: u16,
     /// Active text selection inside the modal body. `None` when no selection
@@ -409,6 +414,7 @@ impl Default for ScrollState {
     fn default() -> Self {
         Self {
             transcript_scroll: 0,
+            transcript_page_rows: 8,
             sidebar_scroll: 0,
             plan_scroll: 0,
             composer_scroll: 0,

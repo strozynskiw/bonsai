@@ -4,8 +4,8 @@ use super::*;
 
 /// One row of the `/help` board: the label column and its description.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct HelpRow {
-    pub(super) label: String,
+pub(crate) struct HelpRow {
+    pub(crate) label: String,
     pub(super) description: String,
 }
 
@@ -38,9 +38,52 @@ pub(super) fn command_help_rows(
     }));
     rows.extend(crate::commands::COMMANDS.iter().map(|command| HelpRow {
         label: command_help_label(command),
-        description: command.description.to_string(),
+        description: if command.aliases.is_empty() {
+            command.description.to_string()
+        } else {
+            format!("{} · {}", command.description, command.aliases.join(", "))
+        },
     }));
     rows
+}
+
+/// Keep the same matching rules as the command popover, including aliases.
+pub(crate) fn filtered_help_rows(app: &AppState) -> Vec<HelpRow> {
+    let mut rows = command_help_rows(&app.resources.custom_commands.snapshot());
+    if let Some(hub) = &app.resources.mcp_hub {
+        rows.extend(
+            hub.prompt_candidates()
+                .into_iter()
+                .map(|(label, description)| HelpRow { label, description }),
+        );
+    }
+    let query = app.modal_ui.help_filter.trim_start_matches('/');
+    if query.is_empty() {
+        return rows;
+    }
+    let prefix = format!("/{query}");
+    let mut ranked = rows
+        .into_iter()
+        .filter_map(|row| {
+            let name = row.label.split_whitespace().next()?;
+            let rank = crate::tui::completion::command_match_rank(name, &row.description, &prefix)?;
+            Some((rank, row))
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    ranked.into_iter().map(|(_, row)| row).collect()
+}
+
+fn display_rows(app: &AppState) -> Vec<HelpRow> {
+    filtered_help_rows(app)
+        .into_iter()
+        .enumerate()
+        .map(|(idx, mut row)| {
+            let selected = app.modal_ui.help_cursor.unwrap_or(0) == idx;
+            row.label.insert_str(0, if selected { "> " } else { "  " });
+            row
+        })
+        .collect()
 }
 
 /// Two command columns need room for a legible description beside each label;
@@ -88,7 +131,7 @@ fn command_help_columns(rows: &[HelpRow], body: Rect) -> Vec<(Rect, Vec<Line<'st
 
 /// How far the command board scrolls before its last row reaches the bottom.
 pub(super) fn command_help_max_scroll(app: &AppState, area: Rect) -> u16 {
-    let rows = command_help_rows(&app.resources.custom_commands.snapshot());
+    let rows = display_rows(app);
     let (_, body, _) = command_help_regions(area);
     let tallest = command_help_columns(&rows, body)
         .iter()
@@ -99,19 +142,40 @@ pub(super) fn command_help_max_scroll(app: &AppState, area: Rect) -> u16 {
 }
 
 pub(super) fn render_command_help(f: &mut Frame, area: Rect, app: &AppState) {
-    let rows = command_help_rows(&app.resources.custom_commands.snapshot());
+    let rows = display_rows(app);
     f.render_widget(theme::frame("Commands", true).style(theme::panel()), area);
     let (title, body, footer) = command_help_regions(area);
     f.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled("Slash commands", theme::label(theme::palette().tool)),
-            Span::styled("  /keys for keyboard shortcuts", theme::dim()),
+            Span::styled(
+                format!(
+                    "  Filter /{} · {} results",
+                    app.modal_ui.help_filter.trim_start_matches('/'),
+                    rows.len()
+                ),
+                theme::dim(),
+            ),
         ])),
         title,
     );
 
-    let scroll = app.modal_ui.modal_scroll;
-    for (column, lines) in command_help_columns(&rows, body) {
+    let columns = command_help_columns(&rows, body);
+    let mut scroll = app.modal_ui.modal_scroll;
+    if app.modal_ui.help_cursor.is_some() {
+        for (_, lines) in &columns {
+            if let Some(position) = lines.iter().position(|line| {
+                line.spans
+                    .first()
+                    .is_some_and(|s| s.content.starts_with("> "))
+            }) {
+                scroll = u16::try_from(position.saturating_sub(usize::from(body.height / 2)))
+                    .unwrap_or(u16::MAX);
+                break;
+            }
+        }
+    }
+    for (column, lines) in columns {
         // The taller column sets the shared scroll range; a shorter one stops
         // at its own last row instead of scrolling it out of view.
         let own_max = u16::try_from(lines.len().saturating_sub(usize::from(column.height)))
@@ -128,7 +192,7 @@ pub(super) fn render_command_help(f: &mut Frame, area: Rect, app: &AppState) {
         Paragraph::new(vec![
             footer_hint_line(COMMAND_HELP_HINTS),
             Line::from(Span::styled(
-                "Type / to filter commands inline.",
+                "Type to filter · Enter inserts into composer · /keys for shortcuts",
                 theme::dim(),
             )),
         ]),
@@ -209,6 +273,10 @@ const KEY_GROUPS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Alt+Enter", "newline (also Shift+Enter)"),
             ("Ctrl+P / Ctrl+N", "input history"),
+            ("F2", "preview pasted text and attachment sizes"),
+            ("F3", "restore the last undelivered follow-up"),
+            ("F4 / F5", "edit rejected prompt / choose model"),
+            ("F6", "use Coding model in Planning /model"),
             ("Ctrl+B / Ctrl+F", "move cursor"),
             ("Ctrl+E", "end of line"),
             ("Ctrl+D", "delete character"),

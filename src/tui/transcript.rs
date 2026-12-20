@@ -501,6 +501,7 @@ pub struct TranscriptModel {
     /// it was built at. Rebuilt only when the content actually changed, so an
     /// unchanged interval hands the writer a refcount bump, never a deep clone.
     shared: std::cell::RefCell<Option<(u64, Arc<Vec<TranscriptItem>>)>>,
+    changed_files: std::cell::OnceCell<std::collections::BTreeMap<String, (usize, usize)>>,
 }
 
 impl Clone for TranscriptModel {
@@ -516,6 +517,7 @@ impl Clone for TranscriptModel {
             assistant_messages: self.assistant_messages,
             revision: self.revision,
             shared: std::cell::RefCell::new(None),
+            changed_files: Default::default(),
         }
     }
 }
@@ -563,7 +565,29 @@ impl TranscriptModel {
 
     /// Mark the content dirty for both the layout cache and the snapshot gate.
     fn touch(&mut self) {
+        self.changed_files.take();
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Aggregate recorded diffs once per revision, shared by sidebar layout
+    /// and rendering. Status-only frames do not scan the transcript.
+    pub(crate) fn changed_files(&self) -> &std::collections::BTreeMap<String, (usize, usize)> {
+        self.changed_files.get_or_init(|| {
+            let mut changed = std::collections::BTreeMap::new();
+            for item in &self.items {
+                let tools = match item {
+                    TranscriptItem::ToolActivity(activity) => std::slice::from_ref(activity),
+                    TranscriptItem::ExecutionGroup(group) => group.tools.as_slice(),
+                    _ => continue,
+                };
+                for diff in tools.iter().filter_map(|tool| tool.diff.as_deref()) {
+                    let entry = changed.entry(diff.path.clone()).or_insert((0, 0));
+                    entry.0 += diff.added_lines;
+                    entry.1 += diff.removed_lines;
+                }
+            }
+            changed
+        })
     }
 
     pub fn to_vec(&self) -> Vec<TranscriptItem> {
@@ -838,6 +862,7 @@ impl From<Vec<TranscriptItem>> for TranscriptModel {
             assistant_messages,
             revision: 0,
             shared: std::cell::RefCell::new(None),
+            changed_files: Default::default(),
         }
     }
 }

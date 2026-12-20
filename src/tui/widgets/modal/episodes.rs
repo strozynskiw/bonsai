@@ -76,8 +76,18 @@ fn episode_summary(report: &ContextReport) -> String {
         .iter()
         .filter(|episode| episode.status_label == "active")
         .count();
+    let archived = report
+        .episodes
+        .iter()
+        .map(|episode| episode.archived_messages)
+        .sum::<usize>();
+    let tokens = report
+        .episodes
+        .iter()
+        .filter_map(|episode| episode.evicted_tokens)
+        .sum::<usize>();
     format!(
-        "{} episode{} · {active} active",
+        "{} episode{} · {active} active · {archived} archived messages · {tokens} tokens evicted",
         report.episodes.len(),
         if report.episodes.len() == 1 { "" } else { "s" },
     )

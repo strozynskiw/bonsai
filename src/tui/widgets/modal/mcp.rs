@@ -18,7 +18,7 @@ pub(super) fn render_mcp_servers(
     cursor: usize,
 ) {
     let header = mcp_header(rows);
-    let footer = mcp_footer();
+    let footer = mcp_footer(rows);
     // The shell owns the frame, the header gap and the pinned footer; mcp adds
     // only the list/detail panes below them.
     let shell = split_scrollable_modal_lines(area, &header, &footer);
@@ -71,7 +71,7 @@ pub(super) fn mcp_detail_max_scroll(area: Rect, rows: &[McpServerRow], cursor: u
     };
     // Split exactly as the renderer does, then measure the framed pane's inner
     // rect: the clamp and the drawn body share one geometry.
-    let shell = split_scrollable_modal_lines(area, &mcp_header(rows), &mcp_footer());
+    let shell = split_scrollable_modal_lines(area, &mcp_header(rows), &mcp_footer(rows));
     let (_, detail_area) = mcp_panes(shell.body);
     if detail_area.width == 0 || detail_area.height == 0 {
         return 0;
@@ -88,7 +88,7 @@ fn mcp_header(rows: &[McpServerRow]) -> Vec<Line<'static>> {
 /// they are known before the height is measured.
 pub(super) fn mcp_servers_rows(area: Rect, rows: &[McpServerRow], cursor: usize) -> u16 {
     let header = mcp_header(rows);
-    let footer = mcp_footer();
+    let footer = mcp_footer(rows);
     let inner_width = ModalFootprint::Wide
         .width(area)
         .saturating_sub(MODAL_FRAME_COLUMNS);
@@ -113,8 +113,8 @@ pub(super) fn mcp_servers_rows(area: Rect, rows: &[McpServerRow], cursor: usize)
     shell_modal_rows(header_rows, body_rows, footer_rows)
 }
 
-fn mcp_footer() -> Vec<Line<'static>> {
-    vec![footer_hint_line(MCP_HINTS)]
+fn mcp_footer(rows: &[McpServerRow]) -> Vec<Line<'static>> {
+    vec![footer_hint_line(mcp_hints(rows.is_empty()))]
 }
 
 fn mcp_status_summary(rows: &[McpServerRow]) -> String {

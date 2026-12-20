@@ -71,7 +71,7 @@ pub fn compute_completion(app: &AppState) -> Option<Completion> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct CommandMatchRank {
+pub(crate) struct CommandMatchRank {
     tier: u8,
     position: usize,
 }
@@ -172,7 +172,22 @@ fn command_completion(app: &AppState, prefix: &str) -> Option<Completion> {
     })
 }
 
-fn command_match_rank(name: &str, description: &str, prefix: &str) -> Option<CommandMatchRank> {
+pub(crate) fn command_match_rank(
+    name: &str,
+    description: &str,
+    prefix: &str,
+) -> Option<CommandMatchRank> {
+    let aliases = crate::commands::COMMANDS
+        .iter()
+        .find(|command| command.name == name)
+        .map_or(&[][..], |command| command.aliases);
+    std::iter::once(name)
+        .chain(aliases.iter().copied())
+        .filter_map(|spelling| spelling_rank(spelling, description, prefix))
+        .min()
+}
+
+fn spelling_rank(name: &str, description: &str, prefix: &str) -> Option<CommandMatchRank> {
     let name_needle = prefix.to_lowercase();
     let description_needle = name_needle.strip_prefix('/').unwrap_or(&name_needle);
     let name = name.to_lowercase();
@@ -423,29 +438,31 @@ fn sandbox_arg_completion(cmd: &str, arg: &str) -> Option<Completion> {
         && rest.starts_with(char::is_whitespace)
     {
         let network_arg = rest.trim_start();
-        return literal_arg_completion(cmd, network_arg, "network", ["on", "off"]).map(
-            |mut completion| {
-                for candidate in &mut completion.candidates {
-                    if let CompletionCandidate::Argument {
-                        replacement, label, ..
-                    } = candidate
-                    {
-                        *replacement = format!("{cmd} net {label}");
-                    }
+        return literal_arg_completion(
+            cmd,
+            network_arg,
+            "network",
+            ["allow", "deny", "auto", "on", "off"],
+        )
+        .map(|mut completion| {
+            for candidate in &mut completion.candidates {
+                if let CompletionCandidate::Argument {
+                    replacement, label, ..
+                } = candidate
+                {
+                    *replacement = format!("{cmd} net {label}");
                 }
-                completion.replacement = completion
-                    .candidates
-                    .first()
-                    .and_then(|candidate| match candidate {
-                        CompletionCandidate::Argument { replacement, .. } => {
-                            Some(replacement.clone())
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or(completion.replacement);
-                completion
-            },
-        );
+            }
+            completion.replacement = completion
+                .candidates
+                .first()
+                .and_then(|candidate| match candidate {
+                    CompletionCandidate::Argument { replacement, .. } => Some(replacement.clone()),
+                    _ => None,
+                })
+                .unwrap_or(completion.replacement);
+            completion
+        });
     }
 
     argument_completion(
@@ -1100,7 +1117,7 @@ mod tests {
         let app = app_with_provider_choices(&completion.replacement);
         let network = compute_completion(&app).expect("network completion should be present");
 
-        assert_eq!(network.replacement, "/sandbox net off");
+        assert_eq!(network.replacement, "/sandbox net allow");
         assert!(network.candidates.iter().any(|candidate| matches!(
             candidate,
             CompletionCandidate::Argument { label, detail, replacement }

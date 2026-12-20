@@ -1802,6 +1802,9 @@ mod tests {
             terminal.draw(|frame| draw(frame, &app)).unwrap();
             let text = buffer_text(terminal.backend().buffer());
             assert!(text.contains(UNAUTHORIZED_MODEL_LABEL), "{text}");
+            if height == 12 {
+                assert!(text.contains("/model"), "{text}");
+            }
         }
 
         let mut terminal = Terminal::new(TestBackend::new(50, 12)).unwrap();

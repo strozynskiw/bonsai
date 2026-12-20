@@ -1535,6 +1535,9 @@ pub enum ContextAction {
 /// Actions handled by the modal reducer.
 #[derive(Debug, Clone)]
 pub enum ModalAction {
+    FilterHelp(Option<char>),
+    MoveHelp(i16),
+    InsertHelpCommand,
     EpisodesMove(i16),
     OpenTaskList,
     RefreshTaskList {

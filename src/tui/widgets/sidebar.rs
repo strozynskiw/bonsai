@@ -5,7 +5,7 @@ use ratatui::Frame;
 use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, ScrollbarOrientation, ScrollbarState, Wrap};
+use ratatui::widgets::{Paragraph, ScrollbarOrientation, ScrollbarState};
 
 use crate::todo::{TodoItem, TodoStatus};
 use crate::tui::app::AppState;
@@ -43,30 +43,44 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
         render_bonsai_todo(f, area, app);
         return;
     }
-    let lines = todo_lines(app, area.width.saturating_sub(4) as usize);
-    let line_count = lines.len();
-    let scroll = app.scroll.sidebar_scroll.min(max_scroll(line_count, area));
-    let paragraph = Paragraph::new(lines)
-        .block(theme::frame(
-            todo_panel_title(app),
-            matches!(app.focus, Focus::Todo),
-        ))
-        .wrap(Wrap { trim: false })
-        .style(if matches!(app.focus, Focus::Todo) {
-            theme::input()
-        } else {
-            theme::panel()
-        })
-        .scroll((scroll, 0));
-    f.render_widget(paragraph, area);
+    let focused = matches!(app.focus, Focus::Todo);
+    let frame = theme::frame(todo_panel_title(app), focused);
+    let inner = frame.inner(area);
+    let style = if focused {
+        theme::input()
+    } else {
+        theme::panel()
+    };
+    f.render_widget(frame.style(style), area);
+    let facts = checklist_facts(app, area);
+    let facts_height = facts.len() as u16;
+    f.render_widget(
+        Paragraph::new(facts),
+        Rect {
+            height: facts_height,
+            ..inner
+        },
+    );
+    let content = Rect {
+        y: inner.y + facts_height,
+        height: inner.height.saturating_sub(facts_height),
+        ..inner
+    };
+    let lines = todo_lines(app, content.width as usize);
+    let viewport = content.height as usize;
+    let max_scroll = lines.len().saturating_sub(viewport) as u16;
+    let scroll = app.scroll.sidebar_scroll.min(max_scroll);
+    f.render_widget(
+        Paragraph::new(lines).style(style).scroll((scroll, 0)),
+        content,
+    );
 
-    if line_count > area.height as usize {
-        let scrollbar_area = area.inner(Margin {
-            vertical: 1,
-            horizontal: 1,
-        });
-        let viewport = todo_viewport_height(area);
-        let max_scroll = max_scroll(line_count, area);
+    if max_scroll > 0 {
+        let scrollbar_area = Rect {
+            x: area.x + 1,
+            width: area.width.saturating_sub(2),
+            ..content
+        };
         let mut state = ScrollbarState::new(max_scroll as usize + 1)
             .position(scroll as usize)
             .viewport_content_length(viewport)
@@ -78,11 +92,22 @@ fn render_todo(f: &mut Frame, area: Rect, app: &AppState) {
 
 pub(crate) fn max_todo_scroll(app: &AppState, area: Rect) -> u16 {
     let content_width = area.width.saturating_sub(4) as usize;
-    max_scroll(todo_lines(app, content_width).len(), area)
+    let viewport = todo_viewport_height(area).saturating_sub(checklist_facts(app, area).len());
+    todo_lines(app, content_width)
+        .len()
+        .saturating_sub(viewport) as u16
 }
 
-fn max_scroll(line_count: usize, area: Rect) -> u16 {
-    line_count.saturating_sub(todo_viewport_height(area)) as u16
+/// Pin the existing session facts above a scrolling checklist. Keep at least
+/// half the viewport for tasks, and prefer counts to paths on short screens.
+fn checklist_facts(app: &AppState, area: Rect) -> Vec<Line<'static>> {
+    let mut facts = session_fact_lines(app, area.width.saturating_sub(4) as usize);
+    let limit = todo_viewport_height(area) / 2;
+    if facts.len() > limit {
+        facts.retain(|line| line.spans.len() == 1 && line.width() > 0);
+        facts.truncate(limit);
+    }
+    facts
 }
 
 fn todo_viewport_height(area: Rect) -> usize {
@@ -146,7 +171,7 @@ fn todo_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
 /// width and viewport), so the offset lines up with the paragraph scroll.
 pub(crate) fn todo_in_progress_scroll(app: &AppState, area: Rect, max_scroll: u16) -> u16 {
     let content_width = area.width.saturating_sub(4) as usize;
-    let viewport = todo_viewport_height(area);
+    let viewport = todo_viewport_height(area).saturating_sub(checklist_facts(app, area).len());
     let items = viewed_todo_items(app);
 
     let mut line = 0usize;
@@ -265,25 +290,15 @@ fn render_bonsai_todo(f: &mut Frame, area: Rect, app: &AppState) {
     }
 }
 
-/// Compact "what happened here" lines for the idle sidebar: files touched by
+/// Compact "what happened here" lines for the sidebar: files touched by
 /// this session's tool calls, running background tasks, and queued messages.
 fn session_fact_lines(app: &AppState, width: usize) -> Vec<Line<'static>> {
-    use std::collections::BTreeMap;
-
-    let mut changed: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for item in app.transcript.iter() {
-        let crate::tui::transcript::TranscriptItem::ExecutionGroup(group) = item else {
-            continue;
-        };
-        for activity in &group.tools {
-            if let Some(diff) = &activity.diff {
-                let entry = changed.entry(diff.path.clone()).or_default();
-                entry.0 += diff.added_lines;
-                entry.1 += diff.removed_lines;
-            }
-        }
-    }
-    let running = app.background_tasks.len();
+    let changed = app.transcript.changed_files();
+    let running = app
+        .background_tasks
+        .iter()
+        .filter(|task| !task.status.is_finished())
+        .count();
     let queued = app.queue.queued_inputs.len();
     if changed.is_empty() && running == 0 && queued == 0 {
         return Vec::new();
@@ -474,6 +489,43 @@ mod tests {
                     "screen readers should never get pixel art, found {symbol} at ({x},{y})"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn queued_count_stays_above_scrolling_tasks_in_both_modes() {
+        let area = Rect::new(0, 0, 34, 12);
+        let mut app = AppState::new("codex", "m".into(), ".".into(), None);
+        app.sidebar_bonsai = crate::tui::widgets::bonsai::BonsaiGrowth::grown();
+        app.todo = (0..30)
+            .map(|id| TodoItem {
+                content: format!("Item {id}"),
+                status: TodoStatus::Pending,
+            })
+            .collect();
+        app.queue.queued_inputs.push(crate::tui::app::QueuedInput {
+            id: 1,
+            text: "later".into(),
+            content: Default::default(),
+            mode: crate::agent::AgentMode::Coding,
+            delivery: crate::tui::app::FollowUpDelivery::Queue,
+        });
+        for reader in [false, true] {
+            app.modes.screen_reader_mode = reader;
+            app.scroll.sidebar_scroll = max_todo_scroll(&app, area);
+            let mut term = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+            term.draw(|frame| render(frame, area, &app)).unwrap();
+            let text = term
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(
+                text.contains("Queued · 1") && text.contains("Item 29"),
+                "{text}"
+            );
         }
     }
 

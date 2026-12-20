@@ -30,6 +30,39 @@ fn replace_keeping_selection<T, Id: PartialEq + Clone>(
 
 pub(super) fn handle(app: &mut AppState, action: ModalAction) {
     match action {
+        ModalAction::FilterHelp(input) => {
+            if let Some(ch) = input {
+                app.modal_ui.help_filter.push(ch);
+            } else {
+                app.modal_ui.help_filter.pop();
+            }
+            app.modal_ui.help_cursor = Some(0);
+            app.modal_ui.modal_scroll = 0;
+        }
+        ModalAction::MoveHelp(delta) => {
+            let count = crate::tui::widgets::modal::filtered_help_rows(app).len();
+            app.modal_ui.help_cursor = Some(move_index(
+                app.modal_ui.help_cursor.unwrap_or(0),
+                delta,
+                count.saturating_sub(1),
+            ));
+        }
+        ModalAction::InsertHelpCommand => {
+            let rows = crate::tui::widgets::modal::filtered_help_rows(app);
+            if let Some(name) = rows
+                .get(app.modal_ui.help_cursor.unwrap_or(0))
+                .and_then(|row| row.label.split_whitespace().next())
+                .filter(|name| name.starts_with('/'))
+            {
+                app.dismiss_modal();
+                if app.input().is_empty() {
+                    app.composer.set_text(format!("{name} "));
+                    app.recompute_completion();
+                } else {
+                    app.set_session_toast("Draft kept. Clear it before inserting a command.");
+                }
+            }
+        }
         ModalAction::Controls(action) => low_volume::handle(app, action),
         ModalAction::OpenTaskList => open_task_list(app),
         ModalAction::RefreshTaskList { tasks } => refresh_task_list(app, tasks),
@@ -575,6 +608,13 @@ fn select_model_row(
 }
 
 fn close_modal(app: &mut AppState) {
+    if let Some(ModalKind::Detail(crate::tui::event::DetailModal::QuestionPrompt {
+        request_id,
+        ..
+    })) = app.modal.as_ref()
+    {
+        app.modal_ui.hidden_question = Some(*request_id);
+    }
     use crate::tui::app::ModelPickerTarget;
     let target = app
         .picker_state_mut()

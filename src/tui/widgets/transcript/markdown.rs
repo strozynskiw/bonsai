@@ -10,7 +10,9 @@ pub(super) fn render_markdown_with_depth(
     depth: usize,
 ) -> Vec<Line<'static>> {
     let mut document = MarkdownDocument::new(depth);
-    for event in Parser::new_ext(body, Options::all()) {
+    // Plain-text CLI examples must survive rendering and copying verbatim.
+    let options = Options::all() - Options::ENABLE_SMART_PUNCTUATION;
+    for event in Parser::new_ext(body, options) {
         document.consume(event);
     }
     document.flush_paragraph();

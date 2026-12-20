@@ -45,7 +45,7 @@ impl AppState {
     /// item boundaries: stepping past the end of an item lands on the
     /// start of the next (or the end of the previous on PageUp).
     pub(super) fn extend_transcript_cursor(&mut self, delta: i16) {
-        if delta == 0 {
+        if delta == 0 || self.transcript.is_empty() {
             return;
         }
         let caret = self
@@ -53,7 +53,11 @@ impl AppState {
             .transcript
             .map(|s| s.caret)
             .unwrap_or(TranscriptPosition {
-                item: 0,
+                item: self
+                    .selection
+                    .transcript_focus
+                    .filter(|&index| index < self.transcript.len())
+                    .unwrap_or(0),
                 grapheme: 0,
                 width: self.transcript_layout.selection_width().unwrap_or(80),
             });
@@ -79,6 +83,17 @@ impl AppState {
     ) -> TranscriptPosition {
         if self.transcript.is_empty() || delta == 0 {
             return position;
+        }
+        // Shift+Home/End are absolute moves, independent of transcript length.
+        if delta == i16::MIN {
+            return TranscriptPosition {
+                item: 0,
+                grapheme: 0,
+                width: position.width,
+            };
+        }
+        if delta == i16::MAX {
+            return self.transcript_end(position.width);
         }
         let sign = if delta > 0 { 1i32 } else { -1i32 };
         let mut current = position;
@@ -119,6 +134,7 @@ impl AppState {
                     current.grapheme = 0;
                 } else {
                     current.grapheme = body.graphemes(true).count();
+                    break;
                 }
             } else if cur_line > 0 {
                 current.grapheme = line_starts[cur_line - 1];
@@ -153,24 +169,28 @@ impl AppState {
             self.selection.transcript = None;
             return;
         }
-        let last = self.transcript.len() - 1;
         let width = self.transcript_layout.selection_width().unwrap_or(80);
-        let last_graphemes =
-            crate::tui::widgets::transcript::selection_text_for(&self.transcript[last], width)
-                .graphemes(true)
-                .count();
         self.selection.transcript = Some(TranscriptSelection {
             anchor: TranscriptPosition {
                 item: 0,
                 grapheme: 0,
                 width,
             },
-            caret: TranscriptPosition {
-                item: last,
-                grapheme: last_graphemes,
-                width,
-            },
+            caret: self.transcript_end(width),
         });
+    }
+
+    fn transcript_end(&self, width: usize) -> TranscriptPosition {
+        let item = self.transcript.len() - 1;
+        let grapheme =
+            crate::tui::widgets::transcript::selection_text_for(&self.transcript[item], width)
+                .graphemes(true)
+                .count();
+        TranscriptPosition {
+            item,
+            grapheme,
+            width,
+        }
     }
 
     pub(super) fn move_transcript_focus(&mut self, delta: i16) {
